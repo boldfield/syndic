@@ -142,3 +142,57 @@ func TestNewMCPOptionsKeepsDetectedRevisionForRun(t *testing.T) {
 		t.Fatalf("discoveries for a second server = %d, want 3", n)
 	}
 }
+
+type oneSecret string
+
+func (s oneSecret) Resolve(config.SecretRef) (string, error) { return string(s), nil }
+
+// TestNewMCPOptionsSendsStaticCredential lists through the production path
+// with each form of static credential the auth secret may hold: a bearer
+// token and a header set. The server answers only a request carrying want.
+func TestNewMCPOptionsSendsStaticCredential(t *testing.T) {
+	for _, tc := range []struct {
+		name, secret string
+		want         map[string]string
+	}{
+		{"bearer", "tok-123", map[string]string{"Authorization": "Bearer tok-123"}},
+		{"header set", `{"X-Api-Key":"key-123","X-Team":"team-9"}`, map[string]string{"X-Api-Key": "key-123", "X-Team": "team-9"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tc.want {
+					if r.Header.Get(k) != v {
+						w.WriteHeader(401)
+						return
+					}
+				}
+				if len(tc.want) > 1 && r.Header.Get("Authorization") != "" {
+					w.WriteHeader(401)
+					return
+				}
+				b, _ := io.ReadAll(r.Body)
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				_ = json.Unmarshal(b, &req)
+				w.Header().Set("Content-Type", "application/json")
+				if req.Method != "tools/list" {
+					w.WriteHeader(404)
+					return
+				}
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(req.ID) + `,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}`))
+			}))
+			defer srv.Close()
+			opts := newMCPOptions(oneSecret(tc.secret))
+			cfg := config.MCPServer{Transport: "http", URL: srv.URL, Protocol: mcp.CurrentRevision, Auth: &config.SecretRef{Source: "env", Name: "TOK"}}
+			got, err := opts.List(context.Background(), "s", cfg, mcp.ListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Listing.Tools) != 1 || got.Listing.Tools[0].Name != "echo" {
+				t.Fatalf("listing = %+v", got)
+			}
+		})
+	}
+}

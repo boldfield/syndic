@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"sync"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -95,17 +94,21 @@ func (l *remoteLister) list(ctx context.Context, name string, cfg config.MCPServ
 
 // listOnce lists cfg's tools under the kept or a freshly detected revision.
 func (l *remoteLister) listOnce(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
-	tr, err := remote.NewTransport(remote.Config{URL: cfg.URL, AddressAllow: cfg.AddressAllow, AuthOrigins: cfg.AuthOrigins})
-	if err != nil {
-		return engine.MCPListed{}, err
-	}
-	header := http.Header{}
+	// The static credential, a bearer token or a header set, goes through
+	// the transport, which attaches it to the configured origin only.
+	var cred *mcp.Credential
 	if cfg.Auth != nil {
-		tok, err := l.secrets.Resolve(*cfg.Auth)
+		val, err := l.secrets.Resolve(*cfg.Auth)
 		if err != nil {
 			return engine.MCPListed{}, fmt.Errorf("auth secret: %w", err)
 		}
-		header.Set("Authorization", "Bearer "+tok)
+		if cred, err = mcp.ParseStaticCredential(cfg.URL, val); err != nil {
+			return engine.MCPListed{}, fmt.Errorf("auth secret: %w", err)
+		}
+	}
+	tr, err := remote.NewTransport(remote.Config{URL: cfg.URL, AddressAllow: cfg.AddressAllow, AuthOrigins: cfg.AuthOrigins, Credential: cred})
+	if err != nil {
+		return engine.MCPListed{}, err
 	}
 	protocol := cfg.Protocol
 	if protocol == "" {
@@ -114,7 +117,7 @@ func (l *remoteLister) listOnce(ctx context.Context, name string, cfg config.MCP
 	info := client.DefaultClientInfo()
 	var n int64
 	next := func() int64 { n++; return n }
-	cur := &client.CurrentHTTP{URL: cfg.URL, Transport: tr, Header: header, Info: info}
+	cur := &client.CurrentHTTP{URL: cfg.URL, Transport: tr, Info: info}
 	d := l.decision(ctx, name, protocol, cur)
 	switch d.Outcome {
 	case mcp.OutcomeCurrent:
@@ -130,7 +133,7 @@ func (l *remoteLister) listOnce(ctx context.Context, name string, cfg config.MCP
 		}
 		return engine.MCPListed{Listing: ls, Revision: d.Revision}, nil
 	case mcp.OutcomeLegacy:
-		sess, err := client.OpenLegacyHTTP(ctx, client.LegacyHTTPConfig{URL: cfg.URL, Transport: tr, Header: header, Info: info})
+		sess, err := client.OpenLegacyHTTP(ctx, client.LegacyHTTPConfig{URL: cfg.URL, Transport: tr, Info: info})
 		if err != nil {
 			return engine.MCPListed{}, err
 		}
