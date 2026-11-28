@@ -722,30 +722,51 @@ func cmdApply(a *App, _ []string) tea.Cmd {
 	a.tab = tabChanges
 	a.chatFollow.End()
 
-	cs := ti.ChangeSet
-	gen, cl := a.gen, a.cl
-	return func() tea.Msg {
-		reply, err := cl.Apply(context.Background(), turn)
-		if err != nil {
-			return commandMsg{gen: gen, err: err}
-		}
-		text := fmt.Sprintf("applied change set %s: %d path(s)", cs.ID, len(cs.Paths))
-		conflicts := 0
-		applied := 0
-		for _, p := range reply.Paths {
-			switch p.Outcome {
-			case "conflict":
-				conflicts++
-			case "applied":
-				applied++
+	applyFn := func(a *App) tea.Cmd {
+		cs := ti.ChangeSet
+		gen, cl := a.gen, a.cl
+		a.applyForm = nil
+		a.refusal = ""
+		return func() tea.Msg {
+			reply, err := cl.Apply(context.Background(), turn)
+			if err != nil {
+				return commandMsg{gen: gen, err: err}
 			}
+			text := fmt.Sprintf("applied change set %s: %d path(s)", cs.ID, len(cs.Paths))
+			conflicts := 0
+			applied := 0
+			for _, p := range reply.Paths {
+				switch p.Outcome {
+				case "conflict":
+					conflicts++
+				case "applied":
+					applied++
+				}
+			}
+			text += fmt.Sprintf(" · %d applied", applied)
+			if conflicts > 0 {
+				text += fmt.Sprintf(", %d in conflict", conflicts)
+			}
+			return commandMsg{gen: gen, text: text}
 		}
-		text += fmt.Sprintf(" · %d applied", applied)
-		if conflicts > 0 {
-			text += fmt.Sprintf(", %d in conflict", conflicts)
-		}
-		return commandMsg{gen: gen, text: text}
 	}
+
+	discardFn := func(a *App) tea.Cmd {
+		gen, cl := a.gen, a.cl
+		a.applyForm = nil
+		a.refusal = ""
+		return func() tea.Msg {
+			reply, err := cl.Discard(context.Background(), turn)
+			if err != nil {
+				return commandMsg{gen: gen, err: err}
+			}
+			text := fmt.Sprintf("discarded change set %s: state %s", ti.ChangeSet.ID, reply.State)
+			return commandMsg{gen: gen, text: text}
+		}
+	}
+
+	a.applyForm = newApplyForm(turn, applyFn, discardFn)
+	return nil
 }
 
 func cmdDiscard(a *App, _ []string) tea.Cmd {

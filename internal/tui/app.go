@@ -60,6 +60,7 @@ type App struct {
 	questions     []*question   // questions waiting behind it, or behind confirm
 	confirm       confirmPrompt // a confirmation prompt waiting for its reason; it takes the next line typed
 	reasonForm    *reasonForm   // a form prompting for a required reason (Huh or fallback)
+	applyForm     *applyForm    // a form for the user to choose Apply, Discard, or Not now on /apply
 
 	statusRefreshPending bool
 	statusDirty          bool // a trigger arrived while a refresh was in flight
@@ -654,6 +655,23 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return a, cmd
 		}
 		return a, nil
+	}
+	if a.applyForm != nil {
+		switch msg.String() {
+		case "esc":
+			a.applyForm = nil
+			a.refusal = ""
+			return a, nil
+		case "ctrl+c", "ctrl+d":
+			cmd, _ := a.detachKey(msg.String())
+			return a, cmd
+		default:
+			cmd := a.applyForm.handleKey(a, msg)
+			if cmd != nil {
+				return a, cmd
+			}
+			return a, nil
+		}
 	}
 	if a.confirm != nil {
 		// A confirmation owns the keyboard: the line is its answer.
@@ -1728,10 +1746,19 @@ func (a *App) View() string {
 		}
 	}
 	lines := strings.Split(tabView, "\n")
-	if a.conv != nil && len(a.panel) == 0 {
+	if a.conv != nil && len(a.panel) == 0 && a.applyForm == nil {
 		lines = a.conversationLines(bodyHeight, w)
 	}
-	if len(a.panel) > 0 {
+	if a.applyForm != nil && len(a.panel) == 0 {
+		// Show the apply form as an overlay panel
+		formLines := a.applyForm.lines()
+		start := min(a.panelRow, max(len(formLines)-bodyHeight, 0))
+		lines = formLines[start:]
+		// Add scroll info if form is longer than the view
+		if len(formLines) > bodyHeight && bodyHeight > 0 {
+			lines = append(lines[:bodyHeight-1], fmt.Sprintf("… %d more lines (PgDn)", len(formLines)-bodyHeight+1))
+		}
+	} else if len(a.panel) > 0 {
 		lines = a.panelLines()
 		start := min(a.panelRow, a.maxPanelRow())
 		lines = lines[start:]
