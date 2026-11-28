@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
+	"syscall"
 
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
@@ -44,6 +46,9 @@ type Config struct {
 	// Spec builds what the backend starts for a request; ServerPipes is set
 	// for it. req.Args is the caller's.
 	Spec func(req mcp.InstanceRequest) sandbox.Spec
+	// Launch, when set, is used in place of Spec: it builds the spec and may
+	// fail, so a server whose launch cannot be built is not started.
+	Launch func(req mcp.InstanceRequest) (Launch, error)
 	// Scrub is the engine's scrub list; a server's standard error is scrubbed
 	// with it before it is read. Nil scrubs nothing.
 	Scrub *mcp.ScrubList
@@ -58,17 +63,35 @@ func New(c Config) *mcp.Instances {
 		Journal: journalAdapter{c.Journal},
 		Notice:  c.Notice,
 		Start: func(ctx context.Context, req mcp.InstanceRequest) (mcp.ServerProcess, error) {
-			spec := c.Spec(req)
+			var l Launch
+			if c.Launch != nil {
+				var err error
+				if l, err = c.Launch(req); err != nil {
+					return nil, err
+				}
+			} else {
+				l.Spec = c.Spec(req)
+			}
+			spec := l.Spec
 			spec.ServerPipes = true
 			p, err := c.Backend.Start(ctx, spec)
 			if err != nil {
+				if l.End != nil {
+					l.End()
+				}
 				return nil, err
 			}
 			sp, ok := p.(Process)
 			if !ok {
 				// The process started, so it is ended by the same
 				// containment-checked sequence as any instance.
-				return unpiped{p}, ErrNoServerPipes
+				sp = unpiped{p}
+			}
+			if l.End != nil {
+				sp = &revoking{Process: sp, end: l.End}
+			}
+			if !ok {
+				return sp, ErrNoServerPipes
 			}
 			return sp, nil
 		},
@@ -88,6 +111,27 @@ func New(c Config) *mcp.Instances {
 		m.Unconfined = sandbox.NoneNotice
 	}
 	return m
+}
+
+// Launch is what one instance is started with.
+type Launch struct {
+	Spec sandbox.Spec
+	// End, when set, runs at the moment the instance's termination begins,
+	// before any signal: it closes the instance's proxy listener (v9 delta,
+	// section 6, "The proxy").
+	End func()
+}
+
+// revoking runs end once, before the first signal reaches the process.
+type revoking struct {
+	Process
+	end  func()
+	once sync.Once
+}
+
+func (r *revoking) Terminate(sig syscall.Signal) error {
+	r.once.Do(r.end)
+	return r.Process.Terminate(sig)
 }
 
 // unpiped is a started process with no server pipes: it is only ended.
