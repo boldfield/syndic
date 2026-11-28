@@ -35,11 +35,15 @@ func TestCheckModelsListsModels(t *testing.T) {
 
 func TestCheckModelsNotListed(t *testing.T) {
 	for name, body := range map[string]string{
-		"more":      `{"data":[{"id":"a"}],"has_more":true}`,
-		"next":      `{"data":[{"id":"a"}],"next_page_token":"x"}`,
-		"cut":       `{"data":[{"id":"` + strings.Repeat("a", 1<<20) + `"}]}`,
-		"malformed": `not json`,
-		"null data": `{"data":null}`,
+		"more":          `{"data":[{"id":"a"}],"has_more":true}`,
+		"next":          `{"data":[{"id":"a"}],"next_page_token":"x"}`,
+		"cut":           `{"data":[{"id":"` + strings.Repeat("a", 1<<20) + `"}]}`,
+		"malformed":     `not json`,
+		"null data":     `{"data":null}`,
+		"null entry":    `{"data":[null]}`,
+		"missing id":    `{"data":[{"name":"a"}]}`,
+		"non-string id": `{"data":[{"id":5}]}`,
+		"scalar entry":  `{"data":["a"]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := checkServer(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) })
@@ -205,5 +209,28 @@ func TestCheckModelsNoResponseIsUnreachable(t *testing.T) {
 	got, err := a.CheckModels(context.Background())
 	if err == nil || got.FailureClass != transport.FailureClassUnreachable {
 		t.Errorf("err %v got %+v", err, got)
+	}
+}
+
+// A successful response carries its stated wait and no-retry mark too.
+func TestCheckModelsSuccessKeepsWaitAndNoRetry(t *testing.T) {
+	a := checkServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.Header().Set("x-should-retry", "false")
+		_, _ = w.Write([]byte(`{"data":[{"id":"a"}]}`))
+	})
+	check, err := a.CheckModels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probe transport.ProbeResponse
+	_, _ = a.ProbeWithOptions(context.Background(), "test", "m", transport.ProbeOptions{
+		AfterResponse: func(r transport.ProbeResponse) bool { probe = r; return false },
+	})
+	if check.ServerWait.Kind == transport.ServerWaitAbsent || !check.NoRetry || !check.OK || !check.Listed {
+		t.Errorf("got %+v", check)
+	}
+	if check.ServerWait != probe.ServerWait || check.NoRetry != probe.NoRetry {
+		t.Errorf("check %+v differs from probe %+v", check, probe)
 	}
 }

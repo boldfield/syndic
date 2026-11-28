@@ -90,10 +90,8 @@ func (a *Adapter) CheckModels(ctx context.Context) (transport.ModelsCheck, error
 	res.OK = ok
 	res.Usable = res.Status != 404 && res.Status != 405 && res.Status != 501
 	res.FailureClass = transport.Classify(in)
-	if res.FailureClass != transport.FailureClassNone {
-		res.ServerWait = readServerWait(resp.StatusCode, resp.Header, time.Now())
-		res.NoRetry = readNoRetry(resp.Header)
-	}
+	res.ServerWait = readServerWait(resp.StatusCode, resp.Header, time.Now())
+	res.NoRetry = readNoRetry(resp.Header)
 	if ok && listed {
 		res.Listed = true
 		res.Models = models
@@ -108,7 +106,7 @@ func parseModelList(body []byte) (ids []string, listed bool) {
 	if json.Unmarshal(body, &m) != nil {
 		return nil, false
 	}
-	var data []map[string]any
+	var data []json.RawMessage
 	if raw, ok := m["data"]; !ok || string(raw) == "null" || json.Unmarshal(raw, &data) != nil {
 		return nil, false
 	}
@@ -127,10 +125,14 @@ func parseModelList(body []byte) (ids []string, listed bool) {
 		}
 	}
 	ids = []string{}
-	for _, e := range data {
-		if id, ok := e["id"].(string); ok {
-			ids = append(ids, id)
+	for _, raw := range data {
+		var e struct {
+			ID *string `json:"id"`
 		}
+		if json.Unmarshal(raw, &e) != nil || e.ID == nil || string(raw) == "null" {
+			return nil, false
+		}
+		ids = append(ids, *e.ID)
 	}
 	return ids, true
 }
