@@ -555,6 +555,35 @@ func TestApprovalLineIsFollowedByTheLookupCount(t *testing.T) {
 	}
 }
 
+// Verdict evidence is cumulative: a reviewer's round-2 verdict names its
+// round-1 result again, and the approval counts each lookup once.
+func TestLookupCountIsUniqueAcrossRevisionRounds(t *testing.T) {
+	asciiProfile(t)
+	a := toolApp(t, "approved")
+	addTurn(a, "t1", 1, "approved", "q", "answer")
+	ti := a.state.Turns["t1"]
+	ti.Author, ti.Reviewers, ti.Round = "auth", []string{"rev-a"}, 1
+	a.state.Turns["t1"] = ti
+	for id, phase := range map[string]string{"att-x1": "review", "att-x1v": "review", "att-x2": "review", "att-x2v": "review"} {
+		a.state.Attempts[id] = AttemptInfo{ID: id, TurnID: "t1", Participant: "rev-a", Phase: phase, Status: "complete"}
+	}
+	f := func(seq int64, kind string, body any) wire.Frame { return chatFrame(t, seq, kind, body) }
+	feed(a,
+		f(30, wire.EventKindToolCallAccepted, map[string]any{"call_id": "k1", "attempt_id": "att-x1", "participant": "rev-a", "name": "read_file", "class": "read", "args_sha256": sum(`{"path":"main.go"}`)}),
+		f(31, wire.EventKindToolResult, map[string]any{"result_id": "q1", "call_id": "k1", "status": "ok", "journal_seq": 31}),
+		f(32, wire.EventKindVerdictEvidence, map[string]any{"verdict_id": "v-x1", "attempt_id": "att-x1v", "participant": "rev-a", "snapshot_version": 1, "result_ids": []string{"q1"}, "observation_ids": []string{}}),
+		f(33, wire.EventKindToolCallAccepted, map[string]any{"call_id": "k2", "attempt_id": "att-x2", "participant": "rev-a", "name": "read_file", "class": "read", "args_sha256": sum(`{"path":"x.go"}`)}),
+		f(34, wire.EventKindToolResult, map[string]any{"result_id": "q2", "call_id": "k2", "status": "ok", "journal_seq": 34}),
+		f(35, wire.EventKindVerdictEvidence, map[string]any{"verdict_id": "v-x2", "attempt_id": "att-x2v", "participant": "rev-a", "snapshot_version": 2, "result_ids": []string{"q1", "q2"}, "observation_ids": []string{}}),
+	)
+	approveBy(a, "t1", "rev-a")
+	lines := chatView(a)
+	i := lineOf(t, lines, "approved by")
+	if i+1 >= len(lines) || !strings.Contains(lines[i+1], "checked with 2 lookups") {
+		t.Errorf("approval after two rounds does not report 2 lookups:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
 func TestTranscriptShowsReviewerToolsUnderTheirOwnVerdict(t *testing.T) {
 	asciiProfile(t)
 	a := toolApp(t, "approved")

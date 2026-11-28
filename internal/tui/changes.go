@@ -350,15 +350,18 @@ func attemptToolLines(s State, turnID, attemptID string, width int) []string {
 }
 
 // lookupCount is how many tool results the turn's reviewers received before
-// giving their verdicts.
+// giving their verdicts. A reviewer's verdict evidence is cumulative across
+// revision rounds, so a result named by several verdicts counts once.
 func lookupCount(s State, turnID string) int {
-	n := 0
+	seen := map[string]bool{}
 	for _, v := range s.Verdicts {
 		if s.Attempts[v.AttemptID].TurnID == turnID {
-			n += len(v.ResultIDs)
+			for _, id := range v.ResultIDs {
+				seen[id] = true
+			}
 		}
 	}
-	return n
+	return len(seen)
 }
 
 // evidenceMsg carries every evidence item of a turn, read page by page.
