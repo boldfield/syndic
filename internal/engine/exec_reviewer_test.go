@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
@@ -314,13 +316,13 @@ max_calls_per_turn = 30
 	}
 }
 
-// A turn that ran with exec is file-tainted, and an author's bash result
-// reaches the reviewer verbatim with the author's other tool results while
-// the candidate hash binds it.
-func TestBashAuthorResultIsEvidenceAndTurnTainted(t *testing.T) {
+// runAuthorBash runs a review turn whose author runs one bash call printing
+// output, and returns the harness, the turn and what the reviewer was sent.
+func runAuthorBash(t *testing.T, output string) (*enginetest.Harness, string, []string) {
+	t.Helper()
 	area := t.TempDir()
 	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
-	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("author-output-marker\n")}}})
+	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(output)}}})
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
 	bashArgs, _ := json.Marshal(map[string]string{"command": "make-output"})
 	author := []fake.Step{
@@ -360,8 +362,16 @@ max_calls_per_turn = 30
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	mu.Lock()
+	defer mu.Unlock()
+	return h, reply.TurnID, slices.Clone(requests)
+}
 
-	calls, err := h.Store.ToolCallsByTurn(reply.TurnID, "author")
+// A turn that ran with exec is file-tainted, and an author's bash result
+// reaches the reviewer verbatim with the author's other tool results.
+func TestBashAuthorResultIsEvidenceAndTurnTainted(t *testing.T) {
+	h, turnID, requests := runAuthorBash(t, "author-output-marker\n")
+	calls, err := h.Store.ToolCallsByTurn(turnID, "author")
 	if err != nil || len(calls) != 1 || calls[0].Result == nil {
 		t.Fatalf("author calls %+v, err %v", calls, err)
 	}
@@ -369,8 +379,6 @@ max_calls_per_turn = 30
 	if err != nil || !strings.Contains(string(result), "author-output-marker") {
 		t.Fatalf("recorded result %q, err %v", result, err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	if len(requests) == 0 {
 		t.Fatal("the reviewer was not called")
 	}
@@ -379,12 +387,147 @@ max_calls_per_turn = 30
 			t.Errorf("request %d evidence lacks the bash result verbatim:\n%s", i, got)
 		}
 	}
-
-	turn, err := h.Store.GetTurn(reply.TurnID)
+	turn, err := h.Store.GetTurn(turnID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !turn.FileTainted {
 		t.Error("a turn that ran with exec is not file-tainted")
+	}
+}
+
+// The candidate hash binds an author's bash result: the recorded hash is the
+// hash of an identity holding the call's call_id:result_sha256 pair, and the
+// same identity with only the result's hash changed hashes differently.
+func TestBashAuthorResultBindsCandidateHash(t *testing.T) {
+	h, turnID, _ := runAuthorBash(t, "output-A\n")
+	calls, err := h.Store.ToolCallsByTurn(turnID, "author")
+	if err != nil || len(calls) != 1 || calls[0].Result == nil {
+		t.Fatalf("author calls %+v, err %v", calls, err)
+	}
+	var changesHash string
+	switch cs, err := h.Store.ChangeSetForTurn(turnID); {
+	case err == nil:
+		changesHash = cs.ChangesHash
+	case !errors.Is(err, journal.ErrNoChangeSet):
+		t.Fatal(err)
+	}
+	turn, err := h.Store.GetTurn(turnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := frozenHash(t, h, turnID)
+	id := candidate.Identity{
+		ManifestHash: *h.Engine.Hello().ManifestHash,
+		TurnID:       turnID,
+		Content:      []byte(authorText),
+		Evidence:     []candidate.EvidencePair{{CallID: calls[0].ID, ResultSHA256: calls[0].Result.ResultSHA256}},
+		ChangesHash:  changesHash,
+	}
+	if turn.ContextHash != nil {
+		id.ContextHash = *turn.ContextHash
+	}
+	var matched bool
+	for _, c := range h.Adapters["author"].Calls() {
+		id.AuthorAttemptID = c.Request.Envelope.AttemptID
+		got, err := candidate.Hash(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got == recorded {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Fatal("the recorded candidate hash is not the hash of an identity binding the bash call's result")
+	}
+	id.Evidence = []candidate.EvidencePair{{CallID: calls[0].ID, ResultSHA256: sha256Hex("output-B\n")}}
+	if got, err := candidate.Hash(id); err != nil || got == recorded {
+		t.Errorf("changing only the result bytes left the hash unchanged (%v)", err)
+	}
+}
+
+// A reviewer's bash result reaches no other participant unless a block cites
+// it; once cited it reaches the author's revision request.
+func TestBashReviewerResultReachesOthersOnlyWhenCited(t *testing.T) {
+	area := t.TempDir()
+	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
+	scripts = append(scripts,
+		sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("cited-reviewer-output\n")}}},
+		sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("uncited-reviewer-output\n")}}})
+	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	argsFor := func(c string) string {
+		b, _ := json.Marshal(map[string]string{"command": c})
+		return string(b)
+	}
+	var h *enginetest.Harness
+	author := []fake.Step{enginetest.Reply(authorText), enginetest.Reply(commandAllow), enginetest.Reply(commandAllow), enginetest.Reply(revisedText)}
+	r1 := []fake.Step{
+		toolStepWith(call("r1", tools.NameBash, argsFor("cited")), call("r2", tools.NameBash, argsFor("uncited"))),
+		enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+			var id string
+			for _, ev := range h.Events() {
+				calls, err := h.Store.ToolCallsByTurn(ev.TurnID, "r1")
+				if err != nil || len(calls) < 1 || calls[0].Result == nil {
+					continue
+				}
+				id = calls[0].Result.ID
+				break
+			}
+			if id == "" {
+				t.Error("the reviewer's first result was not found")
+			}
+			return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "see "+id, "r", "r")
+		}),
+		v2Verdict("1", "approve", "", "b1 withdrawn"),
+	}
+	r2 := []fake.Step{enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		return fake.VerdictApprove(req.Envelope.CandidateHash, req.Envelope.AttemptID)
+	}), v2Verdict("1", "approve", "")}
+	roster := strings.Replace(strings.Replace(reviewRoster("author", "r1", "r2"), "max_rounds = 0", "max_rounds = 2", 1), `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
+referee_model = "refmodel"`, 1) + `
+[presets.execreview]
+mode = "review"
+author = "author"
+required_reviewers = ["r1", "r2"]
+tools = ["read"]
+reviewer_tools = ["read", "exec"]
+
+[tools]
+max_calls_per_turn = 30
+`
+	opts := append(refereeOpts(), enginetest.WithToolCalls("r1", transport.TriYes), enginetest.WithExec(engine.ExecOptions{
+		Backend:  be,
+		Shells:   []string{fakeShell(t, "bash")},
+		SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+		TempDir:  area,
+	}))
+	h = enginetest.New(t, roster, map[string][]fake.Step{"author": author, "r1": r1, "r2": r2}, opts...)
+	reply, err := h.Engine.Submit(toolReq("s1", "execreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+
+	// The author's calls are its first answer, the referee's decisions on the
+	// reviewer's commands, and last the revision.
+	calls := h.Adapters["author"].Calls()
+	for _, c := range calls[:len(calls)-1] {
+		if strings.Contains(messagesText(c.Request), "reviewer-output") {
+			t.Error("a reviewer's output reached the author before a block cited it")
+		}
+	}
+	second := messagesText(calls[len(calls)-1].Request)
+	if !strings.Contains(second, "cited-reviewer-output") {
+		t.Errorf("the cited bash result did not reach the author's revision request:\n%s", second)
+	}
+	if strings.Contains(second, "uncited-reviewer-output") {
+		t.Error("an uncited bash result reached the author")
+	}
+	for _, c := range h.Adapters["r2"].Calls() {
+		if strings.Contains(messagesText(c.Request), "reviewer-output") {
+			t.Error("a reviewer's bash output reached another reviewer")
+		}
 	}
 }

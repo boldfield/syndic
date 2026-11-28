@@ -455,44 +455,58 @@ func TestBashContainmentUnverifiedRetainsDirectories(t *testing.T) {
 	}
 }
 
-// In one tool step carrying a bash call and then a web_search whose query
-// contains 16 bytes of that command's output, the search is refused by the
-// canary: the output was added when the result was recorded.
-func TestBashOutputCanaryRefusesLaterCallInSameStep(t *testing.T) {
-	area := t.TempDir()
-	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
-	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("zq-output-0123456789abcdef-qz\n")}}})
-	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+// A web_fetch whose URL contains 16 bytes of an earlier command's output is
+// refused by the canary, whether the command ran in an earlier step or in the
+// same tool step before the fetch: the output was added when the result was
+// recorded.
+func TestBashOutputCanaryRefusesWebFetch(t *testing.T) {
+	const output = "zq-output-0123456789abcdef-qz\n"
 	bashArgs, _ := json.Marshal(map[string]string{"command": "make-output"})
-	author := []fake.Step{
-		toolStepWith(call("b1", tools.NameBash, string(bashArgs)), searchCall("s1", "output-0123456789abcdef")),
-		enginetest.Reply(commandAllow),
-		enginetest.Reply("final answer"),
-	}
-	roster := searchRoster(searchTable + `
+	leak := "https://" + fetchHost + "/?q=output-0123456789abcdef"
+	for name, steps := range map[string][]fake.Step{
+		"same step": {
+			toolStepWith(call("b1", tools.NameBash, string(bashArgs)), fetchCall("f1", leak)),
+			enginetest.Reply(commandAllow),
+			enginetest.Reply("final answer"),
+		},
+		"later step": {
+			toolStepWith(call("b1", tools.NameBash, string(bashArgs))),
+			enginetest.Reply(commandAllow),
+			toolStepWith(fetchCall("f1", leak)),
+			enginetest.Reply("final answer"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			area := t.TempDir()
+			scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
+			scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(output)}}})
+			be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+			roster := searchRoster(`
 [presets.execweb]
 mode = "solo"
 author = "author"
 required_reviewers = []
 tools = ["read", "exec", "web"]
 `)
-	sh := newSearchHarness(t, roster, map[string][]fake.Step{"author": author}, enginetest.WithExec(engine.ExecOptions{
-		Backend:  be,
-		Shells:   []string{fakeShell(t, "bash")},
-		SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
-		TempDir:  area,
-	}))
-	reply, err := sh.Engine.Submit(toolReq("s1", "execweb", workspaceDir(t)))
-	if err != nil {
-		t.Fatal(err)
+			sh := newFetchHarness(t, roster, map[string][]fake.Step{"author": steps}, okPage, enginetest.WithExec(engine.ExecOptions{
+				Backend:  be,
+				Shells:   []string{fakeShell(t, "bash")},
+				SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+				TempDir:  area,
+			}))
+			reply, err := sh.Engine.Submit(toolReq("s1", "execweb", workspaceDir(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+			calls := toolCalls(t, sh.Harness, reply.TurnID)
+			wantCalls(t, calls, [2]string{journal.ToolCallExecuted, ""}, [2]string{journal.ToolCallError, tools.ErrCodeRefused})
+			if text := resultText(t, sh, calls[1]); !strings.Contains(text, tools.RuleCanary) {
+				t.Fatalf("refusal text %q, want the canary rule named", text)
+			}
+			if lookups, dials := sh.net.counts(); lookups != 0 || dials != 0 {
+				t.Fatalf("lookups %d dials %d, want nothing sent", lookups, dials)
+			}
+		})
 	}
-	wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
-	calls := toolCalls(t, sh.Harness, reply.TurnID)
-	wantCalls(t, calls, [2]string{journal.ToolCallExecuted, ""}, [2]string{journal.ToolCallError, tools.ErrCodeRefused})
-	text, err := sh.Store.Content(calls[1].Result.ResultSHA256)
-	if err != nil || !strings.Contains(string(text), tools.RuleCanary) {
-		t.Fatalf("refusal text %q err %v, want the canary rule named", text, err)
-	}
-	// The one referee attempt is the command's; the query sent nothing.
-	sh.wantRefereeOnly(t, reply.TurnID)
 }

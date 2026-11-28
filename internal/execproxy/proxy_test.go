@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/boldfield/syndic/internal/tools"
 	"io"
 	"net"
 	"net/http"
@@ -409,6 +410,13 @@ func TestPlainHTTPCarryingCommandOutputNotInspected(t *testing.T) {
 	}
 	defer func() { _ = c.Close() }()
 	out := "0123456789abcdef0123456789abcdef"
+	// The same bytes in the turn's canary make a web call refuse; the proxy
+	// has no such check and relays them.
+	s := tools.NewURLScreener(10)
+	s.AddBytes(tools.RouteSnapshotRead, []byte(out))
+	if v := s.Screen("https://api.example.com/" + out); v.Allowed {
+		t.Fatalf("the canary did not refuse the bytes: %+v", v)
+	}
 	_, _ = fmt.Fprintf(c, "GET http://api.example.com/%s HTTP/1.1\r\nHost: api.example.com\r\n%s\r\n", out, auth(e.p.Credential()))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
