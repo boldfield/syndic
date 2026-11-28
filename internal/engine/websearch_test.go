@@ -343,7 +343,7 @@ func tableContains(t *testing.T, db *sql.DB, table, needle string) bool {
 }
 
 // Without [tools.web.search] a preset with web offers neither web_search nor
-// web_fetch (which has no effect yet): the author receives the read tools
+// web_fetch: the author receives the read tools
 // only, a web_search call is answered not_offered, and the participants
 // reply names the reason.
 func TestWebSearchNotOfferedWithoutConfiguredProvider(t *testing.T) {
@@ -358,8 +358,8 @@ func TestWebSearchNotOfferedWithoutConfiguredProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
-	if names := toolNames(requestsOf(sh.Harness, "author")[0].Tools); strings.Join(names, ",") != "read_file,list_dir,search_files" {
-		t.Fatalf("offered %v, want the read tools only", names)
+	if names := toolNames(requestsOf(sh.Harness, "author")[0].Tools); strings.Join(names, ",") != "read_file,list_dir,search_files,web_fetch" {
+		t.Fatalf("offered %v, want the read tools and web_fetch only", names)
 	}
 	wantCalls(t, toolCalls(t, sh.Harness, reply.TurnID), [2]string{journal.ToolCallError, "not_offered"})
 	sh.wantNothingSent(t, reply.TurnID)
@@ -375,16 +375,17 @@ func TestWebSearchNotOfferedWithoutSupportedProviderOrAllowedHost(t *testing.T) 
 	if got := searchOffOf(t, unsupported, "author"); got != "search_provider_unsupported:fake" {
 		t.Fatalf("search_off = %q, want search_provider_unsupported:fake", got)
 	}
-	// A web-only author is then offered nothing, and its tool step ends the
-	// turn as one from a preset without executable tools does.
+	// A web-only author is then offered web_fetch alone, and its web_search
+	// call is answered not_offered.
 	reply, err := unsupported.Engine.Submit(toolReq("s1", "webonly", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEnd(t, unsupported, reply.TurnID, engine.StateIncomplete, "tool_step:not_offered")
-	if n := len(requestsOf(unsupported, "author")[0].Tools); n != 0 {
-		t.Fatalf("web-only preset offered %d tools without a supported provider", n)
+	wantEnd(t, unsupported, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	if names := toolNames(requestsOf(unsupported, "author")[0].Tools); strings.Join(names, ",") != "web_fetch" {
+		t.Fatalf("web-only preset offered %v without a supported provider, want web_fetch alone", names)
 	}
+	wantCalls(t, toolCalls(t, unsupported, reply.TurnID), [2]string{journal.ToolCallError, "not_offered"})
 
 	offHost := newSearchHarness(t, searchRoster(searchTable+"\n[tools.web]\nallowed_hosts = [\"*.example.com\"]\n"), nil)
 	if got := searchOffOf(t, offHost.Harness, "author"); got != "search_host_refused:allowlist" {
@@ -418,8 +419,8 @@ func TestWebSearchOfferedQueryDispatchedAndJournaled(t *testing.T) {
 	if len(reqs) != 3 {
 		t.Fatalf("%d requests to the endpoint, want author, referee, author", len(reqs))
 	}
-	if names := toolNames(reqs[0].Tools); strings.Join(names, ",") != "read_file,list_dir,search_files,web_search" {
-		t.Fatalf("offered %v, want the read tools and web_search, never web_fetch", names)
+	if names := toolNames(reqs[0].Tools); strings.Join(names, ",") != "read_file,list_dir,search_files,web_fetch,web_search" {
+		t.Fatalf("offered %v, want the read tools and both web tools", names)
 	}
 	if reqs[1].Envelope.Phase != "referee" || !strings.Contains(reqs[1].Messages[len(reqs[1].Messages)-1].Content, `"web_search" "go testing"`) {
 		t.Fatalf("referee request %+v, want the search put as web_search with its query", reqs[1])
@@ -475,7 +476,7 @@ func TestWebSearchRunsWithoutWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
-	if names := toolNames(requestsOf(sh.Harness, "author")[0].Tools); strings.Join(names, ",") != "web_search" {
+	if names := toolNames(requestsOf(sh.Harness, "author")[0].Tools); strings.Join(names, ",") != "web_fetch,web_search" {
 		t.Fatalf("offered %v, want web_search alone", names)
 	}
 	wantCalls(t, toolCalls(t, sh.Harness, reply.TurnID), [2]string{journal.ToolCallExecuted, ""})
@@ -947,7 +948,7 @@ func TestWebSearchReviewerQueryDecidedByItsOwnReferee(t *testing.T) {
 	if len(reqs) != 3 {
 		t.Fatalf("%d reviewer requests, want the review, its referee and the continuation", len(reqs))
 	}
-	if names := toolNames(reqs[0].Tools); strings.Join(names, ",") != "web_search" {
+	if names := toolNames(reqs[0].Tools); strings.Join(names, ",") != "web_fetch,web_search" {
 		t.Fatalf("reviewer offered %v, want web_search alone", names)
 	}
 	if reqs[1].Envelope.Phase != "referee" || reqs[1].Envelope.Participant != "reviewer" || !strings.Contains(reqs[1].Messages[len(reqs[1].Messages)-1].Content, `"web_search" "go testing"`) {
@@ -1013,7 +1014,7 @@ func TestWebSearchReviewerQueryCarryingDiffBytesRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEnd(t, sh.Harness, reply.TurnID, engine.StateApproved, "all_approved")
-	if names := toolNames(requestsOf(sh.Harness, "reviewer")[0].Tools); strings.Join(names, ",") != "web_search" {
+	if names := toolNames(requestsOf(sh.Harness, "reviewer")[0].Tools); strings.Join(names, ",") != "web_fetch,web_search" {
 		t.Fatalf("reviewer offered %v, want web_search", names)
 	}
 	calls := reviewerCallsOf(t, sh.Harness, reply.TurnID, "reviewer")
@@ -1039,7 +1040,7 @@ func TestWebSearchReviewerWithoutWebGroupIsNotOffered(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEnd(t, sh.Harness, reply.TurnID, engine.StateApproved, "all_approved")
-	if names := toolNames(requestsOf(sh.Harness, "author")[0].Tools); strings.Join(names, ",") != "read_file,list_dir,search_files,web_search" {
+	if names := toolNames(requestsOf(sh.Harness, "author")[0].Tools); strings.Join(names, ",") != "read_file,list_dir,search_files,web_fetch,web_search" {
 		t.Fatalf("author offered %v, want the read tools and web_search", names)
 	}
 	if names := toolNames(requestsOf(sh.Harness, "reviewer")[0].Tools); strings.Join(names, ",") != "read_file,list_dir,search_files" {
