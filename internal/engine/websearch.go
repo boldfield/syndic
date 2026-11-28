@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/history"
@@ -73,7 +74,11 @@ func (e *Engine) searchOffered() bool { return e.searchOffReason() == "" }
 // groupDefs returns the definitions a role holding the given groups is
 // offered: tools.ForGroups with web_search included only when it is offered.
 // web_fetch is offered whenever the role holds the web group.
+//
+// An MCP grant names no group: the tools it grants are listed and pinned
+// per turn (mcp_offer.go), so it is left out here.
 func (e *Engine) groupDefs(groups []string) ([]transport.Tool, error) {
+	groups = slices.DeleteFunc(slices.Clone(groups), config.IsMCPGrant)
 	return tools.ForGroups(groups, e.searchOffered())
 }
 
