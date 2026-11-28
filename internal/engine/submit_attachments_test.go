@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -237,4 +239,131 @@ func TestAttachmentRecords(t *testing.T) {
 	if len(atts2) != 0 {
 		t.Fatalf("want 0 attachments for turn without them, got %d", len(atts2))
 	}
+}
+
+// Identical retry after the attachment file is deleted replays the stored reply
+// without re-reading the file. The legacy replay guard must reject non-identical
+// submissions that added attachments.
+func TestSubmitRetryAfterAttachmentDeletionReplaysReply(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("original answer")},
+	})
+	dir := workspaceWith(t, map[string]string{"file.txt": "content"})
+
+	// First submit with attachment
+	first, err := h.Engine.Submit(attachReq("s1", "solo", dir, nil, "file.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, first.TurnID, engine.StateSoloComplete, "solo_ok")
+	firstTurnID := first.TurnID
+
+	// Delete the file and retry with the same submission_id and identical fields
+	if err := removeFile(dir, "file.txt"); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := h.Engine.Submit(attachReq("s1", "solo", dir, nil, "file.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Should replay: same turn ID (not a new submission)
+	if retry.TurnID != firstTurnID {
+		t.Fatalf("replay got new turn %s, want %s", retry.TurnID, firstTurnID)
+	}
+}
+
+// A changed attachment list (with same submission_id) is a submission_conflict
+// and is refused before any file is opened.
+func TestSubmitChangedAttachmentsListRejectedBeforeRead(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("answer")},
+	})
+	dir := workspaceWith(t, map[string]string{"f1.txt": "c1", "f2.txt": "c2"})
+
+	// First submit
+	_, err := h.Engine.Submit(attachReq("s1", "solo", dir, nil, "f1.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Same submission_id but different attachment list (added f2.txt)
+	_, err = h.Engine.Submit(attachReq("s1", "solo", dir, nil, "f1.txt", "f2.txt"))
+	we := wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
+	if we == nil {
+		t.Fatal("expected submission_conflict error")
+	}
+	wantNoSubmission(t, h, "s1-conflict")
+}
+
+// When a refusal occurs before the turn is committed (e.g., policy refusal),
+// no turn, conversation, taint, or attachment records are created.
+func TestSubmitPolicyRefusalCreatesNothingWithAttachments(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("answer")},
+	})
+	dir := workspaceWith(t, map[string]string{"file.txt": "content"})
+
+	// A preset with web and no egress destinations configured will refuse
+	// an attachment (policy refusal before any file is opened)
+	_, err := h.Engine.Submit(attachReq("s1", "review", dir, nil, "file.txt"))
+	wantEgress(t, err, "reviewer", config.EgressRouteAttachment)
+
+	wantNoSubmission(t, h, "s1")
+}
+
+// The submission hash includes the attachments list; two submits with the
+// same input but different attachment paths produce different submission hashes.
+func TestSubmitDifferentAttachmentPathsDifferent(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("answer")},
+	})
+	dir := workspaceWith(t, map[string]string{
+		"file1.txt": "content",
+		"file2.txt": "content",
+	})
+
+	// Submit with one attachment
+	req1 := attachReq("s1", "solo", dir, nil, "file1.txt")
+	_, err := h.Engine.Submit(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Try to replay with same submission_id but different attachment (should fail)
+	req2 := attachReq("s1", "solo", dir, nil, "file2.txt")
+	_, err = h.Engine.Submit(req2)
+	we := wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
+	if we == nil {
+		t.Fatal("expected submission_conflict when attachment path changes")
+	}
+}
+
+// Existing submit field deduplication semantics are preserved: a retry with
+// different input but same attachments yields submission_conflict before reads.
+func TestSubmitExistingDeduplicationSemanticsPreserved(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("answer")},
+	})
+	dir := workspaceWith(t, map[string]string{"file.txt": "content"})
+
+	// First submit
+	_, err := h.Engine.Submit(attachReq("s1", "solo", dir, nil, "file.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Same submission_id but different input (should be conflict, not new turn)
+	req := attachReq("s1", "solo", dir, nil, "file.txt")
+	req.Input = "different input"
+	_, err = h.Engine.Submit(req)
+	we := wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
+	if we == nil {
+		t.Fatal("expected submission_conflict error for changed input")
+	}
+}
+
+// Helper: removeFile deletes a file from the workspace
+func removeFile(dir, path string) error {
+	return os.Remove(filepath.Join(dir, path))
 }

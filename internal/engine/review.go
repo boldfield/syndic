@@ -156,7 +156,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			Content:         []byte(res.Text),
 			Evidence:        fi.evidence,
 			ChangesHash:     fi.changesHash,
-			Attachments:     wire.AttachmentsForCandidate(attachments),
+			Attachments:     attachmentsForCandidate(attachments),
 		})
 		if err != nil {
 			return err
@@ -1027,4 +1027,21 @@ func emitCompleted(emit hub.Emit, turnID, attemptID string, res transport.Comple
 		TransportStatus: res.TransportStatus,
 		Usage:           usage,
 	})
+}
+
+// attachmentsForCandidate converts journal attachment records to candidate attachments
+// for use in building candidate identities. The input is assumed to be in path order.
+func attachmentsForCandidate(stored []journal.Attachment) []candidate.Attachment {
+	if len(stored) == 0 {
+		return nil
+	}
+	out := make([]candidate.Attachment, len(stored))
+	for i, att := range stored {
+		out[i] = candidate.Attachment{
+			Path:          att.Path,
+			ContentSHA256: att.SHA256,
+			ContentLen:    att.ByteLen,
+		}
+	}
+	return out
 }
