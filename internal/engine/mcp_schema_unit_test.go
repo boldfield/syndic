@@ -124,6 +124,50 @@ func TestMCPValidateArgumentsHugeCountBounds(t *testing.T) {
 	}
 }
 
+// A reference names only a schema position, which checkMCPSchema has checked:
+// a pointer into an annotation such as "default" or "const" names a value
+// never checked as a schema, so the tool is unoffered rather than validated
+// against it.
+func TestMCPRefIntoAnAnnotationIsUnoffered(t *testing.T) {
+	for _, s := range []string{
+		`{"type":"object","default":{"enum":5},"$ref":"#/default"}`,
+		`{"type":"object","const":{"allOf":7},"$ref":"#/const"}`,
+		`{"type":"object","default":{"properties":{"q":{"pattern":"^a$"}}},"$ref":"#/default"}`,
+		`{"type":"object","examples":[{"required":[1]}],"$ref":"#/examples/0"}`,
+		`{"type":"object","$defs":{"x":{"default":{"enum":5}}},"$ref":"#/$defs/x/default"}`,
+		`{"type":"object","properties":{"a":{"const":{"oneOf":1}}},"$ref":"#/properties/a/const"}`,
+		`{"type":"object","$ref":"#/$defs"}`,
+	} {
+		if err := checkMCPSchema(schemaDef(s)); err == nil {
+			t.Errorf("%s: supported", s)
+		}
+	}
+	for _, s := range []string{
+		`{"type":"object","properties":{"a":{"type":"string"},"b":{"$ref":"#/properties/a"}}}`,
+		`{"type":"object","items":{"not":{"type":"null"}},"properties":{"b":{"$ref":"#/items/not"}}}`,
+		`{"type":"object","additionalProperties":{"type":"integer"},"properties":{"b":{"$ref":"#/additionalProperties"}}}`,
+	} {
+		if err := checkMCPSchema(schemaDef(s)); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+}
+
+// The validator refuses, without panicking, a keyword of the wrong shape.
+func TestMCPValidatorDoesNotPanicOnAnUncheckedShape(t *testing.T) {
+	for _, s := range []string{
+		`{"type":"object","enum":5}`,
+		`{"type":"object","allOf":7}`,
+		`{"type":"object","anyOf":7}`,
+		`{"type":"object","oneOf":7}`,
+		`{"type":"object","required":[1]}`,
+	} {
+		if err := validateMCPArguments(schemaDef(s), []byte(`{"a":1}`)); err == nil {
+			t.Errorf("%s: accepted", s)
+		}
+	}
+}
+
 func TestMCPValidationIsBounded(t *testing.T) {
 	// A reference cycle exhausts the depth bound.
 	cyc := schemaDef(`{"$ref":"#/$defs/a","$defs":{"a":{"$ref":"#/$defs/a"}}}`)

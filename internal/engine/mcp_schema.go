@@ -202,7 +202,11 @@ func sortedKeys(m map[string]any) []string {
 }
 
 // resolveLocalRef follows a reference that begins with "#" as a JSON pointer
-// into the schema; nothing is fetched.
+// into the schema; nothing is fetched. The pointer may only pass through
+// schema positions (a member of "$defs" or "properties", "additionalProperties",
+// "items" or "not"), which are the positions checkMCPSchema checks: a pointer
+// into an annotation such as "default" names a value that was never checked
+// as a schema, and does not resolve.
 func resolveLocalRef(root map[string]any, ref string) (any, error) {
 	if ref != "#" && !strings.HasPrefix(ref, "#/") {
 		return nil, fmt.Errorf("unsupported reference %q", ref)
@@ -211,22 +215,37 @@ func resolveLocalRef(root map[string]any, ref string) (any, error) {
 	if ref == "#" {
 		return cur, nil
 	}
+	// atSchema reports whether cur is at a schema position; otherwise cur is
+	// the object of named schemas under "$defs" or "properties".
+	atSchema := true
 	for _, part := range strings.Split(ref[2:], "/") {
 		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
-		switch c := cur.(type) {
-		case map[string]any:
-			next, ok := c[part]
-			if !ok {
-				return nil, fmt.Errorf("reference %q does not resolve", ref)
-			}
-			cur = next
-		default:
+		c, ok := cur.(map[string]any)
+		if !ok {
 			return nil, fmt.Errorf("reference %q does not resolve", ref)
 		}
+		next, ok := c[part]
+		if !ok {
+			return nil, fmt.Errorf("reference %q does not resolve", ref)
+		}
+		if atSchema {
+			switch part {
+			case "$defs", "properties":
+				atSchema = false
+			case "additionalProperties", "items", "not":
+			default:
+				return nil, fmt.Errorf("reference %q passes through %q, which is not a schema position", ref, part)
+			}
+		} else {
+			atSchema = true
+		}
+		cur = next
 	}
-	switch cur.(type) {
-	case map[string]any, bool:
-		return cur, nil
+	if atSchema {
+		switch cur.(type) {
+		case map[string]any, bool:
+			return cur, nil
+		}
 	}
 	return nil, fmt.Errorf("reference %q does not name a schema", ref)
 }
@@ -308,8 +327,12 @@ func (v *mcpValidator) validateObject(s map[string]any, inst any, path string, d
 				return fmt.Errorf("%s: must be of type %s, got %s", path, typeText(kw), jsonKind(inst))
 			}
 		case "enum":
+			list, isList := kw.([]any)
+			if !isList {
+				return fmt.Errorf("%s: %q is not a list", path, k)
+			}
 			ok := false
-			for _, e := range kw.([]any) {
+			for _, e := range list {
 				if jsonEqual(e, inst) {
 					ok = true
 					break
@@ -323,14 +346,22 @@ func (v *mcpValidator) validateObject(s map[string]any, inst any, path string, d
 				return fmt.Errorf("%s: is not the required value", path)
 			}
 		case "allOf":
-			for _, sub := range kw.([]any) {
+			list, ok := kw.([]any)
+			if !ok {
+				return fmt.Errorf("%s: %q is not a list", path, k)
+			}
+			for _, sub := range list {
 				if err := v.validate(sub, inst, path, depth+1); err != nil {
 					return err
 				}
 			}
 		case "anyOf", "oneOf":
+			list, ok := kw.([]any)
+			if !ok {
+				return fmt.Errorf("%s: %q is not a list", path, k)
+			}
 			matched := 0
-			for _, sub := range kw.([]any) {
+			for _, sub := range list {
 				err := v.validate(sub, inst, path, depth+1)
 				if errors.Is(err, errMCPValidationBound) {
 					return err
@@ -377,7 +408,11 @@ func (v *mcpValidator) validateObject(s map[string]any, inst any, path string, d
 func (v *mcpValidator) validateMembers(s map[string]any, obj map[string]any, path string, depth int) error {
 	if list, ok := s["required"].([]any); ok {
 		for _, name := range list {
-			if _, ok := obj[name.(string)]; !ok {
+			member, isString := name.(string)
+			if !isString {
+				return fmt.Errorf("%s: \"required\" names a non-string", path)
+			}
+			if _, ok := obj[member]; !ok {
 				return fmt.Errorf("%s: missing required member %q", path, name)
 			}
 		}
