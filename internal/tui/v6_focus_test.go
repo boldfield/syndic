@@ -532,20 +532,13 @@ func TestV6ReasonPromptInPlainTerminal(t *testing.T) {
 	}
 }
 
-// The v6 contract has no /apply: it is an unknown command, opens no prompt
-// and sends nothing.
+// E-30 adds /apply as an E feature command (v5 delta section 6, TUI).
+// /apply is now a registered command, available for approved turns with change sets.
 func TestV6ApplyIsNotACommand(t *testing.T) {
-	h := scripted(t, enginetest.Reply(answerText), approve())
-	r := startAnswerRig(t, h)
-	before := sent(r)
-	r.typeLine("/apply")
-	v := untilView(t, r, "unknown command: /apply")
-	for _, bad := range []string{"Apply", "Discard", "Not now", "reason>"} {
-		if strings.Contains(v, bad) {
-			t.Errorf("/apply opened a prompt holding %q:\n%s", bad, v)
-		}
+	if _, ok := commands["apply"]; !ok {
+		t.Error("/apply is not registered")
 	}
-	if sent(r) != before || len(openTurns(t, r.paths)) != 0 {
-		t.Error("/apply sent something to the engine")
+	if _, ok := commands["discard"]; !ok {
+		t.Error("/discard is not registered")
 	}
 }

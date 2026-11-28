@@ -718,23 +718,36 @@ func cmdApply(a *App, _ []string) tea.Cmd {
 		a.refusal = "engine: not connected"
 		return nil
 	}
+
+	cs := ti.ChangeSet
+	pathCount := len(cs.Paths)
+	pendingCount := 0
+	for _, p := range cs.Paths {
+		if p.Outcome == "pending" {
+			pendingCount++
+		}
+	}
+
 	gen, cl := a.gen, a.cl
 	return func() tea.Msg {
 		reply, err := cl.Apply(context.Background(), turn)
 		if err != nil {
 			return commandMsg{gen: gen, err: err}
 		}
-		text := fmt.Sprintf("applied change set %s: state %s", ti.ChangeSet.ID, reply.State)
-		if len(reply.Paths) > 0 {
-			conflicts := 0
-			for _, p := range reply.Paths {
-				if p.Outcome == "conflict" {
-					conflicts++
-				}
+		text := fmt.Sprintf("applied change set %s: %d path(s)", cs.ID, pathCount)
+		conflicts := 0
+		applied := 0
+		for _, p := range reply.Paths {
+			switch p.Outcome {
+			case "conflict":
+				conflicts++
+			case "applied":
+				applied++
 			}
-			if conflicts > 0 {
-				text += fmt.Sprintf(" · %d path(s) in conflict", conflicts)
-			}
+		}
+		text += fmt.Sprintf(" · %d applied", applied)
+		if conflicts > 0 {
+			text += fmt.Sprintf(", %d in conflict", conflicts)
 		}
 		return commandMsg{gen: gen, text: text}
 	}

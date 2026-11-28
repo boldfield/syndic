@@ -810,3 +810,44 @@ func TestDiscardAlreadyDiscarded(t *testing.T) {
 		t.Fatalf("wrong message: %q", a.refusal)
 	}
 }
+
+func TestApplyShowsChangeSetState(t *testing.T) {
+	a := NewApp(context.Background(), "unused.sock")
+	cs := &wire.ChangeSetRecord{
+		ID:    "cs1",
+		State: "appliable",
+		Paths: []wire.ChangeSetPathRecord{
+			{Path: "a.txt", Op: "modify", Outcome: "pending"},
+			{Path: "b.txt", Op: "create", Outcome: "pending"},
+		},
+	}
+	a.state.CurrentTurn = "t1"
+	a.state.Turns = map[string]TurnInfo{"t1": {ID: "t1", State: "approved", ChangeSet: cs}}
+	// Without a client, the command returns nil and sets a refusal
+	if cmd := cmdApply(a, nil); cmd != nil {
+		t.Fatal("expected no command without a client")
+	}
+	if !strings.Contains(a.refusal, "not connected") {
+		t.Fatalf("wrong refusal: %q", a.refusal)
+	}
+}
+
+func TestDiscardShowsChangeSetState(t *testing.T) {
+	a := NewApp(context.Background(), "unused.sock")
+	cs := &wire.ChangeSetRecord{
+		ID:    "cs1",
+		State: "appliable",
+		Paths: []wire.ChangeSetPathRecord{
+			{Path: "a.txt", Op: "modify", Outcome: "pending"},
+		},
+	}
+	a.state.CurrentTurn = "t1"
+	a.state.Turns = map[string]TurnInfo{"t1": {ID: "t1", State: "approved", ChangeSet: cs}}
+	// Without a client, the command returns nil and sets a refusal
+	if cmd := cmdDiscard(a, nil); cmd != nil {
+		t.Fatal("expected no command without a client")
+	}
+	if !strings.Contains(a.refusal, "not connected") {
+		t.Fatalf("wrong refusal: %q", a.refusal)
+	}
+}

@@ -450,8 +450,10 @@ func TestV6OutcomesGoldenFrame(t *testing.T) {
 	assertGolden(t, "outcomes-100x30", v)
 }
 
-// Nothing of the E side shows: no attachment or file-list control in the
-// tab bar, commands, status line or help, and an @ word is ordinary text.
+// E-30 adds apply and discard as E features. These are now part of the active
+// protocol (v5 delta section 6, TUI). The test verifies that attachments (@ words)
+// and file-list controls remain absent; apply/discard commands are E features and
+// are now present.
 func TestV6NoEOnlyControls(t *testing.T) {
 	asciiProfile(t)
 	a := chatApp(t)
@@ -462,9 +464,9 @@ func TestV6NoEOnlyControls(t *testing.T) {
 		t.Fatalf("tab = %v before Tab, want chat", a.tab)
 	}
 	v := a.View()
-	for _, bad := range []string{"files matching", "attached ", "attach", "changes", "/apply", "Apply", "Discard"} {
+	for _, bad := range []string{"files matching", "attached ", "attach"} {
 		if strings.Contains(strings.ToLower(v), strings.ToLower(bad)) {
-			t.Errorf("view holds the E-only text %q:\n%s", bad, v)
+			t.Errorf("view holds E-attachment text %q:\n%s", bad, v)
 		}
 	}
 	if got := a.input.Value(); !strings.Contains(got, "see @int") || strings.Contains(got, "\x00") {
@@ -474,19 +476,14 @@ func TestV6NoEOnlyControls(t *testing.T) {
 		t.Error("the attached line is reserved without any attachment")
 	}
 	for _, e := range commandEntries() {
-		for _, bad := range []string{"apply", "attach", "changes", "file"} {
-			if strings.Contains(e.name, bad) || (bad != "file" && strings.Contains(strings.ToLower(e.desc), bad)) {
-				t.Errorf("/%s (%s) is an E-only command", e.name, e.desc)
-			}
+		if strings.Contains(e.name, "attach") || strings.Contains(strings.ToLower(e.desc), "attach") {
+			t.Errorf("/%s (%s) is an E-attachment command", e.name, e.desc)
 		}
-	}
-	if _, ok := commands["apply"]; ok {
-		t.Error("/apply is registered")
 	}
 	for _, tabName := range []tab{tabChat, tabTranscript, tabParticipants} {
 		a.tab = tabName
-		if bar := a.tabBar(); strings.Contains(bar, "changes") {
-			t.Errorf("tab bar holds the changes tab: %q", bar)
+		if bar := a.tabBar(); strings.Contains(bar, "attach") {
+			t.Errorf("tab bar holds attachment tab: %q", bar)
 		}
 	}
 	// Tab with the cursor in an @ word switches tabs; it attaches nothing.
