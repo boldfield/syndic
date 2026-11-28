@@ -702,3 +702,28 @@ reviewer_tools = ["web"]
 		}
 	}
 }
+
+// A deliberate preset with integrator read and reviewer web exposes the
+// proposers (the integrator proposes too), whatever the plain roles are.
+func TestParticipantsFileWebExposureDeliberate(t *testing.T) {
+	roster := refereeRoster(`
+[presets.delib]
+mode = "deliberate"
+proposers = ["author", "reviewer"]
+integrator = "author"
+tools = ["read"]
+reviewer_tools = ["web"]
+`)
+	roster = strings.Replace(roster, `tools = ["read", "web"]`, `tools = ["web"]`, 1)
+	roster = strings.ReplaceAll(roster, `eligible_roles = ["author"]`, `eligible_roles = ["author", "reviewer"]`)
+	h := enginetest.New(t, roster, map[string][]fake.Step{}, refereeOpts()...)
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range st.Participants {
+		if want := p.ID == "reviewer" || p.ID == "author"; p.WebFile != want {
+			t.Errorf("%s web_file = %v, want %v", p.ID, p.WebFile, want)
+		}
+	}
+}
