@@ -214,7 +214,7 @@ func TestMCPCallJournaledBeforeSent(t *testing.T) {
 		t.Fatalf("request %+v", rec.calls[0])
 	}
 	calls := toolCalls(t, h, turn)
-	if calls[0].Result == nil || calls[0].Result.Status != journal.ToolCallExecuted || resultText(t, h, calls[0]) != "found it" {
+	if calls[0].Result == nil || calls[0].Result.Status != journal.ToolCallExecuted || mcpResultText(t, h, calls[0]) != "found it" {
 		t.Fatalf("result %+v", calls[0].Result)
 	}
 	var after []journal.MCPCall
@@ -246,8 +246,8 @@ func TestMCPCallResultOverTheBoundIsAnError(t *testing.T) {
 	}
 	h, turn, rec := mcpCallRun(t, reply, true, `mcp_0_alpha|{"q":"a"}`)
 	calls := toolCalls(t, h, turn)
-	if got := codes(calls); got[0] != "mcp_result_too_large" || strings.Contains(resultText(t, h, calls[0]), "rrrr") {
-		t.Fatalf("codes %v, content %q", got, resultText(t, h, calls[0]))
+	if got := codes(calls); got[0] != "mcp_result_too_large" || strings.Contains(mcpResultText(t, h, calls[0]), "rrrr") {
+		t.Fatalf("codes %v, content %q", got, mcpResultText(t, h, calls[0]))
 	}
 	if rec.sent() != 1 {
 		t.Fatalf("sent %d", rec.sent())
@@ -301,13 +301,13 @@ func TestMCPCallResultIsScrubbed(t *testing.T) {
 	scrub.Add("s3cr3t-value")
 	h, turn, _ := mcpCallRunWith(t, mcpCallRoster, scrub, reply, true, `mcp_0_alpha|{"q":"a"}`)
 	calls := toolCalls(t, h, turn)
-	if strings.Contains(resultText(t, h, calls[0]), "s3cr3t") {
-		t.Fatalf("result %q", resultText(t, h, calls[0]))
+	if strings.Contains(mcpResultText(t, h, calls[0]), "s3cr3t") {
+		t.Fatalf("result %q", mcpResultText(t, h, calls[0]))
 	}
 }
 
 // resultText is the content the model received for a journaled call.
-func resultText(t *testing.T, h *enginetest.Harness, c journal.ToolCall) string {
+func mcpResultText(t *testing.T, h *enginetest.Harness, c journal.ToolCall) string {
 	t.Helper()
 	b, err := h.Store.Content(c.Result.ResultSHA256)
 	if err != nil {
