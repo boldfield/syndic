@@ -108,6 +108,11 @@ func TestSubmitReplaysPreConversationTurn(t *testing.T) {
 	req.Workspace = "/work/a"
 	_, err = h.Engine.Submit(req)
 	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
+	// A retry that adds an attachment list is a different submission too.
+	req.Workspace = ""
+	req.Attachments = []string{"added.txt"}
+	_, err = h.Engine.Submit(req)
+	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
 }
 
 func TestSubmitConversationAdoptionAndWorkspace(t *testing.T) {

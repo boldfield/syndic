@@ -143,6 +143,10 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if t.revising {
 			round = t.round + 1
 		}
+		var atts []journal.Attachment
+		if atts, err = tx.TurnAttachments(t.id); err != nil {
+			return err
+		}
 		hash, err = candidate.Hash(candidate.Identity{
 			ManifestHash:    e.manifestHash,
 			TurnID:          t.id,
@@ -152,6 +156,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			Content:         []byte(res.Text),
 			Evidence:        fi.evidence,
 			ChangesHash:     fi.changesHash,
+			Attachments:     attachmentsForCandidate(atts),
 		})
 		if err != nil {
 			return err
@@ -1022,4 +1027,14 @@ func emitCompleted(emit hub.Emit, turnID, attemptID string, res transport.Comple
 		TransportStatus: res.TransportStatus,
 		Usage:           usage,
 	})
+}
+
+// attachmentsForCandidate is the metadata of a turn's stored attachments as
+// the candidate identity binds it.
+func attachmentsForCandidate(atts []journal.Attachment) []candidate.Attachment {
+	out := make([]candidate.Attachment, len(atts))
+	for i, a := range atts {
+		out[i] = candidate.Attachment{Path: a.Path, ContentSHA256: a.SHA256, ContentLen: a.ByteLen}
+	}
+	return out
 }
