@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/history"
@@ -71,22 +72,14 @@ func (e *Engine) searchOffReason() string {
 func (e *Engine) searchOffered() bool { return e.searchOffReason() == "" }
 
 // groupDefs returns the definitions a role holding the given groups is
-// offered: tools.ForGroups with web_search included only when it is offered,
-// and without web_fetch, which has no effect in the engine yet and so must
-// not be advertised.
+// offered: tools.ForGroups with web_search included only when it is offered.
+// web_fetch is offered whenever the role holds the web group.
+//
+// An MCP grant names no group: the tools it grants are listed and pinned
+// per turn (mcp_offer.go), so it is left out here.
 func (e *Engine) groupDefs(groups []string) ([]transport.Tool, error) {
-	defs, err := tools.ForGroups(groups, e.searchOffered())
-	if err != nil {
-		return nil, err
-	}
-	out := defs[:0]
-	for _, d := range defs {
-		if d.Function.Name == tools.NameWebFetch {
-			continue
-		}
-		out = append(out, d)
-	}
-	return out, nil
+	groups = slices.DeleteFunc(slices.Clone(groups), config.IsMCPGrant)
+	return tools.ForGroups(groups, e.searchOffered())
 }
 
 // newTurnScreener returns the turn's screener: one per turn, shared by every

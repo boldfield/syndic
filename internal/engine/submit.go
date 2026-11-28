@@ -13,6 +13,7 @@ import (
 	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
@@ -26,6 +27,7 @@ type openTurn struct {
 	input           string
 	history         *history.Document // frozen at submit; no turns when none
 	contextHash     string            // hash of the frozen history; empty when none
+	attachmentBytes int               // length of the attachment block every request carries; zero for none
 	eff             config.Effective
 	attemptDeadline time.Duration
 	turnDeadline    time.Time
@@ -47,6 +49,13 @@ type openTurn struct {
 	// command's scratch directory.
 	execCalls  map[string]int
 	submitTime time.Time
+
+	// The pin file as read at submit, fixed for the turn, and what the turn
+	// offers from it; mcp is set once by prepareMCPTurn.
+	mcpPins    *mcp.Snapshot
+	mcpPinHash string
+	mcpPinErr  error
+	mcp        *mcpTurn
 
 	// Proposal-phase state of a deliberate turn, owned by Engine.mu.
 	// proposals holds each accepted proposal's text in roster order and
@@ -335,6 +344,16 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		maxRounds = *req.MaxRounds
 	}
 
+	// The pin file is read once, here, and is fixed for the turn.
+	var (
+		mcpPins    *mcp.Snapshot
+		mcpPinHash string
+		mcpPinErr  error
+	)
+	if len(mcpServerNames(e.roster)) > 0 {
+		mcpPins, mcpPinHash, mcpPinErr = readMCPPins(e.roster, e.rosterAbs)
+	}
+
 	attempt := eff.Deadlines.Attempt.Duration
 	turn := eff.Deadlines.Turn.Duration
 	turnDeadline := e.clock.Now().UTC().Add(turn)
@@ -345,6 +364,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		taintedTurns                           map[string]bool
 		screener                               *tools.URLScreener
 		rec                                    budgetRecord
+		attachments                            []journal.AttachmentContent
 	)
 	// The attachment policy needs only the roster, so it runs before the
 	// transaction and before any file is opened.
@@ -403,7 +423,8 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			return we
 		}
 		// Policy, history included, has run: only now are files opened.
-		attachments, werr, err := e.readSubmitAttachments(workspace, req.Attachments)
+		var werr *wire.Error
+		attachments, werr, err = e.readSubmitAttachments(workspace, req.Attachments)
 		if err != nil {
 			return err
 		}
@@ -412,7 +433,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		}
 		seedAttachmentCanary(screener, attachments)
 		tainted = tainted || eff.Preset.GrantsFileTools() || len(attachments) > 0
-		if rec, err = e.projectBudget(eff, req.Input, doc, maxRounds); err != nil {
+		if rec, err = e.projectBudget(eff, req.Input, doc, maxRounds, attachmentBlockBytes(attachments)); err != nil {
 			return err
 		}
 		budgetJSON, err := json.Marshal(rec)
@@ -457,6 +478,11 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		if err != nil {
 			return err
 		}
+		if mcpPinHash != "" {
+			if err := tx.SetTurnMCPPinFile(turnID, mcpPinHash); err != nil {
+				return err
+			}
+		}
 		submitted := wire.EvTurnSubmitted{
 			TurnID:          turnID,
 			SubmissionID:    req.SubmissionID,
@@ -486,6 +512,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		input:           req.Input,
 		history:         doc,
 		contextHash:     contextHash,
+		attachmentBytes: attachmentBlockBytes(attachments),
 		eff:             eff,
 		attemptDeadline: attempt,
 		turnDeadline:    turnDeadline,
@@ -498,6 +525,9 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		maxRounds:       maxRounds,
 		stopAttempt:     map[string]func() bool{},
 		pending:         map[string]time.Time{},
+		mcpPins:         mcpPins,
+		mcpPinHash:      mcpPinHash,
+		mcpPinErr:       mcpPinErr,
 	}
 	e.open = t
 	e.armTurn(t)

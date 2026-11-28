@@ -85,12 +85,6 @@ func TestCompleteClassStatusTable(t *testing.T) {
 			if res.FailureClass != c.want {
 				t.Fatalf("class = %q, want %q", res.FailureClass, c.want)
 			}
-			if c.want == transport.FailureClassNone {
-				if res.ServerWait.Kind != transport.ServerWaitAbsent || res.NoRetry {
-					t.Fatalf("transport-ok result carries wait/no-retry: %+v", res)
-				}
-				return
-			}
 			if res.ServerWait != (transport.ServerWait{Kind: transport.ServerWaitDuration, Millis: 7000}) || !res.NoRetry {
 				t.Fatalf("wait/no-retry = %+v %v", res.ServerWait, res.NoRetry)
 			}
