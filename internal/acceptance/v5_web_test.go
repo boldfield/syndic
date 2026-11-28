@@ -618,6 +618,9 @@ func TestPresend_FourthHopRefused(t *testing.T) {
 	if res.ErrorCode != tools.ErrCodeRedirectLimit {
 		t.Fatalf("result %q (%q), want %s", res.Content, res.ErrorCode, tools.ErrCodeRedirectLimit)
 	}
+	if !strings.Contains(string(res.Content), "http://pub.test/4") || !strings.Contains(string(res.Content), tools.RuleRedirectLimit) {
+		t.Fatalf("refusal %q does not name the rule and the full target URL", res.Content)
+	}
 	var want []string
 	for i := 0; i <= 3; i++ { // the fetch and three followed hops
 		want = append(want,
@@ -983,7 +986,7 @@ func TestPresend_FetchRefusalsJournaled(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	t.Cleanup(ts.Close)
-	net := &tools.SearchNetwork{
+	nw := &tools.SearchNetwork{
 		Resolver: &presendResolver{tr: &presendTrace{}, addrs: map[string][]string{host: {"93.184.216.34"}}},
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			var d net.Dialer
@@ -1014,7 +1017,7 @@ tools = ["web"]
 		},
 	}, enginetest.WithToolCalls("author", transport.TriYes),
 		enginetest.WithModelToolCalls("local", "refmodel", transport.TriYes),
-		enginetest.WithSearchNetwork(net))
+		enginetest.WithSearchNetwork(nw))
 	preset := "web"
 	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "question", Preset: &preset})
 	if err != nil {

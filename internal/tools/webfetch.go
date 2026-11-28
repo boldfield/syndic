@@ -21,6 +21,9 @@ const (
 // is refused (v5 delta section 6, pre-send check 3).
 const maxRedirectHops = 3
 
+// RuleRedirectLimit names the rule that refuses a redirect past the hop limit.
+const RuleRedirectLimit = "redirect_limit"
+
 // WebFetcher sends one screened, refereed GET. *PinnedFetcher is the
 // production implementation and owns screening, the referee, address
 // validation and pinning, so WebFetchTools adds none of them: each hop is
@@ -93,7 +96,7 @@ func (t *WebFetchTools) Fetch(ctx context.Context, rawURL string) (Result, error
 				return Result{Content: []byte(msg)}, nil
 			}
 			if hop >= maxRedirectHops {
-				return fetchError(ErrCodeRedirectLimit, "redirect limit reached: more than %d redirects", maxRedirectHops), nil
+				return fetchError(ErrCodeRedirectLimit, "fetch refused: rule %s: redirect limit reached: more than %d redirects (redirect target not fetched: %s)", RuleRedirectLimit, maxRedirectHops, next.String()), nil
 			}
 			cur = next.String()
 			continue

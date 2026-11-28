@@ -30,6 +30,17 @@ type rechecked struct {
 	err     error
 }
 
+// check is the re-check handed to the fetcher for its inner waits.
+func (r *rechecked) check() error {
+	if err := r.recheck(); err != nil {
+		if r.err == nil {
+			r.err = err
+		}
+		return err
+	}
+	return nil
+}
+
 func (r *rechecked) Fetch(ctx context.Context, rawURL string) (*http.Response, error) {
 	if err := r.recheck(); err != nil {
 		r.err = err
@@ -79,6 +90,7 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		}
 		pinned.WithNetwork(e.searchNet)
 		rc := &rechecked{f: pinned, recheck: recheck}
+		pinned.WithRecheck(rc.check)
 		ctx, cancel := e.turnContext(t)
 		defer cancel()
 		res, err = tools.NewWebFetchTools(rc, e.maxResultBytes()).Fetch(ctx, a.URL)
