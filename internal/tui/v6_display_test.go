@@ -474,14 +474,11 @@ func TestV6NoEOnlyControls(t *testing.T) {
 		t.Error("the attached line is reserved without any attachment")
 	}
 	for _, e := range commandEntries() {
-		for _, bad := range []string{"apply", "attach", "changes", "file"} {
+		for _, bad := range []string{"attach", "changes", "file"} {
 			if strings.Contains(e.name, bad) || (bad != "file" && strings.Contains(strings.ToLower(e.desc), bad)) {
 				t.Errorf("/%s (%s) is an E-only command", e.name, e.desc)
 			}
 		}
-	}
-	if _, ok := commands["apply"]; ok {
-		t.Error("/apply is registered")
 	}
 	for _, tabName := range []tab{tabChat, tabTranscript, tabParticipants} {
 		a.tab = tabName

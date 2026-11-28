@@ -800,3 +800,255 @@ func middleEdits(a, b []string) []diffEdit {
 	}
 	return out
 }
+
+// applyPrompt is the input prompt while the apply form waits for its choice.
+const applyPrompt = "apply> "
+
+// applyForm is the /apply choice form: it is bound to one turn and one change
+// set, and stands in for the tab with the frozen diff, the path list and the
+// three choices. Apply and Discard act only on the change set the form was
+// opened for, and only while the state still shows it as the turn's.
+type applyForm struct {
+	turn      string
+	changeSet string
+}
+
+// applicable reports whether the change set can still take an apply.
+func applicable(state string) bool {
+	return state == "appliable" || state == "partial" || state == "conflict"
+}
+
+// pathEffect is what an apply will do to one path, from the live base check.
+func pathEffect(p wire.ChangeSetPathRecord, bc *baseCheck, cs wire.ChangeSetRecord) string {
+	if bc == nil || !bc.done || bc.changeSet != cs.ID || bc.err != "" {
+		return "not yet checked against the workspace"
+	}
+	switch bc.paths[p.Path] {
+	case "pending":
+		return "will be written"
+	case "done":
+		return "already at its new content, skipped"
+	}
+	return "base changed, apply refused"
+}
+
+// diffsReady reports whether every path's frozen diff is rendered, so that
+// nothing is applied that the human has not been shown.
+func diffsReady(cs wire.ChangeSetRecord, cc *ContentCache) bool {
+	if cc == nil {
+		return false
+	}
+	for _, p := range cs.Paths {
+		for _, l := range pathDiffLines(p, cc) {
+			if l == "(diff loading…)" || l == "(diff not loaded)" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// applyBlock is why Apply cannot be chosen yet, or "" when it can: the change
+// set must still take an apply, its diffs must be on screen, and the base
+// check must have finished without a conflict.
+func applyBlock(ti TurnInfo, in changesInput) string {
+	cs := ti.ChangeSet
+	switch {
+	case cs == nil:
+		return "no change set"
+	case ti.State != "approved" && ti.State != "overridden":
+		return "turn is " + ti.State + ", not approved or overridden"
+	case !applicable(cs.State):
+		return "change set is " + cs.State
+	case !diffsReady(*cs, in.content):
+		return "the diff is still loading"
+	case in.check == nil || !in.check.done || in.check.changeSet != cs.ID:
+		return "the base check is still running"
+	case in.check.err != "":
+		return in.check.err
+	}
+	var conflict []string
+	for _, p := range cs.Paths {
+		if in.check.paths[p.Path] == "conflict" {
+			conflict = append(conflict, p.Path)
+		}
+	}
+	if len(conflict) > 0 {
+		return "base changed: " + strings.Join(conflict, ", ")
+	}
+	return ""
+}
+
+// applyFormLines renders the form: the candidate and change set identity, the
+// workspace, the choices, each path with its operation and what happens to it,
+// then the frozen diff of every path.
+func applyFormLines(s State, turnID string, candidateID, workspace string, in changesInput) []string {
+	ti := s.Turns[turnID]
+	cs := ti.ChangeSet
+	if cs == nil {
+		return []string{"apply: turn " + turnID + " has no change set"}
+	}
+	cand := "candidate " + orDash(candidateID)
+	if ti.CandidateHash != nil {
+		cand += " · hash " + shortHash(*ti.CandidateHash)
+	}
+	lines := []string{
+		"Apply change set " + cs.ID + " of turn " + turnID + "?",
+		cand,
+		"change set " + cs.ID + " · changes " + shortHash(cs.ChangesHash) + " · snapshot " + shortHash(cs.SnapshotHash) + " · state " + cs.State,
+		"workspace " + workspace,
+	}
+	if why := applyBlock(ti, in); why != "" {
+		lines = append(lines, "Apply is not available: "+why, "[d] Discard   [n] Not now (esc)")
+	} else {
+		lines = append(lines, "[a] Apply   [d] Discard   [n] Not now (esc)")
+	}
+	lines = append(lines, "", baseCheckLine(*cs, in.check))
+	for _, p := range cs.Paths {
+		lines = append(lines, fmt.Sprintf("  %s (%s): %s", p.Path, p.Op, pathEffect(p, in.check, *cs)))
+	}
+	for _, p := range cs.Paths {
+		lines = append(lines, "", fmt.Sprintf("%s (%s)", p.Path, p.Op))
+		lines = append(lines, pathDiffLines(p, in.content)...)
+	}
+	return lines
+}
+
+// changeResultText is a change set's state and each path's own outcome after
+// an apply or a discard, so a discard after a partial apply still names the
+// files that were changed and the ones that were not.
+func changeResultText(verb, turnID, changeSetID string, state string, paths []wire.ChangePath) string {
+	parts := make([]string, 0, len(paths))
+	for _, p := range paths {
+		parts = append(parts, p.Path+" "+outcomeText(state, p.Outcome))
+	}
+	text := fmt.Sprintf("%s change set %s of turn %s: %s", verb, changeSetID, turnID, state)
+	if len(parts) > 0 {
+		text += " (" + strings.Join(parts, "; ") + ")"
+	}
+	return text
+}
+
+// openApplyForm opens the form for the turn on screen, refusing when there
+// is nothing to apply.
+func (a *App) openApplyForm() tea.Cmd {
+	turn := a.changesTurn()
+	ti, ok := a.state.Turns[turn]
+	switch {
+	case !ok || turn == "":
+		a.refusal = "no turn to apply; nothing sent"
+		return nil
+	case ti.ChangeSet == nil:
+		a.refusal = "turn " + turn + " has no change set; nothing sent"
+		return nil
+	case a.cl == nil:
+		a.refusal = "engine: not connected"
+		return nil
+	case !applicable(ti.ChangeSet.State):
+		a.refusal = "change set " + ti.ChangeSet.ID + " is " + ti.ChangeSet.State + "; nothing to apply"
+		return nil
+	}
+	a.applyForm = &applyForm{turn: turn, changeSet: ti.ChangeSet.ID}
+	a.refusal = ""
+	a.panelRow = 0
+	a.setPrompt(applyPrompt)
+	a.refreshApplyForm()
+	return tea.Batch(a.fetchEvidenceContent(), a.checkBase(turn))
+}
+
+// workspaceDir is the workspace the engine applies in.
+func (a *App) workspaceDir() string {
+	if a.workDir != "" {
+		return a.workDir
+	}
+	wd, _ := os.Getwd()
+	return wd
+}
+
+// refreshApplyForm redraws the form from the current state, which moves as
+// diffs load and the base check finishes. A form whose change set is gone says
+// so and offers only Not now.
+func (a *App) refreshApplyForm() {
+	f := a.applyForm
+	if f == nil {
+		return
+	}
+	cs := a.state.Turns[f.turn].ChangeSet
+	if cs == nil || cs.ID != f.changeSet || a.changesTurn() != f.turn {
+		a.panel = []string{"The change set this form was opened for is no longer the one on screen.", "[n] Not now (esc); run /apply again."}
+		return
+	}
+	in := changesInput{content: a.content, check: a.baseChecks[f.turn]}
+	a.panel = applyFormLines(a.state, f.turn, a.candidateIDByTurn[f.turn], a.workspaceDir(), in)
+}
+
+// closeApplyForm takes the form down without sending anything.
+func (a *App) closeApplyForm(why string) {
+	a.applyForm = nil
+	a.panel, a.panelRow = nil, 0
+	a.setPrompt(defaultPrompt)
+	a.refusal = why
+}
+
+// applyFormKey handles a key while the form is open: a applies, d discards,
+// n and esc send nothing.
+func (a *App) applyFormKey(k string) tea.Cmd {
+	f := a.applyForm
+	if a.scrollPanel(k) {
+		return nil
+	}
+	switch k {
+	case "n", "N", "esc":
+		a.closeApplyForm("apply cancelled; nothing sent")
+	case "ctrl+c", "ctrl+d":
+		a.closeApplyForm("")
+		cmd, _ := a.detachKey(k)
+		return cmd
+	case "a", "A", "d", "D":
+		discard := k == "d" || k == "D"
+		// The choice binds to the change set now on screen, not the one the
+		// form opened on.
+		ti := a.state.Turns[f.turn]
+		cs := ti.ChangeSet
+		if cs == nil || cs.ID != f.changeSet || a.changesTurn() != f.turn {
+			a.closeApplyForm("change set changed; nothing sent")
+			return nil
+		}
+		if a.cl == nil {
+			a.closeApplyForm("engine: not connected")
+			return nil
+		}
+		if !discard {
+			if why := applyBlock(ti, changesInput{content: a.content, check: a.baseChecks[f.turn]}); why != "" {
+				a.refusal = "apply not sent: " + why
+				return nil
+			}
+		} else if !applicable(cs.State) {
+			a.closeApplyForm("change set " + cs.ID + " is " + cs.State + "; nothing to discard")
+			return nil
+		}
+		a.closeApplyForm("")
+		return a.sendApply(f.turn, cs.ID, discard)
+	}
+	return nil
+}
+
+// sendApply sends apply or discard for the turn and reports the change set's
+// state and each path's outcome.
+func (a *App) sendApply(turn, changeSet string, discard bool) tea.Cmd {
+	gen, cl := a.gen, a.cl
+	return func() tea.Msg {
+		if discard {
+			r, err := cl.Discard(context.Background(), turn)
+			if err != nil {
+				return commandMsg{gen: gen, err: err}
+			}
+			return commandMsg{gen: gen, text: changeResultText("discarded", turn, changeSet, r.State, r.Paths)}
+		}
+		r, err := cl.Apply(context.Background(), turn)
+		if err != nil {
+			return commandMsg{gen: gen, err: err}
+		}
+		return commandMsg{gen: gen, text: changeResultText("applied", turn, changeSet, r.State, r.Paths)}
+	}
+}

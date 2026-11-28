@@ -632,6 +632,10 @@ func TestRefereeWithoutUsableRecordDisablesWeb(t *testing.T) {
 		case !holdsWeb && p.WebOff != nil:
 			t.Errorf("%s web_off = %q: it holds no web tool", p.ID, *p.WebOff)
 		}
+		// The preset gives the author read and web together; nobody else.
+		if p.WebFile != holdsWeb {
+			t.Errorf("%s web_file = %v, want %v", p.ID, p.WebFile, holdsWeb)
+		}
 	}
 	// A turn's author is not offered web either.
 	run := &refereeRun{h: h}

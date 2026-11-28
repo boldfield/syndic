@@ -263,6 +263,7 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 		ws.Estimate = estimateExceeded
 	}
 	if e.participantHoldsWeb(p.ID) {
+		ws.WebFile = e.participantHoldsWebWithRead(p.ID)
 		if reason := e.webOffReason(p.Endpoint); reason != "" {
 			ws.WebOff = &reason
 		}

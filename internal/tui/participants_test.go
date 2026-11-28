@@ -1030,3 +1030,52 @@ func TestParticipantDetailShowsSearchNotOffered(t *testing.T) {
 		t.Fatalf("participant with search offered shows a reason:\n%s", other)
 	}
 }
+
+// A participant a preset gives web and read is shown with the combination's
+// policy; one whose referee has no usable record also says why web is not
+// offered; one with neither shows nothing of either.
+func TestParticipantsShowFileWebPolicyAndMissingReferee(t *testing.T) {
+	asciiProfile(t)
+	s := NewState()
+	s.Participants["author"] = ParticipantInfo{ID: "author", State: "idle", WebFile: true}
+	s.Participants["blind"] = ParticipantInfo{ID: "blind", State: "idle", WebFile: true, WebOff: "referee_unprobed:no_record"}
+	s.Participants["plain"] = ParticipantInfo{ID: "plain", State: "idle"}
+	now := time.Now()
+
+	v := renderParticipants(s, 100, 40, "author", now)
+	for _, want := range []string{
+		"web + file content: allowed for author, blind; pre-send checks + referee",
+		"  web + file content: allowed, pre-send checks + referee",
+	} {
+		if !strings.Contains(v, want) {
+			t.Errorf("author view lacks %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "not offered") {
+		t.Errorf("an author with a referee is shown web not offered:\n%s", v)
+	}
+	v = renderParticipants(s, 100, 40, "blind", now)
+	for _, want := range []string{
+		"web: not offered, referee_unprobed:no_record",
+		"web + file content: not reachable while web is not offered",
+	} {
+		if !strings.Contains(v, want) {
+			t.Errorf("blind view lacks %q:\n%s", want, v)
+		}
+	}
+	v = renderParticipants(s, 100, 40, "plain", now)
+	if strings.Contains(v[strings.Index(v, "detail:"):], "web +") {
+		t.Errorf("a participant without web shows the policy:\n%s", v)
+	}
+	if got := strings.Join(participantDetail(s, s.Participants["plain"], now), "\n"); strings.Contains(got, "web") {
+		t.Errorf("plain detail mentions web:\n%s", got)
+	}
+}
+
+// The participants status carries the combination from the wire to the view.
+func TestMergeStatusCarriesWebFile(t *testing.T) {
+	s := MergeStatus(NewState(), &wire.StatusReply{Participants: []wire.Participant{{ID: "a", WebFile: true}, {ID: "b"}}})
+	if !s.Participants["a"].WebFile || s.Participants["b"].WebFile {
+		t.Errorf("web file = %v, %v; want true, false", s.Participants["a"].WebFile, s.Participants["b"].WebFile)
+	}
+}

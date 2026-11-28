@@ -178,6 +178,22 @@ func (e *Engine) participantHoldsWeb(id string) bool {
 	return false
 }
 
+// participantHoldsWebWithRead reports whether any preset gives the participant
+// both the web and the read tools in one role. Roster validation refuses the
+// combination when tools.allow_web_with_read is false, so a participant that
+// holds it is exposed to it.
+func (e *Engine) participantHoldsWebWithRead(id string) bool {
+	for _, preset := range e.roster.Presets {
+		if preset.Author == id && slices.Contains(preset.Tools, tools.GroupWeb) && slices.Contains(preset.Tools, "read") {
+			return true
+		}
+		if slices.Contains(preset.RequiredReviewers, id) && slices.Contains(preset.ReviewerTools, tools.GroupWeb) && slices.Contains(preset.ReviewerTools, "read") {
+			return true
+		}
+	}
+	return false
+}
+
 // refereeMaxOutput is tools.referee.max_output_tokens, 64 when unset.
 func (e *Engine) refereeMaxOutput() int {
 	if e.roster != nil && e.roster.Tools != nil && e.roster.Tools.Referee != nil && e.roster.Tools.Referee.MaxOutputTokens != nil {
