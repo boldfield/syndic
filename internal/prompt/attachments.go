@@ -21,7 +21,9 @@ type AttachmentSize struct {
 // RenderAttachments returns the block a request carries after the input for
 // the attachments, in the order given: the note, then each attachment fenced
 // by delimiter and labelled with its path. It is empty for no attachments.
-// Callers pass the attachments in ascending byte order of path.
+// Callers pass the attachments in ascending byte order of path. Dispatch must
+// render a request's attachments with this function, so that the length
+// admission counts (AttachmentBlockLen) and what is sent cannot drift apart.
 func RenderAttachments(atts []Attachment, delimiter string) string {
 	if len(atts) == 0 {
 		return ""

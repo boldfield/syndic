@@ -1,12 +1,15 @@
 package engine_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/prompt"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -184,5 +187,69 @@ func TestAttachmentBudgetAdmissionStaysABound(t *testing.T) {
 	we := wantBudgetError(t, err, "context")
 	if we.Admission == nil || we.Limit == nil || *we.Admission <= *we.Limit || *we.Admission < int64(len(plain)+block) {
 		t.Fatalf("admission %+v, want at least the %d counted bytes at 1 token per byte", we, len(plain)+block)
+	}
+}
+
+// The gate that decides whether a revision round may start counts the block
+// each of that round's requests carries: a limit that admits the round for a
+// turn without the attachment refuses it for the same turn with it, ending the
+// turn budget:turn before any revision is dispatched.
+func TestAttachmentBudgetLaterRoundGate(t *testing.T) {
+	heavy := func(step fake.Step) fake.Step {
+		step.Usage = &transport.Usage{Prompt: 10000, Completion: 100}
+		return step
+	}
+	body := strings.Repeat("a", 30000)
+	dir := workspaceWith(t, map[string]string{"data.txt": body})
+	roster := func(limit int) string {
+		r := strings.Replace(egressRoster(t, "lan"), "max_rounds = 0", "max_rounds = 2", 1)
+		return withBudgets(r, "turn_max_estimated_tokens = "+strconv.Itoa(limit))
+	}
+	run := func(limit int, attached bool) (*journal.TurnRow, int, *enginetest.Harness) {
+		h := newEgressHarness(t, roster(limit), map[string][]fake.Step{
+			"author":   {heavy(enginetest.Reply(authorText)), enginetest.Reply(revisedText)},
+			"reviewer": {heavy(blockStep("b1")), v2Verdict("1", "approve", "", "b1 withdrawn")},
+		})
+		var paths []string
+		if attached {
+			paths = []string{"data.txt"}
+		}
+		reply := submitReply(t, h, attachReq("s", "review", dir, nil, paths...))
+		return waitEnded(t, h, reply.TurnID), revisionDispatches(h, reply.TurnID), h
+	}
+
+	// The submit projection covers the first round only, so a limit just above
+	// the attached turn's admits it. Raise the limit until the unattached turn
+	// gets its second round.
+	probe := newEgressHarness(t, roster(1000000), map[string][]fake.Step{
+		"author":   {heavy(enginetest.Reply(authorText)), enginetest.Reply(revisedText)},
+		"reviewer": {heavy(blockStep("b1")), v2Verdict("1", "approve", "", "b1 withdrawn")},
+	})
+	reply := submitReply(t, probe, attachReq("s", "review", dir, nil, "data.txt"))
+	first := budgetOf(t, probe, reply.TurnID).Projected
+
+	var fitsPlain int
+	for limit := first; limit < first+200000; limit += 1000 {
+		if _, revisions, _ := run(limit, false); revisions > 0 {
+			fitsPlain = limit
+			break
+		}
+	}
+	if fitsPlain == 0 {
+		t.Fatal("no limit gave the unattached turn a second round")
+	}
+
+	row, revisions, h := run(fitsPlain, true)
+	if row.TerminalState != engine.StateIncomplete || row.TerminalReason != "budget:turn" || revisions != 0 {
+		t.Fatalf("attached turn at limit %d ended %q %q with %d revisions, want incomplete budget:turn and none", fitsPlain, row.TerminalState, row.TerminalReason, revisions)
+	}
+	if n := len(h.Adapters["author"].Calls()); n != 1 {
+		t.Fatalf("author called %d times, want 1: no round-2 dispatch", n)
+	}
+
+	// With room for the block in each of the round's requests it proceeds.
+	row, revisions, _ = run(fitsPlain+4*attachBlock("data.txt", len(body)), true)
+	if revisions == 0 || row.TerminalState != engine.StateApproved {
+		t.Fatalf("attached turn with room ended %q %q with %d revisions, want approved after a revision", row.TerminalState, row.TerminalReason, revisions)
 	}
 }
