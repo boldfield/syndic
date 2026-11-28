@@ -515,9 +515,13 @@ tools = ["read", "exec", "web"]
 // A command's output joins the canary inside the transaction that records its
 // result, so no web call of another role can pass its re-check after the
 // record and be screened before the output is held. One reviewer's web_fetch
-// waits until the other reviewer's bash result has committed; that reviewer is
-// then held until the fetch has been answered, so the fetch's re-check and
-// screening both fall after the record and before the bash effect returns.
+// waits until the other reviewer's bash result is visible in the journal. The
+// runner is held as its output is about to join the canary until that fetch
+// has been answered, or for a second if the fetch never sees the result. With
+// the exposure inside the record's transaction the fetch cannot see the result
+// while the runner is held, so it is screened after the exposure and refused;
+// with the exposure after the commit the fetch would be screened in between
+// and let through.
 func TestBashOutputCanaryRefusesConcurrentFetchOfOtherRole(t *testing.T) {
 	const output = "zq-output-0123456789abcdef-qz\n"
 	bashArgs, _ := json.Marshal(map[string]string{"command": "make-output"})
@@ -536,20 +540,26 @@ tools = ["read"]
 reviewer_tools = ["read", "exec", "web"]
 `
 
-	committed := make(chan struct{})
+	var sh *searchHarness
+	seen := make(chan struct{})
 	var turnID atomic.Value
 	hook := func(turn, _, name string) {
 		if name != tools.NameWebFetch {
 			return
 		}
 		turnID.Store(turn)
-		select {
-		case <-committed:
-		case <-time.After(10 * time.Second):
-			t.Error("the bash result was never recorded")
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			calls, err := sh.Store.ToolCallsByTurn(turn, "runner")
+			if err == nil && len(calls) == 1 && calls[0].Result != nil {
+				close(seen)
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
+		t.Error("the bash result was never recorded")
 	}
-	sh := newFetchHarness(t, roster, map[string][]fake.Step{
+	sh = newFetchHarness(t, roster, map[string][]fake.Step{
 		// The author answers, then is the referee of the runner's command.
 		"author":  {enginetest.Reply(authorText), enginetest.Reply(commandAllow)},
 		"runner":  {toolStepWith(call("b1", tools.NameBash, string(bashArgs))), approveStep()},
@@ -564,15 +574,17 @@ reviewer_tools = ["read", "exec", "web"]
 			SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
 			TempDir:  area,
 		}))
-	sh.Engine.SetExecAfterResultHook(func() {
-		close(committed)
+	sh.Engine.SetExecBeforeExposeHook(func() {
+		select {
+		case <-seen:
+		case <-time.After(time.Second):
+			return
+		}
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
-			if id, ok := turnID.Load().(string); ok {
-				calls, err := sh.Store.ToolCallsByTurn(id, "fetcher")
-				if err == nil && len(calls) == 1 && calls[0].Result != nil {
-					return
-				}
+			calls, err := sh.Store.ToolCallsByTurn(turnID.Load().(string), "fetcher")
+			if err == nil && len(calls) == 1 && calls[0].Result != nil {
+				return
 			}
 			time.Sleep(5 * time.Millisecond)
 		}

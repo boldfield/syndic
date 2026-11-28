@@ -522,9 +522,12 @@ func shaOrAbsent(b []byte, create bool) string {
 // rendered output, which differ wherever U+FFFD replaced something. It runs
 // when the accepted result is recorded, before the step's next call is
 // checked, and does not wait for the result to reach a model.
-func exposeCommandOutput(t *openTurn, res *command.Result) {
+func (e *Engine) exposeCommandOutput(t *openTurn, res *command.Result) {
 	if t.screener == nil {
 		return
+	}
+	if e.execBeforeExpose != nil {
+		e.execBeforeExpose()
 	}
 	t.screener.AddBytes(tools.RouteCommandOutput, res.Kept)
 	t.screener.AddBytes(tools.RouteCommandOutput, []byte(res.Output))

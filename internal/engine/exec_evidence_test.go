@@ -32,7 +32,7 @@ func TestCommandOutputCanaryBothForms(t *testing.T) {
 			t.Fatalf("%s: refused before the output was recorded", name)
 		}
 		s = tools.NewURLScreener(10)
-		exposeCommandOutput(&openTurn{screener: s}, res)
+		(&Engine{}).exposeCommandOutput(&openTurn{screener: s}, res)
 		verdict := s.Screen("https://example.com/?q=" + v)
 		if verdict.Allowed || verdict.Rule != tools.RuleCanary {
 			t.Errorf("%s: verdict %+v, want refused by the canary", name, verdict)

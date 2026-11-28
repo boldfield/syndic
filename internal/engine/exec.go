@@ -350,14 +350,11 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 		// Inside the transaction: the store lock is held, so a web call of
 		// another role cannot pass its journal recheck and be screened
 		// between the result being recorded and the output joining the canary.
-		exposeCommandOutput(t, res)
+		e.exposeCommandOutput(t, res)
 		return nil
 	})
 	if err != nil {
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
-	}
-	if e.execAfterResult != nil {
-		e.execAfterResult()
 	}
 	return tools.Result{Content: content}, nil
 }

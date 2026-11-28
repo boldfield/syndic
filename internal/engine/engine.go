@@ -238,9 +238,9 @@ type Engine struct {
 	// and before its command is run.
 	execBeforeRun func()
 
-	// execAfterResult, when set by a test, runs after a bash call's result
-	// transaction has committed and before the effect returns.
-	execAfterResult func()
+	// execBeforeExpose, when set by a test, runs as a bash call's output is
+	// about to join the turn's canary, before it is added.
+	execBeforeExpose func()
 
 	// payloadHook lets tests replace an event payload (for example with one
 	// that cannot be marshalled) to make a transaction fail after its row
