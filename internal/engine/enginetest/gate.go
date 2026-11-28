@@ -58,6 +58,10 @@ func (a *gatedAdapter) Usage(ctx context.Context) (*transport.Usage, error) {
 	return a.inner.Usage(ctx)
 }
 
+func (a *gatedAdapter) CheckModels(ctx context.Context) (transport.ModelsCheck, error) {
+	return a.inner.CheckModels(ctx)
+}
+
 // inert is what a call on a crashed engine's adapter does: it never answers,
 // so the dead engine writes nothing, until its own context ends.
 func (a *gatedAdapter) inert(ctx context.Context) (transport.CompleteResult, error) {

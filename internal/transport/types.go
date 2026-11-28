@@ -180,8 +180,9 @@ type CompleteResult struct {
 	ToolCalls       []ToolCall
 	Usage           *Usage
 	TransportStatus string
-	// FailureClass, ServerWait and NoRetry are set by the adapter on every
-	// failed send, a Go error included.
+	// FailureClass is set by the adapter on every failed send, a Go error
+	// included. ServerWait and NoRetry are read from every response received,
+	// a transport-ok one included.
 	FailureClass FailureClass
 	ServerWait   ServerWait
 	NoRetry      bool
@@ -280,6 +281,26 @@ type ProbeResponse struct {
 	NoRetry      bool
 }
 
+// ModelsCheck is the result of one health check: a GET on the endpoint's
+// models route (v10 delta section 4, "Recovery").
+type ModelsCheck struct {
+	// Status is the HTTP status of the response; 0 when none was received.
+	Status int
+	// FailureClass, ServerWait and NoRetry are read as for any response.
+	FailureClass FailureClass
+	ServerWait   ServerWait
+	NoRetry      bool
+	// OK is true when the response was a 2xx.
+	OK bool
+	// Usable is false when the route answered 404, 405 or 501: the endpoint
+	// then has no usable check.
+	Usable bool
+	// Listed is true when a 2xx body was read whole within the bound, parsed
+	// as a model list and showed no further page; Models is then that list.
+	Listed bool
+	Models []string
+}
+
 // Adapter is the interface that every participant route implements.
 type Adapter interface {
 	// Probe returns the capability record for the endpoint and model.
@@ -297,4 +318,10 @@ type Adapter interface {
 
 	// Usage returns the usage for the endpoint, or ErrUsageUnavailable when not available.
 	Usage(ctx context.Context) (*Usage, error)
+
+	// CheckModels sends one GET to the endpoint's models route with its
+	// credential, as a health check. It is not inference and writes no
+	// evidence. It returns a Go error only for a check it refuses to send;
+	// every other outcome is a ModelsCheck with its class.
+	CheckModels(ctx context.Context) (ModelsCheck, error)
 }

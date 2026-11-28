@@ -26,6 +26,7 @@ type openTurn struct {
 	input           string
 	history         *history.Document // frozen at submit; no turns when none
 	contextHash     string            // hash of the frozen history; empty when none
+	attachmentBytes int               // length of the attachment block every request carries; zero for none
 	eff             config.Effective
 	attemptDeadline time.Duration
 	turnDeadline    time.Time
@@ -345,6 +346,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		taintedTurns                           map[string]bool
 		screener                               *tools.URLScreener
 		rec                                    budgetRecord
+		attachments                            []journal.AttachmentContent
 	)
 	// The attachment policy needs only the roster, so it runs before the
 	// transaction and before any file is opened.
@@ -403,7 +405,8 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			return we
 		}
 		// Policy, history included, has run: only now are files opened.
-		attachments, werr, err := e.readSubmitAttachments(workspace, req.Attachments)
+		var werr *wire.Error
+		attachments, werr, err = e.readSubmitAttachments(workspace, req.Attachments)
 		if err != nil {
 			return err
 		}
@@ -412,7 +415,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		}
 		seedAttachmentCanary(screener, attachments)
 		tainted = tainted || eff.Preset.GrantsFileTools() || len(attachments) > 0
-		if rec, err = e.projectBudget(eff, req.Input, doc, maxRounds); err != nil {
+		if rec, err = e.projectBudget(eff, req.Input, doc, maxRounds, attachmentBlockBytes(attachments)); err != nil {
 			return err
 		}
 		budgetJSON, err := json.Marshal(rec)
@@ -486,6 +489,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		input:           req.Input,
 		history:         doc,
 		contextHash:     contextHash,
+		attachmentBytes: attachmentBlockBytes(attachments),
 		eff:             eff,
 		attemptDeadline: attempt,
 		turnDeadline:    turnDeadline,

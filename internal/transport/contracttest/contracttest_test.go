@@ -188,6 +188,10 @@ func (a *stubAdapter) Usage(ctx context.Context) (*transport.Usage, error) {
 	return nil, transport.ErrUsageUnavailable
 }
 
+func (a *stubAdapter) CheckModels(ctx context.Context) (transport.ModelsCheck, error) {
+	return transport.ModelsCheck{}, transport.ErrNotImplemented
+}
+
 // stubBackend provides stub fixtures for contract testing.
 type stubBackend struct{}
 

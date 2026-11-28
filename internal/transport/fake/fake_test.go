@@ -2203,3 +2203,43 @@ func TestFakeProbeAfterResponseRefusal(t *testing.T) {
 		t.Errorf("sent %v, want only models", steps)
 	}
 }
+
+func TestCheckModelsScriptedAndCounted(t *testing.T) {
+	boom := errors.New("boom")
+	a := New(nil, Options{ModelsChecks: []ModelsCheckStep{
+		{Result: transport.ModelsCheck{Status: 429, Usable: true, ServerWait: transport.ServerWait{Kind: transport.ServerWaitDuration, Millis: 7000}}},
+		{Result: transport.ModelsCheck{Status: 200, OK: true, Usable: true, Listed: true, Models: []string{"m"}}},
+		{Result: transport.ModelsCheck{Status: 404}, Err: boom},
+	}})
+	first, err := a.CheckModels(context.Background())
+	if err != nil || first.FailureClass != transport.FailureClassThrottled || first.ServerWait.Millis != 7000 {
+		t.Fatalf("first = %+v, %v", first, err)
+	}
+	second, err := a.CheckModels(context.Background())
+	if err != nil || !second.Listed || len(second.Models) != 1 || second.Models[0] != "m" || second.FailureClass != transport.FailureClassNone {
+		t.Fatalf("second = %+v, %v", second, err)
+	}
+	for i := 0; i < 2; i++ {
+		res, err := a.CheckModels(context.Background())
+		if !errors.Is(err, boom) || res.FailureClass != transport.FailureClassRejectedConfig || res.Usable {
+			t.Fatalf("call %d past the end = %+v, %v", i+3, res, err)
+		}
+	}
+	if n := a.ModelsCheckCalls(); n != 4 {
+		t.Fatalf("calls = %d, want 4", n)
+	}
+	if len(a.Calls()) != 0 {
+		t.Fatal("a check was counted as a completion")
+	}
+}
+
+func TestCheckModelsUnscriptedPasses(t *testing.T) {
+	a := New(nil, Options{})
+	res, err := a.CheckModels(context.Background())
+	if err != nil || !res.OK || !res.Usable || res.Status != 200 || res.FailureClass != transport.FailureClassNone {
+		t.Fatalf("check = %+v, %v", res, err)
+	}
+	if a.ModelsCheckCalls() != 1 {
+		t.Fatalf("calls = %d", a.ModelsCheckCalls())
+	}
+}
