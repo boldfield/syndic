@@ -143,6 +143,10 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if t.revising {
 			round = t.round + 1
 		}
+		attachments, err := tx.TurnAttachments(t.id)
+		if err != nil {
+			return err
+		}
 		hash, err = candidate.Hash(candidate.Identity{
 			ManifestHash:    e.manifestHash,
 			TurnID:          t.id,
@@ -152,6 +156,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			Content:         []byte(res.Text),
 			Evidence:        fi.evidence,
 			ChangesHash:     fi.changesHash,
+			Attachments:     wire.AttachmentsForCandidate(attachments),
 		})
 		if err != nil {
 			return err

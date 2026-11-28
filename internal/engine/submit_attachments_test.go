@@ -209,3 +209,32 @@ func TestAttachmentSeedsCanaryBeforeFirstWebCall(t *testing.T) {
 	}
 	sh.wantNothingSent(t, reply.TurnID)
 }
+
+// Attachments of a turn are stored and retrievable with the turn's attachment
+// records; a turn with no attachments has no stored records.
+func TestAttachmentRecords(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("answer1"), enginetest.Reply("answer2")},
+	})
+	dir := workspaceWith(t, map[string]string{"file1.txt": "content1", "file2.txt": "content2"})
+
+	// Submit with attachments
+	withAtt := submitSolo(t, h, attachReq("s1", "solo", dir, nil, "file1.txt", "file2.txt"))
+	atts := attachmentsOf(t, h, withAtt.TurnID)
+	if len(atts) != 2 {
+		t.Fatalf("want 2 attachments, got %d", len(atts))
+	}
+	if atts[0].Path != "file1.txt" || string(atts[0].Content) != "content1" {
+		t.Fatalf("first attachment mismatch: %+v", atts[0])
+	}
+	if atts[1].Path != "file2.txt" || string(atts[1].Content) != "content2" {
+		t.Fatalf("second attachment mismatch: %+v", atts[1])
+	}
+
+	// Submit without attachments
+	withoutAtt := submitSolo(t, h, presetIn("s2", "solo", nil))
+	atts2 := attachmentsOf(t, h, withoutAtt.TurnID)
+	if len(atts2) != 0 {
+		t.Fatalf("want 0 attachments for turn without them, got %d", len(atts2))
+	}
+}
