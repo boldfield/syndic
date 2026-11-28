@@ -350,6 +350,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 	if err != nil {
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
 	}
+	exposeCommandOutput(t, res)
 	return tools.Result{Content: content}, nil
 }
 

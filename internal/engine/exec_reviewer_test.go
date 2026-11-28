@@ -313,3 +313,78 @@ max_calls_per_turn = 30
 		t.Fatal(err)
 	}
 }
+
+// A turn that ran with exec is file-tainted, and an author's bash result
+// reaches the reviewer verbatim with the author's other tool results while
+// the candidate hash binds it.
+func TestBashAuthorResultIsEvidenceAndTurnTainted(t *testing.T) {
+	area := t.TempDir()
+	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
+	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("author-output-marker\n")}}})
+	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	bashArgs, _ := json.Marshal(map[string]string{"command": "make-output"})
+	author := []fake.Step{
+		toolStepWith(call("b1", tools.NameBash, string(bashArgs))),
+		enginetest.Reply(commandAllow),
+		enginetest.Reply(authorText),
+	}
+	var (
+		mu       sync.Mutex
+		requests []string
+	)
+	reviewer := []fake.Step{enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		mu.Lock()
+		requests = append(requests, messagesText(req))
+		mu.Unlock()
+		return fake.VerdictApprove(req.Envelope.CandidateHash, req.Envelope.AttemptID)
+	})}
+	roster := refereeRoster(`
+[presets.execreview]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read", "exec"]
+
+[tools]
+max_calls_per_turn = 30
+`)
+	opts := append(refereeOpts(), enginetest.WithExec(engine.ExecOptions{
+		Backend:  be,
+		Shells:   []string{fakeShell(t, "bash")},
+		SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+		TempDir:  area,
+	}))
+	h := enginetest.New(t, roster, map[string][]fake.Step{"author": author, "reviewer": reviewer}, opts...)
+	reply, err := h.Engine.Submit(toolReq("s1", "execreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+
+	calls, err := h.Store.ToolCallsByTurn(reply.TurnID, "author")
+	if err != nil || len(calls) != 1 || calls[0].Result == nil {
+		t.Fatalf("author calls %+v, err %v", calls, err)
+	}
+	result, err := h.Store.Content(calls[0].Result.ResultSHA256)
+	if err != nil || !strings.Contains(string(result), "author-output-marker") {
+		t.Fatalf("recorded result %q, err %v", result, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) == 0 {
+		t.Fatal("the reviewer was not called")
+	}
+	for i, msg := range requests {
+		if got := fenced(t, msg, "AUTHOR EVIDENCE"); !strings.Contains(got, string(result)) {
+			t.Errorf("request %d evidence lacks the bash result verbatim:\n%s", i, got)
+		}
+	}
+
+	turn, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !turn.FileTainted {
+		t.Error("a turn that ran with exec is not file-tainted")
+	}
+}

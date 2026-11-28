@@ -454,3 +454,45 @@ func TestBashContainmentUnverifiedRetainsDirectories(t *testing.T) {
 		}
 	}
 }
+
+// In one tool step carrying a bash call and then a web_search whose query
+// contains 16 bytes of that command's output, the search is refused by the
+// canary: the output was added when the result was recorded.
+func TestBashOutputCanaryRefusesLaterCallInSameStep(t *testing.T) {
+	area := t.TempDir()
+	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
+	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("zq-output-0123456789abcdef-qz\n")}}})
+	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	bashArgs, _ := json.Marshal(map[string]string{"command": "make-output"})
+	author := []fake.Step{
+		toolStepWith(call("b1", tools.NameBash, string(bashArgs)), searchCall("s1", "output-0123456789abcdef")),
+		enginetest.Reply(commandAllow),
+		enginetest.Reply("final answer"),
+	}
+	roster := searchRoster(searchTable + `
+[presets.execweb]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["read", "exec", "web"]
+`)
+	sh := newSearchHarness(t, roster, map[string][]fake.Step{"author": author}, enginetest.WithExec(engine.ExecOptions{
+		Backend:  be,
+		Shells:   []string{fakeShell(t, "bash")},
+		SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+		TempDir:  area,
+	}))
+	reply, err := sh.Engine.Submit(toolReq("s1", "execweb", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	calls := toolCalls(t, sh.Harness, reply.TurnID)
+	wantCalls(t, calls, [2]string{journal.ToolCallExecuted, ""}, [2]string{journal.ToolCallError, tools.ErrCodeRefused})
+	text, err := sh.Store.Content(calls[1].Result.ResultSHA256)
+	if err != nil || !strings.Contains(string(text), tools.RuleCanary) {
+		t.Fatalf("refusal text %q err %v, want the canary rule named", text, err)
+	}
+	// The one referee attempt is the command's; the query sent nothing.
+	sh.wantRefereeOnly(t, reply.TurnID)
+}
