@@ -37,6 +37,8 @@ var commands = map[string]commandHandler{
 	"trim":          cmdTrim,
 	"rounds":        cmdRounds,
 	"budget":        cmdBudget,
+	"apply":         cmdApply,
+	"discard":       cmdDiscard,
 }
 
 // commandHelp is one line per command, in the order /help lists them.
@@ -54,6 +56,8 @@ var commandHelp = []string{
 	"/why                      why the current or last turn ended, with the detail",
 	"/override <reason>        accept an incomplete turn's candidate, with a reason",
 	"/release <pool> [attempt] release held capacity, after a confirmation",
+	"/apply                    apply the approved change set to the workspace",
+	"/discard                  discard the change set, retaining its evidence",
 	"/drafts on|off            show or hide the author's unreviewed draft",
 	"/raw on|off               show answers unrendered (on) or as Markdown (off)",
 	"/notify on|off            ring the terminal on a live terminal event",
@@ -693,4 +697,75 @@ func whyLinesRaw(id string, tr *wire.TurnReply, notice *BudgetNotice) []string {
 		lines = append(lines, fmt.Sprintf("tokens: reserved %s, charged %s, limit %s (projected %s)", figure(b.Reserved), figure(b.Charged), figure(b.Limit), figure(b.Projected)))
 	}
 	return lines
+}
+
+func cmdApply(a *App, _ []string) tea.Cmd {
+	turn := answerTurn(a.state)
+	if turn == "" {
+		a.refusal = "no turn to apply; nothing sent"
+		return nil
+	}
+	ti, ok := a.state.Turns[turn]
+	if !ok || ti.ChangeSet == nil {
+		a.refusal = "no change set to apply"
+		return nil
+	}
+	if ti.State != "approved" && ti.State != "overridden" {
+		a.refusal = "turn " + turn + " is " + ti.State + "; not appliable"
+		return nil
+	}
+	if a.cl == nil {
+		a.refusal = "engine: not connected"
+		return nil
+	}
+	gen, cl := a.gen, a.cl
+	return func() tea.Msg {
+		reply, err := cl.Apply(context.Background(), turn)
+		if err != nil {
+			return commandMsg{gen: gen, err: err}
+		}
+		text := fmt.Sprintf("applied change set %s: state %s", ti.ChangeSet.ID, reply.State)
+		if len(reply.Paths) > 0 {
+			conflicts := 0
+			for _, p := range reply.Paths {
+				if p.Outcome == "conflict" {
+					conflicts++
+				}
+			}
+			if conflicts > 0 {
+				text += fmt.Sprintf(" · %d path(s) in conflict", conflicts)
+			}
+		}
+		return commandMsg{gen: gen, text: text}
+	}
+}
+
+func cmdDiscard(a *App, _ []string) tea.Cmd {
+	turn := answerTurn(a.state)
+	if turn == "" {
+		a.refusal = "no turn to discard; nothing sent"
+		return nil
+	}
+	ti, ok := a.state.Turns[turn]
+	if !ok || ti.ChangeSet == nil {
+		a.refusal = "no change set to discard"
+		return nil
+	}
+	if ti.ChangeSet.State == "discarded" {
+		a.refusal = "change set already discarded"
+		return nil
+	}
+	if a.cl == nil {
+		a.refusal = "engine: not connected"
+		return nil
+	}
+	gen, cl := a.gen, a.cl
+	return func() tea.Msg {
+		reply, err := cl.Discard(context.Background(), turn)
+		if err != nil {
+			return commandMsg{gen: gen, err: err}
+		}
+		text := fmt.Sprintf("discarded change set %s: state %s", ti.ChangeSet.ID, reply.State)
+		return commandMsg{gen: gen, text: text}
+	}
 }

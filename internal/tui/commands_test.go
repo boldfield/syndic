@@ -740,3 +740,73 @@ func TestFormatRefusalMembers(t *testing.T) {
 		t.Errorf("budget: %q", got)
 	}
 }
+
+func TestApplyNoTurn(t *testing.T) {
+	a := NewApp(context.Background(), "unused.sock")
+	if cmd := cmdApply(a, nil); cmd != nil {
+		t.Fatal("/apply should not send a request")
+	}
+	if !strings.Contains(a.refusal, "no turn to apply") {
+		t.Fatalf("wrong message: %q", a.refusal)
+	}
+}
+
+func TestApplyNoChangeSet(t *testing.T) {
+	a := NewApp(context.Background(), "unused.sock")
+	a.state.CurrentTurn = "t1"
+	a.state.Turns = map[string]TurnInfo{"t1": {ID: "t1", State: "approved"}}
+	if cmd := cmdApply(a, nil); cmd != nil {
+		t.Fatal("/apply should not send a request")
+	}
+	if !strings.Contains(a.refusal, "no change set to apply") {
+		t.Fatalf("wrong message: %q", a.refusal)
+	}
+}
+
+func TestApplyIncompleteState(t *testing.T) {
+	a := NewApp(context.Background(), "unused.sock")
+	cs := &wire.ChangeSetRecord{ID: "cs1", State: "appliable"}
+	a.state.CurrentTurn = "t1"
+	a.state.Turns = map[string]TurnInfo{"t1": {ID: "t1", State: "incomplete", ChangeSet: cs}}
+	if cmd := cmdApply(a, nil); cmd != nil {
+		t.Fatal("/apply should not send a request")
+	}
+	if !strings.Contains(a.refusal, "not appliable") {
+		t.Fatalf("wrong message: %q", a.refusal)
+	}
+}
+
+func TestDiscardNoTurn(t *testing.T) {
+	a := NewApp(context.Background(), "unused.sock")
+	if cmd := cmdDiscard(a, nil); cmd != nil {
+		t.Fatal("/discard should not send a request")
+	}
+	if !strings.Contains(a.refusal, "no turn to discard") {
+		t.Fatalf("wrong message: %q", a.refusal)
+	}
+}
+
+func TestDiscardNoChangeSet(t *testing.T) {
+	a := NewApp(context.Background(), "unused.sock")
+	a.state.CurrentTurn = "t1"
+	a.state.Turns = map[string]TurnInfo{"t1": {ID: "t1", State: "approved"}}
+	if cmd := cmdDiscard(a, nil); cmd != nil {
+		t.Fatal("/discard should not send a request")
+	}
+	if !strings.Contains(a.refusal, "no change set to discard") {
+		t.Fatalf("wrong message: %q", a.refusal)
+	}
+}
+
+func TestDiscardAlreadyDiscarded(t *testing.T) {
+	a := NewApp(context.Background(), "unused.sock")
+	cs := &wire.ChangeSetRecord{ID: "cs1", State: "discarded"}
+	a.state.CurrentTurn = "t1"
+	a.state.Turns = map[string]TurnInfo{"t1": {ID: "t1", State: "approved", ChangeSet: cs}}
+	if cmd := cmdDiscard(a, nil); cmd != nil {
+		t.Fatal("/discard should not send a request")
+	}
+	if !strings.Contains(a.refusal, "already discarded") {
+		t.Fatalf("wrong message: %q", a.refusal)
+	}
+}
