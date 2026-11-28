@@ -107,7 +107,7 @@ func New(c Config) *mcp.Instances {
 	if c.Gate != nil {
 		m.Gate = c.Gate
 	}
-	if c.Backend.Name() == sandbox.NoneName {
+	if c.Backend != nil && c.Backend.Name() == sandbox.NoneName {
 		m.Unconfined = sandbox.NoneNotice
 	}
 	return m

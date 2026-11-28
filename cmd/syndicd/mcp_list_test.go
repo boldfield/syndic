@@ -338,3 +338,33 @@ func TestNewMCPOptionsCancelledFirstListingDoesNotUnofferLaterOnes(t *testing.T)
 		t.Fatalf("got %+v, err %v", got, err)
 	}
 }
+
+type fixedSecrets struct{ v string }
+
+func (f fixedSecrets) Resolve(config.SecretRef) (string, error) { return f.v, nil }
+
+func TestNewMCPOptionsScrubsSecretFromListingError(t *testing.T) {
+	const secret = "reviewer-secret-value"
+	rep := mcptest.ErrorReply(-32000, secret)
+	srv := mcptest.New(mcptest.Config{List: &rep})
+	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), passingSelfTest)
+	cfg := roster.MCP.Servers["l"]
+	cfg.Env = map[string]config.SecretRef{"API_KEY": {Source: "env", Name: "API_KEY"}}
+	roster.MCP.Servers["l"] = cfg
+	opts := newMCPOptions(fixedSecrets{secret}, deps)
+	_, err := opts.List(t.Context(), "l", cfg, mcp.ListOptions{})
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestNewMCPOptionsNoBackendLeavesLocalUnoffered(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{})
+	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), passingSelfTest)
+	deps.Exec.Backend = nil
+	opts := newMCPOptions(noSecrets{}, deps)
+	_, err := opts.List(t.Context(), "l", roster.MCP.Servers["l"], mcp.ListOptions{})
+	if !errors.Is(err, mcp.ErrNotOffered) || !strings.Contains(err.Error(), mcpLocalNoBackend) {
+		t.Fatalf("err = %v", err)
+	}
+}

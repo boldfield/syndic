@@ -121,5 +121,28 @@ func (l *Lister) List(ctx context.Context, name string, cfg config.MCPServer, op
 	}
 	_ = state.Release()
 	_ = os.RemoveAll(tmp)
-	return got, err
+	return got, l.scrubErr(err)
+}
+
+// scrubbedError carries the message with secret values removed and keeps the
+// original for errors.Is and errors.As.
+type scrubbedError struct {
+	msg string
+	err error
+}
+
+func (e *scrubbedError) Error() string { return e.msg }
+func (e *scrubbedError) Unwrap() error { return e.err }
+
+// scrubErr removes the values that reached the server's environment from an
+// error that may quote what the server sent.
+func (l *Lister) scrubErr(err error) error {
+	if err == nil || l.run.Launcher == nil || l.run.Launcher.Scrub == nil {
+		return err
+	}
+	msg, n := l.run.Launcher.Scrub.Scrub(err.Error())
+	if n == 0 {
+		return err
+	}
+	return &scrubbedError{msg: msg, err: err}
 }
