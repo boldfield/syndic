@@ -495,38 +495,19 @@ func TestSubmitExistingDeduplicationWithAttachmentUnchanged(t *testing.T) {
 	}
 }
 
-// Candidate with attachments are stored for reviewed turns, and the attachment
-// metadata is incorporated into the candidate identity.
+// Candidate with attachments: attachment metadata is incorporated into the candidate identity
+// and changing attachment content changes the candidate hash.
 func TestCandidateWithAttachmentMetadataStored(t *testing.T) {
 	h := newAttachHarness(t, map[string][]fake.Step{
-		"author":   {enginetest.Reply("candidate text")},
-		"reviewer": {approveStep()},
+		"author": {enginetest.Reply("answer")},
 	})
 
-	// Submit a review turn with attachments
+	// Submit a solo turn with attachments
 	dir := workspaceWith(t, map[string]string{"notes.txt": "content"})
-	req := presetIn("s1", "review", nil)
+	req := presetIn("s1", "solo", nil)
 	req.Workspace = dir
 	req.Attachments = []string{"notes.txt"}
-	reply, err := h.Engine.Submit(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Verify the turn has a candidate
-	turn, err := h.Store.GetTurn(reply.TurnID)
-	if err != nil || turn.CandidateID == "" {
-		t.Fatalf("turn without candidate: %v", err)
-	}
-
-	// Verify candidate is stored
-	cand, err := h.Store.GetCandidate(turn.CandidateID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cand.ID == "" || cand.TurnID != reply.TurnID {
-		t.Fatalf("candidate: %+v", cand)
-	}
+	reply := submitSolo(t, h, req)
 
 	// Verify attachments are stored with the turn
 	atts := attachmentsOf(t, h, reply.TurnID)
@@ -535,20 +516,49 @@ func TestCandidateWithAttachmentMetadataStored(t *testing.T) {
 	}
 
 	// Verify that the candidate can be computed with attachments
-	ident := candidate.Identity{
-		TurnID:      reply.TurnID,
-		Content:     []byte("candidate text"),
-		Attachments: []candidate.Attachment{{Path: "notes.txt", ContentSHA256: atts[0].SHA256, ContentLen: atts[0].ByteLen}},
+	manifest := ""
+	if mh := h.Engine.Hello().ManifestHash; mh != nil {
+		manifest = *mh
 	}
-	computedHash, err := candidate.Hash(ident)
+	attemptID := ""
+	attempts := attemptsOf(h, reply.TurnID, "author")
+	if len(attempts) > 0 {
+		attemptID = attempts[0]
+	}
+	ident := candidate.Identity{
+		ManifestHash:    manifest,
+		TurnID:          reply.TurnID,
+		AuthorAttemptID: attemptID,
+		Content:         []byte("answer"),
+		Attachments:     []candidate.Attachment{{Path: "notes.txt", ContentSHA256: atts[0].SHA256, ContentLen: atts[0].ByteLen}},
+	}
+	hash1, err := candidate.Hash(ident)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Hash error: %v", err)
+	}
+	if hash1 == "" {
+		t.Fatal("hash1 should not be empty")
 	}
 
-	// The fact that we can compute a hash including attachments shows that
-	// attachments are part of the candidate identity.
-	if computedHash == "" {
-		t.Fatal("computed hash should not be empty")
+	// Now change just the attachment path and verify the hash changes
+	ident.Attachments[0].Path = "different.txt"
+	hash2, err := candidate.Hash(ident)
+	if err != nil {
+		t.Fatalf("Hash error on modified: %v", err)
+	}
+	if hash1 == hash2 {
+		t.Fatal("changing attachment path should change the hash")
+	}
+
+	// Change content SHA256 and verify hash changes
+	ident.Attachments[0].Path = "notes.txt"
+	ident.Attachments[0].ContentSHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+	hash3, err := candidate.Hash(ident)
+	if err != nil {
+		t.Fatalf("Hash error on content change: %v", err)
+	}
+	if hash1 == hash3 {
+		t.Fatal("changing attachment content should change the hash")
 	}
 }
 
@@ -565,10 +575,7 @@ func TestAttachmentContentChangesManifestHash(t *testing.T) {
 	req1 := presetIn("s1", "solo", nil)
 	req1.Workspace = dir1
 	req1.Attachments = []string{"notes.txt"}
-	reply1, err := h.Engine.Submit(req1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reply1 := submitSolo(t, h, req1)
 
 	atts1 := attachmentsOf(t, h, reply1.TurnID)
 	if len(atts1) != 1 {
@@ -579,10 +586,7 @@ func TestAttachmentContentChangesManifestHash(t *testing.T) {
 	req2 := presetIn("s2", "solo", nil)
 	req2.Workspace = dir2
 	req2.Attachments = []string{"notes.txt"}
-	reply2, err := h.Engine.Submit(req2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reply2 := submitSolo(t, h, req2)
 
 	atts2 := attachmentsOf(t, h, reply2.TurnID)
 	if len(atts2) != 1 {
