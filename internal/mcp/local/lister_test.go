@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -200,5 +201,20 @@ func TestListerTimeoutEndsInstance(t *testing.T) {
 	kinds := eventKinds(t, store)
 	if len(kinds) != 2 || kinds[1] != "mcp_instance_ended" {
 		t.Fatalf("events = %v", kinds)
+	}
+}
+
+func TestLauncherWorkspaceIsReadOnlyAndBaseUntouched(t *testing.T) {
+	base := sandbox.SystemLocations{Path: []string{"/usr/bin"}, ReadOnlyPaths: []string{"/usr", "/lib"}}
+	ln := &Launcher{Servers: map[string]config.MCPServer{"srv": stdioServer()}, Path: "/usr/bin", System: base}
+	got, err := ln.Launch(mcp.InstanceRequest{InstanceRecord: mcp.InstanceRecord{Server: "srv", Kind: mcp.ListingInstance, StateDir: "/st", TempDir: "/tmp/x", WorkspaceDir: "/ws"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(got.Spec.System.ReadOnlyPaths, "/ws") || !slices.Contains(got.Spec.System.ReadOnlyPaths, "/usr") {
+		t.Fatalf("read-only = %v", got.Spec.System.ReadOnlyPaths)
+	}
+	if len(base.ReadOnlyPaths) != 2 || slices.Contains(ln.System.ReadOnlyPaths, "/ws") {
+		t.Fatalf("base mutated: %v", ln.System.ReadOnlyPaths)
 	}
 }

@@ -319,3 +319,22 @@ func TestNewMCPOptionsLocalServerUnoffered(t *testing.T) {
 		})
 	}
 }
+
+func TestNewMCPOptionsCancelledFirstListingDoesNotUnofferLaterOnes(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("echo", "d")}})
+	ctxAware := func(ctx context.Context, _ sandbox.Backend, _ sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+		if ctx.Err() != nil {
+			return sandbox.SelfTestResult{Checks: []sandbox.CheckResult{{Check: sandbox.CheckReadState, Ran: true, Detail: "cancelled"}}}
+		}
+		return sandbox.SelfTestResult{}
+	}
+	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), ctxAware)
+	opts := newMCPOptions(noSecrets{}, deps)
+	dead, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _ = opts.List(dead, "l", roster.MCP.Servers["l"], mcp.ListOptions{})
+	got, err := opts.List(t.Context(), "l", roster.MCP.Servers["l"], mcp.ListOptions{})
+	if err != nil || len(got.Listing.Tools) != 1 {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+}

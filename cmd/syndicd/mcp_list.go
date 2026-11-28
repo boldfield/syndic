@@ -33,6 +33,9 @@ const (
 	mcpLocalSelfTest    = "server_self_test_failed"
 )
 
+// mcpSelfTestTimeout bounds the run-wide server self-test.
+const mcpSelfTestTimeout = 2 * time.Minute
+
 // localDeps is what the local lister needs that exists only once the engine
 // does. The daemon fills it before the engine starts.
 type localDeps struct {
@@ -82,17 +85,34 @@ type localLister struct {
 	secrets config.SecretResolver
 	deps    *localDeps
 
-	once sync.Once
-	l    *local.Lister
-	err  error
+	mu sync.Mutex
+	l  *local.Lister
 }
 
 func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
-	l.once.Do(func() { l.l, l.err = l.build(ctx) })
-	if l.err != nil {
-		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, l.err)
+	lister, err := l.get()
+	if err != nil {
+		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
 	}
-	return l.l.List(ctx, name, cfg, opts)
+	return lister.List(ctx, name, cfg, opts)
+}
+
+// get returns the run's lister, building it on first use. The build, with its
+// self-test, runs under a context of its own, so a listing that is cancelled
+// or times out cannot fail it; only a completed build is kept, so a transient
+// error is retried by the next listing.
+func (l *localLister) get() (*local.Lister, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.l != nil {
+		return l.l, nil
+	}
+	built, err := l.build(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	l.l = built
+	return built, nil
 }
 
 func (l *localLister) build(ctx context.Context) (*local.Lister, error) {
@@ -158,7 +178,9 @@ func (l *localLister) build(ctx context.Context) (*local.Lister, error) {
 		if run == nil {
 			run = sandbox.RunServersAtStart
 		}
-		res := run(ctx, backend, sandbox.ServerSelfTestConfig{SelfTestConfig: cfg})
+		stCtx, cancel := context.WithTimeout(ctx, mcpSelfTestTimeout)
+		res := run(stCtx, backend, sandbox.ServerSelfTestConfig{SelfTestConfig: cfg})
+		cancel()
 		if !res.Passed() {
 			var names []string
 			for _, c := range res.Failed() {
