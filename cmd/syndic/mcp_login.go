@@ -18,8 +18,16 @@ const loginTimeout = 10 * time.Minute
 
 // cmdMCP runs `syndic mcp <verb>`.
 func cmdMCP(args []string) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "inspect":
+			return cmdMCPInspect(args[1:])
+		case "pin":
+			return cmdMCPPin(args[1:])
+		}
+	}
 	if len(args) == 0 || args[0] != "login" {
-		fmt.Fprintln(os.Stderr, "usage: syndic mcp login [options] <server>")
+		fmt.Fprintln(os.Stderr, "usage: syndic mcp inspect|pin|login [options] <server>")
 		return 2
 	}
 	fs := flag.NewFlagSet("mcp login", flag.ContinueOnError)
