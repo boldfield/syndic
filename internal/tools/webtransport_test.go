@@ -254,3 +254,34 @@ func TestDialFallsThroughValidatedAddresses(t *testing.T) {
 		t.Fatalf("dials %v", g.dials)
 	}
 }
+
+func TestRecheckAtEachWaitSendsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failAt    int // the 1-based re-check that fails
+		wantHosts int
+	}{
+		{"after-referee", 1, 0},
+		{"after-resolution", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newPinRig(t, "", map[string][]string{"ok.test": {"93.184.216.34"}})
+			stop := errors.New("step ended")
+			n := 0
+			g.f.WithRecheck(func() error {
+				n++
+				if n == tc.failAt {
+					return stop
+				}
+				return nil
+			})
+			_, err := g.f.Fetch(context.Background(), "http://ok.test/")
+			if !errors.Is(err, stop) {
+				t.Fatalf("err = %v, want the re-check error", err)
+			}
+			if len(g.res.hosts) != tc.wantHosts || len(g.dials) != 0 {
+				t.Fatalf("lookups %v dials %v", g.res.hosts, g.dials)
+			}
+		})
+	}
+}
