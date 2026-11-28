@@ -165,13 +165,13 @@ func (e *Engine) webOffReason(endpoint string) string {
 }
 
 // participantHoldsWeb reports whether any preset gives the participant the web
-// tools, as author or as a required reviewer.
+// tools in some role. Deliberate presets count their integrator, proposers and
+// reviewers through the config participant mapping. A web MCP tool does not
+// count: the referee gates only the built-in web tools, and MCP reports its own
+// unoffered tools.
 func (e *Engine) participantHoldsWeb(id string) bool {
 	for _, preset := range e.roster.Presets {
-		if preset.Author == id && slices.Contains(preset.Tools, tools.GroupWeb) {
-			return true
-		}
-		if slices.Contains(preset.RequiredReviewers, id) && slices.Contains(preset.ReviewerTools, tools.GroupWeb) {
+		if slices.Contains(preset.WebParticipants(), id) {
 			return true
 		}
 	}

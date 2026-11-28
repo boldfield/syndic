@@ -727,3 +727,47 @@ reviewer_tools = ["web"]
 		}
 	}
 }
+
+// A deliberate preset whose only tool is reviewer web gives web to every
+// proposer, the integrator included: with the referee unprobed each of them is
+// told why web is not offered, and none is exposed to web with file content.
+func TestRefereeUnprobedExplainsDeliberateWeb(t *testing.T) {
+	roster := refereeRoster(`
+[presets.delib]
+mode = "deliberate"
+proposers = ["author", "reviewer"]
+integrator = "author"
+tools = []
+reviewer_tools = ["web"]
+`)
+	roster = strings.Replace(roster, `tools = ["read", "web"]`, `tools = []`, 1)
+	roster = strings.ReplaceAll(roster, `eligible_roles = ["author"]`, `eligible_roles = ["author", "reviewer"]`)
+	h := enginetest.New(t, roster, map[string][]fake.Step{},
+		enginetest.WithToolCalls("author", transport.TriYes), enginetest.WithToolCalls("reviewer", transport.TriYes))
+	if reason := h.Engine.WebOffReason("local"); reason != "referee_unprobed:no_record" {
+		t.Fatalf("web off reason %q, want referee_unprobed:no_record", reason)
+	}
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, p := range st.Participants {
+		holdsWeb := p.ID == "author" || p.ID == "reviewer"
+		if holdsWeb {
+			seen++
+		}
+		switch {
+		case holdsWeb && (p.WebOff == nil || *p.WebOff != "referee_unprobed:no_record"):
+			t.Errorf("%s web_off = %v, want referee_unprobed:no_record", p.ID, p.WebOff)
+		case !holdsWeb && p.WebOff != nil:
+			t.Errorf("%s web_off = %q: it holds no web tool", p.ID, *p.WebOff)
+		}
+		if p.WebFile {
+			t.Errorf("%s web_file = true: no role holds read or write", p.ID)
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("saw %d of the deliberate web holders, want 2", seen)
+	}
+}
