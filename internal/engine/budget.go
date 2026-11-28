@@ -285,12 +285,14 @@ func (e *Engine) participantBudgets(eff config.Effective, ids []string) (map[str
 // first-round projection.
 //
 // Each projected author and review dispatch carries the definitions the
-// preset gives that role; a repair or delivery dispatch carries none. No tool
+// preset gives that role; a repair or delivery dispatch carries none. Every
+// author, review and repair request, in every round, also carries the
+// attachment block of attBytes bytes; a delivery does not. No tool
 // calls or results are projected: those attempts are reserved when they are
 // dispatched.
-func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.Document, maxRounds int) (budgetRecord, error) {
+func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.Document, maxRounds, attBytes int) (budgetRecord, error) {
 	if eff.Preset.Mode == config.ModeDeliberate {
-		return e.projectDeliberate(eff, input, doc)
+		return e.projectDeliberate(eff, input, doc, attBytes)
 	}
 	ids := []string{eff.Preset.Author}
 	ids = append(ids, eff.Preset.RequiredReviewers...)
@@ -311,7 +313,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 	// fits checks the recipient's admission bound and adds the request's
 	// estimate and output bound to the aggregate.
 	fits := func(pb partBudget, msgs []transport.Message, toolDefs []transport.Tool, maxOut int) error {
-		adm := pb.admission(msgs, toolDefs)
+		adm := pb.admissionPlus(msgs, toolDefs, attBytes)
 		if !budget.Fits(adm, maxOut, pb.usable()) {
 			err := budgetError(budgetContext)
 			err.Participant = strPtr(pb.id)
@@ -319,7 +321,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 			err.Limit = i64Ptr(pb.usable())
 			return err
 		}
-		total = satAdd(total, satAdd(pb.estimate(msgs, toolDefs), maxOut))
+		total = satAdd(total, satAdd(pb.estimatePlus(msgs, toolDefs, attBytes), maxOut))
 		return nil
 	}
 
@@ -387,7 +389,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 	// history. See revisionRoundCost for what a round is assumed to carry.
 	if eff.Preset.Mode != modeSolo {
 		for round := 1; round <= maxRounds; round++ {
-			cost, err := revisionRoundCost(eff, consts, defs, input, doc, round)
+			cost, err := revisionRoundCost(eff, consts, defs, input, doc, round, attBytes)
 			if err != nil {
 				return budgetRecord{}, err
 			}
@@ -452,8 +454,9 @@ func longBlockID(rv partBudget, out int, participant string, i int) string {
 // allow. A reviewer's output bound caps the block text one verdict can open,
 // and a block it does not withdraw stays open, so by round N a reviewer may
 // hold N verdicts' worth of open blocks: N blocks, each carrying one output
-// bound of text between its evidence and remedy.
-func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs roleTools, input string, doc *history.Document, round int) (int, error) {
+// bound of text between its evidence and remedy. Each of those requests also
+// carries the attachment block of attBytes bytes.
+func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs roleTools, input string, doc *history.Document, round, attBytes int) (int, error) {
 	if doc == nil {
 		doc = history.New()
 	}
@@ -476,7 +479,7 @@ func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs 
 	if err != nil {
 		return 0, err
 	}
-	total := satAdd(author.estimate(msgs, defs.author), authorOut)
+	total := satAdd(author.estimatePlus(msgs, defs.author, attBytes), authorOut)
 
 	for _, id := range eff.Preset.RequiredReviewers {
 		rv := consts[id]
@@ -504,12 +507,12 @@ func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs 
 		if err != nil {
 			return 0, err
 		}
-		total = satAdd(total, satAdd(rv.estimate(review, defs.reviewer), out))
+		total = satAdd(total, satAdd(rv.estimatePlus(review, defs.reviewer, attBytes), out))
 		repair, err := prompt.RepairRevision(in, rv.standIn(out), standInToken)
 		if err != nil {
 			return 0, err
 		}
-		total = satAdd(total, satAdd(rv.estimate(repair, nil), out))
+		total = satAdd(total, satAdd(rv.estimatePlus(repair, nil, attBytes), out))
 	}
 	return total, nil
 }
@@ -693,7 +696,7 @@ func (zeroReader) Read(p []byte) (int, error) {
 // Proposal, critique and review requests carry the definitions the preset's
 // reviewer_tools gives; integration carries those of tools; a repair or a
 // delivery carries none.
-func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *history.Document) (budgetRecord, error) {
+func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *history.Document, attBytes int) (budgetRecord, error) {
 	proposers := eff.Preset.DeliberateProposers()
 	integrator := eff.Preset.DeliberateIntegrator()
 	reviewers := eff.Preset.EffectiveRequiredReviewers()
@@ -716,8 +719,10 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 	total := 0
 	var phases []wire.PhaseEstimate
 
-	fits := func(phase string, pb partBudget, msgs []transport.Message, toolDefs []transport.Tool, maxOut int) error {
-		adm := pb.admission(msgs, toolDefs)
+	// extra is the attachment block a request of the phase carries: every
+	// phase but the deliveries.
+	fits := func(phase string, pb partBudget, msgs []transport.Message, toolDefs []transport.Tool, maxOut, extra int) error {
+		adm := pb.admissionPlus(msgs, toolDefs, extra)
 		if !budget.Fits(adm, maxOut, pb.usable()) {
 			err := budgetError(budgetContext)
 			err.Participant = strPtr(pb.id)
@@ -726,7 +731,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 			err.Limit = i64Ptr(pb.usable())
 			return err
 		}
-		est := pb.estimate(msgs, toolDefs)
+		est := pb.estimatePlus(msgs, toolDefs, extra)
 		total = satAdd(total, satAdd(est, maxOut))
 		phases = append(phases, wire.PhaseEstimate{Phase: phase, Participant: pb.id, EstimatedTokens: int64(est), MaxOutputTokens: int64(maxOut)})
 		return nil
@@ -742,7 +747,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 
 	for _, id := range proposers {
 		pb := consts[id]
-		if err := fits(phaseProposal, pb, prompt.Proposal(doc, input), defs.reviewer, pb.proposerOutput(eff)); err != nil {
+		if err := fits(phaseProposal, pb, prompt.Proposal(doc, input), defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 	}
@@ -752,7 +757,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		if err != nil {
 			return budgetRecord{}, err
 		}
-		if err := fits(phaseCritique, pb, msgs, defs.reviewer, pb.critiqueOutput(eff)); err != nil {
+		if err := fits(phaseCritique, pb, msgs, defs.reviewer, pb.critiqueOutput(eff), attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 	}
@@ -764,10 +769,10 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 	if err != nil {
 		return budgetRecord{}, err
 	}
-	if err := fits(phaseIntegration, ib, msgs, defs.author, intOut); err != nil {
+	if err := fits(phaseIntegration, ib, msgs, defs.author, intOut, attBytes); err != nil {
 		return budgetRecord{}, err
 	}
-	if err := fits(phaseIntegrationRepair, ib, prompt.IntegrationRepair(msgs, result), nil, intOut); err != nil {
+	if err := fits(phaseIntegrationRepair, ib, prompt.IntegrationRepair(msgs, result), nil, intOut, attBytes); err != nil {
 		return budgetRecord{}, err
 	}
 
@@ -796,7 +801,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		if err != nil {
 			return budgetRecord{}, err
 		}
-		if err := fits(phaseReview, rv, msgs, defs.reviewer, out); err != nil {
+		if err := fits(phaseReview, rv, msgs, defs.reviewer, out, attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 		repair, err := prompt.Repair(base, output, standInToken)
@@ -805,7 +810,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		}
 		// The repair carries the deliberate review's user message.
 		repair[1].Content = msgs[1].Content
-		if err := fits(phaseReviewRepair, rv, repair, nil, out); err != nil {
+		if err := fits(phaseReviewRepair, rv, repair, nil, out, attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 		delivery.ReviewerOutputs = append(delivery.ReviewerOutputs, prompt.ReviewerOutput{Participant: id, Output: output})
@@ -817,7 +822,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 	for _, id := range ids {
 		pb := consts[id]
 		out := pb.maxOutput(*eff.Budgets.DeliveryMaxTokens)
-		if err := fits(phaseDelivery, pb, dmsgs, nil, out); err != nil {
+		if err := fits(phaseDelivery, pb, dmsgs, nil, out, 0); err != nil {
 			return budgetRecord{}, err
 		}
 	}

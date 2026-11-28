@@ -188,16 +188,42 @@ func AdmissionTokens(msgs []transport.Message, tokensPerByteMax float64, o Overh
 // Float arguments are taken at their shortest decimal form and must be finite.
 // A result beyond the int range saturates at math.MaxInt.
 func RequestAdmissionTokens(msgs []transport.Message, tools []transport.Tool, tokensPerByteMax float64, o Overheads) int {
+	return RequestAdmissionTokensPlus(msgs, tools, 0, tokensPerByteMax, o)
+}
+
+// RequestAdmissionTokensPlus is RequestAdmissionTokens for a request whose
+// first "user" message also carries extraBytes bytes of content, such as an
+// attachment block, that are not in msgs. With no user message the extra
+// bytes form a message of their own. It adds the bytes arithmetically; the
+// content is never built.
+func RequestAdmissionTokensPlus(msgs []transport.Message, tools []transport.Tool, extraBytes int, tokensPerByteMax float64, o Overheads) int {
 	if !(tokensPerByteMax > 0) {
 		panic("tokensPerByteMax must be greater than zero")
 	}
 
 	sum := 0
-	for _, msg := range msgs {
-		sum = addSat(sum, addSat(ceilMul(messageBytes(msg), tokensPerByteMax), o.MessageTokens))
+	for i, msg := range msgs {
+		extra := 0
+		if i == extraIndex(msgs) {
+			extra = extraBytes
+		}
+		sum = addSat(sum, addSat(ceilMul(addSat(messageBytes(msg), extra), tokensPerByteMax), o.MessageTokens))
+	}
+	if extraIndex(msgs) < 0 && extraBytes > 0 {
+		sum = addSat(sum, addSat(ceilMul(extraBytes, tokensPerByteMax), o.MessageTokens))
 	}
 	sum = addSat(sum, ceilMul(toolsBytes(tools), tokensPerByteMax))
 	return addSat(sum, o.RequestTokens)
+}
+
+// extraIndex is the index of the first "user" message, or -1.
+func extraIndex(msgs []transport.Message) int {
+	for i, m := range msgs {
+		if m.Role == "user" {
+			return i
+		}
+	}
+	return -1
 }
 
 // EstimateTokens computes an estimate of token count for messages.
@@ -219,13 +245,27 @@ func EstimateTokens(msgs []transport.Message, bytesPerToken float64, o Overheads
 // Float arguments are taken at their shortest decimal form and must be finite.
 // A result beyond the int range saturates at math.MaxInt.
 func RequestEstimateTokens(msgs []transport.Message, tools []transport.Tool, bytesPerToken float64, o Overheads) int {
+	return RequestEstimateTokensPlus(msgs, tools, 0, bytesPerToken, o)
+}
+
+// RequestEstimateTokensPlus is RequestEstimateTokens for a request carrying
+// extraBytes more content in its first "user" message, as
+// RequestAdmissionTokensPlus defines.
+func RequestEstimateTokensPlus(msgs []transport.Message, tools []transport.Tool, extraBytes int, bytesPerToken float64, o Overheads) int {
 	if !(bytesPerToken > 0) {
 		panic("bytesPerToken must be greater than zero")
 	}
 
 	sum := 0
-	for _, msg := range msgs {
-		sum = addSat(sum, addSat(ceilDiv(messageBytes(msg), bytesPerToken), o.MessageTokens))
+	for i, msg := range msgs {
+		extra := 0
+		if i == extraIndex(msgs) {
+			extra = extraBytes
+		}
+		sum = addSat(sum, addSat(ceilDiv(addSat(messageBytes(msg), extra), bytesPerToken), o.MessageTokens))
+	}
+	if extraIndex(msgs) < 0 && extraBytes > 0 {
+		sum = addSat(sum, addSat(ceilDiv(extraBytes, bytesPerToken), o.MessageTokens))
 	}
 	sum = addSat(sum, ceilDiv(toolsBytes(tools), bytesPerToken))
 	return addSat(sum, o.RequestTokens)
