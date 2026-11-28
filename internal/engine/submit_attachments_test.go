@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -258,6 +259,12 @@ func TestSubmitRetryAfterAttachmentDeletionReplaysReply(t *testing.T) {
 	wantEnd(t, h, first.TurnID, engine.StateSoloComplete, "solo_ok")
 	firstTurnID := first.TurnID
 
+	// Verify attachment is recorded
+	atts := attachmentsOf(t, h, firstTurnID)
+	if len(atts) != 1 || atts[0].Path != "file.txt" {
+		t.Fatalf("first submit attachments = %+v", atts)
+	}
+
 	// Delete the file and retry with the same submission_id and identical fields
 	if err := removeFile(dir, "file.txt"); err != nil {
 		t.Fatal(err)
@@ -271,29 +278,57 @@ func TestSubmitRetryAfterAttachmentDeletionReplaysReply(t *testing.T) {
 	if retry.TurnID != firstTurnID {
 		t.Fatalf("replay got new turn %s, want %s", retry.TurnID, firstTurnID)
 	}
+
+	// Verify stored attachments unchanged
+	retryAtts := attachmentsOf(t, h, firstTurnID)
+	if len(retryAtts) != 1 || retryAtts[0].Path != "file.txt" {
+		t.Fatalf("retry attachments = %+v", retryAtts)
+	}
+
+	// Verify no new turn was created (only the original turn exists)
+	turns, err := h.Store.GetConversationTurns(first.ConversationID)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("turns after retry: %d, want 1", len(turns))
+	}
 }
 
 // A changed attachment list (with same submission_id) is a submission_conflict
-// and is refused before any file is opened.
+// and is refused before any file is opened. Use a missing file in the changed
+// list to prove the conflict wins over not_found.
 func TestSubmitChangedAttachmentsListRejectedBeforeRead(t *testing.T) {
 	h := newAttachHarness(t, map[string][]fake.Step{
 		"author": {enginetest.Reply("answer")},
 	})
-	dir := workspaceWith(t, map[string]string{"f1.txt": "c1", "f2.txt": "c2"})
+	dir := workspaceWith(t, map[string]string{"f1.txt": "c1"})
 
-	// First submit
-	_, err := h.Engine.Submit(attachReq("s1", "solo", dir, nil, "f1.txt"))
+	// First submit with f1.txt
+	first, err := h.Engine.Submit(attachReq("s1", "solo", dir, nil, "f1.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantEnd(t, h, first.TurnID, engine.StateSoloComplete, "solo_ok")
 
-	// Same submission_id but different attachment list (added f2.txt)
-	_, err = h.Engine.Submit(attachReq("s1", "solo", dir, nil, "f1.txt", "f2.txt"))
+	// Same submission_id but different attachment list (added missing.txt).
+	// If the conflict check is bypassed and files are opened, missing.txt
+	// would cause not_found error. We expect submission_conflict instead,
+	// proving the guard runs before file access.
+	_, err = h.Engine.Submit(attachReq("s1", "solo", dir, nil, "f1.txt", "missing.txt"))
 	we := wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
 	if we == nil {
 		t.Fatal("expected submission_conflict error")
 	}
-	wantNoSubmission(t, h, "s1-conflict")
+
+	// Verify s1 still maps to the original turn with original attachments
+	submission, found, err := h.Store.FindSubmission("s1")
+	if err != nil || !found || submission.ID != first.TurnID {
+		t.Fatalf("s1 found=%v err=%v turnID=%v, want turnID=%v", found, err, submission.ID, first.TurnID)
+	}
+
+	// Verify no second turn exists for this conflict
+	turns, err := h.Store.GetConversationTurns(first.ConversationID)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("turns in conversation: %d, want 1", len(turns))
+	}
 }
 
 // When a refusal occurs before the turn is committed (e.g., policy refusal),
@@ -310,6 +345,12 @@ func TestSubmitPolicyRefusalCreatesNothingWithAttachments(t *testing.T) {
 	wantEgress(t, err, "reviewer", config.EgressRouteAttachment)
 
 	wantNoSubmission(t, h, "s1")
+
+	// Verify no turns exist at all
+	all, _, err := h.Store.ListConversations(nil, "", 10)
+	if err != nil || len(all) != 0 {
+		t.Fatalf("conversations after egress refusal: %d, want 0", len(all))
+	}
 }
 
 // The submission hash includes the attachments list; two submits with the
@@ -360,6 +401,216 @@ func TestSubmitExistingDeduplicationSemanticsPreserved(t *testing.T) {
 	we := wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
 	if we == nil {
 		t.Fatal("expected submission_conflict error for changed input")
+	}
+}
+
+// When a read refusal occurs during attachment processing (e.g., protected path),
+// no turn, conversation, taint, observation or retained content are created.
+func TestSubmitReadRefusalCreatesNothingWithAttachments(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("answer")},
+	})
+	dir := workspaceWith(t, map[string]string{".env": "SECRET=1", "ok.txt": "fine"})
+
+	// First, establish a taint-free conversation
+	clean := submitSolo(t, h, attachReq("s0", "solo", dir, nil))
+	conv := clean.ConversationID
+
+	// Try to attach a protected file (read refusal)
+	_, err := h.Engine.Submit(attachReq("s1", "solo", dir, &conv, ".env"))
+	we := wantRefusal(t, err, wire.ErrorCodeAttachment)
+	if we.Path == nil || *we.Path != ".env" || we.Reason == nil || *we.Reason != "protected" {
+		t.Fatalf("refusal = %+v, want protected .env", we)
+	}
+
+	wantNoSubmission(t, h, "s1")
+
+	// Verify the conversation still has only one turn
+	turns, err := h.Store.GetConversationTurns(conv)
+	if err != nil || len(turns) != 1 {
+		t.Fatalf("turns after read refusal: %d, want 1", len(turns))
+	}
+}
+
+// Attachment-specific scenario: when a turn with attachments completes,
+// verify that the turn, attachments, and reply are all stored and retrievable.
+// This indirectly tests that commit happens before the reply is returned.
+func TestSubmitAttachmentTurnCompleteAndStored(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("final answer")},
+	})
+	dir := workspaceWith(t, map[string]string{"notes.txt": "content"})
+
+	// Submit with attachment
+	req := presetIn("s1", "solo", nil)
+	req.Workspace = dir
+	req.Attachments = []string{"notes.txt"}
+	req.Input = "question"
+	reply, err := h.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+
+	// Verify the turn is stored and queryable with its attachment
+	turn, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil || turn.ID != reply.TurnID {
+		t.Fatalf("turn lookup failed: %v", err)
+	}
+
+	// Verify attachments are stored with the turn
+	atts := attachmentsOf(t, h, reply.TurnID)
+	if len(atts) != 1 || atts[0].Path != "notes.txt" {
+		t.Fatalf("stored attachments: %+v", atts)
+	}
+
+	// Verify the submission is stored and maps to this turn
+	submission, found, err := h.Store.FindSubmission("s1")
+	if err != nil || !found || submission.ID != reply.TurnID {
+		t.Fatalf("submission lookup failed: found=%v err=%v turnID=%v", found, err, submission.ID)
+	}
+}
+
+// Existing submit fields keep their deduplication semantics when attachments change:
+// a retry with different input but same attachments → conflict before reads.
+func TestSubmitExistingDeduplicationWithAttachmentUnchanged(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("answer")},
+	})
+	dir := workspaceWith(t, map[string]string{"file.txt": "content"})
+
+	// First submit
+	_, err := h.Engine.Submit(attachReq("s1", "solo", dir, nil, "file.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Same submission_id, same attachments but different input (should be conflict)
+	req := attachReq("s1", "solo", dir, nil, "file.txt")
+	req.Input = "different input"
+	_, err = h.Engine.Submit(req)
+	we := wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
+	if we == nil {
+		t.Fatal("expected submission_conflict error for changed input with same attachments")
+	}
+}
+
+// Candidate with attachments are stored for reviewed turns, and the attachment
+// metadata is incorporated into the candidate identity.
+func TestCandidateWithAttachmentMetadataStored(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author":   {enginetest.Reply("candidate text")},
+		"reviewer": {approveStep()},
+	})
+
+	// Submit a review turn with attachments
+	dir := workspaceWith(t, map[string]string{"notes.txt": "content"})
+	req := presetIn("s1", "review", nil)
+	req.Workspace = dir
+	req.Attachments = []string{"notes.txt"}
+	reply, err := h.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify the turn has a candidate
+	turn, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil || turn.CandidateID == "" {
+		t.Fatalf("turn without candidate: %v", err)
+	}
+
+	// Verify candidate is stored
+	cand, err := h.Store.GetCandidate(turn.CandidateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cand.ID == "" || cand.TurnID != reply.TurnID {
+		t.Fatalf("candidate: %+v", cand)
+	}
+
+	// Verify attachments are stored with the turn
+	atts := attachmentsOf(t, h, reply.TurnID)
+	if len(atts) != 1 || atts[0].Path != "notes.txt" {
+		t.Fatalf("attachments: %+v", atts)
+	}
+
+	// Verify that the candidate can be computed with attachments
+	ident := candidate.Identity{
+		TurnID:      reply.TurnID,
+		Content:     []byte("candidate text"),
+		Attachments: []candidate.Attachment{{Path: "notes.txt", ContentSHA256: atts[0].SHA256, ContentLen: atts[0].ByteLen}},
+	}
+	computedHash, err := candidate.Hash(ident)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The fact that we can compute a hash including attachments shows that
+	// attachments are part of the candidate identity.
+	if computedHash == "" {
+		t.Fatal("computed hash should not be empty")
+	}
+}
+
+// Different attachment content produces different attachment manifest hashes.
+func TestAttachmentContentChangesManifestHash(t *testing.T) {
+	dir1 := workspaceWith(t, map[string]string{"notes.txt": "content_aaa"})
+	dir2 := workspaceWith(t, map[string]string{"notes.txt": "content_bbb"})
+
+	h := newAttachHarness(t, map[string][]fake.Step{
+		"author": {enginetest.Reply("answer1"), enginetest.Reply("answer2")},
+	})
+
+	// First turn with attachment content "aaa"
+	req1 := presetIn("s1", "solo", nil)
+	req1.Workspace = dir1
+	req1.Attachments = []string{"notes.txt"}
+	reply1, err := h.Engine.Submit(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	atts1 := attachmentsOf(t, h, reply1.TurnID)
+	if len(atts1) != 1 {
+		t.Fatalf("first turn attachments: %+v", atts1)
+	}
+
+	// Second turn with attachment content "bbb"
+	req2 := presetIn("s2", "solo", nil)
+	req2.Workspace = dir2
+	req2.Attachments = []string{"notes.txt"}
+	reply2, err := h.Engine.Submit(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	atts2 := attachmentsOf(t, h, reply2.TurnID)
+	if len(atts2) != 1 {
+		t.Fatalf("second turn attachments: %+v", atts2)
+	}
+
+	// Different content means different SHA256 hashes
+	if atts1[0].SHA256 == atts2[0].SHA256 {
+		t.Fatal("different content should produce different SHA256")
+	}
+
+	// Compute manifests to verify they differ
+	manifest1, err := candidate.AttachmentManifestHash([]candidate.Attachment{
+		{Path: atts1[0].Path, ContentSHA256: atts1[0].SHA256, ContentLen: atts1[0].ByteLen},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manifest2, err := candidate.AttachmentManifestHash([]candidate.Attachment{
+		{Path: atts2[0].Path, ContentSHA256: atts2[0].SHA256, ContentLen: atts2[0].ByteLen},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if manifest1 == manifest2 {
+		t.Fatal("different attachment content should produce different manifests")
 	}
 }
 

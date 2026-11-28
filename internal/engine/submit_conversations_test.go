@@ -108,6 +108,21 @@ func TestSubmitReplaysPreConversationTurn(t *testing.T) {
 	req.Workspace = "/work/a"
 	_, err = h.Engine.Submit(req)
 	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
+
+	// Regression: a retry with attachments added against legacy hash is rejected.
+	// Rewrite again to legacy hash.
+	req.Workspace = ""
+	legacy, err = engine.LegacySubmissionHash(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DB.Conn().Exec(`UPDATE turns SET submission_hash = ? WHERE id = ?`, legacy, first.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	// Retry with attachments added
+	req.Attachments = []string{"added.txt"}
+	_, err = h.Engine.Submit(req)
+	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
 }
 
 func TestSubmitConversationAdoptionAndWorkspace(t *testing.T) {
