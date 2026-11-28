@@ -47,7 +47,10 @@ type openTurn struct {
 	// max_calls (the author, per turn) and max_reviewer_calls (a reviewer,
 	// per round). submitTime is the modification time of every file in a
 	// command's scratch directory.
-	execCalls  map[string]int
+	execCalls map[string]int
+	// mcpCalls counts each participant's MCP calls against mcp.max_calls (the
+	// author, per turn) and mcp.max_reviewer_calls (a reviewer, per round).
+	mcpCalls   map[string]int
 	submitTime time.Time
 
 	// The pin file as read at submit, fixed for the turn, and what the turn

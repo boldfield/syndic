@@ -19,7 +19,6 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/manifest"
 	"github.com/boldfield/syndic/internal/mcp"
-	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -37,13 +36,13 @@ import (
 // Reasons an allowed MCP tool is not offered. Each is the start of the string
 // kept for the participants reply; a detail may follow after a colon.
 const (
-	mcpOffNoPin           = "no_pin"
-	mcpOffAbsent          = "absent_from_listing"
-	mcpOffPinMismatch     = "pin_mismatch"
-	mcpOffListing         = "listing_failed"
-	mcpOffPinFile         = "pin_file_invalid"
-	mcpOffNoTransport     = "no_transport"
-	mcpErrCallsUnexecuted = "mcp_calls_unavailable"
+	mcpOffNoPin       = "no_pin"
+	mcpOffAbsent      = "absent_from_listing"
+	mcpOffPinMismatch = "pin_mismatch"
+	mcpOffListing     = "listing_failed"
+	mcpOffPinFile     = "pin_file_invalid"
+	mcpOffNoTransport = "no_transport"
+	mcpOffSchema      = "unsupported_schema"
 )
 
 // MCPListed is one server's listing and the protocol revision it was read
@@ -51,6 +50,9 @@ const (
 type MCPListed struct {
 	Listing  *mcp.Listing
 	Revision string
+	// Identity is the server's server_identity (v9 delta, section 2) as the
+	// listing was taken; a call journals it.
+	Identity string
 }
 
 // MCPOptions is the engine's seam to MCP servers. The daemon injects the
@@ -61,6 +63,20 @@ type MCPOptions struct {
 	// the revision the server's configuration and detection give. It must
 	// start nothing that outlives the call. opts carries the roster's bounds.
 	List func(ctx context.Context, server string, cfg config.MCPServer, opts mcp.ListOptions) (MCPListed, error)
+	// Call sends one tools/call, once, under the revision the turn offered the
+	// tool with, and returns its classified reply (mcp.Call). It must not
+	// send the request again for any reason. A nil Call leaves a call a tool
+	// error that sends nothing.
+	Call func(ctx context.Context, req MCPCallRequest) mcp.CallReply
+	// Preflight stands for the pre-send checks and the referee (v9 delta,
+	// section 4, steps 2 and 3), which are other tasks'. It returns nil to
+	// allow the call, or the refusal. A nil Preflight answers every call
+	// with the tool error mcp_referee_unavailable and sends nothing.
+	Preflight func(ctx context.Context, req MCPCallRequest) error
+	// Scrub holds every credential value the engine holds for any server;
+	// what a server returns is scrubbed with it before it is journaled or
+	// given to a model. Nil scrubs nothing.
+	Scrub *mcp.ScrubList
 }
 
 // mcpOffered is one tool that is offered for a turn.
@@ -69,6 +85,7 @@ type mcpOffered struct {
 	bytes               []byte // the pinned definition
 	pin                 string
 	revision            string
+	identity            string
 }
 
 // mcpTurn is what the engine decided to offer for one turn. It is built once
@@ -399,9 +416,13 @@ func buildMCPTurn(roster *config.Roster, snap *mcp.Snapshot, pinHash string, pin
 			off(r, mcpOffPinMismatch)
 			continue
 		}
+		if err := checkMCPSchema(pinned); err != nil {
+			off(r, mcpOffSchema+":"+err.Error())
+			continue
+		}
 		t.offered[mcp.Tool{Server: r.Server, Tool: r.Tool}] = mcpOffered{
 			server: r.Server, tool: r.Tool, class: r.Class,
-			bytes: pinned, pin: pin, revision: res.listed.Revision,
+			bytes: pinned, pin: pin, revision: res.listed.Revision, identity: res.listed.Identity,
 		}
 	}
 	for id, refs := range byParticipant {
@@ -503,22 +524,6 @@ func (e *Engine) mcpEntries(t *openTurn, groups []string, caller string) []mcp.E
 		}
 	}
 	return out
-}
-
-// mcpPlaceholderEffect answers a call to an offered MCP tool with a tool
-// error: calling a server is not done here.
-func (e *Engine) mcpPlaceholderEffect() toolEffect {
-	return func(call journal.ToolCall, _ json.RawMessage, _ func() error) (tools.Result, error) {
-		msg := []byte("MCP tool calls are not available yet")
-		err := e.store.Tx(func(tx *journal.Tx) error {
-			_, err := tx.RecordToolResult(call.ID, journal.ToolCallError, msg, mcpErrCallsUnexecuted)
-			return err
-		})
-		if err != nil {
-			return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
-		}
-		return tools.Result{Content: msg, ErrorCode: mcpErrCallsUnexecuted}, nil
-	}
 }
 
 // prepareMCPTurn lists the servers the turn's preset grants, builds what the

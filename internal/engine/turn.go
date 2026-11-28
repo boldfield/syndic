@@ -143,6 +143,7 @@ func (e *Engine) performToolStep(t *openTurn, caller string, req transport.Compl
 		granted:   req.Tools,
 		effects:   effects,
 		remaining: remaining,
+		rawArgs:   e.mcpRawArgs(t, caller),
 	})
 }
 
