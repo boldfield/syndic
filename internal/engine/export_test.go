@@ -205,11 +205,25 @@ func (e *Engine) ProjectBudget(preset, input string) (wire.SubmitReply, error) {
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
-	rec, err := e.projectBudget(eff, input, nil, 0)
+	rec, err := e.projectBudget(eff, input, nil, 0, 0)
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
 	return wire.SubmitReply{EstimatedTokens: int64(rec.Projected), Phases: rec.Phases}, nil
+}
+
+// ProjectBudgetAttached is ProjectBudget for a turn of maxRounds rounds whose
+// every request also carries an attachment block of attBytes bytes.
+func (e *Engine) ProjectBudgetAttached(preset, input string, maxRounds, attBytes int) (wire.SubmitReply, error) {
+	eff, err := e.roster.Resolve(preset, "")
+	if err != nil {
+		return wire.SubmitReply{}, err
+	}
+	rec, err := e.projectBudget(eff, input, nil, maxRounds, attBytes)
+	if err != nil {
+		return wire.SubmitReply{}, err
+	}
+	return wire.SubmitReply{EstimatedTokens: int64(rec.Projected), WorstCaseEstimatedTokens: int64(rec.WorstCaseProjected), Phases: rec.Phases}, nil
 }
 
 // RemoveCallArea removes a call's directory as the engine does.

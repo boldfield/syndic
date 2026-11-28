@@ -176,13 +176,15 @@ func (t *openTurn) reviewerRevisionInput(attemptID, delimiter string, blocks []j
 // output bound and each required reviewer's review of a candidate as long as
 // a candidate as long as the author's output bound allows, plus the one repair
 // each may be given. authorDefs are the tool definitions the author's revision
-// carries; each review carries the reviewer definitions the preset gives, a repair none.
+// carries; each review carries the reviewer definitions the preset gives, a repair none. Each of those
+// requests also carries the turn's attachment block, t.attachmentBytes.
 func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []transport.Message, authorDefs []transport.Tool, authorMaxOut int) (int, error) {
 	pb, missing := e.budgetFor(t.eff, t.author)
 	if missing != "" {
 		return 0, fmt.Errorf("engine: participant %q lacks %s", t.author, missing)
 	}
-	total := satAdd(pb.estimate(authorMsgs, authorDefs), authorMaxOut)
+	attBytes := t.attachmentBytes
+	total := satAdd(pb.estimatePlus(authorMsgs, authorDefs, attBytes), authorMaxOut)
 	next := *t
 	next.round = t.round + 1
 	next.candidateHash = standInHash
@@ -205,12 +207,12 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 		if err != nil {
 			return 0, err
 		}
-		total = satAdd(total, satAdd(rb.estimate(msgs, defs), maxOut))
+		total = satAdd(total, satAdd(rb.estimatePlus(msgs, defs, attBytes), maxOut))
 		repair, err := next.repairMessages(standInToken, standInToken, blocks, rb.standIn(maxOut), standInToken)
 		if err != nil {
 			return 0, err
 		}
-		total = satAdd(total, satAdd(rb.estimate(repair, nil), maxOut))
+		total = satAdd(total, satAdd(rb.estimatePlus(repair, nil, attBytes), maxOut))
 	}
 	return total, nil
 }
