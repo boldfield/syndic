@@ -63,6 +63,9 @@ func (t *WebFetchTools) Fetch(ctx context.Context, rawURL string) (Result, error
 		if err != nil {
 			var r *RefusalError
 			if errors.As(err, &r) {
+				if hop > 0 {
+					return fetchError(ErrCodeRefused, "fetch refused: %s (redirect target not fetched: %s)", r.Error(), cur), nil
+				}
 				return fetchError(ErrCodeRefused, "fetch refused: %s", r.Error()), nil
 			}
 			if ctx.Err() != nil {

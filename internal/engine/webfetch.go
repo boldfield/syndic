@@ -1,0 +1,115 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/tools"
+)
+
+// Engine-side wiring of web_fetch (v5 delta section 6, "The tools" and the
+// pre-send checks). It is built as web_search is: the turn's one screener,
+// the referee of the caller's endpoint through the engine's accounting, the
+// step's re-checks, the turn's remaining time as the bound, and the bounded
+// raw result journaled against the call. Each followed same-host hop is a
+// new URL through the same checks and counts as a fetch.
+
+// rechecked wraps a fetcher with the step's re-check before each request goes
+// out and after each wait for it. The first re-check error is kept, so the
+// effect can abandon the call rather than answer it with the fetch's own
+// refusal or failure.
+type rechecked struct {
+	f       tools.WebFetcher
+	recheck func() error
+	err     error
+}
+
+func (r *rechecked) Fetch(ctx context.Context, rawURL string) (*http.Response, error) {
+	if err := r.recheck(); err != nil {
+		r.err = err
+		return nil, err
+	}
+	resp, err := r.f.Fetch(ctx, rawURL)
+	if rerr := r.recheck(); rerr != nil {
+		r.err = rerr
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, rerr
+	}
+	return resp, err
+}
+
+// webFetchEffect is the effect of web_fetch for the attempt's step of caller.
+func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
+	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+		if hook != nil {
+			hook(t.id, attemptID, call.Name)
+			if err := recheck(); err != nil {
+				return tools.Result{}, err
+			}
+		}
+		if t.screener == nil {
+			return tools.Result{}, errors.New("engine: web_fetch effect without a screener")
+		}
+		var a struct {
+			URL string `json:"url"`
+		}
+		var res tools.Result
+		dec := json.NewDecoder(strings.NewReader(string(args)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&a); err != nil || dec.More() || strings.TrimSpace(a.URL) == "" {
+			res = tools.Result{Content: []byte("invalid arguments: url must be a non-empty string"), ErrorCode: tools.ErrCodeBadArguments}
+			return res, e.journalWebResult(call.ID, res)
+		}
+		ref := callReferee{e: e, c: refereeCall{turnID: t.id, caller: caller, callID: call.ID, name: tools.NameWebFetch}}
+		var resolver tools.Resolver = net.DefaultResolver
+		if e.searchNet != nil && e.searchNet.Resolver != nil {
+			resolver = e.searchNet.Resolver
+		}
+		pinned, err := tools.NewPinnedFetcher(t.screener, ref, resolver)
+		if err != nil {
+			return tools.Result{}, err
+		}
+		pinned.WithNetwork(e.searchNet)
+		rc := &rechecked{f: pinned, recheck: recheck}
+		ctx, cancel := e.turnContext(t)
+		defer cancel()
+		res, err = tools.NewWebFetchTools(rc, e.maxResultBytes()).Fetch(ctx, a.URL)
+		if rc.err != nil {
+			return tools.Result{}, rc.err
+		}
+		if rerr := recheck(); rerr != nil {
+			return tools.Result{}, rerr
+		}
+		if err != nil {
+			return tools.Result{}, err
+		}
+		return res, e.journalWebResult(call.ID, res)
+	}
+}
+
+// journalWebResult journals the outcome of the accepted call against it.
+func (e *Engine) journalWebResult(callID string, res tools.Result) error {
+	status := journal.ToolCallExecuted
+	if res.ErrorCode != "" {
+		status = journal.ToolCallError
+	}
+	content := res.Content
+	if content == nil {
+		content = []byte{}
+	}
+	if err := e.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.RecordToolResult(callID, status, content, res.ErrorCode)
+		return err
+	}); err != nil {
+		return fmt.Errorf("journal result of call %s: %w", callID, err)
+	}
+	return nil
+}

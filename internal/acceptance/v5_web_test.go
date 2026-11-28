@@ -20,9 +20,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // presendPara is the "Pre-send checks" paragraph of the v5 delta's section 8
@@ -967,9 +972,80 @@ func TestPresend_RefusalsJournaled(t *testing.T) {
 	}
 }
 
-// web_fetch is not wired into the engine (engine/websearch.go strips it), so a
-// fetch refusal reaches no journal, and a refused same-host redirect target is
-// recorded nowhere: the call's arguments hold only the original URL.
+// A fetch the engine refuses is journaled against the call with the refusing
+// rule, and a refused same-host redirect records the full target URL that was
+// not fetched.
 func TestPresend_FetchRefusalsJournaled(t *testing.T) {
-	gap(t, "web_fetch is not wired into the engine, so its refusals, and a refused redirect target's full URL, are not journaled")
+	const host = "pub.test"
+	target := "https://" + host + "/next?q=" + strings.Repeat("a", 2100)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", target)
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(ts.Close)
+	net := &tools.SearchNetwork{
+		Resolver: &presendResolver{tr: &presendTrace{}, addrs: map[string][]string{host: {"93.184.216.34"}}},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, ts.Listener.Addr().String())
+		},
+		TLSConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the local test server's certificate is self-signed
+	}
+	fetch := func(id, u string) transport.ToolCall {
+		args, _ := json.Marshal(map[string]string{"url": u})
+		return transport.ToolCall{ID: id, Type: "function", Function: transport.ToolCallFunction{Name: tools.NameWebFetch, Arguments: string(args)}}
+	}
+	step := func(calls ...transport.ToolCall) fake.Step {
+		return fake.Step{Kind: fake.StepKindReply, Text: "calling", Status: transport.StatusToolCalls, TransportStatus: transport.TransportStatusOK, ToolCalls: calls}
+	}
+	roster := strings.Replace(enginetest.RosterTOML, `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
+referee_model = "refmodel"`, 1) + `
+[presets.web]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["web"]
+`
+	h := enginetest.New(t, roster, map[string][]fake.Step{
+		"author": {
+			step(fetch("c1", "ftp://"+host+"/x"), fetch("c2", "https://"+host+"/start")),
+			enginetest.Reply("allow the page serves the question"),
+			enginetest.Reply("final answer"),
+		},
+	}, enginetest.WithToolCalls("author", transport.TriYes),
+		enginetest.WithModelToolCalls("local", "refmodel", transport.TriYes),
+		enginetest.WithSearchNetwork(net))
+	preset := "web"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "question", Preset: &preset})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []journal.ToolCall
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		calls, err = h.Store.ToolCallsByTurn(reply.TurnID, "author")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) == 2 && calls[0].Result != nil && calls[1].Result != nil {
+			break
+		}
+	}
+	if len(calls) != 2 || calls[0].Result == nil || calls[1].Result == nil {
+		t.Fatalf("journaled calls %+v, want two with results", calls)
+	}
+	text := func(c journal.ToolCall) string {
+		b, err := h.Store.Content(c.Result.ResultSHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for i, want := range []string{tools.RuleScheme, tools.RuleShape} {
+		if calls[i].Result.ErrorCode != tools.ErrCodeRefused || !strings.Contains(text(calls[i]), want) {
+			t.Fatalf("call %d result %q (%q), want a refusal naming %q", i, text(calls[i]), calls[i].Result.ErrorCode, want)
+		}
+	}
+	if !strings.Contains(text(calls[1]), target) {
+		t.Fatal("the refused redirect's full target URL is not journaled")
+	}
 }

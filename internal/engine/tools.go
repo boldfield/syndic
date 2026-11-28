@@ -394,15 +394,14 @@ const toolLimitStatement = "No further tool calls are available in this turn: th
 // workspace; they are offered only when the turn has one. The web group's
 // web_search is offered to any role holding the group, author or required
 // reviewer, when a configured, supported provider exists and the referee of
-// the caller's endpoint is usable (websearch.go); web_fetch has no effect in
-// the engine yet and is never offered, so a call naming it is answered
-// not_offered.
+// the caller's endpoint is usable (websearch.go); web_fetch is offered to the
+// same roles whether or not a provider is configured (webfetch.go).
 var fileGroups = map[string]bool{tools.GroupRead: true, tools.GroupWrite: true}
 
 // authorToolDefs returns the definitions a dispatch of the turn's author
 // offers: the tools of the preset's executable groups, which for the file
 // groups need the conversation to have a workspace and for the web group
-// need a search provider. None are offered once the author has no calls
+// need a usable referee. None are offered once the author has no calls
 // remaining under its bound; limited reports that case, and the caller then
 // sends the statement in their place. e.mu is held.
 func (e *Engine) authorToolDefs(t *openTurn) (defs []transport.Tool, limited bool, err error) {
@@ -420,18 +419,19 @@ func (e *Engine) reviewerToolDefs(t *openTurn, id string) (defs []transport.Tool
 
 // roleToolDefs is the definitions of the executable groups among groups that
 // caller may be offered, or none with limited set when remaining is spent.
-// The file groups need a workspace. The web group needs a configured,
-// supported provider and a usable referee for the caller's endpoint, whoever
+// The file groups need a workspace. The web group needs a usable
+// referee for the caller's endpoint, whoever
 // the caller is: the design gives the group to the author through tools and
-// to every required reviewer through reviewer_tools, and the search effect
-// asks the caller's own referee (webSearchEffect).
+// to every required reviewer through reviewer_tools, and the web effects
+// ask the caller's own referee (webSearchEffect,
+// webFetchEffect).
 func (e *Engine) roleToolDefs(t *openTurn, groups []string, caller string, remaining int) (defs []transport.Tool, limited bool, err error) {
 	var offered []string
 	for _, g := range groups {
 		switch {
 		case fileGroups[g] && t.workspace != "" && e.groupOffered(g, caller):
 			offered = append(offered, g)
-		case g == tools.GroupWeb && e.searchOffered() && e.groupOffered(g, caller):
+		case g == tools.GroupWeb && e.groupOffered(g, caller):
 			offered = append(offered, g)
 		case g == tools.GroupExec && t.workspace != "" && (caller == t.author || t.candidateID != "") && e.execOffReason(t, caller) == "":
 			offered = append(offered, g)
@@ -539,6 +539,7 @@ func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemp
 	if fs != nil && e.execState != nil && e.execState.off == "" {
 		effects[tools.NameBash] = e.bashEffect(fs, t, caller, attemptID, hook)
 	}
+	effects[tools.NameWebFetch] = e.webFetchEffect(t, caller, attemptID, hook)
 	if e.searchOffered() {
 		effects[tools.NameWebSearch] = e.webSearchEffect(t, caller, attemptID, hook)
 	}
