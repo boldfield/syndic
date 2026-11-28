@@ -472,10 +472,10 @@ func modelsUsable(body []byte) bool {
 	return ok
 }
 
-// seen classes one probe response by the functions Complete uses, records it
-// for the step's error and tells opts.AfterResponse. It returns a step error
-// when the hook refuses the next request. readErr is the body read's error.
-func (a *Adapter) seen(ctx context.Context, opts transport.ProbeOptions, step string, resp *http.Response, body []byte, over bool, usable func([]byte) bool, readErr error) error {
+// responseClass classes one received response whose body was read as body,
+// over the read's bound when over, ending in readErr. usable says whether a
+// 2xx body is one the caller could use.
+func (a *Adapter) responseClass(resp *http.Response, body []byte, over bool, usable func([]byte) bool, readErr error) transport.FailureClass {
 	in := transport.ClassifyInput{
 		Received:              true,
 		HTTPStatus:            resp.StatusCode,
@@ -496,10 +496,17 @@ func (a *Adapter) seen(ctx context.Context, opts transport.ProbeOptions, step st
 			in.BodyRead = transport.BodyUnparsable
 		}
 	}
+	return transport.Classify(in)
+}
+
+// seen classes one probe response by the functions Complete uses, records it
+// for the step's error and tells opts.AfterResponse. It returns a step error
+// when the hook refuses the next request. readErr is the body read's error.
+func (a *Adapter) seen(ctx context.Context, opts transport.ProbeOptions, step string, resp *http.Response, body []byte, over bool, usable func([]byte) bool, readErr error) error {
 	r := transport.ProbeResponse{
 		Step:         step,
 		Status:       resp.StatusCode,
-		FailureClass: transport.Classify(in),
+		FailureClass: a.responseClass(resp, body, over, usable, readErr),
 		ServerWait:   readServerWait(resp.StatusCode, resp.Header, time.Now()),
 		NoRetry:      readNoRetry(resp.Header),
 	}
@@ -860,14 +867,16 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 }
 
 // finish sets the class, the server-stated wait and the no-retry mark on a
-// result and returns it with err. A transport-ok result keeps no class.
+// result and returns it with err. A transport-ok result keeps no class; the
+// wait and the mark are read from every response received (v10 delta
+// section 7), a transport-ok one included.
 func (a *Adapter) finish(result transport.CompleteResult, in transport.ClassifyInput, h http.Header, err error) (transport.CompleteResult, error) {
 	in.Err = err
 	if in.TransportStatus == "" {
 		in.TransportStatus = result.TransportStatus
 	}
 	result.FailureClass = transport.Classify(in)
-	if h != nil && result.FailureClass != transport.FailureClassNone {
+	if h != nil {
 		result.ServerWait = readServerWait(in.HTTPStatus, h, time.Now())
 		result.NoRetry = readNoRetry(h)
 	}

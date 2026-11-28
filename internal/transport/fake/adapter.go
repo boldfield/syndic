@@ -70,8 +70,10 @@ type Adapter struct {
 	blockingCancel       bool
 	ProbeUncertainStep   string
 	probeSteps           map[string]ProbeStep
+	modelsChecks         []ModelsCheckStep
 
 	mu             sync.Mutex
+	checkCalls     int
 	calls          []CompleteCall
 	current        int
 	cancels        []string
@@ -100,6 +102,7 @@ func New(script []Step, opts Options) *Adapter {
 		blockingCancel:       opts.BlockingCancel,
 		ProbeUncertainStep:   opts.ProbeUncertainStep,
 		probeSteps:           opts.ProbeSteps,
+		modelsChecks:         opts.ModelsChecks,
 		hangingAttempt:       make(map[string]context.CancelFunc),
 		cancelBlocked:        make(chan struct{}),
 	}
@@ -118,6 +121,17 @@ type Options struct {
 	// ProbeSteps scripts the response of a probe step by name. A step with no
 	// entry answers 200.
 	ProbeSteps map[string]ProbeStep
+	// ModelsChecks scripts CheckModels: each call answers with the next
+	// entry, and the last entry answers every call past the end. With none,
+	// every check is a 200 that is usable but not listed.
+	ModelsChecks []ModelsCheckStep
+}
+
+// ModelsCheckStep scripts one CheckModels call. When Result.Status is set and
+// Result.FailureClass is not, the class is derived with transport.Classify.
+type ModelsCheckStep struct {
+	Result transport.ModelsCheck
+	Err    error
 }
 
 // ProbeStep scripts the response a probe step received. When HTTPStatus is set
@@ -582,6 +596,30 @@ func (a *Adapter) Usage(ctx context.Context) (*transport.Usage, error) {
 		Prompt:     10,
 		Completion: 5,
 	}, nil
+}
+
+// CheckModels answers with the next scripted check and counts the call.
+func (a *Adapter) CheckModels(ctx context.Context) (transport.ModelsCheck, error) {
+	a.mu.Lock()
+	n := a.checkCalls
+	a.checkCalls++
+	a.mu.Unlock()
+
+	if len(a.modelsChecks) == 0 {
+		return transport.ModelsCheck{Status: 200, OK: true, Usable: true}, nil
+	}
+	step := a.modelsChecks[min(n, len(a.modelsChecks)-1)]
+	res := step.Result
+	res.FailureClass = derive(res.Status, res.FailureClass, "", nil)
+	res.Models = append([]string(nil), res.Models...)
+	return res, step.Err
+}
+
+// ModelsCheckCalls returns the number of CheckModels calls received.
+func (a *Adapter) ModelsCheckCalls() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.checkCalls
 }
 
 // ReleaseBlockingCancel releases blocking Cancel calls. Only call this if
