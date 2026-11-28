@@ -44,7 +44,7 @@ var (
 		"$ref": true, "$defs": true,
 	}
 	mcpSchemaAnnotations = map[string]bool{
-		"$schema": true, "$id": true, "$comment": true,
+		"$schema": true, "$comment": true,
 		"title": true, "description": true, "default": true, "examples": true,
 		"deprecated": true, "readOnly": true, "writeOnly": true, "format": true,
 	}

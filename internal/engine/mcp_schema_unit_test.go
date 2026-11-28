@@ -23,6 +23,7 @@ func TestMCPSchemaOutsideTheSubsetIsUnoffered(t *testing.T) {
 		`{"type":"object","properties":{"a":{"type":"string","pattern":"^a"}}}`,
 		`{"type":"object","properties":{"a":{"if":{}}}}`,
 		`{"type":"object","$ref":"#/$defs/missing"}`,
+		`{"type":"object","$defs":{"x":{"type":"integer"}},"properties":{"a":{"$id":"urn:n","$defs":{"x":{"type":"string"}},"$ref":"#/$defs/x"}}}`,
 	} {
 		if err := checkMCPSchema(schemaDef(s)); err == nil {
 			t.Errorf("%s: supported", s)
