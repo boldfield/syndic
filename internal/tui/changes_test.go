@@ -771,3 +771,28 @@ func TestTranscriptShowsAnAllowedRefereeDecision(t *testing.T) {
 		t.Errorf("the allowed call's result is not under it:\n%s", v)
 	}
 }
+
+// Apply is held back until every path's diff is rendered from loaded text: a
+// failed fetch, a body still loading and binary content are none of them shown.
+func TestDiffsReadyRequiresLoadedTextContent(t *testing.T) {
+	cc := NewContentCache()
+	cs := wire.ChangeSetRecord{ID: "cs1", Paths: []wire.ChangeSetPathRecord{{
+		Path: "a.txt", Op: "create", NewRef: wire.ContentRef(sum("new\n")),
+	}}}
+	ref := cs.Paths[0].NewRef
+	if diffsReady(cs, cc) {
+		t.Fatal("ready while the content is loading")
+	}
+	cc.Store(ref, "", fmt.Errorf("gone"))
+	if diffsReady(cs, cc) {
+		t.Fatal("ready after the content fetch failed")
+	}
+	cc.Store(ref, "bin\x00ary", nil)
+	if diffsReady(cs, cc) {
+		t.Fatal("ready with binary content not shown")
+	}
+	cc.Store(ref, "new\n", nil)
+	if !diffsReady(cs, cc) {
+		t.Fatal("not ready with loaded text content")
+	}
+}

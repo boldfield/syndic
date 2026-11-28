@@ -832,20 +832,37 @@ func pathEffect(p wire.ChangeSetPathRecord, bc *baseCheck, cs wire.ChangeSetReco
 	return "base changed, apply refused"
 }
 
-// diffsReady reports whether every path's frozen diff is rendered, so that
-// nothing is applied that the human has not been shown.
+// diffsReady reports whether every path's frozen diff is rendered from loaded
+// text content, so that nothing is applied that the human has not been shown.
+// A diff that failed to load or is binary is not shown, so it is not ready.
 func diffsReady(cs wire.ChangeSetRecord, cc *ContentCache) bool {
 	if cc == nil {
 		return false
 	}
 	for _, p := range cs.Paths {
-		for _, l := range pathDiffLines(p, cc) {
-			if l == "(diff loading…)" || l == "(diff not loaded)" {
-				return false
-			}
+		if !pathDiffShown(p, cc) {
+			return false
 		}
 	}
 	return true
+}
+
+// pathDiffShown reports whether the path's base and new content both loaded
+// without error and are text, so that its unified diff is on screen.
+func pathDiffShown(p wire.ChangeSetPathRecord, cc *ContentCache) bool {
+	refs := []string{p.NewRef}
+	if p.BaseRef != nil {
+		refs = append(refs, *p.BaseRef)
+	}
+	var all string
+	for _, r := range refs {
+		it := cc.Get(r)
+		if !it.Ready || it.Err != nil {
+			return false
+		}
+		all += it.Data
+	}
+	return utf8.ValidString(all) && strings.IndexByte(all, 0) < 0
 }
 
 // applyBlock is why Apply cannot be chosen yet, or "" when it can: the change
@@ -861,7 +878,7 @@ func applyBlock(ti TurnInfo, in changesInput) string {
 	case !applicable(cs.State):
 		return "change set is " + cs.State
 	case !diffsReady(*cs, in.content):
-		return "the diff is still loading"
+		return "the diff is not fully shown: still loading, unavailable or binary"
 	case in.check == nil || !in.check.done || in.check.changeSet != cs.ID:
 		return "the base check is still running"
 	case in.check.err != "":

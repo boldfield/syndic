@@ -259,14 +259,14 @@ func TestApplyFormRefusesWhileTheDiffLoads(t *testing.T) {
 	a, _ := applyRig(t, e)
 	a.content = NewContentCache()
 	openApply(t, a)
-	if v := a.View(); !strings.Contains(v, "Apply is not available: the diff is still loading") || strings.Contains(v, "[a] Apply") {
+	if v := a.View(); !strings.Contains(v, "Apply is not available: the diff is not fully shown") || strings.Contains(v, "[a] Apply") {
 		t.Errorf("the form offers Apply before the diff is shown:\n%s", v)
 	}
 	runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")}))
 	if ap, _ := e.sent(); len(ap) != 0 {
 		t.Errorf("apply sent before the diff was shown: %v", ap)
 	}
-	if a.applyForm == nil || !strings.Contains(a.refusal, "the diff is still loading") {
+	if a.applyForm == nil || !strings.Contains(a.refusal, "the diff is not fully shown") {
 		t.Errorf("form open = %v, refusal %q", a.applyForm != nil, a.refusal)
 	}
 }

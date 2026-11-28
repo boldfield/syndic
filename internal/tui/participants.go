@@ -68,11 +68,11 @@ func countUnprobed(s State) int {
 }
 
 // webFileParticipants names the participants a preset gives both web and read
-// tools, in display order, each as it is shown elsewhere.
+// tools and web is offered to, in display order, each as it is shown elsewhere.
 func webFileParticipants(s State) []string {
 	var out []string
 	for _, id := range participantIDs(s) {
-		if s.Participants[id].WebFile {
+		if pi := s.Participants[id]; pi.WebFile && pi.WebOff == "" {
 			out = append(out, plain(id))
 		}
 	}

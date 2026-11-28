@@ -349,6 +349,17 @@ func (r *Roster) WebWithFileViolation(p Preset, tainted bool) []string {
 	return r.webParticipants(p)
 }
 
+// FileWebExposed returns the participants exposed to web with file content: the
+// participants given web when the preset allows web with file content and a
+// role of the preset holds read or write; otherwise nil. Roles are counted
+// across the preset, so author read with reviewer web exposes the reviewer.
+func (r *Roster) FileWebExposed(p Preset) []string {
+	if !r.AllowWebWithFile(p) || !p.GrantsFileTools() {
+		return nil
+	}
+	return r.webParticipants(p)
+}
+
 // deliberateEgressView maps a deliberate preset onto the author-and-reviewers
 // shape the egress rules are written for (v8 section 3): the integrator is
 // the author, and every other participant that takes part, proposer or

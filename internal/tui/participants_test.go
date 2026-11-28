@@ -1044,7 +1044,7 @@ func TestParticipantsShowFileWebPolicyAndMissingReferee(t *testing.T) {
 
 	v := renderParticipants(s, 100, 40, "author", now)
 	for _, want := range []string{
-		"web + file content: allowed for author, blind; pre-send checks + referee",
+		"web + file content: allowed for author; pre-send checks + referee",
 		"  web + file content: allowed, pre-send checks + referee",
 	} {
 		if !strings.Contains(v, want) {

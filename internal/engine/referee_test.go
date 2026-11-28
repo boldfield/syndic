@@ -678,3 +678,27 @@ func TestRefereeUnavailableFailsClosed(t *testing.T) {
 		t.Fatalf("%d referee attempts begun", n)
 	}
 }
+
+// A preset with author read and reviewer web exposes the reviewer, not the
+// author; a preset with web only exposes nobody.
+func TestParticipantsFileWebExposureAcrossRoles(t *testing.T) {
+	roster := refereeRoster(`
+[presets.cross]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read"]
+reviewer_tools = ["web"]
+`)
+	roster = strings.Replace(roster, `tools = ["read", "web"]`, `tools = ["web"]`, 1)
+	h := enginetest.New(t, roster, map[string][]fake.Step{}, refereeOpts()...)
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range st.Participants {
+		if want := p.ID == "reviewer"; p.WebFile != want {
+			t.Errorf("%s web_file = %v, want %v", p.ID, p.WebFile, want)
+		}
+	}
+}

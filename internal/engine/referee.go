@@ -178,16 +178,12 @@ func (e *Engine) participantHoldsWeb(id string) bool {
 	return false
 }
 
-// participantHoldsWebWithRead reports whether any preset gives the participant
-// both the web and the read tools in one role. Roster validation refuses the
-// combination when tools.allow_web_with_read is false, so a participant that
-// holds it is exposed to it.
+// participantHoldsWebWithRead reports whether the participant is exposed to web
+// with file content under any preset: it holds web while some role of the
+// preset holds read or write and the preset allows the combination.
 func (e *Engine) participantHoldsWebWithRead(id string) bool {
 	for _, preset := range e.roster.Presets {
-		if preset.Author == id && slices.Contains(preset.Tools, tools.GroupWeb) && slices.Contains(preset.Tools, "read") {
-			return true
-		}
-		if slices.Contains(preset.RequiredReviewers, id) && slices.Contains(preset.ReviewerTools, tools.GroupWeb) && slices.Contains(preset.ReviewerTools, "read") {
+		if slices.Contains(e.roster.FileWebExposed(preset), id) {
 			return true
 		}
 	}

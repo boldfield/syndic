@@ -150,3 +150,26 @@ func TestWebWithFileViolation(t *testing.T) {
 		t.Fatalf("default = %v, want nil", got)
 	}
 }
+
+func TestFileWebExposed(t *testing.T) {
+	off := false
+	r := makeBaseRoster()
+	crossRole := Preset{Mode: "review", Author: "author", RequiredReviewers: []string{"reviewer"}, Tools: []string{"read"}, ReviewerTools: []string{"web"}}
+	if got := r.FileWebExposed(crossRole); !reflect.DeepEqual(got, []string{"reviewer"}) {
+		t.Fatalf("author read, reviewer web = %v, want [reviewer]", got)
+	}
+	write := crossRole
+	write.Tools = []string{"write", "web"}
+	write.ReviewerTools = nil
+	if got := r.FileWebExposed(write); !reflect.DeepEqual(got, []string{"author"}) {
+		t.Fatalf("author write and web = %v, want [author]", got)
+	}
+	webOnly := Preset{Mode: "review", Author: "author", RequiredReviewers: []string{"reviewer"}, Tools: []string{"web"}, ReviewerTools: []string{"web"}}
+	if got := r.FileWebExposed(webOnly); got != nil {
+		t.Fatalf("web only = %v, want nobody exposed", got)
+	}
+	crossRole.AllowWebWithRead = &off
+	if got := r.FileWebExposed(crossRole); got != nil {
+		t.Fatalf("combination refused = %v, want nil", got)
+	}
+}
