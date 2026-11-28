@@ -233,3 +233,20 @@ func TestCandidateHashBindsAttachments(t *testing.T) {
 		}
 	}
 }
+
+// A provisional-deadline refusal comes after the attachment is read and the
+// conversation work has begun, and still leaves nothing behind.
+func TestSubmitAttachmentProvisionalRefusalLeavesNothing(t *testing.T) {
+	roster := strings.Replace(egressRoster(t, "lan"), "provisional = false", "provisional = true", 1)
+	h := newEgressHarness(t, roster, map[string][]fake.Step{"author": {enginetest.Reply("a")}})
+	dir := workspaceWith(t, map[string]string{"ok.txt": "fine"})
+	before := tableCounts(t, h)
+
+	_, err := h.Engine.Submit(attachReq("p", "solo", dir, nil, "ok.txt"))
+	_ = wantRefusal(t, err, wire.ErrorCodeProvisional)
+	wantNoSubmission(t, h, "p")
+	wantUnchanged(t, h, before)
+	if n := len(h.Adapters["author"].Calls()); n != 0 {
+		t.Fatalf("author calls = %d, want 0", n)
+	}
+}
