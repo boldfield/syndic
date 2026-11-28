@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -452,5 +453,143 @@ func TestBashContainmentUnverifiedRetainsDirectories(t *testing.T) {
 		if _, err := os.Stat(d); err != nil {
 			t.Errorf("%s was removed: %v", d, err)
 		}
+	}
+}
+
+// A web_fetch whose URL contains 16 bytes of an earlier command's output is
+// refused by the canary, whether the command ran in an earlier step or in the
+// same tool step before the fetch: the output was added when the result was
+// recorded.
+func TestBashOutputCanaryRefusesWebFetch(t *testing.T) {
+	const output = "zq-output-0123456789abcdef-qz\n"
+	bashArgs, _ := json.Marshal(map[string]string{"command": "make-output"})
+	leak := "https://" + fetchHost + "/?q=output-0123456789abcdef"
+	for name, steps := range map[string][]fake.Step{
+		"same step": {
+			toolStepWith(call("b1", tools.NameBash, string(bashArgs)), fetchCall("f1", leak)),
+			enginetest.Reply(commandAllow),
+			enginetest.Reply("final answer"),
+		},
+		"later step": {
+			toolStepWith(call("b1", tools.NameBash, string(bashArgs))),
+			enginetest.Reply(commandAllow),
+			toolStepWith(fetchCall("f1", leak)),
+			enginetest.Reply("final answer"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			area := t.TempDir()
+			scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
+			scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(output)}}})
+			be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+			roster := searchRoster(`
+[presets.execweb]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["read", "exec", "web"]
+`)
+			sh := newFetchHarness(t, roster, map[string][]fake.Step{"author": steps}, okPage, enginetest.WithExec(engine.ExecOptions{
+				Backend:  be,
+				Shells:   []string{fakeShell(t, "bash")},
+				SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+				TempDir:  area,
+			}))
+			reply, err := sh.Engine.Submit(toolReq("s1", "execweb", workspaceDir(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+			calls := toolCalls(t, sh.Harness, reply.TurnID)
+			wantCalls(t, calls, [2]string{journal.ToolCallExecuted, ""}, [2]string{journal.ToolCallError, tools.ErrCodeRefused})
+			if text := resultText(t, sh, calls[1]); !strings.Contains(text, tools.RuleCanary) {
+				t.Fatalf("refusal text %q, want the canary rule named", text)
+			}
+			if lookups, dials := sh.net.counts(); lookups != 0 || dials != 0 {
+				t.Fatalf("lookups %d dials %d, want nothing sent", lookups, dials)
+			}
+		})
+	}
+}
+
+// A command's output joins the canary inside the transaction that records its
+// result, so no web call of another role can pass its re-check after the
+// record and be screened before the output is held. One reviewer's web_fetch
+// waits until the other reviewer's bash result has committed; that reviewer is
+// then held until the fetch has been answered, so the fetch's re-check and
+// screening both fall after the record and before the bash effect returns.
+func TestBashOutputCanaryRefusesConcurrentFetchOfOtherRole(t *testing.T) {
+	const output = "zq-output-0123456789abcdef-qz\n"
+	bashArgs, _ := json.Marshal(map[string]string{"command": "make-output"})
+	leak := "https://" + fetchHost + "/?q=output-0123456789abcdef"
+	area := t.TempDir()
+	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
+	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(output)}}})
+	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	roster := strings.Replace(reviewRoster("author", "runner", "fetcher"), `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
+referee_model = "refmodel"`, 1) + `
+[presets.raced]
+mode = "review"
+author = "author"
+required_reviewers = ["runner", "fetcher"]
+tools = ["read"]
+reviewer_tools = ["read", "exec", "web"]
+`
+
+	committed := make(chan struct{})
+	var turnID atomic.Value
+	hook := func(turn, _, name string) {
+		if name != tools.NameWebFetch {
+			return
+		}
+		turnID.Store(turn)
+		select {
+		case <-committed:
+		case <-time.After(10 * time.Second):
+			t.Error("the bash result was never recorded")
+		}
+	}
+	sh := newFetchHarness(t, roster, map[string][]fake.Step{
+		// The author answers, then is the referee of the runner's command.
+		"author":  {enginetest.Reply(authorText), enginetest.Reply(commandAllow)},
+		"runner":  {toolStepWith(call("b1", tools.NameBash, string(bashArgs))), approveStep()},
+		"fetcher": {toolStepWith(fetchCall("f1", leak)), approveStep()},
+	}, okPage,
+		enginetest.WithToolCalls("runner", transport.TriYes),
+		enginetest.WithToolCalls("fetcher", transport.TriYes),
+		enginetest.WithBeforeToolEffect(hook),
+		enginetest.WithExec(engine.ExecOptions{
+			Backend:  be,
+			Shells:   []string{fakeShell(t, "bash")},
+			SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+			TempDir:  area,
+		}))
+	sh.Engine.SetExecAfterResultHook(func() {
+		close(committed)
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if id, ok := turnID.Load().(string); ok {
+				calls, err := sh.Store.ToolCallsByTurn(id, "fetcher")
+				if err == nil && len(calls) == 1 && calls[0].Result != nil {
+					return
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Error("the fetch was not answered while the runner was held")
+	})
+	reply, err := sh.Engine.Submit(toolReq("s1", "raced", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, sh.Harness, reply.TurnID, engine.StateApproved, "all_approved")
+	wantCalls(t, reviewerCallsOf(t, sh.Harness, reply.TurnID, "runner"), [2]string{journal.ToolCallExecuted, ""})
+	fcalls := reviewerCallsOf(t, sh.Harness, reply.TurnID, "fetcher")
+	wantCalls(t, fcalls, [2]string{journal.ToolCallError, tools.ErrCodeRefused})
+	if text := resultText(t, sh, fcalls[0]); !strings.Contains(text, tools.RuleCanary) {
+		t.Fatalf("refusal text %q, want the canary rule named", text)
+	}
+	if lookups, dials := sh.net.counts(); lookups != 0 || dials != 0 {
+		t.Fatalf("lookups %d dials %d, want nothing sent", lookups, dials)
 	}
 }

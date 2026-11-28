@@ -228,3 +228,9 @@ func (e *Engine) ProjectBudgetAttached(preset, input string, maxRounds, attBytes
 
 // RemoveCallArea removes a call's directory as the engine does.
 var RemoveCallArea = removeCallArea
+
+// SetExecAfterResultHook installs a hook that runs after a bash call's result
+// transaction has committed. Call it before the first request.
+func (e *Engine) SetExecAfterResultHook(f func()) {
+	e.execAfterResult = f
+}

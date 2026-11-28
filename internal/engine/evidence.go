@@ -10,9 +10,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/boldfield/syndic/internal/candidate"
+	"github.com/boldfield/syndic/internal/command"
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/observation"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -513,4 +515,17 @@ func shaOrAbsent(b []byte, create bool) string {
 		return observation.Absent
 	}
 	return shaOf(b)
+}
+
+// exposeCommandOutput adds to the turn's screener a command's output in both
+// forms a model can come to hold: the kept raw bytes and the bytes of the
+// rendered output, which differ wherever U+FFFD replaced something. It runs
+// when the accepted result is recorded, before the step's next call is
+// checked, and does not wait for the result to reach a model.
+func exposeCommandOutput(t *openTurn, res *command.Result) {
+	if t.screener == nil {
+		return
+	}
+	t.screener.AddBytes(tools.RouteCommandOutput, res.Kept)
+	t.screener.AddBytes(tools.RouteCommandOutput, []byte(res.Output))
 }
