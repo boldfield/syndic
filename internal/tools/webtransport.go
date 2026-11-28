@@ -76,6 +76,7 @@ type PinnedFetcher struct {
 	screener *URLScreener
 	referee  Referee
 	resolver Resolver
+	recheck  func() error
 
 	// Test seams; unexported so production code cannot weaken the rules.
 	dial      func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -103,6 +104,22 @@ func (f *PinnedFetcher) WithNetwork(n *SearchNetwork) *PinnedFetcher {
 	return f
 }
 
+// WithRecheck sets the step's re-check. It runs after the referee's decision,
+// after the resolution and immediately before the request goes out, each a
+// wait the step may have ended during; its error is returned as is and nothing
+// is sent.
+func (f *PinnedFetcher) WithRecheck(recheck func() error) *PinnedFetcher {
+	f.recheck = recheck
+	return f
+}
+
+func (f *PinnedFetcher) check() error {
+	if f.recheck == nil {
+		return nil
+	}
+	return f.recheck()
+}
+
 // Fetch sends one GET. A refusal is a *RefusalError.
 func (f *PinnedFetcher) Fetch(ctx context.Context, rawURL string) (*http.Response, error) {
 	if v := f.screener.Screen(rawURL); !v.Allowed {
@@ -116,8 +133,14 @@ func (f *PinnedFetcher) Fetch(ctx context.Context, rawURL string) (*http.Respons
 	if err != nil || !allow {
 		return nil, refusal(RuleReferee, "referee did not allow the URL")
 	}
+	if err := f.check(); err != nil {
+		return nil, err
+	}
 	addrs, err := f.resolve(ctx, req)
 	if err != nil {
+		return nil, err
+	}
+	if err := f.check(); err != nil {
 		return nil, err
 	}
 	port := req.URL.Port()
