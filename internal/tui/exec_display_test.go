@@ -37,6 +37,7 @@ func execApp(t *testing.T) *App {
 	t.Helper()
 	asciiProfile(t)
 	a := toolApp(t, "running")
+	a.workDir = "/work/space"
 	feed(a, execFrames(t)...)
 	for sha, body := range map[string]string{
 		sum("A1"):  `{"command":"` + `echo hi\n\u001b]0;pwn\u0007 && exit 3` + `"}`,

@@ -1,5 +1,5 @@
 [chat]  transcript  participants
-conversation: new (created at the first submit) · workspace /home/agent/.odonian
+conversation: new (created at the first submit) · workspace /work/space
 › q
 ⠋ turn in progress: running, ○ auth, ⠋ rev-a, ⠋ rev-b, 99m0s
   author bash echo hi\x0a\x1b]0;pwn\x07 && exit 3 exit 3 · referee: allow
