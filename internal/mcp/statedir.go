@@ -194,6 +194,14 @@ func (d *StateDirs) persistent(req StateRequest) (*StateDir, error) {
 	return &StateDir{Path: p, Key: key, dirs: d, lock: lock}, nil
 }
 
+// For returns r with the directory as its StateDir and the directory's key as
+// its StateKey, so the instance that uses it carries the key the directory is
+// marked by.
+func (s *StateDir) For(r InstanceRecord) InstanceRecord {
+	r.StateDir, r.StateKey = s.Path, s.Key
+	return r
+}
+
 // Release is called once the instance has ended. A fresh directory is
 // removed; a persistent one is kept and unlocked. Further calls return the
 // first outcome. A fresh directory of an instance whose containment was not

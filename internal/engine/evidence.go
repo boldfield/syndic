@@ -120,7 +120,7 @@ func egressRefusal(r *config.Roster, eff config.Effective, tainted bool) *wire.E
 	if web := r.WebWithFileViolation(eff.Preset, tainted); len(web) > 0 {
 		route := config.EgressRouteHistory
 		if !tainted {
-			for _, fr := range config.FileRoutes(eff.Preset, false) {
+			for _, fr := range r.FileRoutes(eff.Preset, false) {
 				if fr.Participant == web[0] {
 					route = fr.Route
 				}
