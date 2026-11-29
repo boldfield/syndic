@@ -61,6 +61,12 @@ type MCPOptions struct {
 	// the revision the server's configuration and detection give. It must
 	// start nothing that outlives the call. opts carries the roster's bounds.
 	List func(ctx context.Context, server string, cfg config.MCPServer, opts mcp.ListOptions) (MCPListed, error)
+
+	// Prepare, when set, readies the listing for a run at engine start,
+	// before any server is listed and outside every listing's timeout; the
+	// daemon runs the local server self-test here (v9 delta, section 6,
+	// "Self-test"). It bounds its own work.
+	Prepare func(roster *config.Roster)
 }
 
 // mcpOffered is one tool that is offered for a turn.
@@ -196,6 +202,9 @@ func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rost
 	snap, hash, perr := readMCPPins(roster, rosterPath)
 	if perr != nil {
 		log.Printf("engine: mcp pin file: %v", perr)
+	}
+	if e.mcp.Prepare != nil {
+		e.mcp.Prepare(roster)
 	}
 	results := e.listMCPServers(ctx, roster, servers)
 	rec := &manifest.MCP{PinFileSHA256: hash, Servers: map[string]manifest.MCPServer{}}

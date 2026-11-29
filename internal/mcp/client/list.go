@@ -49,7 +49,11 @@ func wireResult(r wire.Response) (json.RawMessage, error) {
 
 // ListStdio lists the tools of the stdio server whose standard input is w and
 // whose output is s, under the revision protocol names, detecting it when it
-// is "auto" or empty. It waits at most until ctx's deadline for discovery.
+// is "auto" or empty. Discovery waits at most half of what remains of ctx's
+// deadline, so that a legacy server, which does not answer it, still has the
+// other half for initialize and the listing (v9 delta, section 3: no answer
+// shows a legacy server; section 6: discovery and listing share the server's
+// timeout).
 func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream, opts mcp.ListOptions) (Listed, error) {
 	if protocol == "" {
 		protocol = mcp.ProtocolAuto
@@ -57,8 +61,12 @@ func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream
 	info := DefaultClientInfo()
 	var wait time.Duration
 	if dl, ok := ctx.Deadline(); ok {
-		if wait = time.Until(dl); wait <= 0 {
+		left := time.Until(dl)
+		if left <= 0 {
 			return Listed{}, context.DeadlineExceeded
+		}
+		if wait = left / 2; wait <= 0 {
+			wait = left
 		}
 	}
 	d := DiscoverStdio(protocol, wait, w, s, info)
@@ -78,7 +86,7 @@ func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream
 		}
 		return Listed{Listing: ls, Revision: d.Revision}, nil
 	case mcp.OutcomeLegacy:
-		sess, err := OpenLegacyStdio(w, s, info)
+		sess, err := OpenLegacyStdioContext(ctx, w, s, info)
 		if err != nil {
 			return Listed{}, err
 		}

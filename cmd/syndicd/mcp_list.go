@@ -60,6 +60,7 @@ func newMCPOptions(secrets config.SecretResolver, deps *localDeps) engine.MCPOpt
 	remote := &client.RemoteLister{Secrets: secrets}
 	loc := &localLister{secrets: secrets, deps: deps}
 	return engine.MCPOptions{
+		Prepare: loc.prepare,
 		List: func(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
 			var got client.Listed
 			var err error
@@ -97,17 +98,30 @@ func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServe
 	return lister.List(ctx, name, cfg, opts)
 }
 
-// get returns the run's lister, building it on first use. The build, with its
-// self-test, runs under a context of its own, so a listing that is cancelled
-// or times out cannot fail it; only a completed build is kept, so a transient
-// error is retried by the next listing.
+// prepare builds the run's lister from the run's roster at engine start,
+// before the engine bounds any listing by a server's timeout, so the
+// self-test spends none of a listing's budget. A build that fails is not
+// kept, and the next listing builds again.
+func (l *localLister) prepare(roster *config.Roster) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.l = nil
+	if built, err := l.build(context.Background(), roster); err == nil {
+		l.l = built
+	}
+}
+
+// get returns the run's lister, building it on first use when prepare has
+// not. The build, with its self-test, runs under a context of its own, so a
+// listing that is cancelled or times out cannot fail it; only a completed
+// build is kept, so a transient error is retried by the next listing.
 func (l *localLister) get() (*local.Lister, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.l != nil {
 		return l.l, nil
 	}
-	built, err := l.build(context.Background())
+	built, err := l.build(context.Background(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -115,12 +129,16 @@ func (l *localLister) get() (*local.Lister, error) {
 	return built, nil
 }
 
-func (l *localLister) build(ctx context.Context) (*local.Lister, error) {
+// build assembles the lister from roster, or, when it is nil, from the
+// deps' roster or the roster file.
+func (l *localLister) build(ctx context.Context, roster *config.Roster) (*local.Lister, error) {
 	d := l.deps
 	if d == nil || d.Store == nil {
 		return nil, engine.ErrMCPNoTransport
 	}
-	roster := d.Roster
+	if roster == nil {
+		roster = d.Roster
+	}
 	if roster == nil {
 		var err error
 		if roster, err = config.Load(d.RosterPath); err != nil {

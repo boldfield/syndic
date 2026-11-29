@@ -209,6 +209,26 @@ func TestListerTimeoutEndsInstance(t *testing.T) {
 	}
 }
 
+// A legacy server that does not answer server/discover is sent initialize
+// and listed within its timeout (v9 delta, section 3).
+func TestListerSilentDiscoveryIsLegacy(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Revisions: []string{mcptest.Legacy}, Discover: &mcptest.Reply{Silent: true}, Tools: []json.RawMessage{mcptest.NewTool("a", "d")}})
+	l, _, _, _, _ := listerFixture(t, srv, map[string]config.MCPServer{"srv": stdioServer()}, nil, nil)
+	two := 2
+	cfg := stdioServer()
+	cfg.TimeoutS = &two
+	got, err := l.List(t.Context(), "srv", cfg, mcp.ListOptions{})
+	if err != nil {
+		t.Fatalf("err = %v; methods = %v", err, srv.Methods())
+	}
+	if got.Revision != mcptest.Legacy || len(got.Listing.Tools) != 1 {
+		t.Fatalf("got %q with %d tools", got.Revision, len(got.Listing.Tools))
+	}
+	if !slices.Contains(srv.Methods(), "initialize") {
+		t.Fatalf("methods = %v", srv.Methods())
+	}
+}
+
 func TestLauncherWorkspaceIsReadOnlyAndBaseUntouched(t *testing.T) {
 	base := sandbox.SystemLocations{Path: []string{"/usr/bin"}, ReadOnlyPaths: []string{"/usr", "/lib"}}
 	ln := &Launcher{Servers: map[string]config.MCPServer{"srv": stdioServer()}, Path: "/usr/bin", System: base}

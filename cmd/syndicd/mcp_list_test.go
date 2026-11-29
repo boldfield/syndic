@@ -339,6 +339,30 @@ func TestNewMCPOptionsCancelledFirstListingDoesNotUnofferLaterOnes(t *testing.T)
 	}
 }
 
+// The self-test runs at engine start, in Prepare, so a slow one that passes
+// spends none of the first server's listing timeout.
+func TestNewMCPOptionsSlowSelfTestDoesNotSpendListingBudget(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("echo", "d")}})
+	runs := 0
+	slow := func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+		runs++
+		time.Sleep(1100 * time.Millisecond)
+		return sandbox.SelfTestResult{}
+	}
+	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), slow)
+	opts := newMCPOptions(noSecrets{}, deps)
+	opts.Prepare(roster)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	got, err := opts.List(ctx, "l", roster.MCP.Servers["l"], mcp.ListOptions{})
+	if err != nil || len(got.Listing.Tools) != 1 {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	if runs != 1 {
+		t.Fatalf("self-test ran %d times", runs)
+	}
+}
+
 type fixedSecrets struct{ v string }
 
 func (f fixedSecrets) Resolve(config.SecretRef) (string, error) { return f.v, nil }
