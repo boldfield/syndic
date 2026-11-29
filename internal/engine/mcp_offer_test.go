@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -351,5 +352,35 @@ func TestMCPPinFileReadUnderRosterDefinitionBound(t *testing.T) {
 	}
 	if top.MCP.PinFileSHA256 != hash {
 		t.Fatalf("manifest pin file hash %q, want %q", top.MCP.PinFileSHA256, hash)
+	}
+}
+
+// Prepare runs once at engine start, before any server is listed and outside
+// every listing's timeout.
+func TestMCPPrepareRunsBeforeListingAtStart(t *testing.T) {
+	var order []string
+	list := mcpFakeList(client2026, mcpToolJSON("alpha", "d"))
+	opts := engine.MCPOptions{
+		Prepare: func(ctx context.Context, roster *config.Roster) {
+			if ctx == nil || ctx.Err() != nil {
+				t.Error("Prepare got no live context")
+			}
+			if roster == nil || roster.MCP == nil {
+				t.Error("Prepare got no roster")
+			}
+			order = append(order, "prepare")
+		},
+		List: func(ctx context.Context, name string, cfg config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
+			order = append(order, "list")
+			return list(ctx, name, cfg, o)
+		},
+	}
+	h := enginetest.New(t, refereeRoster(mcpRosterExtra), nil, append(refereeOpts(), enginetest.WithMCP(opts), enginetest.NoStart())...)
+	mcpPinFile(t, h.RosterPath)
+	if err := h.Engine.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if len(order) < 2 || order[0] != "prepare" || slices.Contains(order[1:], "prepare") {
+		t.Fatalf("order = %v", order)
 	}
 }
