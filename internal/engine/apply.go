@@ -41,63 +41,92 @@ func changePaths(paths []journal.ChangeSetPath) []wire.ChangePath {
 	return out
 }
 
-// changeSetOf returns the turn's row and change set, or a refusal. e.mu is
-// held.
-func (e *Engine) changeSetOf(turnID string) (*journal.TurnRow, journal.ChangeSet, error) {
+// appliable is what a turn offers to apply or discard: its change set, its
+// effect set, or both.
+type appliable struct {
+	row *journal.TurnRow
+	cs  *journal.ChangeSet
+	fx  *journal.EffectSet
+}
+
+// appliableOf returns the turn's row, change set and effect set, or a
+// refusal when the turn has neither. e.mu is held.
+func (e *Engine) appliableOf(turnID string) (appliable, error) {
 	row, err := e.store.GetTurn(turnID)
 	switch {
 	case errors.Is(err, journal.ErrTurnNotFound):
 		r := refusal(wire.ErrorCodeNotFound)
 		r.TurnID = strPtr(turnID)
-		return nil, journal.ChangeSet{}, r
+		return appliable{}, r
 	case err != nil:
-		return nil, journal.ChangeSet{}, fmt.Errorf("engine: get turn: %w", err)
+		return appliable{}, fmt.Errorf("engine: get turn: %w", err)
 	}
+	a := appliable{row: row}
 	cs, err := e.store.ChangeSetForTurn(turnID)
 	switch {
 	case errors.Is(err, journal.ErrNoChangeSet):
+	case err != nil:
+		return appliable{}, fmt.Errorf("engine: get change set: %w", err)
+	default:
+		a.cs = &cs
+	}
+	err = e.store.Tx(func(tx *journal.Tx) error {
+		set, err := tx.EffectSet(turnID)
+		if err != nil {
+			return err
+		}
+		a.fx = &set
+		return nil
+	})
+	if err != nil && !errors.Is(err, journal.ErrNoEffectSet) {
+		return appliable{}, fmt.Errorf("engine: get effect set: %w", err)
+	}
+	if a.cs == nil && a.fx == nil {
 		r := notAppliable("no_change_set")
 		r.TurnID = strPtr(turnID)
-		return nil, journal.ChangeSet{}, r
-	case err != nil:
-		return nil, journal.ChangeSet{}, fmt.Errorf("engine: get change set: %w", err)
+		return appliable{}, r
 	}
-	return row, cs, nil
+	return a, nil
 }
 
-// Apply writes an approved or overridden turn's change set to its workspace.
-// The engine runs one turn or one apply at a time: Apply is refused busy while
-// a turn or another apply is open, and Submit while an apply runs. The marker
-// is set and e.mu released before any filesystem work, so a concurrent request
-// sees it and is refused rather than waiting. Nothing is retried or written on
-// its own; an apply on an applied change set writes nothing.
+// Apply writes an approved or overridden turn's change set to its workspace
+// and then runs its effects in order, each once. The engine runs one turn or
+// one apply at a time: Apply is refused busy while a turn or another apply is
+// open, and Submit while an apply runs, from the first file to the last
+// effect. The marker is set and e.mu released before any work, so a
+// concurrent request sees it and is refused rather than waiting. Nothing is
+// retried or written on its own; an apply on an applied change set writes
+// nothing.
 func (e *Engine) Apply(turnID string) (wire.ApplyReply, error) {
 	e.mu.Lock()
 	if err := e.exclusiveCheck(); err != nil {
 		e.mu.Unlock()
 		return wire.ApplyReply{}, err
 	}
-	row, cs, err := e.changeSetOf(turnID)
+	a, err := e.appliableOf(turnID)
 	if err != nil {
 		e.mu.Unlock()
 		return wire.ApplyReply{}, err
 	}
+	row := a.row
 	if row.TerminalState != StateApproved && row.TerminalState != StateOverridden {
 		e.mu.Unlock()
 		r := notAppliable("not_approved")
 		r.TurnID = strPtr(turnID)
 		return wire.ApplyReply{}, r
 	}
-	if cs.State == journal.ChangeSetDiscarded {
+	if a.cs != nil && a.cs.State == journal.ChangeSetDiscarded {
 		e.mu.Unlock()
 		r := notAppliable("discarded")
 		r.TurnID = strPtr(turnID)
 		return wire.ApplyReply{}, r
 	}
-	workspace, err := e.workspaceOf(row)
-	if err != nil {
-		e.mu.Unlock()
-		return wire.ApplyReply{}, err
+	var workspace string
+	if a.cs != nil {
+		if workspace, err = e.workspaceOf(row); err != nil {
+			e.mu.Unlock()
+			return wire.ApplyReply{}, err
+		}
 	}
 	e.applying = turnID
 	hook := e.beforeApply
@@ -111,7 +140,28 @@ func (e *Engine) Apply(turnID string) (wire.ApplyReply, error) {
 	if hook != nil {
 		hook(turnID)
 	}
-	res, err := e.store.ApplyChangeSet(workspace, cs.ID, row.TerminalState == StateOverridden)
+	var reply wire.ApplyReply
+	if a.cs != nil {
+		if reply, err = e.applyChangeSet(turnID, workspace, *a.cs, row.TerminalState == StateOverridden); err != nil {
+			return wire.ApplyReply{}, err
+		}
+	} else {
+		reply.Paths = []wire.ChangePath{}
+	}
+	// The effect phase begins only if there is no change set or its state is
+	// now applied; otherwise no effect runs and every effect keeps its state.
+	if a.fx != nil && (a.cs == nil || reply.State == journal.ChangeSetApplied) {
+		return e.applyEffects(turnID, reply)
+	}
+	if a.fx != nil {
+		return e.withEffects(turnID, reply)
+	}
+	return reply, nil
+}
+
+// applyChangeSet is the file phase of an apply (v5 delta section 6).
+func (e *Engine) applyChangeSet(turnID, workspace string, cs journal.ChangeSet, overridden bool) (wire.ApplyReply, error) {
+	res, err := e.store.ApplyChangeSet(workspace, cs.ID, overridden)
 	var changed *journal.BaseChangedError
 	switch {
 	case errors.As(err, &changed):
@@ -135,8 +185,9 @@ func (e *Engine) Apply(turnID string) (wire.ApplyReply, error) {
 	return wire.ApplyReply{State: res.State, Paths: changePaths(res.Paths)}, nil
 }
 
-// Discard moves an appliable, partial or conflict change set to discarded. It
-// changes no path outcome, never rolls back an applied file and deletes
+// Discard moves an appliable, partial or conflict change set to discarded,
+// and an appliable, resumable or stopped effect set with it. It changes no
+// path outcome or effect state, never rolls back an applied file and deletes
 // nothing: the change set, its bases and diffs stay as the evidence the
 // reviewers saw.
 func (e *Engine) Discard(turnID string) (wire.DiscardReply, error) {
@@ -148,29 +199,77 @@ func (e *Engine) Discard(turnID string) (wire.DiscardReply, error) {
 	if e.open != nil && e.open.id == turnID {
 		return wire.DiscardReply{}, busyRefusal(busyTurn, e.open.id)
 	}
-	_, cs, err := e.changeSetOf(turnID)
+	a, err := e.appliableOf(turnID)
 	if err != nil {
 		return wire.DiscardReply{}, err
 	}
-	switch cs.State {
-	case journal.ChangeSetAppliable, journal.ChangeSetPartial, journal.ChangeSetConflict:
-	default:
-		r := notAppliable(cs.State)
+	csOK := a.cs != nil
+	if csOK {
+		switch a.cs.State {
+		case journal.ChangeSetAppliable, journal.ChangeSetPartial, journal.ChangeSetConflict:
+		default:
+			csOK = false
+		}
+	}
+	fxOK := a.fx != nil
+	if fxOK {
+		switch a.fx.State() {
+		case journal.EffectSetAppliable, journal.EffectSetResumable, journal.EffectSetStopped:
+		default:
+			fxOK = false
+		}
+	}
+	if !csOK && !fxOK {
+		state := ""
+		switch {
+		case a.cs != nil:
+			state = a.cs.State
+		case a.fx != nil:
+			state = a.fx.State()
+		}
+		r := notAppliable(state)
 		r.TurnID = strPtr(turnID)
 		return wire.DiscardReply{}, r
 	}
-	err = e.tx(func(tx *journal.Tx, _ hub.Emit) error { return tx.DiscardChangeSet(cs.ID) })
+	err = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		if csOK {
+			if err := tx.DiscardChangeSet(a.cs.ID); err != nil {
+				return err
+			}
+		}
+		if fxOK {
+			return tx.DiscardEffectSet(turnID)
+		}
+		return nil
+	})
 	if errors.Is(err, journal.ErrChangeSetState) {
 		return wire.DiscardReply{}, notAppliable("state")
 	}
 	if err != nil {
 		return wire.DiscardReply{}, fmt.Errorf("engine: discard: %w", err)
 	}
-	after, err := e.store.GetChangeSet(cs.ID)
-	if err != nil {
-		return wire.DiscardReply{}, fmt.Errorf("engine: discard: %w", err)
+	reply := wire.DiscardReply{Paths: []wire.ChangePath{}}
+	if a.cs != nil {
+		after, err := e.store.GetChangeSet(a.cs.ID)
+		if err != nil {
+			return wire.DiscardReply{}, fmt.Errorf("engine: discard: %w", err)
+		}
+		reply.State, reply.Paths = after.State, changePaths(after.Paths)
 	}
-	return wire.DiscardReply{State: after.State, Paths: changePaths(after.Paths)}, nil
+	if a.fx != nil {
+		var set journal.EffectSet
+		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
+			set, err = tx.EffectSet(turnID)
+			return err
+		}); err != nil {
+			return wire.DiscardReply{}, fmt.Errorf("engine: discard: %w", err)
+		}
+		reply.EffectsState = set.State()
+		if a.cs == nil {
+			reply.State = reply.EffectsState
+		}
+	}
+	return reply, nil
 }
 
 // exclusiveCheck refuses a request that needs the engine to itself while a

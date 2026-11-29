@@ -516,9 +516,24 @@ type ChangePath struct {
 }
 
 // ApplyReply is the change set's state and per-path outcomes after an apply.
+// For a turn with an effect set, EffectsState is the set's state and Effects
+// each effect's state in order; State is then the change set's, or the effect
+// set's when the turn has no change set.
 type ApplyReply struct {
-	State string       `json:"state"`
-	Paths []ChangePath `json:"paths"`
+	State        string         `json:"state"`
+	Paths        []ChangePath   `json:"paths"`
+	EffectsState string         `json:"effects_state,omitempty"`
+	Effects      []EffectResult `json:"effects,omitempty"`
+}
+
+// EffectResult is one effect of an apply: its id, state and, for an effect
+// that was skipped, the rule that failed.
+type EffectResult struct {
+	EffectID string `json:"effect_id"`
+	Server   string `json:"server"`
+	Tool     string `json:"tool"`
+	State    string `json:"state"`
+	Rule     string `json:"rule,omitempty"`
 }
 
 // DiscardRequest asks to discard a turn's change set.
@@ -529,8 +544,9 @@ type DiscardRequest struct {
 // DiscardReply is the change set's state and per-path outcomes after a
 // discard; discarding changes no path outcome.
 type DiscardReply struct {
-	State string       `json:"state"`
-	Paths []ChangePath `json:"paths"`
+	State        string       `json:"state"`
+	Paths        []ChangePath `json:"paths"`
+	EffectsState string       `json:"effects_state,omitempty"`
 }
 
 type ReleaseRequest struct {
