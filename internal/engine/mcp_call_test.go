@@ -2,7 +2,9 @@ package engine_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -23,6 +26,7 @@ import (
 	"github.com/boldfield/syndic/internal/mcp/mcptest"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // Tests of a read call (v9 delta, section 4, steps 1 and 4, "Result" and
@@ -946,5 +950,73 @@ func TestMCPCallPresendRefusesBytesOfAFileRead(t *testing.T) {
 	wantCodes(t, calls, "", "mcp_refused")
 	if seam.preflight != 0 || seam.sent() != 0 {
 		t.Fatalf("preflight %d, sent %d, want none", seam.preflight, seam.sent())
+	}
+}
+
+// The candidate binds the staged effects (v9 delta, section 5): the frozen
+// candidate hash is the one computed with the effects document of the list
+// staged in the turn, and differs from the one computed without it.
+func TestMCPStagedEffectsBindCandidateHash(t *testing.T) {
+	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
+		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`)), enginetest.Reply(authorText)},
+		"reviewer": {approveStep()},
+	}}
+	h, _ := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+
+	var frozen string
+	for _, ev := range h.Events() {
+		if p, ok := ev.Payload.(*wire.EvCandidateFrozen); ok && ev.TurnID == turn {
+			frozen = p.CandidateHash
+		}
+	}
+	calls, err := h.Store.ToolCallsByTurn(turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := h.Store.GetTurn(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argSum := sha256.Sum256([]byte(`{"q":"a"}`))
+	id := candidate.Identity{
+		ManifestHash:    *h.Engine.Hello().ManifestHash,
+		TurnID:          turn,
+		AuthorAttemptID: attemptsOf(h, turn, "author")[1],
+		Content:         []byte(authorText),
+	}
+	if row.ContextHash != nil {
+		id.ContextHash = *row.ContextHash
+	}
+	for _, r := range calls {
+		if r.Result != nil && r.Result.ResultSHA256 != "" {
+			id.Evidence = append(id.Evidence, candidate.EvidencePair{CallID: r.ID, ResultSHA256: r.Result.ResultSHA256})
+		}
+	}
+	without, err := candidate.Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id.EffectsHash, err = mcp.EffectsHash([]mcp.Effect{{
+		ID: "e1", Server: "docs", Identity: mcpCallIdentity, Tool: "alpha",
+		Pin: mcpDef(t, mcpToolJSON("alpha", "searches")).Pin, ArgumentsSHA256: hex.EncodeToString(argSum[:]),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := candidate.Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if with == without {
+		t.Fatal("the effects line does not change the candidate hash")
+	}
+	if frozen != with {
+		t.Fatalf("frozen candidate hash %s, want %s (without effects: %s)", frozen, with, without)
 	}
 }

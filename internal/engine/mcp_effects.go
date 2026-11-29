@@ -34,6 +34,19 @@ type stagedEffect struct {
 	ArgumentsSHA256 string
 }
 
+// stagedEffectsHash is the effects hash the candidate binds: the hash of the
+// effects document for the staged list in call order, or "" with none staged.
+func stagedEffectsHash(staged []stagedEffect) (string, error) {
+	effects := make([]mcp.Effect, len(staged))
+	for i, s := range staged {
+		effects[i] = mcp.Effect{
+			ID: s.ID, Server: s.Server, Identity: s.ServerIdentity,
+			Tool: s.Tool, Pin: s.Pin, ArgumentsSHA256: s.ArgumentsSHA256,
+		}
+	}
+	return mcp.EffectsHash(effects)
+}
+
 // mcpMaxEffects is mcp.max_effects. e.mu is held.
 func (e *Engine) mcpMaxEffects() int {
 	if e.roster != nil && e.roster.MCP != nil && e.roster.MCP.MaxEffects != nil {
