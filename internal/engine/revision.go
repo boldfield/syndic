@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/prompt"
@@ -111,14 +112,26 @@ func (e *Engine) authorRevisionMessages(t *openTurn) ([]transport.Message, error
 		if err != nil {
 			return nil, err
 		}
-		msgs, err := prompt.AuthorRevision(prompt.AuthorRevisionInput{
+		in := prompt.AuthorRevisionInput{
 			Input:             t.input,
 			PreviousCandidate: t.candidate,
 			ReviewerFeedback:  feedback,
 			Delimiter:         delimiter,
 			HistoryDoc:        historyOf(t),
 			Attachments:       t.attachments,
-		})
+		}
+		var msgs []transport.Message
+		if t.mode == config.ModeDeliberate {
+			// The integrator's revision carries every proposal and critique
+			// again, complete; none is dispatched anew. The attachments follow
+			// the input as in integration.
+			in.Attachments = nil
+			if msgs, err = prompt.IntegratorRevision(in, t.proposals, t.critiques, t.disposition, slices.Index(t.proposers, t.author), e.rand); err == nil {
+				msgs, err = prompt.AppendAttachments(msgs, t.input, t.attachments, e.rand)
+			}
+		} else {
+			msgs, err = prompt.AuthorRevision(in)
+		}
 		if errors.Is(err, prompt.ErrDelimiterCollision) {
 			continue
 		}
