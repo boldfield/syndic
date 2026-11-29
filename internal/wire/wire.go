@@ -930,6 +930,7 @@ const (
 	RequestApply         = "apply"
 	RequestDiscard       = "discard"
 	RequestEvidence      = "evidence"
+	RequestFiles         = "files"
 )
 
 // String constants for error codes

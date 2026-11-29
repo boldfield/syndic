@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/lockfile"
@@ -48,6 +49,7 @@ type Engine interface {
 	Discard(turnID string) (wire.DiscardReply, error)
 	Release(wire.ReleaseRequest) (wire.ReleaseReply, error)
 	Stopping() <-chan struct{}
+	EnumerateFiles(engine.FilesRequest, int) (engine.FilesPage, error)
 }
 
 // Options configures a Server.
@@ -837,6 +839,13 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		reply, err := buildEvidence(c.server.store, frame.ID, req.TurnID, req.Cursor, limit)
 		c.respond(frame.ID, "evidence", reply, err)
+	case wire.RequestFiles:
+		var req wire.FilesRequest
+		if !c.decode(frame, &req, "workspace", "query") {
+			return
+		}
+		reply, err := buildFiles(c.server.engine, frame.ID, req.Workspace, req.Query, req.Cursor, req.Limit)
+		c.respond(frame.ID, "files", reply, err)
 	default:
 		c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 	}
