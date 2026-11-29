@@ -188,10 +188,70 @@ func effectsReply(set journal.EffectSet, reply wire.ApplyReply) wire.ApplyReply 
 	return reply
 }
 
+// stoppingEffect returns the set's stopping effect: the effect that is
+// skipped, failed or uncertain and not acknowledged.
+func stoppingEffect(set journal.EffectSet) (journal.Effect, bool) {
+	for _, f := range set.Effects {
+		switch f.State {
+		case journal.EffectSkipped, journal.EffectFailed, journal.EffectUncertain:
+			if !f.Acknowledged() {
+				return f, true
+			}
+		}
+	}
+	return journal.Effect{}, false
+}
+
+// acknowledgeStopping journals the human's acknowledgement of the stopping
+// effect continueAfter names. A set that is no longer stopped at that effect
+// is refused and nothing is journaled.
+func (e *Engine) acknowledgeStopping(turnID, continueAfter string) error {
+	err := e.store.Tx(func(tx *journal.Tx) error {
+		set, err := tx.EffectSet(turnID)
+		if err != nil {
+			return err
+		}
+		if set.State() != journal.EffectSetStopped {
+			return errContinueAfter
+		}
+		stopping, ok := stoppingEffect(set)
+		if !ok || stopping.ID != continueAfter {
+			return errContinueAfter
+		}
+		return tx.AcknowledgeEffect(stopping.ID, stopping.State)
+	})
+	if errors.Is(err, errContinueAfter) {
+		r := notAppliable("continue_after")
+		r.TurnID = strPtr(turnID)
+		return r
+	}
+	if err != nil {
+		return fmt.Errorf("engine: journal effect acknowledgement: %w", err)
+	}
+	return nil
+}
+
+var errContinueAfter = errors.New("continue_after does not name the stopping effect")
+
 // applyEffects runs the effect phase for turnID and returns the reply with
-// the set's state after it. It returns when no effect is eligible or one ends
-// in anything but done.
-func (e *Engine) applyEffects(turnID string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+// the set's state after it. A continueAfter is acknowledged first, unless the
+// set is already final. It returns when no effect is eligible or one ends in
+// anything but done.
+func (e *Engine) applyEffects(turnID, continueAfter string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+	if continueAfter != "" {
+		var cur journal.EffectSet
+		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
+			cur, err = tx.EffectSet(turnID)
+			return err
+		}); err != nil {
+			return wire.ApplyReply{}, fmt.Errorf("engine: effect set: %w", err)
+		}
+		if !journal.EffectSetFinal(cur.State()) {
+			if err := e.acknowledgeStopping(turnID, continueAfter); err != nil {
+				return wire.ApplyReply{}, err
+			}
+		}
+	}
 	for {
 		var set journal.EffectSet
 		if err := e.store.Tx(func(tx *journal.Tx) (err error) {

@@ -71,6 +71,11 @@ func (e *Engine) Status() (wire.StatusReply, error) {
 	}
 
 	reply.ProbeSubjects = e.probeSubjects()
+	deliberate, err := e.deliberateStatus()
+	if err != nil {
+		return wire.StatusReply{}, err
+	}
+	reply.Deliberate = deliberate
 	reply.Exec = e.execStatus()
 
 	names := make([]string, 0, len(poolNames))
@@ -406,4 +411,59 @@ func (e *Engine) execStatus() *wire.ExecStatus {
 		}
 	}
 	return st
+}
+
+// deliberateStatus describes each deliberate preset for the participants
+// reply: each participant's parts, whether the preset has exactly one
+// required reviewer, the proposers that are critics without a vote, and the
+// first-round projection per phase of the open turn that runs under it.
+func (e *Engine) deliberateStatus() ([]wire.DeliberatePreset, error) {
+	var out []wire.DeliberatePreset
+	for _, name := range presetNames(e.roster) {
+		p := e.roster.Presets[name]
+		if p.Mode != config.ModeDeliberate {
+			continue
+		}
+		reviewers := p.EffectiveRequiredReviewers()
+		parts := map[string][]string{}
+		var order []string
+		add := func(id, part string) {
+			if _, ok := parts[id]; !ok {
+				order = append(order, id)
+			}
+			parts[id] = append(parts[id], part)
+		}
+		for _, id := range p.DeliberateProposers() {
+			add(id, "proposer")
+		}
+		if id := p.DeliberateIntegrator(); id != "" {
+			add(id, "integrator")
+		}
+		for _, id := range reviewers {
+			add(id, "required_reviewer")
+		}
+		dp := wire.DeliberatePreset{
+			Preset:               name,
+			OneNonAuthorReviewer: len(reviewers) == 1,
+			CriticsWithoutVote:   p.ProposersWithoutVote(),
+		}
+		for _, id := range order {
+			dp.Parts = append(dp.Parts, wire.DeliberatePart{Participant: id, Parts: parts[id]})
+		}
+		if e.open != nil && e.open.eff.PresetName == name {
+			row, err := e.store.GetTurn(e.open.id)
+			if err != nil {
+				return nil, err
+			}
+			rec, ok, err := readBudget(row)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				dp.Phases = rec.Phases
+			}
+		}
+		out = append(out, dp)
+	}
+	return out, nil
 }
