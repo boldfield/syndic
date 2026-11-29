@@ -140,7 +140,14 @@ func TestAttachmentsInRevisionRequest(t *testing.T) {
 	}
 
 	revisionReq := reqs[1]
-	content := revisionReq.Messages[len(revisionReq.Messages)-1].Content
+	// In a revision request, attachments are in the input message (message 1),
+	// not the last message (which is feedback). Combine all message content.
+	var fullContent strings.Builder
+	for _, msg := range revisionReq.Messages {
+		fullContent.WriteString(msg.Content)
+		fullContent.WriteString("\n")
+	}
+	content := fullContent.String()
 	if !strings.Contains(content, "a.txt") || !strings.Contains(content, "content of a") {
 		t.Fatal("revision request should contain first attachment")
 	}
@@ -194,22 +201,32 @@ func TestAttachmentsInRepairRequest(t *testing.T) {
 		t.Fatalf("%d reviewer requests, want 2 (original and repair)", len(reqs))
 	}
 
-	originalReq := reqs[0]
-	repairReq := reqs[1]
+	// Note: reviewer requests (not author) may have attachments in later messages
+	// Combine all message content to check for attachments
+	var originalContent strings.Builder
+	for _, msg := range reqs[0].Messages {
+		originalContent.WriteString(msg.Content)
+		originalContent.WriteString("\n")
+	}
+	var repairContent strings.Builder
+	for _, msg := range reqs[1].Messages {
+		repairContent.WriteString(msg.Content)
+		repairContent.WriteString("\n")
+	}
 
-	originalContent := originalReq.Messages[len(originalReq.Messages)-1].Content
-	repairContent := repairReq.Messages[len(repairReq.Messages)-1].Content
+	originalStr := originalContent.String()
+	repairStr := repairContent.String()
 
-	// Extract attachment blocks - they should be identical
-	originalAttIdx := strings.Index(originalContent, "a.txt")
-	repairAttIdx := strings.Index(repairContent, "a.txt")
+	// Extract attachment blocks - they should be present
+	originalAttIdx := strings.Index(originalStr, "a.txt")
+	repairAttIdx := strings.Index(repairStr, "a.txt")
 
 	if originalAttIdx == -1 || repairAttIdx == -1 {
 		t.Fatal("both requests should contain attachment")
 	}
 
 	// Verify both have the same attachment content
-	if !strings.Contains(repairContent, "content of a") || !strings.Contains(repairContent, "content of b") {
+	if !strings.Contains(repairStr, "content of a") || !strings.Contains(repairStr, "content of b") {
 		t.Fatal("repair request should contain same attachments as original")
 	}
 }
@@ -241,16 +258,22 @@ func TestAttachmentsStoredAfterFileChange(t *testing.T) {
 
 	// The revision request should still have the stored (original) content, not the modified content
 	revisionReq := reqs[1]
-	revisionContent := revisionReq.Messages[len(revisionReq.Messages)-1].Content
+	// Combine all message content to check for attachments
+	var revisionContent strings.Builder
+	for _, msg := range revisionReq.Messages {
+		revisionContent.WriteString(msg.Content)
+		revisionContent.WriteString("\n")
+	}
+	fullContent := revisionContent.String()
 
 	// Verify the revision uses stored content
-	if !strings.Contains(revisionContent, "content of a") {
+	if !strings.Contains(fullContent, "content of a") {
 		t.Fatal("revision request should contain stored original content, not modified file")
 	}
-	if !strings.Contains(revisionContent, "content of b") {
+	if !strings.Contains(fullContent, "content of b") {
 		t.Fatal("revision request should contain stored original content of b")
 	}
-	if strings.Contains(revisionContent, "modified content") {
+	if strings.Contains(fullContent, "modified content") {
 		t.Fatal("revision request should not contain modified file content")
 	}
 }
