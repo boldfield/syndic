@@ -26,7 +26,7 @@ func (e *Engine) startIntegration(t *openTurn) {
 		if err := tx.SetDeliberationPhase(t.id, journal.PhaseIntegrate); err != nil {
 			return err
 		}
-		return tx.EmitDeliberationEvent(t.id, journal.EventIntegrationDispatched)
+		return emit(t.id, journal.EventIntegrationDispatched, map[string]any{"turn_id": t.id})
 	})
 	if err != nil {
 		e.finishLocked(t, StateIncomplete, fail)

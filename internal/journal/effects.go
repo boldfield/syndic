@@ -37,6 +37,9 @@ const (
 // dispatching: it is not the one eligible effect, or the set is final.
 var ErrEffectNotEligible = errors.New("effect is not eligible for dispatch")
 
+// ErrNoEffectSet is returned when a turn has no effect set.
+var ErrNoEffectSet = errors.New("turn has no effect set")
+
 // EffectInput is one effect as staged: the server and its identity, the tool
 // and its pin, and the canonical arguments.
 type EffectInput struct {
@@ -256,7 +259,7 @@ func (tx *Tx) EffectSet(turnID string) (EffectSet, error) {
 	var canary string
 	err := tx.tx.QueryRow(`SELECT canary_set FROM effect_sets WHERE turn_id = ?`, turnID).Scan(&canary)
 	if errors.Is(err, sql.ErrNoRows) {
-		return EffectSet{}, fmt.Errorf("turn %q has no effect set", turnID)
+		return EffectSet{}, fmt.Errorf("turn %q: %w", turnID, ErrNoEffectSet)
 	}
 	if err != nil {
 		return EffectSet{}, fmt.Errorf("query effect set: %w", err)

@@ -139,6 +139,8 @@ type mcpCallHarness struct {
 	// prev, when set, is crashed and the engine started on its journal, as
 	// a restart after it.
 	prev *enginetest.Harness
+	// listed, when set, adjusts each listing the seam returns.
+	listed func(engine.MCPListed) engine.MCPListed
 }
 
 func okReply(context.Context, engine.MCPCallRequest) mcp.CallReply {
@@ -163,6 +165,9 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 		List: func(ctx context.Context, s string, cfg config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
 			l, err := mcpFakeList(c.revision, alpha, mcpFanoutJSON(), mcpLooseJSON)(ctx, s, cfg, o)
 			l.Identity = mcpCallIdentity
+			if c.listed != nil {
+				l = c.listed(l)
+			}
 			return l, err
 		},
 		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {

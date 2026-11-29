@@ -35,7 +35,7 @@ func (e *Engine) startProposals(t *openTurn) {
 		if err := tx.SetDeliberationPhase(t.id, journal.PhasePropose); err != nil {
 			return err
 		}
-		return tx.EmitDeliberationEvent(t.id, journal.EventProposalsDispatched)
+		return emit(t.id, journal.EventProposalsDispatched, map[string]any{"turn_id": t.id})
 	})
 	if err != nil {
 		e.finishLocked(t, StateIncomplete, reasonProposalFailed+t.proposers[0]+":error")
@@ -358,7 +358,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 			return nil
 		}
 		complete = true
-		if err := tx.EmitDeliberationEvent(t.id, journal.EventProposalsComplete); err != nil {
+		if err := emit(t.id, journal.EventProposalsComplete, map[string]any{"turn_id": t.id}); err != nil {
 			return err
 		}
 		return nil
@@ -408,7 +408,7 @@ func (e *Engine) startCritiques(t *openTurn) {
 		if err := tx.SetDeliberationPhase(t.id, journal.PhaseCritique); err != nil {
 			return err
 		}
-		return tx.EmitDeliberationEvent(t.id, journal.EventCritiquesDispatched)
+		return emit(t.id, journal.EventCritiquesDispatched, map[string]any{"turn_id": t.id})
 	})
 	if err != nil {
 		e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+t.proposers[0]+":error")
@@ -655,7 +655,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 			return nil
 		}
 		complete = true
-		if err := tx.EmitDeliberationEvent(t.id, journal.EventCritiquesComplete); err != nil {
+		if err := emit(t.id, journal.EventCritiquesComplete, map[string]any{"turn_id": t.id}); err != nil {
 			return err
 		}
 		return nil

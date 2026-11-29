@@ -1,0 +1,330 @@
+package engine
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// The effect phase of an apply (v9 delta, section 5, "Apply" steps 1, 3 and
+// 4, "Results"). The engine takes the one eligible effect, journals
+// effect_dispatch durably, sends the call once and journals the outcome.
+// Anything but done stops the run; after done it goes on to the next. Nothing
+// here sends an effect twice, and an apply is charged to no turn's budget.
+
+// mcpDefaultMaxMessageBytes is mcp.max_message_bytes for a roster with no
+// [mcp] table: the bound a stored reply is held to.
+const mcpDefaultMaxMessageBytes = 4194304
+
+// Rules recorded when an effect is skipped for want of a way to send it.
+const (
+	effectRuleNoServer    = "server_not_configured"
+	effectRuleNoTransport = "no_transport"
+)
+
+// mcpMaxMessageBytes is mcp.max_message_bytes. e.mu is not required: the
+// roster is read as a snapshot by the caller's start.
+func (e *Engine) mcpMaxMessageBytes() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.roster != nil && e.roster.MCP != nil && e.roster.MCP.MaxMessageBytes != nil {
+		return *e.roster.MCP.MaxMessageBytes
+	}
+	return mcpDefaultMaxMessageBytes
+}
+
+// Rules recorded when an apply-time check fails.
+const (
+	effectRuleIdentity     = "server_identity_changed"
+	effectRulePinFile      = "pin_changed"
+	effectRuleListing      = "listing_failed"
+	effectRuleToolAbsent   = "tool_not_listed"
+	effectRulePinMismatch  = "definition_pin_mismatch"
+	effectRuleCanaryStored = "canary_set_unreadable"
+)
+
+// parseCanarySet reads the canary set as it is stored with an effect set: a
+// JSON array of hex windows (tools.CanarySet.Bytes).
+func parseCanarySet(stored []byte) (tools.CanarySet, error) {
+	set := tools.CanarySet{}
+	if len(stored) == 0 {
+		return set, nil
+	}
+	var hexes []string
+	if err := json.Unmarshal(stored, &hexes); err != nil {
+		return nil, err
+	}
+	for _, h := range hexes {
+		raw, err := hex.DecodeString(h)
+		if err != nil || len(raw) != 16 {
+			return nil, fmt.Errorf("bad canary window %q", h)
+		}
+		var k [16]byte
+		copy(k[:], raw)
+		set[k] = struct{}{}
+	}
+	return set, nil
+}
+
+// effectApplyChecks is step 2 of an apply, the checks made on the eligible
+// effect just before it is sent. It returns the rule that failed, or "" when
+// the effect may be sent. The server's present identity, the pin file's pin
+// and a listing made now must all still give what was approved, and the
+// arguments must pass the pre-send checks against the canary set stored with
+// the set. A local server's execution gate and a remote server's login are
+// checked by the listing, which a closed gate or a missing token fails.
+func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) string {
+	e.mu.Lock()
+	roster := e.roster
+	var cfg config.MCPServer
+	have := false
+	if roster != nil && roster.MCP != nil {
+		cfg, have = roster.MCP.Servers[eff.Server]
+	}
+	e.mu.Unlock()
+	if !have {
+		return effectRuleNoServer
+	}
+	if e.mcp.List == nil {
+		return effectRuleNoTransport
+	}
+
+	snap, _, err := readMCPPins(roster, e.rosterPath)
+	if err != nil || snap == nil {
+		return effectRulePinFile
+	}
+	if _, pin, ok := snap.Lookup(eff.Server, eff.Tool); !ok || pin != eff.PinSHA256 {
+		return effectRulePinFile
+	}
+
+	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
+	if cfg.TimeoutS != nil {
+		timeout = time.Duration(*cfg.TimeoutS) * time.Second
+	}
+	ctx, cancel := e.mcpContext()
+	defer cancel()
+	lctx, lcancel := context.WithTimeout(ctx, timeout)
+	listed, err := e.mcp.List(lctx, eff.Server, cfg, mcpListOptions(roster))
+	lcancel()
+	if err != nil || listed.Listing == nil {
+		return effectRuleListing
+	}
+	if listed.Identity == "" || listed.Identity != eff.ServerIdentity {
+		return effectRuleIdentity
+	}
+	found := false
+	for _, lt := range listed.Listing.Tools {
+		if lt.Name != eff.Tool {
+			continue
+		}
+		if lt.Definition == nil || lt.Definition.Pin != eff.PinSHA256 {
+			return effectRulePinMismatch
+		}
+		found = true
+		break
+	}
+	if !found {
+		return effectRuleToolAbsent
+	}
+
+	if !cfg.FileEgress {
+		canary, err := parseCanarySet(set.Canary)
+		if err != nil {
+			return effectRuleCanaryStored
+		}
+		var args []byte
+		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
+			args, err = tx.Content(eff.ArgsSHA256)
+			return err
+		}); err != nil {
+			return effectRuleCanaryStored
+		}
+		e.mu.Lock()
+		maxString := e.mcpMaxStringBytes()
+		e.mu.Unlock()
+		if v := tools.CheckMCPArguments(args, canary, maxString); !v.Allowed {
+			return v.Rule
+		}
+	}
+	return ""
+}
+
+// effectResults is the wire form of a set's effects.
+func effectResults(set journal.EffectSet) []wire.EffectResult {
+	out := make([]wire.EffectResult, len(set.Effects))
+	for i, f := range set.Effects {
+		out[i] = wire.EffectResult{EffectID: f.ID, Server: f.Server, Tool: f.Tool, State: f.State, Rule: f.SkippedRule}
+	}
+	return out
+}
+
+// withEffects adds the effect set's present state to a reply, sending nothing.
+func (e *Engine) withEffects(turnID string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+	var set journal.EffectSet
+	if err := e.store.Tx(func(tx *journal.Tx) (err error) {
+		set, err = tx.EffectSet(turnID)
+		return err
+	}); err != nil {
+		return wire.ApplyReply{}, fmt.Errorf("engine: effect set: %w", err)
+	}
+	return effectsReply(set, reply), nil
+}
+
+func effectsReply(set journal.EffectSet, reply wire.ApplyReply) wire.ApplyReply {
+	reply.EffectsState = set.State()
+	reply.Effects = effectResults(set)
+	if reply.State == "" {
+		reply.State = reply.EffectsState
+	}
+	return reply
+}
+
+// applyEffects runs the effect phase for turnID and returns the reply with
+// the set's state after it. It returns when no effect is eligible or one ends
+// in anything but done.
+func (e *Engine) applyEffects(turnID string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+	for {
+		var set journal.EffectSet
+		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
+			set, err = tx.EffectSet(turnID)
+			return err
+		}); err != nil {
+			return wire.ApplyReply{}, fmt.Errorf("engine: effect set: %w", err)
+		}
+		eff, ok := set.Eligible()
+		if !ok {
+			return effectsReply(set, reply), nil
+		}
+		stopped, err := e.applyOneEffect(set, eff)
+		if err != nil {
+			return wire.ApplyReply{}, err
+		}
+		if stopped {
+			return e.withEffects(turnID, reply)
+		}
+	}
+}
+
+// applyOneEffect checks, dispatches and sends the eligible effect and
+// journals its outcome. It reports whether the run stops: true for a skipped
+// effect and for any outcome but done.
+func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool, error) {
+	if rule := e.effectApplyChecks(set, eff); rule != "" {
+		return true, e.skipEffect(eff.ID, rule)
+	}
+	e.mu.Lock()
+	var cfg config.MCPServer
+	have := false
+	if e.roster != nil && e.roster.MCP != nil {
+		cfg, have = e.roster.MCP.Servers[eff.Server]
+	}
+	e.mu.Unlock()
+	switch {
+	case !have:
+		return true, e.skipEffect(eff.ID, effectRuleNoServer)
+	case e.mcp.Call == nil:
+		return true, e.skipEffect(eff.ID, effectRuleNoTransport)
+	}
+
+	// The intent to send is journaled durably, in the transaction that checks
+	// the effect is still the eligible one, before anything leaves the engine.
+	var args []byte
+	err := e.store.Tx(func(tx *journal.Tx) error {
+		if err := tx.DispatchEffect(eff.ID); err != nil {
+			return err
+		}
+		var err error
+		args, err = tx.Content(eff.ArgsSHA256)
+		return err
+	})
+	if errors.Is(err, journal.ErrEffectNotEligible) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("engine: journal effect dispatch: %w", err)
+	}
+
+	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
+	if cfg.TimeoutS != nil {
+		timeout = time.Duration(*cfg.TimeoutS) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	// The revision is the one the apply-time listing gives; none is made here.
+	reply := e.mcp.Call(ctx, MCPCallRequest{
+		Server: eff.Server, Config: cfg, Tool: eff.Tool, Args: args,
+		Identity: eff.ServerIdentity, Pin: eff.PinSHA256,
+		TurnID: eff.TurnID, Participant: "apply", Owner: "apply:" + eff.TurnID,
+	})
+	cancel()
+
+	state, body := e.effectOutcome(reply)
+	err = e.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.RecordEffectOutcome(eff.ID, state, body)
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("engine: journal effect outcome: %w", err)
+	}
+	return state != journal.EffectDone, nil
+}
+
+// skipEffect journals an effect skipped by the failed rule.
+func (e *Engine) skipEffect(effectID, rule string) error {
+	if err := e.store.Tx(func(tx *journal.Tx) error { return tx.MarkEffectSkipped(effectID, rule) }); err != nil {
+		return fmt.Errorf("engine: journal skipped effect: %w", err)
+	}
+	return nil
+}
+
+// effectOutcome is the state a sent effect ends in and the reply stored with
+// it. A reply the server marked an error, a protocol error and a request for
+// input are failed. A timeout, a dropped connection, a malformed reply, a
+// reply over the message bound, a deferral to a task and a call that may not
+// have left are uncertain and store nothing. A reply is stored whole, scrubbed
+// of credentials, whatever its size: the tools' result bound does not apply.
+func (e *Engine) effectOutcome(reply mcp.CallReply) (string, []byte) {
+	bound := e.mcpMaxMessageBytes()
+	switch reply.Kind {
+	case mcp.CallResult, mcp.CallServerError:
+		body := e.mcpScrub([]byte(reply.Rendered.Text))
+		if len(body) > bound {
+			return journal.EffectUncertain, nil
+		}
+		if body == nil {
+			body = []byte{}
+		}
+		if reply.Kind == mcp.CallServerError {
+			return journal.EffectFailed, body
+		}
+		return journal.EffectDone, body
+	case mcp.CallInputRequired:
+		body := e.mcpScrub([]byte("the server asked for input; the engine supplies none and the call is over: " + string(reply.Result)))
+		if len(body) > bound {
+			return journal.EffectUncertain, nil
+		}
+		return journal.EffectFailed, body
+	case mcp.CallProtocolError:
+		msg := "no error object"
+		if reply.Error != nil {
+			msg = fmt.Sprintf("%d %s", reply.Error.Code, reply.Error.Message)
+			if len(reply.Error.Data) > 0 {
+				msg += " " + string(reply.Error.Data)
+			}
+		}
+		body := e.mcpScrub([]byte("the server answered with a protocol error: " + msg))
+		if len(body) > bound {
+			return journal.EffectUncertain, nil
+		}
+		return journal.EffectFailed, body
+	}
+	return journal.EffectUncertain, nil
+}

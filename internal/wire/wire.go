@@ -393,6 +393,28 @@ type StatusReply struct {
 	Revision             Revision       `json:"revision"`
 	// Exec is the state of the exec tool group (v7 delta, sections 3 and 4).
 	Exec *ExecStatus `json:"exec,omitempty"`
+	// Deliberate describes each deliberate preset's roster (v8 delta, section 5).
+	Deliberate []DeliberatePreset `json:"deliberate,omitempty"`
+}
+
+// DeliberatePreset is the participants reply's account of one deliberate
+// preset: each participant's part, whether it has exactly one required
+// reviewer (displays then carry `one non-author reviewer`), the proposers
+// that are critics without a vote, and the projection per phase of the open
+// turn that runs under the preset, when there is one.
+type DeliberatePreset struct {
+	Preset               string           `json:"preset"`
+	Parts                []DeliberatePart `json:"parts"`
+	OneNonAuthorReviewer bool             `json:"one_non_author_reviewer"`
+	CriticsWithoutVote   []string         `json:"critics_without_vote"`
+	Phases               []PhaseEstimate  `json:"phases,omitempty"`
+}
+
+// DeliberatePart is one participant's parts in a deliberate preset: any of
+// proposer, integrator and required_reviewer.
+type DeliberatePart struct {
+	Participant string   `json:"participant"`
+	Parts       []string `json:"parts"`
 }
 
 // ExecStatus is the participants reply's account of command execution: whether
@@ -494,9 +516,24 @@ type ChangePath struct {
 }
 
 // ApplyReply is the change set's state and per-path outcomes after an apply.
+// For a turn with an effect set, EffectsState is the set's state and Effects
+// each effect's state in order; State is then the change set's, or the effect
+// set's when the turn has no change set.
 type ApplyReply struct {
-	State string       `json:"state"`
-	Paths []ChangePath `json:"paths"`
+	State        string         `json:"state"`
+	Paths        []ChangePath   `json:"paths"`
+	EffectsState string         `json:"effects_state,omitempty"`
+	Effects      []EffectResult `json:"effects,omitempty"`
+}
+
+// EffectResult is one effect of an apply: its id, state and, for an effect
+// that was skipped, the rule that failed.
+type EffectResult struct {
+	EffectID string `json:"effect_id"`
+	Server   string `json:"server"`
+	Tool     string `json:"tool"`
+	State    string `json:"state"`
+	Rule     string `json:"rule,omitempty"`
 }
 
 // DiscardRequest asks to discard a turn's change set.
@@ -507,8 +544,9 @@ type DiscardRequest struct {
 // DiscardReply is the change set's state and per-path outcomes after a
 // discard; discarding changes no path outcome.
 type DiscardReply struct {
-	State string       `json:"state"`
-	Paths []ChangePath `json:"paths"`
+	State        string       `json:"state"`
+	Paths        []ChangePath `json:"paths"`
+	EffectsState string       `json:"effects_state,omitempty"`
 }
 
 type ReleaseRequest struct {
@@ -608,13 +646,19 @@ type BudgetRecord struct {
 }
 
 type TurnReply struct {
-	State                 string          `json:"state"`
-	Mode                  string          `json:"mode"`
-	Preset                string          `json:"preset"`
-	QuickProfile          *string         `json:"quick_profile,omitempty"`
-	Deadlines             TurnDeadlines   `json:"deadlines"`
-	CandidateHash         *string         `json:"candidate_hash,omitempty"`
-	CandidateID           *string         `json:"candidate_id,omitempty"`
+	State         string        `json:"state"`
+	Mode          string        `json:"mode"`
+	Preset        string        `json:"preset"`
+	QuickProfile  *string       `json:"quick_profile,omitempty"`
+	Deadlines     TurnDeadlines `json:"deadlines"`
+	CandidateHash *string       `json:"candidate_hash,omitempty"`
+	CandidateID   *string       `json:"candidate_id,omitempty"`
+	// DeliberationHash is the newest candidate's deliberation hash; absent
+	// outside deliberate mode.
+	DeliberationHash *string `json:"deliberation_hash,omitempty"`
+	// Phase is the current phase of a deliberate turn: propose, critique,
+	// integrate or review; absent outside deliberate mode.
+	Phase                 *string         `json:"phase,omitempty"`
 	Attempts              []AttemptRecord `json:"attempts"`
 	ScrubCount            int             `json:"scrub_count"`
 	EstimatedPromptTokens int64           `json:"estimated_prompt_tokens"`
@@ -842,6 +886,11 @@ type EvMessageAppended struct {
 	ByteLen int64  `json:"byte_len"`
 }
 
+// EvDeliberation is the payload of the five deliberate-turn events.
+type EvDeliberation struct {
+	TurnID string `json:"turn_id"`
+}
+
 type EvCandidateFrozen struct {
 	TurnID        string `json:"turn_id"`
 	CandidateHash string `json:"candidate_hash"`
@@ -930,6 +979,7 @@ const (
 	RequestApply         = "apply"
 	RequestDiscard       = "discard"
 	RequestEvidence      = "evidence"
+	RequestDeliberation  = "deliberation"
 )
 
 // String constants for error codes
@@ -1018,6 +1068,13 @@ const (
 	EventKindExecResult                = "exec_result"
 	EventKindExecAbandoned             = "exec_abandoned"
 	EventKindExecContainmentUnverified = "exec_containment_unverified"
+
+	// Deliberate-turn events (v8 delta, section 5).
+	EventKindProposalsDispatched   = "proposals_dispatched"
+	EventKindProposalsComplete     = "proposals_complete"
+	EventKindCritiquesDispatched   = "critiques_dispatched"
+	EventKindCritiquesComplete     = "critiques_complete"
+	EventKindIntegrationDispatched = "integration_dispatched"
 )
 
 // EvidenceEventKinds are the event kinds an evidence request returns.
@@ -1087,4 +1144,9 @@ var EventKinds = []string{
 	EventKindExecResult,
 	EventKindExecAbandoned,
 	EventKindExecContainmentUnverified,
+	EventKindProposalsDispatched,
+	EventKindProposalsComplete,
+	EventKindCritiquesDispatched,
+	EventKindCritiquesComplete,
+	EventKindIntegrationDispatched,
 }

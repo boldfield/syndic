@@ -607,7 +607,9 @@ func apply(s State, f wire.Frame) State {
 		wire.EventKindExecAbandoned, wire.EventKindExecContainmentUnverified:
 		s = applyEvidence(s, "", f.Seq, f.Kind, f.Body)
 
-	case wire.EventKindCapacity, wire.EventKindVerdictsDelivered:
+	case wire.EventKindCapacity, wire.EventKindVerdictsDelivered,
+		wire.EventKindProposalsDispatched, wire.EventKindProposalsComplete, wire.EventKindCritiquesDispatched,
+		wire.EventKindCritiquesComplete, wire.EventKindIntegrationDispatched:
 		// These events don't directly update state; they're informational.
 	}
 
