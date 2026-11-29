@@ -1,0 +1,409 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+	"unicode/utf8"
+
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/jcs"
+	"github.com/boldfield/syndic/internal/tools"
+)
+
+// A participant's call to a read tool (v9 delta, section 4, steps 1 and 4,
+// "Result" and "Repeatability"; section 3, "Legacy"). The deterministic checks
+// run first, and the first refusal ends the call with a tool error naming the
+// rule; the attempt continues. After v5's re-check the call is journaled with
+// its server identity, pin and revision, sent once, and its reply rendered,
+// scrubbed and bounded. Nothing here sends a call twice: not after a timeout,
+// a dropped connection, a malformed reply or a reply the engine cannot use.
+//
+// The pre-send checks and the referee (steps 2 and 3) are other tasks'. Until
+// they merge the call path is reachable only through MCPOptions.Preflight,
+// which tests set; a production call is the tool error
+// mcp_referee_unavailable and sends nothing.
+
+// Tool error codes of an MCP call, each naming the rule that ended it.
+const (
+	mcpErrNotOffered      = "mcp_not_offered"
+	mcpErrArgsMalformed   = "mcp_arguments_malformed"
+	mcpErrArgsTooLarge    = "mcp_arguments_too_large"
+	mcpErrArgsInvalid     = "mcp_arguments_invalid"
+	mcpErrValidationBound = "mcp_validation_bound"
+	mcpErrCallLimit       = "mcp_call_limit"
+	mcpErrRefereeMissing  = "mcp_referee_unavailable"
+	mcpErrRefused         = "mcp_refused"
+	mcpErrNoTransport     = "mcp_no_transport"
+	mcpErrNoIdentity      = "mcp_no_server_identity"
+	mcpErrNotSent         = "mcp_not_sent"
+	mcpErrResultTooLarge  = "mcp_result_too_large"
+	mcpErrServerError     = "mcp_server_error"
+	mcpErrInputRequired   = "mcp_input_required"
+	mcpErrTaskDeferred    = "mcp_task_deferred"
+	mcpErrMalformedReply  = "mcp_malformed_reply"
+	mcpErrProtocol        = "mcp_protocol_error"
+	mcpErrTransport       = "mcp_transport_error"
+	mcpErrTimeout         = "mcp_timeout"
+	mcpErrCancelled       = "mcp_cancelled"
+)
+
+// Causes of an abandoned MCP call record.
+const (
+	mcpAbandonedNotSent = "not_sent"
+)
+
+// mcpDefaultMaxCalls, mcpDefaultMaxReviewerCalls and mcpDefaultMaxArgBytes
+// are the design's defaults for a roster with no [mcp] table.
+const (
+	mcpDefaultMaxCalls         = 20
+	mcpDefaultMaxReviewerCalls = 10
+	mcpDefaultMaxArgBytes      = 16384
+)
+
+// mcpOwnerRun is the owner of a session or instance every participant shares:
+// a local server under instance = "run".
+const mcpOwnerRun = "run"
+
+// MCPCallRequest is one accepted call handed to the engine's MCP seam.
+type MCPCallRequest struct {
+	Server string
+	Config config.MCPServer
+	Tool   string
+	// Args are the arguments as canonical JSON.
+	Args json.RawMessage
+	// Revision is the protocol revision the turn offered the tool under; the
+	// call is sent under it and never under the other.
+	Revision string
+	// Identity is the server's server_identity as the listing was taken.
+	Identity string
+	// Pin is the pin of the tool's definition for the turn.
+	Pin string
+	// TurnID and Participant are the turn and the caller.
+	TurnID      string
+	Participant string
+	// Owner names who owns the session or instance the call runs in. Under
+	// the legacy revision a remote session belongs to one participant for
+	// one turn and is never shared with, or resumed for, another owner; a
+	// local instance belongs to the same, except that under
+	// instance = "run" one instance is shared by everyone and Owner is
+	// "run". The seam keys any session it holds by Owner.
+	Owner string
+}
+
+// mcpSessionOwner is the owner of the session or instance a call by caller in
+// turnID runs in (v9 delta, section 3, "Legacy", and section 6,
+// "Instances").
+func mcpSessionOwner(cfg config.MCPServer, turnID, caller string) string {
+	if cfg.Transport == config.MCPTransportStdio && cfg.Instance == config.MCPInstanceRun {
+		return mcpOwnerRun
+	}
+	return "turn:" + turnID + "/" + caller
+}
+
+// mcpRawArgs names the MCP tools caller holds in the turn. Their arguments
+// are validated by their effect against the pinned schema, not by the
+// generic check over the tools' own definitions.
+func (e *Engine) mcpRawArgs(t *openTurn, caller string) map[string]bool {
+	var out map[string]bool
+	for _, grants := range [][]string{t.eff.Preset.Tools, t.eff.Preset.ReviewerTools} {
+		for _, en := range e.mcpEntries(t, grants, caller) {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[en.Name] = true
+		}
+	}
+	return out
+}
+
+// mcpCallLimit is the bound on caller's MCP calls: mcp.max_calls for the
+// author per turn, mcp.max_reviewer_calls for anyone else per round. e.mu is
+// held.
+func (e *Engine) mcpCallLimit(t *openTurn, caller string) int {
+	var m *config.MCPConfig
+	if e.roster != nil {
+		m = e.roster.MCP
+	}
+	if caller == t.author {
+		if m != nil && m.MaxCalls != nil {
+			return *m.MaxCalls
+		}
+		return mcpDefaultMaxCalls
+	}
+	if m != nil && m.MaxReviewerCalls != nil {
+		return *m.MaxReviewerCalls
+	}
+	return mcpDefaultMaxReviewerCalls
+}
+
+// mcpMaxArgumentBytes is mcp.max_argument_bytes. e.mu is held.
+func (e *Engine) mcpMaxArgumentBytes() int {
+	if e.roster != nil && e.roster.MCP != nil && e.roster.MCP.MaxArgumentBytes != nil {
+		return *e.roster.MCP.MaxArgumentBytes
+	}
+	return mcpDefaultMaxArgBytes
+}
+
+// mcpCanonicalArguments returns the canonical form of a call's arguments: the
+// RFC 8785 bytes of a JSON object with no duplicate member name at any depth.
+// Absent arguments are the empty object.
+func mcpCanonicalArguments(raw json.RawMessage) ([]byte, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return []byte("{}"), nil
+	}
+	canon, err := jcs.Canonicalize(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(canon) == 0 || canon[0] != '{' {
+		return nil, errors.New("arguments must be a JSON object")
+	}
+	return canon, nil
+}
+
+// mcpScrub runs the scrub over bytes a server produced, or that quote them,
+// with every credential value the engine holds.
+func (e *Engine) mcpScrub(b []byte) []byte {
+	if e.mcp.Scrub == nil {
+		return b
+	}
+	out, _ := e.mcp.Scrub.ScrubBytes(b)
+	return out
+}
+
+// mcpToolError journals a tool error against the accepted call and returns
+// what the model receives. msg is scrubbed first: a reason may quote a reply.
+func (e *Engine) mcpToolError(call journal.ToolCall, code string, format string, args ...any) (tools.Result, error) {
+	msg := e.mcpScrub([]byte(fmt.Sprintf(format, args...)))
+	if err := e.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.RecordToolResult(call.ID, journal.ToolCallError, msg, code)
+		return err
+	}); err != nil {
+		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
+	}
+	return tools.Result{Content: msg, ErrorCode: code}, nil
+}
+
+// mcpCallEffect is the effect of a call by caller to the MCP tool en. It
+// journals its own outcomes against the accepted call, as the other tools do.
+func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
+	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+		if hook != nil {
+			hook(t.id, attemptID, call.Name)
+			if err := recheck(); err != nil {
+				return tools.Result{}, err
+			}
+		}
+
+		// Step 1: the deterministic checks, in the design's order.
+		e.mu.Lock()
+		var offered mcpOffered
+		ok := false
+		if t.mcp != nil {
+			offered, ok = t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}]
+		}
+		var cfg config.MCPServer
+		if e.roster != nil && e.roster.MCP != nil {
+			cfg = e.roster.MCP.Servers[en.Server]
+		}
+		maxArgs := e.mcpMaxArgumentBytes()
+		e.mu.Unlock()
+		if !ok || offered.schema == nil {
+			return e.mcpToolError(call, mcpErrNotOffered, "tool %s of server %s is not offered to you in this turn", en.Tool, en.Server)
+		}
+		canon, err := mcpCanonicalArguments(args)
+		if err != nil {
+			return e.mcpToolError(call, mcpErrArgsMalformed, "arguments have no canonical form: %v", err)
+		}
+		if len(canon) > maxArgs {
+			return e.mcpToolError(call, mcpErrArgsTooLarge, "arguments are %d bytes in canonical form; at most %d are allowed (mcp.max_argument_bytes)", len(canon), maxArgs)
+		}
+		if err := validateMCPArguments(offered.schema, canon); err != nil {
+			if errors.Is(err, errMCPValidationBound) {
+				return e.mcpToolError(call, mcpErrValidationBound, "arguments exhaust the bound on validation (%d levels, %d steps)", mcpValidationMaxDepth, mcpValidationMaxSteps)
+			}
+			return e.mcpToolError(call, mcpErrArgsInvalid, "arguments are invalid against the tool's input schema: %v", err)
+		}
+		e.mu.Lock()
+		limit := e.mcpCallLimit(t, caller)
+		over := t.mcpCalls[caller] >= limit
+		if !over {
+			if t.mcpCalls == nil {
+				t.mcpCalls = map[string]int{}
+			}
+			t.mcpCalls[caller]++
+		}
+		e.mu.Unlock()
+		if over {
+			return e.mcpToolError(call, mcpErrCallLimit, "no more MCP calls are allowed for you: the bound of %d has been reached (mcp.max_calls)", limit)
+		}
+
+		// Steps 2 and 3 are other tasks'; Preflight stands in for them.
+		if e.mcp.Preflight == nil {
+			return e.mcpToolError(call, mcpErrRefereeMissing, "MCP tool calls are not available: no referee decides them")
+		}
+		if e.mcp.Call == nil {
+			return e.mcpToolError(call, mcpErrNoTransport, "no transport reaches server %s", en.Server)
+		}
+		if offered.identity == "" {
+			return e.mcpToolError(call, mcpErrNoIdentity, "server %s has no recorded identity for this turn", en.Server)
+		}
+		req := MCPCallRequest{
+			Server: en.Server, Config: cfg, Tool: en.Tool, Args: canon,
+			Revision: offered.revision, Identity: offered.identity, Pin: offered.pin,
+			TurnID: t.id, Participant: caller,
+			Owner: mcpSessionOwner(cfg, t.id, caller),
+		}
+		ctx, cancel := e.turnContext(t)
+		defer cancel()
+		if err := e.mcp.Preflight(ctx, req); err != nil {
+			return e.mcpToolError(call, mcpErrRefused, "the call was refused: %v", err)
+		}
+
+		// Step 4: the re-check, the journal record, then the one send.
+		if err := recheck(); err != nil {
+			return tools.Result{}, err
+		}
+		var rec journal.MCPCall
+		if err := e.store.Tx(func(tx *journal.Tx) error {
+			var err error
+			rec, err = tx.RecordMCPCall(journal.MCPCallInput{
+				AttemptID: attemptID, Server: en.Server, Tool: en.Tool, Args: canon,
+				RefereeAllowed: true, ServerIdentity: offered.identity,
+				PinSHA256: offered.pin, Revision: offered.revision,
+			})
+			return err
+		}); err != nil {
+			return tools.Result{}, fmt.Errorf("journal mcp call: %w", err)
+		}
+		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
+		if cfg.TimeoutS != nil {
+			timeout = time.Duration(*cfg.TimeoutS) * time.Second
+		}
+		sctx, scancel := context.WithTimeout(ctx, timeout)
+		reply := e.mcp.Call(sctx, req)
+		timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		scancel()
+		return e.mcpFinish(call, rec.ID, reply, timedOut, recheck)
+	}
+}
+
+// mcpOutcome is how a sent call ended, as the journal and the model see it.
+type mcpOutcome struct {
+	state   string // journal.MCPStateResult, MCPStateError or MCPStateAbandoned
+	code    string // the tool error code, empty for a result
+	content []byte
+	cause   string // set for an abandoned record only
+}
+
+// mcpQuoteMax bounds the detail of a reply's failure quoted in a tool error:
+// a malformed reply or a protocol error carries bytes of the server's
+// choosing, and a reason is not a result.
+const mcpQuoteMax = 256
+
+// mcpQuote cuts detail to mcpQuoteMax bytes, at a character boundary.
+func mcpQuote(detail string) string {
+	if len(detail) <= mcpQuoteMax {
+		return detail
+	}
+	cut := mcpQuoteMax
+	for cut > 0 && !utf8.RuneStart(detail[cut]) {
+		cut--
+	}
+	return detail[:cut] + " [cut]"
+}
+
+// mcpClassify turns a reply into its outcome: the rendered result, or the
+// tool error naming what the engine will not use. The engine supplies no
+// input to a reply asking for it and polls nothing for a reply deferring to a
+// task. A rendered result, the server's or the error it reported, is bounded
+// by limit, tools.max_result_bytes, under v5's rule: a larger one is an
+// error, not truncated.
+func mcpClassify(reply mcp.CallReply, timedOut bool, limit int) mcpOutcome {
+	out := mcpOutcome{state: journal.MCPStateError}
+	rendered := false
+	switch reply.Kind {
+	case mcp.CallResult:
+		rendered, out.content = true, []byte(reply.Rendered.Text)
+	case mcp.CallServerError:
+		rendered, out.code, out.content = true, mcpErrServerError, []byte(reply.Rendered.Text)
+	case mcp.CallInputRequired:
+		out.code, out.content = mcpErrInputRequired, []byte("the server asked for input; the engine supplies none and the call is over")
+	case mcp.CallTask:
+		out.code, out.content = mcpErrTaskDeferred, []byte("the server deferred its result to a task; the engine polls nothing and the call is over")
+	case mcp.CallMalformed:
+		out.code, out.content = mcpErrMalformedReply, []byte("the reply could not be used: "+mcpQuote(fmt.Sprint(reply.Err)))
+	case mcp.CallProtocolError:
+		msg := "no error object"
+		if reply.Error != nil {
+			msg = mcpQuote(fmt.Sprintf("%d %s", reply.Error.Code, reply.Error.Message))
+		}
+		out.code, out.content = mcpErrProtocol, []byte("the server answered with a protocol error: "+msg)
+	case mcp.CallTransport:
+		out.code, out.content = mcpErrTransport, []byte("the call failed in transport and was not sent again: "+mcpQuote(fmt.Sprint(reply.Err)))
+	case mcp.CallCancelled:
+		if timedOut || errors.Is(reply.Err, context.DeadlineExceeded) {
+			out.code, out.content = mcpErrTimeout, []byte("the call timed out and was not sent again")
+		} else {
+			out.code, out.content = mcpErrCancelled, []byte("the call was cancelled and was not sent again")
+		}
+	default: // mcp.CallNotSent, or a kind the seam should not return
+		out.state, out.cause = journal.MCPStateAbandoned, mcpAbandonedNotSent
+		out.code, out.content = mcpErrNotSent, []byte("the call was not sent: "+mcpQuote(fmt.Sprint(reply.Err)))
+	}
+	if rendered && len(out.content) > limit {
+		out.state, out.code = journal.MCPStateError, mcpErrResultTooLarge
+		out.content = []byte(fmt.Sprintf("the result is %d bytes, over the bound of %d (tools.max_result_bytes); it is not truncated", len(out.content), limit))
+	}
+	if out.code == "" {
+		out.state = journal.MCPStateResult
+	}
+	return out
+}
+
+// mcpFinish journals how a sent call ended, as the MCP call's outcome and as
+// the tool call's result, and returns what the model receives. The outcome is
+// journaled whatever the step's state, since the call was sent; the result
+// reaches the model only if the step is still live. Nothing here sends
+// anything.
+func (e *Engine) mcpFinish(call journal.ToolCall, mcpCallID string, reply mcp.CallReply, timedOut bool, recheck func() error) (tools.Result, error) {
+	limit := e.maxResultBytes()
+	if limit <= 0 {
+		limit = tools.DefaultMaxResultBytes
+	}
+	if reply.Kind == mcp.CallResult || reply.Kind == mcp.CallServerError {
+		reply.Rendered.Text = string(e.mcpScrub([]byte(reply.Rendered.Text)))
+	}
+	out := mcpClassify(reply, timedOut, limit)
+	out.content = e.mcpScrub(out.content)
+	if err := e.store.Tx(func(tx *journal.Tx) error {
+		var body []byte
+		if out.state != journal.MCPStateAbandoned {
+			body = out.content
+		}
+		_, err := tx.RecordMCPOutcome(mcpCallID, out.state, body, out.cause)
+		return err
+	}); err != nil {
+		return tools.Result{}, fmt.Errorf("journal outcome of mcp call %s: %w", mcpCallID, err)
+	}
+	if err := recheck(); err != nil {
+		return tools.Result{}, err
+	}
+	status := journal.ToolCallExecuted
+	if out.code != "" {
+		status = journal.ToolCallError
+	}
+	if err := e.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.RecordToolResult(call.ID, status, out.content, out.code)
+		return err
+	}); err != nil {
+		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
+	}
+	return tools.Result{Content: out.content, ErrorCode: out.code}, nil
+}
