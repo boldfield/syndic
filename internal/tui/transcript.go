@@ -209,6 +209,9 @@ func bodyText(s State, in transcriptInput, it wire.TranscriptItem) string {
 	case c.Err != nil:
 		return "(could not load: " + c.Err.Error() + ")"
 	}
+	if strings.HasPrefix(it.Ref, "attempt:") {
+		return elideEncryptedContent(c.Data)
+	}
 	return c.Data
 }
 
