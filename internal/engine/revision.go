@@ -112,6 +112,7 @@ func (e *Engine) authorRevisionMessages(t *openTurn) ([]transport.Message, error
 			ReviewerFeedback:  feedback,
 			Delimiter:         delimiter,
 			HistoryDoc:        historyOf(t),
+			Attachments:       t.attachments,
 		})
 		if errors.Is(err, prompt.ErrDelimiterCollision) {
 			continue
@@ -149,6 +150,7 @@ func (t *openTurn) reviewInput(attemptID, delimiter string) prompt.ReviewInput {
 		History:        t.history,
 		Diffs:          t.pkt.diffs,
 		AuthorEvidence: t.pkt.evidence,
+		Attachments:    t.attachments,
 	}
 }
 
@@ -168,6 +170,7 @@ func (t *openTurn) reviewerRevisionInput(attemptID, delimiter string, blocks []j
 		HistoryDoc:     historyOf(t),
 		Diffs:          t.pkt.diffs,
 		AuthorEvidence: t.pkt.evidence,
+		Attachments:    t.attachments,
 	}
 }
 
@@ -184,8 +187,9 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 		return 0, fmt.Errorf("engine: participant %q lacks %s", t.author, missing)
 	}
 	attBytes := t.attachmentBytes
-	total := satAdd(pb.estimatePlus(authorMsgs, authorDefs, attBytes), authorMaxOut)
+	total := satAdd(pb.estimate(authorMsgs, authorDefs), authorMaxOut)
 	next := *t
+	next.attachments = nil
 	next.round = t.round + 1
 	next.candidateHash = standInHash
 	next.candidate = pb.standIn(authorMaxOut)

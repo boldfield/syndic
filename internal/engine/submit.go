@@ -14,6 +14,7 @@ import (
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
@@ -25,9 +26,10 @@ type openTurn struct {
 	mode            string
 	author          string
 	input           string
-	history         *history.Document // frozen at submit; no turns when none
-	contextHash     string            // hash of the frozen history; empty when none
-	attachmentBytes int               // length of the attachment block every request carries; zero for none
+	history         *history.Document   // frozen at submit; no turns when none
+	contextHash     string              // hash of the frozen history; empty when none
+	attachmentBytes int                 // length of the attachment block every request carries; zero for none
+	attachments     []prompt.Attachment // the stored attachments, ascending by path; every request of the turn carries them
 	eff             config.Effective
 	attemptDeadline time.Duration
 	turnDeadline    time.Time
@@ -505,6 +507,19 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		return wire.SubmitReply{}, fmt.Errorf("engine: submit: %w", err)
 	}
 
+	// Every request of the turn is built from the stored content, never from
+	// the live file again.
+	var stored []prompt.Attachment
+	if len(attachments) > 0 {
+		recs, err := e.store.TurnAttachments(turnID)
+		if err != nil {
+			return wire.SubmitReply{}, fmt.Errorf("engine: submit: stored attachments: %w", err)
+		}
+		for _, a := range recs {
+			stored = append(stored, prompt.Attachment{Path: a.Path, Content: a.Content})
+		}
+	}
+
 	t := &openTurn{
 		id:              turnID,
 		mode:            eff.Preset.Mode,
@@ -513,6 +528,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		history:         doc,
 		contextHash:     contextHash,
 		attachmentBytes: attachmentBlockBytes(attachments),
+		attachments:     stored,
 		eff:             eff,
 		attemptDeadline: attempt,
 		turnDeadline:    turnDeadline,
