@@ -375,7 +375,12 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 			if err != nil {
 				return err
 			}
-			if msgs, err = t.reviewerMessages(attemptID, delimiter, blocks); err != nil {
+			atts, err := tx.TurnAttachments(t.id)
+			if err != nil {
+				return err
+			}
+			promptAtts := journalAttachmentsToPrompt(atts)
+			if msgs, err = t.reviewerMessages(attemptID, delimiter, blocks, promptAtts); err != nil {
 				return err
 			}
 			if limited {
@@ -550,7 +555,7 @@ func (e *Engine) newDelimiter(t *openTurn) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		_, err = t.reviewerMessages("pending", delimiter, nil)
+		_, err = t.reviewerMessages("pending", delimiter, nil, nil)
 		if errors.Is(err, prompt.ErrDelimiterCollision) {
 			continue
 		}
@@ -598,7 +603,12 @@ func (e *Engine) beginRepair(tx *journal.Tx, emit hub.Emit, t *openTurn, origina
 	if err != nil {
 		return nil, err
 	}
-	msgs, err := t.repairMessages(originalDispatch.attemptID, delimiter, blocks, originalOutput, repairAttemptID)
+	atts, err := tx.TurnAttachments(t.id)
+	if err != nil {
+		return nil, err
+	}
+	promptAtts := journalAttachmentsToPrompt(atts)
+	msgs, err := t.repairMessages(originalDispatch.attemptID, delimiter, blocks, originalOutput, repairAttemptID, promptAtts)
 	if err != nil {
 		return nil, err
 	}

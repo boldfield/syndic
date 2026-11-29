@@ -62,26 +62,39 @@ func TestAuthorWithAttachments(t *testing.T) {
 
 func TestAuthorWithAttachmentsReversedOrder(t *testing.T) {
 	delim := "00000000000000000000000000000002"
-	atts := []Attachment{
+	// Submit two sets of attachments in different order
+	attsReversed1 := []Attachment{
 		{Path: "z.txt", Content: []byte("last")},
 		{Path: "a.txt", Content: []byte("first")},
 	}
+	attsReversed2 := []Attachment{
+		{Path: "a.txt", Content: []byte("first")},
+		{Path: "z.txt", Content: []byte("last")},
+	}
 
-	messages := AuthorWithHistoryAndAttachments(nil, "test", atts, delim)
-	content := messages[1].Content
+	messages1 := AuthorWithHistoryAndAttachments(nil, "test", attsReversed1, delim)
+	messages2 := AuthorWithHistoryAndAttachments(nil, "test", attsReversed2, delim)
 
-	// Verify both attachments are present in the order given
-	idxZ := strings.Index(content, "z.txt")
+	// Two reversed submissions should produce identical request bytes if attachments are sorted canonically
+	if messages1[1].Content != messages2[1].Content {
+		t.Fatal("reversed submissions should produce byte-identical requests when attachments are sorted canonically")
+	}
+
+	// Verify a.txt comes before z.txt (ascending byte order of path)
+	content := messages1[1].Content
 	idxA := strings.Index(content, "a.txt")
-	if idxZ == -1 || idxA == -1 {
+	idxZ := strings.Index(content, "z.txt")
+	if idxA == -1 || idxZ == -1 {
 		t.Fatal("both attachments should be present")
 	}
-	if idxZ > idxA {
-		t.Fatal("attachments should appear in the order given")
+	if idxA > idxZ {
+		t.Fatal("attachments should be in ascending byte order of path (canonical)")
 	}
 }
 
 func TestAuthorWithAttachmentsEmptyDelimiter(t *testing.T) {
+	// When delimiter is empty, the function silently drops attachments (backward compatibility).
+	// The engine must provide a valid delimiter when attachments are present.
 	atts := []Attachment{
 		{Path: "file.txt", Content: []byte("content")},
 	}
@@ -91,12 +104,31 @@ func TestAuthorWithAttachmentsEmptyDelimiter(t *testing.T) {
 		t.Fatalf("expected 2 messages, got %d", len(messages))
 	}
 
+	// Attachments are dropped when no delimiter provided
 	if strings.Contains(messages[1].Content, "file.txt") {
 		t.Fatal("attachments should not be rendered when delimiter is empty")
 	}
 
 	if messages[1].Content != "test input" {
 		t.Fatal("user message should be just the input when no delimiter")
+	}
+}
+
+func TestAuthorWithAttachmentsWithDelimiter(t *testing.T) {
+	// When a valid delimiter is provided, attachments must be rendered
+	delim := "00000000000000000000000000000010"
+	atts := []Attachment{
+		{Path: "file.txt", Content: []byte("content")},
+	}
+
+	messages := AuthorWithHistoryAndAttachments(nil, "test input", atts, delim)
+	content := messages[1].Content
+
+	if !strings.Contains(content, "file.txt") {
+		t.Fatal("attachments must be rendered when delimiter is provided")
+	}
+	if !strings.Contains(content, "content") {
+		t.Fatal("attachment content must be rendered")
 	}
 }
 

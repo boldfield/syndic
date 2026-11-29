@@ -224,7 +224,20 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 		// its fenced prompt.
 		state, request = StateRevisionDispatched, msgs[len(msgs)-1].Content
 	} else {
-		msgs = prompt.AuthorWithHistory(t.history, t.input)
+		atts, err := e.store.TurnAttachments(t.id)
+		if err != nil {
+			return transport.CompleteRequest{}, "", err
+		}
+		if len(atts) > 0 {
+			delimiter, err := prompt.NewDelimiter(e.rand)
+			if err != nil {
+				return transport.CompleteRequest{}, "", err
+			}
+			promptAtts := journalAttachmentsToPrompt(atts)
+			msgs = prompt.AuthorWithHistoryAndAttachments(t.history, t.input, promptAtts, delimiter)
+		} else {
+			msgs = prompt.AuthorWithHistory(t.history, t.input)
+		}
 	}
 	defs, limited, err := e.authorToolDefs(t)
 	if err != nil {

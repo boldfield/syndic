@@ -7,6 +7,16 @@ import (
 	"github.com/boldfield/syndic/internal/transport"
 )
 
+// journalAttachmentsToPrompt converts a slice of journal.Attachment to prompt.Attachment.
+// Attachments are assumed to be sorted in ascending byte order of path.
+func journalAttachmentsToPrompt(atts []journal.Attachment) []prompt.Attachment {
+	out := make([]prompt.Attachment, len(atts))
+	for i, a := range atts {
+		out[i] = prompt.Attachment{Path: a.Path, Content: a.Content}
+	}
+	return out
+}
+
 // attachmentBlockBytes is the length of the attachment block every request of
 // a turn carries (v6 section 4, "What participants receive"): the note, the
 // fences, the path labels and the content, as prompt.RenderAttachments

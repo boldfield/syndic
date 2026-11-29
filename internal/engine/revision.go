@@ -93,6 +93,10 @@ func (e *Engine) startRevision(t *openTurn) {
 // authorRevisionMessages builds the author's revision dispatch: the previous
 // candidate and every required reviewer's output for it, in roster order.
 func (e *Engine) authorRevisionMessages(t *openTurn) ([]transport.Message, error) {
+	atts, err := e.store.TurnAttachments(t.id)
+	if err != nil {
+		return nil, err
+	}
 	feedback := make([]prompt.RevisionFeedback, 0, len(t.required))
 	for _, id := range t.required {
 		r, ok := t.results[id]
@@ -106,12 +110,14 @@ func (e *Engine) authorRevisionMessages(t *openTurn) ([]transport.Message, error
 		if err != nil {
 			return nil, err
 		}
+		promptAtts := journalAttachmentsToPrompt(atts)
 		msgs, err := prompt.AuthorRevision(prompt.AuthorRevisionInput{
 			Input:             t.input,
 			PreviousCandidate: t.candidate,
 			ReviewerFeedback:  feedback,
 			Delimiter:         delimiter,
 			HistoryDoc:        historyOf(t),
+			Attachments:       promptAtts,
 		})
 		if errors.Is(err, prompt.ErrDelimiterCollision) {
 			continue
@@ -123,23 +129,23 @@ func (e *Engine) authorRevisionMessages(t *openTurn) ([]transport.Message, error
 
 // reviewerMessages builds a reviewer's request for the current candidate: the
 // first round's prompt, or a later round's with the reviewer's own open blocks.
-func (t *openTurn) reviewerMessages(attemptID, delimiter string, blocks []journal.ReviewerBlock) ([]transport.Message, error) {
+func (t *openTurn) reviewerMessages(attemptID, delimiter string, blocks []journal.ReviewerBlock, attachments []prompt.Attachment) ([]transport.Message, error) {
 	if t.round == 0 {
-		return prompt.Reviewer(t.reviewInput(attemptID, delimiter))
+		return prompt.Reviewer(t.reviewInput(attemptID, delimiter, attachments))
 	}
-	return prompt.ReviewerRevision(t.reviewerRevisionInput(attemptID, delimiter, blocks))
+	return prompt.ReviewerRevision(t.reviewerRevisionInput(attemptID, delimiter, blocks, attachments))
 }
 
 // repairMessages builds the repair request for a malformed verdict, in the
 // envelope of the round.
-func (t *openTurn) repairMessages(originalAttemptID, delimiter string, blocks []journal.ReviewerBlock, output, repairAttemptID string) ([]transport.Message, error) {
+func (t *openTurn) repairMessages(originalAttemptID, delimiter string, blocks []journal.ReviewerBlock, output, repairAttemptID string, attachments []prompt.Attachment) ([]transport.Message, error) {
 	if t.round == 0 {
-		return prompt.Repair(t.reviewInput(originalAttemptID, delimiter), output, repairAttemptID)
+		return prompt.Repair(t.reviewInput(originalAttemptID, delimiter, attachments), output, repairAttemptID)
 	}
-	return prompt.RepairRevision(t.reviewerRevisionInput(originalAttemptID, delimiter, blocks), output, repairAttemptID)
+	return prompt.RepairRevision(t.reviewerRevisionInput(originalAttemptID, delimiter, blocks, attachments), output, repairAttemptID)
 }
 
-func (t *openTurn) reviewInput(attemptID, delimiter string) prompt.ReviewInput {
+func (t *openTurn) reviewInput(attemptID, delimiter string, attachments []prompt.Attachment) prompt.ReviewInput {
 	return prompt.ReviewInput{
 		Request:        t.input,
 		Candidate:      t.candidate,
@@ -149,10 +155,11 @@ func (t *openTurn) reviewInput(attemptID, delimiter string) prompt.ReviewInput {
 		History:        t.history,
 		Diffs:          t.pkt.diffs,
 		AuthorEvidence: t.pkt.evidence,
+		Attachments:    attachments,
 	}
 }
 
-func (t *openTurn) reviewerRevisionInput(attemptID, delimiter string, blocks []journal.ReviewerBlock) prompt.ReviewerRevisionInput {
+func (t *openTurn) reviewerRevisionInput(attemptID, delimiter string, blocks []journal.ReviewerBlock, attachments []prompt.Attachment) prompt.ReviewerRevisionInput {
 	open := make([]prompt.OpenBlockForRevision, len(blocks))
 	for i, b := range blocks {
 		open[i] = prompt.OpenBlockForRevision{BlockID: b.ReviewerBlockID, Severity: b.Severity, Evidence: b.Evidence, Remedy: b.Remedy}
@@ -168,6 +175,7 @@ func (t *openTurn) reviewerRevisionInput(attemptID, delimiter string, blocks []j
 		HistoryDoc:     historyOf(t),
 		Diffs:          t.pkt.diffs,
 		AuthorEvidence: t.pkt.evidence,
+		Attachments:    attachments,
 	}
 }
 
@@ -194,7 +202,7 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 		if err != nil {
 			return 0, err
 		}
-		msgs, err := next.reviewerMessages(standInToken, standInToken, blocks)
+		msgs, err := next.reviewerMessages(standInToken, standInToken, blocks, nil)
 		if err != nil {
 			return 0, err
 		}
@@ -208,7 +216,7 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 			return 0, err
 		}
 		total = satAdd(total, satAdd(rb.estimatePlus(msgs, defs, attBytes), maxOut))
-		repair, err := next.repairMessages(standInToken, standInToken, blocks, rb.standIn(maxOut), standInToken)
+		repair, err := next.repairMessages(standInToken, standInToken, blocks, rb.standIn(maxOut), standInToken, nil)
 		if err != nil {
 			return 0, err
 		}
