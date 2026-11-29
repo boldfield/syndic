@@ -1,7 +1,20 @@
 exec: offered
 exec backend: bwrap
-exec opt-out: sandbox = none: \x1b[2Jcommands can write
+exec: sandbox none; filesystem and network confinement are unenforced
 exec off for rev-a: tool_calls: no
 exec exposed: auth with network list example.test, ok\x07.test
 exec participants: auth, rev-a
-no participants
+  id     state  pool     model  exec      roles     probed  ctx
+> auth   idle   default  m1     exec+net  author    -       -
+  rev-a  idle   default  m2     off       reviewer  -       -
+  rev-b  idle   default  m3     -         reviewer  -       -
+detail: auth
+  state: idle
+  pool: default  model: m1
+  identity: unknown (name-matched)
+  roles: author  billing: -
+  probe observed_at: none
+  context bound: -  output bound: -
+  bytes per token: -
+  exec: offered
+  exec: sandbox none; filesystem and network confinement are unenforced

@@ -398,9 +398,15 @@ func execOutputLines(c ToolCallInfo, width int) []string {
 
 // toolProgressLines are the lines the chat's progress line is followed by
 // while the turn runs: one per tool call.
-func toolProgressLines(s State, turnID string) []string {
+// A positive width wraps each line to it, so the decision and outcome that
+// follow a long command stay visible.
+func toolProgressLines(s State, turnID string, width int) []string {
 	var lines []string
 	for _, c := range sortedCalls(s, turnID) {
+		if width > 0 {
+			lines = append(lines, SafeTextWithPrefix(toolLine(s, c, false), width)...)
+			continue
+		}
 		lines = append(lines, contentPrefix+toolLine(s, c, false))
 	}
 	return lines
@@ -439,7 +445,9 @@ func resultText(c ToolCallInfo) string {
 // any other call sits under the attempt that made it. Each is wrapped to width.
 func attemptToolLines(s State, turnID, attemptID string, width int) []string {
 	var lines []string
-	add := func(text string) { lines = append(lines, SafeTextWithPrefix(text, width)...) }
+	// A call line is escaped first, so a newline in a command stays inside
+	// its line as \x0a, as in the progress line.
+	add := func(text string) { lines = append(lines, SafeTextWithPrefix(safeLine(text), width)...) }
 	reported := map[string]bool{}
 	for _, v := range s.Verdicts {
 		for _, c := range verdictCalls(s, v) {

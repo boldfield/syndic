@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"github.com/boldfield/syndic/internal/sandbox"
+	"github.com/mattn/go-runewidth"
 	"strings"
 	"testing"
 	"time"
@@ -50,12 +52,13 @@ func execApp(t *testing.T) *App {
 
 func TestExecProgressShowsCommandDecisionAndStatus(t *testing.T) {
 	a := execApp(t)
-	lines := toolProgressLines(a.state, "t1")
+	lines := toolProgressLines(a.state, "t1", 80)
 	got := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"author bash echo hi\\x0a\\x1b]0;pwn\\x07 && exit 3 exit 3 · referee: allow",
 		"author bash rm -rf / error referee_denied · referee: deny",
-		"author bash sleep 999 exit 137 signal 9 timed_out truncated capture incomplete · referee: allow",
+		"author bash sleep 999 exit 137 signal 9 timed_out truncated",
+		"· referee: allow",
 		"author bash sleep 5 abandoned: turn_deadline · referee: allow",
 	} {
 		if !strings.Contains(got, want) {
@@ -63,7 +66,16 @@ func TestExecProgressShowsCommandDecisionAndStatus(t *testing.T) {
 		}
 	}
 	controlFree(t, "exec progress", got)
-	assertGolden(t, "exec-progress-80", strings.Join(lines, "\n"))
+	view := a.View()
+	for _, l := range strings.Split(view, "\n") {
+		if w := runewidth.StringWidth(l); w > 80 {
+			t.Errorf("view line over 80 (%d): %q", w, l)
+		}
+	}
+	if !strings.Contains(view, "referee: allow") || !strings.Contains(view, "timed_out") {
+		t.Errorf("view lacks decision or outcome:\n%s", view)
+	}
+	assertGolden(t, "exec-progress-80", view)
 }
 
 func TestExecTranscriptShowsFullOutputAsSafeText(t *testing.T) {
@@ -97,14 +109,27 @@ func TestExecParticipantsLines(t *testing.T) {
 	asciiProfile(t)
 	s := NewState()
 	s.Status = &wire.StatusReply{Exec: &wire.ExecStatus{
-		Offered: true, Backend: "bwrap", OptOut: "sandbox = none: \x1b[2Jcommands can write",
+		Offered: true, Backend: "bwrap", OptOut: sandbox.NoneNotice,
 		Participants: []string{"auth", "rev-a"},
 		Unoffered:    map[string]string{"rev-a": "tool_calls: no"},
 		Exposed:      []wire.ExecExposure{{Participant: "auth", NetworkAllow: []string{"example.test", "ok\x07.test"}}},
 	}}
-	out := renderParticipants(s, 80, 20, "", time.Time{})
+	s.Participants = map[string]ParticipantInfo{
+		"auth":  {ID: "auth", State: "idle", Pool: "default", ReportedModel: "m1", EligibleRoles: []string{"author"}},
+		"rev-a": {ID: "rev-a", State: "idle", Pool: "default", ReportedModel: "m2", EligibleRoles: []string{"reviewer"}},
+		"rev-b": {ID: "rev-b", State: "idle", Pool: "default", ReportedModel: "m3", EligibleRoles: []string{"reviewer"}},
+	}
+	out := renderParticipants(s, 80, 30, "auth", time.Time{})
 	controlFree(t, "exec participants", out)
-	for _, want := range []string{"exec: offered", "exec backend: bwrap", "exec opt-out: sandbox = none: \\x1b[2Jcommands can write",
+	for _, l := range strings.Split(out, "\n") {
+		if runewidth.StringWidth(l) > 80 {
+			t.Errorf("line over 80: %q", l)
+		}
+	}
+	if !strings.Contains(out, "unenforced") || strings.Contains(out, "opt-out:") {
+		t.Errorf("opt-out notice not shown whole and unprefixed:\n%s", out)
+	}
+	for _, want := range []string{"exec: offered", "exec backend: bwrap", sandbox.NoneNotice,
 		"exec off for rev-a: tool_calls: no", "exec exposed: auth with network list example.test, ok\\x07.test", "exec participants: auth, rev-a"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("participants lacks %q:\n%s", want, out)

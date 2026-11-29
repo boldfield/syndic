@@ -1,5 +1,4 @@
-  author bash echo hi
-  \x1b]0;pwn\x07 && exit 3 exit 3 · referee: allow
+  author bash echo hi\x0a\x1b]0;pwn\x07 && exit 3 exit 3 · referee: allow
   line one
   \x1b[31mred\x1b[0m\x07
   line three
