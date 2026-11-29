@@ -228,3 +228,36 @@ func TestDeliberateIntegrationMalformedTwice(t *testing.T) {
 		t.Fatalf("%d items; a disposition was recorded", len(items))
 	}
 }
+
+// The repair runs no tool: the turn's tool calls, staged writes and observations
+// are exactly what the original attempt left, which is nothing, and no change
+// set is frozen, whether the repair succeeds or fails.
+func TestDeliberateIntegrationRepairStagesNothing(t *testing.T) {
+	for name, second := range map[string]fake.Step{"repaired": enginetest.Reply(goodEnvelope), "malformed": enginetest.Reply("still bad")} {
+		t.Run(name, func(t *testing.T) {
+			h := enginetest.New(t, integrationRoster(""), map[string][]fake.Step{
+				"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply("bad"), second},
+				"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2")},
+			})
+			turnID := submitDeliberate(t, h)
+			if row := waitEnded(t, h, turnID); row.TerminalState != engine.StateIncomplete {
+				t.Fatalf("turn ended %q", row.TerminalState)
+			}
+			calls, err := h.Store.ToolCallsByTurn(turnID, "")
+			if err != nil || len(calls) != 0 {
+				t.Fatalf("tool calls = %v, %v", calls, err)
+			}
+			staged, err := h.Store.Staging(turnID)
+			if err != nil || len(staged) != 0 {
+				t.Fatalf("staging = %v, %v", staged, err)
+			}
+			obs, err := h.Store.Observations(turnID)
+			if err != nil || len(obs) != 0 {
+				t.Fatalf("observations = %v, %v", obs, err)
+			}
+			if cs, err := h.Store.ChangeSetForTurn(turnID); err == nil {
+				t.Fatalf("change set frozen: %+v", cs)
+			}
+		})
+	}
+}
