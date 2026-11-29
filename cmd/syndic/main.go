@@ -5,9 +5,21 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/boldfield/syndic/internal/sandbox"
 )
 
 func main() {
+	// The hidden subcommands the sandbox starts from a copy of this binary
+	// when a local server is listed (see listLocalServer).
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case sandbox.SupervisorArg:
+			os.Exit(sandbox.Supervise(os.Stderr))
+		case sandbox.SelfTestHelperArg:
+			os.Exit(sandbox.SelfTestHelper(os.Args[2:], os.Stdout))
+		}
+	}
 	subcommand, args, ok := routeArgs(os.Args[1:])
 	if !ok {
 		fmt.Fprintf(os.Stderr, "unknown subcommand: %s\n", os.Args[1])
