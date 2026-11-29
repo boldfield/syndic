@@ -67,8 +67,8 @@ func countUnprobed(s State) int {
 	return count
 }
 
-// webFileParticipants names the participants a preset gives both web and read
-// tools and web is offered to, in display order, each as it is shown elsewhere.
+// webFileParticipants names the participants a preset gives web, while some
+// role of it holds read or write, and web is offered to, in display order, each as it is shown elsewhere.
 func webFileParticipants(s State) []string {
 	var out []string
 	for _, id := range participantIDs(s) {
@@ -289,7 +289,7 @@ func participantDetail(s State, p ParticipantInfo, now time.Time) []string {
 	if p.RetryCommand != "" {
 		lines = append(lines, "  retry: "+plain(p.RetryCommand))
 	}
-	if p.WebFile {
+	if p.WebFile && p.WebOff == "" {
 		lines = append(lines, "  web + file content: allowed, pre-send checks + referee")
 	}
 	if p.WebOff != "" {

@@ -55,7 +55,8 @@ type ParticipantInfo struct {
 	InDefaultPreset          bool
 	// WebOff is why the web tools are not offered to the participant.
 	WebOff string
-	// WebFile is true when a preset gives the participant web and read tools.
+	// WebFile is true when a preset gives the participant web while some role
+	// of that preset holds read or write.
 	WebFile bool
 	// SearchOff is why web_search is not offered to the participant.
 	SearchOff string

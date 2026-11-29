@@ -1063,6 +1063,9 @@ func TestParticipantsShowFileWebPolicyAndMissingReferee(t *testing.T) {
 			t.Errorf("blind view lacks %q:\n%s", want, v)
 		}
 	}
+	if got := strings.Join(participantDetail(s, s.Participants["blind"], now), "\n"); strings.Contains(got, "allowed") {
+		t.Errorf("a participant whose web is not offered is shown the combination allowed:\n%s", got)
+	}
 	v = renderParticipants(s, 100, 40, "plain", now)
 	if strings.Contains(v[strings.Index(v, "detail:"):], "web +") {
 		t.Errorf("a participant without web shows the policy:\n%s", v)
