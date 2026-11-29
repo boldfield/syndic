@@ -1,13 +1,14 @@
 package engine
 
 import (
-	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -52,10 +53,12 @@ type FileEntry struct {
 	Size int64  `json:"size"`
 }
 
-// FilesPage is a files reply. NextCursor continues the list; Truncated is
+// FilesPage is a files reply. NextCursor continues the list. Truncated is
 // true when the entries are partial: the scan bound stopped the request, or
-// a matching file was left out because no page could carry it with the
-// cursor the list needs to go on (listFiles).
+// a matching file was skipped because no page could carry it, alone or
+// together with the cursor the list needs to go on (listFiles). A page that
+// says Truncated false leaves no match out, so a list whose pages all say
+// false is complete.
 type FilesPage struct {
 	Entries    []FileEntry `json:"entries"`
 	NextCursor *string     `json:"next_cursor,omitempty"`
@@ -99,15 +102,15 @@ func (e *Engine) EnumerateFiles(req FilesRequest, maxBody int) (FilesPage, error
 		r.Detail = strPtr("workspace must be an absolute path")
 		return FilesPage{}, r
 	}
-	var resume []filesLevel
+	var resume []workspace.Pos
 	if req.Cursor != nil {
-		levels, err := decodeFilesCursor(*req.Cursor)
+		positions, err := decodeFilesCursor(*req.Cursor)
 		if err != nil {
 			r := refusal(wire.ErrorCodeBadRequest)
 			r.Detail = strPtr(err.Error())
 			return FilesPage{}, r
 		}
-		resume = levels
+		resume = positions
 	}
 	var patterns []string
 	if e.roster.Tools != nil {
@@ -134,74 +137,79 @@ func filesFrameRefusal() *wire.Error {
 	return r
 }
 
+// filesScanRefusal is a cursor deeper than the scan bound can resume:
+// resuming reads one entry for each directory on the cursor's path, and the
+// request must still be able to read one entry after it.
+func filesScanRefusal() *wire.Error {
+	r := refusal(wire.ErrorCodeBadRequest)
+	r.Detail = strPtr("files cursor cannot be resumed within the scan bound")
+	return r
+}
+
 // filesLevel is one directory on the walk's path: its name in its parent
-// ("" for the root), its position (after the last entry consumed) and, while
-// it is open, the directory.
+// ("" for the root), its workspace-relative path, its positions and, while
+// it is open, the directory. pos is the position a cursor records for the
+// level: while a child directory is on the path above it, the position
+// before the child's entry, so that resuming reads that entry and enters
+// the child again; otherwise the position after the last entry consumed.
+// after is the position past the child's entry, which pos becomes when the
+// child is left.
 type filesLevel struct {
-	name string
-	path string
-	pos  workspace.Pos
-	dir  *workspace.Dir
+	name  string
+	path  string
+	pos   workspace.Pos
+	after workspace.Pos
+	dir   *workspace.Dir
 }
 
-// cursorLevel is a filesLevel as the cursor carries it.
-type cursorLevel struct {
-	N string `json:"n,omitempty"`
-	P int64  `json:"p"`
-	S int    `json:"s,omitempty"`
-}
-
-// encodeFilesCursor encodes the walk's path from the root, each directory
-// with its position and the top with topPos, as base64url JSON: the cursor
-// is opaque to the client and needs no JSON escaping, so its encoded length
-// is its length plus the quotes.
+// encodeFilesCursor encodes the walk's path from the root as the position
+// of each directory on it, with topPos for the top: two unsigned varints
+// per level (Pos.Off, Pos.Skip), in base64url. It carries no name or path,
+// so its length grows with the depth of the walk and not with the length of
+// the paths, and an entry that fits a page alone fits with its cursor in
+// every realistic tree. The cursor is opaque to the client and needs no
+// JSON escaping, so its encoded length is its length plus the quotes.
 func encodeFilesCursor(stack []filesLevel, topPos workspace.Pos) string {
-	levels := make([]cursorLevel, len(stack))
+	buf := make([]byte, 0, 4*len(stack))
 	for i, l := range stack {
-		levels[i] = cursorLevel{N: l.name, P: l.pos.Off, S: l.pos.Skip}
+		pos := l.pos
+		if i == len(stack)-1 {
+			pos = topPos
+		}
+		buf = binary.AppendUvarint(buf, uint64(pos.Off))
+		buf = binary.AppendUvarint(buf, uint64(pos.Skip))
 	}
-	levels[len(levels)-1].P = topPos.Off
-	levels[len(levels)-1].S = topPos.Skip
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(levels)
-	return base64.RawURLEncoding.EncodeToString(bytes.TrimSuffix(b.Bytes(), []byte("\n")))
+	return base64.RawURLEncoding.EncodeToString(buf)
 }
 
-// decodeFilesCursor checks a cursor: a root level first, then directory
-// names that are single valid components, each with a position this
-// platform accepts. The directories themselves are checked when the walk
-// opens them, through the confined walk.
-func decodeFilesCursor(s string) ([]filesLevel, error) {
+// decodeFilesCursor checks a cursor and returns its positions, root first,
+// each one this platform accepts. The directories they lead through are
+// found when the walk resumes, through the confined walk.
+func decodeFilesCursor(s string) ([]workspace.Pos, error) {
 	b, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
 		return nil, fmt.Errorf("malformed files cursor: %w", err)
 	}
-	var levels []cursorLevel
-	if err := json.Unmarshal(b, &levels); err != nil {
-		return nil, fmt.Errorf("malformed files cursor: %w", err)
-	}
-	if len(levels) == 0 || levels[0].N != "" {
-		return nil, errors.New("malformed files cursor: no root")
-	}
-	out := make([]filesLevel, len(levels))
-	path := "."
-	for i, l := range levels {
-		if !(workspace.Pos{Off: l.P, Skip: l.S}).Valid() {
+	var out []workspace.Pos
+	for len(b) > 0 {
+		off, n := binary.Uvarint(b)
+		if n <= 0 || off > math.MaxInt64 {
+			return nil, errors.New("malformed files cursor: bad offset")
+		}
+		b = b[n:]
+		skip, m := binary.Uvarint(b)
+		if m <= 0 || skip > math.MaxInt32 {
+			return nil, errors.New("malformed files cursor: bad skip")
+		}
+		b = b[m:]
+		p := workspace.Pos{Off: int64(off), Skip: int(skip)}
+		if !p.Valid() {
 			return nil, errors.New("malformed files cursor: bad position")
 		}
-		if i > 0 {
-			if l.N == "" || l.N == "." || l.N == ".." || strings.Contains(l.N, "/") || !validFileName(l.N) {
-				return nil, errors.New("malformed files cursor: bad directory name")
-			}
-			if path == "." {
-				path = l.N
-			} else {
-				path += "/" + l.N
-			}
-		}
-		out[i] = filesLevel{name: l.N, path: path, pos: workspace.Pos{Off: l.P, Skip: l.S}}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("malformed files cursor: no root")
 	}
 	return out, nil
 }
@@ -222,8 +230,9 @@ func validFileName(name string) bool {
 
 // filesWalk is one request's walk: a depth-first traversal in each
 // directory's own order, resumable at any consumed entry, that examines at
-// most maxScan entries. examined counts every entry consumed and every entry
-// read again to reopen a directory at its position.
+// most maxScan entries. examined counts every entry consumed, every entry
+// read again to resume a cursor and every entry read again to reopen a
+// directory at its position.
 type filesWalk struct {
 	c        *workspace.Confined
 	stack    []filesLevel
@@ -240,7 +249,8 @@ func (w *filesWalk) closeAll() {
 	}
 }
 
-// pop leaves the top directory; its parent's position is already past it.
+// pop leaves the top directory; its parent goes on past the entry the top
+// was entered through.
 func (w *filesWalk) pop() {
 	top := &w.stack[len(w.stack)-1]
 	if top.dir != nil {
@@ -248,6 +258,10 @@ func (w *filesWalk) pop() {
 		top.dir = nil
 	}
 	w.stack = w.stack[:len(w.stack)-1]
+	if len(w.stack) > 0 {
+		parent := &w.stack[len(w.stack)-1]
+		parent.pos = parent.after
+	}
 }
 
 // push enters dir, closing the shallowest open ancestor once more than
@@ -267,6 +281,95 @@ func (w *filesWalk) push(name string, dir *workspace.Dir) {
 			open--
 		}
 	}
+}
+
+// enter counts the top directory's entry ent as examined and descends into
+// child, the directory it names. The top's position stays before ent while
+// child is on the path, so a cursor taken inside child leads back through
+// ent, and moves past it when child is left (pop).
+func (w *filesWalk) enter(ent workspace.Dirent, child *workspace.Dir) {
+	w.examined++
+	w.stack[len(w.stack)-1].after = ent.Pos
+	w.push(ent.Name, child)
+}
+
+// enterable opens the entry ent of dir as a directory the walk may enter,
+// or returns nil for an entry that is none: a name the list leaves out, a
+// protected path, anything other than a directory, or a directory that is
+// gone or may not be entered.
+func (w *filesWalk) enterable(dir *workspace.Dir, ent workspace.Dirent) (*workspace.Dir, error) {
+	if !validFileName(ent.Name) || w.c.IsProtected(dir.ChildPath(ent.Name)) {
+		return nil, nil
+	}
+	info, err := dir.Info(ent.Name)
+	if err != nil || info.Type != "d" {
+		if err != nil && !gone(err) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	child, err := dir.Child(ent.Name)
+	if err != nil {
+		if gone(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return child, nil
+}
+
+// resume rebuilds the walk's path from a cursor's positions. At each level
+// but the last, the directory is moved to its position and the entry there,
+// the directory the cursor's path went through, is read and entered again;
+// the last level is moved to its position. Every entry read again counts as
+// examined, and the bound is checked before each level with what its seek
+// reads again and the one entry the request must still be able to read: a
+// cursor deeper than that is refused (filesScanRefusal). Where the entry at
+// a level's position is no longer a directory the walk may enter, the path
+// ends there and the walk goes on from that entry, reading it again; where
+// a directory on the path has no entry at its position any more, the walk
+// goes on after it in its parent.
+func (w *filesWalk) resume(levels []workspace.Pos) error {
+	root, err := w.c.OpenDir(".")
+	if err != nil {
+		return err
+	}
+	w.stack = []filesLevel{{path: ".", dir: root}}
+	for i, pos := range levels {
+		top := &w.stack[len(w.stack)-1]
+		if w.examined+pos.RereadCost()+1 > w.maxScan {
+			return filesScanRefusal()
+		}
+		n, err := top.dir.SeekPos(pos)
+		w.examined += n
+		if err != nil {
+			return err
+		}
+		top.pos = pos
+		if i == len(levels)-1 {
+			return nil
+		}
+		ent, err := top.dir.Next()
+		if err == io.EOF {
+			w.pop()
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		child, err := w.enterable(top.dir, ent)
+		if err != nil {
+			return err
+		}
+		if child == nil {
+			w.examined++
+			_ = top.dir.Close()
+			top.dir = nil
+			return nil
+		}
+		w.enter(ent, child)
+	}
+	return nil
 }
 
 // gone reports an error that means a directory or entry is no longer there
@@ -335,26 +438,31 @@ func (w *filesWalk) consume(ent workspace.Dirent) {
 // at most limit matching regular files, at most maxScan entries examined,
 // and an encoded page of at most maxBody bytes. Every entry consumed counts
 // toward maxScan, including the ones that are left out, and moves the
-// cursor, so each page makes progress; so does every entry a directory
-// reopened at its position reads again (none on Linux, at most one buffer on
-// macOS). No entry is read once the bound is reached, so a request reads at
-// most maxScan entries. A file whose entry alone cannot fit in maxBody is
-// left out. A file that fits a complete page but not one that continues is
-// returned when the list ends with the page, and otherwise left for the
-// next page, where it comes first. Only when it comes first and the list
-// still goes on past it is it left out, because no page can carry it with a
-// cursor; that page reports Truncated, so the list is never a complete
-// listing that omits a match.
-func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, maxScan, maxBody int) (FilesPage, error) {
-	w := &filesWalk{c: c, maxScan: maxScan}
-	for _, l := range resume {
-		l.dir = nil
-		w.stack = append(w.stack, l)
-	}
-	if len(w.stack) == 0 {
-		w.stack = []filesLevel{{path: "."}}
-	}
+// cursor, so each page makes progress; so does every entry read again to
+// resume the cursor (one for each directory on its path, with what
+// reopening a directory at its position reads again: none on Linux, at most
+// one buffer on macOS). No entry is read once the bound is reached, so a
+// request reads at most maxScan entries.
+//
+// The frame cap is applied as the project owner ruled on 2026-11-29
+// (docs/design/open-questions.md, OQ-9). A match that fits a complete page
+// but not one that continues is returned when the list ends with the page.
+// When the scan bound stopped the page instead, the match comes first on the
+// next page, which ends the list with it if the walk ends within its bound.
+// A match that no page can carry together with a continuation cursor, or
+// that cannot fit a page even alone, is skipped, and the page that skipped
+// it reports Truncated. Only that entry is skipped: the page continues from
+// the position immediately after it, never past a later match that a page
+// could carry. No match is ever left out of a page that says Truncated
+// false.
+func listFiles(c *workspace.Confined, query string, resume []workspace.Pos, limit, maxScan, maxBody int) (FilesPage, error) {
+	w := &filesWalk{c: c, maxScan: maxScan, stack: []filesLevel{{path: "."}}}
 	defer w.closeAll()
+	if len(resume) > 0 {
+		if err := w.resume(resume); err != nil {
+			return FilesPage{}, err
+		}
+	}
 
 	q := strings.ToLower(query)
 	page := FilesPage{Entries: []FileEntry{}}
@@ -363,10 +471,13 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 	cursorCost := func(cur string) int { return len(`,"next_cursor":""`) + len(cur) }
 	// start is where this request began; a page that would continue from
 	// there again makes no progress.
-	start := encodeFilesCursor(w.stack, w.stack[len(w.stack)-1].pos)
-	// first is the position before the page's first entry: a request that
-	// resumes there lists that entry first.
-	var first string
+	var start string
+	if len(w.stack) > 0 {
+		start = encodeFilesCursor(w.stack, w.stack[len(w.stack)-1].pos)
+	}
+	// first and second are the positions before the page's first and second
+	// entries: a request that resumes there lists that entry first.
+	var first, second string
 	// safe is the longest prefix of the page that can continue: with the
 	// cursor after its last entry, it fits maxBody. The entries past it fit
 	// only a complete page; they stay while the walk settles whether the
@@ -376,20 +487,17 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 		cursor string
 	}
 
-	// finish ends the page. When the list goes on, the cursor is the current
-	// position when it fits with the page; otherwise the page is cut to its
-	// safe prefix and continues from there. With no safe prefix, the entries
-	// kept fit no page that continues. They are not consumed for that: an
-	// empty page continues from before the first of them, so the next page
-	// lists it first and may end the list with it in a complete page. Only
-	// when this request already began there, so the next would end here
-	// again, or when that cursor does not fit, is the entry skipped: an empty
-	// page continues past it and reports Truncated, so the list is never a
-	// complete listing that omits a match.
-	finish := func(more bool) (FilesPage, error) {
-		if !more {
-			return page, nil
-		}
+	// finish ends a page the list goes on past, or that the scan bound
+	// stopped (stopped). The cursor is the current position when it fits
+	// with the page; otherwise the page is cut to its safe prefix and
+	// continues from there. With no safe prefix, the first entry can share
+	// no page with a continuation. When the bound stopped the walk and the
+	// request did not begin at that entry, the page is emptied and continues
+	// from before it: the next page lists it first, and ends the list with it
+	// if the walk ends within its bound. Otherwise the entry is skipped, and
+	// only it: the page is emptied, continues from immediately after it
+	// (before the second entry when there is one) and reports Truncated.
+	finish := func(stopped bool) (FilesPage, error) {
 		top := w.stack[len(w.stack)-1]
 		cur := encodeFilesCursor(w.stack, top.pos)
 		if size+cursorCost(cur) <= maxBody {
@@ -402,14 +510,18 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 			return page, nil
 		}
 		if len(page.Entries) > 0 {
-			if first != start && baseSize+cursorCost(first) <= maxBody {
+			if stopped && first != start && baseSize+cursorCost(first) <= maxBody {
 				page.Entries = page.Entries[:0]
 				page.NextCursor = &first
 				return page, nil
 			}
-			if baseSize+cursorCost(cur) <= maxBody {
+			after := cur
+			if len(page.Entries) > 1 {
+				after = second
+			}
+			if baseSize+cursorCost(after) <= maxBody {
 				page.Entries = page.Entries[:0]
-				page.NextCursor = &cur
+				page.NextCursor = &after
 				page.Truncated = true
 				return page, nil
 			}
@@ -427,7 +539,7 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 			return finish(true)
 		}
 		if !ok {
-			return finish(false)
+			return page, nil
 		}
 		dir := w.stack[len(w.stack)-1].dir
 		rel := dir.ChildPath(ent.Name)
@@ -448,9 +560,10 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 			if err != nil && !gone(err) {
 				return FilesPage{}, err
 			}
-			w.consume(ent)
-			if err == nil {
-				w.push(ent.Name, child)
+			if err != nil {
+				w.consume(ent)
+			} else {
+				w.enter(ent, child)
 			}
 			continue
 		}
@@ -460,7 +573,7 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 		}
 		if len(page.Entries) == limit {
 			// A further match: the page is full and the list goes on from it.
-			return finish(true)
+			return finish(false)
 		}
 		entry := FileEntry{Path: rel, Size: info.Size}
 		b, err := json.Marshal(entry)
@@ -474,16 +587,21 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 		if size+cost > maxBody {
 			if len(page.Entries) > 0 {
 				// The frame is full; the list goes on from this entry.
-				return finish(true)
+				return finish(false)
 			}
-			// It cannot fit in any page.
+			// No page can carry the entry even alone: it is skipped, and
+			// the page says so.
 			w.consume(ent)
+			page.Truncated = true
 			continue
 		}
 		// The entry fits. Whether the page can also carry the cursor after
 		// it decides only where a continuing page is cut (finish).
-		if len(page.Entries) == 0 {
+		switch len(page.Entries) {
+		case 0:
 			first = encodeFilesCursor(w.stack, w.stack[len(w.stack)-1].pos)
+		case 1:
+			second = encodeFilesCursor(w.stack, w.stack[len(w.stack)-1].pos)
 		}
 		next := encodeFilesCursor(w.stack, ent.Pos)
 		w.consume(ent)

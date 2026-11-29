@@ -78,7 +78,7 @@ type filesPaging struct {
 
 // listCounted runs one request and returns its page with the number of
 // directory entries it read, including entries read again to resume.
-func listCounted(t *testing.T, c *workspace.Confined, query string, resume []filesLevel, limit, maxScan, maxBody int) (FilesPage, int) {
+func listCounted(t *testing.T, c *workspace.Confined, query string, resume []workspace.Pos, limit, maxScan, maxBody int) (FilesPage, int) {
 	t.Helper()
 	reads := 0
 	c.SetDirEntryObserver(func() { reads++ })
@@ -93,12 +93,13 @@ func listCounted(t *testing.T, c *workspace.Confined, query string, resume []fil
 // pageFiles pages the whole list and returns every path in the order
 // listed. Each page is checked against its bounds: at most limit entries,
 // at most maxScan directory entries read (resumes included), an encoding of
-// at most maxBody bytes, a cursor whenever the page is truncated, and a
-// cursor that differs from the one it resumed from.
+// at most maxBody bytes, and a cursor that differs from the one it resumed
+// from. A truncated page may end the list: a match that fits no page is
+// skipped and reported, wherever the list ends.
 func pageFiles(t *testing.T, c *workspace.Confined, query string, limit, maxScan, maxBody int) filesPaging {
 	t.Helper()
 	var out filesPaging
-	var resume []filesLevel
+	var resume []workspace.Pos
 	var prev string
 	for {
 		page, reads := listCounted(t, c, query, resume, limit, maxScan, maxBody)
@@ -124,9 +125,6 @@ func pageFiles(t *testing.T, c *workspace.Confined, query string, limit, maxScan
 		}
 		if page.Truncated {
 			out.truncated++
-			if page.NextCursor == nil {
-				t.Fatalf("page %d is truncated with no cursor", out.pages)
-			}
 		}
 		if page.NextCursor == nil {
 			return out
@@ -289,7 +287,9 @@ func randomTree(t *testing.T, rng *rand.Rand, dir string, nfiles int) []string {
 }
 
 // Paging random nested trees at small limits, scan bounds and frame caps
-// lists every file exactly once, each page within its bounds.
+// lists every file exactly once, each page within its bounds. The trees are
+// at most three directories deep, and resuming a cursor reads one entry for
+// each directory on its path, so the bound is at least four.
 func TestFilesPagingMatchesFullListing(t *testing.T) {
 	trees, nfiles := 30, 40
 	if testing.Short() {
@@ -301,7 +301,7 @@ func TestFilesPagingMatchesFullListing(t *testing.T) {
 		files := randomTree(t, rng, dir, nfiles)
 		c := openFilesWorkspace(t, dir)
 		limit := 1 + rng.Intn(5)
-		maxScan := scanAtLeast(1 + rng.Intn(12))
+		maxScan := scanAtLeast(4 + rng.Intn(9))
 		maxBody := 400 + rng.Intn(400)
 		got := pageFiles(t, c, "", limit, maxScan, maxBody)
 		if len(got.paths) != len(files) {
@@ -388,23 +388,28 @@ func TestFilesScanBoundIsResumable(t *testing.T) {
 }
 
 // Entries that are left out still count toward the bound and move the
-// cursor: a run of bad names, protected names or a directory chain longer
-// than the bound does not strand what follows.
+// cursor: a run of bad names or protected names longer than the bound, or a
+// directory chain nearly as deep as the bound, does not strand what follows.
+// Resuming a cursor reads one entry for each directory on its path, so the
+// chain of six directories is paged at bounds of seven and eight, which
+// its eight entries exceed (TestFilesCursorDeeperThanBoundIsRefused has the
+// bound below the depth).
 func TestFilesSkippedEntriesMakeProgress(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		files []string
 		want  []string
+		scans []int
 	}{
-		{"bad names", []string{"\x01a", "\x01b", "\x01c", "\x01d", "\xffe", "z"}, []string{"z"}},
-		{"protected", []string{".env1", ".env2", ".env3", ".env4", "z"}, []string{"z"}},
-		{"deep chain", []string{"a/b/c/d/e/f/g.txt", "z"}, []string{"a/b/c/d/e/f/g.txt", "z"}},
+		{"bad names", []string{"\x01a", "\x01b", "\x01c", "\x01d", "\xffe", "z"}, []string{"z"}, []int{1, 2, 3}},
+		{"protected", []string{".env1", ".env2", ".env3", ".env4", "z"}, []string{"z"}, []int{1, 2, 3}},
+		{"deep chain", []string{"a/b/c/d/e/f/g.txt", "z"}, []string{"a/b/c/d/e/f/g.txt", "z"}, []int{7, 8}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeTree(t, dir, tc.files...)
 			c := openFilesWorkspace(t, dir, ".env*")
-			for maxScan := 1; maxScan <= 3; maxScan++ {
+			for _, maxScan := range tc.scans {
 				got := pageFiles(t, c, "", MaxFilesLimit, smallScan(t, maxScan), wire.MaxFrameBytes)
 				wantPaths(t, got.paths, tc.want...)
 				if got.truncated == 0 {
@@ -441,14 +446,15 @@ func TestFilesFrameCapCountsEncodedBytes(t *testing.T) {
 	wantPaths(t, got.paths, files...)
 
 	// Alone in its workspace, the oversized file is left out of a complete
-	// empty page rather than returned over the cap.
+	// empty page rather than returned over the cap, and the page reports
+	// that a match was skipped.
 	alone := t.TempDir()
 	writeTree(t, alone, strings.Repeat("<", 200))
 	page, err := listFiles(openFilesWorkspace(t, alone), "", nil, MaxFilesLimit, MaxFilesScan, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := json.Marshal(page); len(page.Entries) != 0 || page.NextCursor != nil || len(b) > 100 {
+	if b, _ := json.Marshal(page); len(page.Entries) != 0 || page.NextCursor != nil || !page.Truncated || len(b) > 100 {
 		t.Fatalf("page = %s", b)
 	}
 }
@@ -457,7 +463,8 @@ func TestFilesFrameCapCountsEncodedBytes(t *testing.T) {
 // out for the cursor it might have needed. Alone in its workspace, it is
 // returned in a complete page of exactly the cap: with the single file "a"
 // of size 1, the reply {"entries":[{"path":"a","size":1}],"truncated":false}
-// is 53 bytes. One byte less leaves it out, as an entry that fits no page.
+// is 53 bytes. One byte less leaves it out, as an entry that fits no page,
+// and the complete empty page says so with Truncated.
 func TestFilesLastEntryNeedsNoCursor(t *testing.T) {
 	dir := t.TempDir()
 	writeTree(t, dir, "a")
@@ -480,7 +487,7 @@ func TestFilesLastEntryNeedsNoCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := json.Marshal(page); len(page.Entries) != 0 || page.NextCursor != nil || page.Truncated || len(got) >= len(want) {
+	if got, _ := json.Marshal(page); len(page.Entries) != 0 || page.NextCursor != nil || !page.Truncated || len(got) >= len(want) {
 		t.Fatalf("page at cap %d = %s", len(want)-1, got)
 	}
 }
@@ -559,9 +566,9 @@ func TestFilesScanStopCursorFitsFrame(t *testing.T) {
 // third in walk order, so a bound of four stops the first page after it,
 // and the rest of the directory fits the next request's bound. The caps are
 // those that hold an empty page with the cursor before the match but not
-// the match with the cursor after the stop (with "e1" third and cursors of
-// 14 bytes, 63 to 84). Before the fix, the first page emptied itself and
-// continued past the match, and the second listed nothing.
+// the match with the cursor after the stop, and that hold the match's
+// entry alone. Before the fix, the first page emptied itself and continued
+// past the match, and the second listed nothing.
 func TestFilesScanStopKeepsMatchForNextPage(t *testing.T) {
 	dir := t.TempDir()
 	writeTree(t, dir, "p1", "p2", "p3", "e1", "x1")
@@ -577,7 +584,7 @@ func TestFilesScanStopKeepsMatchForNextPage(t *testing.T) {
 	stop := encodeFilesCursor(root, order[3].Pos)
 	const cursor = len(`,"next_cursor":""`)
 	entry := len(`{"entries":[{"path":"p1","size":2}],"truncated":false}`)
-	lo := len(`{"entries":[],"truncated":false}`) + cursor + len(before)
+	lo := max(len(`{"entries":[],"truncated":false}`)+cursor+len(before), entry)
 	hi := entry + cursor + min(len(after), len(stop)) - 1
 	if lo > hi {
 		t.Fatalf("no cap holds the cursor %q alone but not %q or %q with the entry", before, after, stop)
@@ -603,21 +610,20 @@ func TestFilesScanStopKeepsMatchForNextPage(t *testing.T) {
 	}
 }
 
-// At the real budget, a path deep enough that its entry fits a page alone
-// but not with the cursor the list needs to go on, with two matches at its
-// end. No page can carry the first match and continue to the second. The
-// first page continues from before the first match without consuming it;
-// the request that begins there cannot end the list with it, so it skips
-// the match, continues past it and reports Truncated; the last page lists
-// the other match, complete. Paging to the end lists both files or reports
-// Truncated on the page that skipped one: no match vanishes silently. Under
-// -short the tree is shallower and the cap has the same shape.
-func TestFilesDeepPathSkipIsReported(t *testing.T) {
-	depth := 1800
+// At the real budget, a workspace 2,100 directories deep with 200-byte
+// names and two regular files at its end: each entry is over 420 KiB, and a
+// cursor there carries 2,101 positions. Both files are listed, in one page
+// and, at a limit of one, in two, with no page truncated: the cursor
+// carries no names, so an entry that fits a page alone fits with its cursor
+// too, and the second page resumes through every directory on the path.
+// Under -short the tree is shallower and the shape is the same. Before the
+// fix, the cursor carried the path and only one of the two was listed.
+func TestFilesDeepPathListsEveryFile(t *testing.T) {
+	depth := 2100
 	if testing.Short() {
 		depth = 20
 	}
-	name := strings.Repeat("d", 255)
+	name := strings.Repeat("d", 200)
 	dir := t.TempDir()
 	parent, err := os.OpenRoot(dir)
 	if err != nil {
@@ -641,45 +647,198 @@ func TestFilesDeepPathSkipIsReported(t *testing.T) {
 	}
 	_ = parent.Close()
 	c := openFilesWorkspace(t, dir)
-
-	// The shape of the cap: the first match's entry fits alone, so does the
-	// cursor after it, but not the two together.
-	probe, err := listFiles(c, "", nil, 1, MaxFilesScan, 16*wire.MaxFrameBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(probe.Entries) != 1 || probe.NextCursor == nil {
-		t.Fatalf("probe page = %d entries, cursor %v", len(probe.Entries), probe.NextCursor != nil)
-	}
-	entryPage, err := json.Marshal(FilesPage{Entries: probe.Entries})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cursor := len(`,"next_cursor":""`) + len(*probe.NextCursor)
-	empty := len(`{"entries":[],"truncated":false}`)
+	prefix := strings.Repeat(name+"/", depth)
+	files := []string{prefix + "a", prefix + "b"}
 	budget := FilesBodyBudget("r1")
-	if testing.Short() {
-		budget = max(len(entryPage), empty+cursor)
+	for _, tc := range []struct{ limit, pages int }{{MaxFilesLimit, 1}, {1, 2}} {
+		got := pageFiles(t, c, "", tc.limit, MaxFilesScan, budget)
+		wantPaths(t, got.paths, files...)
+		if got.pages != tc.pages || got.truncated != 0 {
+			t.Fatalf("limit %d: %d pages, %d truncated, want %d pages and none truncated", tc.limit, got.pages, got.truncated, tc.pages)
+		}
 	}
-	if len(entryPage) > budget || empty+cursor > budget || len(entryPage)+cursor <= budget {
-		t.Fatalf("depth %d: entry page %d bytes, cursor %d bytes, cap %d: want the entry alone and the cursor alone to fit, not both",
-			depth, len(entryPage), cursor, budget)
+}
+
+// completePage is the encoded size of a page that ends the list with
+// entries.
+func completePage(t *testing.T, entries ...FileEntry) int {
+	t.Helper()
+	b, err := json.Marshal(FilesPage{Entries: entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(b)
+}
+
+// orderedDirs makes n directories in dir and returns their names in the
+// walk's order, so a test can place files in a known order.
+func orderedDirs(t *testing.T, dir string, n int) (*workspace.Confined, []string) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		if err := os.Mkdir(filepath.Join(dir, fmt.Sprintf("dir%d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := openFilesWorkspace(t, dir)
+	var names []string
+	for _, e := range dirOrder(t, c, ".") {
+		names = append(names, e.Name)
+	}
+	if len(names) != n {
+		t.Fatalf("%d directories, want %d", len(names), n)
+	}
+	return c, names
+}
+
+// listedPaths returns the paths of page in order.
+func listedPaths(page FilesPage) []string {
+	var out []string
+	for _, e := range page.Entries {
+		out = append(out, e.Path)
+	}
+	return out
+}
+
+// A match that no page can carry with a continuation, followed in the same
+// page by matches a page can carry: only the first is skipped. Three
+// directories hold, in the root's own order, a long path (under a chain of
+// directories, so that the cursor after it is longer than the entry that
+// follows), then b1, then c1. At a limit of two and a cap of exactly the
+// complete page of the first two, the first page is empty and truncated and
+// continues from before b1; the next lists b1 and c1, complete. Before the
+// fix, the first page continued from after b1 and the list had only c1.
+func TestFilesSkipsOnlyTheEntryNoPageCanCarry(t *testing.T) {
+	dir := t.TempDir()
+	c, dirs := orderedDirs(t, dir, 3)
+	const chain = 12
+	long := dirs[0] + strings.Repeat("/x", chain) + "/" + strings.Repeat("L", 200)
+	b1, c1 := dirs[1]+"/b1", dirs[2]+"/c1"
+	writeTree(t, dir, long, b1, c1)
+	full, err := listFiles(c, "", nil, MaxFilesLimit, MaxFilesScan, wire.MaxFrameBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listedPaths(full); strings.Join(got, " ") != strings.Join([]string{long, b1, c1}, " ") {
+		t.Fatalf("listed %q, want the long path, b1, c1", got)
+	}
+	cap := completePage(t, full.Entries[0], full.Entries[1])
+	// The shape of the cap: the first entry fits only a complete page. The
+	// cursor after it has a position for the root and each of the chain's
+	// directories, two bytes at least each; it does not fit where the
+	// second entry does.
+	entry2 := cap - completePage(t, full.Entries[0])
+	if least := len(`,"next_cursor":""`) + base64.RawURLEncoding.EncodedLen(2*(chain+2)); least <= entry2 {
+		t.Fatalf("the cursor after the first entry (at least %d bytes) fits where the second entry (%d bytes) does", least, entry2)
 	}
 
-	files := []string{probe.Entries[0].Path, strings.TrimSuffix(probe.Entries[0].Path, "a") + "b"}
-	if strings.HasSuffix(files[0], "b") {
-		files[1] = strings.TrimSuffix(files[0], "b") + "a"
+	first, _ := listCounted(t, c, "", nil, 2, MaxFilesScan, cap)
+	b, _ := json.Marshal(first)
+	if len(first.Entries) != 0 || !first.Truncated || first.NextCursor == nil || len(b) > cap {
+		t.Fatalf("first page = %s (%d bytes, cap %d), want empty, truncated, with a cursor", b, len(b), cap)
 	}
-	got := pageFiles(t, c, "", MaxFilesLimit, MaxFilesScan, budget)
-	switch {
-	case len(got.paths) == 2:
-		wantPaths(t, got.paths, files...)
-	case len(got.paths) == 1 && got.truncated > 0:
-		if got.paths[0] != files[0] && got.paths[0] != files[1] {
-			t.Fatalf("listed %q", got.paths)
-		}
-	default:
-		t.Fatalf("listed %d of 2 files in %d pages, %d truncated: a match was lost without report", len(got.paths), got.pages, got.truncated)
+	resume, err := decodeFilesCursor(*first.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _ := listCounted(t, c, "", resume, 2, MaxFilesScan, cap)
+	b, _ = json.Marshal(second)
+	if got := listedPaths(second); strings.Join(got, " ") != b1+" "+c1 || second.NextCursor != nil || second.Truncated || len(b) > cap {
+		t.Fatalf("second page = %s (%d bytes, cap %d), want b1 and c1, complete", b, len(b), cap)
+	}
+	got := pageFiles(t, c, "", 2, MaxFilesScan, cap)
+	wantPaths(t, got.paths, b1, c1)
+	if got.pages != 2 || got.truncated != 1 {
+		t.Fatalf("%d pages, %d truncated, want 2 and 1", got.pages, got.truncated)
+	}
+}
+
+// A match that fits no page that continues, and one that fits no page at
+// all: each is skipped, every other match is listed, and exactly the page
+// that skipped it reports Truncated. Two directories hold, in the root's
+// own order, a long path and then three short ones. At a cap of exactly the
+// long entry's complete page, it fits alone but with no cursor: the first
+// page is empty and truncated and continues from after it, and the second
+// lists the three, complete and not truncated. One byte less and it fits no
+// page: the only page lists the three and is truncated.
+func TestFilesSkipIsReportedOnThePageThatSkips(t *testing.T) {
+	dir := t.TempDir()
+	c, dirs := orderedDirs(t, dir, 2)
+	long := dirs[0] + "/" + strings.Repeat("L", 200)
+	short := []string{dirs[1] + "/s1", dirs[1] + "/s2", dirs[1] + "/s3"}
+	writeTree(t, dir, append([]string{long}, short...)...)
+	full, err := listFiles(c, "", nil, MaxFilesLimit, MaxFilesScan, wire.MaxFrameBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Entries) != 4 || full.Entries[0].Path != long {
+		t.Fatalf("listed %q, want the long path first of four", listedPaths(full))
+	}
+	cap := completePage(t, full.Entries[0])
+
+	first, _ := listCounted(t, c, "", nil, MaxFilesLimit, MaxFilesScan, cap)
+	b, _ := json.Marshal(first)
+	if len(first.Entries) != 0 || !first.Truncated || first.NextCursor == nil || len(b) > cap {
+		t.Fatalf("first page = %s (%d bytes, cap %d), want empty, truncated, with a cursor", b, len(b), cap)
+	}
+	resume, err := decodeFilesCursor(*first.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _ := listCounted(t, c, "", resume, MaxFilesLimit, MaxFilesScan, cap)
+	b, _ = json.Marshal(second)
+	if second.NextCursor != nil || second.Truncated || len(b) > cap {
+		t.Fatalf("second page = %s (%d bytes, cap %d), want complete and not truncated", b, len(b), cap)
+	}
+	wantPaths(t, listedPaths(second), short...)
+	got := pageFiles(t, c, "", MaxFilesLimit, MaxFilesScan, cap)
+	wantPaths(t, got.paths, short...)
+	if got.pages != 2 || got.truncated != 1 {
+		t.Fatalf("cap %d: %d pages, %d truncated, want 2 and 1", cap, got.pages, got.truncated)
+	}
+
+	only, _ := listCounted(t, c, "", nil, MaxFilesLimit, MaxFilesScan, cap-1)
+	b, _ = json.Marshal(only)
+	if only.NextCursor != nil || !only.Truncated || len(b) > cap-1 {
+		t.Fatalf("page at cap %d = %s (%d bytes), want complete and truncated", cap-1, b, len(b))
+	}
+	wantPaths(t, listedPaths(only), short...)
+	got = pageFiles(t, c, "", MaxFilesLimit, MaxFilesScan, cap-1)
+	wantPaths(t, got.paths, short...)
+	if got.pages != 1 || got.truncated != 1 {
+		t.Fatalf("cap %d: %d pages, %d truncated, want 1 and 1", cap-1, got.pages, got.truncated)
+	}
+}
+
+// Resuming a cursor reads one entry for each directory on its path, charged
+// to the bound, and the request must still be able to read one entry after
+// it. A bound of six stops a request at the end of a chain of six
+// directories with a cursor through all of them; resuming that cursor at
+// the same bound is refused as a bad request, and at a bound of eight the
+// request reads the six entries again, the file, and ends the list.
+func TestFilesCursorDeeperThanBoundIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, "a/b/c/d/e/f/g.txt")
+	c := openFilesWorkspace(t, dir)
+	maxScan := smallScan(t, 6)
+	page, reads := listCounted(t, c, "", nil, MaxFilesLimit, maxScan, wire.MaxFrameBytes)
+	if len(page.Entries) != 0 || !page.Truncated || page.NextCursor == nil || reads != maxScan {
+		t.Fatalf("first page = %+v, read %d entries (bound %d)", page, reads, maxScan)
+	}
+	resume, err := decodeFilesCursor(*page.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resume) != 7 {
+		t.Fatalf("cursor has %d levels, want the root and six directories", len(resume))
+	}
+	_, err = listFiles(c, "", resume, MaxFilesLimit, maxScan, wire.MaxFrameBytes)
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrorCodeBadRequest {
+		t.Fatalf("resume at bound %d: err = %v, want %s", maxScan, err, wire.ErrorCodeBadRequest)
+	}
+	page, reads = listCounted(t, c, "", resume, MaxFilesLimit, maxScan+2, wire.MaxFrameBytes)
+	if got := listedPaths(page); strings.Join(got, " ") != "a/b/c/d/e/f/g.txt" || page.NextCursor != nil || page.Truncated || reads != 7 {
+		t.Fatalf("resume at bound %d: page = %+v, read %d entries, want g.txt complete after 7 reads", maxScan+2, page, reads)
 	}
 }
 
@@ -714,7 +873,7 @@ func TestFilesReplyFitsOneFrame(t *testing.T) {
 	c := openFilesWorkspace(t, dir)
 	const id = "req-1"
 	budget := FilesBodyBudget(id)
-	var resume []filesLevel
+	var resume []workspace.Pos
 	total, pages := 0, 0
 	for {
 		page, err := listFiles(c, "", resume, MaxFilesLimit, MaxFilesScan, budget)
@@ -773,72 +932,96 @@ func TestFilesDeepTreeReopensAncestors(t *testing.T) {
 		}
 		wantPaths(t, got.paths, files...)
 	}
-	for _, maxScan := range []int{2, 5} {
+	// Resuming a cursor reads one entry for each directory on its path, so
+	// the bound exceeds the depth of the deepest cursor.
+	for _, maxScan := range []int{depth + 2, depth + 20} {
 		got := pageFiles(t, c, "", MaxFilesLimit, scanAtLeast(maxScan), wire.MaxFrameBytes)
 		wantPaths(t, got.paths, files...)
+		if got.truncated == 0 {
+			t.Fatalf("scan %d: no page reported the bound", maxScan)
+		}
 	}
-	// A cursor at the end of the deepest directory with every ancestor at
-	// its end: the request opens each closed, exhausted ancestor in turn on
-	// the way back to the root, reading at most the bound, and ends the
-	// list. With the deepest directory at its start instead, only its file
-	// is left to list.
-	maxScan := smallScan(t, 3)
-	exhausted := exhaustedStack(t, c, depth)
-	page, reads := listCounted(t, c, "", exhausted, MaxFilesLimit, maxScan, wire.MaxFrameBytes)
-	if len(page.Entries) != 0 || page.NextCursor != nil || page.Truncated || reads > maxScan {
-		t.Fatalf("unwinding page = %+v, read %d entries (bound %d)", page, reads, maxScan)
+	// A cursor at the end of the deepest directory, each ancestor before
+	// the entry of the next: the request reads the chain's entries again on
+	// the way down, opens each closed, exhausted ancestor in turn on the way
+	// back to the root, and lists exactly the files after the chain's entry
+	// in each ancestor. With the deepest directory at its start instead, its
+	// file is listed too.
+	positions, rest := chainCursor(t, c, depth)
+	page, _ := listCounted(t, c, "", positions, MaxFilesLimit, MaxFilesScan, wire.MaxFrameBytes)
+	if page.NextCursor != nil || page.Truncated {
+		t.Fatalf("unwinding page = %+v, want complete", page)
 	}
-	exhausted[len(exhausted)-1].pos = workspace.Pos{}
-	page, reads = listCounted(t, c, "", exhausted, MaxFilesLimit, maxScan, wire.MaxFrameBytes)
-	if len(page.Entries) != 1 || page.Entries[0].Path != strings.TrimSuffix(p, "/")+"/f.txt" || page.NextCursor != nil || reads > maxScan {
-		t.Fatalf("deepest page = %+v, read %d entries (bound %d)", page, reads, maxScan)
+	wantPaths(t, listedPaths(page), rest...)
+	positions[len(positions)-1] = workspace.Pos{}
+	page, _ = listCounted(t, c, "", positions, MaxFilesLimit, MaxFilesScan, wire.MaxFrameBytes)
+	if page.NextCursor != nil || page.Truncated {
+		t.Fatalf("deepest page = %+v, want complete", page)
 	}
+	wantPaths(t, listedPaths(page), append(rest, strings.TrimSuffix(p, "/")+"/f.txt")...)
 }
 
-// exhaustedStack is the walk's stack for the chain d00/d01/.../d<depth-1>,
-// each directory at the position after its last entry.
-func exhaustedStack(t *testing.T, c *workspace.Confined, depth int) []filesLevel {
+// chainCursor is the walk's cursor for the chain d00/d01/.../d<depth-1>,
+// each directory at the position before the next one's entry and the
+// deepest at the position after its last entry, with the paths the walk
+// lists from there: in each directory of the chain, the entries after the
+// next one's (all regular files in this tree).
+func chainCursor(t *testing.T, c *workspace.Confined, depth int) ([]workspace.Pos, []string) {
 	t.Helper()
-	stack := []filesLevel{{path: "."}}
+	var positions []workspace.Pos
+	var rest []string
 	path := "."
 	for i := 0; i <= depth; i++ {
-		d, err := c.OpenDir(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var last workspace.Pos
-		for {
-			e, err := d.Next()
-			if err != nil {
-				break
-			}
-			last = e.Pos
-		}
-		_ = d.Close()
-		stack[len(stack)-1].pos = last
+		order := dirOrder(t, c, path)
 		if i == depth {
+			positions = append(positions, order[len(order)-1].Pos)
 			break
 		}
 		name := fmt.Sprintf("d%02d", i)
-		if path == "." {
-			path = name
-		} else {
-			path += "/" + name
+		var before workspace.Pos
+		found := false
+		for _, e := range order {
+			switch {
+			case found:
+				rest = append(rest, strings.TrimPrefix(path+"/"+e.Name, "./"))
+			case e.Name == name:
+				found = true
+			default:
+				before = e.Pos
+			}
 		}
-		stack = append(stack, filesLevel{name: name, path: path})
+		if !found {
+			t.Fatalf("%s has no %s", path, name)
+		}
+		positions = append(positions, before)
+		path = strings.TrimPrefix(path+"/"+name, "./")
 	}
-	return stack
+	return positions, rest
 }
 
-// A cursor is checked as it is decoded, and one that names a protected
-// directory or a symbolic link lists nothing from it.
-func TestFilesCursorIsConfined(t *testing.T) {
-	for _, bad := range []string{"!!", "e30", encodeRaw(`[]`), encodeRaw(`[{"n":"x","p":0}]`),
-		encodeRaw(`[{"p":0},{"n":"..","p":0}]`), encodeRaw(`[{"p":0},{"n":"a/b","p":0}]`),
-		encodeRaw(`[{"p":-1}]`), encodeRaw(`[{"p":0,"s":-1}]`), encodeRaw(`[{"p":0,"s":100000}]`), encodeRaw(`[{"p":0},{"n":"a\u0001","p":0}]`)} {
+// A cursor is checked as it is decoded: bad base64, an empty cursor, a cut
+// varint, an offset over int64, a skip this platform does not accept and a
+// position with no skip are refused, and positions round-trip. A cursor
+// carries positions only, so it can name no path; one whose positions lead
+// to a protected directory or a symbolic link lists nothing from it: the
+// walk reads the entry there again and leaves it out.
+func TestFilesCursorIsChecked(t *testing.T) {
+	raw := func(b ...byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+	for _, bad := range []string{"!!", "", raw(0x80),
+		raw(0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00),
+		raw(0x00, 0xff, 0xff, 0xff, 0x7f), raw(0x00), raw(0x00, 0x00, 0x01)} {
 		if _, err := decodeFilesCursor(bad); err == nil {
 			t.Errorf("cursor %q decoded", bad)
 		}
+	}
+	stack := []filesLevel{{pos: workspace.Pos{Off: 300}}, {pos: workspace.Pos{Off: 1 << 40}}, {}}
+	top := workspace.Pos{Off: 7}
+	got, err := decodeFilesCursor(encodeFilesCursor(stack, top))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []workspace.Pos{{Off: 300}, {Off: 1 << 40}, top}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("cursor round trip = %v, want %v", got, want)
 	}
 
 	dir := t.TempDir()
@@ -849,24 +1032,26 @@ func TestFilesCursorIsConfined(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := openFilesWorkspace(t, dir, ".git/")
+	order := dirOrder(t, c, ".")
 	for _, name := range []string{".git", "out"} {
-		resume, err := decodeFilesCursor(encodeRaw(fmt.Sprintf(`[{"p":0},{"n":%q,"p":0}]`, name)))
-		if err != nil {
-			t.Fatal(err)
+		var before workspace.Pos
+		for _, e := range order {
+			if e.Name == name {
+				break
+			}
+			before = e.Pos
 		}
-		page, err := listFiles(c, "", resume, MaxFilesLimit, MaxFilesScan, wire.MaxFrameBytes)
+		page, err := listFiles(c, "", []workspace.Pos{before, {}}, MaxFilesLimit, MaxFilesScan, wire.MaxFrameBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, e := range page.Entries {
-			if strings.Contains(e.Path, "config") || strings.Contains(e.Path, "secret") {
+			if e.Path != "z.txt" {
 				t.Fatalf("cursor into %s listed %s", name, e.Path)
 			}
 		}
 	}
 }
-
-func encodeRaw(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 
 // dirOrder reads the directory at path as the walk does: its entries in
 // order, each with the position after it.
