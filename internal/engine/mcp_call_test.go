@@ -270,8 +270,8 @@ func TestMCPCallRefusedBeforeTheReferee(t *testing.T) {
 	if got := mcpResultText(t, h, calls[3]); !strings.Contains(got, "mcp.max_argument_bytes") {
 		t.Fatalf("size reason %q", got)
 	}
-	if got := mcpResultText(t, h, calls[10]); !strings.Contains(got, "mcp.max_calls") {
-		t.Fatalf("call bound reason %q", got)
+	if got := mcpResultText(t, h, calls[10]); !strings.Contains(got, "(mcp.max_calls)") {
+		t.Fatalf("call bound reason %q, want it to name mcp.max_calls", got)
 	}
 	if n := len(mcpCallsOf(t, h, turn)); n != 4 {
 		t.Fatalf("%d MCP calls journaled, want the 4 sent", n)
@@ -600,7 +600,8 @@ func TestMCPLegacyRemoteSessionIsNeverSharedByTwoParticipants(t *testing.T) {
 	}
 }
 
-// A reviewer's calls are bounded by mcp.max_reviewer_calls for the round.
+// A reviewer's calls are bounded by mcp.max_reviewer_calls for the round, and
+// the refusal names that rule, not the author's.
 func TestMCPReviewerCallBound(t *testing.T) {
 	c := mcpCallHarness{scripts: map[string][]fake.Step{
 		"author":   {enginetest.Reply(authorText)},
@@ -617,6 +618,9 @@ func TestMCPReviewerCallBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCodes(t, calls, "", "mcp_call_limit")
+	if got := mcpResultText(t, h, calls[1]); !strings.Contains(got, "(mcp.max_reviewer_calls)") {
+		t.Fatalf("call bound reason %q, want it to name mcp.max_reviewer_calls", got)
+	}
 	if seam.sent() != 1 {
 		t.Fatalf("sent %d", seam.sent())
 	}

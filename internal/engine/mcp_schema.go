@@ -30,7 +30,9 @@ import (
 //
 // References. A $ref is a URI reference whose only supported form is a
 // fragment that is a JSON pointer (RFC 6901) into this schema: "#", or "#/"
-// followed by reference tokens. The fragment is percent-decoded first, as
+// followed by reference tokens. The raw fragment must satisfy the fragment
+// grammar of RFC 3986 section 3.5 (a character outside it, an unescaped space
+// for example, makes the reference invalid); it is then percent-decoded, as
 // RFC 6901 section 6 requires, and a token may escape only "~" (as "~0") and
 // "/" (as "~1"). The pointer must name a schema position: the root, or a value
 // reached only through keywords whose values are schemas. A pointer into a
@@ -383,6 +385,9 @@ func parseMCPLocalRef(raw string) (string, error) {
 	if !strings.HasPrefix(raw, "#") {
 		return "", errors.New("points outside the schema")
 	}
+	if err := mcpCheckFragmentGrammar(raw[1:]); err != nil {
+		return "", err
+	}
 	frag, err := mcpPercentDecode(raw[1:])
 	if err != nil {
 		return "", err
@@ -403,6 +408,25 @@ func parseMCPLocalRef(raw string) (string, error) {
 		ptr.WriteString(mcpEscapeToken(decoded))
 	}
 	return ptr.String(), nil
+}
+
+// mcpCheckFragmentGrammar checks the raw fragment against RFC 3986 section
+// 3.5: fragment = *( pchar / "/" / "?" ), where pchar is an unreserved
+// character, a percent-escape, a sub-delimiter, ":" or "@". Any other byte,
+// including a space, a control character, '"', "#", "<", ">", "[", "]", "\\",
+// "^", "`", "{", "|", "}" or a byte outside ASCII, makes the reference
+// invalid. The percent-escapes themselves are checked by mcpPercentDecode.
+func mcpCheckFragmentGrammar(s string) error {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case strings.IndexByte("-._~%!$&'()*+,;=:@/?", c) >= 0:
+		default:
+			return fmt.Errorf("fragment has the character %q, which RFC 3986 does not allow in a fragment", c)
+		}
+	}
+	return nil
 }
 
 // mcpPercentDecode decodes the percent-encoding of a URI fragment strictly:

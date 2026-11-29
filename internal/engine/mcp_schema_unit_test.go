@@ -113,6 +113,14 @@ func TestMCPSchemaReferencesMustNameASchemaPosition(t *testing.T) {
 		// A keyword's own value is not a schema position.
 		{`{"type":"object","required":["q"],"properties":{"q":{"$ref":"#/required"}}}`, `does not name a schema position`},
 		{`{"type":"object","properties":{"q":{"$ref":"#/properties"}}}`, `does not name a schema position`},
+		// The raw fragment must satisfy the RFC 3986 fragment grammar; a
+		// forbidden character is not made acceptable by a member of that name.
+		{`{"type":"object","$defs":{"a b":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a b"}}}`, `character ' ', which RFC 3986 does not allow`},
+		{`{"type":"object","$defs":{"a\"b":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a\"b"}}}`, `character '"', which RFC 3986 does not allow`},
+		{`{"type":"object","$defs":{"a#b":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a#b"}}}`, `character '#', which RFC 3986 does not allow`},
+		{`{"type":"object","$defs":{"a{b":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a{b"}}}`, `character '{', which RFC 3986 does not allow`},
+		{`{"type":"object","$defs":{"\u00e9":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/\u00e9"}}}`, `RFC 3986 does not allow`},
+		{`{"type":"object","$defs":{"a\tb":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a\tb"}}}`, `RFC 3986 does not allow`},
 		// Escapes.
 		{`{"type":"object","$defs":{"a b":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a%2"}}}`, `incomplete percent-escape`},
 		{`{"type":"object","$defs":{"a b":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/a%zzb"}}}`, `invalid percent-escape`},
@@ -141,6 +149,12 @@ func TestMCPSchemaReferencesResolveByDecodedPointer(t *testing.T) {
 	}
 	if err := check(t, s, `{"x":1}`); err == nil {
 		t.Error("decoded ref accepted an integer")
+	}
+
+	// Every character the fragment grammar allows raw is accepted raw.
+	s = compile(t, `{"type":"object","$defs":{"-._~!$&'()*+,;=:@?Az09":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/-._~0!$&'()*+,;=:@?Az09"}}}`)
+	if err := check(t, s, `{"x":"s"}`); err != nil {
+		t.Errorf("allowed raw characters: %v", err)
 	}
 
 	// ~1 is "/" and ~0 is "~".

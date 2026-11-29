@@ -123,24 +123,24 @@ func (e *Engine) mcpRawArgs(t *openTurn, caller string) map[string]bool {
 	return out
 }
 
-// mcpCallLimit is the bound on caller's MCP calls: mcp.max_calls for the
-// author per turn, mcp.max_reviewer_calls for anyone else per round. e.mu is
-// held.
-func (e *Engine) mcpCallLimit(t *openTurn, caller string) int {
+// mcpCallLimit is the bound on caller's MCP calls and the name of the setting
+// that imposes it: mcp.max_calls for the author per turn,
+// mcp.max_reviewer_calls for anyone else per round. e.mu is held.
+func (e *Engine) mcpCallLimit(t *openTurn, caller string) (int, string) {
 	var m *config.MCPConfig
 	if e.roster != nil {
 		m = e.roster.MCP
 	}
 	if caller == t.author {
 		if m != nil && m.MaxCalls != nil {
-			return *m.MaxCalls
+			return *m.MaxCalls, "mcp.max_calls"
 		}
-		return mcpDefaultMaxCalls
+		return mcpDefaultMaxCalls, "mcp.max_calls"
 	}
 	if m != nil && m.MaxReviewerCalls != nil {
-		return *m.MaxReviewerCalls
+		return *m.MaxReviewerCalls, "mcp.max_reviewer_calls"
 	}
-	return mcpDefaultMaxReviewerCalls
+	return mcpDefaultMaxReviewerCalls, "mcp.max_reviewer_calls"
 }
 
 // mcpMaxArgumentBytes is mcp.max_argument_bytes. e.mu is held.
@@ -254,7 +254,7 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 			return e.mcpToolError(call, mcpErrArgsInvalid, "arguments are invalid against the tool's input schema: %v", err)
 		}
 		e.mu.Lock()
-		limit := e.mcpCallLimit(t, caller)
+		limit, rule := e.mcpCallLimit(t, caller)
 		over := t.mcpCalls[caller] >= limit
 		if !over {
 			if t.mcpCalls == nil {
@@ -264,7 +264,7 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		}
 		e.mu.Unlock()
 		if over {
-			return e.mcpToolError(call, mcpErrCallLimit, "no more MCP calls are allowed for you: the bound of %d has been reached (mcp.max_calls)", limit)
+			return e.mcpToolError(call, mcpErrCallLimit, "no more MCP calls are allowed for you: the bound of %d has been reached (%s)", limit, rule)
 		}
 
 		// Steps 2 and 3 are other tasks'; Preflight stands in for them.
