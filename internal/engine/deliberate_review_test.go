@@ -3,7 +3,6 @@ package engine_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -249,46 +248,49 @@ func TestDeliberateRevisionOwnDeliberationHash(t *testing.T) {
 // critique and the disposition, does not fit what is left of the turn's
 // budget is not started.
 func TestDeliberateRevisionProjectionMustFit(t *testing.T) {
-	heavy := func(step fake.Step) fake.Step {
-		step.Usage = &transport.Usage{Prompt: 10, Completion: 10}
-		return step
-	}
-	scripts := func() map[string][]fake.Step {
-		return map[string][]fake.Step{
-			"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), heavy(enginetest.Reply(deliberateEnvelope)), enginetest.Reply(revisedEnvelope)},
-			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+	// cutoff is the largest prompt usage the integration step may report at
+	// which the revision round is still dispatched, under a fixed ample turn
+	// limit. The round projection counts each re-review and its repair with
+	// the proposals, critiques and disposition, so heavier deliberation text
+	// lowers the cutoff by the size of those prompts.
+	cutoff := func(size int) int {
+		text := func(c string) string { return strings.Repeat(c, size) }
+		run := func(usage int) int {
+			integ := enginetest.Reply(deliberateEnvelope)
+			integ.Usage = &transport.Usage{Prompt: usage, Completion: 10}
+			scripts := map[string][]fake.Step{
+				"author":   {enginetest.Reply(text("p")), enginetest.Reply(text("c")), integ, enginetest.Reply(revisedEnvelope)},
+				"reviewer": {enginetest.Reply(text("q")), enginetest.Reply(text("d")), blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+			}
+			h := enginetest.New(t, withBudgets(deliberateRoster(""), "turn_max_estimated_tokens = 300000"), scripts)
+			name, rounds := "deliberate", 2
+			reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, MaxRounds: &rounds})
+			if err != nil {
+				return 0
+			}
+			waitEnded(t, h, reply.TurnID)
+			return len(h.Adapters["author"].Calls())
 		}
-	}
-	// run reports how many times the integrator and the reviewer were called
-	// under a turn limit; a refused submit counts as none.
-	run := func(limit int) (authorCalls, reviewerCalls int) {
-		h := enginetest.New(t, withBudgets(deliberateRoster(""), "turn_max_estimated_tokens = "+strconv.Itoa(limit)), scripts())
-		name, rounds := "deliberate", 2
-		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, MaxRounds: &rounds})
-		if err != nil {
-			return 0, 0
+		if run(0) != 4 {
+			t.Fatal("the revision round does not start with an ample budget")
 		}
-		waitEnded(t, h, reply.TurnID)
-		return len(h.Adapters["author"].Calls()), len(h.Adapters["reviewer"].Calls())
-	}
-	lo, hi := 1, 10000000
-	if a, _ := run(hi); a != 4 {
-		t.Fatal("the round does not start with an ample budget")
-	}
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if a, _ := run(mid); a == 4 {
-			hi = mid
-		} else {
-			lo = mid + 1
+		lo, hi := 0, 300000
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			if run(mid) == 4 {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
 		}
+		return lo
 	}
-	// Whenever the revision starts its re-review must be affordable too, so
-	// an unfit round is refused before the revision is dispatched.
-	for _, limit := range []int{lo - 200, lo - 1, lo, lo + 1} {
-		if a, r := run(limit); a == 4 && r != 4 {
-			t.Fatalf("limit %d: the revision started (%d author calls) but the re-review did not run (%d reviewer calls)", limit, a, r)
-		}
+	small, large := cutoff(2), cutoff(6000)
+	// The large texts cost about 24000 tokens through the prompts any round
+	// carries; counting the deliberate re-review and its repair, each of which
+	// carries all four texts, adds about 16000 more.
+	if small-large < 32000 {
+		t.Fatalf("the revision admission cutoff fell by %d tokens with large proposals and critiques (%d to %d); the round projection does not count the deliberate re-review", small-large, small, large)
 	}
 }
 
