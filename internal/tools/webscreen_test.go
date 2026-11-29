@@ -161,7 +161,7 @@ func TestCanaryPlusLiteralAndFormSpace(t *testing.T) {
 }
 
 func TestCanaryRoutes(t *testing.T) {
-	routes := []Route{RouteSnapshotRead, RouteStagedWrite, RouteBase, RouteDiff, RouteHistory}
+	routes := []Route{RouteSnapshotRead, RouteStagedWrite, RouteBase, RouteDiff, RouteHistory, RouteCommandOutput}
 	for _, r := range routes {
 		s := NewURLScreener(0)
 		s.AddBytes(r, []byte("prefix "+canaryText+" suffix"))
