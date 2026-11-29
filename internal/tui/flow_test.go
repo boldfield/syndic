@@ -371,7 +371,7 @@ func TestLiveStripDuringReviewTurn(t *testing.T) {
 	}
 	d.typeLine("question")
 	d.until("author running with limit and deadline", func(string) bool {
-		return d.sawStrip("review · author_dispatched · ", "/ 15m0s · ", "est. ", " / 250000")
+		return d.sawStrip("review · author_dispatched · ", "/ 15m0s · ", "est. ", " / 2000000")
 	})
 	spinning := func(v, id string) bool {
 		for _, f := range spinnerFrames {

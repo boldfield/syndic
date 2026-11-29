@@ -235,7 +235,7 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 			return 0, fmt.Errorf("engine: participant %q lacks %s", id, missing)
 		}
 		maxOut := rb.maxOutput(*t.eff.Budgets.ReviewerMaxOutputTokens)
-		defs, _, err := e.roleToolDefs(t, t.eff.Preset.ReviewerTools, id, 1)
+		defs, _, err := e.roleToolDefs(t, t.eff.Preset.ReviewerTools, id, 1, false)
 		if err != nil {
 			return 0, err
 		}
