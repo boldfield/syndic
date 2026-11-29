@@ -122,7 +122,7 @@ func legacySubmissionHash(req wire.SubmitRequest) (string, error) {
 // is the same submission as req: the four members match and none of the added
 // ones was sent.
 func replaysLegacy(req wire.SubmitRequest, priorHash string) (bool, error) {
-	if req.Workspace != "" || req.ConversationID != nil || req.ContextFromTurn != nil || req.MaxRounds != nil {
+	if req.Workspace != "" || req.ConversationID != nil || req.ContextFromTurn != nil || req.MaxRounds != nil || len(req.Attachments) > 0 {
 		return false, nil
 	}
 	legacy, err := legacySubmissionHash(req)

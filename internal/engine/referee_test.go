@@ -632,6 +632,11 @@ func TestRefereeWithoutUsableRecordDisablesWeb(t *testing.T) {
 		case !holdsWeb && p.WebOff != nil:
 			t.Errorf("%s web_off = %q: it holds no web tool", p.ID, *p.WebOff)
 		}
+		// The preset gives the author read and web together, but with web
+		// unoffered the author reaches no web: nobody is exposed.
+		if p.WebFile {
+			t.Errorf("%s web_file = true with web not offered", p.ID)
+		}
 	}
 	// A turn's author is not offered web either.
 	run := &refereeRun{h: h}
@@ -673,4 +678,177 @@ func TestRefereeUnavailableFailsClosed(t *testing.T) {
 	if n := len(refereeAttempts(t, run.h, run.turn)); n != 0 {
 		t.Fatalf("%d referee attempts begun", n)
 	}
+}
+
+// A preset with author read and reviewer web exposes the reviewer, not the
+// author; a preset with web only exposes nobody.
+func TestParticipantsFileWebExposureAcrossRoles(t *testing.T) {
+	roster := refereeRoster(`
+[presets.cross]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read"]
+reviewer_tools = ["web"]
+`)
+	roster = strings.Replace(roster, `tools = ["read", "web"]`, `tools = ["web"]`, 1)
+	h := enginetest.New(t, roster, map[string][]fake.Step{}, refereeOpts()...)
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range st.Participants {
+		if want := p.ID == "reviewer"; p.WebFile != want {
+			t.Errorf("%s web_file = %v, want %v", p.ID, p.WebFile, want)
+		}
+	}
+}
+
+// A deliberate preset with integrator read and reviewer web exposes the
+// proposers (the integrator proposes too), whatever the plain roles are.
+func TestParticipantsFileWebExposureDeliberate(t *testing.T) {
+	roster := refereeRoster(`
+[presets.delib]
+mode = "deliberate"
+proposers = ["author", "reviewer"]
+integrator = "author"
+tools = ["read"]
+reviewer_tools = ["web"]
+`)
+	roster = strings.Replace(roster, `tools = ["read", "web"]`, `tools = ["web"]`, 1)
+	roster = strings.ReplaceAll(roster, `eligible_roles = ["author"]`, `eligible_roles = ["author", "reviewer"]`)
+	h := enginetest.New(t, roster, map[string][]fake.Step{}, refereeOpts()...)
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range st.Participants {
+		if want := p.ID == "reviewer" || p.ID == "author"; p.WebFile != want {
+			t.Errorf("%s web_file = %v, want %v", p.ID, p.WebFile, want)
+		}
+	}
+}
+
+// A deliberate preset whose only tool is reviewer web gives web to every
+// proposer, the integrator included: with the referee unprobed each of them is
+// told why web is not offered, and none is exposed to web with file content.
+func TestRefereeUnprobedExplainsDeliberateWeb(t *testing.T) {
+	roster := refereeRoster(`
+[presets.delib]
+mode = "deliberate"
+proposers = ["author", "reviewer"]
+integrator = "author"
+tools = []
+reviewer_tools = ["web"]
+`)
+	roster = strings.Replace(roster, `tools = ["read", "web"]`, `tools = []`, 1)
+	roster = strings.ReplaceAll(roster, `eligible_roles = ["author"]`, `eligible_roles = ["author", "reviewer"]`)
+	h := enginetest.New(t, roster, map[string][]fake.Step{},
+		enginetest.WithToolCalls("author", transport.TriYes), enginetest.WithToolCalls("reviewer", transport.TriYes))
+	if reason := h.Engine.WebOffReason("local"); reason != "referee_unprobed:no_record" {
+		t.Fatalf("web off reason %q, want referee_unprobed:no_record", reason)
+	}
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, p := range st.Participants {
+		holdsWeb := p.ID == "author" || p.ID == "reviewer"
+		if holdsWeb {
+			seen++
+		}
+		switch {
+		case holdsWeb && (p.WebOff == nil || *p.WebOff != "referee_unprobed:no_record"):
+			t.Errorf("%s web_off = %v, want referee_unprobed:no_record", p.ID, p.WebOff)
+		case !holdsWeb && p.WebOff != nil:
+			t.Errorf("%s web_off = %q: it holds no web tool", p.ID, *p.WebOff)
+		}
+		if p.WebFile {
+			t.Errorf("%s web_file = true: no role holds read or write", p.ID)
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("saw %d of the deliberate web holders, want 2", seen)
+	}
+}
+
+// mcpWebRoster is refereeRoster with the web preset's built-in web replaced by
+// read alone, a remote MCP server, and a solo preset giving the author read and
+// that server: a web MCP tool beside file content, with no built-in web unless
+// extra adds it. refmodel is configured but has no probe record.
+func mcpWebRoster(authorTools string) string {
+	roster := refereeRoster(`
+[mcp.docs]
+transport = "http"
+url = "https://mcp.example.com/mcp"
+[mcp.docs.tools]
+lookup = "read"
+
+[presets.mcpread]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ` + authorTools + `
+`)
+	return strings.Replace(roster, `tools = ["read", "web"]`, `tools = ["read"]`, 1)
+}
+
+// A participant whose only web is a web MCP tool, held beside read, is exposed
+// to web with file content whatever the referee's state: the referee gates only
+// the built-in web tools, so nothing is unoffered and web_off is not reported.
+func TestParticipantsFileWebExposureViaMCPWeb(t *testing.T) {
+	h := enginetest.New(t, mcpWebRoster(`["read", "mcp:docs"]`), map[string][]fake.Step{},
+		enginetest.WithToolCalls("author", transport.TriYes))
+	if reason := h.Engine.WebOffReason("local"); reason != "referee_unprobed:no_record" {
+		t.Fatalf("web off reason %q, want referee_unprobed:no_record", reason)
+	}
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, p := range st.Participants {
+		if p.ID != "author" {
+			if p.WebFile || p.WebOff != nil {
+				t.Errorf("%s web_file = %v web_off = %v: it holds no web", p.ID, p.WebFile, p.WebOff)
+			}
+			continue
+		}
+		seen = true
+		if !p.WebFile {
+			t.Errorf("author web_file = false: its web MCP tool is offered beside read")
+		}
+		if p.WebOff != nil {
+			t.Errorf("author web_off = %q: it holds no built-in web for the referee to gate", *p.WebOff)
+		}
+	}
+	if !seen {
+		t.Fatal("author missing from status")
+	}
+}
+
+// Built-in web and a web MCP tool held together beside read, with the referee
+// unprobed: the built-in web is unoffered and says why, and the exposure stays
+// live through the MCP tool.
+func TestParticipantsFileWebExposureMCPBesideUnofferedWeb(t *testing.T) {
+	h := enginetest.New(t, mcpWebRoster(`["read", "web", "mcp:docs"]`), map[string][]fake.Step{},
+		enginetest.WithToolCalls("author", transport.TriYes))
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range st.Participants {
+		if p.ID != "author" {
+			continue
+		}
+		if !p.WebFile {
+			t.Errorf("author web_file = false: its web MCP tool is offered beside read")
+		}
+		if p.WebOff == nil || *p.WebOff != "referee_unprobed:no_record" {
+			t.Errorf("author web_off = %v, want referee_unprobed:no_record for the built-in web", p.WebOff)
+		}
+		return
+	}
+	t.Fatal("author missing from status")
 }

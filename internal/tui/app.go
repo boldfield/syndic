@@ -59,6 +59,7 @@ type App struct {
 	question      *question     // the yes/no question being answered: a quick profile approval or provisional deadlines
 	questions     []*question   // questions waiting behind it, or behind confirm
 	confirm       confirmPrompt // a confirmation prompt waiting for its reason; it takes the next line typed
+	applyForm     *applyForm    // the /apply choice form, bound to one change set
 	reasonForm    *reasonForm   // a form prompting for a required reason (Huh or fallback)
 
 	statusRefreshPending bool
@@ -513,6 +514,7 @@ func (a *App) Init() tea.Cmd {
 // on the next event or tick, not in a loop.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, cmd := a.update(msg)
+	a.refreshApplyForm()
 	a.forgetStaleList()
 	a.clampTab()
 	cmds := []tea.Cmd{cmd, a.syncTranscript()}
@@ -637,6 +639,10 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if a.applyForm != nil {
+		// The form owns the keyboard: a, d, n and esc choose.
+		return a, a.applyFormKey(msg.String())
+	}
 	if a.question != nil {
 		// A question owns the keyboard: only y/n and esc answer it, ctrl+c
 		// and ctrl+d clear or detach as anywhere else, and the scroll keys

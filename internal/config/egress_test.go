@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -148,5 +149,58 @@ func TestWebWithFileViolation(t *testing.T) {
 	webOnly.AllowWebWithRead = nil
 	if got := r.WebWithFileViolation(webOnly, true); got != nil {
 		t.Fatalf("default = %v, want nil", got)
+	}
+}
+
+func TestFileWebExposed(t *testing.T) {
+	off := false
+	r := makeBaseRoster()
+	crossRole := Preset{Mode: "review", Author: "author", RequiredReviewers: []string{"reviewer"}, Tools: []string{"read"}, ReviewerTools: []string{"web"}}
+	if got := r.FileWebExposed(crossRole); !reflect.DeepEqual(got, []string{"reviewer"}) {
+		t.Fatalf("author read, reviewer web = %v, want [reviewer]", got)
+	}
+	write := crossRole
+	write.Tools = []string{"write", "web"}
+	write.ReviewerTools = nil
+	if got := r.FileWebExposed(write); !reflect.DeepEqual(got, []string{"author"}) {
+		t.Fatalf("author write and web = %v, want [author]", got)
+	}
+	webOnly := Preset{Mode: "review", Author: "author", RequiredReviewers: []string{"reviewer"}, Tools: []string{"web"}, ReviewerTools: []string{"web"}}
+	if got := r.FileWebExposed(webOnly); got != nil {
+		t.Fatalf("web only = %v, want nobody exposed", got)
+	}
+	crossRole.AllowWebWithRead = &off
+	if got := r.FileWebExposed(crossRole); got != nil {
+		t.Fatalf("combination refused = %v, want nil", got)
+	}
+}
+
+// MCPWebParticipants names the holders of a web MCP tool: one of a remote
+// server, or of a local server with a network_allow. Built-in web and a
+// local server kept off the network do not count.
+func TestMCPWebParticipants(t *testing.T) {
+	r := makeBaseRoster()
+	r.MCP = &MCPConfig{Servers: map[string]MCPServer{
+		"remote": {Transport: MCPTransportHTTP, URL: "https://a.example/mcp", Tools: map[string]string{"search": "read"}},
+		"net":    {Transport: MCPTransportStdio, Command: "srv", NetworkAllow: []string{"a.example"}, Tools: map[string]string{"get": "read"}},
+		"local":  {Transport: MCPTransportStdio, Command: "srv", Tools: map[string]string{"grep": "read"}},
+	}}
+	cases := []struct {
+		name string
+		p    Preset
+		want []string
+	}{
+		{"remote server", Preset{Mode: "review", Author: "author", RequiredReviewers: []string{"reviewer"}, Tools: []string{"read", "mcp:remote"}}, []string{"author"}},
+		{"local with network", Preset{Mode: "review", Author: "author", RequiredReviewers: []string{"reviewer"}, ReviewerTools: []string{"mcp:net"}}, []string{"reviewer"}},
+		{"local off the network", Preset{Mode: "review", Author: "author", RequiredReviewers: []string{"reviewer"}, Tools: []string{"mcp:local"}}, nil},
+		{"built-in web only", Preset{Mode: "review", Author: "author", RequiredReviewers: []string{"reviewer"}, Tools: []string{"web"}, ReviewerTools: []string{"web"}}, nil},
+		{"deliberate reviewer phase", Preset{Mode: "deliberate", Proposers: []string{"author", "reviewer"}, Integrator: "author", ReviewerTools: []string{"mcp:remote"}}, []string{"author", "reviewer"}},
+	}
+	for _, c := range cases {
+		got := r.MCPWebParticipants(c.p)
+		slices.Sort(got)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

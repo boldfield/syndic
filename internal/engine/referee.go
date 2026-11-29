@@ -164,14 +164,35 @@ func (e *Engine) webOffReason(endpoint string) string {
 	return ""
 }
 
-// participantHoldsWeb reports whether any preset gives the participant the web
-// tools, as author or as a required reviewer.
+// participantHoldsWeb reports whether any preset gives the participant the
+// built-in web tools in some role. Deliberate presets count their integrator,
+// proposers and reviewers through the config participant mapping. A web MCP
+// tool does not count: the referee gates only the built-in web tools, so only
+// they are unoffered for its sake, and MCP reports its own unoffered tools.
 func (e *Engine) participantHoldsWeb(id string) bool {
 	for _, preset := range e.roster.Presets {
-		if preset.Author == id && slices.Contains(preset.Tools, tools.GroupWeb) {
+		if slices.Contains(preset.WebParticipants(), id) {
 			return true
 		}
-		if slices.Contains(preset.RequiredReviewers, id) && slices.Contains(preset.ReviewerTools, tools.GroupWeb) {
+	}
+	return false
+}
+
+// participantFileWebReachable reports whether the participant is exposed to
+// web with file content under some preset and that exposure is live: it holds
+// web while some role of the preset holds read or write, the preset allows the
+// combination, and the web it holds is offered. Built-in web is offered only
+// when its endpoint's referee is usable (webOffReason); a web MCP tool is
+// offered whatever the referee's state. e.mu is held.
+func (e *Engine) participantFileWebReachable(p config.Participant) bool {
+	for _, preset := range e.roster.Presets {
+		if !slices.Contains(e.roster.FileWebExposed(preset), p.ID) {
+			continue
+		}
+		if slices.Contains(e.roster.MCPWebParticipants(preset), p.ID) {
+			return true
+		}
+		if slices.Contains(preset.WebParticipants(), p.ID) && e.webOffReason(p.Endpoint) == "" {
 			return true
 		}
 	}

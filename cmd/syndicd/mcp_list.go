@@ -1,172 +1,172 @@
 package main
 
-// The daemon's listing of remote MCP servers: the existing remote transport,
-// revision detection and tool listing, joined into the engine's seam. Local
-// servers have no transport here and stay unoffered.
+// The daemon's listing of MCP servers: the remote transport and the local
+// sandboxed instances, joined into the engine's seam. Both listings are the
+// shared ones of packages client and local, so `syndic mcp inspect` and `pin`
+// list a server through the same code without an engine.
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/client"
-	"github.com/boldfield/syndic/internal/mcp/remote"
-	"github.com/boldfield/syndic/internal/mcp/wire"
+	"github.com/boldfield/syndic/internal/mcp/local"
+	"github.com/boldfield/syndic/internal/sandbox"
 )
+
+// localDeps is what the local lister needs that exists only once the engine
+// does. The daemon fills it before the engine starts.
+type localDeps struct {
+	Exec       engine.ExecOptions
+	Store      *journal.Store
+	Gate       *sandbox.Gate
+	RosterPath string
+	StateDir   string
+
+	// Roster and SelfTest replace reading RosterPath and running
+	// sandbox.RunServersAtStart; they are set by tests.
+	Roster   *config.Roster
+	SelfTest func(ctx context.Context, b sandbox.Backend, cfg sandbox.ServerSelfTestConfig) sandbox.SelfTestResult
+}
 
 // newMCPOptions builds the engine's MCP seam from the secret resolver. The
 // revision detected for each HTTP server is kept for the run (v9 delta,
-// section 3, "Choosing the revision"); a later listing that fails in a way
-// that contradicts it drops it, so the server is detected again next time.
-func newMCPOptions(secrets config.SecretResolver) engine.MCPOptions {
-	l := &remoteLister{secrets: secrets, kept: map[string]mcp.Decision{}}
+// section 3, "Choosing the revision"). A local server is listed through a
+// listing instance; with no deps, or a roster that cannot be read, it stays
+// unoffered.
+func newMCPOptions(secrets config.SecretResolver, deps *localDeps) engine.MCPOptions {
+	remote := &client.RemoteLister{Secrets: secrets}
+	loc := &localLister{secrets: secrets, deps: deps}
 	return engine.MCPOptions{
+		Prepare: loc.prepare,
 		List: func(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
-			if cfg.Transport != "http" {
+			var got client.Listed
+			var err error
+			switch cfg.Transport {
+			case "http":
+				got, err = remote.List(ctx, name, cfg, opts)
+			case "stdio":
+				got, err = loc.list(ctx, name, cfg, opts)
+			default:
 				return engine.MCPListed{}, engine.ErrMCPNoTransport
 			}
-			return l.list(ctx, name, cfg, opts)
+			if err != nil {
+				return engine.MCPListed{}, err
+			}
+			return engine.MCPListed{Listing: got.Listing, Revision: got.Revision}, nil
 		},
 	}
 }
 
-// remoteLister lists remote servers and keeps each one's detected revision.
-type remoteLister struct {
+// localLister holds the run's local lister: built at engine start by
+// prepare, or on the first local listing when prepare did not build it.
+type localLister struct {
 	secrets config.SecretResolver
+	deps    *localDeps
 
-	mu   sync.Mutex
-	kept map[string]mcp.Decision
+	mu sync.Mutex
+	l  *local.Lister
 }
 
-func (l *remoteLister) decision(ctx context.Context, name, protocol string, cur *client.CurrentHTTP) mcp.Decision {
-	if protocol != mcp.ProtocolAuto {
-		// A named revision sends nothing; there is nothing to keep.
-		return client.DiscoverHTTP(ctx, protocol, cur)
-	}
-	l.mu.Lock()
-	d, ok := l.kept[name]
-	l.mu.Unlock()
-	if ok {
-		return d
-	}
-	d = client.DiscoverHTTP(ctx, protocol, cur)
-	if d.Outcome == mcp.OutcomeCurrent || d.Outcome == mcp.OutcomeLegacy {
-		l.mu.Lock()
-		l.kept[name] = d
-		l.mu.Unlock()
-	}
-	return d
-}
-
-func (l *remoteLister) forget(name string) {
-	l.mu.Lock()
-	delete(l.kept, name)
-	l.mu.Unlock()
-}
-
-// contradicts reports whether a listing failure is evidence that the server
-// does not speak the kept revision: a 400, 404 or 405 that carried no
-// JSON-RPC answer, a JSON-RPC error answering the handshake or the listing,
-// or an initialize result naming another revision. An authentication
-// failure, a 5xx, a transport failure, a malformed success and a listing
-// past its bounds are reported as what they are and keep the decision.
-func contradicts(err error) bool {
-	var se *client.StatusError
-	if errors.As(err, &se) {
-		return se.Status == 400 || se.Status == 404 || se.Status == 405
-	}
-	var we *wire.Error
-	return errors.As(err, &we) || errors.Is(err, client.ErrLegacyVersion)
-}
-
-func (l *remoteLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
-	got, err := l.listOnce(ctx, name, cfg, opts)
-	if err != nil && contradicts(err) {
-		l.forget(name)
-	}
-	return got, err
-}
-
-// listOnce lists cfg's tools under the kept or a freshly detected revision.
-func (l *remoteLister) listOnce(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
-	// The static credential, a bearer token or a header set, goes through
-	// the transport, which attaches it to the configured origin only.
-	var cred *mcp.Credential
-	if cfg.Auth != nil {
-		val, err := l.secrets.Resolve(*cfg.Auth)
-		if err != nil {
-			return engine.MCPListed{}, fmt.Errorf("auth secret: %w", err)
-		}
-		if cred, err = mcp.ParseStaticCredential(cfg.URL, val); err != nil {
-			return engine.MCPListed{}, fmt.Errorf("auth secret: %w", err)
-		}
-	}
-	tr, err := remote.NewTransport(remote.Config{URL: cfg.URL, AddressAllow: cfg.AddressAllow, AuthOrigins: cfg.AuthOrigins, Credential: cred})
+func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
+	lister, err := l.get(ctx)
 	if err != nil {
-		return engine.MCPListed{}, err
+		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
 	}
-	protocol := cfg.Protocol
-	if protocol == "" {
-		protocol = mcp.ProtocolAuto
-	}
-	info := client.DefaultClientInfo()
-	var n int64
-	next := func() int64 { n++; return n }
-	cur := &client.CurrentHTTP{URL: cfg.URL, Transport: tr, Info: info}
-	d := l.decision(ctx, name, protocol, cur)
-	switch d.Outcome {
-	case mcp.OutcomeCurrent:
-		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
-			rep, err := cur.Send(ctx, next(), "tools/list", listParams(cursor))
-			if err != nil {
-				return nil, err
-			}
-			return result(rep)
-		}, opts)
-		if err != nil {
-			return engine.MCPListed{}, err
-		}
-		return engine.MCPListed{Listing: ls, Revision: d.Revision}, nil
-	case mcp.OutcomeLegacy:
-		sess, err := client.OpenLegacyHTTP(ctx, client.LegacyHTTPConfig{URL: cfg.URL, Transport: tr, Info: info})
-		if err != nil {
-			return engine.MCPListed{}, err
-		}
-		defer sess.Close(context.WithoutCancel(ctx))
-		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
-			rep, err := sess.Call(ctx, "tools/list", listParams(cursor))
-			if err != nil {
-				return nil, err
-			}
-			return result(rep)
-		}, opts)
-		if err != nil {
-			return engine.MCPListed{}, err
-		}
-		return engine.MCPListed{Listing: ls, Revision: d.Revision}, nil
-	}
-	if d.Err != nil {
-		return engine.MCPListed{}, d.Err
-	}
-	return engine.MCPListed{}, errors.New(d.Reason)
+	return lister.List(ctx, name, cfg, opts)
 }
 
-func listParams(cursor string) json.RawMessage {
-	if cursor == "" {
-		return json.RawMessage(`{}`)
+// prepare builds the run's lister from the run's roster at engine start,
+// under the engine's start context, before the engine bounds any listing by
+// a server's timeout, so the self-test spends none of a listing's budget. A
+// roster with no local server runs no self-test and builds nothing (v9 delta,
+// section 6: the self-test is for local servers). A build that fails or is
+// interrupted is not kept, and the next local listing builds again.
+func (l *localLister) prepare(ctx context.Context, roster *config.Roster) {
+	if !local.HasServers(roster) {
+		return
 	}
-	b, _ := json.Marshal(map[string]string{"cursor": cursor})
-	return b
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.l = nil
+	if built, err := l.build(ctx, roster); err == nil {
+		l.l = built
+	}
 }
 
-func result(rep client.HTTPReply) (json.RawMessage, error) {
-	if e := rep.Response.Error; e != nil {
-		return nil, fmt.Errorf("server error: %w", e)
+// get returns the run's lister, building it on first use when prepare has
+// not. A listing whose ctx is already done builds nothing: the engine's
+// stop, or the cancel that interrupted prepare, must not start the self-test
+// again under this listing. Otherwise the build runs under a context of its
+// own that ends only if the listing is cancelled, never when its deadline
+// passes: a timed-out listing cannot fail the self-test, while the engine's
+// stop interrupts it. Only a completed build is kept, so an interrupted or
+// failed build is retried by the next listing whose context is live.
+func (l *localLister) get(ctx context.Context) (*local.Lister, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.l != nil {
+		return l.l, nil
 	}
-	return rep.Response.Result, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	bctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.Canceled) {
+				cancel()
+			}
+		case <-done:
+		}
+	}()
+	built, err := l.build(bctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	l.l = built
+	return built, nil
+}
+
+// build assembles the lister from roster, or, when it is nil, from the
+// deps' roster or the roster file.
+func (l *localLister) build(ctx context.Context, roster *config.Roster) (*local.Lister, error) {
+	d := l.deps
+	if d == nil || d.Store == nil {
+		return nil, engine.ErrMCPNoTransport
+	}
+	if roster == nil {
+		roster = d.Roster
+	}
+	if roster == nil {
+		var err error
+		if roster, err = config.Load(d.RosterPath); err != nil {
+			return nil, fmt.Errorf("roster: %w", err)
+		}
+	}
+	return local.NewRun(ctx, local.RunOptions{
+		Roster:       roster,
+		Backend:      d.Exec.Backend,
+		NewBackend:   d.Exec.NewBackend,
+		Supervisor:   d.Exec.Supervisor,
+		SelfTest:     d.Exec.SelfTest,
+		RunSelfTest:  d.SelfTest,
+		Gate:         d.Gate,
+		Journal:      d.Store,
+		Secrets:      l.secrets,
+		StateDir:     d.StateDir,
+		TempRoot:     d.Exec.TempDir,
+		ProxyNetwork: d.Exec.ProxyNetwork,
+		ProxyAddr:    d.Exec.ProxyAddr,
+	})
 }

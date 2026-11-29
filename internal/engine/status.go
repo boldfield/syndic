@@ -262,6 +262,10 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 	if e.exceeded[p.ID] {
 		ws.Estimate = estimateExceeded
 	}
+	// WebOff explains the built-in web tools only: the referee does not
+	// gate a web MCP tool, so its holder is not told web is unoffered, and an
+	// exposure it carries stays live.
+	ws.WebFile = e.participantFileWebReachable(p)
 	if e.participantHoldsWeb(p.ID) {
 		if reason := e.webOffReason(p.Endpoint); reason != "" {
 			ws.WebOff = &reason

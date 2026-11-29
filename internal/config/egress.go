@@ -159,6 +159,13 @@ func (r *Roster) webParticipants(p Preset) []string {
 	})
 }
 
+// MCPWebParticipants returns the participants the preset gives a web MCP tool
+// (mcpToolIsWeb), author first. Such a tool is offered whatever the state of
+// the endpoint's referee, which gates only the built-in web tools.
+func (r *Roster) MCPWebParticipants(p Preset) []string {
+	return p.participantsWhere(r.grantsMCPWeb)
+}
+
 // validatePresetMCP applies the roster-load rules for the MCP grants of one
 // preset (v9 section 2, "Presets").
 func (r *Roster) validatePresetMCP(name string, p Preset) []error {
@@ -344,6 +351,17 @@ func (r *Roster) AllowWebWithFile(p Preset) bool {
 // conversation, is unaffected.
 func (r *Roster) WebWithFileViolation(p Preset, tainted bool) []string {
 	if r.AllowWebWithFile(p) || (!tainted && !p.GrantsFileTools()) {
+		return nil
+	}
+	return r.webParticipants(p)
+}
+
+// FileWebExposed returns the participants exposed to web with file content: the
+// participants given web when the preset allows web with file content and a
+// role of the preset holds read or write; otherwise nil. Roles are counted
+// across the preset, so author read with reviewer web exposes the reviewer.
+func (r *Roster) FileWebExposed(p Preset) []string {
+	if !r.AllowWebWithFile(p) || !p.GrantsFileTools() {
 		return nil
 	}
 	return r.webParticipants(p)
