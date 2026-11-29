@@ -616,15 +616,22 @@ func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 }
 
 // firstReviewMessages builds a reviewer's first request for the current
-// candidate. A deliberate turn's reviewer also receives every proposal, every
+// candidate, or re-reviews a revision. A deliberate turn's reviewer also receives every proposal, every
 // critique and the candidate's disposition; the user message is kept for the
 // reviewer's repair. The integrator is never a reviewer here: only
 // t.required are dispatched.
 func (e *Engine) firstReviewMessages(t *openTurn, id, attemptID, delimiter string, blocks []journal.ReviewerBlock) ([]transport.Message, error) {
-	if t.mode != config.ModeDeliberate || t.round != 0 {
+	if t.mode != config.ModeDeliberate {
 		return t.reviewerMessages(attemptID, delimiter, blocks)
 	}
-	msgs, err := prompt.DeliberateReview(t.reviewInput(attemptID, delimiter), t.proposals, t.critiques, t.disposition, slices.Index(t.proposers, id), e.rand)
+	own := slices.Index(t.proposers, id)
+	var msgs []transport.Message
+	var err error
+	if t.round == 0 {
+		msgs, err = prompt.DeliberateReview(t.reviewInput(attemptID, delimiter), t.proposals, t.critiques, t.disposition, own, e.rand)
+	} else {
+		msgs, err = prompt.DeliberateReReview(t.reviewerRevisionInput(attemptID, delimiter, blocks), t.proposals, t.critiques, t.disposition, own, e.rand)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -696,8 +703,8 @@ func (e *Engine) beginRepair(tx *journal.Tx, emit hub.Emit, t *openTurn, origina
 	if err != nil {
 		return nil, err
 	}
-	if user, ok := t.deliberateReviews[originalDispatch.participant]; ok && t.round == 0 {
-		// The repair carries the deliberate review's user message.
+	if user, ok := t.deliberateReviews[originalDispatch.participant]; ok {
+		// The repair carries the deliberate review's or re-review's user message.
 		msgs[1].Content = user
 	}
 	// The repair carries the reviewer's own earlier lookups: whatever its

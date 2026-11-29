@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/prompt"
@@ -111,14 +112,26 @@ func (e *Engine) authorRevisionMessages(t *openTurn) ([]transport.Message, error
 		if err != nil {
 			return nil, err
 		}
-		msgs, err := prompt.AuthorRevision(prompt.AuthorRevisionInput{
+		in := prompt.AuthorRevisionInput{
 			Input:             t.input,
 			PreviousCandidate: t.candidate,
 			ReviewerFeedback:  feedback,
 			Delimiter:         delimiter,
 			HistoryDoc:        historyOf(t),
 			Attachments:       t.attachments,
-		})
+		}
+		var msgs []transport.Message
+		if t.mode == config.ModeDeliberate {
+			// The integrator's revision carries every proposal and critique
+			// again, complete; none is dispatched anew. The attachments follow
+			// the input as in integration.
+			in.Attachments = nil
+			if msgs, err = prompt.IntegratorRevision(in, t.proposals, t.critiques, t.disposition, slices.Index(t.proposers, t.author), e.rand); err == nil {
+				msgs, err = prompt.AppendAttachments(msgs, t.input, t.attachments, e.rand)
+			}
+		} else {
+			msgs, err = prompt.AuthorRevision(in)
+		}
 		if errors.Is(err, prompt.ErrDelimiterCollision) {
 			continue
 		}
@@ -209,6 +222,14 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 		if err != nil {
 			return 0, err
 		}
+		if t.mode == config.ModeDeliberate {
+			// A deliberate re-review also carries every proposal, critique
+			// and the new disposition; its repair keeps that user message.
+			next.disposition = standInToken
+			if msgs, err = prompt.DeliberateReReview(next.reviewerRevisionInput(standInToken, standInToken, blocks), next.proposals, next.critiques, next.disposition, slices.Index(next.proposers, id), e.rand); err != nil {
+				return 0, err
+			}
+		}
 		rb, missing := e.budgetFor(t.eff, id)
 		if missing != "" {
 			return 0, fmt.Errorf("engine: participant %q lacks %s", id, missing)
@@ -222,6 +243,9 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 		repair, err := next.repairMessages(standInToken, standInToken, blocks, rb.standIn(maxOut), standInToken)
 		if err != nil {
 			return 0, err
+		}
+		if t.mode == config.ModeDeliberate {
+			repair[1].Content = msgs[1].Content
 		}
 		total = satAdd(total, satAdd(rb.estimatePlus(repair, nil, attBytes), maxOut))
 	}
