@@ -140,6 +140,31 @@ func pageFiles(t *testing.T, c *workspace.Confined, query string, limit, maxScan
 	}
 }
 
+// tryPageFiles pages the whole list as pageFiles does, checking nothing: it
+// returns the paths listed, or the first error.
+func tryPageFiles(c *workspace.Confined, query string, limit, maxScan, maxBody int) ([]string, error) {
+	var paths []string
+	var resume []filesLevel
+	for pages := 1; ; pages++ {
+		if pages > 100000 {
+			return nil, errors.New("paging does not end")
+		}
+		page, err := listFiles(c, query, resume, limit, maxScan, maxBody)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range page.Entries {
+			paths = append(paths, e.Path)
+		}
+		if page.NextCursor == nil {
+			return paths, nil
+		}
+		if resume, err = decodeFilesCursor(*page.NextCursor); err != nil {
+			return nil, err
+		}
+	}
+}
+
 func sortedCopy(s []string) []string {
 	out := append([]string(nil), s...)
 	sort.Strings(out)
@@ -452,24 +477,102 @@ func TestFilesFrameCapCountsEncodedBytes(t *testing.T) {
 	}
 }
 
-// A page the scan bound stops still fits its cap: with a cap that admits
-// exactly one entry and its cursor, the stop after a long escaped path that
-// does not match returns that entry, truncated, within the cap.
+// A match that fits a complete page but not one that continues is not left
+// out for the cursor it might have needed. Alone in its workspace, it is
+// returned in a complete page of exactly the cap: with the single file "a"
+// of size 1, the reply {"entries":[{"path":"a","size":1}],"truncated":false}
+// is 53 bytes. One byte less leaves it out, as an entry that fits no page.
+func TestFilesLastEntryNeedsNoCursor(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, "a")
+	c := openFilesWorkspace(t, dir)
+	want, err := json.Marshal(FilesPage{Entries: []FileEntry{{Path: "a", Size: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != 53 {
+		t.Fatalf("complete page is %d bytes: %s", len(want), want)
+	}
+	page, err := listFiles(c, "", nil, MaxFilesLimit, MaxFilesScan, len(want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(page); string(got) != string(want) {
+		t.Fatalf("page at cap %d = %s, want %s", len(want), got, want)
+	}
+	page, err = listFiles(c, "", nil, MaxFilesLimit, MaxFilesScan, len(want)-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(page); len(page.Entries) != 0 || page.NextCursor != nil || page.Truncated || len(got) >= len(want) {
+		t.Fatalf("page at cap %d = %s", len(want)-1, got)
+	}
+}
+
+// When the list goes on past an entry that fits only a complete page, the
+// page is cut after the last entry whose cursor fits, and the next page
+// begins with the entry held back. Three files of one size at a cap that
+// holds exactly two entries and no cursor: the first page carries one entry
+// and its cursor, the second the other two, complete, at exactly the cap.
+func TestFilesEntryWithoutCursorWaitsForNextPage(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{strings.Repeat("a", 100), strings.Repeat("b", 100), strings.Repeat("c", 100)}
+	writeTree(t, dir, files...)
+	c := openFilesWorkspace(t, dir)
+	two, err := json.Marshal(FilesPage{Entries: []FileEntry{{Path: files[0], Size: 100}, {Path: files[1], Size: 100}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cap := len(two)
+
+	first, err := listFiles(c, "", nil, MaxFilesLimit, MaxFilesScan, cap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(first); len(first.Entries) != 1 || first.NextCursor == nil || first.Truncated || len(b) > cap {
+		t.Fatalf("first page = %s (%d bytes, cap %d)", b, len(b), cap)
+	}
+	resume, err := decodeFilesCursor(*first.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := listFiles(c, "", resume, MaxFilesLimit, MaxFilesScan, cap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(second); len(second.Entries) != 2 || second.NextCursor != nil || second.Truncated || len(b) != cap {
+		t.Fatalf("second page = %s (%d bytes, cap %d)", b, len(b), cap)
+	}
+	wantPaths(t, []string{first.Entries[0].Path, second.Entries[0].Path, second.Entries[1].Path}, files...)
+
+	got := pageFiles(t, c, "", MaxFilesLimit, MaxFilesScan, cap)
+	if got.pages != 2 {
+		t.Fatalf("%d pages, want 2", got.pages)
+	}
+	wantPaths(t, got.paths, files...)
+}
+
+// A page the scan bound stops still fits its cap: with the smallest cap
+// that admits exactly one entry and its cursor, the stop after a long
+// escaped path that does not match returns that entry, truncated, within
+// the cap.
 func TestFilesScanStopCursorFitsFrame(t *testing.T) {
 	dir := t.TempDir()
 	long := "x" + strings.Repeat("<", 200)
 	writeTree(t, dir, "e1", long, "zz")
 	c := openFilesWorkspace(t, dir)
-	// Find the smallest cap that admits e1 by itself.
+	// Find the smallest cap at which paging under the bound lists e1. A
+	// smaller cap may admit e1 in a complete page, but not with the cursor
+	// a page the bound stops needs.
 	cap := 0
 	for cap = 40; cap < 400; cap++ {
-		page, err := listFiles(c, "e1", nil, MaxFilesLimit, MaxFilesScan, cap)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(page.Entries) == 1 {
+		paths, err := tryPageFiles(c, "e1", MaxFilesLimit, smallScan(t, 1), cap)
+		if err == nil && len(paths) == 1 {
 			break
 		}
+	}
+	if cap == 400 {
+		t.Fatal("no cap admits e1 and its cursor")
 	}
 	for maxScan := 1; maxScan <= 3; maxScan++ {
 		got := pageFiles(t, c, "e1", MaxFilesLimit, smallScan(t, maxScan), cap)

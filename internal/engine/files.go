@@ -337,7 +337,9 @@ func (w *filesWalk) consume(ent workspace.Dirent) {
 // reopened at its position reads again (none on Linux, at most one buffer on
 // macOS). No entry is read once the bound is reached, so a request reads at
 // most maxScan entries. A file whose entry alone cannot fit in maxBody is
-// left out.
+// left out. A file that fits a complete page but not one that continues is
+// returned when the list ends with the page, and otherwise left for the
+// next page, where it comes first.
 func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, maxScan, maxBody int) (FilesPage, error) {
 	w := &filesWalk{c: c, maxScan: maxScan}
 	for _, l := range resume {
@@ -351,12 +353,23 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 
 	q := strings.ToLower(query)
 	page := FilesPage{Entries: []FileEntry{}}
-	size := len(`{"entries":[],"truncated":false}`)
+	const baseSize = len(`{"entries":[],"truncated":false}`)
+	size := baseSize
 	cursorCost := func(cur string) int { return len(`,"next_cursor":""`) + len(cur) }
-	var lastCursor *string // the cursor after the last entry kept; it fits
+	// safe is the longest prefix of the page that can continue: with the
+	// cursor after its last entry, it fits maxBody. The entries past it fit
+	// only a complete page; they stay while the walk settles whether the
+	// list goes on.
+	var safe struct {
+		n      int
+		cursor string
+	}
 
-	// finish ends the page with the cursor at the current position, or after
-	// the last kept entry when that does not fit.
+	// finish ends the page. When the list goes on, the cursor is the current
+	// position when it fits with the page; otherwise the page is cut to its
+	// safe prefix and continues from there. With no safe prefix, the entries
+	// kept fit no page that continues: they are left out and an empty page
+	// continues past them.
 	finish := func(more bool) (FilesPage, error) {
 		if !more {
 			return page, nil
@@ -367,11 +380,17 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 			page.NextCursor = &cur
 			return page, nil
 		}
-		if lastCursor == nil {
-			return FilesPage{}, filesFrameRefusal()
+		if safe.n > 0 {
+			page.Entries = page.Entries[:safe.n]
+			page.NextCursor = &safe.cursor
+			return page, nil
 		}
-		page.NextCursor = lastCursor
-		return page, nil
+		if len(page.Entries) > 0 && baseSize+cursorCost(cur) <= maxBody {
+			page.Entries = page.Entries[:0]
+			page.NextCursor = &cur
+			return page, nil
+		}
+		return FilesPage{}, filesFrameRefusal()
 	}
 
 	for {
@@ -428,8 +447,7 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 		if len(page.Entries) > 0 {
 			cost++
 		}
-		next := encodeFilesCursor(w.stack, ent.Pos)
-		if size+cost+cursorCost(next) > maxBody {
+		if size+cost > maxBody {
 			if len(page.Entries) > 0 {
 				// The frame is full; the list goes on from this entry.
 				return finish(true)
@@ -438,9 +456,14 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 			w.consume(ent)
 			continue
 		}
+		// The entry fits. Whether the page can also carry the cursor after
+		// it decides only where a continuing page is cut (finish).
+		next := encodeFilesCursor(w.stack, ent.Pos)
 		w.consume(ent)
 		page.Entries = append(page.Entries, entry)
 		size += cost
-		lastCursor = &next
+		if size+cursorCost(next) <= maxBody {
+			safe.n, safe.cursor = len(page.Entries), next
+		}
 	}
 }
