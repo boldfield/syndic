@@ -33,6 +33,8 @@ jobs:
           SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 5m -run TestLinuxNamespacesEnforcement -v ./internal/sandbox/
       - name: Exec acceptance on the real backend (linux-namespaces)
         run: SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 10m -run '^TestV7Enforcement$' -v ./internal/acceptance/
+      - name: Local server contract suite (linux-namespaces)
+        run: SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 10m -run '^TestLinuxNamespaces$' -v ./internal/mcp/contracttest/
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.15.0
