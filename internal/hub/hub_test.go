@@ -2,8 +2,13 @@ package hub
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,19 +16,96 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 )
 
+// templateDB is a journal with every migration applied, built once by
+// TestMain in templateDir. Each test copies it rather than migrating its own
+// database.
+var (
+	templateDir string
+	templateDB  string
+)
+
+func TestMain(m *testing.M) {
+	os.Exit(runTests(m))
+}
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "hub-template-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create template dir: %v\n", err)
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	templateDir = dir
+	templateDB = filepath.Join(dir, "template.db")
+	db, err := journal.Open(templateDB)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "migrate template db: %v\n", err)
+		return 1
+	}
+	// Closing the last connection checkpoints the WAL into the main file, so
+	// the main file alone is a complete copy.
+	if err := db.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "close template db: %v\n", err)
+		return 1
+	}
+	return m.Run()
+}
+
+// testConns is the number of pooled connections a test database keeps. The
+// pool is fixed so no connection is opened later without the pragma below.
+const testConns = 4
+
 func setupTestDB(t *testing.T) *journal.Store {
-	tempDir := t.TempDir()
-	db, err := journal.Open(tempDir + "/test.db")
+	return openCopy(t, templateDB)
+}
+
+// openCopy opens a fresh copy of the journal file at src.
+func openCopy(t *testing.T, src string) *journal.Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.db")
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read template db: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("copy template db: %v", err)
+	}
+	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatalf("failed to open db: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = db.Close()
 	})
+
+	// These tests check delivery, not durability across power loss, and a
+	// commit that waits for fsync makes the thousands of commits here slow
+	// enough on some disks to run past the package timeout. synchronous is
+	// per connection, so pin a fixed pool and set it on every connection.
+	pool := db.Conn()
+	pool.SetMaxOpenConns(testConns)
+	pool.SetMaxIdleConns(testConns)
+	ctx := context.Background()
+	conns := make([]*sql.Conn, 0, testConns)
+	for i := 0; i < testConns; i++ {
+		c, err := pool.Conn(ctx)
+		if err != nil {
+			t.Fatalf("acquire connection: %v", err)
+		}
+		conns = append(conns, c)
+		if _, err := c.ExecContext(ctx, "PRAGMA synchronous = NORMAL"); err != nil {
+			t.Fatalf("set synchronous: %v", err)
+		}
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
 	return journal.NewStore(db)
 }
 
 func TestTxEmitsAndDeliversEvents(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -46,7 +128,9 @@ func TestTxEmitsAndDeliversEvents(t *testing.T) {
 		t.Fatalf("Subscribe failed: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	// Next replays the two events from the journal; the bound only catches a
+	// Next that never returns, so it is wide enough for a loaded machine.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	for i := 0; i < 2; i++ {
@@ -72,6 +156,7 @@ func TestTxEmitsAndDeliversEvents(t *testing.T) {
 }
 
 func TestReplayAndLive(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -136,6 +221,7 @@ func TestReplayAndLive(t *testing.T) {
 }
 
 func TestMultipleSubscribers(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -187,6 +273,7 @@ func TestMultipleSubscribers(t *testing.T) {
 }
 
 func TestLaggingSubscriber(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 2)
 
@@ -240,6 +327,7 @@ func TestLaggingSubscriber(t *testing.T) {
 }
 
 func TestClosedSubscription(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -262,6 +350,7 @@ func TestClosedSubscription(t *testing.T) {
 }
 
 func TestContextCancellation(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -282,6 +371,7 @@ func TestContextCancellation(t *testing.T) {
 }
 
 func TestEventSequenceOrdering(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -321,6 +411,7 @@ func TestEventSequenceOrdering(t *testing.T) {
 }
 
 func TestTxRollbackDoesntDeliver(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -351,6 +442,7 @@ func TestTxRollbackDoesntDeliver(t *testing.T) {
 }
 
 func TestStrictlyIncreasingSeqUnderLoad(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 1024)
 
@@ -388,6 +480,7 @@ func TestStrictlyIncreasingSeqUnderLoad(t *testing.T) {
 }
 
 func TestReplayPartialThenLive(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -444,6 +537,7 @@ func TestReplayPartialThenLive(t *testing.T) {
 }
 
 func TestNonBlockingQueueCheck(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 1)
 
@@ -481,6 +575,7 @@ func TestNonBlockingQueueCheck(t *testing.T) {
 }
 
 func TestPayloadMarshaling(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -565,6 +660,7 @@ func readTail(t *testing.T, sub *Subscription, from, upTo int64) {
 }
 
 func TestLaggingErrorWithResume(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 8)
 
@@ -624,6 +720,7 @@ func TestLaggingErrorWithResume(t *testing.T) {
 }
 
 func TestConcurrent5000EventHandoff(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 1024)
 
@@ -665,6 +762,7 @@ func TestConcurrent5000EventHandoff(t *testing.T) {
 }
 
 func TestTenStaggeredSubscribers(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 1024)
 
@@ -735,22 +833,57 @@ func TestTenStaggeredSubscribers(t *testing.T) {
 	}
 }
 
-func TestReplayLargeWithStalledSubscriber(t *testing.T) {
-	store := setupTestDB(t)
-	hub := New(store, 256)
+const totalSeeded = 50000
 
-	const totalSeeded = 50000
-	err := hub.Tx(func(tx *journal.Tx, emit Emit) error {
-		for i := 0; i < totalSeeded; i++ {
-			if err := emit("", "event", map[string]int{"n": i}); err != nil {
-				return err
-			}
+var (
+	seededOnce sync.Once
+	seededDB   string
+	seededErr  error
+)
+
+// seededStore returns a fresh copy of a journal holding totalSeeded events.
+// The events are written through hub.Tx once per test binary; under -count
+// every later run copies the file rather than paying for 50000 inserts again.
+func seededStore(t *testing.T) *journal.Store {
+	t.Helper()
+	seededOnce.Do(func() {
+		path := filepath.Join(templateDir, "seeded.db")
+		data, err := os.ReadFile(templateDB)
+		if err == nil {
+			err = os.WriteFile(path, data, 0o600)
 		}
-		return nil
+		var db *journal.DB
+		if err == nil {
+			db, err = journal.Open(path)
+		}
+		if err != nil {
+			seededErr = err
+			return
+		}
+		err = New(journal.NewStore(db), 256).Tx(func(tx *journal.Tx, emit Emit) error {
+			for i := 0; i < totalSeeded; i++ {
+				if err := emit("", "event", map[string]int{"n": i}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if cerr := db.Close(); err == nil {
+			err = cerr
+		}
+		seededErr = err
+		seededDB = path
 	})
-	if err != nil {
-		t.Fatalf("seeding failed: %v", err)
+	if seededErr != nil {
+		t.Fatalf("seeding failed: %v", seededErr)
 	}
+	return openCopy(t, seededDB)
+}
+
+func TestReplayLargeWithStalledSubscriber(t *testing.T) {
+	t.Parallel()
+	store := seededStore(t)
+	hub := New(store, 256)
 
 	// Never reads.
 	stalled, _, err := hub.Subscribe(0)
@@ -791,6 +924,7 @@ func TestReplayLargeWithStalledSubscriber(t *testing.T) {
 }
 
 func TestCancelationThenReuse(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -816,12 +950,17 @@ func TestCancelationThenReuse(t *testing.T) {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}
 
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel2()
-
-	_ = hub.Tx(func(tx *journal.Tx, emit Emit) error {
+	err = hub.Tx(func(tx *journal.Tx, emit Emit) error {
 		return emit("", "event", map[string]string{"data": "test"})
 	})
+	if err != nil {
+		t.Fatalf("Tx failed: %v", err)
+	}
+
+	// The deadline starts after the commit, so a slow commit cannot use it up;
+	// it only bounds a Next that never returns.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel2()
 
 	event, err := sub.Next(ctx2)
 	if err != nil {
@@ -833,6 +972,7 @@ func TestCancelationThenReuse(t *testing.T) {
 }
 
 func TestCloseWhileWaiting(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
@@ -857,6 +997,7 @@ func TestCloseWhileWaiting(t *testing.T) {
 }
 
 func TestCloseWhileWaitingWithTxInFlight(t *testing.T) {
+	t.Parallel()
 	store := setupTestDB(t)
 	hub := New(store, 10)
 
