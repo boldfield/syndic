@@ -66,8 +66,16 @@ func Author(input string) []transport.Message { return AuthorWithHistory(nil, in
 // AuthorWithHistory returns the author's messages with the conversation
 // history, rendered from the canonical document, as alternating user and
 // assistant messages before the current input. A nil or empty document adds
-// none.
+// none. Attachments are rendered after the input using RenderAttachments.
 func AuthorWithHistory(doc *history.Document, input string) []transport.Message {
+	return AuthorWithHistoryAndAttachments(doc, input, nil, "")
+}
+
+// AuthorWithHistoryAndAttachments returns the author's messages with the
+// conversation history and attachments. Attachments are rendered after the
+// input in the user message, fenced with delimiter. If delimiter is empty,
+// no attachments are rendered even if provided.
+func AuthorWithHistoryAndAttachments(doc *history.Document, input string, attachments []Attachment, delimiter string) []transport.Message {
 	msgs := []transport.Message{
 		{
 			Role:    "system",
@@ -79,7 +87,11 @@ func AuthorWithHistory(doc *history.Document, input string) []transport.Message 
 			msgs = append(msgs, transport.Message{Role: m.Role, Content: m.Content})
 		}
 	}
-	return append(msgs, transport.Message{Role: "user", Content: input})
+	userContent := input
+	if delimiter != "" && len(attachments) > 0 {
+		userContent += "\n\n" + RenderAttachments(attachments, delimiter)
+	}
+	return append(msgs, transport.Message{Role: "user", Content: userContent})
 }
 
 // ReviewInput contains the inputs for building a reviewer's prompt.
@@ -96,6 +108,9 @@ type ReviewInput struct {
 	// non-empty and adds no block when empty.
 	Diffs          string
 	AuthorEvidence string
+	// Attachments are rendered after the candidate if non-empty; they are
+	// presented in the order given (which should be ascending byte order of path).
+	Attachments []Attachment
 }
 
 // reviewerPacketNote is appended to a reviewer system message when a change
@@ -198,6 +213,9 @@ func Reviewer(in ReviewInput) ([]transport.Message, error) {
 %s%s
 %s
 %s`, delimBeginReq, in.Request, delimEndReq, historyBlock, delimBeginCand, in.Candidate, delimEndCand)
+	if len(in.Attachments) > 0 {
+		userContent += "\n\n" + RenderAttachments(in.Attachments, in.Delimiter)
+	}
 	if packet != "" {
 		userContent += "\n\n" + strings.TrimSuffix(packet, "\n\n")
 	}
@@ -348,6 +366,9 @@ type AuthorRevisionInput struct {
 	Delimiter         string
 	// HistoryDoc is the canonical history document (required).
 	HistoryDoc *history.Document
+	// Attachments are rendered after the input if non-empty; they are
+	// presented in the order given (which should be ascending byte order of path).
+	Attachments []Attachment
 }
 
 // citedResultIDs returns, in sorted order, the ids from known that a reviewer's
@@ -474,10 +495,14 @@ func AuthorRevision(in AuthorRevisionInput) ([]transport.Message, error) {
 		})
 	}
 
-	// Add original input as a user message (unfenced)
+	// Add original input as a user message (unfenced), optionally with attachments
+	inputContent := in.Input
+	if len(in.Attachments) > 0 {
+		inputContent += "\n\n" + RenderAttachments(in.Attachments, in.Delimiter)
+	}
 	messages = append(messages, transport.Message{
 		Role:    "user",
-		Content: in.Input,
+		Content: inputContent,
 	})
 
 	// Add previous candidate as an assistant message
@@ -530,6 +555,9 @@ type ReviewerRevisionInput struct {
 	// Diffs and AuthorEvidence are as in ReviewInput.
 	Diffs          string
 	AuthorEvidence string
+	// Attachments are rendered after the candidate if non-empty; they are
+	// presented in the order given (which should be ascending byte order of path).
+	Attachments []Attachment
 }
 
 // reviewerRevisionSystem builds the system message for a reviewer revision prompt.
@@ -601,6 +629,11 @@ func ReviewerRevision(in ReviewerRevisionInput) ([]transport.Message, error) {
 	userContent.WriteString(delimBeginCand + "\n")
 	userContent.WriteString(in.Candidate + "\n")
 	userContent.WriteString(delimEndCand + "\n\n")
+
+	if len(in.Attachments) > 0 {
+		userContent.WriteString(RenderAttachments(in.Attachments, in.Delimiter))
+		userContent.WriteString("\n\n")
+	}
 
 	packet, note, err := packetBlocks(in.Delimiter, in.Diffs, in.AuthorEvidence)
 	if err != nil {
