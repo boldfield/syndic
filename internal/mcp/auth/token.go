@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/boldfield/syndic/internal/mcp"
@@ -113,15 +114,29 @@ func (s *TokenSource) Refresh(ctx context.Context) error {
 // Header returns the value of the Authorization header for a call to the
 // configured server, after the checks and any refresh.
 func (s *TokenSource) Header(ctx context.Context) (string, error) {
+	return s.header(ctx, true)
+}
+
+// header is Header; checkMeta says whether to read the server's metadata first.
+func (s *TokenSource) header(ctx context.Context, checkMeta bool) (string, error) {
 	mu := lockFor(s.key)
 	mu.Lock()
 	defer mu.Unlock()
+	// The store's credential lock spans processes, so a daemon and a command
+	// never present one refresh token twice; the record is read under it.
+	unlock, err := s.store.Lock(s.key)
+	if err != nil {
+		return "", fmt.Errorf("lock login: %w", err)
+	}
+	defer unlock()
 	rec, gen, err := s.load()
 	if err != nil {
 		return "", err
 	}
-	if err := s.checkIssuer(ctx, rec); err != nil {
-		return "", err
+	if checkMeta {
+		if err := s.checkIssuer(ctx, rec); err != nil {
+			return "", err
+		}
 	}
 	if s.expired(rec) {
 		if rec, err = s.refresh(ctx, rec, gen); err != nil {
@@ -248,13 +263,21 @@ func (s *TokenSource) refresh(ctx context.Context, t *Tokens, gen string) (*Toke
 		Error        string `json:"error"`
 	}
 	jerr := json.Unmarshal(body, &tr)
-	if resp.StatusCode >= 400 && resp.StatusCode < 500 && jerr == nil && tr.Error != "" {
-		// The issuer rejected the refresh. A failure to reach it, a 5xx and
-		// an unreadable reply are not a rejection and mark nothing.
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 && jerr == nil && tr.Error == "invalid_grant" {
+		// The issuer rejected the refresh token. A failure to reach the
+		// issuer, a 5xx, an unreadable reply and any other error (a client
+		// or request fault, a rate limit) are not a rejection of the login
+		// and mark nothing.
 		bad := *t
 		bad.Unusable = true
-		if rec, merr := json.Marshal(&bad); merr == nil {
-			_, _ = s.store.Put(s.key, rec, false)
+		rec, merr := json.Marshal(&bad)
+		if merr != nil {
+			return nil, merr
+		}
+		// Written only over the login this refresh began with: one completed
+		// meanwhile is not marked.
+		if _, perr := s.store.PutIf(s.key, rec, gen); perr != nil {
+			return nil, fmt.Errorf("%w: the issuer rejected the refresh and the mark could not be stored: %w", ErrLoginUnusable, perr)
 		}
 		return nil, unusable("the issuer rejected the refresh: %s", oneLine(tr.Error))
 	}
@@ -280,18 +303,19 @@ func (s *TokenSource) refresh(ctx context.Context, t *Tokens, gen string) (*Toke
 	if tr.ExpiresIn > 0 {
 		n.Expiry = s.now().Add(time.Duration(tr.ExpiresIn) * time.Second)
 	}
-	// A login completed while the refresh was in flight is a new assignment
-	// of authority; these tokens are not stored over it.
-	if _, g, err := s.store.Get(s.key); err != nil || g != gen {
-		return nil, unusable("the login was replaced during a refresh")
-	}
 	rec, err := json.Marshal(&n)
 	if err != nil {
 		return nil, err
 	}
-	// Keep the generation: a refresh and a rotation do not change it.
-	if _, err := s.store.Put(s.key, rec, false); err != nil {
+	// Keep the generation: a refresh and a rotation do not change it. A login
+	// completed while the refresh was in flight is a new assignment of
+	// authority; the check and the write are one step under the store's lock.
+	wrote, err := s.store.PutIf(s.key, rec, gen)
+	if err != nil {
 		return nil, fmt.Errorf("refresh: store tokens: %w", err)
+	}
+	if !wrote {
+		return nil, unusable("the login was replaced during a refresh")
 	}
 	return &n, nil
 }
@@ -342,6 +366,9 @@ func (s *TokenSource) Transport(next http.RoundTripper) http.RoundTripper {
 type tokenTransport struct {
 	s    *TokenSource
 	next http.RoundTripper
+	// checked is set once the server's metadata has been read for this
+	// transport; later requests of the same listing or call do not read it.
+	checked atomic.Bool
 }
 
 func (t *tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -349,10 +376,11 @@ func (t *tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req.Header.Del("Authorization")
 	toServer := originOf(req.URL) == originOf(t.s.d.server)
 	if toServer {
-		h, err := t.s.Header(req.Context())
+		h, err := t.s.header(req.Context(), !t.checked.Load())
 		if err != nil {
 			return nil, err
 		}
+		t.checked.Store(true)
 		req.Header.Set("Authorization", h)
 	}
 	resp, err := t.next.RoundTrip(req)

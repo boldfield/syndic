@@ -2,8 +2,11 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -298,5 +301,70 @@ func TestGenerationAcrossRefreshAndLogin(t *testing.T) {
 			t.Fatalf("login %d left server_identity unchanged", i+2)
 		}
 		approved = now
+	}
+}
+
+type hookTransport struct {
+	next  http.RoundTripper
+	after func(*http.Request)
+	fired int
+}
+
+func (h *hookTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := h.next.RoundTrip(r)
+	if err == nil && strings.HasSuffix(r.URL.Path, authtest.TokenPath) && h.after != nil {
+		h.fired++
+		h.after(r)
+	}
+	return resp, err
+}
+
+// A login completed between the refresh request and the write of its result
+// is a new assignment of authority; the refresh is not stored over it.
+func TestRefreshDoesNotOverwriteALoginCompletedMeanwhile(t *testing.T) {
+	for _, reject := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reject=%v", reject), func(t *testing.T) {
+			e := newTokenEnv(t, func(c *authtest.Config) { c.RejectRefresh = reject })
+			e.later = 2 * time.Hour
+			key := LoginKey(e.ref.Issuer, e.ref.Resource, e.ref.ClientID)
+			fresh := &Tokens{Issuer: e.ref.Issuer, Resource: e.ref.Resource, ClientID: e.ref.ClientID, AccessToken: "new-login-access"}
+			raw, err := json.Marshal(fresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var newGen string
+			h := &hookTransport{next: e.d.client.Transport, after: func(*http.Request) {
+				if newGen, err = e.store.Put(key, raw, true); err != nil {
+					t.Error(err)
+				}
+			}}
+			e.d.client.Transport = h
+			_, err = e.ts.Header(context.Background())
+			if h.fired == 0 {
+				t.Fatal("the hook did not run")
+			}
+			if !errors.Is(err, ErrLoginUnusable) {
+				t.Fatalf("err = %v", err)
+			}
+			rec, g := e.record(t)
+			if g != newGen || rec.AccessToken != "new-login-access" || rec.Unusable {
+				t.Fatalf("the new login was overwritten: %+v gen %q want %q", rec, g, newGen)
+			}
+		})
+	}
+}
+
+func TestPutIfWritesOnlyOverTheExpectedGeneration(t *testing.T) {
+	e := newTokenEnv(t)
+	key := LoginKey(e.ref.Issuer, e.ref.Resource, e.ref.ClientID)
+	_, gen := e.record(t)
+	if ok, err := e.store.PutIf(key, []byte(`{}`), gen+"x"); err != nil || ok {
+		t.Fatalf("PutIf on another generation = %v, %v", ok, err)
+	}
+	if ok, err := e.store.PutIf(key, []byte(`{}`), gen); err != nil || !ok {
+		t.Fatalf("PutIf on the generation = %v, %v", ok, err)
+	}
+	if _, g := e.record(t); g != gen {
+		t.Fatal("PutIf changed the generation")
 	}
 }
