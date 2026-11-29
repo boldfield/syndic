@@ -148,3 +148,34 @@ func TestMarkdownContainerRowsFitWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownContainerClausesAtEightyAndForty(t *testing.T) {
+	long := strings.Repeat("0123456789", 9) // 90 cells, wraps at both widths
+	cases := []struct {
+		name string
+		in   string
+		w    int
+		want []string
+	}{
+		{"bullet wraps 80", "- " + long, 80, []string{"  • " + long[:76], "    " + long[76:]}},
+		{"bullet wraps 40", "- " + long, 40, []string{"  • " + long[:36], "    " + long[36:72], "    " + long[72:]}},
+		{"item paragraph and code 40", "- item\n\n  paragraph under it\n\n  ```go\n  x := 1\n  ```", 40, []string{
+			"  • item", "    ", "    paragraph under it", "    ", "    [go]", "      " + codeSGR + "x := 1\x1b[0m"}},
+		{"quote two paragraphs 80", ">first paragraph\n>\n> second " + long + "\n> - item one\n> - item two " + long, 80, []string{
+			"  " + dimBar + "first paragraph",
+			"  " + dimBar,
+			"  " + dimBar + "second " + long[:69],
+			"  " + dimBar + long[69:],
+			"  " + dimBar + "• item one",
+			"  " + dimBar + "• item two " + long[:65],
+			"  " + dimBar + "  " + long[65:],
+		}},
+		{"too narrow 80", "a\n" + strings.Repeat(" ", 70) + "- x", 80, []string{"  a", "  " + strings.Repeat(" ", 70) + "• x"}},
+		{"too narrow 80 text", "a\n" + strings.Repeat(" ", 71) + "- x", 80, []string{"  a", "  " + strings.Repeat(" ", 71) + "- x"}},
+		{"text under column four 40", "1.  item\n    text", 40, []string{"  1. item", "     text"}},
+		{"text under column four, blank, 40", "1.  item\n\n    text", 40, []string{"  1. item", "     ", "     text"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { checkRows(t, c.in, c.w, c.want...) })
+	}
+}
