@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -61,7 +62,7 @@ func TestDirResumesAtPosition(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := d.SeekPos(all[i].Pos); err != nil {
+		if _, err := d.SeekPos(all[i].Pos); err != nil {
 			t.Fatal(err)
 		}
 		rest := readAllNames(t, d)
@@ -134,5 +135,77 @@ func TestDirChildIsConfined(t *testing.T) {
 		if _, err := d.Child(n); !errors.Is(err, ErrBadName) {
 			t.Fatalf("Child(%q): %v", n, err)
 		}
+	}
+}
+
+// Resuming deep into a large directory reads at most maxReread entries
+// again, wherever the position is, and goes on with exactly the entries
+// after it. The names are long enough that the directory spans many read
+// buffers.
+func TestDirResumeRereadIsBounded(t *testing.T) {
+	if maxReread < 0 {
+		t.Skip("this platform resumes by reading every earlier entry again")
+	}
+	n := 3000
+	if testing.Short() {
+		n = 600
+	}
+	root := t.TempDir()
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("%05d-%s", i, strings.Repeat("x", 40))
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := OpenConfined(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	d, err := c.OpenDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := readAllNames(t, d)
+	_ = d.Close()
+	if len(all) != n {
+		t.Fatalf("%d entries, want %d", len(all), n)
+	}
+	for _, i := range []int{0, 1, n / 3, n / 2, n - 2, n - 1} {
+		if !all[i].Pos.Valid() {
+			t.Fatalf("entry %d: position %+v is not valid", i, all[i].Pos)
+		}
+		d, err := c.OpenDir(".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reread, err := d.SeekPos(all[i].Pos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reread > maxReread {
+			t.Fatalf("resume after entry %d read %d entries again, bound %d", i, reread, maxReread)
+		}
+		rest := readAllNames(t, d)
+		_ = d.Close()
+		if len(rest) != n-i-1 {
+			t.Fatalf("after %d: %d entries, want %d", i, len(rest), n-i-1)
+		}
+		for j, e := range rest {
+			if e.Name != all[i+1+j].Name {
+				t.Fatalf("after %d: entry %d is %q, want %q", i, j, e.Name, all[i+1+j].Name)
+			}
+		}
+	}
+	if (Pos{Off: -1}).Valid() || (Pos{Skip: -1}).Valid() || (Pos{Skip: maxSkip + 1}).Valid() {
+		t.Fatal("an out-of-range position is valid")
+	}
+	d, err = c.OpenDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	if _, err := d.SeekPos(Pos{Skip: maxSkip + 1}); err == nil {
+		t.Fatal("SeekPos accepted an invalid position")
 	}
 }

@@ -13,8 +13,9 @@ import (
 // entry carries the position after it; a Dir opened again on the same
 // directory and moved to that position with SeekPos goes on with the entries
 // that follow, so a listing can stop and resume without holding the
-// directory open. On Linux the position is the directory offset the kernel
-// reports and SeekPos reads nothing before it; elsewhere it is a count of
+// directory open. On Linux and macOS SeekPos reads at most one directory
+// buffer again (maxReread entries), so resuming costs bounded work however
+// far into the directory the position is; elsewhere a position is a count of
 // entries, which SeekPos reads again and drops.
 type Dir struct {
 	c    *Confined
@@ -27,7 +28,23 @@ type Dir struct {
 // position after it.
 type Dirent struct {
 	Name string
-	Pos  int64
+	Pos  Pos
+}
+
+// Pos is a position in a directory: Off is the directory offset SeekPos
+// moves to, and Skip is how many records after it SeekPos reads again and
+// drops. On Linux Off is the kernel's d_off and Skip is 0; on macOS Off is
+// the offset of a getdirentries64 buffer and Skip indexes into it; elsewhere
+// Off counts entries from the start and Skip is 0. The zero Pos is the start.
+type Pos struct {
+	Off  int64
+	Skip int
+}
+
+// Valid reports whether p can be a position on this platform; a position
+// read from outside, such as a cursor, is checked before SeekPos.
+func (p Pos) Valid() bool {
+	return p.Off >= 0 && p.Skip >= 0 && p.Skip <= maxSkip
 }
 
 // EntryInfo is what an entry of a Dir is, from a stat that does not follow a
@@ -117,11 +134,12 @@ func (d *Dir) Info(name string) (EntryInfo, error) {
 // Next reads the next entry; it returns io.EOF after the last one.
 func (d *Dir) Next() (Dirent, error) { return d.r.next() }
 
-// SeekPos moves to pos, a Pos that an entry of this directory reported (0 is
-// the start).
-func (d *Dir) SeekPos(pos int64) error {
-	if pos < 0 {
-		return fmt.Errorf("seek %q: negative position %d", d.path, pos)
+// SeekPos moves to pos, a Pos that an entry of this directory reported (the
+// zero Pos is the start). reread is how many directory entries it read again
+// to get there; on Linux and macOS it is at most maxReread.
+func (d *Dir) SeekPos(pos Pos) (reread int, err error) {
+	if !pos.Valid() {
+		return 0, fmt.Errorf("seek %q: bad position %+v", d.path, pos)
 	}
 	return d.r.seek(pos)
 }

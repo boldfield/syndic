@@ -434,7 +434,7 @@ func TestFilesDeepTreeReopensAncestors(t *testing.T) {
 func TestFilesCursorIsConfined(t *testing.T) {
 	for _, bad := range []string{"!!", "e30", encodeRaw(`[]`), encodeRaw(`[{"n":"x","p":0}]`),
 		encodeRaw(`[{"p":0},{"n":"..","p":0}]`), encodeRaw(`[{"p":0},{"n":"a/b","p":0}]`),
-		encodeRaw(`[{"p":-1}]`), encodeRaw(`[{"p":0},{"n":"a\u0001","p":0}]`)} {
+		encodeRaw(`[{"p":-1}]`), encodeRaw(`[{"p":0,"s":-1}]`), encodeRaw(`[{"p":0,"s":100000}]`), encodeRaw(`[{"p":0},{"n":"a\u0001","p":0}]`)} {
 		if _, err := decodeFilesCursor(bad); err == nil {
 			t.Errorf("cursor %q decoded", bad)
 		}

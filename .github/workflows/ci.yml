@@ -55,5 +55,9 @@ jobs:
           pkgs="./internal/sandbox/..."
           if [ -d internal/command ]; then pkgs="$pkgs ./internal/command/..."; fi
           go test -count=1 -timeout 5m $pkgs
+      - name: Directory listing and file list (getdirentries64 resume)
+        run: |
+          go test -count=1 -timeout 5m -run 'TestDir' ./internal/workspace/
+          go test -count=1 -timeout 10m -run 'TestFiles|TestEnumerateFiles' ./internal/engine/
       - name: Sandbox enforcement (macos-sandbox-exec)
         run: SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 5m -run TestMacOSSandboxExecEnforcement -v ./internal/sandbox/

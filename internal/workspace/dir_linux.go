@@ -15,6 +15,13 @@ import (
 // partway through a buffer has read at most this much past its last entry.
 const direntBufSize = 8 << 10
 
+// maxReread is the most entries SeekPos reads again: none, as the kernel's
+// d_off resumes at the entry itself.
+const maxReread = 0
+
+// maxSkip is the largest Pos.Skip: a d_off needs none.
+const maxSkip = 0
+
 // Offsets in struct linux_dirent64.
 const (
 	direntIno    = 0
@@ -76,16 +83,16 @@ func (r *direntReader) next() (Dirent, error) {
 		if ino == 0 || string(name) == "." || string(name) == ".." {
 			continue
 		}
-		return Dirent{Name: string(name), Pos: pos}, nil
+		return Dirent{Name: string(name), Pos: Pos{Off: pos}}, nil
 	}
 }
 
-func (r *direntReader) seek(pos int64) error {
-	if _, err := unix.Seek(r.fd, pos, io.SeekStart); err != nil {
-		return fmt.Errorf("seek %q: %w", r.path, err)
+func (r *direntReader) seek(pos Pos) (int, error) {
+	if _, err := unix.Seek(r.fd, pos.Off, io.SeekStart); err != nil {
+		return 0, fmt.Errorf("seek %q: %w", r.path, err)
 	}
 	r.n, r.off = 0, 0
-	return nil
+	return 0, nil
 }
 
 func (r *direntReader) close() error { return unix.Close(r.fd) }
