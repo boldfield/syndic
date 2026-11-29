@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -113,6 +114,7 @@ func (e *Engine) newTurnScreener() (*tools.URLScreener, error) {
 // It runs in the submit transaction.
 func seedHistoryCorpus(tx *journal.Tx, s *tools.URLScreener, doc *history.Document, tainted map[string]bool) error {
 	for _, turn := range doc.Included() {
+		seedEffectFields(s, turn)
 		if !tainted[turn.ID] {
 			continue
 		}
@@ -132,6 +134,39 @@ func seedHistoryCorpus(tx *journal.Tx, s *tools.URLScreener, doc *history.Docume
 		}
 	}
 	return nil
+}
+
+// seedEffectFields adds the effect fields of a turn: the design's MCP canary
+// set names "the effect fields of the history document". An effect's
+// arguments and result come from a server call, so they are added whether or
+// not the turn is file-tainted. A result carried by reference is not in the
+// document and so is not added. Each JSON string in them is also added
+// unescaped, as the check compares unescaped strings.
+func seedEffectFields(s *tools.URLScreener, turn history.Turn) {
+	for _, ef := range turn.Effects {
+		for _, b := range [][]byte{ef.Arguments, ef.Result} {
+			s.AddBytes(tools.RouteHistory, b)
+			for _, str := range jsonStrings(b) {
+				s.AddBytes(tools.RouteHistory, []byte(str))
+			}
+		}
+	}
+}
+
+// jsonStrings returns every member name and string value of a JSON document,
+// unescaped, in document order; it stops at the first unreadable token.
+func jsonStrings(b []byte) []string {
+	var out []string
+	dec := json.NewDecoder(bytes.NewReader(b))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return out
+		}
+		if str, ok := tok.(string); ok {
+			out = append(out, str)
+		}
+	}
 }
 
 // historyOutcome maps a change-set path's journaled outcome to the form

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/boldfield/syndic/internal/command"
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/tools"
 )
 
@@ -37,5 +39,41 @@ func TestCommandOutputCanaryBothForms(t *testing.T) {
 		if verdict.Allowed || verdict.Rule != tools.RuleCanary {
 			t.Errorf("%s: verdict %+v, want refused by the canary", name, verdict)
 		}
+	}
+}
+
+// Command output and the effect fields of history are in the set an MCP call's
+// arguments are checked against: 16 bytes of either, in a string value or a
+// member name, are refused by the same check the call runs before its referee.
+func TestMCPPresendCheckSeesCommandOutputAndEffectFields(t *testing.T) {
+	out := "build output line: token=zq81-mx44-pp07-wk92"
+	res := &command.Result{Kept: []byte(out), Output: command.Render([]byte(out))}
+	effectArgs := []byte(`{"title":"quarterly-report-final-v3","body":"line one\nline \"two\" here"}`)
+	effectResult := []byte("ticket QX-99812-ALPHA-OMEGA created")
+
+	s := tools.NewURLScreener(10)
+	(&Engine{}).exposeCommandOutput(&openTurn{screener: s}, res)
+	seedEffectFields(s, history.Turn{Effects: []history.Effect{{ID: "e1", Server: "docs", Tool: "t", Arguments: effectArgs, Result: effectResult}}})
+
+	e := &Engine{}
+	cfg := config.MCPServer{}
+	turn := &openTurn{screener: s}
+	for name, args := range map[string]string{
+		"command output":      `{"q":"x ` + out[19:40] + `"}`,
+		"command output name": `{"` + out[19:40] + `":1}`,
+		"effect arguments":    `{"q":"quarterly-report-final"}`,
+		"effect escaped arg":  `{"q":"one\nline \"two\" h"}`,
+		"effect result":       `{"q":"` + string(effectResult[7:30]) + `"}`,
+	} {
+		if v := e.mcpPresendCheck(turn, cfg, []byte(args)); v.Allowed || v.Rule != tools.RuleMCPCanary {
+			t.Errorf("%s: verdict %+v, want a canary refusal", name, v)
+		}
+	}
+	if v := e.mcpPresendCheck(turn, cfg, []byte(`{"q":"unrelated text"}`)); !v.Allowed {
+		t.Errorf("clean call refused: %+v", v)
+	}
+	cfg.FileEgress = true
+	if v := e.mcpPresendCheck(turn, cfg, []byte(`{"q":"x `+out[19:40]+`"}`)); !v.Allowed {
+		t.Errorf("file_egress call refused: %+v", v)
 	}
 }

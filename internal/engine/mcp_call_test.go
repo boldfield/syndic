@@ -2,10 +2,13 @@ package engine_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -821,5 +824,118 @@ func TestMCPEffectToolIsNotDispatchedDuringTheTurn(t *testing.T) {
 		if r.Tool == "alpha" {
 			t.Fatalf("effect tool journaled as an MCP call: %+v", r)
 		}
+	}
+}
+
+// With file_egress = false a string value over mcp.max_string_bytes, and
+// arguments carrying 16 bytes of an attachment, in a value, in a member name
+// (both of which the schema here allows) or split across two values, are
+// refused before the referee and the preflight; with file_egress = true the
+// same calls reach the referee and are sent.
+const mcpPresendRoster = `
+[mcp]
+max_string_bytes = 40
+
+[mcp.docs]
+transport = "http"
+url = "https://mcp.example.com/mcp"
+file_egress = false
+[mcp.docs.tools]
+alpha = "read"
+`
+
+const mcpPresendSecret = "attachment-secret-0123456789"
+
+func mcpPresendRun(t *testing.T, roster string, specs ...string) (*enginetest.Harness, *mcpSeam, []journal.ToolCall) {
+	t.Helper()
+	c := mcpCallHarness{roster: roster + mcpCallRoster[strings.Index(mcpCallRoster, "[presets.mcpsolo]"):]}
+	for range specs {
+		c.referee = append(c.referee, allowReply())
+	}
+	c.scripts = mcpAuthorCalls(c.referee, specs...)
+	h, seam := c.start(t)
+	dir := workspaceDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte(mcpPresendSecret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := toolReq("s1", "mcpsolo", dir)
+	req.Attachments = []string{"secret.txt"}
+	reply, err := h.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	return h, seam, toolCalls(t, h, reply.TurnID)
+}
+
+func TestMCPCallPresendChecksRefuseBeforeTheReferee(t *testing.T) {
+	b64 := base64.StdEncoding.EncodeToString([]byte(mcpPresendSecret))
+	h, seam, calls := mcpPresendRun(t, mcpPresendRoster,
+		`mcp_0_alpha|{"q":"`+strings.Repeat("x", 41)+`"}`,
+		`mcp_0_alpha|{"q":"see `+mcpPresendSecret+`"}`,
+		`mcp_0_alpha|{"q":"`+b64+`"}`,
+		`mcp_0_alpha|{"q":"`+mcpPresendSecret[:12]+`","r":"`+mcpPresendSecret[12:]+`"}`,
+		`mcp_0_alpha|{"q":"a","`+mcpPresendSecret+`":1}`,
+		`mcp_0_alpha|{"q":"fine"}`,
+	)
+	wantCodes(t, calls, "mcp_refused", "mcp_refused", "mcp_refused", "mcp_refused", "mcp_refused", "")
+	if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, "mcp_shape") {
+		t.Fatalf("shape reason %q", got)
+	}
+	for _, c := range calls[1:5] {
+		if got := mcpResultText(t, h, c); !strings.Contains(got, "mcp_canary") || strings.Contains(got, mcpPresendSecret[:16]) {
+			t.Fatalf("canary reason %q", got)
+		}
+	}
+	if seam.preflight != 1 || seam.sent() != 1 {
+		t.Fatalf("preflight %d, sent %d, want 1 each: only the clean call goes on", seam.preflight, seam.sent())
+	}
+}
+
+func TestMCPCallFileEgressSkipsThePresendChecks(t *testing.T) {
+	h, seam, calls := mcpPresendRun(t, strings.Replace(mcpPresendRoster, "file_egress = false", "file_egress = true", 1),
+		`mcp_0_alpha|{"q":"`+strings.Repeat("x", 41)+`"}`,
+		`mcp_0_alpha|{"q":"see `+mcpPresendSecret+`"}`,
+	)
+	wantCodes(t, calls, "", "")
+	if seam.sent() != 2 {
+		t.Fatalf("sent %d, want 2", seam.sent())
+	}
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range st.Participants {
+		if w.ID == "author" && (len(w.MCPFileEgress) != 1 || w.MCPFileEgress[0] != "docs") {
+			t.Fatalf("author MCPFileEgress = %v, want [docs]", w.MCPFileEgress)
+		}
+	}
+}
+
+// Bytes the model read with a file tool are in the turn's corpus: a later MCP
+// call carrying 16 of them is refused before the referee.
+func TestMCPCallPresendRefusesBytesOfAFileRead(t *testing.T) {
+	c := mcpCallHarness{roster: mcpPresendRoster + strings.Replace(mcpCallRoster[strings.Index(mcpCallRoster, "[presets.mcpsolo]"):], `tools = ["mcp:docs"]`, `tools = ["read", "mcp:docs"]`, 1)}
+	// The read call is not an MCP call, so only the MCP call reaches the referee.
+	c.referee = []fake.Step{allowReply()}
+	tcs := []transport.ToolCall{
+		call("c0", "read_file", `{"path":"secret.txt"}`),
+		call("c1", "mcp_0_alpha", `{"q":"`+mcpPresendSecret[:20]+`"}`),
+	}
+	c.scripts = map[string][]fake.Step{"author": {toolStepWith(tcs...), enginetest.Reply(authorText)}}
+	h, seam := c.start(t)
+	dir := workspaceDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte(mcpPresendSecret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpsolo", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	calls := toolCalls(t, h, reply.TurnID)
+	wantCodes(t, calls, "", "mcp_refused")
+	if seam.preflight != 0 || seam.sent() != 0 {
+		t.Fatalf("preflight %d, sent %d, want none", seam.preflight, seam.sent())
 	}
 }
