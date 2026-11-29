@@ -192,6 +192,34 @@ func TestBashOverlongCommandRefusedBeforeScratchBuild(t *testing.T) {
 	}
 }
 
+// A workspace over tools.exec.max_workspace_bytes refuses the call with a tool
+// error, removes the partial directory, runs nothing and asks no referee; the
+// observations already made stay in the record.
+func TestBashWorkspaceOverBoundRefusesAndRunsNothing(t *testing.T) {
+	run := runBashTurn(t, []string{"ls"}, 0, "\n[tools.exec]\nmax_workspace_bytes = 1\n")
+	wantCalls(t, run.calls, [2]string{journal.ToolCallError, "workspace_bound"})
+	if got := len(run.be.seen()); got != 0 {
+		t.Fatalf("%d commands started", got)
+	}
+	if es, err := os.ReadDir(run.area); err != nil || len(es) != 0 {
+		t.Errorf("engine temporary area holds %v after the refused call, err %v", es, err)
+	}
+	err := run.h.Store.Tx(func(tx *journal.Tx) error {
+		obs, err := tx.Observations(run.turn)
+		if err != nil || len(obs) == 0 {
+			t.Errorf("observations %d, err %v: the record forgot what the build observed", len(obs), err)
+		}
+		ds, err := tx.RefereeDecisionsByTurn(run.turn)
+		if err != nil || len(ds) != 0 {
+			t.Errorf("referee decisions %d, err %v", len(ds), err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // With v5's bound raised above it, the author's twenty-first bash call is
 // refused with a tool error and the attempt continues.
 func TestBashAuthorTwentyFirstCallRefused(t *testing.T) {

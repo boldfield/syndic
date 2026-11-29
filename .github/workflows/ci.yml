@@ -31,6 +31,8 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 5m -run TestLinuxNamespacesEnforcement -v ./internal/sandbox/
+      - name: Exec acceptance on the real backend (linux-namespaces)
+        run: SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 10m -run '^TestV7Enforcement$' -v ./internal/acceptance/
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.15.0
@@ -57,3 +59,5 @@ jobs:
           go test -count=1 -timeout 5m $pkgs
       - name: Sandbox enforcement (macos-sandbox-exec)
         run: SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 5m -run TestMacOSSandboxExecEnforcement -v ./internal/sandbox/
+      - name: Exec acceptance on the real backend (macos-sandbox-exec)
+        run: SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 10m -run '^TestV7Enforcement$' -v ./internal/acceptance/
