@@ -2,8 +2,8 @@ package tui
 
 import (
 	"encoding/json"
-	"strings"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,7 +46,6 @@ func deliberateState(state string, proposers, reviewers []string) State {
 	s.Verdicts["v1"] = VerdictInfo{ID: "v1", AttemptID: "a1", Class: "valid"}
 	return s
 }
-
 
 func TestDeliberateOutcomeLine(t *testing.T) {
 	cases := []struct {
