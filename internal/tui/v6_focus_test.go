@@ -532,14 +532,14 @@ func TestV6ReasonPromptInPlainTerminal(t *testing.T) {
 	}
 }
 
-// The v6 contract has no /apply: it is an unknown command, opens no prompt
-// and sends nothing.
-func TestV6ApplyIsNotACommand(t *testing.T) {
+// /apply on a turn with no change set opens no prompt and sends nothing; the
+// choice form itself is covered by TestApplyForm*.
+func TestV6ApplyWithoutAChangeSetOpensNothing(t *testing.T) {
 	h := scripted(t, enginetest.Reply(answerText), approve())
 	r := startAnswerRig(t, h)
 	before := sent(r)
 	r.typeLine("/apply")
-	v := untilView(t, r, "unknown command: /apply")
+	v := untilView(t, r, "nothing sent")
 	for _, bad := range []string{"Apply", "Discard", "Not now", "reason>"} {
 		if strings.Contains(v, bad) {
 			t.Errorf("/apply opened a prompt holding %q:\n%s", bad, v)

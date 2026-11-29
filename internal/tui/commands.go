@@ -37,6 +37,8 @@ var commands = map[string]commandHandler{
 	"trim":          cmdTrim,
 	"rounds":        cmdRounds,
 	"budget":        cmdBudget,
+	"apply":         cmdApply,
+	"discard":       cmdDiscard,
 }
 
 // commandHelp is one line per command, in the order /help lists them.
@@ -47,6 +49,8 @@ var commandHelp = []string{
 	"/trim <turn>              leave the turns before this one out of later history",
 	"/rounds [n]               show, or set for this process, the revisions per turn",
 	"/budget                   tokens reserved, charged and the limit of the turn",
+	"/apply                    show the frozen diff, then apply, discard or not now",
+	"/discard                  discard the change set; outcomes stay recorded",
 	"/mode <preset>            use the preset for the next submit only",
 	"/quick <name>|off         select or deselect a quick profile for this process",
 	"/participants             show the participants tab",
@@ -282,6 +286,29 @@ func (a *App) say(line string) {
 	}
 	a.panel = []string{line}
 	a.refusal = strings.TrimSuffix(strings.Fields(line)[0], ":")
+}
+
+// cmdApply opens the apply form: nothing is written until the human has the
+// frozen diff on screen and chooses Apply.
+func cmdApply(a *App, _ []string) tea.Cmd { return a.openApplyForm() }
+
+// cmdDiscard discards the change set of the turn on screen. It writes nothing
+// and keeps every path's outcome.
+func cmdDiscard(a *App, _ []string) tea.Cmd {
+	turn := a.changesTurn()
+	ti, ok := a.state.Turns[turn]
+	switch {
+	case !ok || turn == "" || ti.ChangeSet == nil:
+		a.refusal = "no change set to discard; nothing sent"
+		return nil
+	case a.cl == nil:
+		a.refusal = "engine: not connected"
+		return nil
+	case !applicable(ti.ChangeSet.State):
+		a.refusal = "change set " + ti.ChangeSet.ID + " is " + ti.ChangeSet.State + "; nothing to discard"
+		return nil
+	}
+	return a.sendApply(turn, ti.ChangeSet.ID, true)
 }
 
 func cmdCancel(a *App, _ []string) tea.Cmd {

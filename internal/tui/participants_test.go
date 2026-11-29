@@ -1030,3 +1030,87 @@ func TestParticipantDetailShowsSearchNotOffered(t *testing.T) {
 		t.Fatalf("participant with search offered shows a reason:\n%s", other)
 	}
 }
+
+// A participant a preset gives web and read is shown with the combination's
+// policy; one whose referee has no usable record says why web is not offered
+// and, reaching no web, is not named as exposed; one with neither shows
+// nothing of either.
+func TestParticipantsShowFileWebPolicyAndMissingReferee(t *testing.T) {
+	asciiProfile(t)
+	s := NewState()
+	s.Participants["author"] = ParticipantInfo{ID: "author", State: "idle", WebFile: true}
+	s.Participants["blind"] = ParticipantInfo{ID: "blind", State: "idle", WebOff: "referee_unprobed:no_record"}
+	s.Participants["plain"] = ParticipantInfo{ID: "plain", State: "idle"}
+	now := time.Now()
+
+	v := renderParticipants(s, 100, 40, "author", now)
+	for _, want := range []string{
+		"web + file content: allowed for author; pre-send checks + referee",
+		"  web + file content: allowed, pre-send checks + referee",
+	} {
+		if !strings.Contains(v, want) {
+			t.Errorf("author view lacks %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "not offered") {
+		t.Errorf("an author with a referee is shown web not offered:\n%s", v)
+	}
+	if strings.Contains(v, "allowed for author, blind") || strings.Contains(v, "blind;") {
+		t.Errorf("a participant whose web is not offered is named as exposed:\n%s", v)
+	}
+	v = renderParticipants(s, 100, 40, "blind", now)
+	if want := "web: not offered, referee_unprobed:no_record"; !strings.Contains(v, want) {
+		t.Errorf("blind view lacks %q:\n%s", want, v)
+	}
+	if got := strings.Join(participantDetail(s, s.Participants["blind"], now), "\n"); strings.Contains(got, "allowed") {
+		t.Errorf("a participant whose web is not offered is shown the combination allowed:\n%s", got)
+	}
+	v = renderParticipants(s, 100, 40, "plain", now)
+	if strings.Contains(v[strings.Index(v, "detail:"):], "web +") {
+		t.Errorf("a participant without web shows the policy:\n%s", v)
+	}
+	if got := strings.Join(participantDetail(s, s.Participants["plain"], now), "\n"); strings.Contains(got, "web") {
+		t.Errorf("plain detail mentions web:\n%s", got)
+	}
+}
+
+// The participants status carries the combination from the wire to the view.
+func TestMergeStatusCarriesWebFile(t *testing.T) {
+	s := MergeStatus(NewState(), &wire.StatusReply{Participants: []wire.Participant{{ID: "a", WebFile: true}, {ID: "b"}}})
+	if !s.Participants["a"].WebFile || s.Participants["b"].WebFile {
+		t.Errorf("web file = %v, %v; want true, false", s.Participants["a"].WebFile, s.Participants["b"].WebFile)
+	}
+}
+
+// A participant exposed through a web MCP tool beside read stays named as
+// exposed, and keeps the policy line, when its built-in web is not offered:
+// the engine reports the exposure only while it is live, so the view does not
+// second-guess it from the referee's state.
+func TestParticipantsShowMCPWebExposureBesideUnofferedWeb(t *testing.T) {
+	asciiProfile(t)
+	s := NewState()
+	s.Participants["author"] = ParticipantInfo{ID: "author", State: "idle", WebFile: true, WebOff: "referee_unprobed:no_record"}
+	s.Participants["mcponly"] = ParticipantInfo{ID: "mcponly", State: "idle", WebFile: true}
+	now := time.Now()
+
+	v := renderParticipants(s, 100, 40, "author", now)
+	for _, want := range []string{
+		"web + file content: allowed for author, mcponly; pre-send checks + referee",
+		"  web + file content: allowed, pre-send checks + referee",
+		"  web: not offered, referee_unprobed:no_record",
+	} {
+		if !strings.Contains(v, want) {
+			t.Errorf("author view lacks %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "not reachable") {
+		t.Errorf("a live exposure is shown as not reachable:\n%s", v)
+	}
+	v = renderParticipants(s, 100, 40, "mcponly", now)
+	if want := "  web + file content: allowed, pre-send checks + referee"; !strings.Contains(v, want) {
+		t.Errorf("mcponly view lacks %q:\n%s", want, v)
+	}
+	if strings.Contains(v[strings.Index(v, "detail:"):], "not offered") {
+		t.Errorf("a participant with no built-in web is shown web not offered:\n%s", v)
+	}
+}
