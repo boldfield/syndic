@@ -1,0 +1,7 @@
+exec: offered
+exec backend: bwrap
+exec opt-out: sandbox = none: \x1b[2Jcommands can write
+exec off for rev-a: tool_calls: no
+exec exposed: auth with network list example.test, ok\x07.test
+exec participants: auth, rev-a
+no participants

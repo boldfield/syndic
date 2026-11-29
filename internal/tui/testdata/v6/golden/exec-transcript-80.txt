@@ -1,0 +1,9 @@
+  author bash echo hi
+  \x1b]0;pwn\x07 && exit 3 exit 3 · referee: allow
+  line one
+  \x1b[31mred\x1b[0m\x07
+  line three
+  author bash rm -rf / error referee_denied · referee: deny
+  author bash sleep 999 exit 137 signal 9 timed_out truncated capture incomplete
+   · referee: allow
+  author bash sleep 5 abandoned: turn_deadline · referee: allow
