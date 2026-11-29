@@ -10,10 +10,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/jcs"
+	"github.com/boldfield/syndic/internal/referee"
 	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
 )
 
 // A participant's call to a read tool (v9 delta, section 4, steps 1 and 4,
@@ -24,10 +27,10 @@ import (
 // scrubbed and bounded. Nothing here sends a call twice: not after a timeout,
 // a dropped connection, a malformed reply or a reply the engine cannot use.
 //
-// The pre-send checks and the referee (steps 2 and 3) are other tasks'. Until
-// they merge the call path is reachable only through MCPOptions.Preflight,
-// which tests set; a production call is the tool error
-// mcp_referee_unavailable and sends nothing.
+// The pre-send checks (step 2) are another task's; MCPOptions.Preflight stands
+// in for them. Step 3 is v5's referee: a deny, a timeout, an adapter error and
+// a malformed reply each end the call with a tool error and send nothing, and
+// a late allow authorizes nothing.
 
 // Tool error codes of an MCP call, each naming the rule that ended it.
 const (
@@ -37,7 +40,7 @@ const (
 	mcpErrArgsInvalid     = "mcp_arguments_invalid"
 	mcpErrValidationBound = "mcp_validation_bound"
 	mcpErrCallLimit       = "mcp_call_limit"
-	mcpErrRefereeMissing  = "mcp_referee_unavailable"
+	mcpErrRefereeDenied   = "mcp_referee_denied"
 	mcpErrEffectUnstaged  = "mcp_effect_unavailable"
 	mcpErrRefused         = "mcp_refused"
 	mcpErrNoTransport     = "mcp_no_transport"
@@ -267,10 +270,6 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 			return e.mcpToolError(call, mcpErrCallLimit, "no more MCP calls are allowed for you: the bound of %d has been reached (%s)", limit, rule)
 		}
 
-		// Steps 2 and 3 are other tasks'; Preflight stands in for them.
-		if e.mcp.Preflight == nil {
-			return e.mcpToolError(call, mcpErrRefereeMissing, "MCP tool calls are not available: no referee decides them")
-		}
 		if e.mcp.Call == nil {
 			return e.mcpToolError(call, mcpErrNoTransport, "no transport reaches server %s", en.Server)
 		}
@@ -285,8 +284,42 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		}
 		ctx, cancel := e.turnContext(t)
 		defer cancel()
-		if err := e.mcp.Preflight(ctx, req); err != nil {
-			return e.mcpToolError(call, mcpErrRefused, "the call was refused: %v", err)
+
+		// Step 2 is another task's; Preflight stands in for it.
+		if e.mcp.Preflight != nil {
+			if err := e.mcp.Preflight(ctx, req); err != nil {
+				return e.mcpToolError(call, mcpErrRefused, "the call was refused: %v", err)
+			}
+		}
+
+		// Step 3: the referee.
+		out, err := e.dispatchRefereeWith(refereeCall{turnID: t.id, caller: caller, callID: call.ID, name: call.Name, target: string(canon)},
+			func(ot *openTurn) ([]transport.Message, error) {
+				prior, err := e.priorMCPCalls(ot, caller, call.ID)
+				if err != nil {
+					return nil, err
+				}
+				return referee.MCPPromptMessages(referee.MCPPayload{
+					UserInput:  ot.input,
+					Call:       referee.MCPCall{Server: en.Server, Tool: en.Tool, Arguments: string(canon)},
+					PriorCalls: prior,
+				}), nil
+			}, e.recordRefereeDecision)
+		if err != nil {
+			if errors.Is(err, errToolAbandoned) {
+				return tools.Result{}, err
+			}
+			if errors.Is(err, errRefereeUnavailable) {
+				return e.mcpToolError(call, mcpErrRefereeDenied, "the call was not sent: no referee decides it")
+			}
+			return tools.Result{}, fmt.Errorf("referee decision: %w", err)
+		}
+		if !out.allow {
+			cause := out.cause
+			if cause == "" {
+				cause = journal.RefereeCauseAnswer
+			}
+			return e.mcpToolError(call, mcpErrRefereeDenied, "the referee did not allow the call (%s) and it was not sent", cause)
 		}
 
 		// Step 4: the re-check, the journal record, then the one send.
@@ -298,7 +331,7 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 			var err error
 			rec, err = tx.RecordMCPCall(journal.MCPCallInput{
 				AttemptID: attemptID, Server: en.Server, Tool: en.Tool, Args: canon,
-				RefereeAllowed: true, ServerIdentity: offered.identity,
+				RefereeAllowed: true, RefereeReason: out.reason, ServerIdentity: offered.identity,
 				PinSHA256: offered.pin, Revision: offered.revision,
 			})
 			return err
@@ -315,6 +348,47 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		scancel()
 		return e.mcpFinish(call, rec.ID, reply, timedOut, recheck)
 	}
+}
+
+// priorMCPCalls are caller's own MCP calls this turn that precede the call
+// callID, as server, tool and arguments only. They come from the journaled
+// tool calls, so a call the referee denied or a check refused is among them.
+// e.mu is held.
+func (e *Engine) priorMCPCalls(t *openTurn, caller, callID string) ([]referee.MCPCall, error) {
+	var mapping *mcp.Mapping
+	if t.mcp != nil {
+		mapping = t.mcp.names[caller]
+	}
+	var prior []referee.MCPCall
+	err := e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		recorded, err := tx.ToolCallsByTurn(t.id, caller)
+		if err != nil {
+			return err
+		}
+		for _, c := range recorded {
+			if c.ID == callID {
+				return nil
+			}
+			if mapping == nil {
+				continue
+			}
+			target, ok := mapping.Lookup(c.Name)
+			if !ok {
+				continue
+			}
+			args, err := tx.Content(c.ArgsSHA256)
+			if err != nil {
+				return err
+			}
+			rendered := string(args)
+			if canon, cerr := mcpCanonicalArguments(args); cerr == nil {
+				rendered = string(canon)
+			}
+			prior = append(prior, referee.MCPCall{Server: target.Server, Tool: target.Tool, Arguments: rendered})
+		}
+		return nil
+	})
+	return prior, err
 }
 
 // mcpOutcome is how a sent call ended, as the journal and the model see it.

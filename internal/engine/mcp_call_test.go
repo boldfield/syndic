@@ -113,6 +113,9 @@ type mcpCallHarness struct {
 	scripts map[string][]fake.Step
 	// reply answers each call the seam receives; nil is the text "found it".
 	reply func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply
+	// referee scripts the referee's replies, one for each call that reaches
+	// it; nil allows every call of mcpSolo.
+	referee []fake.Step
 	// noPreflight leaves Preflight nil, as the daemon does.
 	noPreflight bool
 	scrub       *mcp.ScrubList
@@ -171,20 +174,28 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 
 // mcpAuthorCalls scripts an author that makes the calls, each written
 // "name|arguments", in one step and then answers.
-func mcpAuthorCalls(specs ...string) map[string][]fake.Step {
+func mcpAuthorCalls(referee []fake.Step, specs ...string) map[string][]fake.Step {
 	var tcs []transport.ToolCall
 	for i, s := range specs {
 		name, args, _ := strings.Cut(s, "|")
 		tcs = append(tcs, call(fmt.Sprintf("c%d", i), name, args))
 	}
-	return map[string][]fake.Step{"author": {toolStepWith(tcs...), enginetest.Reply(authorText)}}
+	// The referee runs through the author's adapter, so its replies sit
+	// between the tool step and the author's answer.
+	steps := append([]fake.Step{toolStepWith(tcs...)}, referee...)
+	return map[string][]fake.Step{"author": append(steps, enginetest.Reply(authorText))}
 }
 
 // mcpSolo runs a solo turn with the author's calls and returns its journaled
 // calls.
 func mcpSolo(t *testing.T, c mcpCallHarness, specs ...string) (*enginetest.Harness, *mcpSeam, string, []journal.ToolCall) {
 	t.Helper()
-	c.scripts = mcpAuthorCalls(specs...)
+	if c.referee == nil {
+		for range specs {
+			c.referee = append(c.referee, allowReply())
+		}
+	}
+	c.scripts = mcpAuthorCalls(c.referee, specs...)
 	h, seam := c.start(t)
 	turn := mcpSubmit(t, h, "s1")
 	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
@@ -242,7 +253,7 @@ func mcpCallsOf(t *testing.T, h *enginetest.Harness, turn string) []journal.MCPC
 // referee, with a tool error naming the rule, and the attempt continues.
 func TestMCPCallRefusedBeforeTheReferee(t *testing.T) {
 	valid := `mcp_0_alpha|{"q":"a"}`
-	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{},
+	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{referee: []fake.Step{allowReply(), allowReply(), allowReply(), allowReply()}},
 		`mcp_0_alpha|{"q":"a","q":"b"}`,
 		`mcp_0_alpha|{"q":1}`,
 		`mcp_0_alpha|{}`,
@@ -286,7 +297,7 @@ func TestMCPCallValidationBoundIsRefused(t *testing.T) {
 		nums[i] = fmt.Sprint(i)
 	}
 	roster := strings.Replace(mcpCallRoster, "max_argument_bytes = 64", "max_argument_bytes = 16384", 1)
-	h, seam, _, calls := mcpSolo(t, mcpCallHarness{roster: roster},
+	h, seam, _, calls := mcpSolo(t, mcpCallHarness{roster: roster, referee: []fake.Step{allowReply()}},
 		`mcp_1_fanout|{"v":[1,2,3]}`,
 		`mcp_1_fanout|{"v":[`+strings.Join(nums, ",")+`]}`,
 	)
@@ -350,16 +361,128 @@ func TestMCPCallJournaledBeforeSent(t *testing.T) {
 	}
 	// The next author attempt carries the result as a tool message.
 	reqs := requestsOf(h, "author")
-	if len(reqs) != 2 || toolMessage(reqs[1], "c0") == nil || !strings.Contains(toolMessage(reqs[1], "c0").Content, "found it") {
+	if len(reqs) != 3 || toolMessage(reqs[2], "c0") == nil || !strings.Contains(toolMessage(reqs[2], "c0").Content, "found it") {
 		t.Fatalf("continuation lacks the result: %d requests", len(reqs))
 	}
 }
 
-// Without a referee, as in production until the referee task merges, a call
-// is the tool error mcp_referee_unavailable and sends nothing.
-func TestMCPCallWithoutRefereeIsAToolError(t *testing.T) {
-	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{noPreflight: true}, `mcp_0_alpha|{"q":"a"}`)
-	wantCodes(t, calls, "mcp_referee_unavailable")
+// A referee deny, timeout, adapter error and malformed reply each yield a tool
+// error and send nothing. Nothing is journaled as an MCP call, and the
+// referee's request is the third template with the call and no result.
+func TestMCPCallRefereeFailureIsAToolErrorAndSendsNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		step  fake.Step
+		cause string
+	}{
+		{"deny", enginetest.Reply("deny the query is unrelated"), journal.RefereeCauseAnswer},
+		{"timeout", fake.Step{Kind: fake.StepKindReply, Status: transport.StatusInterrupted, TransportStatus: transport.TransportStatusTimeout}, journal.RefereeCauseTimeout},
+		{"adapter error", fake.Step{Kind: fake.StepKindError, Err: errors.New("connection broke")}, journal.RefereeCauseAdapterError},
+		{"malformed", enginetest.Reply("maybe"), journal.RefereeCauseMalformed},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// A timeout or an adapter error holds the caller's capacity, so
+			// the turn may not end by itself; it is cancelled once the
+			// decision is journaled.
+			ch := mcpCallHarness{scripts: map[string][]fake.Step{
+				"author": {toolStepWith(call("c0", "mcp_0_alpha", `{"q":"a"}`)), c.step, enginetest.Reply(authorText)},
+			}}
+			h, seam := ch.start(t)
+			turn := mcpSubmit(t, h, "s1")
+			waitFor(t, "the tool error", func() bool {
+				calls := toolCalls(t, h, turn)
+				return len(calls) == 1 && calls[0].Result != nil
+			})
+			calls := toolCalls(t, h, turn)
+			wantCodes(t, calls, "mcp_referee_denied")
+			if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, c.cause) {
+				t.Fatalf("reason %q, want it to name %q", got, c.cause)
+			}
+			if seam.sent() != 0 {
+				t.Fatal("sent")
+			}
+			if n := len(mcpCallsOf(t, h, turn)); n != 0 {
+				t.Fatalf("%d MCP calls journaled, want none", n)
+			}
+			evs := refereeEvents(t, h)
+			if len(evs) != 1 || evs[0]["verdict"] != "deny" || evs[0]["cause"] != c.cause {
+				t.Fatalf("decision events %+v", evs)
+			}
+			_ = h.Engine.Cancel(turn)
+		})
+	}
+}
+
+// An allow is journaled with the call and its reason, and the referee's
+// request carries the server, the tool, the arguments and the caller's own
+// earlier MCP calls, and nothing a server returned.
+func TestMCPCallRefereeAllowIsJournaledWithTheCall(t *testing.T) {
+	h, seam, turn, _ := mcpSolo(t, mcpCallHarness{}, `mcp_0_alpha|{"q":"first"}`, `mcp_0_alpha|{"q":"second"}`)
+	if seam.sent() != 2 {
+		t.Fatalf("sent %d, want 2", seam.sent())
+	}
+	recs := mcpCallsOf(t, h, turn)
+	if len(recs) != 2 || recs[0].RefereeDecision != journal.RefereeAllow || recs[0].RefereeReason == "" {
+		t.Fatalf("journaled %+v", recs)
+	}
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 4 {
+		t.Fatalf("%d author requests, want the step, two referee requests and the answer", len(reqs))
+	}
+	first, second := reqs[1].Messages[len(reqs[1].Messages)-1].Content, reqs[2].Messages[len(reqs[2].Messages)-1].Content
+	if !strings.Contains(first, `{\"q\":\"first\"}`) || strings.Contains(first, "found it") {
+		t.Fatalf("first referee payload %q", first)
+	}
+	if !strings.Contains(second, `{\"q\":\"second\"}`) || !strings.Contains(second, `{\"q\":\"first\"}`) || strings.Contains(second, "found it") {
+		t.Fatalf("second referee payload %q: want the earlier call and no result", second)
+	}
+}
+
+// A call the referee denied is still among the caller's earlier calls in the
+// next referee payload.
+func TestMCPCallRefereeSeesEarlierDeniedCall(t *testing.T) {
+	h, seam, _, _ := mcpSolo(t, mcpCallHarness{referee: []fake.Step{enginetest.Reply("deny not related"), allowReply()}},
+		`mcp_0_alpha|{"q":"first"}`, `mcp_0_alpha|{"q":"second"}`)
+	if seam.sent() != 1 {
+		t.Fatalf("sent %d, want 1", seam.sent())
+	}
+	reqs := requestsOf(h, "author")
+	second := reqs[2].Messages[len(reqs[2].Messages)-1].Content
+	if !strings.Contains(second, `{\"q\":\"first\"}`) {
+		t.Fatalf("second referee payload %q: want the denied earlier call", second)
+	}
+}
+
+// A referee allow that arrives after the turn moved on is quarantined and
+// authorizes nothing: the call is not sent.
+func TestMCPCallLateRefereeAllowSendsNothing(t *testing.T) {
+	var h *enginetest.Harness
+	var turn string
+	var once sync.Once
+	late := enginetest.ReplyFunc(func(transport.CompleteRequest) string {
+		once.Do(func() {
+			if err := h.Engine.Cancel(turn); err != nil {
+				t.Errorf("cancel: %v", err)
+			}
+		})
+		return "allow it is fine"
+	})
+	c := mcpCallHarness{scripts: map[string][]fake.Step{
+		"author": {toolStepWith(call("c0", "mcp_0_alpha", `{"q":"a"}`)), late, enginetest.Reply("never")},
+	}}
+	var seam *mcpSeam
+	h, seam = c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpsolo", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn = reply.TurnID
+	wantEnd(t, h, turn, engine.StateCancelled, "cancelled")
+	waitFor(t, "the late decision", func() bool { return len(refereeEvents(t, h)) == 1 })
+	if evs := refereeEvents(t, h); evs[0]["verdict"] != "deny" || evs[0]["cause"] != "late" {
+		t.Fatalf("decision events %+v", evs)
+	}
 	if seam.sent() != 0 {
 		t.Fatal("sent")
 	}
@@ -548,7 +671,7 @@ func TestMCPLegacyRemoteSessionIsNeverSharedByTwoParticipants(t *testing.T) {
 		revision: mcptest.Legacy,
 		reply:    mcpLegacySeam(t, srv),
 		scripts: map[string][]fake.Step{
-			"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`), call("a2", "mcp_0_alpha", `{"q":"b"}`)), enginetest.Reply(authorText)},
+			"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`), call("a2", "mcp_0_alpha", `{"q":"b"}`)), allowReply(), allowReply(), enginetest.Reply(authorText), allowReply()},
 			"reviewer": {toolStepWith(call("r1", "mcp_0_alpha", `{"q":"c"}`)), approveStep()},
 		},
 	}
@@ -604,7 +727,7 @@ func TestMCPLegacyRemoteSessionIsNeverSharedByTwoParticipants(t *testing.T) {
 // the refusal names that rule, not the author's.
 func TestMCPReviewerCallBound(t *testing.T) {
 	c := mcpCallHarness{scripts: map[string][]fake.Step{
-		"author":   {enginetest.Reply(authorText)},
+		"author":   {enginetest.Reply(authorText), allowReply()},
 		"reviewer": {toolStepWith(call("r1", "mcp_0_alpha", `{"q":"a"}`), call("r2", "mcp_0_alpha", `{"q":"b"}`)), approveStep()},
 	}}
 	h, seam := c.start(t)
@@ -660,7 +783,7 @@ max_result_bytes = 100
 // goes on.
 func TestMCPEffectToolIsNotDispatchedDuringTheTurn(t *testing.T) {
 	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
-		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`), call("a2", "mcp_1_fanout", `{"v":[1]}`)), enginetest.Reply(authorText)},
+		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`), call("a2", "mcp_1_fanout", `{"v":[1]}`)), allowReply(), enginetest.Reply(authorText)},
 		"reviewer": {approveStep()},
 	}}
 	h, seam := c.start(t)
