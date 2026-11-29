@@ -53,7 +53,9 @@ type FileEntry struct {
 }
 
 // FilesPage is a files reply. NextCursor continues the list; Truncated is
-// true when the scan bound stopped the request, so the entries are partial.
+// true when the entries are partial: the scan bound stopped the request, or
+// a matching file was left out because no page could carry it with the
+// cursor the list needs to go on (listFiles).
 type FilesPage struct {
 	Entries    []FileEntry `json:"entries"`
 	NextCursor *string     `json:"next_cursor,omitempty"`
@@ -339,7 +341,10 @@ func (w *filesWalk) consume(ent workspace.Dirent) {
 // most maxScan entries. A file whose entry alone cannot fit in maxBody is
 // left out. A file that fits a complete page but not one that continues is
 // returned when the list ends with the page, and otherwise left for the
-// next page, where it comes first.
+// next page, where it comes first. Only when it comes first and the list
+// still goes on past it is it left out, because no page can carry it with a
+// cursor; that page reports Truncated, so the list is never a complete
+// listing that omits a match.
 func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, maxScan, maxBody int) (FilesPage, error) {
 	w := &filesWalk{c: c, maxScan: maxScan}
 	for _, l := range resume {
@@ -356,6 +361,12 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 	const baseSize = len(`{"entries":[],"truncated":false}`)
 	size := baseSize
 	cursorCost := func(cur string) int { return len(`,"next_cursor":""`) + len(cur) }
+	// start is where this request began; a page that would continue from
+	// there again makes no progress.
+	start := encodeFilesCursor(w.stack, w.stack[len(w.stack)-1].pos)
+	// first is the position before the page's first entry: a request that
+	// resumes there lists that entry first.
+	var first string
 	// safe is the longest prefix of the page that can continue: with the
 	// cursor after its last entry, it fits maxBody. The entries past it fit
 	// only a complete page; they stay while the walk settles whether the
@@ -368,8 +379,13 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 	// finish ends the page. When the list goes on, the cursor is the current
 	// position when it fits with the page; otherwise the page is cut to its
 	// safe prefix and continues from there. With no safe prefix, the entries
-	// kept fit no page that continues: they are left out and an empty page
-	// continues past them.
+	// kept fit no page that continues. They are not consumed for that: an
+	// empty page continues from before the first of them, so the next page
+	// lists it first and may end the list with it in a complete page. Only
+	// when this request already began there, so the next would end here
+	// again, or when that cursor does not fit, is the entry skipped: an empty
+	// page continues past it and reports Truncated, so the list is never a
+	// complete listing that omits a match.
 	finish := func(more bool) (FilesPage, error) {
 		if !more {
 			return page, nil
@@ -385,10 +401,18 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 			page.NextCursor = &safe.cursor
 			return page, nil
 		}
-		if len(page.Entries) > 0 && baseSize+cursorCost(cur) <= maxBody {
-			page.Entries = page.Entries[:0]
-			page.NextCursor = &cur
-			return page, nil
+		if len(page.Entries) > 0 {
+			if first != start && baseSize+cursorCost(first) <= maxBody {
+				page.Entries = page.Entries[:0]
+				page.NextCursor = &first
+				return page, nil
+			}
+			if baseSize+cursorCost(cur) <= maxBody {
+				page.Entries = page.Entries[:0]
+				page.NextCursor = &cur
+				page.Truncated = true
+				return page, nil
+			}
 		}
 		return FilesPage{}, filesFrameRefusal()
 	}
@@ -458,6 +482,9 @@ func listFiles(c *workspace.Confined, query string, resume []filesLevel, limit, 
 		}
 		// The entry fits. Whether the page can also carry the cursor after
 		// it decides only where a continuing page is cut (finish).
+		if len(page.Entries) == 0 {
+			first = encodeFilesCursor(w.stack, w.stack[len(w.stack)-1].pos)
+		}
 		next := encodeFilesCursor(w.stack, ent.Pos)
 		w.consume(ent)
 		page.Entries = append(page.Entries, entry)
