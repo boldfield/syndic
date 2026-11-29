@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // probeBackend wraps the fake backend. At the start of each command it records
@@ -616,5 +618,81 @@ reviewer_tools = ["read", "exec", "web"]
 	}
 	if lookups, dials := sh.net.counts(); lookups != 0 || dials != 0 {
 		t.Fatalf("lookups %d dials %d, want nothing sent", lookups, dials)
+	}
+}
+
+// evidenceOf pages the turn's evidence events as the evidence request does,
+// resuming after each page's last sequence number (the reconnect path).
+func evidenceOf(t *testing.T, h *enginetest.Harness, turn string, limit int) []journal.Event {
+	t.Helper()
+	var out []journal.Event
+	var after int64
+	for i := 0; i < 1000; i++ {
+		page, err := h.Store.TurnEventsOfKinds(turn, wire.EvidenceEventKinds, after, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			return out
+		}
+		out = append(out, page...)
+		after = page[len(page)-1].Seq
+	}
+	t.Fatal("evidence did not end")
+	return nil
+}
+
+func evidenceKinds(evs []journal.Event) []string {
+	var out []string
+	for _, ev := range evs {
+		out = append(out, ev.Kind)
+	}
+	return out
+}
+
+// A bash call's referee decision, command and result are evidence events: the
+// command and output by hash, the exit status inline, resumable from a cursor.
+func TestEvidenceReturnsBashCallDecisionAndResult(t *testing.T) {
+	run := runBashTurn(t, []string{"echo hi"}, 1, "")
+	evs := evidenceOf(t, run.h, run.turn, 1)
+	kinds := evidenceKinds(evs)
+	for _, want := range []string{wire.EventKindRefereeDecision, wire.EventKindExecCall, wire.EventKindExecResult} {
+		if !slices.Contains(kinds, want) {
+			t.Fatalf("evidence kinds %v lack %s", kinds, want)
+		}
+	}
+	if all := evidenceOf(t, run.h, run.turn, 100); !slices.Equal(evidenceKinds(all), kinds) {
+		t.Fatalf("paged by one %v, in one page %v", kinds, evidenceKinds(all))
+	}
+	for _, ev := range evs {
+		var d map[string]any
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		switch ev.Kind {
+		case wire.EventKindExecCall:
+			if d["command_sha256"] != sha256Hex("echo hi") {
+				t.Errorf("exec_call %v: command hash", d)
+			}
+		case wire.EventKindExecResult:
+			if d["exit_code"] != float64(0) || d["output_sha256"] != sha256Hex("out 0\n") {
+				t.Errorf("exec_result %v: exit status or output hash", d)
+			}
+		}
+	}
+}
+
+// An abandoned call is evidence beside its exec_call, with no result.
+func TestEvidenceReturnsAbandonedBashCall(t *testing.T) {
+	run := startBashScripts(t, []string{"sleep 100"}, []sandbox.FakeScript{longCommand}, "", nil, nil)
+	waitCommandStarted(t, run)
+	if err := run.h.Engine.Cancel(run.turn); err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, run.h, run.turn, engine.StateCancelled, "cancelled")
+	wantAbandoned(t, run, journal.ExecCauseCancelled)
+	kinds := evidenceKinds(evidenceOf(t, run.h, run.turn, 1))
+	if !slices.Contains(kinds, wire.EventKindExecCall) || !slices.Contains(kinds, wire.EventKindExecAbandoned) || slices.Contains(kinds, wire.EventKindExecResult) {
+		t.Fatalf("evidence kinds %v", kinds)
 	}
 }

@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,9 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/sandbox"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // Tests that the run manifest of an engine start records how commands are
@@ -161,7 +165,7 @@ func TestStatusNamesExposedParticipantsAndList(t *testing.T) {
 [tools.exec]
 network_allow = ["proxy.golang.org"]
 `)
-	h := enginetest.New(t, roster, nil, execOpts(t, passingBackend(allCaps), fakeShell(t, "bash"))...)
+	h := enginetest.New(t, roster, nil, netExecOpts(t, fakeShell(t, "bash"))...)
 	st, err := h.Engine.Status()
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +175,7 @@ network_allow = ["proxy.golang.org"]
 		t.Fatalf("exec status = %+v", ex)
 	}
 	if len(ex.Participants) == 0 || len(ex.Exposed) != len(ex.Participants) {
-		t.Fatalf("participants %v, exposed %v", ex.Participants, ex.Exposed)
+		t.Fatalf("participants %v, exposed %v, %+v", ex.Participants, ex.Exposed, ex)
 	}
 	for i, x := range ex.Exposed {
 		if x.Participant != ex.Participants[i] || !slices.Equal(x.NetworkAllow, []string{"proxy.golang.org"}) {
@@ -222,4 +226,74 @@ sandbox = "none"
 	if st.Exec == nil || st.Exec.Offered || !strings.HasPrefix(st.Exec.OffReason, "no_shell") {
 		t.Fatalf("exec status = %+v", st.Exec)
 	}
+}
+
+// A participant whose endpoint's referee lacks tool_calls is not offered exec,
+// and is not named as exposed; the reply says why.
+func TestStatusExecUnofferedWhenRefereeLacksToolCalls(t *testing.T) {
+	roster := execRoster(`
+[tools.exec]
+network_allow = ["proxy.golang.org"]
+`)
+	h := enginetest.New(t, roster, nil,
+		netExecOpts(t, fakeShell(t, "bash"), enginetest.WithModelToolCalls("local", "refmodel", transport.TriNo))...)
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := st.Exec
+	if ex == nil || !ex.Offered || ex.Unoffered["author"] != "referee_no_tool_calls:local" || len(ex.Exposed) != 0 {
+		t.Fatalf("exec status = %+v", ex)
+	}
+
+	h = enginetest.New(t, roster, nil,
+		netExecOpts(t, fakeShell(t, "bash"), enginetest.WithToolCalls("author", transport.TriNo))...)
+	st, err = h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ex := st.Exec; ex == nil || ex.Unoffered["author"] != "no_tool_calls:author" || len(ex.Exposed) != 0 {
+		t.Fatalf("exec status = %+v", ex)
+	}
+}
+
+// A self-test that fails before the open turn's first command says which test
+// failed in the reply, for that participant, while the run stays offered.
+func TestStatusExecNamesFailedTurnSelfTest(t *testing.T) {
+	be := passingBackend(allCaps)
+	be.Push(sandbox.FakeSelfTestScripts(sandbox.CheckDetach, false)...)
+	var got *wire.ExecStatus
+	var h *enginetest.Harness
+	opts := execOpts(t, be, fakeShell(t, "bash"), enginetest.WithBeforeToolEffect(func(turnID, _, _ string) {
+		if got != nil {
+			return
+		}
+		h.Engine.ExecBeforeCommand(context.Background(), turnID)
+		if st, err := h.Engine.Status(); err == nil {
+			got = st.Exec
+		}
+	}))
+	h = enginetest.New(t, execRoster(""), map[string][]fake.Step{
+		"author": {toolStepWith(call("c1", "list_dir", `{"path":"."}`)), enginetest.Reply("done")},
+	}, opts...)
+	reply, err := h.Engine.Submit(toolReq("s1", "exec", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	if got == nil || !got.Offered || got.Unoffered["author"] != "self_test_failed:detached_helper_contained" {
+		t.Fatalf("exec status = %+v", got)
+	}
+}
+
+// netExecOpts is execOpts for a roster with a network list: the self-test
+// checks the proxy.
+func netExecOpts(t *testing.T, shell string, extra ...enginetest.Option) []enginetest.Option {
+	t.Helper()
+	be := sandbox.NewFake(allCaps, sandbox.FakeSelfTestScripts("", true)...)
+	return append(append(refereeOpts(), enginetest.WithExec(engine.ExecOptions{
+		Backend:  be,
+		Shells:   []string{shell},
+		SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir(), Network: fixtureNetwork},
+	})), extra...)
 }

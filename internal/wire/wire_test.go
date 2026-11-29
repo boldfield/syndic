@@ -1817,7 +1817,7 @@ func TestEvidenceAndChangeSetJSONShape(t *testing.T) {
 
 // Command evidence kinds are returned by an evidence request.
 func TestEvidenceKindsIncludeCommands(t *testing.T) {
-	for _, k := range []string{EventKindRefereeDecision, EventKindExecCall, EventKindExecResult, EventKindExecAbandoned, EventKindExecContainmentUnverified} {
+	for _, k := range []string{EventKindRefereeRead, EventKindExecCall, EventKindExecResult, EventKindExecAbandoned, EventKindExecContainmentUnverified} {
 		if !slices.Contains(EvidenceEventKinds, k) {
 			t.Errorf("evidence kinds lack %q", k)
 		}

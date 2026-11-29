@@ -389,7 +389,18 @@ func (e *Engine) execStatus() *wire.ExecStatus {
 	}
 	st.Participants = slices.Sorted(maps.Keys(holders))
 	for _, id := range st.Participants {
-		if len(lists[id]) > 0 {
+		// The same checks as the offer decision: the run's reason is already in
+		// OffReason, so only a participant's own reason is listed here.
+		if off == "" {
+			if r := e.execOffReason(e.open, id); r != "" {
+				if st.Unoffered == nil {
+					st.Unoffered = map[string]string{}
+				}
+				st.Unoffered[id] = r
+				continue
+			}
+		}
+		if off == "" && len(lists[id]) > 0 {
 			st.Exposed = append(st.Exposed, wire.ExecExposure{Participant: id, NetworkAllow: lists[id]})
 		}
 	}

@@ -406,8 +406,12 @@ type ExecStatus struct {
 	OptOut string `json:"opt_out,omitempty"`
 	// Participants are the participants some preset gives exec, sorted.
 	Participants []string `json:"participants,omitempty"`
-	// Exposed names each participant that holds exec under a non-empty
-	// network list, with the list.
+	// Unoffered is the reason exec is not offered to a participant holding it
+	// while it is offered to the run: the participant's or its referee's
+	// tool_calls, or the open turn's failed self-test.
+	Unoffered map[string]string `json:"unoffered,omitempty"`
+	// Exposed names each participant offered exec under a non-empty network
+	// list, with the list.
 	Exposed []ExecExposure `json:"exposed,omitempty"`
 }
 
