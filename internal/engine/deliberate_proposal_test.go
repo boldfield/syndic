@@ -23,8 +23,7 @@ func submitDeliberate(t *testing.T, h *enginetest.Harness) string {
 	return reply.TurnID
 }
 
-// eventCount counts the journal's events of a kind; the deliberation events
-// are written to the journal and not published on the hub.
+// eventCount counts the journal's events of a kind.
 func eventCount(h *enginetest.Harness, kind string) int {
 	events, err := h.Store.EventsSince(0, 100000)
 	if err != nil {
@@ -151,5 +150,25 @@ func TestDeliberateLateProposalEndsTurn(t *testing.T) {
 	}
 	if eventCount(h, journal.EventCritiquesDispatched) != 0 {
 		t.Fatal("a critique was dispatched")
+	}
+}
+
+// The five deliberate events reach live subscribers as well as the journal.
+func TestDeliberateEventsReachSubscribers(t *testing.T) {
+	h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
+		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1")},
+		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2")},
+	})
+	turnID := submitDeliberate(t, h)
+	wantEnd(t, h, turnID, engine.StateIncomplete, "integration_failed:author")
+	live := map[string]int{}
+	for _, ev := range h.Events() {
+		live[ev.Kind]++
+	}
+	for _, k := range []string{journal.EventProposalsDispatched, journal.EventProposalsComplete,
+		journal.EventCritiquesDispatched, journal.EventCritiquesComplete, journal.EventIntegrationDispatched} {
+		if live[k] != 1 || eventCount(h, k) != 1 {
+			t.Errorf("%s: live %d, journal %d", k, live[k], eventCount(h, k))
+		}
 	}
 }

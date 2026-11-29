@@ -68,8 +68,8 @@ func TestLoadExample(t *testing.T) {
 	if roster.Budgets.DeliveryMaxTokens == nil || *roster.Budgets.DeliveryMaxTokens != 64 {
 		t.Errorf("Budgets.DeliveryMaxTokens = %v, want 64", roster.Budgets.DeliveryMaxTokens)
 	}
-	if roster.Budgets.TurnMaxEstimatedTokens == nil || *roster.Budgets.TurnMaxEstimatedTokens != 250000 {
-		t.Errorf("Budgets.TurnMaxEstimatedTokens = %v, want 250000", roster.Budgets.TurnMaxEstimatedTokens)
+	if roster.Budgets.TurnMaxEstimatedTokens == nil || *roster.Budgets.TurnMaxEstimatedTokens != 2000000 {
+		t.Errorf("Budgets.TurnMaxEstimatedTokens = %v, want 2000000", roster.Budgets.TurnMaxEstimatedTokens)
 	}
 
 	// Check engine defaults
@@ -1583,8 +1583,8 @@ func TestApplyDefaults(t *testing.T) {
 	if r.Budgets.DeliveryMaxTokens == nil || *r.Budgets.DeliveryMaxTokens != 64 {
 		t.Errorf("Budgets.DeliveryMaxTokens = %v, want 64", r.Budgets.DeliveryMaxTokens)
 	}
-	if r.Budgets.TurnMaxEstimatedTokens == nil || *r.Budgets.TurnMaxEstimatedTokens != 250000 {
-		t.Errorf("Budgets.TurnMaxEstimatedTokens = %v, want 250000", r.Budgets.TurnMaxEstimatedTokens)
+	if r.Budgets.TurnMaxEstimatedTokens == nil || *r.Budgets.TurnMaxEstimatedTokens != 2000000 {
+		t.Errorf("Budgets.TurnMaxEstimatedTokens = %v, want 2000000", r.Budgets.TurnMaxEstimatedTokens)
 	}
 
 	if r.Engine.StopGrace == nil || r.Engine.StopGrace.Duration != 5*time.Second {
@@ -1633,8 +1633,8 @@ func TestApplyDefaultsPreservesExisting(t *testing.T) {
 	if r.Budgets.DeliveryMaxTokens == nil || *r.Budgets.DeliveryMaxTokens != 64 {
 		t.Errorf("Budgets.DeliveryMaxTokens = %v, want 64", r.Budgets.DeliveryMaxTokens)
 	}
-	if r.Budgets.TurnMaxEstimatedTokens == nil || *r.Budgets.TurnMaxEstimatedTokens != 250000 {
-		t.Errorf("Budgets.TurnMaxEstimatedTokens = %v, want 250000", r.Budgets.TurnMaxEstimatedTokens)
+	if r.Budgets.TurnMaxEstimatedTokens == nil || *r.Budgets.TurnMaxEstimatedTokens != 2000000 {
+		t.Errorf("Budgets.TurnMaxEstimatedTokens = %v, want 2000000", r.Budgets.TurnMaxEstimatedTokens)
 	}
 
 	if r.Engine.StopGrace == nil || r.Engine.StopGrace.Duration != 5*time.Second {
@@ -1687,8 +1687,8 @@ func TestApplyDefaultsLoadedRosterNoNewTables(t *testing.T) {
 	if r.Budgets.DeliveryMaxTokens == nil || *r.Budgets.DeliveryMaxTokens != 64 {
 		t.Errorf("Budgets.DeliveryMaxTokens = %v, want 64", r.Budgets.DeliveryMaxTokens)
 	}
-	if r.Budgets.TurnMaxEstimatedTokens == nil || *r.Budgets.TurnMaxEstimatedTokens != 250000 {
-		t.Errorf("Budgets.TurnMaxEstimatedTokens = %v, want 250000", r.Budgets.TurnMaxEstimatedTokens)
+	if r.Budgets.TurnMaxEstimatedTokens == nil || *r.Budgets.TurnMaxEstimatedTokens != 2000000 {
+		t.Errorf("Budgets.TurnMaxEstimatedTokens = %v, want 2000000", r.Budgets.TurnMaxEstimatedTokens)
 	}
 
 	if r.Engine.StopGrace == nil || r.Engine.StopGrace.Duration != 5*time.Second {
@@ -3086,5 +3086,20 @@ func TestDeliberateOutputBoundsHash(t *testing.T) {
 		if before == after {
 			t.Errorf("%s: hash unchanged by a changed bound", field)
 		}
+	}
+}
+
+func TestApplyDefaultsKeepsRosterTurnBudget(t *testing.T) {
+	own := 123456
+	r := &Roster{}
+	r.Budgets.TurnMaxEstimatedTokens = &own
+	r.ApplyDefaults()
+	if r.Budgets.TurnMaxEstimatedTokens == nil || *r.Budgets.TurnMaxEstimatedTokens != 123456 {
+		t.Errorf("Budgets.TurnMaxEstimatedTokens = %v, want the roster's 123456", r.Budgets.TurnMaxEstimatedTokens)
+	}
+	unset := &Roster{}
+	unset.ApplyDefaults()
+	if *unset.Budgets.TurnMaxEstimatedTokens != DefaultTurnMaxEstimatedTokens || DefaultTurnMaxEstimatedTokens != 2000000 {
+		t.Errorf("unset default = %d, want 2000000", *unset.Budgets.TurnMaxEstimatedTokens)
 	}
 }

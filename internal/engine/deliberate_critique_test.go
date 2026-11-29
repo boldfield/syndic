@@ -134,7 +134,7 @@ func TestDeliberateCritiqueOverContextEndsTurn(t *testing.T) {
 func TestDeliberateCritiqueOverTurnTotalEndsTurn(t *testing.T) {
 	heavy := enginetest.Reply("p2")
 	heavy.Usage = &transport.Usage{Prompt: 10, Completion: 300000}
-	h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
+	h := enginetest.New(t, deliberateRoster("")+"\n[budgets]\nturn_max_estimated_tokens = 250000\n", map[string][]fake.Step{
 		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1")},
 		"reviewer": {heavy, enginetest.Reply("c2")},
 	})

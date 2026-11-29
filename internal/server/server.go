@@ -835,6 +835,13 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		reply, err := buildFiles(c.server.engine, frame.ID, req)
 		c.respond(frame.ID, "files", reply, err)
+	case wire.RequestDeliberation:
+		var req wire.DeliberationRequest
+		if !c.decode(frame, &req, "turn_id") {
+			return
+		}
+		reply, err := buildDeliberation(c.server.store, frame.ID, req.TurnID, req.Cursor, req.Limit)
+		c.respond(frame.ID, "deliberation", reply, err)
 	case wire.RequestEvidence:
 		var req wire.EvidenceRequest
 		if !c.decode(frame, &req, "turn_id") {
