@@ -16,15 +16,17 @@ type EvidencePair struct {
 
 // Identity represents the identity of a candidate answer.
 type Identity struct {
-	ManifestHash    string
-	TurnID          string
-	AuthorAttemptID string
-	Content         []byte
-	Evidence        []EvidencePair // v2: ordered call_id:result_sha256 pairs
-	ContextHash     string         // v2: empty for none, or 64-char lowercase hex SHA-256
-	Round           int            // v2: revision round number
-	ChangesHash     string         // v2: empty for none, or 64-char lowercase hex SHA-256
-	Attachments     []Attachment   // v3: attachment metadata in canonical order
+	ManifestHash     string
+	TurnID           string
+	AuthorAttemptID  string
+	Content          []byte
+	Evidence         []EvidencePair // v2: ordered call_id:result_sha256 pairs
+	ContextHash      string         // v2: empty for none, or 64-char lowercase hex SHA-256
+	Round            int            // v2: revision round number
+	ChangesHash      string         // v2: empty for none, or 64-char lowercase hex SHA-256
+	Attachments      []Attachment   // v3: attachment metadata in canonical order
+	EffectsHash      string         // v5: empty for none, or 64-char lowercase hex SHA-256; not yet supplied by any caller
+	DeliberationHash string         // v5: empty outside deliberate mode, or 64-char lowercase hex SHA-256
 }
 
 // IdentityV1 represents a v1 candidate for reconstructing historical records.
@@ -37,11 +39,36 @@ type IdentityV1 struct {
 	EvidenceIDs     []string // v1: opaque evidence IDs
 }
 
-// Canonical computes the canonical form of an identity in v3 format.
+// Canonical computes the canonical form of an identity in v5 format: the v3
+// form followed by an effects line and a deliberation line.
+func Canonical(id Identity) ([]byte, error) {
+	v3, err := CanonicalV3(id)
+	if err != nil {
+		return nil, err
+	}
+	v3 = bytes.Replace(v3, []byte("syndic-candidate/v3\n"), []byte("syndic-candidate/v5\n"), 1)
+
+	var buf bytes.Buffer
+	buf.Write(v3)
+	if id.EffectsHash == "" {
+		buf.WriteString("effects:none\n")
+	} else {
+		fmt.Fprintf(&buf, "effects:%s\n", id.EffectsHash)
+	}
+	if id.DeliberationHash == "" {
+		buf.WriteString("deliberation:none\n")
+	} else {
+		fmt.Fprintf(&buf, "deliberation:%s\n", id.DeliberationHash)
+	}
+	return buf.Bytes(), nil
+}
+
+// CanonicalV3 computes the canonical form of an identity in v3 format.
 // Returns bytes for v3 format including context, round, changes, and attachments fields.
 // Evidence must be in call_id:result_sha256 format.
 // Attachments are automatically sorted in ascending byte order of path.
-func Canonical(id Identity) ([]byte, error) {
+// Kept for verifying candidates journaled under v3.
+func CanonicalV3(id Identity) ([]byte, error) {
 	if err := validateIdentity(id); err != nil {
 		return nil, err
 	}
@@ -169,8 +196,20 @@ func CanonicalV2(id Identity) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Hash computes the lowercase hex SHA-256 hash of the canonical v3 form.
-// This includes attachments metadata and is the current standard format.
+// HashV3 computes the lowercase hex SHA-256 hash of the canonical v3 form.
+// Used for reconstructing historical v3 candidate hashes.
+func HashV3(id Identity) (string, error) {
+	canonical, err := CanonicalV3(id)
+	if err != nil {
+		return "", err
+	}
+
+	hash := sha256.Sum256(canonical)
+	return fmt.Sprintf("%x", hash), nil
+}
+
+// Hash computes the lowercase hex SHA-256 hash of the canonical v5 form.
+// This is the current standard format.
 func Hash(id Identity) (string, error) {
 	canonical, err := Canonical(id)
 	if err != nil {
@@ -271,6 +310,18 @@ func validateIdentity(id Identity) error {
 		}
 		if !isSHA256Hex(id.ChangesHash) {
 			return fmt.Errorf("changes_hash must be 64 lowercase hex characters or empty, got %q", id.ChangesHash)
+		}
+	}
+
+	for name, h := range map[string]string{"effects_hash": id.EffectsHash, "deliberation_hash": id.DeliberationHash} {
+		if h == "" {
+			continue
+		}
+		if h == "none" {
+			return fmt.Errorf("%s must not be literal 'none'; use empty string for absent", name)
+		}
+		if !isSHA256Hex(h) {
+			return fmt.Errorf("%s must be 64 lowercase hex characters or empty, got %q", name, h)
 		}
 	}
 

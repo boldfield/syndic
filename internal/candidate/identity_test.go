@@ -21,7 +21,7 @@ func TestCanonicalFormatV3(t *testing.T) {
 		Attachments: []Attachment{},
 	}
 
-	canonical, err := Canonical(id)
+	canonical, err := CanonicalV3(id)
 	if err != nil {
 		t.Fatalf("Canonical failed: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestCanonicalFormatV3WithNone(t *testing.T) {
 		Attachments: []Attachment{},
 	}
 
-	canonical, err := Canonical(id)
+	canonical, err := CanonicalV3(id)
 	if err != nil {
 		t.Fatalf("Canonical failed: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestHashValue(t *testing.T) {
 		Attachments: []Attachment{},
 	}
 
-	hash, err := Hash(id)
+	hash, err := HashV3(id)
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
 	}
@@ -718,7 +718,7 @@ func TestGoldenV3Complete(t *testing.T) {
 		Attachments: []Attachment{},
 	}
 
-	canonical, err := Canonical(id)
+	canonical, err := CanonicalV3(id)
 	if err != nil {
 		t.Fatalf("Canonical failed: %v", err)
 	}
@@ -730,7 +730,7 @@ func TestGoldenV3Complete(t *testing.T) {
 	}
 
 	// Golden v3 hash: exact expected value
-	hash, err := Hash(id)
+	hash, err := HashV3(id)
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
 	}
@@ -1146,7 +1146,7 @@ func TestCanonicalV3WithAttachments(t *testing.T) {
 		},
 	}
 
-	canonical, err := Canonical(id)
+	canonical, err := CanonicalV3(id)
 	if err != nil {
 		t.Fatalf("Canonical failed: %v", err)
 	}
@@ -1246,7 +1246,7 @@ func TestCanonicalV3WithAttachmentsExact(t *testing.T) {
 		},
 	}
 
-	canonical, err := Canonical(id)
+	canonical, err := CanonicalV3(id)
 	if err != nil {
 		t.Fatalf("Canonical failed: %v", err)
 	}
@@ -1281,7 +1281,7 @@ func TestHashV3WithAttachmentsExact(t *testing.T) {
 		},
 	}
 
-	hash, err := Hash(id)
+	hash, err := HashV3(id)
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
 	}
@@ -1607,5 +1607,81 @@ func TestCanonicalV2Format(t *testing.T) {
 	}
 	if !strings.Contains(canonStr, "changes:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n") {
 		t.Error("Should contain changes field")
+	}
+}
+
+func deliberationIdentity() Identity {
+	return Identity{
+		ManifestHash:    "manifest123",
+		TurnID:          "turn456",
+		AuthorAttemptID: "attempt789",
+		Content:         []byte("answer"),
+	}
+}
+
+func TestCanonicalV5Lines(t *testing.T) {
+	id := deliberationIdentity()
+	canonical, err := Canonical(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := string(canonical)
+	if !strings.HasPrefix(c, "syndic-candidate/v5\n") {
+		t.Errorf("form must begin syndic-candidate/v5: %q", c)
+	}
+	if !strings.HasSuffix(c, "\nattachments:none\neffects:none\ndeliberation:none\n") {
+		t.Errorf("form must end with attachments, effects, deliberation lines: %q", c)
+	}
+
+	id.DeliberationHash = strings.Repeat("e", 64)
+	canonical, err = Canonical(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(canonical), "\neffects:none\ndeliberation:"+id.DeliberationHash+"\n") {
+		t.Errorf("deliberation line missing: %q", canonical)
+	}
+}
+
+func TestV5HashBindsDeliberation(t *testing.T) {
+	id := deliberationIdentity()
+	none, err := Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id.DeliberationHash = strings.Repeat("a", 64)
+	a, err := Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id.DeliberationHash = strings.Repeat("b", 64)
+	b, err := Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none == a || a == b || none == b {
+		t.Error("candidate hash must change with deliberation hash")
+	}
+	v3, err := HashV3(deliberationIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v3 == none {
+		t.Error("v3 and v5 hashes must differ")
+	}
+}
+
+func TestV5RejectsInvalidDeliberationAndEffects(t *testing.T) {
+	for _, h := range []string{"none", "XYZ", strings.Repeat("A", 64)} {
+		id := deliberationIdentity()
+		id.DeliberationHash = h
+		if _, err := Canonical(id); err == nil {
+			t.Errorf("deliberation hash %q accepted", h)
+		}
+		id = deliberationIdentity()
+		id.EffectsHash = h
+		if _, err := Canonical(id); err == nil {
+			t.Errorf("effects hash %q accepted", h)
+		}
 	}
 }
