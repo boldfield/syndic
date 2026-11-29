@@ -250,3 +250,46 @@ func TestSubmitAttachmentProvisionalRefusalLeavesNothing(t *testing.T) {
 		t.Fatalf("author calls = %d, want 0", n)
 	}
 }
+
+// A solo turn's attachment hash is stored with the turn and matches the
+// manifest of its attachments.
+func TestSoloAttachmentHashStored(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{"author": {enginetest.Reply("solo answer")}})
+	dir := workspaceWith(t, map[string]string{"f.txt": "content"})
+	reply := submitSolo(t, h, attachReq("s1", "solo", dir, nil, "f.txt"))
+
+	turn, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stored := attachmentsOf(t, h, reply.TurnID)
+	manifest := make([]candidate.Attachment, len(stored))
+	for i, a := range stored {
+		manifest[i] = candidate.Attachment{Path: a.Path, ContentSHA256: a.SHA256, ContentLen: a.ByteLen}
+	}
+	want, err := candidate.AttachmentManifestHash(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if turn.AttachmentsHash != want {
+		t.Fatalf("turn AttachmentsHash = %q, want %q", turn.AttachmentsHash, want)
+	}
+}
+
+// A solo turn without attachments has attachment hash "none".
+func TestSoloNoAttachmentsHashNone(t *testing.T) {
+	h := newAttachHarness(t, map[string][]fake.Step{"author": {enginetest.Reply("answer")}})
+	dir := workspaceWith(t, map[string]string{})
+	reply := submitSolo(t, h, attachReq("s1", "solo", dir, nil))
+
+	turn, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if turn.AttachmentsHash != "none" {
+		t.Fatalf("turn AttachmentsHash = %q, want %q", turn.AttachmentsHash, "none")
+	}
+}
