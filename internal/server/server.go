@@ -48,6 +48,7 @@ type Engine interface {
 	Discard(turnID string) (wire.DiscardReply, error)
 	Release(wire.ReleaseRequest) (wire.ReleaseReply, error)
 	Stopping() <-chan struct{}
+	EnumerateFiles(path, query, cursor *string, limit *int) (*wire.FilesReply, error)
 }
 
 // Options configures a Server.
@@ -839,10 +840,10 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "evidence", reply, err)
 	case wire.RequestFiles:
 		var req wire.FilesRequest
-		if !c.decode(frame, &req, "workspace", "query") {
+		if !c.decode(frame, &req, "query") {
 			return
 		}
-		reply, err := buildFiles(&req.Workspace, &req.Query, req.Cursor, req.Limit)
+		reply, err := c.server.engine.EnumerateFiles(&req.Workspace, &req.Query, req.Cursor, req.Limit)
 		c.respond(frame.ID, "files", reply, err)
 	default:
 		c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
