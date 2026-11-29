@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"sort"
@@ -21,6 +22,7 @@ import (
 const (
 	MaxFilesLimit      = 200
 	MaxFilesExamined   = 20000
+	filesReadFactor    = 10   // directory read cap, in examined bounds
 	filesFrameOverhead = 1024 // room for the envelope around the reply
 )
 
@@ -74,6 +76,11 @@ func (e *Engine) EnumerateFiles(req FilesRequest) (FilesReply, *wire.Error, erro
 	}
 	defer func() { _ = c.Close() }()
 	reply, err := listFiles(c, req, MaxFilesExamined, wire.MaxFrameBytes-filesFrameOverhead)
+	if errors.Is(err, errBadFilesCursor) {
+		r := refusal(wire.ErrorCodeBadRequest)
+		r.Detail = strPtr("cursor is malformed")
+		return FilesReply{}, r, nil
+	}
 	if err != nil {
 		return FilesReply{}, nil, err
 	}
@@ -96,6 +103,7 @@ type filesWalk struct {
 	more     bool // a further match exists past the page
 	scanStop bool // the scan bound stopped the walk
 	frameCut bool
+	bigDir   bool // a directory held more entries than one request may examine
 }
 
 // listFiles walks depth-first, each directory in byte order of names, so the
@@ -108,32 +116,96 @@ func listFiles(c *workspace.Confined, req FilesRequest, maxScan, maxSize int) (F
 		limit:   req.Limit,
 		maxScan: maxScan,
 		maxSize: maxSize,
-		last:    req.Cursor,
 	}
 	if w.limit == 0 {
 		w.limit = MaxFilesLimit
 	}
 	if req.Cursor != "" {
-		w.cursor = strings.Split(req.Cursor, "/")
+		raw, ok := decodeFilesCursor(req.Cursor)
+		if !ok {
+			return FilesReply{}, errBadFilesCursor
+		}
+		w.cursor = strings.Split(raw, "/")
+		w.last = raw
 	}
 	w.size = len(`{"entries":[],"truncated":false,"next_cursor":""}`)
 	if err := w.dir(".", 0); err != nil && !errors.Is(err, errFilesStop) {
 		return FilesReply{}, err
 	}
-	reply := FilesReply{Entries: w.entries, Truncated: w.scanStop}
+	reply := FilesReply{Entries: w.entries, Truncated: w.scanStop || w.bigDir}
 	if reply.Entries == nil {
 		reply.Entries = []FileEntry{}
 	}
 	switch {
 	case w.more || w.frameCut:
-		reply.NextCursor = strPtr(w.lastRet)
+		reply.NextCursor = strPtr(encodeFilesCursor(w.lastRet))
 	case w.scanStop && w.last != "":
-		reply.NextCursor = strPtr(w.last)
+		// This cursor was not reserved while walking: it must fit the frame, or
+		// the last returned path (whose cursor was reserved) stands in.
+		if cur := encodeFilesCursor(w.last); w.size+len(jsonString(cur)) <= w.maxSize {
+			reply.NextCursor = strPtr(cur)
+		} else if w.lastRet != "" {
+			reply.NextCursor = strPtr(encodeFilesCursor(w.lastRet))
+		}
 	}
 	return reply, nil
 }
 
-var errFilesStop = errors.New("files walk stopped")
+var (
+	errFilesStop      = errors.New("files walk stopped")
+	errBadFilesCursor = errors.New("malformed files cursor")
+)
+
+func jsonString(s string) []byte {
+	b, _ := json.Marshal(s)
+	return b
+}
+
+// encodeFilesCursor makes a path safe to carry in a wire string: bytes that are
+// not valid UTF-8, control characters and '%' travel as %XX, so the cursor can
+// stand for any name the walk consumed, including names never listed.
+func encodeFilesCursor(path string) string {
+	var b strings.Builder
+	for i := 0; i < len(path); {
+		r, n := utf8.DecodeRuneInString(path[i:])
+		if (r == utf8.RuneError && n == 1) || r == '%' || unicode.IsControl(r) {
+			for j := 0; j < n; j++ {
+				fmt.Fprintf(&b, "%%%02X", path[i+j])
+			}
+		} else {
+			b.WriteString(path[i : i+n])
+		}
+		i += n
+	}
+	return b.String()
+}
+
+func decodeFilesCursor(c string) (string, bool) {
+	var out []byte
+	for i := 0; i < len(c); i++ {
+		if c[i] != '%' {
+			out = append(out, c[i])
+			continue
+		}
+		if i+2 >= len(c) {
+			return "", false
+		}
+		var v byte
+		for _, h := range []byte{c[i+1], c[i+2]} {
+			switch {
+			case h >= '0' && h <= '9':
+				v = v<<4 | (h - '0')
+			case h >= 'A' && h <= 'F':
+				v = v<<4 | (h - 'A' + 10)
+			default:
+				return "", false
+			}
+		}
+		out = append(out, v)
+		i += 2
+	}
+	return string(out), true
+}
 
 func validFileName(name string) bool {
 	if name == "" || !utf8.ValidString(name) {
@@ -164,8 +236,16 @@ func (w *filesWalk) dir(rel string, depth int) error {
 	defer func() { _ = d.Close() }()
 	// The walk order needs the directory's names sorted, so one directory is
 	// read whole; the examined bound counts the entries consumed from it.
-	names, err := d.Readdirnames(-1)
-	if err != nil {
+	// It is read with a cap (a multiple of the examined bound, so one large
+	// directory can still be paged through): past the cap the directory is
+	// skipped and the reply says it is partial.
+	maxRead := w.maxScan * filesReadFactor
+	names, err := d.Readdirnames(maxRead + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil
+	}
+	if len(names) > maxRead {
+		w.bigDir = true
 		return nil
 	}
 	sort.Strings(names)
@@ -188,19 +268,23 @@ func (w *filesWalk) dir(rel string, depth int) error {
 				descendOnly = true
 			}
 		}
-		// Every entry the walk consumes counts toward the bound, whatever
-		// becomes of it.
-		if w.examined >= w.maxScan {
-			w.scanStop = true
-			return errFilesStop
-		}
-		w.examined++
-		if !validFileName(name) {
-			continue
-		}
 		child := name
 		if rel != "." {
 			child = rel + "/" + name
+		}
+		// Re-entering the directories along the cursor is not new work. Every
+		// other entry the walk consumes counts toward the bound, whatever
+		// becomes of it.
+		if !descendOnly {
+			if w.examined >= w.maxScan {
+				w.scanStop = true
+				return errFilesStop
+			}
+			w.examined++
+		}
+		if !validFileName(name) {
+			w.last = child // consumed, though never listed
+			continue
 		}
 		if descendOnly {
 			if err := w.dir(child, depth+1); err != nil {
@@ -244,10 +328,7 @@ func (w *filesWalk) add(path string, size int64) error {
 	if err != nil {
 		return err
 	}
-	cur, err := json.Marshal(path)
-	if err != nil {
-		return err
-	}
+	cur := jsonString(encodeFilesCursor(path))
 	// The entry, its separator and the encoded cursor it might force.
 	cost := len(enc) + 1 + len(cur)
 	if w.size+cost > w.maxSize {

@@ -231,3 +231,53 @@ func TestFilesScanBoundCountsProtectedEntries(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestFilesBadNameRunDoesNotStrandRest(t *testing.T) {
+	root := filesTree(t, "\x01a", "\x01b", "\x01c", "\x01d", "z")
+	c := filesConfined(t, root)
+	got, pages := pageAll(t, c, FilesRequest{}, 3, 1<<20)
+	if len(got) != 1 || got[0] != "z" || pages < 2 {
+		t.Fatalf("got %v in %d pages", got, pages)
+	}
+}
+
+func TestFilesCursorRoundTripsAnyName(t *testing.T) {
+	for _, p := range []string{"a/b", "x%y", "bad\nname/c", "\xff\xfe"} {
+		back, ok := decodeFilesCursor(encodeFilesCursor(p))
+		if !ok || back != p {
+			t.Fatalf("%q -> %q (%v)", p, back, ok)
+		}
+	}
+	if _, ok := decodeFilesCursor("%Z"); ok {
+		t.Fatal("malformed cursor accepted")
+	}
+}
+
+func TestFilesScanStopCursorFitsFrame(t *testing.T) {
+	long := "x" + strings.Repeat("<", 200)
+	c := filesConfined(t, filesTree(t, "e1", long, "zz"))
+	const maxSize = 76
+	r, err := listFiles(c, FilesRequest{Query: "e1"}, 2, maxSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, _ := json.Marshal(r)
+	if len(enc) > maxSize+40 { // envelope slack in the size estimate
+		t.Fatalf("encoded reply %d bytes: %s", len(enc), enc)
+	}
+}
+
+func TestFilesOversizedDirectoryIsPartial(t *testing.T) {
+	var names []string
+	for i := 0; i <= 3*filesReadFactor; i++ {
+		names = append(names, fmt.Sprintf("big/%03d", i))
+	}
+	c := filesConfined(t, filesTree(t, append(names, "top")...))
+	r, err := listFiles(c, FilesRequest{}, 3, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Truncated || len(r.Entries) != 1 || r.Entries[0].Path != "top" {
+		t.Fatalf("got %+v", r)
+	}
+}
