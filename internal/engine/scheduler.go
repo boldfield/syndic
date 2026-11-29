@@ -251,6 +251,10 @@ func (e *Engine) onAttemptDeadline(t *openTurn, attemptID string) {
 		e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+id)
 		return
 	}
+	if attemptID == t.integrationAttempt {
+		e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
+		return
+	}
 	e.finishLocked(t, StateIncomplete, reasonDeadlineAttempt+attemptID)
 }
 

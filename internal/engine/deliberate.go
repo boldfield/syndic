@@ -16,6 +16,10 @@ import (
 const (
 	reasonProposalFailed = "proposal_failed:"
 	reasonCritiqueFailed = "critique_failed:"
+	// An integration attempt that fails acceptance or the gate, does not
+	// complete or is late; a malformed envelope.
+	reasonIntegrationFailed    = "integration_failed:"
+	reasonIntegrationMalformed = "integration_malformed:"
 	// reasonPhaseUnsupported ends a deliberate turn that reaches a phase no
 	// task has built yet; it carries the phase's name.
 	reasonPhaseUnsupported = "deliberate_phase_unsupported:"
@@ -415,7 +419,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int) (transport.CompleteRequest, 
 // tool call is the critique, with no parser and no repair. A result that
 // fails acceptance or the gate, does not complete or carries a tool call ends
 // the turn critique_failed. When every critique is recorded, critiques_complete
-// is journaled; integration is built by a later task.
+// is journaled and integration begins.
 func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -474,9 +478,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		if err := tx.EmitDeliberationEvent(t.id, journal.EventCritiquesComplete); err != nil {
 			return err
 		}
-		// The integration phase is built by a later task.
-		term, err = e.endIn(tx, emit, t, StateIncomplete, reasonPhaseUnsupported+journal.PhaseIntegrate)
-		return err
+		return nil
 	})
 	e.attemptDone(t, attemptID)
 	if err == nil && exceeded {
@@ -498,8 +500,12 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		t.critiques[i] = res.Text
 		t.critiquesDone++
 	}
-	if failed || complete {
+	if failed {
 		e.commitTerminal(t, term)
 		e.launchCancels(term)
+		return
+	}
+	if complete {
+		e.startIntegration(t)
 	}
 }

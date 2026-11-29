@@ -81,6 +81,9 @@ type openTurn struct {
 	critiquesDone    int
 	critiqueAttempts map[string]string
 
+	// integrationAttempt is the integrator's attempt id.
+	integrationAttempt string
+
 	// Review state, owned by Engine.mu.
 	required      []string
 	candidate     string
