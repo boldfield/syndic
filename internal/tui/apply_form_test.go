@@ -345,3 +345,78 @@ func TestApplyFormRefusesATurnThatIsNotApproved(t *testing.T) {
 		t.Errorf("form:\n%s", v)
 	}
 }
+
+// A first apply needs every path at its base: a path already at its new
+// content refuses it with base_changed in the engine, so the form names it and
+// holds Apply back instead of calling it skipped.
+func TestApplyFormFirstApplyRefusesAPathAtItsNewContent(t *testing.T) {
+	e := &applyEngine{state: "applied"}
+	a, dir := applyRig(t, e)
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\nTWO\nthree\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	openApply(t, a)
+	v := a.View()
+	for _, want := range []string{
+		"Apply is not available: base changed: a.txt",
+		"a.txt (modify): already at its new content, base changed, apply refused",
+		"b.txt (create): will be written",
+		"c.txt (modify): will be written",
+		"[d] Discard   [n] Not now (esc)",
+	} {
+		if !strings.Contains(v, want) {
+			t.Errorf("form lacks %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "[a] Apply") || strings.Contains(v, "skipped") {
+		t.Errorf("the form offers Apply over a path at its new content:\n%s", v)
+	}
+	runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")}))
+	if ap, _ := e.sent(); len(ap) != 0 {
+		t.Errorf("apply sent over a path at its new content: %v", ap)
+	}
+	if a.applyForm == nil || !strings.Contains(a.refusal, "apply not sent: base changed: a.txt") {
+		t.Errorf("form open = %v, refusal %q", a.applyForm != nil, a.refusal)
+	}
+}
+
+// A retry of a partial or conflict change set skips done paths, writes the
+// pending ones and reports the conflicting ones afterwards, so a conflict does
+// not hold Apply back.
+func TestApplyFormRetryWritesPendingPathsPastAConflict(t *testing.T) {
+	for _, state := range []string{"partial", "conflict"} {
+		t.Run(state, func(t *testing.T) {
+			e := &applyEngine{state: "conflict", paths: []wire.ChangePath{
+				{Path: "a.txt", Outcome: "applied"}, {Path: "b.txt", Outcome: "applied"}, {Path: "c.txt", Outcome: "conflict"}}}
+			a, dir := applyRig(t, e)
+			withChangeSet(a, "t1", changeSetFixture(a, state, "applied", "pending", "conflict"))
+			for name, body := range map[string]string{"a.txt": "one\nTWO\nthree\n", "c.txt": "edited meanwhile\n"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			openApply(t, a)
+			v := a.View()
+			for _, want := range []string{
+				"[a] Apply   [d] Discard   [n] Not now (esc)",
+				"a.txt (modify): already at its new content, skipped",
+				"b.txt (create): will be written",
+				"c.txt (modify): base changed, not written, reported as a conflict",
+			} {
+				if !strings.Contains(v, want) {
+					t.Errorf("form lacks %q:\n%s", want, v)
+				}
+			}
+			if strings.Contains(v, "Apply is not available") {
+				t.Errorf("a retry is held back by a conflict:\n%s", v)
+			}
+			runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")}))
+			if ap, di := e.sent(); len(ap) != 1 || ap[0] != "t1" || len(di) != 0 {
+				t.Fatalf("sent apply %v discard %v, want one apply of t1", ap, di)
+			}
+			if v := flat(a.View()); !strings.Contains(v, "applied change set cs1 of turn t1: conflict (a.txt applied; b.txt applied; c.txt conflict)") {
+				t.Errorf("the retry result is not shown:\n%s", v)
+			}
+		})
+	}
+}

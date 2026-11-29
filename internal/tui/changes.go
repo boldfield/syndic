@@ -818,18 +818,29 @@ func applicable(state string) bool {
 	return state == "appliable" || state == "partial" || state == "conflict"
 }
 
-// pathEffect is what an apply will do to one path, from the live base check.
+// pathEffect is what an apply will do to one path, from the live base check
+// and the change set's state. A first apply (appliable) writes only when every
+// path is at its base, so a path at its new content refuses it like a changed
+// base does. A retry of a partial or conflict change set skips done paths,
+// writes pending ones and leaves conflicting ones as they are, reported.
 func pathEffect(p wire.ChangeSetPathRecord, bc *baseCheck, cs wire.ChangeSetRecord) string {
 	if bc == nil || !bc.done || bc.changeSet != cs.ID || bc.err != "" {
 		return "not yet checked against the workspace"
 	}
+	first := cs.State == "appliable"
 	switch bc.paths[p.Path] {
 	case "pending":
 		return "will be written"
 	case "done":
+		if first {
+			return "already at its new content, base changed, apply refused"
+		}
 		return "already at its new content, skipped"
 	}
-	return "base changed, apply refused"
+	if first {
+		return "base changed, apply refused"
+	}
+	return "base changed, not written, reported as a conflict"
 }
 
 // diffsReady reports whether every path's frozen diff is rendered from loaded
@@ -866,8 +877,10 @@ func pathDiffShown(p wire.ChangeSetPathRecord, cc *ContentCache) bool {
 }
 
 // applyBlock is why Apply cannot be chosen yet, or "" when it can: the change
-// set must still take an apply, its diffs must be on screen, and the base
-// check must have finished without a conflict.
+// set must still take an apply, its diffs must be on screen and the base check
+// must have finished. A first apply also needs every path at its base, as the
+// engine refuses it with base_changed otherwise; a partial or conflict retry
+// writes its pending paths whatever the others are, so it is not held back.
 func applyBlock(ti TurnInfo, in changesInput) string {
 	cs := ti.ChangeSet
 	switch {
@@ -884,14 +897,17 @@ func applyBlock(ti TurnInfo, in changesInput) string {
 	case in.check.err != "":
 		return in.check.err
 	}
-	var conflict []string
+	if cs.State != "appliable" {
+		return ""
+	}
+	var changed []string
 	for _, p := range cs.Paths {
-		if in.check.paths[p.Path] == "conflict" {
-			conflict = append(conflict, p.Path)
+		if in.check.paths[p.Path] != "pending" {
+			changed = append(changed, p.Path)
 		}
 	}
-	if len(conflict) > 0 {
-		return "base changed: " + strings.Join(conflict, ", ")
+	if len(changed) > 0 {
+		return "base changed: " + strings.Join(changed, ", ")
 	}
 	return ""
 }
