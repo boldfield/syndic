@@ -719,10 +719,13 @@ true`, ws)
 	t.Run("temporary_directory_is_empty_and_home", func(t *testing.T) {
 		f := newScratchFx(t, b)
 		f.put("a.txt", "x", 0o644)
-		f.want(`echo leftover > "$HOME/leftover"; ls -A "$HOME"`, "leftover\n")
+		// The macOS backend keeps a membership marker in the directory; it is
+		// the backend's, not the command's.
+		list := `ls -A "$HOME" | grep -v '^\.syndic-sandbox-member$' || true`
+		f.want(`echo leftover > "$HOME/leftover"; `+list, "leftover\n")
 		// The next call's temporary directory is a fresh one, empty at the
 		// start of the call.
-		f.want(`ls -A "$HOME"`, "")
+		f.want(list, "")
 	})
 
 	t.Run("workspace_over_bound_refused_and_removed", func(t *testing.T) {
