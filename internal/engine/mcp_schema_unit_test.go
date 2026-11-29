@@ -153,6 +153,76 @@ func TestMCPRefIntoAnAnnotationIsUnoffered(t *testing.T) {
 	}
 }
 
+// An element of "allOf", "anyOf" or "oneOf" is a schema position a reference
+// may name; an index that is not canonical or out of range does not resolve.
+func TestMCPRefIntoACombinatorElement(t *testing.T) {
+	for _, s := range []string{
+		`{"allOf":[{"type":"string"}],"$ref":"#/allOf/0"}`,
+		`{"type":"object","anyOf":[true,{"type":"integer"}],"properties":{"b":{"$ref":"#/anyOf/1"}}}`,
+		`{"type":"object","oneOf":[{"properties":{"q":{"type":"string"}}}],"properties":{"b":{"$ref":"#/oneOf/0/properties/q"}}}`,
+	} {
+		if err := checkMCPSchema(schemaDef(s)); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+	for _, s := range []string{
+		`{"type":"object","allOf":[{"type":"string"}],"$ref":"#/allOf/1"}`,
+		`{"type":"object","allOf":[{"type":"string"}],"$ref":"#/allOf/00"}`,
+		`{"type":"object","allOf":[{"type":"string"}],"$ref":"#/allOf/-1"}`,
+		`{"type":"object","allOf":[{"type":"string"}],"$ref":"#/allOf"}`,
+		`{"type":"object","anyOf":[{"default":{"enum":5}}],"$ref":"#/anyOf/0/default"}`,
+	} {
+		if err := checkMCPSchema(schemaDef(s)); err == nil {
+			t.Errorf("%s: supported", s)
+		}
+	}
+	def := schemaDef(`{"type":"object","$defs":{"u":{"anyOf":[{"type":"string"}]}},"properties":{"x":{"$ref":"#/$defs/u/anyOf/0"}}}`)
+	if err := validateMCPArguments(def, []byte(`{"x":"s"}`)); err != nil {
+		t.Errorf("string: %v", err)
+	}
+	if err := validateMCPArguments(def, []byte(`{"x":1}`)); err == nil {
+		t.Error("integer: accepted")
+	}
+}
+
+// A reference is a URI fragment: it is percent-decoded before it is read as a
+// JSON pointer, so "a%20b" names the member "a b", and a malformed escape does
+// not resolve.
+func TestMCPRefIsPercentDecoded(t *testing.T) {
+	for _, tc := range []struct{ decoded, literal, good, bad string }{
+		{"string", "integer", `{"x":"s"}`, `{"x":1}`},
+		{"integer", "string", `{"x":1}`, `{"x":"s"}`},
+	} {
+		def := schemaDef(`{"type":"object","$defs":{"a b":{"type":"` + tc.decoded + `"},"a%20b":{"type":"` + tc.literal + `"}},"properties":{"x":{"$ref":"#/$defs/a%20b"}}}`)
+		if err := checkMCPSchema(def); err != nil {
+			t.Fatalf("%v", err)
+		}
+		if err := validateMCPArguments(def, []byte(tc.good)); err != nil {
+			t.Errorf("%s against %s: %v", tc.good, tc.decoded, err)
+		}
+		if err := validateMCPArguments(def, []byte(tc.bad)); err == nil {
+			t.Errorf("%s against %s: accepted", tc.bad, tc.decoded)
+		}
+	}
+	for _, s := range []string{
+		`{"type":"object","$defs":{"a%20b":{"type":"integer"}},"$ref":"#/$defs/a%20b"}`,
+		`{"type":"object","$defs":{"a%zzb":{"type":"integer"}},"$ref":"#/$defs/a%zzb"}`,
+		`{"type":"object","$defs":{"a%2":{"type":"integer"}},"$ref":"#/$defs/a%2"}`,
+	} {
+		if err := checkMCPSchema(schemaDef(s)); err == nil {
+			t.Errorf("%s: supported", s)
+		}
+	}
+	// An encoded slash is a pointer separator once decoded; "~1" is a slash
+	// within a member name.
+	if err := checkMCPSchema(schemaDef(`{"type":"object","$defs":{"x":{"type":"string"}},"$ref":"#%2F$defs%2Fx"}`)); err != nil {
+		t.Errorf("encoded separator: %v", err)
+	}
+	if err := checkMCPSchema(schemaDef(`{"type":"object","$defs":{"a/b":{"type":"string"}},"$ref":"#/$defs/a~1b"}`)); err != nil {
+		t.Errorf("escaped slash: %v", err)
+	}
+}
+
 // The validator refuses, without panicking, a keyword of the wrong shape.
 func TestMCPValidatorDoesNotPanicOnAnUncheckedShape(t *testing.T) {
 	for _, s := range []string{

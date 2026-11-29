@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -202,52 +203,100 @@ func sortedKeys(m map[string]any) []string {
 }
 
 // resolveLocalRef follows a reference that begins with "#" as a JSON pointer
-// into the schema; nothing is fetched. The pointer may only pass through
-// schema positions (a member of "$defs" or "properties", "additionalProperties",
-// "items" or "not"), which are the positions checkMCPSchema checks: a pointer
-// into an annotation such as "default" names a value that was never checked
-// as a schema, and does not resolve.
+// into the schema; nothing is fetched. The fragment is percent-decoded before
+// it is read as a pointer (RFC 6901, section 6), and a malformed escape does
+// not resolve. The pointer may only pass through schema positions (a member
+// of "$defs" or "properties", an element of "allOf", "anyOf" or "oneOf",
+// "additionalProperties", "items" or "not"), which are the positions
+// checkMCPSchema checks: a pointer into an annotation such as "default" names
+// a value that was never checked as a schema, and does not resolve.
 func resolveLocalRef(root map[string]any, ref string) (any, error) {
-	if ref != "#" && !strings.HasPrefix(ref, "#/") {
+	if !strings.HasPrefix(ref, "#") {
 		return nil, fmt.Errorf("unsupported reference %q", ref)
 	}
+	pointer, err := url.PathUnescape(ref[1:])
+	if err != nil {
+		return nil, fmt.Errorf("reference %q is not a valid fragment", ref)
+	}
 	var cur any = root
-	if ref == "#" {
+	if pointer == "" {
 		return cur, nil
 	}
-	// atSchema reports whether cur is at a schema position; otherwise cur is
-	// the object of named schemas under "$defs" or "properties".
-	atSchema := true
-	for _, part := range strings.Split(ref[2:], "/") {
+	if !strings.HasPrefix(pointer, "/") {
+		return nil, fmt.Errorf("unsupported reference %q", ref)
+	}
+	// Where cur is: at a schema, at the object of named schemas under
+	// "$defs" or "properties", or at the list of schemas under a combinator.
+	const (
+		atSchema = iota
+		atNamed
+		atList
+	)
+	at := atSchema
+	for _, part := range strings.Split(pointer[1:], "/") {
 		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
-		c, ok := cur.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("reference %q does not resolve", ref)
-		}
-		next, ok := c[part]
-		if !ok {
-			return nil, fmt.Errorf("reference %q does not resolve", ref)
-		}
-		if atSchema {
+		var next any
+		switch at {
+		case atSchema:
+			c, ok := cur.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("reference %q does not resolve", ref)
+			}
 			switch part {
 			case "$defs", "properties":
-				atSchema = false
+				at = atNamed
+			case "allOf", "anyOf", "oneOf":
+				at = atList
 			case "additionalProperties", "items", "not":
 			default:
 				return nil, fmt.Errorf("reference %q passes through %q, which is not a schema position", ref, part)
 			}
-		} else {
-			atSchema = true
+			if next, ok = c[part]; !ok {
+				return nil, fmt.Errorf("reference %q does not resolve", ref)
+			}
+		case atNamed:
+			c, ok := cur.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("reference %q does not resolve", ref)
+			}
+			if next, ok = c[part]; !ok {
+				return nil, fmt.Errorf("reference %q does not resolve", ref)
+			}
+			at = atSchema
+		case atList:
+			list, ok := cur.([]any)
+			i, valid := arrayIndex(part)
+			if !ok || !valid || i >= len(list) {
+				return nil, fmt.Errorf("reference %q does not resolve", ref)
+			}
+			next = list[i]
+			at = atSchema
 		}
 		cur = next
 	}
-	if atSchema {
+	if at == atSchema {
 		switch cur.(type) {
 		case map[string]any, bool:
 			return cur, nil
 		}
 	}
 	return nil, fmt.Errorf("reference %q does not name a schema", ref)
+}
+
+// arrayIndex reads a JSON pointer array index: "0", or digits without a
+// leading zero (RFC 6901, section 4).
+func arrayIndex(s string) (int, bool) {
+	if s == "" || len(s) > 9 || (len(s) > 1 && s[0] == '0') {
+		return 0, false
+	}
+	n := 0
+	for _, c := range []byte(s) {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
 }
 
 // numberOf reads a JSON number exactly.
