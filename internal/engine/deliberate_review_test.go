@@ -1,11 +1,18 @@
 package engine_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/candidate"
+	"github.com/boldfield/syndic/internal/deliberate"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -170,19 +177,118 @@ func TestDeliberateRevisionUnchanged(t *testing.T) {
 	wantEnd(t, h, turnID, engine.StateIncomplete, "revision_unchanged")
 }
 
-// Only the disposition differs between two candidates: their hashes differ.
+// Everything in the candidate's identity is held fixed except the
+// deliberation hash, built from two dispositions: round 1's approval hash does
+// not match round 2's.
 func TestDeliberateDispositionChangesCandidateHash(t *testing.T) {
-	changed := "=== SYNDIC ANSWER ===\nthe answer\n=== SYNDIC DISPOSITION ===\na different disposition"
-	hashOf := func(env string) string {
-		h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
-			"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(env)},
-			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+	hashFor := func(disposition string) string {
+		doc, err := deliberate.Document([][]byte{[]byte("p1"), []byte("p2")}, [][]byte{[]byte("c1"), []byte("c2")}, []byte(disposition))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(doc)
+		h, err := candidate.Hash(candidate.Identity{
+			ManifestHash:     "m",
+			TurnID:           "t",
+			AuthorAttemptID:  "a",
+			Content:          []byte("the answer"),
+			DeliberationHash: hex.EncodeToString(sum[:]),
 		})
-		wantEnd(t, h, submitDeliberateRounds(t, h, 0), engine.StateApproved, "all_approved")
-		return h.Adapters["reviewer"].Calls()[2].Request.Envelope.CandidateHash
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
 	}
-	if hashOf(deliberateEnvelope) == hashOf(changed) {
+	if hashFor("adopted all") == hashFor("a different disposition") {
 		t.Fatal("a changed disposition leaves the candidate hash unchanged")
+	}
+}
+
+// Each revision's candidate has its own disposition and its own
+// deliberation hash, the hash of the document built with that disposition.
+func TestDeliberateRevisionOwnDeliberationHash(t *testing.T) {
+	h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
+		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(deliberateEnvelope), enginetest.Reply(revisedEnvelope)},
+		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+	})
+	turnID := submitDeliberateRounds(t, h, 2)
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	var hashes []string
+	for round, disposition := range []string{"adopted all", "adopted all, fixed b1"} {
+		doc, err := deliberate.Document([][]byte{[]byte("p1"), []byte("p2")}, [][]byte{[]byte("c1"), []byte("c2")}, []byte(disposition))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(doc)
+		want := hex.EncodeToString(sum[:])
+		err = h.Store.Tx(func(tx *journal.Tx) error {
+			id, err := tx.CandidateForRound(turnID, round)
+			if err != nil {
+				return err
+			}
+			got, err := tx.CandidateDeliberationHash(id)
+			if err != nil {
+				return err
+			}
+			if got != want {
+				t.Errorf("round %d deliberation hash = %s, want %s", round, got, want)
+			}
+			hashes = append(hashes, got)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(hashes) == 2 && hashes[0] == hashes[1] {
+		t.Fatal("two dispositions share a deliberation hash")
+	}
+}
+
+// A deliberate revision round whose re-review, carrying every proposal,
+// critique and the disposition, does not fit what is left of the turn's
+// budget is not started.
+func TestDeliberateRevisionProjectionMustFit(t *testing.T) {
+	heavy := func(step fake.Step) fake.Step {
+		step.Usage = &transport.Usage{Prompt: 10, Completion: 10}
+		return step
+	}
+	scripts := func() map[string][]fake.Step {
+		return map[string][]fake.Step{
+			"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), heavy(enginetest.Reply(deliberateEnvelope)), enginetest.Reply(revisedEnvelope)},
+			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+		}
+	}
+	// run reports how many times the integrator and the reviewer were called
+	// under a turn limit; a refused submit counts as none.
+	run := func(limit int) (authorCalls, reviewerCalls int) {
+		h := enginetest.New(t, withBudgets(deliberateRoster(""), "turn_max_estimated_tokens = "+strconv.Itoa(limit)), scripts())
+		name, rounds := "deliberate", 2
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, MaxRounds: &rounds})
+		if err != nil {
+			return 0, 0
+		}
+		waitEnded(t, h, reply.TurnID)
+		return len(h.Adapters["author"].Calls()), len(h.Adapters["reviewer"].Calls())
+	}
+	lo, hi := 1, 10000000
+	if a, _ := run(hi); a != 4 {
+		t.Fatal("the round does not start with an ample budget")
+	}
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if a, _ := run(mid); a == 4 {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	// Whenever the revision starts its re-review must be affordable too, so
+	// an unfit round is refused before the revision is dispatched.
+	for _, limit := range []int{lo - 200, lo - 1, lo, lo + 1} {
+		if a, r := run(limit); a == 4 && r != 4 {
+			t.Fatalf("limit %d: the revision started (%d author calls) but the re-review did not run (%d reviewer calls)", limit, a, r)
+		}
 	}
 }
 

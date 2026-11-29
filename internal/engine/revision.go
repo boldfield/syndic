@@ -220,6 +220,14 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 		if err != nil {
 			return 0, err
 		}
+		if t.mode == config.ModeDeliberate {
+			// A deliberate re-review also carries every proposal, critique
+			// and the new disposition; its repair keeps that user message.
+			next.disposition = standInToken
+			if msgs, err = prompt.DeliberateReReview(next.reviewerRevisionInput(standInToken, standInToken, blocks), next.proposals, next.critiques, next.disposition, slices.Index(next.proposers, id), e.rand); err != nil {
+				return 0, err
+			}
+		}
 		rb, missing := e.budgetFor(t.eff, id)
 		if missing != "" {
 			return 0, fmt.Errorf("engine: participant %q lacks %s", id, missing)
@@ -233,6 +241,9 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 		repair, err := next.repairMessages(standInToken, standInToken, blocks, rb.standIn(maxOut), standInToken)
 		if err != nil {
 			return 0, err
+		}
+		if t.mode == config.ModeDeliberate {
+			repair[1].Content = msgs[1].Content
 		}
 		total = satAdd(total, satAdd(rb.estimatePlus(repair, nil, attBytes), maxOut))
 	}
