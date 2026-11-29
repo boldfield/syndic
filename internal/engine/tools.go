@@ -239,7 +239,7 @@ func stepCalls(step toolStep) ([]journal.StepCall, error) {
 		}
 		seen[c.ID] = true
 		class := journal.ToolClassNone
-		if _, group, ok := tools.Lookup(c.Function.Name); ok && c.Type == toolCallType {
+		if _, group, ok := tools.Lookup(c.Function.Name); ok && c.Type == toolCallType && group != tools.GroupEffect {
 			class = group
 		}
 		out = append(out, journal.StepCall{
@@ -452,6 +452,9 @@ func (e *Engine) roleToolDefs(t *openTurn, groups []string, caller string, remai
 	if err != nil {
 		return nil, false, err
 	}
+	// unstage_effect follows the engine's own tools, after bash.
+	effectDefs := e.mcpEffectDefs(t, caller)
+	mcpDefs = append(effectDefs, mcpDefs...)
 	if len(offered) == 0 && len(mcpDefs) == 0 {
 		return nil, false, nil
 	}
@@ -559,6 +562,12 @@ func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemp
 		for _, en := range e.mcpEntries(t, grants, caller) {
 			effects[en.Name] = e.mcpEffect(t, caller, attemptID, en, hook)
 		}
+	}
+	e.mu.Lock()
+	hasEffectTool := e.mcpHasEffectTool(t, caller)
+	e.mu.Unlock()
+	if caller == t.author && hasEffectTool {
+		effects[tools.NameUnstageEffect] = e.mcpUnstageEffect(t, attemptID, hook)
 	}
 	if fs != nil && e.execState != nil && e.execState.off == "" {
 		effects[tools.NameBash] = e.bashEffect(fs, t, caller, attemptID, hook)

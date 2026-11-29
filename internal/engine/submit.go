@@ -55,6 +55,11 @@ type openTurn struct {
 	// (the author, per turn) and mcp.max_reviewer_calls (anyone else, per
 	// round). Owned by Engine.mu.
 	mcpCalls map[string]int
+	// effects is the turn's staged effects in call order and effectSeq the
+	// number of ids issued, so that an id is never reused. Owned by
+	// Engine.mu.
+	effects   []stagedEffect
+	effectSeq int
 	// endCh is closed when the turn reaches a terminal state, so that a
 	// running command is terminated; endClosed says it has been. Owned by
 	// Engine.mu.
