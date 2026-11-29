@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 )
@@ -15,4 +16,10 @@ func macSupport(context.Context, *MacOSSandboxExec) (version, reason string) {
 		return "", fmt.Sprintf("%s: runs only on macOS, not %s", MacOSSandboxExecName, runtime.GOOS)
 	}
 	return "", fmt.Sprintf("%s: this build has cgo disabled; the backend needs it for sandbox_check and libproc", MacOSSandboxExecName)
+}
+
+// macSurvivors cannot scan for members without macOS and cgo, so it cannot
+// show that nothing of the call survives.
+func macSurvivors(macContainer) (Terminable, error) {
+	return nil, errors.New("sandbox: this build cannot scan for profile members")
 }

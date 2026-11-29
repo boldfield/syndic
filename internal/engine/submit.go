@@ -51,6 +51,11 @@ type openTurn struct {
 	// command's scratch directory.
 	execCalls  map[string]int
 	submitTime time.Time
+	// endCh is closed when the turn reaches a terminal state, so that a
+	// running command is terminated; endClosed says it has been. Owned by
+	// Engine.mu.
+	endCh     chan struct{}
+	endClosed bool
 
 	// The pin file as read at submit, fixed for the turn, and what the turn
 	// offers from it; mcp is set once by prepareMCPTurn.

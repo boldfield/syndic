@@ -229,6 +229,50 @@ func (c *profileContainer) release() {
 	removeMacCall(c.files)
 }
 
+// macSurvivors finds the members of a call whose supervisor was killed
+// outright, by the call's membership tokens: nil, with the call's files
+// removed, when there are none.
+func macSurvivors(files macContainer) (Terminable, error) {
+	r := &macRemnant{files: files, m: membership{allow: files.AllowToken, deny: files.DenyToken}}
+	set, err := r.m.scan()
+	if err != nil {
+		return nil, err
+	}
+	if len(set) == 0 {
+		removeMacCall(files)
+		return nil, nil
+	}
+	return r, nil
+}
+
+// macRemnant is what survives a call's killed supervisor: the processes the
+// membership test identifies as the call's.
+type macRemnant struct {
+	files macContainer
+	m     membership
+}
+
+// Terminate implements Terminable; SIGKILL stops every member first.
+func (r *macRemnant) Terminate(sig syscall.Signal) error {
+	if sig == syscall.SIGKILL {
+		return r.m.kill()
+	}
+	return r.m.signal(sig)
+}
+
+// ConfirmEmpty implements Terminable. A scan that fails confirms nothing.
+// Once a scan finds no member, the call's files are removed.
+func (r *macRemnant) ConfirmEmpty(ctx context.Context) error {
+	err := pollUntil(ctx, func() (bool, error) {
+		set, err := r.m.scan()
+		return err == nil && len(set) == 0, err
+	})
+	if err == nil {
+		removeMacCall(r.files)
+	}
+	return err
+}
+
 // macSupport reads the macOS version and tests the mechanism.
 func macSupport(ctx context.Context, b *MacOSSandboxExec) (version, reason string) {
 	version, err := unix.Sysctl("kern.osproductversion")
