@@ -573,3 +573,32 @@ func TestApplyConcurrentCreateAtTempStageDetectedAsConflict(t *testing.T) {
 		t.Fatalf("temporary file left: %v", ents)
 	}
 }
+
+// A file edited in place (same inode, new content) after classification and
+// before its temporary file is written is caught by the re-verification before
+// the rename: it is reported conflict and the edit is kept.
+func TestApplyEditAfterClassificationDetectedAsConflict(t *testing.T) {
+	store := newApplyStore(t)
+	ws, id := applyFixture(t, store, applyEdit{"a", "base a", "new a"}, applyEdit{"b", "base b", "new b"})
+	restore := journal.SetApplyHook(func(stage, path string) error {
+		if stage == "write" && path == "b" {
+			return os.WriteFile(filepath.Join(ws, "b"), []byte("edited in place"), 0o644)
+		}
+		return nil
+	})
+	res, err := store.ApplyChangeSet(ws, id, false)
+	restore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := outcomes(res.Paths)
+	if res.State != journal.ChangeSetConflict || o["a"] != "applied" || o["b"] != "conflict" {
+		t.Fatalf("result = %+v", res)
+	}
+	if readFile(t, filepath.Join(ws, "a")) != "new a" || readFile(t, filepath.Join(ws, "b")) != "edited in place" {
+		t.Fatal("the edit was overwritten or the other path not written")
+	}
+	if ents, _ := os.ReadDir(ws); len(ents) != 2 {
+		t.Fatalf("temporary file left: %v", ents)
+	}
+}
