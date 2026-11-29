@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/wire"
@@ -138,4 +139,98 @@ func fitReviewsPage(id string, items []json.RawMessage, itemCursors []string, ne
 	}
 	cursor := itemCursors[lo-1]
 	return &wire.ReviewsReply{Items: items[:lo], NextCursor: &cursor}, nil
+}
+
+// deliberationMaxLimit bounds one deliberation page.
+const deliberationMaxLimit = 100
+
+// buildDeliberation answers a deliberation request from the journal: a
+// deliberate turn's proposals, critiques and dispositions, as many as encode
+// in one frame.
+func buildDeliberation(store *journal.Store, id string, turnID string, cursor *string, limit *int) (*wire.DeliberationReply, error) {
+	if _, err := store.GetTurn(turnID); err != nil {
+		return nil, err
+	}
+	cursorStr := ""
+	if cursor != nil {
+		cursorStr = *cursor
+	}
+	pageLimit := deliberationMaxLimit
+	if limit != nil {
+		if *limit < 1 {
+			return nil, &wire.Error{Code: wire.ErrorCodeBadRequest}
+		}
+		pageLimit = min(*limit, deliberationMaxLimit)
+	}
+	items, next, err := store.DeliberationItems(turnID, cursorStr, pageLimit)
+	if err != nil {
+		if cursorStr != "" && strings.Contains(err.Error(), "invalid deliberation cursor") {
+			return nil, &wire.Error{Code: wire.ErrorCodeBadRequest}
+		}
+		return nil, err
+	}
+	out := make([]wire.DeliberationItem, len(items))
+	for i, it := range items {
+		out[i] = wire.DeliberationItem{
+			Phase:       it.Phase(),
+			Participant: it.Participant,
+			AttemptID:   it.AttemptID,
+			Label:       it.Label,
+			Content: wire.ContentReference{
+				Ref:     wire.ContentRef(it.ContentSHA256),
+				SHA256:  it.ContentSHA256,
+				ByteLen: it.ContentByteLen,
+			},
+		}
+		if it.Kind == journal.DeliberationDisposition {
+			round, cand := it.Round, it.CandidateID
+			out[i].Round, out[i].CandidateID = &round, &cand
+		}
+	}
+	reply := &wire.DeliberationReply{Items: out}
+	if next != "" {
+		reply.NextCursor = &next
+	}
+	if replyFits(id, reply) {
+		return reply, nil
+	}
+	// A page that does not fit is cut at the longest prefix that does, and
+	// resumes through the journal's cursor for the item before the cut.
+	lo, hi := 0, len(out)-1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if fits, err := deliberationPrefixFits(store, id, turnID, cursorStr, out, mid); err != nil {
+			return nil, err
+		} else if fits {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	if lo == 0 {
+		return nil, errReplyTooLarge
+	}
+	c, err := deliberationCursor(store, turnID, cursorStr, lo)
+	if err != nil {
+		return nil, err
+	}
+	return &wire.DeliberationReply{Items: out[:lo], NextCursor: &c}, nil
+}
+
+func deliberationPrefixFits(store *journal.Store, id, turnID, cursor string, out []wire.DeliberationItem, n int) (bool, error) {
+	c, err := deliberationCursor(store, turnID, cursor, n)
+	if err != nil {
+		return false, err
+	}
+	return replyFits(id, &wire.DeliberationReply{Items: out[:n], NextCursor: &c}), nil
+}
+
+// deliberationCursor is the cursor that resumes after the n-th item of the
+// page that starts at cursor: the next cursor of a page of n items.
+func deliberationCursor(store *journal.Store, turnID, cursor string, n int) (string, error) {
+	_, next, err := store.DeliberationItems(turnID, cursor, n)
+	if err != nil {
+		return "", err
+	}
+	return next, nil
 }
