@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,5 +138,94 @@ func TestFilesPaginationCursor(t *testing.T) {
 	}
 	if !reply.Truncated {
 		t.Fatal("expected truncated to be true")
+	}
+}
+
+func TestAllFilesPagedLimitValidation(t *testing.T) {
+	server := startTestServer(t, helloThen(func(frame wire.Frame, w *wire.Writer) bool {
+		return true
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client, err := Dial(ctx, server.addr, "test-client", "1.0")
+	if err != nil {
+		t.Fatalf("Dial failed: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// Test limit 0 - should be rejected
+	_, err = client.AllFilesPaged(ctx, "/tmp/workspace", "", 0)
+	if err == nil {
+		t.Fatal("expected error for limit 0")
+	}
+
+	// Test limit > MaxFilesLimit - should be rejected
+	_, err = client.AllFilesPaged(ctx, "/tmp/workspace", "", 201)
+	if err == nil {
+		t.Fatal("expected error for limit > 200")
+	}
+
+	// Test limit 1 - should be accepted (not make a request since server doesn't respond)
+	// We expect a network error or timeout, not a validation error
+	_, err = client.AllFilesPaged(ctx, "/tmp/workspace", "", 1)
+	if err == nil || strings.Contains(err.Error(), "must be between") {
+		t.Fatalf("unexpected error for valid limit: %v", err)
+	}
+}
+
+func TestAllFilesPagedRepeatedCursorGuard(t *testing.T) {
+	callCount := 0
+	server := startTestServer(t, helloThen(func(frame wire.Frame, w *wire.Writer) bool {
+		if frame.Type != wire.RequestFiles {
+			return true
+		}
+
+		callCount++
+
+		// First call: return one file with a cursor
+		if callCount == 1 {
+			cursor := ptrString("same-cursor")
+			reply := wire.FilesReply{
+				Entries:    []wire.FileEntry{{Path: "file1.txt", Size: 100}},
+				NextCursor: cursor,
+				Truncated:  false,
+			}
+			replyBody, _ := wire.NewReply(frame.ID, reply)
+			_ = w.Write(replyBody)
+			return true
+		}
+
+		// Second call: return the same cursor again (server bug/misbehavior)
+		cursor := ptrString("same-cursor")
+		reply := wire.FilesReply{
+			Entries:    []wire.FileEntry{{Path: "file2.txt", Size: 200}},
+			NextCursor: cursor,
+			Truncated:  false,
+		}
+		replyBody, _ := wire.NewReply(frame.ID, reply)
+		_ = w.Write(replyBody)
+		return true
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client, err := Dial(ctx, server.addr, "test-client", "1.0")
+	if err != nil {
+		t.Fatalf("Dial failed: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	// AllFilesPaged should detect and reject the repeated cursor
+	_, err = client.AllFilesPaged(ctx, "/tmp/workspace", "", 100)
+	if err == nil {
+		t.Fatal("expected error for repeated cursor")
+	}
+	if !strings.Contains(err.Error(), "repeated cursor") {
+		t.Errorf("expected 'repeated cursor' error, got: %v", err)
 	}
 }
