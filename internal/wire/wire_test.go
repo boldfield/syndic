@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -380,6 +381,11 @@ func TestEventKindsConstant(t *testing.T) {
 		"apply_finished",
 		"apply_recovered",
 		"change_set_discarded",
+		"referee_read",
+		"exec_call",
+		"exec_result",
+		"exec_abandoned",
+		"exec_containment_unverified",
 	}
 
 	// Check exact set match
@@ -1806,5 +1812,14 @@ func TestEvidenceAndChangeSetJSONShape(t *testing.T) {
 	}
 	if b, _ := json.Marshal(TurnReply{}); strings.Contains(string(b), "change_set") {
 		t.Errorf("empty turn reply carries a change set: %s", b)
+	}
+}
+
+// Command evidence kinds are returned by an evidence request.
+func TestEvidenceKindsIncludeCommands(t *testing.T) {
+	for _, k := range []string{EventKindRefereeRead, EventKindExecCall, EventKindExecResult, EventKindExecAbandoned, EventKindExecContainmentUnverified} {
+		if !slices.Contains(EvidenceEventKinds, k) {
+			t.Errorf("evidence kinds lack %q", k)
+		}
 	}
 }
