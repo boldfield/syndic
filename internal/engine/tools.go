@@ -416,7 +416,7 @@ var fileGroups = map[string]bool{tools.GroupRead: true, tools.GroupWrite: true}
 // remaining under its bound; limited reports that case, and the caller then
 // sends the statement in their place. e.mu is held.
 func (e *Engine) authorToolDefs(t *openTurn) (defs []transport.Tool, limited bool, err error) {
-	return e.roleToolDefs(t, t.eff.Preset.Tools, t.author, e.authorCallsRemaining(t))
+	return e.roleToolDefs(t, t.eff.Preset.Tools, t.author, e.authorCallsRemaining(t), true)
 }
 
 // reviewerToolDefs returns the definitions a dispatch of reviewer id offers:
@@ -425,18 +425,19 @@ func (e *Engine) authorToolDefs(t *openTurn) (defs []transport.Tool, limited boo
 // this round; limited reports that case, and the caller then sends the
 // statement in their place. e.mu is held.
 func (e *Engine) reviewerToolDefs(t *openTurn, id string) (defs []transport.Tool, limited bool, err error) {
-	return e.roleToolDefs(t, t.eff.Preset.ReviewerTools, id, e.reviewerCallsRemaining(t, id))
+	return e.roleToolDefs(t, t.eff.Preset.ReviewerTools, id, e.reviewerCallsRemaining(t, id), false)
 }
 
 // roleToolDefs is the definitions of the executable groups among groups that
 // caller may be offered, or none with limited set when remaining is spent.
+// authorSet is true for the author's tools, the only set that offers effects.
 // The file groups need a workspace. The web group needs a usable
 // referee for the caller's endpoint, whoever
 // the caller is: the design gives the group to the author through tools and
 // to every required reviewer through reviewer_tools, and the web effects
 // ask the caller's own referee (webSearchEffect,
 // webFetchEffect).
-func (e *Engine) roleToolDefs(t *openTurn, groups []string, caller string, remaining int) (defs []transport.Tool, limited bool, err error) {
+func (e *Engine) roleToolDefs(t *openTurn, groups []string, caller string, remaining int, authorSet bool) (defs []transport.Tool, limited bool, err error) {
 	var offered []string
 	for _, g := range groups {
 		switch {
@@ -453,8 +454,11 @@ func (e *Engine) roleToolDefs(t *openTurn, groups []string, caller string, remai
 		return nil, false, err
 	}
 	// unstage_effect follows the engine's own tools, after bash.
-	effectDefs := e.mcpEffectDefs(t, caller)
-	mcpDefs = append(effectDefs, mcpDefs...)
+	// Only the author's own set carries it: a proposal or critique by the
+	// integrator is a reviewer-set request and never offers an effect tool.
+	if authorSet {
+		mcpDefs = append(e.mcpEffectDefs(t, caller), mcpDefs...)
+	}
 	if len(offered) == 0 && len(mcpDefs) == 0 {
 		return nil, false, nil
 	}
