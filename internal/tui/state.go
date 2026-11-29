@@ -603,7 +603,8 @@ func apply(s State, f wire.Frame) State {
 		}
 
 	case wire.EventKindToolCallAccepted, wire.EventKindToolResult, wire.EventKindWebRefereeDecision,
-		wire.EventKindRefereeDecision, wire.EventKindVerdictEvidence:
+		wire.EventKindRefereeDecision, wire.EventKindVerdictEvidence, wire.EventKindExecResult,
+		wire.EventKindExecAbandoned, wire.EventKindExecContainmentUnverified:
 		s = applyEvidence(s, "", f.Seq, f.Kind, f.Body)
 
 	case wire.EventKindCapacity, wire.EventKindVerdictsDelivered:
