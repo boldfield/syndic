@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/boldfield/syndic/internal/tools"
 	"io"
 	"net"
 	"net/http"
@@ -396,5 +397,33 @@ func TestEnvAndUnixSocket(t *testing.T) {
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil || resp.StatusCode != 407 {
 		t.Fatalf("%v %v", resp, err)
+	}
+}
+
+// A command's own traffic is not inspected: a request whose path carries a
+// long run of bytes a command printed is relayed like any other.
+func TestPlainHTTPCarryingCommandOutputNotInspected(t *testing.T) {
+	e := newEnv(t)
+	c, err := net.Dial("tcp", e.p.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	out := "0123456789abcdef0123456789abcdef"
+	// The same bytes in the turn's canary make a web call refuse; the proxy
+	// has no such check and relays them.
+	s := tools.NewURLScreener(10)
+	s.AddBytes(tools.RouteSnapshotRead, []byte(out))
+	if v := s.Screen("https://api.example.com/" + out); v.Allowed {
+		t.Fatalf("the canary did not refuse the bytes: %+v", v)
+	}
+	_, _ = fmt.Fprintf(c, "GET http://api.example.com/%s HTTP/1.1\r\nHost: api.example.com\r\n%s\r\n", out, auth(e.p.Credential()))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(b) != "ok" {
+		t.Fatalf("%d %q", resp.StatusCode, b)
 	}
 }

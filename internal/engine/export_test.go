@@ -228,3 +228,9 @@ func (e *Engine) ProjectBudgetAttached(preset, input string, maxRounds, attBytes
 
 // RemoveCallArea removes a call's directory as the engine does.
 var RemoveCallArea = removeCallArea
+
+// SetExecBeforeExposeHook installs a hook that runs as a bash call's output
+// is about to join the turn's canary. Call it before the first request.
+func (e *Engine) SetExecBeforeExposeHook(f func()) {
+	e.execBeforeExpose = f
+}
