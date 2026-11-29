@@ -14,6 +14,7 @@ import (
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
@@ -25,9 +26,10 @@ type openTurn struct {
 	mode            string
 	author          string
 	input           string
-	history         *history.Document // frozen at submit; no turns when none
-	contextHash     string            // hash of the frozen history; empty when none
-	attachmentBytes int               // length of the attachment block every request carries; zero for none
+	history         *history.Document   // frozen at submit; no turns when none
+	contextHash     string              // hash of the frozen history; empty when none
+	attachmentBytes int                 // length of the attachment block every request carries; zero for none
+	attachments     []prompt.Attachment // the stored attachments, ascending by path; every request of the turn carries them
 	eff             config.Effective
 	attemptDeadline time.Duration
 	turnDeadline    time.Time
@@ -374,6 +376,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		screener                               *tools.URLScreener
 		rec                                    budgetRecord
 		attachments                            []journal.AttachmentContent
+		stored                                 []prompt.Attachment
 	)
 	// The attachment policy needs only the roster, so it runs before the
 	// transaction and before any file is opened.
@@ -487,6 +490,18 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		if err != nil {
 			return err
 		}
+		// Every request of the turn is built from the stored content, never
+		// from the live file again. Read inside the transaction so a failure
+		// rolls the turn back instead of stranding a submitted turn.
+		if len(attachments) > 0 {
+			recs, err := tx.TurnAttachments(turnID)
+			if err != nil {
+				return fmt.Errorf("stored attachments: %w", err)
+			}
+			for _, a := range recs {
+				stored = append(stored, prompt.Attachment{Path: a.Path, Content: a.Content})
+			}
+		}
 		if mcpPinHash != "" {
 			if err := tx.SetTurnMCPPinFile(turnID, mcpPinHash); err != nil {
 				return err
@@ -522,6 +537,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		history:         doc,
 		contextHash:     contextHash,
 		attachmentBytes: attachmentBlockBytes(attachments),
+		attachments:     stored,
 		eff:             eff,
 		attemptDeadline: attempt,
 		turnDeadline:    turnDeadline,

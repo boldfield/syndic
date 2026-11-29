@@ -96,6 +96,9 @@ type ReviewInput struct {
 	// non-empty and adds no block when empty.
 	Diffs          string
 	AuthorEvidence string
+	// Attachments are the turn's stored attachments; the request carries them
+	// after the input, in ascending byte order of path.
+	Attachments []Attachment
 }
 
 // reviewerPacketNote is appended to a reviewer system message when a change
@@ -171,6 +174,14 @@ func Reviewer(in ReviewInput) ([]transport.Message, error) {
 	delimBeginCand := fmt.Sprintf("===== %s BEGIN CANDIDATE =====", in.Delimiter)
 	delimEndCand := fmt.Sprintf("===== %s END CANDIDATE =====", in.Delimiter)
 
+	attBlock, err := checkedAttachmentBlock(in.Attachments, in.Delimiter)
+	if err != nil {
+		return nil, err
+	}
+	if attBlock != "" {
+		attBlock = AttachmentSeparator + attBlock
+	}
+
 	systemContent := reviewerSystem(in.AttemptID, in.CandidateHash)
 
 	var historyBlock string
@@ -193,11 +204,11 @@ func Reviewer(in ReviewInput) ([]transport.Message, error) {
 
 	userContent := fmt.Sprintf(`%s
 %s
-%s
+%s%s
 
 %s%s
 %s
-%s`, delimBeginReq, in.Request, delimEndReq, historyBlock, delimBeginCand, in.Candidate, delimEndCand)
+%s`, delimBeginReq, in.Request, delimEndReq, attBlock, historyBlock, delimBeginCand, in.Candidate, delimEndCand)
 	if packet != "" {
 		userContent += "\n\n" + strings.TrimSuffix(packet, "\n\n")
 	}
@@ -348,6 +359,8 @@ type AuthorRevisionInput struct {
 	Delimiter         string
 	// HistoryDoc is the canonical history document (required).
 	HistoryDoc *history.Document
+	// Attachments are the turn's stored attachments, carried after the input.
+	Attachments []Attachment
 }
 
 // citedResultIDs returns, in sorted order, the ids from known that a reviewer's
@@ -447,6 +460,15 @@ func AuthorRevision(in AuthorRevisionInput) ([]transport.Message, error) {
 		}
 	}
 
+	attBlock, err := checkedAttachmentBlock(in.Attachments, in.Delimiter)
+	if err != nil {
+		return nil, err
+	}
+	inputContent := in.Input
+	if attBlock != "" {
+		inputContent += AttachmentSeparator + attBlock
+	}
+
 	// Select cited results first; only those are collision-checked and rendered.
 	cited := make([][]string, len(in.ReviewerFeedback))
 	for i, feedback := range in.ReviewerFeedback {
@@ -477,7 +499,7 @@ func AuthorRevision(in AuthorRevisionInput) ([]transport.Message, error) {
 	// Add original input as a user message (unfenced)
 	messages = append(messages, transport.Message{
 		Role:    "user",
-		Content: in.Input,
+		Content: inputContent,
 	})
 
 	// Add previous candidate as an assistant message
@@ -530,6 +552,8 @@ type ReviewerRevisionInput struct {
 	// Diffs and AuthorEvidence are as in ReviewInput.
 	Diffs          string
 	AuthorEvidence string
+	// Attachments are as in ReviewInput.
+	Attachments []Attachment
 }
 
 // reviewerRevisionSystem builds the system message for a reviewer revision prompt.
@@ -589,7 +613,15 @@ func ReviewerRevision(in ReviewerRevisionInput) ([]transport.Message, error) {
 	var userContent strings.Builder
 	userContent.WriteString(delimBeginReq + "\n")
 	userContent.WriteString(in.Request + "\n")
-	userContent.WriteString(delimEndReq + "\n\n")
+	userContent.WriteString(delimEndReq)
+	attBlock, err := checkedAttachmentBlock(in.Attachments, in.Delimiter)
+	if err != nil {
+		return nil, err
+	}
+	if attBlock != "" {
+		userContent.WriteString(AttachmentSeparator + attBlock)
+	}
+	userContent.WriteString("\n\n")
 
 	// Render history using canonical document with collision checking
 	histBytes := in.HistoryDoc.Bytes()

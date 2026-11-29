@@ -12,13 +12,18 @@ import (
 // fences, the path labels and the content, as prompt.RenderAttachments
 // renders them with a delimiter of the stand-in length. It is zero for a turn
 // without attachments. Nothing is truncated or left out; a block that does
-// not fit makes the request not fit.
+// not fit makes the request not fit. The separator that precedes the block in
+// each request is counted with it.
 func attachmentBlockBytes(atts []journal.AttachmentContent) int {
 	sizes := make([]prompt.AttachmentSize, len(atts))
 	for i, a := range atts {
 		sizes[i] = prompt.AttachmentSize{Path: a.Path, ByteLen: len(a.Content)}
 	}
-	return prompt.AttachmentBlockLen(sizes, len(standInToken))
+	n := prompt.AttachmentBlockLen(sizes, len(standInToken))
+	if n == 0 {
+		return 0
+	}
+	return n + len(prompt.AttachmentSeparator)
 }
 
 // admissionPlus is admission for a request that also carries an attachment

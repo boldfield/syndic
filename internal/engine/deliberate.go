@@ -82,11 +82,14 @@ func (e *Engine) dispatchProposer(t *openTurn, id string) (transport.CompleteReq
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.ProposerMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
-	msgs := prompt.Proposal(t.history, t.input)
+	msgs, err := prompt.AppendAttachments(prompt.Proposal(t.history, t.input), t.input, t.attachments, e.rand)
+	if err != nil {
+		return transport.CompleteRequest{}, err
+	}
 
 	var req transport.CompleteRequest
 	var attemptID string
-	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		turn, err := tx.GetTurn(t.id)
 		if err != nil {
 			return err
@@ -324,6 +327,9 @@ func (e *Engine) dispatchCritic(t *openTurn, i int) (transport.CompleteRequest, 
 	deadline := e.attemptDeadline(t)
 	msgs, err := prompt.Critique(t.history, t.input, t.proposals, i, e.rand)
 	if err != nil {
+		return transport.CompleteRequest{}, err
+	}
+	if msgs, err = prompt.AppendAttachments(msgs, t.input, t.attachments, e.rand); err != nil {
 		return transport.CompleteRequest{}, err
 	}
 
