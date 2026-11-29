@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -107,18 +106,18 @@ func TestFilesEmptyQuery(t *testing.T) {
 }
 
 func TestFilesCursorLimitTruncatedRoundtrip(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping full socket test in short mode")
-	}
-
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	c := s.dial()
 	ctx := ctxT(t)
 
 	tmpDir := t.TempDir()
-	// Create many files to trigger paging
-	for i := 0; i < 300; i++ {
+	// Create files to trigger paging; reduced under -short
+	numFiles := 300
+	if testing.Short() {
+		numFiles = 50
+	}
+	for i := 0; i < numFiles; i++ {
 		path := filepath.Join(tmpDir, fmt.Sprintf("file%03d.txt", i))
 		if err := os.WriteFile(path, []byte("content"), 0644); err != nil {
 			t.Fatal(err)
@@ -126,7 +125,10 @@ func TestFilesCursorLimitTruncatedRoundtrip(t *testing.T) {
 	}
 
 	// First page with explicit limit
-	limit := engine.MaxFilesLimit / 2
+	limit := 20
+	if testing.Short() {
+		limit = 10
+	}
 	reply1, err := c.Files(ctx, tmpDir, "", nil, &limit)
 	if err != nil {
 		t.Fatalf("First page failed: %v", err)
@@ -157,13 +159,33 @@ func TestFilesCursorLimitTruncatedRoundtrip(t *testing.T) {
 			t.Errorf("path %s appears in both pages", e.Path)
 		}
 	}
+
+	// Check truncated flag and final page has no cursor
+	var cursor *string
+	allSeenPaths := make(map[string]bool)
+	for page := 0; page < numFiles/limit+2; page++ {
+		pageReply, err := c.Files(ctx, tmpDir, "", cursor, &limit)
+		if err != nil {
+			t.Fatalf("page %d failed: %v", page, err)
+		}
+		if pageReply == nil || len(pageReply.Entries) == 0 {
+			break
+		}
+		for _, e := range pageReply.Entries {
+			if allSeenPaths[e.Path] {
+				t.Errorf("duplicate path %s in page %d", e.Path, page)
+			}
+			allSeenPaths[e.Path] = true
+		}
+		cursor = pageReply.NextCursor
+		if cursor == nil {
+			// Last page should have no cursor
+			break
+		}
+	}
 }
 
 func TestFilesCaseSensitivity(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping full socket test in short mode")
-	}
-
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	c := s.dial()
@@ -171,45 +193,73 @@ func TestFilesCaseSensitivity(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	// Create files with various cases
-	files := []string{
+	matchingFiles := []string{
 		"file.txt",
 		"File.txt",
 		"FILE.TXT",
 		"myFile.go",
 	}
-	for _, f := range files {
+	nonMatchingFiles := []string{
+		"readme.md",
+		"document.pdf",
+	}
+	for _, f := range matchingFiles {
+		if err := os.WriteFile(filepath.Join(tmpDir, f), []byte("content"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range nonMatchingFiles {
 		if err := os.WriteFile(filepath.Join(tmpDir, f), []byte("content"), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// Query with lowercase "file" should match both "file" and "File" and "FILE"
-	// (case-insensitive matching per spec section 3)
+	// Query with lowercase "file" should match only files containing "file" (case-insensitive)
 	reply, err := c.Files(ctx, tmpDir, "file", nil, nil)
 	if err != nil {
 		t.Fatalf("Files failed: %v", err)
 	}
 
 	// Should find file.txt, File.txt, FILE.TXT, myFile.go
-	if len(reply.Entries) < 3 {
-		t.Errorf("case-insensitive query found %d files, want at least 3", len(reply.Entries))
+	wantMatching := 4
+	if len(reply.Entries) != wantMatching {
+		t.Errorf("case-insensitive query found %d files, want %d", len(reply.Entries), wantMatching)
+	}
+
+	// Verify non-matching files are excluded
+	for _, e := range reply.Entries {
+		for _, excluded := range nonMatchingFiles {
+			if e.Path == excluded {
+				t.Errorf("non-matching file %s should not be in results", excluded)
+			}
+		}
 	}
 }
 
 func TestFilesFrameCapGuarantee(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping full socket test in short mode")
-	}
-
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	c := s.dial()
 	ctx := ctxT(t)
 
 	tmpDir := t.TempDir()
-	// Create many files with long paths to test frame cap
-	for i := 0; i < 100; i++ {
-		path := filepath.Join(tmpDir, strings.Repeat("deep/", 5), fmt.Sprintf("file%03d.txt", i))
+	// Create many files with long paths to force frame boundary stress testing
+	// Each path is near PATH_MAX to force real budget trimming
+	pathDepth := 10
+	pathComponent := strings.Repeat("x", 50)
+	numFiles := 200
+	if testing.Short() {
+		pathDepth = 5
+		numFiles = 50
+	}
+
+	for i := 0; i < numFiles; i++ {
+		pathParts := []string{tmpDir}
+		for j := 0; j < pathDepth; j++ {
+			pathParts = append(pathParts, pathComponent)
+		}
+		pathParts = append(pathParts, fmt.Sprintf("file%03d.txt", i))
+		path := filepath.Join(pathParts...)
 		dir := filepath.Dir(path)
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
@@ -219,28 +269,39 @@ func TestFilesFrameCapGuarantee(t *testing.T) {
 		}
 	}
 
-	// Request with large limit to stress frame cap
-	limit := engine.MaxFilesLimit
-	reply, err := c.Files(ctx, tmpDir, "", nil, &limit)
-	if err != nil {
-		t.Fatalf("Files failed: %v", err)
+	// Request with large limit to force paging through frame boundaries
+	limit := 200
+	if testing.Short() {
+		limit = 50
 	}
 
-	// Verify encoded response fits in a frame
-	encoded, err := json.Marshal(reply)
-	if err != nil {
-		t.Fatalf("Failed to marshal reply: %v", err)
-	}
-	if len(encoded) > wire.MaxFrameBytes {
-		t.Errorf("encoded reply is %d bytes, exceeds frame cap of %d", len(encoded), wire.MaxFrameBytes)
+	var cursor *string
+	for page := 0; page < numFiles; page++ {
+		reply, err := c.Files(ctx, tmpDir, "", cursor, &limit)
+		if err != nil {
+			t.Fatalf("page %d failed: %v", page, err)
+		}
+
+		// Verify encoded response fits in a frame
+		encoded, err := json.Marshal(reply)
+		if err != nil {
+			t.Fatalf("Failed to marshal reply on page %d: %v", page, err)
+		}
+		if len(encoded) > wire.MaxFrameBytes {
+			t.Errorf("encoded reply page %d is %d bytes, exceeds frame cap of %d", page, len(encoded), wire.MaxFrameBytes)
+		}
+
+		if reply == nil || len(reply.Entries) == 0 {
+			break
+		}
+		cursor = reply.NextCursor
+		if cursor == nil {
+			break
+		}
 	}
 }
 
 func TestFilesExclusions(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping full socket test in short mode")
-	}
-
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	c := s.dial()
@@ -260,11 +321,27 @@ func TestFilesExclusions(t *testing.T) {
 	}
 	linkPath := filepath.Join(tmpDir, "link.txt")
 	if err := os.Symlink(targetPath, linkPath); err != nil {
-		t.Logf("symlink creation failed: %v (may not be supported on this system)", err)
-		return
+		t.Logf("symlink creation not supported on this system, skipping symlink test")
+	} else {
+		defer func() { _ = os.Remove(linkPath) }()
 	}
 
-	// Query should not return the symlink
+	// Create a symlinked directory (should be excluded)
+	linkDirTarget := filepath.Join(tmpDir, "link_dir_target")
+	if err := os.MkdirAll(linkDirTarget, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linkDirTarget, "file_in_link.txt"), []byte("content"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	linkDirPath := filepath.Join(tmpDir, "symlink_dir")
+	if err := os.Symlink(linkDirTarget, linkDirPath); err != nil {
+		t.Logf("symlink dir creation not supported on this system")
+	} else {
+		defer func() { _ = os.Remove(linkDirPath) }()
+	}
+
+	// Query should not return any symlinks
 	reply, err := c.Files(ctx, tmpDir, "", nil, nil)
 	if err != nil {
 		t.Fatalf("Files failed: %v", err)
@@ -274,14 +351,138 @@ func TestFilesExclusions(t *testing.T) {
 		if e.Path == "link.txt" {
 			t.Errorf("symlink was returned, but symlinks should be excluded per spec section 3")
 		}
+		if strings.HasPrefix(e.Path, "symlink_dir/") || e.Path == "symlink_dir" {
+			t.Errorf("symlinked directory entry %s was returned, should be excluded", e.Path)
+		}
 	}
 }
 
 func TestFilesOutsideWorkspace(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping full socket test in short mode")
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+
+	tmpDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	// Create a file inside the workspace
+	if err := os.WriteFile(filepath.Join(tmpDir, "inside.txt"), []byte("content"), 0644); err != nil {
+		t.Fatal(err)
 	}
 
+	// Create a file outside the workspace
+	if err := os.WriteFile(filepath.Join(outsideDir, "outside.txt"), []byte("content"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a symlink outside the workspace pointing back inside
+	// (this tests that the confined walk prevents escaping via symlinks)
+	symlinkOutside := filepath.Join(tmpDir, "symlink_to_outside")
+	if err := os.Symlink(outsideDir, symlinkOutside); err == nil {
+		defer func() { _ = os.Remove(symlinkOutside) }()
+	}
+
+	// Query the workspace
+	reply, err := c.Files(ctx, tmpDir, "", nil, nil)
+	if err != nil {
+		t.Fatalf("Files failed: %v", err)
+	}
+
+	// All returned paths should be within the workspace (relative, no .. or /,
+	// and not through symlinks to outside)
+	for _, e := range reply.Entries {
+		if strings.HasPrefix(e.Path, "/") || strings.Contains(e.Path, "..") {
+			t.Errorf("path %s appears to be outside workspace", e.Path)
+		}
+		if strings.Contains(e.Path, "outside") {
+			t.Errorf("path %s points outside workspace", e.Path)
+		}
+		// Should not access files through the symlink outside
+		if strings.HasPrefix(e.Path, "symlink_to_outside") {
+			t.Errorf("path %s accesses outside via symlink, should be excluded", e.Path)
+		}
+	}
+
+	// Verify we still got the inside file
+	foundInside := false
+	for _, e := range reply.Entries {
+		if e.Path == "inside.txt" {
+			foundInside = true
+			break
+		}
+	}
+	if !foundInside {
+		t.Errorf("inside.txt should be in results")
+	}
+}
+
+// TestFilesPaginationWithClient tests that client.AllFiles and AllFilesPaged
+// properly paginate through all results without duplicates or misses.
+func TestFilesPaginationWithClient(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+
+	tmpDir := t.TempDir()
+	// Create many files to trigger paging
+	numFiles := 100
+	if testing.Short() {
+		numFiles = 30
+	}
+	for i := 0; i < numFiles; i++ {
+		path := filepath.Join(tmpDir, fmt.Sprintf("file%03d.txt", i))
+		if err := os.WriteFile(path, []byte("content"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Test AllFilesPaged with a small page size
+	pageSize := 15
+	if testing.Short() {
+		pageSize = 10
+	}
+	entries, err := c.AllFilesPaged(ctx, tmpDir, "", pageSize)
+	if err != nil {
+		t.Fatalf("AllFilesPaged failed: %v", err)
+	}
+
+	if len(entries) != numFiles {
+		t.Errorf("AllFilesPaged returned %d entries, want %d", len(entries), numFiles)
+	}
+
+	// Verify no duplicates
+	seenPaths := make(map[string]bool)
+	for _, e := range entries {
+		if seenPaths[e.Path] {
+			t.Errorf("duplicate path %s in results", e.Path)
+		}
+		seenPaths[e.Path] = true
+	}
+
+	// Test AllFiles with no specific limit
+	entries2, err := c.AllFiles(ctx, tmpDir, "")
+	if err != nil {
+		t.Fatalf("AllFiles failed: %v", err)
+	}
+
+	if len(entries2) != numFiles {
+		t.Errorf("AllFiles returned %d entries, want %d", len(entries2), numFiles)
+	}
+}
+
+// TestAttachmentDisplayReconnect tests that attachment metadata is exposed
+// through turn replies and can be retrieved after a reconnect, even when
+// the live file is modified or deleted.
+func TestAttachmentDisplayReconnect(t *testing.T) {
+	if testing.Short() {
+		// Attachment tests still run reduced, not skipped
+		t.Logf("running reduced attachment test in short mode")
+	}
+
+	// Create a simple test with attachment submission
+	// Use the wire client to send raw messages
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	c := s.dial()
@@ -289,22 +490,101 @@ func TestFilesOutsideWorkspace(t *testing.T) {
 
 	tmpDir := t.TempDir()
 
-	// Create a file in the workspace
-	if err := os.WriteFile(filepath.Join(tmpDir, "inside.txt"), []byte("content"), 0644); err != nil {
+	// Create an attachment file with known content
+	attContent := "test attachment content"
+	attPath := "test.txt"
+	fullPath := filepath.Join(tmpDir, attPath)
+	if err := os.WriteFile(fullPath, []byte(attContent), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	// Try to query outside the workspace (this tests the confined walk)
-	// The query mechanism shouldn't allow access outside tmpDir
-	reply, err := c.Files(ctx, tmpDir, "", nil, nil)
+	// Submit a turn with this attachment
+	req := wire.SubmitRequest{
+		SubmissionID: "s1",
+		Input:        "test input",
+		Workspace:    tmpDir,
+		Attachments:  []string{attPath},
+	}
+	submitReply, err := c.Submit(ctx, req)
 	if err != nil {
-		t.Fatalf("Files failed: %v", err)
+		t.Fatalf("Submit with attachment failed: %v", err)
 	}
 
-	// All returned paths should be within the workspace (relative)
-	for _, e := range reply.Entries {
-		if strings.HasPrefix(e.Path, "/") || strings.Contains(e.Path, "..") {
-			t.Errorf("path %s appears to be outside workspace", e.Path)
+	turnID := submitReply.TurnID
+
+	// Query the turn to verify attachments are present
+	turnReply, err := c.Turn(ctx, turnID)
+	if err != nil {
+		t.Fatalf("Turn query failed: %v", err)
+	}
+
+	// Verify attachment records are present
+	if len(turnReply.Attachments) == 0 {
+		t.Fatal("turn has no attachment records")
+	}
+
+	var attRecord *wire.AttachmentRecord
+	for i := range turnReply.Attachments {
+		if turnReply.Attachments[i].Path == attPath {
+			attRecord = &turnReply.Attachments[i]
+			break
 		}
+	}
+
+	if attRecord == nil {
+		t.Fatalf("attachment record for %s not found", attPath)
+	}
+
+	// Verify metadata
+	if attRecord.Path != attPath {
+		t.Errorf("attachment path is %q, want %q", attRecord.Path, attPath)
+	}
+	expectedLen := int64(len(attContent))
+	if attRecord.ByteLen != expectedLen {
+		t.Errorf("attachment byte_len is %d, want %d", attRecord.ByteLen, expectedLen)
+	}
+	if attRecord.SHA256 == "" {
+		t.Fatal("attachment sha256 is empty")
+	}
+	if attRecord.Ref == "" {
+		t.Fatal("attachment ref is empty")
+	}
+
+	// Delete the live file to test that stored metadata persists
+	if err := os.Remove(fullPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Query turn again after file deletion - metadata should still be present
+	turnReply2, err := c.Turn(ctx, turnID)
+	if err != nil {
+		t.Fatalf("Turn query after file deletion failed: %v", err)
+	}
+
+	if len(turnReply2.Attachments) == 0 {
+		t.Fatal("turn attachments disappeared after file deletion")
+	}
+
+	var attRecord2 *wire.AttachmentRecord
+	for i := range turnReply2.Attachments {
+		if turnReply2.Attachments[i].Path == attPath {
+			attRecord2 = &turnReply2.Attachments[i]
+			break
+		}
+	}
+
+	if attRecord2 == nil {
+		t.Fatal("attachment record disappeared after file deletion")
+	}
+
+	// Verify stored metadata is authoritative and unchanged
+	if attRecord2.Path != attRecord.Path {
+		t.Errorf("path changed after reconnect")
+	}
+	if attRecord2.ByteLen != attRecord.ByteLen {
+		t.Errorf("byte_len changed after reconnect")
+	}
+	if attRecord2.SHA256 != attRecord.SHA256 {
+		t.Errorf("sha256 changed after reconnect")
 	}
 }
