@@ -1,8 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
 	"math"
 	"net/netip"
 	"net/url"
@@ -423,4 +427,129 @@ func decodings(v string) []string {
 		out = append(out, string(b))
 	}
 	return out
+}
+
+// RuleMCPCanary and RuleMCPShape name the pre-send checks on MCP arguments
+// (v9 delta, section 8).
+const (
+	RuleMCPCanary = "mcp_canary"
+	RuleMCPShape  = "mcp_shape"
+)
+
+// CanarySet is a turn's file-derived corpus: the sixteen-byte windows of every
+// byte sequence added to it. It is a copy, so a set stored with an effect is
+// not changed by what the turn adds later.
+type CanarySet map[[canaryRun]byte]struct{}
+
+// CanarySet returns a copy of the screener's corpus as it stands.
+func (s *URLScreener) CanarySet() CanarySet {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(CanarySet, len(s.corpus))
+	for k := range s.corpus {
+		out[k] = struct{}{}
+	}
+	return out
+}
+
+func (c CanarySet) has(v string) bool {
+	for i := 0; i+canaryRun <= len(v); i++ {
+		if _, ok := c[[canaryRun]byte([]byte(v[i:i+canaryRun]))]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// hasDecoded checks v, every first-level decoding of it (percent, base64 in
+// both alphabets padded and not, hex) and every decoding of those.
+func (c CanarySet) hasDecoded(v string) bool {
+	if c.has(v) {
+		return true
+	}
+	for _, d1 := range mcpDecodings(v) {
+		if c.has(d1) {
+			return true
+		}
+		for _, d2 := range mcpDecodings(d1) {
+			if c.has(d2) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func mcpDecodings(v string) []string {
+	out := decodings(v)
+	if p := percentDecode(v); p != v {
+		out = append(out, p)
+	}
+	return out
+}
+
+// CheckMCPArguments applies the deterministic pre-send checks to the
+// canonical JSON arguments of an MCP call to a server whose file_egress is
+// false (v9 delta, section 8): the canary over every member name, every string
+// value and the concatenation of all string values in document order, each
+// after bounded decoding, and the shape bound maxString on any string value.
+// The caller skips it for a server with file_egress = true. It is a function
+// of the arguments and a stored set, so staging and apply can call it with
+// the set stored with an effect. A refusal never repeats the matched bytes.
+func CheckMCPArguments(args []byte, set CanarySet, maxString int) Verdict {
+	var names, values []string
+	dec := json.NewDecoder(bytes.NewReader(args))
+	// inObject and expectKey have one entry per open container.
+	var inObject, expectKey []bool
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return refuse(RuleMCPShape, "arguments are not readable JSON")
+		}
+		switch t := tok.(type) {
+		case json.Delim:
+			switch t {
+			case '{':
+				inObject = append(inObject, true)
+				expectKey = append(expectKey, true)
+				continue
+			case '[':
+				inObject = append(inObject, false)
+				expectKey = append(expectKey, false)
+				continue
+			default:
+				inObject = inObject[:len(inObject)-1]
+				expectKey = expectKey[:len(expectKey)-1]
+			}
+		case string:
+			if n := len(inObject); n > 0 && inObject[n-1] && expectKey[n-1] {
+				names = append(names, t)
+				expectKey[n-1] = false
+				continue
+			}
+			values = append(values, t)
+		}
+		if n := len(inObject); n > 0 && inObject[n-1] {
+			expectKey[n-1] = true
+		}
+	}
+	if len(set) > 0 {
+		for _, v := range append(append([]string(nil), names...), values...) {
+			if set.hasDecoded(v) {
+				return refuse(RuleMCPCanary, "an argument carries bytes read from a file, an attachment, command output or a result")
+			}
+		}
+		if len(values) > 1 && set.hasDecoded(strings.Join(values, "")) {
+			return refuse(RuleMCPCanary, "the arguments together carry bytes read from a file, an attachment, command output or a result")
+		}
+	}
+	for _, v := range values {
+		if len(v) > maxString {
+			return refuse(RuleMCPShape, fmt.Sprintf("a string value is %d bytes; at most %d are allowed (mcp.max_string_bytes)", len(v), maxString))
+		}
+	}
+	return Verdict{Allowed: true}
 }

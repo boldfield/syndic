@@ -309,6 +309,11 @@ type Participant struct {
 	// MCPOff names each MCP tool a preset gives the participant that was not
 	// offered at the last listing, and why (v9 delta, section 2, "Pins").
 	MCPOff []MCPOff `json:"mcp_off,omitempty"`
+	// MCPFileEgress names each server with file_egress = true that a preset
+	// gives the participant a tool of: the participant is exposed to it, and
+	// the canary and shape checks are skipped for its calls (v9 delta,
+	// section 8).
+	MCPFileEgress []string `json:"mcp_file_egress,omitempty"`
 }
 
 // MCPOff is one MCP tool that is not offered, with the reason.

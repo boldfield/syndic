@@ -398,3 +398,56 @@ func TestScreenAllowsNonSTD3Hostnames(t *testing.T) {
 		t.Error("case variant should share the per-host budget")
 	}
 }
+
+func TestCheckMCPArgumentsCanary(t *testing.T) {
+	s := NewURLScreener(0)
+	secret := "the quick brown fox jumps over"
+	s.AddBytes(RouteSnapshotRead, []byte(secret))
+	set := s.CanarySet()
+	piece := secret[4:24] // 20 bytes
+	b64 := base64.StdEncoding.EncodeToString([]byte(piece))
+	hx := hex.EncodeToString([]byte(piece))
+	nested := base64.RawURLEncoding.EncodeToString([]byte(hx))
+	cases := map[string]string{
+		"string value":    `{"q":"x ` + piece + ` y"}`,
+		"escaped value":   `{"q":"` + strings.ReplaceAll(piece, " ", ` `) + `"}`,
+		"member name":     `{"` + piece + `":1}`,
+		"nested name":     `{"a":{"` + piece + `":1}}`,
+		"base64":          `{"q":"` + b64 + `"}`,
+		"hex":             `{"q":"` + hx + `"}`,
+		"percent":         `{"q":"` + strings.ReplaceAll(piece, " ", "%20") + `"}`,
+		"nested decoding": `{"q":"` + nested + `"}`,
+		"split values":    `{"a":"` + piece[:9] + `","b":["` + piece[9:] + `"]}`,
+	}
+	for name, args := range cases {
+		if v := CheckMCPArguments([]byte(args), set, 2048); v.Allowed || v.Rule != RuleMCPCanary {
+			t.Errorf("%s: verdict %+v, want a canary refusal", name, v)
+		} else if strings.Contains(v.Reason, piece) {
+			t.Errorf("%s: reason repeats the matched bytes", name)
+		}
+	}
+	for name, args := range map[string]string{
+		"short run": `{"q":"` + piece[:15] + `"}`,
+		"unrelated": `{"q":"nothing to see here at all","n":3,"b":true,"z":null}`,
+		"key/value": `{"` + piece[:10] + `":"` + piece[10:] + `"}`, // names are not joined to values
+	} {
+		if v := CheckMCPArguments([]byte(args), set, 2048); !v.Allowed {
+			t.Errorf("%s: refused: %+v", name, v)
+		}
+	}
+	if v := CheckMCPArguments([]byte(cases["string value"]), nil, 2048); !v.Allowed {
+		t.Errorf("empty set refused: %+v", v)
+	}
+}
+
+func TestCheckMCPArgumentsShape(t *testing.T) {
+	long := strings.Repeat("x", 2049)
+	for _, args := range []string{`{"q":"` + long + `"}`, `{"a":[{"b":"` + long + `"}]}`} {
+		if v := CheckMCPArguments([]byte(args), nil, 2048); v.Allowed || v.Rule != RuleMCPShape {
+			t.Errorf("verdict %+v, want a shape refusal", v)
+		}
+	}
+	if v := CheckMCPArguments([]byte(`{"q":"`+long[:2048]+`"}`), nil, 2048); !v.Allowed {
+		t.Errorf("string at the limit refused: %+v", v)
+	}
+}
