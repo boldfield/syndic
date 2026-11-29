@@ -58,3 +58,30 @@ func (r ReviewsReply) DecodeItems() ([]ReviewItem, error) {
 	}
 	return out, nil
 }
+
+// DeliberationRequest asks for one page of a deliberate turn's proposals,
+// critiques and dispositions.
+type DeliberationRequest struct {
+	TurnID string  `json:"turn_id"`
+	Cursor *string `json:"cursor,omitempty"`
+	Limit  *int    `json:"limit,omitempty"`
+}
+
+// DeliberationItem is one proposal, critique or disposition. Phase is
+// propose, critique or integrate (a disposition); Label is the numbered label
+// peers saw and is empty for a disposition, which has Round and CandidateID.
+type DeliberationItem struct {
+	Phase       string           `json:"phase"`
+	Participant string           `json:"participant"`
+	AttemptID   string           `json:"attempt_id"`
+	Label       string           `json:"label"`
+	Round       *int             `json:"round,omitempty"`
+	CandidateID *string          `json:"candidate_id,omitempty"`
+	Content     ContentReference `json:"content"`
+}
+
+// DeliberationReply is one page of deliberation items.
+type DeliberationReply struct {
+	Items      []DeliberationItem `json:"items"`
+	NextCursor *string            `json:"next_cursor,omitempty"`
+}
