@@ -30,6 +30,11 @@ const (
 	supervisorControlFD = 3
 	// supervisorOutputFD is the write end of the command's one pipe.
 	supervisorOutputFD = 4
+	// supervisorLockFD, given when the Spec names a Lock, holds the lock
+	// file's lock for as long as the supervisor runs. The supervisor does
+	// nothing with it but keep it open, close-on-exec: it exits only once
+	// nothing it contains remains, so the lock is free once nothing does.
+	supervisorLockFD = 5
 )
 
 // Container is how a backend contains one command inside the supervisor and
@@ -123,7 +128,7 @@ func (s Supervisor) start(ctx context.Context, l launch, spec Spec) (*supervised
 	if len(spec.Argv) == 0 {
 		return nil, errors.New("sandbox: empty argument vector")
 	}
-	return s.run(ctx, l, supervisorConfig{
+	return s.run(ctx, l, spec.Lock, supervisorConfig{
 		Argv:            spec.Argv,
 		Dir:             spec.ScratchDir,
 		Env:             spec.Env,
@@ -136,7 +141,7 @@ func (s Supervisor) start(ctx context.Context, l launch, spec Spec) (*supervised
 // describes and runs nothing, and returns nil only if the preparation
 // succeeded.
 func (s Supervisor) probe(ctx context.Context, l launch) error {
-	p, err := s.run(ctx, l, supervisorConfig{Probe: true})
+	p, err := s.run(ctx, l, "", supervisorConfig{Probe: true})
 	if err != nil {
 		return err
 	}
@@ -146,8 +151,9 @@ func (s Supervisor) probe(ctx context.Context, l launch) error {
 }
 
 // run starts a supervisor, sends it cfg completed from l, and returns once
-// it reports the start.
-func (s Supervisor) run(ctx context.Context, l launch, cfg supervisorConfig) (*supervisedProcess, error) {
+// it reports the start. When lock is set the supervisor holds the lock on
+// that file from before it starts until it exits.
+func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervisorConfig) (*supervisedProcess, error) {
 	if len(s.Command) == 0 {
 		return nil, errors.New("sandbox: no supervisor command")
 	}
@@ -169,10 +175,23 @@ func (s Supervisor) run(ctx context.Context, l launch, cfg supervisorConfig) (*s
 		_ = childCtl.Close()
 		return nil, err
 	}
+	var lockFile *os.File
+	if lock != "" {
+		if lockFile, err = takeLock(lock); err != nil {
+			_ = ctl.Close()
+			_ = childCtl.Close()
+			_ = pr.Close()
+			_ = pw.Close()
+			return nil, err
+		}
+	}
 	// Standard input, output and error of the supervisor are /dev/null; it
 	// never writes to the command's pipe itself.
 	cmd := exec.Command(s.Command[0], s.Command[1:]...)
 	cmd.ExtraFiles = []*os.File{childCtl, pw} // supervisorControlFD, supervisorOutputFD
+	if lockFile != nil {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, lockFile) // supervisorLockFD
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	// The supervisor treats SIGTERM as the engine's death. The signal is
 	// sent when the thread that started it exits, which a Go program's
@@ -185,6 +204,11 @@ func (s Supervisor) run(ctx context.Context, l launch, cfg supervisorConfig) (*s
 	err = cmd.Start()
 	_ = childCtl.Close()
 	_ = pw.Close()
+	if lockFile != nil {
+		// The supervisor's descriptor shares the open file, and with it the
+		// lock, which therefore lasts until the supervisor exits.
+		_ = lockFile.Close()
+	}
 	if err != nil {
 		_ = ctl.Close()
 		_ = pr.Close()

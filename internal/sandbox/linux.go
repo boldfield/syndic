@@ -244,6 +244,11 @@ func (b *LinuxNamespaces) Start(ctx context.Context, spec Spec) (Process, error)
 	return b.sup.start(ctx, b.launch(plan), spec)
 }
 
+// Recover implements Recoverer.
+func (b *LinuxNamespaces) Recover(ctx context.Context, spec Spec) (Terminable, error) {
+	return b.sup.recoverCall(ctx, spec)
+}
+
 func (b *LinuxNamespaces) launch(plan nsPlan) launch {
 	return launch{
 		container: containNamespaces,
