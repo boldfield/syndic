@@ -1,0 +1,160 @@
+package engine
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+)
+
+// Staging of an author's call to an effect tool (v9 delta, section 5). Nothing
+// is sent to the server: the deterministic checks and the pre-send checks run,
+// no referee runs, and the call is recorded in the turn's effect list, in call
+// order, to run only if the candidate is approved and the human applies it.
+
+// mcpDefaultMaxEffects is mcp.max_effects for a roster with no [mcp] table.
+const mcpDefaultMaxEffects = 8
+
+// stagedEffect is one staged effect: the server and its identity, the tool and
+// its pin from the turn's pin file, and the arguments as canonical JSON with
+// their SHA-256.
+type stagedEffect struct {
+	ID              string
+	Server          string
+	ServerIdentity  string
+	Tool            string
+	Pin             string
+	Arguments       []byte
+	ArgumentsSHA256 string
+}
+
+// mcpMaxEffects is mcp.max_effects. e.mu is held.
+func (e *Engine) mcpMaxEffects() int {
+	if e.roster != nil && e.roster.MCP != nil && e.roster.MCP.MaxEffects != nil {
+		return *e.roster.MCP.MaxEffects
+	}
+	return mcpDefaultMaxEffects
+}
+
+// mcpHasEffectTool reports whether caller holds an effect tool in the turn.
+// e.mu is held.
+func (e *Engine) mcpHasEffectTool(t *openTurn, caller string) bool {
+	if t.mcp == nil {
+		return false
+	}
+	for _, grants := range [][]string{t.eff.Preset.Tools, t.eff.Preset.ReviewerTools} {
+		for _, en := range e.mcpEntries(t, grants, caller) {
+			if t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}].class == config.MCPClassEffect {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mcpEffectDefs is the definition of unstage_effect when the author holds an
+// effect tool, placed after the other engine tools. e.mu is held.
+func (e *Engine) mcpEffectDefs(t *openTurn, caller string) []transport.Tool {
+	if caller != t.author || !e.mcpHasEffectTool(t, caller) {
+		return nil
+	}
+	def, _, ok := tools.Lookup(tools.NameUnstageEffect)
+	if !ok {
+		return nil
+	}
+	return []transport.Tool{def}
+}
+
+// mcpStageResult journals an executed result against the accepted call.
+func (e *Engine) mcpStageResult(call journal.ToolCall, msg string) (tools.Result, error) {
+	body := []byte(msg)
+	if err := e.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.RecordToolResult(call.ID, journal.ToolCallExecuted, body, "")
+		return err
+	}); err != nil {
+		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
+	}
+	return tools.Result{Content: body}, nil
+}
+
+// mcpStageEffect is the effect of a call by the author to the effect tool en.
+func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
+	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+		if hook != nil {
+			hook(t.id, attemptID, call.Name)
+			if err := recheck(); err != nil {
+				return tools.Result{}, err
+			}
+		}
+		if caller != t.author {
+			return e.mcpToolError(call, mcpErrNotOffered, "tool %s of server %s is not offered to you in this turn", en.Tool, en.Server)
+		}
+		chk, refusal := e.mcpDeterministicChecks(t, caller, en, args)
+		if refusal != nil {
+			return e.mcpToolError(call, refusal.code, "%s", refusal.msg)
+		}
+		if chk.offered.identity == "" {
+			return e.mcpToolError(call, mcpErrNoIdentity, "server %s has no recorded identity for this turn", en.Server)
+		}
+		if v := e.mcpPresendCheck(t, chk.cfg, chk.canon); !v.Allowed {
+			return e.mcpToolError(call, mcpErrRefused, "the call was refused by the %s check: %s", v.Rule, v.Reason)
+		}
+		if err := recheck(); err != nil {
+			return tools.Result{}, err
+		}
+		sum := sha256.Sum256(chk.canon)
+		e.mu.Lock()
+		limit := e.mcpMaxEffects()
+		if len(t.effects) >= limit {
+			e.mu.Unlock()
+			return e.mcpToolError(call, mcpErrEffectLimit, "no more effects may be staged: the bound of %d has been reached (mcp.max_effects)", limit)
+		}
+		t.effectSeq++
+		id := fmt.Sprintf("e%d", t.effectSeq)
+		t.effects = append(t.effects, stagedEffect{
+			ID: id, Server: en.Server, ServerIdentity: chk.offered.identity, Tool: en.Tool,
+			Pin: chk.offered.pin, Arguments: chk.canon, ArgumentsSHA256: hex.EncodeToString(sum[:]),
+		})
+		e.mu.Unlock()
+		return e.mcpStageResult(call, fmt.Sprintf("Staged as %s. Nothing was sent: the call will run only if the candidate is approved and the human applies it. To remove it, call %s with effect_id %q.", id, tools.NameUnstageEffect, id))
+	}
+}
+
+// mcpUnstageEffect is the effect of unstage_effect: it removes the staged
+// effect with the given id so that it will not run. Ids are not reused.
+func (e *Engine) mcpUnstageEffect(t *openTurn, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
+	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+		if hook != nil {
+			hook(t.id, attemptID, call.Name)
+			if err := recheck(); err != nil {
+				return tools.Result{}, err
+			}
+		}
+		var in struct {
+			EffectID string `json:"effect_id"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil {
+			return e.mcpToolError(call, tools.ErrCodeBadArguments, "invalid arguments: %v", err)
+		}
+		e.mu.Lock()
+		found := false
+		for i, s := range t.effects {
+			if s.ID == in.EffectID {
+				t.effects = append(t.effects[:i:i], t.effects[i+1:]...)
+				found = true
+				break
+			}
+		}
+		e.mu.Unlock()
+		if !found {
+			return e.mcpToolError(call, mcpErrNoSuchEffect, "no effect %q is staged", in.EffectID)
+		}
+		return e.mcpStageResult(call, fmt.Sprintf("Effect %s is removed and will not run.", in.EffectID))
+	}
+}

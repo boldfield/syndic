@@ -15,38 +15,40 @@ import (
 // pinnedHash is the definitions hash: SHA-256 of testdata/definitions.json.
 // Any change to a name, description, schema or to the encoding changes it.
 // Update it only after verifying that the change is intentional.
-const pinnedHash = "145768635332f92604df7a9005b6ee6c4acf0b833ccdb6f94b91e3b3cabe0c4d"
+const pinnedHash = "0038179ff905ac13e7b4ed99865610f8f5db06c2ca0b9c26d64ef681e484a9cb"
 
 var fixedOrder = []string{
 	NameReadFile, NameListDir, NameSearchFiles,
 	NameWebFetch, NameWebSearch,
 	NameWriteFile, NameEditFile, NameUnstage,
-	NameBash,
+	NameBash, NameUnstageEffect,
 }
 
 // designArguments are the argument names the design fixes for each tool.
 var designArguments = map[string][]string{
-	NameReadFile:    {"path", "offset", "limit"},
-	NameListDir:     {"path"},
-	NameSearchFiles: {"pattern", "path"},
-	NameWebFetch:    {"url"},
-	NameWebSearch:   {"query"},
-	NameWriteFile:   {"path", "content"},
-	NameEditFile:    {"path", "old", "new"},
-	NameUnstage:     {"path"},
-	NameBash:        {"command", "timeout_s"},
+	NameReadFile:      {"path", "offset", "limit"},
+	NameListDir:       {"path"},
+	NameSearchFiles:   {"pattern", "path"},
+	NameWebFetch:      {"url"},
+	NameWebSearch:     {"query"},
+	NameWriteFile:     {"path", "content"},
+	NameEditFile:      {"path", "old", "new"},
+	NameUnstage:       {"path"},
+	NameBash:          {"command", "timeout_s"},
+	NameUnstageEffect: {"effect_id"},
 }
 
 var designGroups = map[string]string{
-	NameReadFile:    GroupRead,
-	NameListDir:     GroupRead,
-	NameSearchFiles: GroupRead,
-	NameWebFetch:    GroupWeb,
-	NameWebSearch:   GroupWeb,
-	NameWriteFile:   GroupWrite,
-	NameEditFile:    GroupWrite,
-	NameUnstage:     GroupWrite,
-	NameBash:        GroupExec,
+	NameReadFile:      GroupRead,
+	NameListDir:       GroupRead,
+	NameSearchFiles:   GroupRead,
+	NameWebFetch:      GroupWeb,
+	NameWebSearch:     GroupWeb,
+	NameWriteFile:     GroupWrite,
+	NameEditFile:      GroupWrite,
+	NameUnstage:       GroupWrite,
+	NameBash:          GroupExec,
+	NameUnstageEffect: GroupEffect,
 }
 
 func names(t *testing.T, defs []transportTool) []string {
@@ -73,7 +75,7 @@ func TestCanonicalJSONMatchesGolden(t *testing.T) {
 	if bytes.HasSuffix(got, []byte("\n")) {
 		t.Error("canonical JSON must not end with a newline")
 	}
-	// The encoding is the nine definitions in the fixed order, HTML escaping off.
+	// The encoding is the ten definitions in the fixed order, HTML escaping off.
 	var decoded []struct {
 		Type     string `json:"type"`
 		Function struct {
@@ -146,7 +148,7 @@ func TestForGroups(t *testing.T) {
 		{"web with provider", []string{GroupWeb}, true, []string{NameWebFetch, NameWebSearch}},
 		{"write", []string{GroupWrite}, true, []string{NameWriteFile, NameEditFile, NameUnstage}},
 		{"exec", []string{GroupExec}, true, []string{NameBash}},
-		{"all with provider", []string{GroupExec, GroupRead, GroupWeb, GroupWrite}, true, fixedOrder},
+		{"all with provider", []string{GroupExec, GroupRead, GroupWeb, GroupWrite}, true, fixedOrder[:len(fixedOrder)-1]},
 		{"all without provider", []string{GroupWrite, GroupExec, GroupWeb, GroupRead}, false, []string{
 			NameReadFile, NameListDir, NameSearchFiles, NameWebFetch, NameWriteFile, NameEditFile, NameUnstage, NameBash,
 		}},
@@ -172,7 +174,7 @@ func TestForGroups(t *testing.T) {
 			}
 		})
 	}
-	for _, bad := range [][]string{{"shell"}, {GroupRead, "mcp"}, {""}} {
+	for _, bad := range [][]string{{"shell"}, {GroupRead, "mcp"}, {GroupEffect}, {""}} {
 		if defs, err := ForGroups(bad, true); err == nil {
 			t.Errorf("ForGroups(%v) = %v, want error for unknown group", bad, names(t, defs))
 		}

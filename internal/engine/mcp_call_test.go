@@ -792,14 +792,22 @@ tools = ["mcp:docs"]
 max_result_bytes = 100
 `
 
-// An effect tool is staged, never sent during the turn (v9 delta, section
-// 5). This task wires only the read call path: a call by the author to a tool
-// the operator classed "effect" reaches neither the referee nor the MCP Call
-// seam, is a tool error naming the rule, journals no MCP call, and the turn
-// goes on.
-func TestMCPEffectToolIsNotDispatchedDuringTheTurn(t *testing.T) {
-	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
-		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`), call("a2", "mcp_1_fanout", `{"v":[1]}`)), allowReply(), enginetest.Reply(authorText)},
+// An effect tool is staged, never sent during the turn (v9 delta, section 5):
+// a call by the author to a tool the operator classed "effect" reaches
+// neither the referee nor the MCP Call seam and returns a staged id; at most
+// mcp.max_effects may be staged, ids are not reused, and unstage_effect
+// removes one.
+func TestMCPEffectToolIsStagedNotSent(t *testing.T) {
+	roster := strings.Replace(mcpEffectRoster, "max_calls = 4", "max_calls = 20\nmax_effects = 3", 1)
+	stage := func(id string) transport.ToolCall { return call(id, "mcp_0_alpha", `{"q":"a"}`) }
+	unstage := func(id, eid string) transport.ToolCall {
+		return call(id, "unstage_effect", `{"effect_id":"`+eid+`"}`)
+	}
+	c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
+		"author": {
+			toolStepWith(stage("a1"), stage("a2"), stage("a3"), stage("a4"), unstage("u1", "e2"), stage("a5"), unstage("u2", "e2"), call("a6", "mcp_1_fanout", `{"v":[1]}`)),
+			allowReply(), enginetest.Reply(authorText),
+		},
 		"reviewer": {approveStep()},
 	}}
 	h, seam := c.start(t)
@@ -814,18 +822,19 @@ func TestMCPEffectToolIsNotDispatchedDuringTheTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCodes(t, calls, "mcp_effect_unavailable", "")
-	if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, "effect tool") || !strings.Contains(got, "not run during the turn") {
-		t.Fatalf("result %q", got)
-	}
-	var sent int
-	for _, req := range seam.calls {
-		if req.Tool == "alpha" {
-			sent++
+	wantCodes(t, calls, "", "", "", "mcp_effect_limit", "", "", "mcp_no_such_effect", "")
+	for i, want := range map[int]string{0: "Staged as e1", 1: "Staged as e2", 2: "Staged as e3", 5: "Staged as e4", 4: "e2 is removed"} {
+		if got := mcpResultText(t, h, calls[i]); !strings.Contains(got, want) {
+			t.Fatalf("call %d result %q, want it to contain %q", i, got, want)
 		}
 	}
-	if sent != 0 {
-		t.Fatalf("effect tool was sent %d times during the turn", sent)
+	if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, "Nothing was sent") {
+		t.Fatalf("staged result %q", got)
+	}
+	for _, req := range seam.calls {
+		if req.Tool == "alpha" {
+			t.Fatalf("effect tool was sent during the turn: %+v", req)
+		}
 	}
 	if seam.sent() != 1 || seam.preflight != 1 {
 		t.Fatalf("sent %d, preflight %d, want 1 each: only the read call reaches the referee and the seam", seam.sent(), seam.preflight)

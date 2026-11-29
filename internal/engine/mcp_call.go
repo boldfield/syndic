@@ -41,7 +41,8 @@ const (
 	mcpErrValidationBound = "mcp_validation_bound"
 	mcpErrCallLimit       = "mcp_call_limit"
 	mcpErrRefereeDenied   = "mcp_referee_denied"
-	mcpErrEffectUnstaged  = "mcp_effect_unavailable"
+	mcpErrEffectLimit     = "mcp_effect_limit"
+	mcpErrNoSuchEffect    = "mcp_no_such_effect"
 	mcpErrRefused         = "mcp_refused"
 	mcpErrNoTransport     = "mcp_no_transport"
 	mcpErrNoIdentity      = "mcp_no_server_identity"
@@ -222,23 +223,75 @@ func (e *Engine) mcpToolError(call journal.ToolCall, code string, format string,
 // mcpEffect is the effect of a call by caller to the offered MCP tool en,
 // chosen by the class the operator gave the tool. A read tool may run during
 // the turn, so its effect is the call path. An effect tool is staged, never
-// sent during the turn (v9 delta, section 5); staging is another task's, so
-// until it merges a call to one is the tool error mcp_effect_unavailable,
-// which sends nothing and runs no referee. t.mcp is never changed once built,
+// sent during the turn (v9 delta, section 5): mcpStageEffect. t.mcp is never changed once built,
 // so the class is read without the lock.
 func (e *Engine) mcpEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
 	if t.mcp != nil && t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}].class == config.MCPClassRead {
 		return e.mcpCallEffect(t, caller, attemptID, en, hook)
 	}
-	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
-		if hook != nil {
-			hook(t.id, attemptID, call.Name)
-			if err := recheck(); err != nil {
-				return tools.Result{}, err
-			}
-		}
-		return e.mcpToolError(call, mcpErrEffectUnstaged, "tool %s of server %s is an effect tool: it is staged, not run during the turn, and staging is not available", en.Tool, en.Server)
+	return e.mcpStageEffect(t, caller, attemptID, en, hook)
+}
+
+// mcpChecked is what the deterministic checks of a call establish: the
+// offered tool, its server's configuration and the canonical arguments.
+type mcpChecked struct {
+	offered mcpOffered
+	cfg     config.MCPServer
+	canon   []byte
+}
+
+// mcpRefusal is the tool error a check ends a call with.
+type mcpRefusal struct{ code, msg string }
+
+// mcpDeterministicChecks is step 1 of a call by caller to en (v9 delta,
+// section 4), shared by a read call and the staging of an effect: the tool is
+// offered, the arguments have a canonical form within mcp.max_argument_bytes
+// and are valid against the pinned schema, and the caller's call bound is not
+// reached; a call within the bound is counted. The first failed check is the
+// refusal.
+func (e *Engine) mcpDeterministicChecks(t *openTurn, caller string, en mcp.Entry, args json.RawMessage) (mcpChecked, *mcpRefusal) {
+	e.mu.Lock()
+	var offered mcpOffered
+	ok := false
+	if t.mcp != nil {
+		offered, ok = t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}]
 	}
+	var cfg config.MCPServer
+	if e.roster != nil && e.roster.MCP != nil {
+		cfg = e.roster.MCP.Servers[en.Server]
+	}
+	maxArgs := e.mcpMaxArgumentBytes()
+	e.mu.Unlock()
+	if !ok || offered.schema == nil {
+		return mcpChecked{}, &mcpRefusal{mcpErrNotOffered, fmt.Sprintf("tool %s of server %s is not offered to you in this turn", en.Tool, en.Server)}
+	}
+	canon, err := mcpCanonicalArguments(args)
+	if err != nil {
+		return mcpChecked{}, &mcpRefusal{mcpErrArgsMalformed, fmt.Sprintf("arguments have no canonical form: %v", err)}
+	}
+	if len(canon) > maxArgs {
+		return mcpChecked{}, &mcpRefusal{mcpErrArgsTooLarge, fmt.Sprintf("arguments are %d bytes in canonical form; at most %d are allowed (mcp.max_argument_bytes)", len(canon), maxArgs)}
+	}
+	if err := validateMCPArguments(offered.schema, canon); err != nil {
+		if errors.Is(err, errMCPValidationBound) {
+			return mcpChecked{}, &mcpRefusal{mcpErrValidationBound, fmt.Sprintf("arguments exhaust the bound on validation (%d levels, %d steps)", mcpValidationMaxDepth, mcpValidationMaxSteps)}
+		}
+		return mcpChecked{}, &mcpRefusal{mcpErrArgsInvalid, fmt.Sprintf("arguments are invalid against the tool's input schema: %v", err)}
+	}
+	e.mu.Lock()
+	limit, rule := e.mcpCallLimit(t, caller)
+	over := t.mcpCalls[caller] >= limit
+	if !over {
+		if t.mcpCalls == nil {
+			t.mcpCalls = map[string]int{}
+		}
+		t.mcpCalls[caller]++
+	}
+	e.mu.Unlock()
+	if over {
+		return mcpChecked{}, &mcpRefusal{mcpErrCallLimit, fmt.Sprintf("no more MCP calls are allowed for you: the bound of %d has been reached (%s)", limit, rule)}
+	}
+	return mcpChecked{offered: offered, cfg: cfg, canon: canon}, nil
 }
 
 // mcpCallEffect is the effect of a call by caller to the read tool en. It
@@ -253,47 +306,11 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		}
 
 		// Step 1: the deterministic checks, in the design's order.
-		e.mu.Lock()
-		var offered mcpOffered
-		ok := false
-		if t.mcp != nil {
-			offered, ok = t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}]
+		chk, refusal := e.mcpDeterministicChecks(t, caller, en, args)
+		if refusal != nil {
+			return e.mcpToolError(call, refusal.code, "%s", refusal.msg)
 		}
-		var cfg config.MCPServer
-		if e.roster != nil && e.roster.MCP != nil {
-			cfg = e.roster.MCP.Servers[en.Server]
-		}
-		maxArgs := e.mcpMaxArgumentBytes()
-		e.mu.Unlock()
-		if !ok || offered.schema == nil {
-			return e.mcpToolError(call, mcpErrNotOffered, "tool %s of server %s is not offered to you in this turn", en.Tool, en.Server)
-		}
-		canon, err := mcpCanonicalArguments(args)
-		if err != nil {
-			return e.mcpToolError(call, mcpErrArgsMalformed, "arguments have no canonical form: %v", err)
-		}
-		if len(canon) > maxArgs {
-			return e.mcpToolError(call, mcpErrArgsTooLarge, "arguments are %d bytes in canonical form; at most %d are allowed (mcp.max_argument_bytes)", len(canon), maxArgs)
-		}
-		if err := validateMCPArguments(offered.schema, canon); err != nil {
-			if errors.Is(err, errMCPValidationBound) {
-				return e.mcpToolError(call, mcpErrValidationBound, "arguments exhaust the bound on validation (%d levels, %d steps)", mcpValidationMaxDepth, mcpValidationMaxSteps)
-			}
-			return e.mcpToolError(call, mcpErrArgsInvalid, "arguments are invalid against the tool's input schema: %v", err)
-		}
-		e.mu.Lock()
-		limit, rule := e.mcpCallLimit(t, caller)
-		over := t.mcpCalls[caller] >= limit
-		if !over {
-			if t.mcpCalls == nil {
-				t.mcpCalls = map[string]int{}
-			}
-			t.mcpCalls[caller]++
-		}
-		e.mu.Unlock()
-		if over {
-			return e.mcpToolError(call, mcpErrCallLimit, "no more MCP calls are allowed for you: the bound of %d has been reached (%s)", limit, rule)
-		}
+		offered, cfg, canon := chk.offered, chk.cfg, chk.canon
 
 		if e.mcp.Call == nil {
 			return e.mcpToolError(call, mcpErrNoTransport, "no transport reaches server %s", en.Server)
