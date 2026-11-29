@@ -225,12 +225,16 @@ func TestAttachmentsInDeliberateProposalAndCritique(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "deliberate_phase_unsupported:integrate")
+	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "integration_failed:author")
 	var first string
 	for _, id := range []string{"author", "reviewer"} {
 		calls := h.Adapters[id].Calls()
-		if len(calls) != 2 {
-			t.Fatalf("%s called %d times, want a proposal and a critique", id, len(calls))
+		want := 2
+		if id == "author" {
+			want = 3 // and the integration
+		}
+		if len(calls) != want {
+			t.Fatalf("%s called %d times, want %d", id, len(calls), want)
 		}
 		for i, c := range calls {
 			b := attBlock(t, c.Request.Messages)

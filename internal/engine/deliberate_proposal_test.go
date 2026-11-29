@@ -65,7 +65,7 @@ func TestDeliberateProposalsCompleteOnFirstReply(t *testing.T) {
 		"reviewer": {enginetest.Reply(verdictLike), enginetest.Reply("c2")},
 	})
 	turnID := submitDeliberate(t, h)
-	wantEnd(t, h, turnID, engine.StateIncomplete, "deliberate_phase_unsupported:integrate")
+	wantEnd(t, h, turnID, engine.StateIncomplete, "integration_failed:author")
 
 	items, _, err := h.Store.DeliberationItems(turnID, "", 10)
 	if err != nil || len(items) < 2 {
@@ -86,8 +86,8 @@ func TestDeliberateProposalsCompleteOnFirstReply(t *testing.T) {
 			t.Fatalf("attempt %s is a repair", a.ID)
 		}
 	}
-	if n := len(h.Adapters["author"].Calls()) + len(h.Adapters["reviewer"].Calls()); n != 4 {
-		t.Fatalf("%d calls, want a proposal and a critique per proposer", n)
+	if n := len(h.Adapters["author"].Calls()) + len(h.Adapters["reviewer"].Calls()); n != 5 {
+		t.Fatalf("%d calls, want a proposal and a critique per proposer and the integration", n)
 	}
 	for id, a := range h.Adapters {
 		for _, c := range a.Calls()[:1] {
