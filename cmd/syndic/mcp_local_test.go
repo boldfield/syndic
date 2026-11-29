@@ -100,6 +100,29 @@ func TestLocalServerInspectAndPinThroughListingInstance(t *testing.T) {
 	}
 }
 
+func TestNetworkListedLocalServerGetsSelfTestNetworkFixture(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Revisions: []string{mcptest.Legacy}, Tools: []json.RawMessage{mcptest.NewTool("search", "find")}})
+	tg, b := localTarget(t, srv)
+	b.Fake = sandbox.NewFake(sandbox.Required(true), sandbox.FakeScript{Runtime: time.Hour})
+	tg.srv.NetworkAllow = []string{"example.com"}
+	tg.roster.MCP.Servers["stub"] = tg.srv
+	var got sandbox.ServerSelfTestConfig
+	inner := adjustListing
+	adjustListing = func(o *local.RunOptions) {
+		inner(o)
+		o.RunSelfTest = func(_ context.Context, _ sandbox.Backend, c sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+			got = c
+			return sandbox.SelfTestResult{}
+		}
+	}
+	if _, err := listServer(context.Background(), tg); err != nil {
+		t.Fatal(err)
+	}
+	if got.Network == nil {
+		t.Fatal("self-test config has no network fixture")
+	}
+}
+
 func TestLocalServerWithoutBackendIsNotOffered(t *testing.T) {
 	srv := mcptest.New(mcptest.Config{Revisions: []string{mcptest.Legacy}})
 	tg, _ := localTarget(t, srv)

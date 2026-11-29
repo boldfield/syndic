@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -281,17 +282,26 @@ func listLocalServer(ctx context.Context, t *mcpTarget) (*mcp.Listing, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	keep := false
+	defer func() {
+		if keep {
+			say(os.Stderr, "a server may still be running; its directories are kept in %s\n", dir)
+			return
+		}
+		_ = os.RemoveAll(dir)
+	}()
 	db, err := journal.Open(filepath.Join(dir, "journal.sqlite"))
 	if err != nil {
 		return nil, fmt.Errorf("journal: %w", err)
 	}
 	defer func() { _ = db.Close() }()
 	o := local.RunOptions{
-		Roster:       t.roster,
-		Supervisor:   sandbox.Supervisor{Command: []string{exe, sandbox.SupervisorArg}},
-		NewBackend:   platformBackend,
-		SelfTest:     sandbox.SelfTestConfig{StateDir: dir, Helper: exe},
+		Roster:     t.roster,
+		Supervisor: sandbox.Supervisor{Command: []string{exe, sandbox.SupervisorArg}},
+		NewBackend: platformBackend,
+		SelfTest: sandbox.SelfTestConfig{StateDir: dir, Helper: exe, Network: func() (sandbox.NetworkFixture, error) {
+			return sandbox.SelfTestNetwork(listingProxyNetwork == "unix", listingProxyAddr)
+		}},
 		Journal:      journal.NewStore(db),
 		Secrets:      t.secrets,
 		StateDir:     dir,
@@ -308,6 +318,7 @@ func listLocalServer(ctx context.Context, t *mcpTarget) (*mcp.Listing, error) {
 		return nil, err
 	}
 	got, err := l.List(ctx, t.name, t.srv, t.opts)
+	keep = errors.Is(err, mcp.ErrContainmentUnverified)
 	return got.Listing, err
 }
 
