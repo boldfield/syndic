@@ -25,19 +25,23 @@ const (
 	GroupWeb   = "web"
 	GroupWrite = "write"
 	GroupExec  = "exec"
+	// GroupEffect holds unstage_effect. It is no group a preset enables: the
+	// engine offers the tool to an author that holds an MCP effect tool.
+	GroupEffect = "effect"
 )
 
 // The tool names, in the fixed order of the definitions.
 const (
-	NameReadFile    = "read_file"
-	NameListDir     = "list_dir"
-	NameSearchFiles = "search_files"
-	NameWebFetch    = "web_fetch"
-	NameWebSearch   = "web_search"
-	NameWriteFile   = "write_file"
-	NameEditFile    = "edit_file"
-	NameUnstage     = "unstage"
-	NameBash        = "bash"
+	NameReadFile      = "read_file"
+	NameListDir       = "list_dir"
+	NameSearchFiles   = "search_files"
+	NameWebFetch      = "web_fetch"
+	NameWebSearch     = "web_search"
+	NameWriteFile     = "write_file"
+	NameEditFile      = "edit_file"
+	NameUnstage       = "unstage"
+	NameBash          = "bash"
+	NameUnstageEffect = "unstage_effect"
 )
 
 // definition pairs a tool with the group that enables it.
@@ -86,7 +90,7 @@ func function(group, name, description string, parameters map[string]interface{}
 	}
 }
 
-// canonical is the nine definitions in the fixed order. It is never handed
+// canonical is the ten definitions in the fixed order. It is never handed
 // out: every accessor returns a deep copy.
 var canonical = []definition{
 	function(GroupRead, NameReadFile,
@@ -150,9 +154,15 @@ var canonical = []definition{
 			"timeout_s": property("integer", "Seconds to allow before the command is stopped. Default 120. A value above the maximum is reduced to the maximum.", map[string]interface{}{"minimum": 1}),
 		}, "command"),
 	),
+	function(GroupEffect, NameUnstageEffect,
+		"Remove a staged effect so that it will not run. Use the id returned when the effect was staged.",
+		schema(map[string]interface{}{
+			"effect_id": property("string", "The id of the staged effect, for example e1."),
+		}, "effect_id"),
+	),
 }
 
-// All returns copies of all nine definitions in the fixed order, whatever a
+// All returns copies of all ten definitions in the fixed order, whatever a
 // preset enables.
 func All() []transport.Tool {
 	out := make([]transport.Tool, 0, len(canonical))
@@ -201,7 +211,7 @@ func Lookup(name string) (tool transport.Tool, group string, ok bool) {
 	return transport.Tool{}, "", false
 }
 
-// CanonicalJSON returns the canonical JSON encoding of all nine definitions
+// CanonicalJSON returns the canonical JSON encoding of all ten definitions
 // in the fixed order: the exact bytes DefinitionsHash is computed over, and
 // the content of testdata/definitions.json.
 //
@@ -217,7 +227,7 @@ func CanonicalJSON() []byte {
 }
 
 // DefinitionsHash returns the definitions hash: the lowercase hex SHA-256 of
-// CanonicalJSON. It covers all nine definitions whatever a preset enables, so
+// CanonicalJSON. It covers all ten definitions whatever a preset enables, so
 // a change to any definition changes it.
 func DefinitionsHash() string {
 	initCanonical()
