@@ -837,6 +837,13 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		reply, err := buildEvidence(c.server.store, frame.ID, req.TurnID, req.Cursor, limit)
 		c.respond(frame.ID, "evidence", reply, err)
+	case wire.RequestFiles:
+		var req wire.FilesRequest
+		if !c.decode(frame, &req, "workspace", "query") {
+			return
+		}
+		reply, err := buildFiles(&req.Workspace, &req.Query, req.Cursor, req.Limit)
+		c.respond(frame.ID, "files", reply, err)
 	default:
 		c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 	}

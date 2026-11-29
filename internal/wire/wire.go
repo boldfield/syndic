@@ -922,6 +922,7 @@ const (
 	RequestConversations = "conversations"
 	RequestConversation  = "conversation"
 	RequestReviews       = "reviews"
+	RequestFiles         = "files"
 	RequestApply         = "apply"
 	RequestDiscard       = "discard"
 	RequestEvidence      = "evidence"
