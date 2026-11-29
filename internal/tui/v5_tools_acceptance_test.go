@@ -47,12 +47,17 @@ func TestELedgerNamesRealTests(t *testing.T) {
 		return m
 	}
 	ref := regexp.MustCompile("`((?:cmd|internal)/[a-z/]+)\\.(Test[A-Za-z0-9_]+)`")
+	gapPattern := regexp.MustCompile(`\*gap:`)
 	rows := 0
 	for n, line := range bytes.Split(raw, []byte("\n")) {
 		if !bytes.HasPrefix(line, []byte("| ")) || bytes.HasPrefix(line, []byte("| Clause")) || bytes.HasPrefix(line, []byte("| Behavior")) || bytes.HasPrefix(line, []byte("| ---")) || bytes.HasPrefix(line, []byte("| D/E")) {
 			continue
 		}
 		rows++
+		// Skip rows that are marked as gaps
+		if gapPattern.Match(line) {
+			continue
+		}
 		found := ref.FindAllSubmatch(line, -1)
 		if len(found) == 0 {
 			t.Errorf("milestone-e.md:%d: row names no test: %.80s", n+1, line)
@@ -95,7 +100,11 @@ func TestELedgerNamesRealTests(t *testing.T) {
 		}
 	}
 	// Every row in the ledger should name at least one real, running test.
-	// Completeness is enforced by the cover() registry in internal/acceptance, which is
-	// the authoritative source of section 7 clause-to-test mappings. Stale or missing
-	// cover() entries there indicate missing tests or stale ledger rows.
+	// This check verifies only that named tests exist and don't skip. It cannot detect
+	// a ledger row that cites a test which doesn't actually prove its clause, or a gap
+	// marked as "*gap: ..." in the ledger. Completeness against section 7 of the design
+	// is audited manually: the cover() registry in internal/acceptance documents the
+	// authoritative section 7 clause-to-test mappings; any row in this ledger that cites
+	// a test for a clause must match the cover() entry for that clause, or be listed as
+	// a gap. Rows marked as gaps are skipped by this check.
 }

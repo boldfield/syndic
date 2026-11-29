@@ -306,6 +306,9 @@ func TestRevisionClientLimit(t *testing.T) {
 // revision dispatched late in the turn gets what is left of it, not a fresh
 // attempt deadline.
 func TestRevisionKeepsOriginalDeadline(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow deadline test skipped in short mode")
+	}
 	roster := strings.Replace(revisionRoster("2"), `attempt     = "300s"`, `attempt     = "800s"`, 1)
 	scripts := map[string][]fake.Step{
 		"author":   {enginetest.Reply(authorText), {Kind: fake.StepKindHang}},
