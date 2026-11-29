@@ -292,6 +292,20 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 		}
 	}
 
+	// Load attachments from the journal
+	attachments, err := store.TurnAttachments(turnID)
+	if err != nil {
+		return nil, fmt.Errorf("turn %s attachments: %w", turnID, err)
+	}
+	for _, att := range attachments {
+		reply.Attachments = append(reply.Attachments, wire.AttachmentRecord{
+			Path:    att.Path,
+			SHA256:  att.SHA256,
+			ByteLen: att.ByteLen,
+			Ref:     wire.ContentRef(att.SHA256),
+		})
+	}
+
 	return reply, nil
 }
 

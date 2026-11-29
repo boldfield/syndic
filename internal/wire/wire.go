@@ -636,6 +636,9 @@ type TurnReply struct {
 	ContextFromTurn *string `json:"context_from_turn,omitempty"`
 	// ChangeSet is the turn's frozen change set, absent when it has none.
 	ChangeSet *ChangeSetRecord `json:"change_set,omitempty"`
+	// Attachments are the turn's admitted attachments with their stored metadata
+	// and content references, in path order.
+	Attachments []AttachmentRecord `json:"attachments,omitempty"`
 }
 
 // ContentRef is the content ref of stored tool evidence with the given

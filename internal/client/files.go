@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -14,12 +15,8 @@ func (c *Client) Files(ctx context.Context, workspace string, query string, curs
 	req := wire.FilesRequest{
 		Workspace: workspace,
 		Query:     query,
-	}
-	if cursor != nil {
-		req.Cursor = cursor
-	}
-	if limit != nil {
-		req.Limit = limit
+		Cursor:    cursor,
+		Limit:     limit,
 	}
 	body, err := c.doRequest(ctx, wire.RequestFiles, req)
 	if err != nil {
@@ -34,13 +31,13 @@ func (c *Client) Files(ctx context.Context, workspace string, query string, curs
 // AllFiles pages through all matching files for a workspace, stopping when no next_cursor is returned.
 // It rejects a cursor the server has already issued, so a looping server cannot hang the caller.
 func (c *Client) AllFiles(ctx context.Context, workspace string, query string) ([]wire.FileEntry, error) {
-	return c.AllFilesPaged(ctx, workspace, query, 200)
+	return c.AllFilesPaged(ctx, workspace, query, engine.MaxFilesLimit)
 }
 
-// AllFilesPaged is AllFiles with an explicit page size (1 to 200).
+// AllFilesPaged is AllFiles with an explicit page size (1 to MaxFilesLimit).
 func (c *Client) AllFilesPaged(ctx context.Context, workspace string, query string, limit int) ([]wire.FileEntry, error) {
-	if limit < 1 || limit > 200 {
-		return nil, fmt.Errorf("limit must be between 1 and 200: %d", limit)
+	if limit < 1 || limit > engine.MaxFilesLimit {
+		return nil, fmt.Errorf("limit must be between 1 and %d: %d", engine.MaxFilesLimit, limit)
 	}
 	var allEntries []wire.FileEntry
 	var cursor *string
