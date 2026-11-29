@@ -120,7 +120,7 @@ func TestBudgetProjectionMatchesBuilders(t *testing.T) {
 		t.Fatalf("turn_submitted = %+v, want estimated_tokens %d", submitted, want)
 	}
 	rec := budgetOf(t, h, reply.TurnID)
-	if rec.Projected != want || rec.Limit != 250000 {
+	if rec.Projected != want || rec.Limit != 2000000 {
 		t.Fatalf("budget record = %+v", rec)
 	}
 	again, err := submitInput(t, h, "s1", testInput)
@@ -426,7 +426,7 @@ func TestBudgetExhaustionRefusesLaterReservation(t *testing.T) {
 		"r1":     {heavy},
 		"r2":     {enginetest.Reply("no envelope"), approveStep()},
 	}
-	h := enginetest.New(t, reviewRoster("author", "r1", "r2"), scripts)
+	h := enginetest.New(t, reviewRoster("author", "r1", "r2")+"\n[budgets]\nturn_max_estimated_tokens = 250000\n", scripts)
 	release := h.Hold("r2")
 	turnID := submitReview(t, h, "s1")
 	waitCount(t, h, wire.EventKindBudgetExhausted, 1)

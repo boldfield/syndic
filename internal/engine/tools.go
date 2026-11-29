@@ -416,7 +416,7 @@ var fileGroups = map[string]bool{tools.GroupRead: true, tools.GroupWrite: true}
 // remaining under its bound; limited reports that case, and the caller then
 // sends the statement in their place. e.mu is held.
 func (e *Engine) authorToolDefs(t *openTurn) (defs []transport.Tool, limited bool, err error) {
-	return e.roleToolDefs(t, t.eff.Preset.Tools, t.author, e.authorCallsRemaining(t))
+	return e.roleToolDefs(t, t.eff.Preset.Tools, t.author, e.authorCallsRemaining(t), true)
 }
 
 // reviewerToolDefs returns the definitions a dispatch of reviewer id offers:
@@ -425,18 +425,19 @@ func (e *Engine) authorToolDefs(t *openTurn) (defs []transport.Tool, limited boo
 // this round; limited reports that case, and the caller then sends the
 // statement in their place. e.mu is held.
 func (e *Engine) reviewerToolDefs(t *openTurn, id string) (defs []transport.Tool, limited bool, err error) {
-	return e.roleToolDefs(t, t.eff.Preset.ReviewerTools, id, e.reviewerCallsRemaining(t, id))
+	return e.roleToolDefs(t, t.eff.Preset.ReviewerTools, id, e.reviewerCallsRemaining(t, id), false)
 }
 
 // roleToolDefs is the definitions of the executable groups among groups that
 // caller may be offered, or none with limited set when remaining is spent.
+// authorSet is true for the author's tools, the only set that offers effects.
 // The file groups need a workspace. The web group needs a usable
 // referee for the caller's endpoint, whoever
 // the caller is: the design gives the group to the author through tools and
 // to every required reviewer through reviewer_tools, and the web effects
 // ask the caller's own referee (webSearchEffect,
 // webFetchEffect).
-func (e *Engine) roleToolDefs(t *openTurn, groups []string, caller string, remaining int) (defs []transport.Tool, limited bool, err error) {
+func (e *Engine) roleToolDefs(t *openTurn, groups []string, caller string, remaining int, authorSet bool) (defs []transport.Tool, limited bool, err error) {
 	var offered []string
 	for _, g := range groups {
 		switch {
@@ -453,8 +454,11 @@ func (e *Engine) roleToolDefs(t *openTurn, groups []string, caller string, remai
 		return nil, false, err
 	}
 	// unstage_effect follows the engine's own tools, after bash.
-	effectDefs := e.mcpEffectDefs(t, caller)
-	mcpDefs = append(effectDefs, mcpDefs...)
+	// Only the author's own set carries it: a proposal or critique by the
+	// integrator is a reviewer-set request and never offers an effect tool.
+	if authorSet {
+		mcpDefs = append(e.mcpEffectDefs(t, caller), mcpDefs...)
+	}
 	if len(offered) == 0 && len(mcpDefs) == 0 {
 		return nil, false, nil
 	}
@@ -659,3 +663,37 @@ func withReviewerExchange(msgs, earlier []transport.Message) []transport.Message
 	out = append(out, earlier[2:]...)
 	return append(out, msgs[2:]...)
 }
+
+// callsInPhase returns the participant's calls in the turn that were made in
+// attempts of the given phase. In a deliberate turn a participant makes calls
+// as a proposer, a critic, an integrator and a reviewer, and each role's
+// results are its own: the integrator's author evidence and a reviewer's
+// citable results are those of the author and review phases, never those of a
+// proposal or a critique.
+func callsInPhase(tx *journal.Tx, turnID, participant, phase string) ([]journal.ToolCall, error) {
+	calls, err := tx.ToolCallsByTurn(turnID, participant)
+	if err != nil {
+		return nil, err
+	}
+	phases := map[string]string{}
+	out := calls[:0:0]
+	for _, c := range calls {
+		ph, ok := phases[c.AttemptID]
+		if !ok {
+			a, err := tx.GetAttempt(c.AttemptID)
+			if err != nil {
+				return nil, err
+			}
+			ph = a.Phase
+			phases[c.AttemptID] = ph
+		}
+		if ph == phase {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// proposalLimitStatement is sent, with no tool definitions, to a proposer or
+// critic that has reached its lookup bound for the phase.
+const proposalLimitStatement = "No further lookups are available in this phase: the bound on your lookups has been reached. Answer from what you have."

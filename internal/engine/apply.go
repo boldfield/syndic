@@ -98,6 +98,14 @@ func (e *Engine) appliableOf(turnID string) (appliable, error) {
 // retried or written on its own; an apply on an applied change set writes
 // nothing.
 func (e *Engine) Apply(turnID string) (wire.ApplyReply, error) {
+	return e.ApplyAfter(turnID, "")
+}
+
+// ApplyAfter is Apply with the human's continue_after: the id of the stopping
+// effect of a stopped effect set, acknowledged before the effect phase goes on
+// (v9 delta section 5, "A stopped set"). Naming any other effect is refused
+// and nothing is written or sent. On a final set it is ignored.
+func (e *Engine) ApplyAfter(turnID, continueAfter string) (wire.ApplyReply, error) {
 	e.mu.Lock()
 	if err := e.exclusiveCheck(); err != nil {
 		e.mu.Unlock()
@@ -120,6 +128,14 @@ func (e *Engine) Apply(turnID string) (wire.ApplyReply, error) {
 		r := notAppliable("discarded")
 		r.TurnID = strPtr(turnID)
 		return wire.ApplyReply{}, r
+	}
+	if continueAfter != "" && a.fx != nil && !journal.EffectSetFinal(a.fx.State()) {
+		if stopping, ok := stoppingEffect(*a.fx); a.fx.State() != journal.EffectSetStopped || !ok || stopping.ID != continueAfter {
+			e.mu.Unlock()
+			r := notAppliable("continue_after")
+			r.TurnID = strPtr(turnID)
+			return wire.ApplyReply{}, r
+		}
 	}
 	var workspace string
 	if a.cs != nil {
@@ -151,7 +167,7 @@ func (e *Engine) Apply(turnID string) (wire.ApplyReply, error) {
 	// The effect phase begins only if there is no change set or its state is
 	// now applied; otherwise no effect runs and every effect keeps its state.
 	if a.fx != nil && (a.cs == nil || reply.State == journal.ChangeSetApplied) {
-		return e.applyEffects(turnID, reply)
+		return e.applyEffects(turnID, continueAfter, reply)
 	}
 	if a.fx != nil {
 		return e.withEffects(turnID, reply)

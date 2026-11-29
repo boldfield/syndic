@@ -396,3 +396,153 @@ func TestApplyChecksSkipTheEffectAndALaterApplyRechecks(t *testing.T) {
 		}
 	})
 }
+
+// failFirst answers the first effect with a server error and the rest done.
+func failFirst(kind mcp.CallKind) func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+	return func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+		if string(req.Args) == `{"q":"a"}` {
+			if kind == mcp.CallServerError {
+				return mcp.CallReply{Kind: kind, Sent: true, Rendered: mcp.Rendered{Text: "no"}}
+			}
+			return mcp.CallReply{Kind: kind, Sent: true, Err: errors.New("eof")}
+		}
+		return okReply(ctx, req)
+	}
+}
+
+func TestApplyOnAStoppedSetSendsNothingAndContinueAfterNamesTheStoppingEffect(t *testing.T) {
+	for _, kind := range []mcp.CallKind{mcp.CallServerError, mcp.CallTransport} {
+		c := mcpCallHarness{reply: failFirst(kind)}
+		h, seam, turn := effectApprovedTurn(t, c, `{"q":"a"}`, `{"q":"b"}`, `{"q":"c"}`)
+		if _, err := h.Engine.Apply(turn); err != nil {
+			t.Fatal(err)
+		}
+		stopped := effectSet(t, h, turn)
+		if stopped.State() != journal.EffectSetStopped || seam.sent() != 1 {
+			t.Fatalf("set %s, sent %d", stopped.State(), seam.sent())
+		}
+		// Without continue_after nothing is sent and nothing after the
+		// stopping effect is sent.
+		if _, err := h.Engine.Apply(turn); err != nil || seam.sent() != 1 {
+			t.Fatalf("second apply: err %v, sent %d", err, seam.sent())
+		}
+		// Any other effect is refused, and nothing is acknowledged.
+		_, err := h.Engine.ApplyAfter(turn, stopped.Effects[1].ID)
+		_ = wantRefusalDetail(t, err, wire.ErrorCodeNotAppliable, "continue_after")
+		if _, err := h.Engine.ApplyAfter(turn, "nope"); err == nil {
+			t.Fatal("unknown effect accepted")
+		}
+		if seam.sent() != 1 || effectSet(t, h, turn).Effects[0].Acknowledged() {
+			t.Fatalf("refused continue_after changed something: sent %d", seam.sent())
+		}
+		reply, err := h.Engine.ApplyAfter(turn, stopped.Effects[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := effectSet(t, h, turn)
+		wantStates(t, set, journal.EffectSetClosed, string(stopped.Effects[0].State), "done", "done")
+		if !set.Effects[0].Acknowledged() || reply.EffectsState != journal.EffectSetClosed || seam.sent() != 3 {
+			t.Fatalf("reply %+v, sent %d", reply, seam.sent())
+		}
+	}
+}
+
+func TestApplyAcknowledgedSkippedEffectIsNeverSent(t *testing.T) {
+	var list func(engine.MCPListed) engine.MCPListed
+	c := mcpCallHarness{listed: func(l engine.MCPListed) engine.MCPListed {
+		if list != nil {
+			return list(l)
+		}
+		return l
+	}}
+	h, seam, turn := effectApprovedTurn(t, c, `{"q":"a"}`, `{"q":"b"}`)
+	list = func(l engine.MCPListed) engine.MCPListed { l.Identity = "other"; return l }
+	if _, err := h.Engine.Apply(turn); err != nil {
+		t.Fatal(err)
+	}
+	set := effectSet(t, h, turn)
+	wantStates(t, set, journal.EffectSetStopped, journal.EffectSkipped, journal.EffectPending)
+	list = nil
+	if _, err := h.Engine.ApplyAfter(turn, set.Effects[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetClosed, journal.EffectSkipped, journal.EffectDone)
+	if seam.sent() != 1 || string(seam.calls[0].Args) != `{"q":"b"}` {
+		t.Fatalf("sent %d: %+v", seam.sent(), seam.calls)
+	}
+	if _, err := h.Engine.Apply(turn); err != nil || seam.sent() != 1 {
+		t.Fatalf("apply of a closed set: err %v, sent %d", err, seam.sent())
+	}
+}
+
+func TestDiscardOfAStoppedSetKeepsEffectStates(t *testing.T) {
+	calls := 0
+	c := mcpCallHarness{reply: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+		calls++
+		if calls == 2 {
+			return mcp.CallReply{Kind: mcp.CallServerError, Sent: true, Rendered: mcp.Rendered{Text: "no"}}
+		}
+		return okReply(ctx, req)
+	}}
+	h, seam, turn := effectApprovedTurn(t, c, `{"q":"a"}`, `{"q":"b"}`, `{"q":"c"}`)
+	if _, err := h.Engine.Apply(turn); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := h.Engine.Discard(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.EffectsState != journal.EffectSetDiscarded {
+		t.Fatalf("reply %+v", reply)
+	}
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetDiscarded, "done", "failed", "pending")
+	if _, err := h.Engine.Apply(turn); err != nil || seam.sent() != 2 {
+		t.Fatalf("apply after discard: err %v, sent %d", err, seam.sent())
+	}
+}
+
+func TestApplyAndContinueAfterOnAFinalSetDispatchNothing(t *testing.T) {
+	t.Run("applied", func(t *testing.T) {
+		h, seam, turn := effectApprovedTurn(t, mcpCallHarness{}, `{"q":"a"}`)
+		if _, err := h.Engine.Apply(turn); err != nil {
+			t.Fatal(err)
+		}
+		finalNoop(t, h, seam, turn, journal.EffectSetApplied)
+	})
+	t.Run("closed", func(t *testing.T) {
+		h, seam, turn := effectApprovedTurn(t, mcpCallHarness{reply: failFirst(mcp.CallServerError)}, `{"q":"a"}`)
+		if _, err := h.Engine.Apply(turn); err != nil {
+			t.Fatal(err)
+		}
+		set := effectSet(t, h, turn)
+		if _, err := h.Engine.ApplyAfter(turn, set.Effects[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		finalNoop(t, h, seam, turn, journal.EffectSetClosed)
+	})
+	t.Run("discarded", func(t *testing.T) {
+		h, seam, turn := effectApprovedTurn(t, mcpCallHarness{}, `{"q":"a"}`)
+		if _, err := h.Engine.Discard(turn); err != nil {
+			t.Fatal(err)
+		}
+		finalNoop(t, h, seam, turn, journal.EffectSetDiscarded)
+	})
+}
+
+func finalNoop(t *testing.T, h *enginetest.Harness, seam *mcpSeam, turn, state string) {
+	t.Helper()
+	before := seam.sent()
+	set := effectSet(t, h, turn)
+	for _, after := range []string{"", set.Effects[0].ID, "other"} {
+		reply, err := h.Engine.ApplyAfter(turn, after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reply.EffectsState != state || seam.sent() != before {
+			t.Fatalf("continue_after %q: reply %+v, sent %d", after, reply, seam.sent())
+		}
+	}
+	if got := effectSet(t, h, turn); got.State() != state {
+		t.Fatalf("set %s, want %s", got.State(), state)
+	}
+}
