@@ -294,6 +294,13 @@ type Participant struct {
 	// preset gives them: its endpoint's referee is missing or has no usable
 	// probe record (v5 delta section 6).
 	WebOff *string `json:"web_off,omitempty"`
+	// WebFile is true when a preset gives the participant web while some role
+	// of that preset holds read or write, and that web is offered: file
+	// content and the web are then both reachable by it, under the pre-send
+	// checks and the referee (v5 delta section 6). Built-in web whose referee
+	// is unusable (WebOff) reaches nothing, so it does not set this; a web MCP
+	// tool, which the referee does not gate, does.
+	WebFile bool `json:"web_file,omitempty"`
 	// SearchOff is why web_search is not offered to a participant that a
 	// preset gives web: no provider is configured under [tools.web.search],
 	// the named provider is not one this build supports, or the provider host
