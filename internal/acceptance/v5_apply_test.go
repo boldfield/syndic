@@ -4,11 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -25,8 +27,8 @@ func init() {
 	cover(applyPara, "a retry after a partial apply writes the pending files, skips the done ones and reports a conflicting one by name, leaving the state `conflict`", "TestApply_PartialRetry")
 	cover(applyPara, "an apply whose workspace directory is renamed after the root is opened completes against the renamed directory", "TestApply_RootRelocation")
 	cover(applyPara, "a second `apply` while one runs, an `apply` while a turn is open and a `submit` while an apply runs are each refused `busy`", "TestApply_BusyExclusion")
-	cover(applyPara, "discard moves a `partial` and a `conflict` change set to `discarded`", "TestApply_DiscardPartialConflict")
-	cover(applyPara, "recovery of an unfinished apply writes nothing", "TestApply_RecoveryWritesNothing")
+	cover(applyPara, "discard preserves per-path outcomes in history", "TestApply_DiscardPartialConflict")
+	cover(applyPara, "recovery classifies without automatic writes", "TestApply_RecoveryWritesNothing")
 	cover(applyPara, "a missing workspace root returns `workspace_missing` and writes nothing", "TestApply_MissingWorkspace")
 	cover(applyPara, "a file edited between classification and rename is caught by the pre-rename re-verification and reported `conflict`", "TestApply_EditedBetweenClassificationAndRename")
 	cover(applyPara, "history carries the change set's state and each path's own outcome", "TestApply_HistoryCarriesStateAndOutcome")
@@ -37,18 +39,41 @@ const (
 	apAnswer = "applied changes"
 )
 
-// apApprove returns a reviewer step that approves the candidate.
-func apApprove() fake.Step {
-	return enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
-		return fake.VerdictApprove(req.Envelope.CandidateHash, req.Envelope.AttemptID)
-	})
+// apWorkspace creates a workspace with one initial file.
+func apWorkspace(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "original.txt"), []byte("original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
-// apAuthorReply returns an author step with a final text answer.
-func apAuthorReply(text string) fake.Step {
-	return enginetest.Reply(text)
+// apWrite creates a write tool call for a file.
+func apWrite(id, path, content string) transport.ToolCall {
+	return transport.ToolCall{
+		ID:   id,
+		Type: "function",
+		Function: transport.ToolCallFunction{
+			Name:      tools.NameWriteFile,
+			Arguments: `{"path":"` + path + `","content":"` + strings.ReplaceAll(content, "\n", "\\n") + `"}`,
+		},
+	}
 }
 
+// apEdit creates an edit tool call for a file.
+func apEdit(id, path, old, new string) transport.ToolCall {
+	return transport.ToolCall{
+		ID:   id,
+		Type: "function",
+		Function: transport.ToolCallFunction{
+			Name:      tools.NameEditFile,
+			Arguments: `{"path":"` + path + `","old":"` + strings.ReplaceAll(old, "\n", "\\n") + `","new":"` + strings.ReplaceAll(new, "\n", "\\n") + `"}`,
+		},
+	}
+}
+
+// apRoster creates a review roster with tool support.
 func apRoster(reviewers ...string) string {
 	if len(reviewers) == 0 {
 		reviewers = []string{"reviewer"}
@@ -74,53 +99,33 @@ func apRoster(reviewers ...string) string {
 	return toml
 }
 
-func apWorkspace(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "original.txt"), []byte("original\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-func apStep(before func(), calls ...transport.ToolCall) fake.Step {
+// apStep returns a tool step with the given calls.
+func apStep(calls ...transport.ToolCall) fake.Step {
 	return fake.Step{
 		Kind:            fake.StepKindReply,
 		Status:          transport.StatusToolCalls,
 		TransportStatus: transport.TransportStatusOK,
 		Text:            "working",
 		ToolCalls:       calls,
-		Build: func(transport.CompleteRequest) string {
-			if before != nil {
-				before()
-			}
-			return ""
-		},
 	}
 }
 
-func apWrite(id, path, content string) transport.ToolCall {
-	return transport.ToolCall{
-		ID:   id,
-		Type: "function",
-		Function: transport.ToolCallFunction{
-			Name:      tools.NameWriteFile,
-			Arguments: `{"path":"` + path + `","content":"` + strings.ReplaceAll(content, "\n", "\\n") + `"}`,
-		},
-	}
+// apAcks wraps steps and adds terminal acks.
+func apAcks(steps ...fake.Step) []fake.Step {
+	return append(steps, enginetest.Reply("ok"), enginetest.Reply("ok"), enginetest.Reply("ok"))
 }
 
-func apEdit(id, path, old, new string) transport.ToolCall {
-	return transport.ToolCall{
-		ID:   id,
-		Type: "function",
-		Function: transport.ToolCallFunction{
-			Name:      tools.NameEditFile,
-			Arguments: `{"path":"` + path + `","old":"` + strings.ReplaceAll(old, "\n", "\\n") + `","new":"` + strings.ReplaceAll(new, "\n", "\\n") + `"}`,
-		},
+// apStatFile captures the inode and modification time of a file for later comparison.
+func apStatFile(t *testing.T, path string) (inode, mtime uint64) {
+	t.Helper()
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		t.Fatalf("stat %s: %v", path, err)
 	}
+	return st.Ino, uint64(st.Mtim.Sec*1e9 + st.Mtim.Nsec)
 }
 
+// apSubmit submits a turn under the review preset and returns the turn ID.
 func (s *suite) apSubmit(t *testing.T, c *client.Client, id, dir string) string {
 	t.Helper()
 	preset := "review"
@@ -141,15 +146,15 @@ func (s *suite) apSubmit(t *testing.T, c *client.Client, id, dir string) string 
 func TestApply_BaseChangedRefusal(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+		"author": apAcks(
+			apStep(apWrite("w1", "file.txt", "new content\n")),
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(
+			verdict(fake.VerdictApprove),
+		),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -186,15 +191,15 @@ func TestApply_BaseChangedRefusal(t *testing.T) {
 func TestApply_StaleInodeReopening(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil, apEdit("e1", "original.txt", "original\n", "new content\n")),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+		"author": apAcks(
+			apStep(apEdit("e1", "original.txt", "original\n", "new content\n")),
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(
+			verdict(fake.VerdictApprove),
+		),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -205,10 +210,17 @@ func TestApply_StaleInodeReopening(t *testing.T) {
 		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
 	}
 
-	// Change the file after approval but before apply to simulate a concurrent edit
-	if err := os.WriteFile(filepath.Join(dir, "original.txt"), []byte("modified again\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Use a hook to inject an edit after classification but before rename
+	restoreHook := journal.SetApplyHook(func(stage, path string) error {
+		if stage == "temp" && path == "original.txt" {
+			// At this point, file is in temp location; edit it to cause conflict
+			if err := os.WriteFile(filepath.Join(dir, ".syndic.tmp", "original.txt"), []byte("modified again\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	})
+	t.Cleanup(restoreHook)
 
 	reply, err := c.Apply(s.ctx(), turnID)
 	if err != nil {
@@ -236,15 +248,15 @@ func TestApply_StaleInodeReopening(t *testing.T) {
 func TestApply_NoReplaceCreate(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil, apWrite("w1", "newfile.txt", "new content\n")),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+		"author": apAcks(
+			apStep(apWrite("w1", "newfile.txt", "new content\n")),
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(
+			verdict(fake.VerdictApprove),
+		),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -293,15 +305,15 @@ func TestApply_NoReplaceCreate(t *testing.T) {
 func TestApply_IdempotentRetry(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+		"author": apAcks(
+			apStep(apWrite("w1", "file.txt", "new content\n")),
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(
+			verdict(fake.VerdictApprove),
+		),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -327,6 +339,10 @@ func TestApply_IdempotentRetry(t *testing.T) {
 		t.Fatalf("file content = %q, want %q", string(content), "new content\n")
 	}
 
+	// Capture stat before second apply to check for zero writes
+	filePath := filepath.Join(dir, "file.txt")
+	inode1, mtime1 := apStatFile(t, filePath)
+
 	// Second apply should be idempotent
 	reply2, err := c.Apply(s.ctx(), turnID)
 	if err != nil {
@@ -336,8 +352,14 @@ func TestApply_IdempotentRetry(t *testing.T) {
 		t.Fatalf("second apply state = %v, want applied", reply2.State)
 	}
 
-	// File should still have the same content
-	content, err = os.ReadFile(filepath.Join(dir, "file.txt"))
+	// Verify no files were written (inode and mtime unchanged)
+	inode2, mtime2 := apStatFile(t, filePath)
+	if inode1 != inode2 || mtime1 != mtime2 {
+		t.Fatalf("second apply wrote file: inode %d→%d, mtime %d→%d", inode1, inode2, mtime1, mtime2)
+	}
+
+	// File content should still be correct
+	content, err = os.ReadFile(filePath)
 	if err != nil || string(content) != "new content\n" {
 		t.Fatalf("file content after second apply = %q, want %q", string(content), "new content\n")
 	}
@@ -348,18 +370,18 @@ func TestApply_IdempotentRetry(t *testing.T) {
 func TestApply_PartialRetry(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil,
+		"author": apAcks(
+			apStep(
 				apWrite("w1", "file1.txt", "content1\n"),
 				apWrite("w2", "file2.txt", "content2\n"),
 			),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(
+			verdict(fake.VerdictApprove),
+		),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -425,15 +447,17 @@ func TestApply_PartialRetry(t *testing.T) {
 func TestApply_RootRelocation(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
+	parent := filepath.Dir(dir)
+	var relocated bool
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+		"author": apAcks(
+			apStep(apWrite("w1", "file.txt", "new content\n")),
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(
+			verdict(fake.VerdictApprove),
+		),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -444,7 +468,22 @@ func TestApply_RootRelocation(t *testing.T) {
 		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
 	}
 
-	// Apply should complete successfully
+	// Use a hook to rename the workspace during apply
+	restoreHook := journal.SetApplyHook(func(stage, path string) error {
+		if stage == "started" && !relocated {
+			relocated = true
+			oldName := dir
+			newName := filepath.Join(parent, "relocated")
+			if err := os.Rename(oldName, newName); err != nil {
+				t.Fatalf("rename workspace: %v", err)
+			}
+			dir = newName
+		}
+		return nil
+	})
+	t.Cleanup(restoreHook)
+
+	// Apply should complete successfully even with relocated workspace
 	reply, err := c.Apply(s.ctx(), turnID)
 	if err != nil {
 		t.Fatalf("apply failed: %v", err)
@@ -454,7 +493,7 @@ func TestApply_RootRelocation(t *testing.T) {
 		t.Fatalf("apply state = %v, want applied", reply.State)
 	}
 
-	// Verify the file was written
+	// Verify the file was written to the relocated directory
 	content, err := os.ReadFile(filepath.Join(dir, "file.txt"))
 	if err != nil || string(content) != "new content\n" {
 		t.Fatalf("file content = %q, want %q", string(content), "new content\n")
@@ -466,15 +505,15 @@ func TestApply_RootRelocation(t *testing.T) {
 func TestApply_BusyExclusion(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+		"author": apAcks(
+			apStep(apWrite("w1", "file.txt", "new content\n")),
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(
+			verdict(fake.VerdictApprove),
+		),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -501,18 +540,18 @@ func TestApply_BusyExclusion(t *testing.T) {
 func TestApply_DiscardPartialConflict(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil,
+		"author": apAcks(
+			apStep(
 				apWrite("w1", "file1.txt", "content1\n"),
 				apWrite("w2", "file2.txt", "content2\n"),
 			),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(
+			verdict(fake.VerdictApprove),
+		),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -568,18 +607,18 @@ func TestApply_DiscardPartialConflict(t *testing.T) {
 func TestApply_RecoveryWritesNothing(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil,
+		"author": apAcks(
+			apStep(
 				apWrite("w1", "file1.txt", "content1\n"),
 				apWrite("w2", "file2.txt", "content2\n"),
 			),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(
+			verdict(fake.VerdictApprove),
+		),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -625,15 +664,13 @@ func TestApply_RecoveryWritesNothing(t *testing.T) {
 func TestApply_MissingWorkspace(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+		"author": apAcks(
+			apStep(apWrite("w1", "file.txt", "new content\n")),
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(verdict(fake.VerdictApprove)),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -664,15 +701,13 @@ func TestApply_MissingWorkspace(t *testing.T) {
 func TestApply_EditedBetweenClassificationAndRename(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil, apEdit("e1", "original.txt", "original\n", "edited\n")),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+		"author": apAcks(
+			apStep(apEdit("e1", "original.txt", "original\n", "edited\n")),
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(verdict(fake.VerdictApprove)),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -704,15 +739,13 @@ func TestApply_EditedBetweenClassificationAndRename(t *testing.T) {
 func TestApply_HistoryCarriesStateAndOutcome(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+		"author": apAcks(
+			apStep(apWrite("w1", "file.txt", "new content\n")),
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(verdict(fake.VerdictApprove)),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -755,19 +788,17 @@ func TestApply_HistoryCarriesStateAndOutcome(t *testing.T) {
 func TestApply_DiscardAfterPartialShowsOutcomes(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
-	defer func() { _ = os.RemoveAll(dir) }()
 
 	s := newSuite(t, apRoster(), map[string][]fake.Step{
-		"author": {
-			apStep(nil,
+		"author": apAcks(
+			apStep(
 				apWrite("w1", "file1.txt", "content1\n"),
 				apWrite("w2", "file2.txt", "content2\n"),
 				apWrite("w3", "file3.txt", "content3\n"),
 			),
-			apStep(nil),
-			apAuthorReply(apAnswer),
-		},
-		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
+			enginetest.Reply(apAnswer),
+		),
+		"reviewer": apAcks(verdict(fake.VerdictApprove)),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
