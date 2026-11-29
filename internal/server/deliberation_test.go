@@ -119,6 +119,9 @@ func TestDeliberationRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if turn.Mode != journal.ModeDeliberate {
+		t.Errorf("turn mode %q", turn.Mode)
+	}
 	if turn.Phase == nil || *turn.Phase != journal.PhaseReview || turn.DeliberationHash == nil || *turn.DeliberationHash != "dh" {
 		t.Errorf("turn phase %v, deliberation hash %v", turn.Phase, turn.DeliberationHash)
 	}

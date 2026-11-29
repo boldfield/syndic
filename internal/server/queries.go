@@ -128,10 +128,13 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 			reply.DeliberationHash = &hash
 		}
 	}
-	if phase, err := turnDeliberationPhase(store, turnID); err != nil {
+	if mode, phase, err := turnDeliberationPhase(store, turnID); err != nil {
 		return nil, err
 	} else if phase != "" {
 		reply.Phase = &phase
+		if mode != "" {
+			reply.Mode = mode
+		}
 	}
 
 	if turn.TerminalReason != "" {
@@ -600,11 +603,11 @@ func candidateDeliberationHash(store *journal.Store, candidateID string) (hash s
 	return hash, err
 }
 
-func turnDeliberationPhase(store *journal.Store, turnID string) (phase string, err error) {
+func turnDeliberationPhase(store *journal.Store, turnID string) (mode, phase string, err error) {
 	err = store.Tx(func(tx *journal.Tx) error {
 		var txErr error
-		_, phase, txErr = tx.DeliberationPhase(turnID)
+		mode, phase, txErr = tx.DeliberationPhase(turnID)
 		return txErr
 	})
-	return phase, err
+	return mode, phase, err
 }

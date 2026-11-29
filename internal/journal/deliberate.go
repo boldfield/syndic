@@ -16,6 +16,10 @@ import (
 
 // ErrDeliberationItemRecorded is returned for a second proposal or critique
 // from one participant in a turn, or a second disposition for one candidate.
+// ErrInvalidDeliberationCursor is returned for a cursor DeliberationItems
+// did not issue.
+var ErrInvalidDeliberationCursor = errors.New("invalid deliberation cursor")
+
 var ErrDeliberationItemRecorded = errors.New("deliberation item already recorded")
 
 // Deliberate mode and its phases.
@@ -295,11 +299,11 @@ func (tx *Tx) DeliberationItems(turnID, cursor string, limit int) (items []Delib
 	if cursor != "" {
 		parts := strings.Split(cursor, ".")
 		if len(parts) != 4 {
-			return nil, "", fmt.Errorf("invalid deliberation cursor %q", cursor)
+			return nil, "", fmt.Errorf("%w %q", ErrInvalidDeliberationCursor, cursor)
 		}
 		for i, p := range parts {
 			if after[i], err = strconv.ParseInt(p, 10, 64); err != nil {
-				return nil, "", fmt.Errorf("invalid deliberation cursor %q", cursor)
+				return nil, "", fmt.Errorf("%w %q", ErrInvalidDeliberationCursor, cursor)
 			}
 		}
 	}

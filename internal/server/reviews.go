@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/wire"
@@ -164,7 +163,7 @@ func buildDeliberation(store *journal.Store, id string, turnID string, cursor *s
 	}
 	items, next, err := store.DeliberationItems(turnID, cursorStr, pageLimit)
 	if err != nil {
-		if cursorStr != "" && strings.Contains(err.Error(), "invalid deliberation cursor") {
+		if cursorStr != "" && errors.Is(err, journal.ErrInvalidDeliberationCursor) {
 			return nil, &wire.Error{Code: wire.ErrorCodeBadRequest}
 		}
 		return nil, err
