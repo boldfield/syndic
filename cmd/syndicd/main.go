@@ -171,6 +171,7 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 		_, _ = fmt.Fprintf(stderr, "exec options: %v\n", err)
 		return 1
 	}
+	mcpDeps := &localDeps{Exec: execOpts, Store: store, RosterPath: rosterAbs, StateDir: paths.Dir}
 	eng, err := engine.New(engine.Options{
 		Exec:          execOpts,
 		Store:         store,
@@ -178,7 +179,7 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 		RosterPath:    rosterAbs,
 		EngineVersion: version,
 		NewAdapter:    newAdapterFunc,
-		MCP:           newMCPOptions(config.NewEnvFileResolver(absPath(*secretsDir))),
+		MCP:           newMCPOptions(config.NewEnvFileResolver(absPath(*secretsDir)), mcpDeps),
 
 		ProbeMissing:   *probeMissing,
 		ProbeRawDir:    *probeRawDir,
@@ -199,6 +200,7 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 		_, _ = fmt.Fprintf(stderr, "create engine: %v\n", err)
 		return 1
 	}
+	mcpDeps.Gate = eng.ExecGate()
 	srv = server.New(server.Options{
 		Paths:  paths,
 		Engine: eng,
