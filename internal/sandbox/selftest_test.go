@@ -129,6 +129,20 @@ func runSelfTestOn(t *testing.T, b sandbox.Backend, sys sandbox.SystemLocations)
 	}
 }
 
+// serverSelfTestConfig is runSelfTestOn's configuration for the server
+// self-test: the built engine drives the serve helper over the protocol pipes.
+func serverSelfTestConfig(t *testing.T, sys sandbox.SystemLocations) sandbox.ServerSelfTestConfig {
+	t.Helper()
+	return sandbox.ServerSelfTestConfig{SelfTestConfig: sandbox.SelfTestConfig{
+		Argv:      func(c string) []string { return []string{"/bin/sh", "-c", c} },
+		Path:      strings.Join(sys.Path, ":"),
+		System:    sys,
+		Dir:       t.TempDir(),
+		Helper:    buildSyndicd(t),
+		CallLimit: 20 * time.Second,
+	}}
+}
+
 func TestSelfTestUnverifiedContainmentClosesGate(t *testing.T) {
 	fake := sandbox.NewFake(sandbox.Caps(sandbox.F, sandbox.N1, sandbox.N2, sandbox.P, sandbox.D),
 		sandbox.FakeScript{HoldPipe: true, NeverConfirm: true, Runtime: time.Hour})
