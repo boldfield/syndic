@@ -8,7 +8,7 @@ import (
 	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/config"
-	deliberate_ "github.com/boldfield/syndic/internal/deliberate"
+	"github.com/boldfield/syndic/internal/deliberate"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/prompt"
@@ -71,11 +71,11 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 
 	expected := e.built.Participants[t.author].Expected
 	gate := transport.CheckResult(req, res, expected)
-	deliberate := t.mode == config.ModeDeliberate
+	isDeliberate := t.mode == config.ModeDeliberate
 	// The integrator is offered no tool definitions yet, so a call in its
 	// reply is a failure, not a step.
-	isToolStep := gate == nil && transport.IsToolStep(res) && !deliberate
-	failed := gate != nil || (deliberate && (fail != nil || transport.IsToolStep(res)))
+	isToolStep := gate == nil && transport.IsToolStep(res) && !isDeliberate
+	failed := gate != nil || (isDeliberate && (fail != nil || transport.IsToolStep(res)))
 
 	var hash, candidateID string
 	var delibDoc []byte
@@ -123,7 +123,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if failed {
 			ended = true
 			endReason = reasonAuthorFailed + authorFailedStatus(res, gate)
-			if deliberate {
+			if isDeliberate {
 				endReason = reasonIntegrationFailed + t.author
 			}
 			term, err = e.endIn(tx, emit, t, StateIncomplete, endReason)
@@ -131,15 +131,15 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		}
 		text = res.Text
 		var disposition []byte
-		if deliberate {
+		if isDeliberate {
 			// Only a result that passed acceptance and the gate is parsed. The
 			// raw result is kept whole whether or not it parses.
 			if err = tx.SetAttemptText(attemptID, res.Text); err != nil {
 				return err
 			}
 			var answer []byte
-			if answer, disposition, err = deliberate_.ParseEnvelope([]byte(res.Text)); err != nil {
-				if _, ok := deliberate_.ReasonOf(err); !ok {
+			if answer, disposition, err = deliberate.ParseEnvelope([]byte(res.Text)); err != nil {
+				if _, ok := deliberate.ReasonOf(err); !ok {
 					return err
 				}
 				ended = true
@@ -178,11 +178,11 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			return err
 		}
 		var delibHash string
-		if deliberate {
+		if isDeliberate {
 			if delibDoc, err = e.deliberationDocument(t, disposition); err != nil {
 				return err
 			}
-			delibHash = deliberate_.Hash(delibDoc)
+			delibHash = deliberate.Hash(delibDoc)
 		}
 		hash, err = candidate.Hash(candidate.Identity{
 			ManifestHash:     e.manifestHash,
@@ -211,7 +211,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if err != nil {
 			return err
 		}
-		if deliberate {
+		if isDeliberate {
 			if err := e.bindDeliberation(tx, t, attemptID, candidateID, round+1, disposition, delibHash); err != nil {
 				return err
 			}
@@ -224,7 +224,18 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if err := emit(t.id, wire.EventKindCandidateFrozen, wire.EvCandidateFrozen{TurnID: t.id, CandidateHash: hash}); err != nil {
 			return err
 		}
-		return emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: StateCandidateFrozen})
+		if err := emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: StateCandidateFrozen}); err != nil {
+			return err
+		}
+		if isDeliberate {
+			// Final review of a deliberate turn is built by a later task; the
+			// candidate is kept and no reviewer is dispatched.
+			ended = true
+			endReason = reasonPhaseUnsupported + journal.PhaseReview
+			term, err = e.endIn(tx, emit, t, StateIncomplete, endReason)
+			return err
+		}
+		return nil
 	})
 	e.attemptDone(t, attemptID)
 	if err == nil && exceeded {

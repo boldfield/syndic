@@ -63,7 +63,11 @@ func (e *Engine) dispatchIntegrator(t *openTurn) (transport.CompleteRequest, str
 	if msgs, err = prompt.AppendAttachments(msgs, t.input, t.attachments, e.rand); err != nil {
 		return transport.CompleteRequest{}, "", err
 	}
-	return e.dispatchAuthorWith(t, msgs, nil, msgs[len(msgs)-1].Content, StateAuthorDispatched, senderUser, false)
+	req, attemptID, err := e.dispatchAuthorWith(t, msgs, nil, msgs[len(msgs)-1].Content, StateAuthorDispatched, senderUser, false)
+	if err == nil {
+		t.integrationAttempt = attemptID
+	}
+	return req, attemptID, err
 }
 
 // deliberationDocument builds the deliberation document for a candidate with

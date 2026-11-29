@@ -24,7 +24,12 @@ func TestDeliberateIntegrationFreezesCandidate(t *testing.T) {
 		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2")},
 	})
 	turnID := submitDeliberate(t, h)
-	waitEnded(t, h, turnID)
+	// Final review is built by a later task: the turn ends with the candidate
+	// kept and no reviewer is dispatched after integration.
+	wantEnd(t, h, turnID, engine.StateIncomplete, "deliberate_phase_unsupported:review")
+	if got := len(h.Adapters["reviewer"].Calls()); got != 2 {
+		t.Fatalf("reviewer called %d times; a final review was dispatched", got)
+	}
 
 	if eventCount(h, journal.EventIntegrationDispatched) != 1 {
 		t.Fatal("integration_dispatched not journaled once")
@@ -119,6 +124,9 @@ func TestDeliberateLateIntegrationEndsTurn(t *testing.T) {
 		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), {Kind: fake.StepKindHang}},
 		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2")},
 	})
+	// The engine clock runs ahead of wall time, so the adapter's own deadline
+	// does not fire and the engine's attempt timer is the one exercised.
+	h.Clock.Advance(10 * 365 * 24 * time.Hour)
 	turnID := submitDeliberate(t, h)
 	for deadline := time.Now().Add(10 * time.Second); len(h.Adapters["author"].Calls()) < 3; {
 		if time.Now().After(deadline) {
@@ -126,7 +134,7 @@ func TestDeliberateLateIntegrationEndsTurn(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	h.Clock.Advance(24 * time.Hour)
+	h.Clock.Advance(6 * time.Minute)
 	row := waitEnded(t, h, turnID)
 	if row.TerminalState != engine.StateIncomplete || row.TerminalReason != "integration_failed:author" {
 		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
