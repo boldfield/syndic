@@ -5,7 +5,7 @@ A local chat and coding TUI where every turn is reviewed by independent AI parti
 ## Documentation
 
 - `docs/design/`: the approved design, four layered documents with their SHA-256 identities.
-- `docs/evidence/`: redacted endpoint probe exports.
+- `docs/evidence/`: committed redacted endpoint probe exports. Probes write exports to `$XDG_DATA_HOME/syndic/evidence` by default; pass `--export-dir ./docs/evidence` to `syndic probe` to produce one to commit.
 
 ## Design identities
 
