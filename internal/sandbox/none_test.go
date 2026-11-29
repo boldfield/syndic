@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -86,6 +87,13 @@ func TestNoneDescriptors(t *testing.T) {
 	}
 }
 
+// TestNoneServerPipes checks a server's protocol pipes on the unsandboxed
+// backend.
+func TestNoneServerPipes(t *testing.T) {
+	dir := t.TempDir()
+	checkServerPipes(t, noneBackend(t), dir, dir, contracttest.BuildHelper(t))
+}
+
 const noneContractEnv = "SYNDIC_SANDBOX_NONE_CONTRACT"
 
 // TestNoneContract runs the contract suite against the unsandboxed backend.
@@ -142,5 +150,23 @@ func TestNoneContractClauses(t *testing.T) {
 	}
 	if t.Failed() {
 		t.Logf("child output:\n%s", out)
+	}
+}
+
+// TestNoneServerSelfTestOverPipes runs the server self-test on the unsandboxed
+// backend. Its confinement checks fail without a sandbox, as they should; the
+// check that needs only the protocol pipes must pass, and none may fail for
+// want of pipes.
+func TestNoneServerSelfTestOverPipes(t *testing.T) {
+	sys := sandbox.SystemLocations{Path: []string{"/usr/bin", "/bin"}}
+	res := sandbox.RunServersAtStart(context.Background(), noneBackend(t), serverSelfTestConfig(t, sys))
+	cr, ok := res.Result(sandbox.CheckTrue)
+	if !ok || !cr.Ran || !cr.Passed {
+		t.Fatalf("%s did not pass over the pipes: %+v", sandbox.CheckTrue, cr)
+	}
+	for _, c := range res.Checks {
+		if strings.Contains(c.Detail, "no protocol pipes") {
+			t.Errorf("%s failed for want of pipes: %s", c.Check, c.Detail)
+		}
 	}
 }

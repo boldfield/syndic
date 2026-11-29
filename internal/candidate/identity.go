@@ -25,7 +25,7 @@ type Identity struct {
 	Round            int            // v2: revision round number
 	ChangesHash      string         // v2: empty for none, or 64-char lowercase hex SHA-256
 	Attachments      []Attachment   // v3: attachment metadata in canonical order
-	EffectsHash      string         // v5: empty for none, or 64-char lowercase hex SHA-256; accepted and validated but not yet serialized; the form always writes effects:none
+	EffectsHash      string         // v5: empty for none, or 64-char lowercase hex SHA-256; the SHA-256 of the effects document
 	DeliberationHash string         // v5: empty outside deliberate mode, or 64-char lowercase hex SHA-256
 }
 
@@ -50,8 +50,11 @@ func Canonical(id Identity) ([]byte, error) {
 
 	var buf bytes.Buffer
 	buf.Write(v3)
-	// The effects hash is supplied by a later milestone; until then the line is always none.
-	buf.WriteString("effects:none\n")
+	if id.EffectsHash == "" {
+		buf.WriteString("effects:none\n")
+	} else {
+		fmt.Fprintf(&buf, "effects:%s\n", id.EffectsHash)
+	}
 	if id.DeliberationHash == "" {
 		buf.WriteString("deliberation:none\n")
 	} else {

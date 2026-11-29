@@ -66,14 +66,23 @@ func mcpDef(t *testing.T, raw string) *mcp.Definition {
 // returns its hash.
 func mcpPinFile(t *testing.T, rosterPath string, rawTools ...string) string {
 	t.Helper()
+	return mcpPinServers(t, rosterPath, []string{"docs"}, rawTools...)
+}
+
+// mcpPinServers pins the tools for each of the servers, as mcpPinFile does
+// for docs.
+func mcpPinServers(t *testing.T, rosterPath string, servers []string, rawTools ...string) string {
+	t.Helper()
 	path := filepath.Join(filepath.Dir(rosterPath), mcp.PinFileName)
 	snap, _, err := mcp.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range rawTools {
-		if snap, err = snap.Set("docs", mcpDef(t, raw)); err != nil {
-			t.Fatal(err)
+	for _, server := range servers {
+		for _, raw := range rawTools {
+			if snap, err = snap.Set(server, mcpDef(t, raw)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if err := snap.Save(path); err != nil {

@@ -235,9 +235,15 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 			return transport.CompleteRequest{}, "", err
 		}
 	}
-	defs, limited, err := e.authorToolDefs(t)
-	if err != nil {
-		return transport.CompleteRequest{}, "", err
+	var defs []transport.Tool
+	limited := false
+	// The integrator is offered no tool definitions yet, in integration or in
+	// a revision.
+	if t.mode != config.ModeDeliberate {
+		var err error
+		if defs, limited, err = e.authorToolDefs(t); err != nil {
+			return transport.CompleteRequest{}, "", err
+		}
 	}
 	if limited {
 		msgs = append(msgs, transport.Message{Role: "user", Content: toolLimitStatement})

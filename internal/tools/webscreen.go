@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 
@@ -69,6 +70,9 @@ const (
 	// RouteCommandOutput is the output of a command a participant ran, in
 	// the kept raw bytes or the rendered text.
 	RouteCommandOutput
+	// RouteMCPResult is a result of a file-holding MCP server, in the reply's
+	// text bytes or the rendered text.
+	RouteMCPResult
 )
 
 // Verdict is the outcome of screening one URL. A refusal names the rule and a
@@ -452,6 +456,23 @@ func (s *URLScreener) CanarySet() CanarySet {
 	for k := range s.corpus {
 		out[k] = struct{}{}
 	}
+	return out
+}
+
+// Bytes is the set as stored: a JSON array of its windows, each as hex, in
+// ascending byte order, so equal sets give equal bytes and the text is safe
+// to keep as text.
+func (c CanarySet) Bytes() []byte {
+	keys := make([][canaryRun]byte, 0, len(c))
+	for k := range c {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return bytes.Compare(keys[i][:], keys[j][:]) < 0 })
+	hexes := make([]string, len(keys))
+	for i, k := range keys {
+		hexes[i] = hex.EncodeToString(k[:])
+	}
+	out, _ := json.Marshal(hexes)
 	return out
 }
 

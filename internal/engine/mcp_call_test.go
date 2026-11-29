@@ -2,7 +2,9 @@ package engine_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -23,6 +26,7 @@ import (
 	"github.com/boldfield/syndic/internal/mcp/mcptest"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // Tests of a read call (v9 delta, section 4, steps 1 and 4, "Result" and
@@ -126,6 +130,15 @@ type mcpCallHarness struct {
 	opts        []enginetest.Option
 	// endTurn is MCPOptions.EndTurn.
 	endTurn func(turnID string)
+	// marks journals marks before the engine starts, as an earlier run left them.
+	marks func(tx *journal.Tx) error
+	// stateKey is MCPOptions.StateKey.
+	stateKey func(req engine.MCPCallRequest) string
+	// pin names the servers whose tools are pinned; nil pins docs.
+	pin []string
+	// prev, when set, is crashed and the engine started on its journal, as
+	// a restart after it.
+	prev *enginetest.Harness
 }
 
 func okReply(context.Context, engine.MCPCallRequest) mcp.CallReply {
@@ -156,8 +169,9 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 			seam.record(req)
 			return c.reply(ctx, req)
 		},
-		Scrub:   c.scrub,
-		EndTurn: c.endTurn,
+		Scrub:    c.scrub,
+		EndTurn:  c.endTurn,
+		StateKey: c.stateKey,
 	}
 	if !c.noPreflight {
 		opts.Preflight = func(context.Context, engine.MCPCallRequest) error {
@@ -169,9 +183,22 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	}
 	hopts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes),
 		enginetest.WithMCP(opts), enginetest.NoStart())
+	if c.prev != nil {
+		c.prev.Crash()
+		hopts = append(hopts, enginetest.OnJournalOf(c.prev))
+	}
 	h := enginetest.New(t, refereeRoster(c.roster), c.scripts, append(hopts, c.opts...)...)
 	seam.h = h
-	mcpPinFile(t, h.RosterPath, alpha, mcpFanoutJSON(), mcpLooseJSON)
+	if c.pin == nil {
+		mcpPinFile(t, h.RosterPath, alpha, mcpFanoutJSON(), mcpLooseJSON)
+	} else {
+		mcpPinServers(t, h.RosterPath, c.pin, alpha, mcpFanoutJSON(), mcpLooseJSON)
+	}
+	if c.marks != nil {
+		if err := h.Store.Tx(c.marks); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := h.Engine.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -946,5 +973,150 @@ func TestMCPCallPresendRefusesBytesOfAFileRead(t *testing.T) {
 	wantCodes(t, calls, "", "mcp_refused")
 	if seam.preflight != 0 || seam.sent() != 0 {
 		t.Fatalf("preflight %d, sent %d, want none", seam.preflight, seam.sent())
+	}
+}
+
+// The candidate binds the staged effects (v9 delta, section 5): the frozen
+// candidate hash is the one computed with the effects document of the list
+// staged in the turn, and differs from the one computed without it.
+func TestMCPStagedEffectsBindCandidateHash(t *testing.T) {
+	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
+		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`)), enginetest.Reply(authorText)},
+		"reviewer": {approveStep()},
+	}}
+	h, _ := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+
+	var frozen string
+	for _, ev := range h.Events() {
+		if p, ok := ev.Payload.(*wire.EvCandidateFrozen); ok && ev.TurnID == turn {
+			frozen = p.CandidateHash
+		}
+	}
+	calls, err := h.Store.ToolCallsByTurn(turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := h.Store.GetTurn(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argSum := sha256.Sum256([]byte(`{"q":"a"}`))
+	id := candidate.Identity{
+		ManifestHash:    *h.Engine.Hello().ManifestHash,
+		TurnID:          turn,
+		AuthorAttemptID: attemptsOf(h, turn, "author")[1],
+		Content:         []byte(authorText),
+	}
+	if row.ContextHash != nil {
+		id.ContextHash = *row.ContextHash
+	}
+	for _, r := range calls {
+		if r.Result != nil && r.Result.ResultSHA256 != "" {
+			id.Evidence = append(id.Evidence, candidate.EvidencePair{CallID: r.ID, ResultSHA256: r.Result.ResultSHA256})
+		}
+	}
+	without, err := candidate.Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id.EffectsHash, err = mcp.EffectsHash([]mcp.Effect{{
+		ID: "e1", Server: "docs", Identity: mcpCallIdentity, Tool: "alpha",
+		Pin: mcpDef(t, mcpToolJSON("alpha", "searches")).Pin, ArgumentsSHA256: hex.EncodeToString(argSum[:]),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := candidate.Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if with == without {
+		t.Fatal("the effects line does not change the candidate hash")
+	}
+	if frozen != with {
+		t.Fatalf("frozen candidate hash %s, want %s (without effects: %s)", frozen, with, without)
+	}
+}
+
+// Every reviewer's request carries each staged effect with its arguments and
+// pinned definition, and the approved turn has an effect set with the canary
+// set stored.
+func TestMCPReviewerRequestCarriesEffectsAndApprovalStoresSet(t *testing.T) {
+	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
+		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`)), enginetest.Reply(authorText)},
+		"reviewer": {approveStep()},
+	}}
+	h, _ := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+
+	reviews := h.Adapters["reviewer"].Calls()
+	if len(reviews) != 1 {
+		t.Fatalf("reviewer calls = %d, want 1", len(reviews))
+	}
+	var user string
+	for _, m := range reviews[0].Request.Messages {
+		if m.Role == "user" {
+			user = m.Content
+		}
+	}
+	for _, want := range []string{"BEGIN EFFECT e1 =====", "Server: docs", "Tool: alpha", `{"q":"a"}`, string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes)} {
+		if !strings.Contains(user, want) {
+			t.Fatalf("reviewer request lacks %q:\n%s", want, user)
+		}
+	}
+
+	var set journal.EffectSet
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		var err error
+		set, err = tx.EffectSet(turn)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Effects) != 1 || set.Effects[0].Tool != "alpha" || set.State() != journal.EffectSetAppliable || len(set.Canary) == 0 {
+		t.Fatalf("effect set %+v", set)
+	}
+}
+
+// An incomplete turn with a candidate and staged effects that is overridden
+// has an effect set with the canary set stored.
+func TestMCPOverriddenTurnHasEffectSet(t *testing.T) {
+	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
+		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`)), enginetest.Reply(authorText)},
+		"reviewer": {blockStep("b1")},
+	}}
+	h, _ := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	if row := waitEnded(t, h, turn); row.TerminalState != engine.StateIncomplete {
+		t.Fatalf("turn ended %q, want incomplete", row.TerminalState)
+	}
+	if err := h.Engine.Override(turn, "false alarm"); err != nil {
+		t.Fatal(err)
+	}
+	var set journal.EffectSet
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		var err error
+		set, err = tx.EffectSet(turn)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Effects) != 1 || set.Effects[0].Tool != "alpha" || len(set.Canary) == 0 {
+		t.Fatalf("effect set %+v", set)
 	}
 }
