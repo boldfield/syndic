@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -44,6 +43,12 @@ const (
 const protocolRevision = "2025-11-25"
 
 // toolNames lists the fixture's tools in the order it lists them.
+// storedFile is where store and fetch keep the value. The state directory is
+// the server's working directory under the Linux backend (it is mounted at
+// the backend's scratch path, not at its host path), so a relative name is
+// in it whatever HOME says.
+const storedFile = "stored"
+
 var toolNames = []string{"echo", "read_path", "write_path", "connect", "print_env", "store", "fetch", "stderr", "detach", "sleep"}
 
 type rpcRequest struct {
@@ -176,12 +181,12 @@ func (f *fixture) runTool(p callParams) string {
 		sort.Strings(env)
 		return strings.Join(env, "\n")
 	case "store":
-		if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "stored"), []byte(a["value"]), 0o600); err != nil {
+		if err := os.WriteFile(storedFile, []byte(a["value"]), 0o600); err != nil {
 			return denied(err)
 		}
 		return "ok"
 	case "fetch":
-		b, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "stored"))
+		b, err := os.ReadFile(storedFile)
 		if err != nil {
 			return denied(err)
 		}
