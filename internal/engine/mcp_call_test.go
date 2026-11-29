@@ -439,6 +439,21 @@ func TestMCPCallRefereeAllowIsJournaledWithTheCall(t *testing.T) {
 	}
 }
 
+// A call the referee denied is still among the caller's earlier calls in the
+// next referee payload.
+func TestMCPCallRefereeSeesEarlierDeniedCall(t *testing.T) {
+	h, seam, _, _ := mcpSolo(t, mcpCallHarness{referee: []fake.Step{enginetest.Reply("deny not related"), allowReply()}},
+		`mcp_0_alpha|{"q":"first"}`, `mcp_0_alpha|{"q":"second"}`)
+	if seam.sent() != 1 {
+		t.Fatalf("sent %d, want 1", seam.sent())
+	}
+	reqs := requestsOf(h, "author")
+	second := reqs[2].Messages[len(reqs[2].Messages)-1].Content
+	if !strings.Contains(second, `{\"q\":\"first\"}`) {
+		t.Fatalf("second referee payload %q: want the denied earlier call", second)
+	}
+}
+
 // A referee allow that arrives after the turn moved on is quarantined and
 // authorizes nothing: the call is not sent.
 func TestMCPCallLateRefereeAllowSendsNothing(t *testing.T) {

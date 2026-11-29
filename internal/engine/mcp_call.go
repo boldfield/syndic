@@ -295,7 +295,7 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		// Step 3: the referee.
 		out, err := e.dispatchRefereeWith(refereeCall{turnID: t.id, caller: caller, callID: call.ID, name: call.Name, target: string(canon)},
 			func(ot *openTurn) ([]transport.Message, error) {
-				prior, err := e.priorMCPCalls(ot.id, caller)
+				prior, err := e.priorMCPCalls(ot, caller, call.ID)
 				if err != nil {
 					return nil, err
 				}
@@ -350,24 +350,41 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 	}
 }
 
-// priorMCPCalls are caller's own earlier MCP calls this turn, as server, tool
-// and arguments only. e.mu is held.
-func (e *Engine) priorMCPCalls(turnID, caller string) ([]referee.MCPCall, error) {
+// priorMCPCalls are caller's own MCP calls this turn that precede the call
+// callID, as server, tool and arguments only. They come from the journaled
+// tool calls, so a call the referee denied or a check refused is among them.
+// e.mu is held.
+func (e *Engine) priorMCPCalls(t *openTurn, caller, callID string) ([]referee.MCPCall, error) {
+	var mapping *mcp.Mapping
+	if t.mcp != nil {
+		mapping = t.mcp.names[caller]
+	}
 	var prior []referee.MCPCall
 	err := e.tx(func(tx *journal.Tx, _ hub.Emit) error {
-		recorded, err := tx.MCPCallsByTurn(turnID)
+		recorded, err := tx.ToolCallsByTurn(t.id, caller)
 		if err != nil {
 			return err
 		}
 		for _, c := range recorded {
-			if c.Participant != caller {
+			if c.ID == callID {
+				return nil
+			}
+			if mapping == nil {
+				continue
+			}
+			target, ok := mapping.Lookup(c.Name)
+			if !ok {
 				continue
 			}
 			args, err := tx.Content(c.ArgsSHA256)
 			if err != nil {
 				return err
 			}
-			prior = append(prior, referee.MCPCall{Server: c.Server, Tool: c.Tool, Arguments: string(args)})
+			rendered := string(args)
+			if canon, cerr := mcpCanonicalArguments(args); cerr == nil {
+				rendered = string(canon)
+			}
+			prior = append(prior, referee.MCPCall{Server: target.Server, Tool: target.Tool, Arguments: rendered})
 		}
 		return nil
 	})
