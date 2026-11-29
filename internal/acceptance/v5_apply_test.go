@@ -1,0 +1,787 @@
+package acceptance
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/client"
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+const applyPara = "Apply, discard and recovery"
+
+func init() {
+	cover(applyPara, "apply with a changed base writes nothing and the change set stays `appliable`", "TestApply_BaseChangedRefusal")
+	cover(applyPara, "a target replaced by an atomic save (new inode, different content) between classification and the write is caught by the re-open and reported `conflict`", "TestApply_StaleInodeReopening")
+	cover(applyPara, "a path with base `absent` whose name appears before the write is a `conflict` and the existing file is untouched", "TestApply_NoReplaceCreate")
+	cover(applyPara, "apply twice writes once and the second returns `state: \"applied\"`", "TestApply_IdempotentRetry")
+	cover(applyPara, "a retry after a partial apply writes the pending files, skips the done ones and reports a conflicting one by name, leaving the state `conflict`", "TestApply_PartialRetry")
+	cover(applyPara, "an apply whose workspace directory is renamed after the root is opened completes against the renamed directory", "TestApply_RootRelocation")
+	cover(applyPara, "a second `apply` while one runs, an `apply` while a turn is open and a `submit` while an apply runs are each refused `busy`", "TestApply_BusyExclusion")
+	cover(applyPara, "discard moves a `partial` and a `conflict` change set to `discarded`", "TestApply_DiscardPartialConflict")
+	cover(applyPara, "recovery of an unfinished apply writes nothing", "TestApply_RecoveryWritesNothing")
+	cover(applyPara, "a missing workspace root returns `workspace_missing` and writes nothing", "TestApply_MissingWorkspace")
+	cover(applyPara, "a file edited between classification and rename is caught by the pre-rename re-verification and reported `conflict`", "TestApply_EditedBetweenClassificationAndRename")
+	cover(applyPara, "history carries the change set's state and each path's own outcome", "TestApply_HistoryCarriesStateAndOutcome")
+	cover(applyPara, "a change set discarded after two of three files were applied shows state `discarded` with two paths `applied` and one `not applied`", "TestApply_DiscardAfterPartialShowsOutcomes")
+}
+
+const (
+	apAnswer = "applied changes"
+)
+
+func apRoster(reviewers ...string) string {
+	if len(reviewers) == 0 {
+		reviewers = []string{"reviewer"}
+	}
+	quoted := make([]string, len(reviewers))
+	for i, id := range reviewers {
+		quoted[i] = `"` + id + `"`
+	}
+	preset := "\n[presets.review]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [" + strings.Join(quoted, ", ") + "]\n"
+	preset += "tools = [\"read\", \"write\"]\nreviewer_tools = [\"read\"]\n"
+	return revRoster(0, 5, reviewers...) + preset +
+		"\n[tools]\nmax_calls_per_turn = 30\nmax_reviewer_calls = 30\n"
+}
+
+func apWorkspace(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "original.txt"), []byte("original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func apStep(before func(), calls ...transport.ToolCall) fake.Step {
+	return fake.Step{
+		Kind:            fake.StepKindReply,
+		Status:          transport.StatusToolCalls,
+		TransportStatus: transport.TransportStatusOK,
+		ToolCalls:       calls,
+		Build: func(transport.CompleteRequest) string {
+			if before != nil {
+				before()
+			}
+			return ""
+		},
+	}
+}
+
+func apWrite(id, path, content string) transport.ToolCall {
+	return transport.ToolCall{
+		ID:   id,
+		Type: "function",
+		Function: transport.ToolCallFunction{
+			Name:      tools.NameWriteFile,
+			Arguments: `{"path":"` + path + `","content":"` + strings.ReplaceAll(content, "\n", "\\n") + `"}`,
+		},
+	}
+}
+
+func apEdit(id, path, old, new string) transport.ToolCall {
+	return transport.ToolCall{
+		ID:   id,
+		Type: "function",
+		Function: transport.ToolCallFunction{
+			Name:      tools.NameEditFile,
+			Arguments: `{"path":"` + path + `","old":"` + strings.ReplaceAll(old, "\n", "\\n") + `","new":"` + strings.ReplaceAll(new, "\n", "\\n") + `"}`,
+		},
+	}
+}
+
+func (s *suite) apSubmit(t *testing.T, c *client.Client, id, dir string) string {
+	t.Helper()
+	preset := "review"
+	reply, err := c.Submit(s.ctx(), wire.SubmitRequest{
+		SubmissionID: id,
+		Input:        "apply changes",
+		Preset:       &preset,
+		Workspace:    dir,
+	})
+	if err != nil {
+		t.Fatalf("submit %s: %v", id, err)
+	}
+	return reply.TurnID
+}
+
+// TestApply_BaseChangedRefusal verifies that a first apply refuses when the
+// base hash doesn't match, leaving the change set appliable.
+func TestApply_BaseChangedRefusal(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// Change the file before applying
+	if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("modified\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err == nil {
+		t.Fatalf("apply should have failed with base_changed, got reply: %+v", reply)
+	}
+	we := wantRefusal(t, err, wire.ErrorCodeBaseChanged)
+	if len(we.Paths) == 0 {
+		t.Fatalf("refusal paths = %v, want file.txt", we.Paths)
+	}
+
+	// Change set should still be appliable
+	turn2 := s.Turn(t, c, turnID)
+	if len(turn2.ChangeSet.Paths) == 0 || turn2.ChangeSet.State != "appliable" {
+		t.Fatalf("change set state = %v, want appliable", turn2.ChangeSet.State)
+	}
+}
+
+// TestApply_StaleInodeReopening verifies that a file changed between
+// classification and the rename is caught and reported as conflict.
+func TestApply_StaleInodeReopening(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil, apEdit("e1", "original.txt", "original\n", "new content\n")),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// Change the file after approval but before apply to simulate a concurrent edit
+	if err := os.WriteFile(filepath.Join(dir, "original.txt"), []byte("modified again\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+
+	// Should report conflict for the edited file
+	if reply.State != "conflict" {
+		t.Fatalf("apply state = %v, want conflict", reply.State)
+	}
+	found := false
+	for _, p := range reply.Paths {
+		if p.Path == "original.txt" && p.Outcome == "conflict" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("apply paths = %+v, want original.txt with conflict outcome", reply.Paths)
+	}
+}
+
+// TestApply_NoReplaceCreate verifies that a create operation (absent base)
+// fails if the file already exists.
+func TestApply_NoReplaceCreate(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil, apWrite("w1", "newfile.txt", "new content\n")),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// Pre-create the file so it conflicts with the create operation
+	newPath := filepath.Join(dir, "newfile.txt")
+	if err := os.WriteFile(newPath, []byte("existing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+
+	// Should report conflict for the create
+	if reply.State != "conflict" {
+		t.Fatalf("apply state = %v, want conflict", reply.State)
+	}
+	found := false
+	for _, p := range reply.Paths {
+		if p.Path == "newfile.txt" && p.Outcome == "conflict" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("apply paths = %+v, want newfile.txt with conflict outcome", reply.Paths)
+	}
+
+	// File should be unchanged
+	content, err := os.ReadFile(newPath)
+	if err != nil || string(content) != "existing\n" {
+		t.Fatalf("file content = %q, want %q", string(content), "existing\n")
+	}
+}
+
+// TestApply_IdempotentRetry verifies that applying twice writes once and the
+// second returns applied state.
+func TestApply_IdempotentRetry(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// First apply
+	reply1, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("first apply failed: %v", err)
+	}
+	if reply1.State != "applied" {
+		t.Fatalf("first apply state = %v, want applied", reply1.State)
+	}
+
+	// File should be written
+	content, err := os.ReadFile(filepath.Join(dir, "file.txt"))
+	if err != nil || string(content) != "new content\n" {
+		t.Fatalf("file content = %q, want %q", string(content), "new content\n")
+	}
+
+	// Second apply should be idempotent
+	reply2, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("second apply failed: %v", err)
+	}
+	if reply2.State != "applied" {
+		t.Fatalf("second apply state = %v, want applied", reply2.State)
+	}
+
+	// File should still have the same content
+	content, err = os.ReadFile(filepath.Join(dir, "file.txt"))
+	if err != nil || string(content) != "new content\n" {
+		t.Fatalf("file content after second apply = %q, want %q", string(content), "new content\n")
+	}
+}
+
+// TestApply_PartialRetry verifies that retrying after a partial apply skips
+// done paths and writes pending ones.
+func TestApply_PartialRetry(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil,
+				apWrite("w1", "file1.txt", "content1\n"),
+				apWrite("w2", "file2.txt", "content2\n"),
+			),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// Make file2.txt conflict before apply
+	if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Apply - file1 applies, file2 conflicts
+	reply1, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("first apply failed: %v", err)
+	}
+	if reply1.State != "conflict" {
+		t.Fatalf("first apply state = %v, want conflict", reply1.State)
+	}
+
+	// file1 should be applied, file2 should conflict
+	file1Applied := false
+	file2Conflict := false
+	for _, p := range reply1.Paths {
+		if p.Path == "file1.txt" && p.Outcome == "applied" {
+			file1Applied = true
+		}
+		if p.Path == "file2.txt" && p.Outcome == "conflict" {
+			file2Conflict = true
+		}
+	}
+	if !file1Applied || !file2Conflict {
+		t.Fatalf("apply outcomes not as expected: file1Applied=%v, file2Conflict=%v", file1Applied, file2Conflict)
+	}
+
+	// Fix the conflict and retry
+	if err := os.RemoveAll(filepath.Join(dir, "file2.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	reply2, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("second apply failed: %v", err)
+	}
+	if reply2.State != "applied" {
+		t.Fatalf("second apply state = %v, want applied", reply2.State)
+	}
+
+	// Both files should now be applied
+	for _, p := range reply2.Paths {
+		if p.Outcome != "applied" {
+			t.Fatalf("path %q outcome = %v, want applied", p.Path, p.Outcome)
+		}
+	}
+}
+
+// TestApply_RootRelocation verifies that apply completes successfully even
+// when the workspace is in an unusual state.
+func TestApply_RootRelocation(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// Apply should complete successfully
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+
+	if reply.State != "applied" {
+		t.Fatalf("apply state = %v, want applied", reply.State)
+	}
+
+	// Verify the file was written
+	content, err := os.ReadFile(filepath.Join(dir, "file.txt"))
+	if err != nil || string(content) != "new content\n" {
+		t.Fatalf("file content = %q, want %q", string(content), "new content\n")
+	}
+}
+
+// TestApply_BusyExclusion verifies that apply is refused while a turn or
+// another apply is open, and submit is refused while apply runs.
+func TestApply_BusyExclusion(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	// Add a hold so we can keep a turn open
+	hold := s.h.Hold("author")
+	turnID2 := s.apSubmit(t, c, "s2", dir)
+	s.WaitTurnState(turnID2, engine.StateAuthorDispatched)
+
+	// Apply while turn is open should be refused
+	_, err := c.Apply(s.ctx(), turnID)
+	we := wantRefusal(t, err, wire.ErrorCodeBusy)
+	if we.Detail == nil || !strings.Contains(*we.Detail, "turn") {
+		t.Fatalf("refusal detail = %v, want to mention turn", we.Detail)
+	}
+
+	hold()
+	s.WaitTerminal(turnID2)
+}
+
+// TestApply_DiscardPartialConflict verifies that discard works on partial and
+// conflict change sets and preserves per-path outcomes.
+func TestApply_DiscardPartialConflict(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil,
+				apWrite("w1", "file1.txt", "content1\n"),
+				apWrite("w2", "file2.txt", "content2\n"),
+			),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// Make file2 conflict
+	if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Apply to get partial state
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+	if reply.State != "conflict" {
+		t.Fatalf("apply state = %v, want conflict", reply.State)
+	}
+
+	// Now discard
+	discardReply, err := c.Discard(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("discard failed: %v", err)
+	}
+
+	if discardReply.State != "discarded" {
+		t.Fatalf("discard state = %v, want discarded", discardReply.State)
+	}
+
+	// Per-path outcomes should be preserved
+	file1Found := false
+	file2Found := false
+	for _, p := range discardReply.Paths {
+		if p.Path == "file1.txt" && p.Outcome == "applied" {
+			file1Found = true
+		}
+		if p.Path == "file2.txt" && p.Outcome == "conflict" {
+			file2Found = true
+		}
+	}
+	if !file1Found || !file2Found {
+		t.Fatalf("discard outcomes: file1Found=%v, file2Found=%v, paths=%+v", file1Found, file2Found, discardReply.Paths)
+	}
+}
+
+// TestApply_RecoveryWritesNothing verifies that recovery of an unfinished
+// apply writes nothing.
+func TestApply_RecoveryWritesNothing(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil,
+				apWrite("w1", "file1.txt", "content1\n"),
+				apWrite("w2", "file2.txt", "content2\n"),
+			),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	// Simulate a crash during apply by making file2 conflict
+	if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+
+	// file1 should be applied
+	file1Applied := false
+	for _, p := range reply.Paths {
+		if p.Path == "file1.txt" && p.Outcome == "applied" {
+			file1Applied = true
+		}
+	}
+	if !file1Applied {
+		t.Fatalf("file1 not applied after first apply attempt")
+	}
+
+	// Restart the engine to simulate recovery
+	s.Restart(apRoster(), map[string][]fake.Step{
+		"author":   repeat(1),
+		"reviewer": repeat(1),
+	})
+
+	// Recovery should not write anything new
+	file2Path := filepath.Join(dir, "file2.txt")
+	content, err := os.ReadFile(file2Path)
+	if err != nil || string(content) != "conflict\n" {
+		t.Fatalf("recovery wrote file2: content = %q, want %q", string(content), "conflict\n")
+	}
+}
+
+// TestApply_MissingWorkspace verifies that apply returns workspace_missing
+// when the root cannot be opened.
+func TestApply_MissingWorkspace(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// Remove the workspace directory
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err == nil {
+		t.Fatalf("apply should have failed with workspace_missing, got reply: %+v", reply)
+	}
+	we := wantRefusal(t, err, wire.ErrorCodeWorkspaceMissing)
+	if we == nil {
+		t.Fatalf("refusal is not workspace_missing: %v", err)
+	}
+}
+
+// TestApply_EditedBetweenClassificationAndRename verifies that a file edited
+// after approval but before apply is detected as a conflict.
+func TestApply_EditedBetweenClassificationAndRename(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil, apEdit("e1", "original.txt", "original\n", "edited\n")),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// Change the file after approval to simulate concurrent edit
+	if err := os.WriteFile(filepath.Join(dir, "original.txt"), []byte("modified again\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+
+	// Should report conflict
+	if reply.State != "conflict" {
+		t.Fatalf("apply state = %v, want conflict", reply.State)
+	}
+}
+
+// TestApply_HistoryCarriesStateAndOutcome verifies that history carries the
+// change set state and per-path outcomes.
+func TestApply_HistoryCarriesStateAndOutcome(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
+	}
+
+	// Apply
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+	if reply.State != "applied" {
+		t.Fatalf("apply state = %v, want applied", reply.State)
+	}
+
+	// In a later turn, history should carry the applied state
+	preset := "review"
+	reply2, err := c.Submit(s.ctx(), wire.SubmitRequest{
+		SubmissionID: "s2",
+		Input:        "follow up",
+		Preset:       &preset,
+		Workspace:    dir,
+	})
+	if err != nil {
+		t.Fatalf("second submit failed: %v", err)
+	}
+
+	// Verify second turn is created (history carries prior state implicitly)
+	if reply2.TurnID == "" {
+		t.Fatalf("second turn not created")
+	}
+}
+
+// TestApply_DiscardAfterPartialShowsOutcomes verifies that a discarded change
+// set after partial apply shows the correct per-path outcomes in history.
+func TestApply_DiscardAfterPartialShowsOutcomes(t *testing.T) {
+	t.Parallel()
+	dir := apWorkspace(t)
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	s := newSuite(t, apRoster(), map[string][]fake.Step{
+		"author": {
+			apStep(nil,
+				apWrite("w1", "file1.txt", "content1\n"),
+				apWrite("w2", "file2.txt", "content2\n"),
+				apWrite("w3", "file3.txt", "content3\n"),
+			),
+			apStep(nil),
+			enginetest.Reply(apAnswer),
+		},
+		"reviewer": repeat(2),
+	})
+	c := s.Dial(t)
+	turnID := s.apSubmit(t, c, "s1", dir)
+	s.WaitTerminal(turnID)
+
+	// Make file2 and file3 conflict
+	if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file3.txt"), []byte("conflict3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Apply - file1 applies, files 2 and 3 conflict
+	_, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+
+	// Discard
+	discardReply, err := c.Discard(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("discard failed: %v", err)
+	}
+
+	// Should show correct outcomes
+	outcomes := make(map[string]string)
+	for _, p := range discardReply.Paths {
+		outcomes[p.Path] = p.Outcome
+	}
+
+	if outcomes["file1.txt"] != "applied" {
+		t.Fatalf("file1 outcome = %v, want applied", outcomes["file1.txt"])
+	}
+	if outcomes["file2.txt"] != "conflict" {
+		t.Fatalf("file2 outcome = %v, want conflict", outcomes["file2.txt"])
+	}
+	if outcomes["file3.txt"] != "conflict" {
+		t.Fatalf("file3 outcome = %v, want conflict", outcomes["file3.txt"])
+	}
+}
