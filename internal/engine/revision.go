@@ -72,6 +72,11 @@ func (t *openTurn) resetRound() {
 			delete(t.execCalls, id)
 		}
 	}
+	for id := range t.mcpCalls {
+		if id != t.author {
+			delete(t.mcpCalls, id)
+		}
+	}
 }
 
 func historyOf(t *openTurn) *history.Document {

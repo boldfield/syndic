@@ -49,6 +49,10 @@ type openTurn struct {
 	// command's scratch directory.
 	execCalls  map[string]int
 	submitTime time.Time
+	// mcpCalls counts each participant's MCP calls against mcp.max_calls
+	// (the author, per turn) and mcp.max_reviewer_calls (anyone else, per
+	// round). Owned by Engine.mu.
+	mcpCalls map[string]int
 	// endCh is closed when the turn reaches a terminal state, so that a
 	// running command is terminated; endClosed says it has been. Owned by
 	// Engine.mu.

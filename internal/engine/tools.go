@@ -59,6 +59,11 @@ type toolStep struct {
 	effects map[string]toolEffect
 	// remaining is how many calls the caller has left under its bound.
 	remaining int
+	// rawArgs names the tools whose effect validates the arguments itself,
+	// against a schema of its own: the MCP tools, whose pinned input schema
+	// is not the subset the generic check reads. Their effect receives the
+	// arguments as the model wrote them.
+	rawArgs map[string]bool
 }
 
 // toolCallOutcome is what one call of the step was answered with.
@@ -173,7 +178,13 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 			}
 			continue
 		}
-		args, err := validateToolArgs(tool.Function.Parameters, c.Function.Arguments)
+		var args json.RawMessage
+		var err error
+		if step.rawArgs[call.Name] {
+			args = json.RawMessage(c.Function.Arguments)
+		} else {
+			args, err = validateToolArgs(tool.Function.Parameters, c.Function.Arguments)
+		}
 		if err != nil {
 			if err := toolError(call, tools.ErrCodeBadArguments, "invalid arguments: %v", err); err != nil {
 				return out, err
@@ -546,7 +557,7 @@ func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemp
 	}
 	for _, grants := range [][]string{t.eff.Preset.Tools, t.eff.Preset.ReviewerTools} {
 		for _, en := range e.mcpEntries(t, grants, caller) {
-			effects[en.Name] = e.mcpPlaceholderEffect()
+			effects[en.Name] = e.mcpEffect(t, caller, attemptID, en, hook)
 		}
 	}
 	if fs != nil && e.execState != nil && e.execState.off == "" {
