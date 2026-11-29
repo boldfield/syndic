@@ -203,7 +203,7 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	}
 	mcpDeps.Gate = eng.ExecGate()
 	mcpDeps.BeforeStart = func(req mcp.InstanceRequest) error {
-		return eng.MarkMCPWorkspaceStart(req.Server, req.StateKey, req.WorkspaceDir != "")
+		return eng.MarkMCPWorkspaceStart(req.Server, req.StateKey)
 	}
 	srv = server.New(server.Options{
 		Paths:  paths,

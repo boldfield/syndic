@@ -7,7 +7,8 @@ import (
 )
 
 // The marks are journaled before a process starts with a workspace copy; a
-// failure to mark starts nothing, and one with neither a copy nor a directory needs none.
+// failure to mark starts nothing, and a start without a copy marks nothing,
+// whether or not it holds a persistent directory.
 func TestInstancesBeforeStartMarksWorkspaceStarts(t *testing.T) {
 	var order []string
 	marked := error(nil)
@@ -34,8 +35,8 @@ func TestInstancesBeforeStartMarksWorkspaceStarts(t *testing.T) {
 		t.Fatalf("order %v", order)
 	}
 	order = nil
-	if err := open("", "k"); err != nil || len(order) != 2 || order[0] != "mark:k" {
-		t.Fatalf("a persistent directory is marked without a copy: %v %v", err, order)
+	if err := open("", "k"); err != nil || len(order) != 1 || order[0] != "start" {
+		t.Fatalf("a persistent directory alone is no exposure: %v %v", err, order)
 	}
 	order = nil
 	if err := open("", ""); err != nil || len(order) != 1 || order[0] != "start" {

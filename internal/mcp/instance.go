@@ -100,10 +100,10 @@ type Instances struct {
 	// Journal records every instance.
 	Journal InstanceJournal
 	// BeforeStart, when set, is called before an instance's start is
-	// journaled, for a request that has a workspace copy or a persistent
-	// state directory (StateKey): it journals the
+	// journaled, for a request that has a workspace copy: it journals the
 	// file-holding marks, which must be in the journal before the copy is
-	// opened to a process. An error starts nothing.
+	// opened to a process. A start without a copy is no exposure and calls
+	// nothing. An error starts nothing.
 	BeforeStart func(req InstanceRequest) error
 	// Gate is checked immediately before every server process starts and
 	// before every call sent to one; nil is a gate that stays open.
@@ -215,7 +215,7 @@ func (m *Instances) open(ctx context.Context, req InstanceRequest) (*Instance, e
 	if err := m.enter(); err != nil {
 		return nil, err
 	}
-	if m.BeforeStart != nil && (req.WorkspaceDir != "" || req.StateKey != "") {
+	if m.BeforeStart != nil && req.WorkspaceDir != "" {
 		if err := m.BeforeStart(req); err != nil {
 			return nil, fmt.Errorf("mcp: mark server %q file-holding: %w", req.Server, err)
 		}

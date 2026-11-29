@@ -80,10 +80,10 @@ func (e *Engine) mcpMarkExposure(server string, cfg config.MCPServer, stateKey s
 
 // MarkMCPWorkspaceStart journals the marks that precede a server process
 // started with a workspace copy: the destination's and, when the instance
-// holds a persistent directory, its key's. Without a workspace copy only the
-// directory's is journaled. The daemon binds it to mcp.Instances.BeforeStart. It marks nothing for a server the roster does
-// not hold.
-func (e *Engine) MarkMCPWorkspaceStart(server, stateKey string, workspace bool) error {
+// holds a persistent directory, its key's. The daemon binds it to
+// mcp.Instances.BeforeStart, which calls it only for such starts. It refuses a
+// server the roster does not hold.
+func (e *Engine) MarkMCPWorkspaceStart(server, stateKey string) error {
 	e.mu.Lock()
 	var cfg config.MCPServer
 	ok := false
@@ -94,7 +94,7 @@ func (e *Engine) MarkMCPWorkspaceStart(server, stateKey string, workspace bool) 
 	if !ok {
 		return fmt.Errorf("server %q is not in the roster", server)
 	}
-	return e.mcpMarkExposure(server, cfg, stateKey, workspace)
+	return e.mcpMarkExposure(server, cfg, stateKey, true)
 }
 
 // mcpMarkBeforeCall marks the server before the first tools/call is sent to
