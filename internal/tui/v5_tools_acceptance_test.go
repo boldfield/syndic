@@ -14,7 +14,7 @@ import (
 
 // TestELedgerNamesRealTests keeps docs/acceptance/milestone-e.md honest: every
 // Test function a ledger row names exists in the Go package it names, none of
-// them calls Skip, and every row names at least one.
+// them calls Skip or early-returns on testing.Short(), and every row names at least one.
 func TestELedgerNamesRealTests(t *testing.T) {
 	root := filepath.Join("..", "..")
 	raw, err := os.ReadFile(filepath.Join(root, "docs", "acceptance", "milestone-e.md"))
@@ -49,7 +49,7 @@ func TestELedgerNamesRealTests(t *testing.T) {
 	ref := regexp.MustCompile("`((?:cmd|internal)/[a-z/]+)\\.(Test[A-Za-z0-9_]+)`")
 	rows := 0
 	for n, line := range bytes.Split(raw, []byte("\n")) {
-		if !bytes.HasPrefix(line, []byte("| ")) || bytes.HasPrefix(line, []byte("| Clause")) || bytes.HasPrefix(line, []byte("| Behavior")) || bytes.HasPrefix(line, []byte("| ---")) {
+		if !bytes.HasPrefix(line, []byte("| ")) || bytes.HasPrefix(line, []byte("| Clause")) || bytes.HasPrefix(line, []byte("| Behavior")) || bytes.HasPrefix(line, []byte("| ---")) || bytes.HasPrefix(line, []byte("| D/E")) {
 			continue
 		}
 		rows++
@@ -64,17 +64,35 @@ func TestELedgerNamesRealTests(t *testing.T) {
 				t.Errorf("milestone-e.md:%d: %s has no test %s", n+1, dir, name)
 				continue
 			}
+			// Check for direct Skip calls
 			ast.Inspect(fn, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok {
-					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Skip" || sel.Sel.Name == "Skipf" || sel.Sel.Name == "SkipNow") {
-						t.Errorf("milestone-e.md:%d: %s.%s calls %s", n+1, dir, name, sel.Sel.Name)
+					if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+						if sel.Sel.Name == "Skip" || sel.Sel.Name == "Skipf" || sel.Sel.Name == "SkipNow" {
+							t.Errorf("milestone-e.md:%d: %s.%s calls %s", n+1, dir, name, sel.Sel.Name)
+						}
+					}
+				}
+				// Check for early returns under testing.Short()
+				if ifStmt, ok := node.(*ast.IfStmt); ok {
+					// Check if condition is testing.Short()
+					if call, ok := ifStmt.Cond.(*ast.CallExpr); ok {
+						if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Short" {
+							// Found "testing.Short()" in an if condition; check for early return in body
+							if ret, ok := ifStmt.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 0 {
+								t.Errorf("milestone-e.md:%d: %s.%s has early return under testing.Short()", n+1, dir, name)
+							}
+						}
 					}
 				}
 				return true
 			})
 		}
 	}
-	if rows < 70 {
-		t.Errorf("the ledger has %d rows; every clause of section 7's E paragraphs needs one", rows)
+	// E ledger should have at least all the Tools, Egress, Pre-send, Referee, Reviewer tools sections
+	// plus the visible TUI requirements. With at least 70 previous rows, expect at least 76+
+	// for all Tools, Egress, Pre-send, Referee, Reviewer tools, and TUI visibility clauses.
+	if rows < 76 {
+		t.Errorf("the ledger has %d rows; every clause of section 7's E paragraphs needs one (expect ~76+ for all Tools, Egress, Pre-send, Referee, Reviewer tools, and TUI visibility)", rows)
 	}
 }

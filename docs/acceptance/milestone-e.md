@@ -70,11 +70,15 @@ Run the whole ledger:
 | A later turn staging the same path leaves the earlier change set appliable | `internal/acceptance.TestApply_HistoryCarriesStateAndOutcomes` |
 | The adapter executes no tool | `internal/acceptance.TestTools_AdapterExecutesNoTool` |
 | A solo preset with `write` is invalid | `internal/config.TestValidateViolations` |
+| The changes tab shows the staged diff, the base check result, and applied state | `internal/tui.TestChangesTabShowsExactDiffAndState`, `internal/tui.TestChangesTabBaseCheckAgainstTheWorkspace`, `internal/tui.TestChangesTabFollowsTheChangeSetAsItIsApplied` |
+| During a turn the chat's progress line shows each tool call with role, name, target, status, and `referee: deny` when refused | `internal/tui.TestToolProgressLinesNameRoleToolTargetAndStatus` |
+| An approval line is followed by `checked with <n> lookups` when any reviewer made tool calls | `internal/tui.TestApprovalLineIsFollowedByTheLookupCount` |
+| `/apply` and `/discard` commands show the diff and state and handle apply/discard correctly | `internal/tui.TestApplyFormShowsIdentityPathsDiffAndChoices`, `internal/tui.TestApplyFormApplySendsApplyForTheTurn`, `internal/tui.TestApplyFormDiscardKeepsAppliedPathsVisible`, `internal/tui.TestDiscardCommandSendsDiscard` |
 | At the author's call bound the next request carries no tool definitions, a tool call in its reply ends `tool_limit`, and a plain reply is the candidate | `internal/acceptance.TestTools_AuthorBoundFinalNoToolAttempt`, `internal/acceptance.TestTools_AuthorToolStepAtBoundEndsToolLimit` |
 | A preset with author `read` and reviewer `web` is accepted by default with the reviewers named as exposed, and refused with `tools.allow_web_with_read = false` | `internal/acceptance.TestReviewer_WebWithReadAcceptedByDefaultRefusedWhenOff` |
 | A preset with only reviewer `web` is accepted under either value and names no one as exposed, and under `false` a submit with it to a tainted conversation is refused `egress` with route `history` | `internal/acceptance.TestReviewer_WebOnlyAcceptedAndRefusedWhenTainted` |
 | History carries the change set's state and each path's own outcome | `internal/acceptance.TestApply_HistoryCarriesStateAndOutcomes` |
-| A change set discarded after two of three files were applied shows state `discarded` with two paths `applied` and one `not applied`, in history and in the `changes` tab | `internal/acceptance.TestApply_DiscardAfterTwoOfThreeShowsOutcomes` |
+| A change set discarded after two of three files were applied shows state `discarded` with two paths `applied` and one `not applied`, in history and in the `changes` tab | `internal/acceptance.TestApply_DiscardAfterTwoOfThreeShowsOutcomes`, `internal/tui.TestChangesTabPartialDiscardShowsPathEffects` |
 
 ## Egress
 
@@ -140,6 +144,7 @@ Run the whole ledger:
 | The verdict record lists the reviewer's tool result ids | `internal/acceptance.TestReviewer_VerdictRecordListsResultIDs` |
 | Two candidates with identical author output and different reviewer lookups have the same candidate hash | `internal/acceptance.TestReviewer_CandidateHashIgnoresLookups` |
 | A repair request carries no tool definitions | `internal/acceptance.TestReviewer_RepairCarriesNoDefinitions` |
+| A reviewer's `read` returns staged content for a staged path | `internal/engine.TestReviewerLoopReadSeesStagedCandidate` |
 
 ## Staging and change sets
 
@@ -159,4 +164,13 @@ None for milestone E. Every clause above names an executing test.
 
 ## Deferred to D
 
-Milestone D owns these paragraphs of section 7, as listed in the milestone-d.md ledger. When both D and E work, context carries the full history including earlier turns' changes (section 3) and a revision round may carry a tool result cited by a block (section 4), so part of the Revision clause's cited tool results case applies here. The full "Revision" paragraph is in milestone D.
+Milestone D owns these paragraphs of section 7 and these interactions apply only when both D and E are deployed:
+
+| D/E Interaction | Test coverage |
+| --- | --- |
+| History carries the full journal of earlier turns' changes from earlier rounds (section 3) | Covered by milestone D's history tests; with E deployed, `internal/acceptance.TestApply_HistoryCarriesStateAndOutcomes` and later turns' history tests verify the full record |
+| A revision round may carry a tool result cited by a block (section 4) | Covered by milestone D's revision loop tests; with E deployed, the author receives only the results a block cites, verified by `internal/acceptance.TestTools_ReviewerRequestCarriesAuthorResultsVerbatim` and revision-loop integration tests |
+| TUI changes tab displays the staged diff, base check, and applied state through turn history (section 6) | `internal/tui.TestChangesTabShowsExactDiffAndState`, `internal/tui.TestChangesTabBaseCheckAgainstTheWorkspace`, `internal/tui.TestChangesTabFollowsTheChangeSetAsItIsApplied` |
+| Conversation tabs carry earlier turns' changes with per-path outcomes in history (section 3 and section 6) | Covered by milestone D's conversation history tests; with E, history carries the full change set state and per-path `applied`/`not applied`/`conflict` outcomes verified in `internal/acceptance.TestApply_HistoryCarriesStateAndOutcomes` |
+
+The full "Revision" paragraph and all Conversation clauses are in milestone D. This E ledger names E-side requirements only.
