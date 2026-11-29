@@ -60,7 +60,7 @@ func Run(t *testing.T, backend sandbox.Backend) {
 	t.Run("workspace_copy_read_only", h.workspaceCopyReadOnly)
 	t.Run("no_connection", h.noConnection)
 	t.Run("environment", h.environment)
-	t.Run("state_dir_writable", h.stateDirWritable)
+	t.Run("temp_dir_writable", h.tempDirWritable)
 	t.Run("no_survivor", h.noSurvivor)
 	t.Run("self_test_offers", h.selfTestOffers)
 	SelfTestFailures(t, backend)
@@ -393,16 +393,12 @@ func (h *harness) environment(t *testing.T) {
 	}
 }
 
-// stateDirWritable is the positive control of the denials above: what the
-// policy allows works, so a denial is not a server that can do nothing.
-func (h *harness) stateDirWritable(t *testing.T) {
+// tempDirWritable is the positive control of the denials above: what the
+// policy allows works, so a denial is not a server that can do nothing. The
+// state directory's own mount belongs to the state clauses, so the control
+// is the temporary directory.
+func (h *harness) tempDirWritable(t *testing.T) {
 	s := h.start("", nil)
-	if got := s.call("store", map[string]string{"value": "kept"}); got != "ok" {
-		t.Fatalf("store: %q", got)
-	}
-	if got := s.call("fetch", nil); got != "ok kept" {
-		t.Errorf("fetch: %q", got)
-	}
 	if got := s.call("write_path", map[string]string{"path": filepath.Join(s.tmp, "t")}); got != "ok" {
 		t.Errorf("write into the temporary directory: %q", got)
 	}
