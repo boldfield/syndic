@@ -196,6 +196,10 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			}
 			delibHash = deliberate.Hash(delibDoc)
 		}
+		var effectsHash string
+		if effectsHash, err = stagedEffectsHash(t.effects); err != nil {
+			return err
+		}
 		hash, err = candidate.Hash(candidate.Identity{
 			ManifestHash:     e.manifestHash,
 			TurnID:           t.id,
@@ -204,6 +208,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			Round:            round,
 			Content:          []byte(text),
 			DeliberationHash: delibHash,
+			EffectsHash:      effectsHash,
 			Evidence:         fi.evidence,
 			ChangesHash:      fi.changesHash,
 			Attachments:      attachmentsForCandidate(atts),

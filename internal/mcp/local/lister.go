@@ -32,6 +32,8 @@ type RunConfig struct {
 	StderrLimit int
 	// Notice receives the line for a server that runs unconfined.
 	Notice func(line string)
+	// BeforeStart is Config.BeforeStart.
+	BeforeStart func(req mcp.InstanceRequest) error
 	// StateRoot holds the instances' state directories.
 	StateRoot string
 	// TempRoot is where each instance's temporary directory is made; empty
@@ -55,6 +57,7 @@ func NewConfig(c RunConfig) Config {
 		Launch:      c.Launcher.Launch,
 		Scrub:       c.Launcher.Scrub,
 		Notice:      c.Notice,
+		BeforeStart: c.BeforeStart,
 	}
 }
 
@@ -107,10 +110,9 @@ func (l *Lister) List(ctx context.Context, name string, cfg config.MCPServer, op
 		_ = state.Release()
 		return client.Listed{}, fmt.Errorf("%w: %s: temporary directory: %w", mcp.ErrNotOffered, name, err)
 	}
-	req := mcp.InstanceRequest{InstanceRecord: mcp.InstanceRecord{
-		Server: name, Kind: mcp.ListingInstance, Owner: "listing",
-		StateDir: state.Path, TempDir: filepath.Clean(tmp),
-	}}
+	req := mcp.InstanceRequest{InstanceRecord: state.For(mcp.InstanceRecord{
+		Server: name, Kind: mcp.ListingInstance, Owner: "listing", TempDir: filepath.Clean(tmp),
+	})}
 	got, err := mcp.Offer(ctx, l.instances, req, timeout, func(ctx context.Context, inst *mcp.Instance) (client.Listed, error) {
 		s := &wire.Stream{Messages: wire.NewLineReader(inst.Stdout(), wire.DefaultLimits())}
 		return client.ListStdio(ctx, cfg.Protocol, inst.Stdin(), s, opts)

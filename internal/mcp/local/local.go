@@ -54,14 +54,18 @@ type Config struct {
 	Scrub *mcp.ScrubList
 	// Notice receives the line for a server that runs unconfined.
 	Notice func(line string)
+	// BeforeStart journals the file-holding marks of a request that has a
+	// workspace copy, before its process starts (mcp.Instances.BeforeStart).
+	BeforeStart func(req mcp.InstanceRequest) error
 }
 
 // New returns the instances of a run. Under the backend sandbox.NoneName a
 // server runs unconfined and Notice receives v7's line naming it.
 func New(c Config) *mcp.Instances {
 	m := &mcp.Instances{
-		Journal: journalAdapter{c.Journal},
-		Notice:  c.Notice,
+		Journal:     journalAdapter{c.Journal},
+		Notice:      c.Notice,
+		BeforeStart: c.BeforeStart,
 		Start: func(ctx context.Context, req mcp.InstanceRequest) (mcp.ServerProcess, error) {
 			var l Launch
 			if c.Launch != nil {

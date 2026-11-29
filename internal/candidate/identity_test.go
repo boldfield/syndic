@@ -1690,9 +1690,9 @@ func TestV5RejectsInvalidDeliberationAndEffects(t *testing.T) {
 	}
 }
 
-func TestV5EffectsAlwaysNone(t *testing.T) {
+func TestV5EffectsLine(t *testing.T) {
 	id := deliberationIdentity()
-	want, err := Hash(id)
+	none, err := Hash(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1701,12 +1701,15 @@ func TestV5EffectsAlwaysNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want {
-		t.Error("a supplied effects hash must not change the v5 form yet")
+	if got == none {
+		t.Error("a supplied effects hash must change the candidate hash")
 	}
 	canonical, _ := Canonical(id)
-	if !strings.Contains(string(canonical), "\neffects:none\n") {
-		t.Errorf("effects line must be none: %q", canonical)
+	if !strings.HasPrefix(string(canonical), "syndic-candidate/v5\n") {
+		t.Errorf("version must stay v5: %q", canonical)
+	}
+	if !strings.Contains(string(canonical), "\neffects:"+id.EffectsHash+"\n") {
+		t.Errorf("effects line must carry the hash: %q", canonical)
 	}
 }
 

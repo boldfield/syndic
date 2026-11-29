@@ -81,6 +81,11 @@ type MCPOptions struct {
 	// proceed to the referee, or the refusal. A nil Preflight runs no
 	// pre-send check.
 	Preflight func(ctx context.Context, req MCPCallRequest) error
+	// StateKey, when set, returns the key of the persistent state directory
+	// the instance serving req holds (mcp.StateKey), or "" when it holds
+	// none. The engine marks that directory before the first call of a
+	// server that lets file content into arguments.
+	StateKey func(req MCPCallRequest) string
 	// Scrub holds every credential value the engine holds for any server in
 	// its list. Everything a server returns is scrubbed with it before it is
 	// journaled or given to a model. Nil scrubs nothing.
