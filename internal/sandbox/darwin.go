@@ -133,7 +133,7 @@ func (b *MacOSSandboxExec) Start(ctx context.Context, spec Spec) (Process, error
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: %w", err)
 	}
-	p, err := b.sup.start(ctx, launch{container: containSandboxProfile, config: files}, spec)
+	p, err := b.sup.startProcess(ctx, launch{container: containSandboxProfile, config: files}, spec)
 	if err != nil {
 		removeMacCall(files)
 		return nil, err

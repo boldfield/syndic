@@ -241,7 +241,7 @@ func (b *LinuxNamespaces) Start(ctx context.Context, spec Spec) (Process, error)
 			return nil, fmt.Errorf("sandbox: %w", err)
 		}
 	}
-	return b.sup.start(ctx, b.launch(plan), spec)
+	return b.sup.startProcess(ctx, b.launch(plan), spec)
 }
 
 // Recover implements Recoverer. The supervisor is process 1 of the call's PID
