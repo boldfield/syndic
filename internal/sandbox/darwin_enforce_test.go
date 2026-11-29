@@ -60,6 +60,7 @@ func TestMacOSSandboxExecEnforcement(t *testing.T) {
 	t.Run("token_dirs_fixed", func(t *testing.T) { testTokenDirsFixed(t, b) })
 	t.Run("self_test", func(t *testing.T) { runSelfTestOn(t, b, macDefaultSystem()) })
 	t.Run("listener_only", func(t *testing.T) { testListenerOnly(t, b, helper) })
+	t.Run("server_pipes", func(t *testing.T) { testMacServerPipes(t, b, helper) })
 	t.Run("fork_storm", func(t *testing.T) { testForkStorm(t, b) })
 	t.Run("recover_killed_supervisor", func(t *testing.T) { testRecoverKilledSupervisor(t, b) })
 	t.Run("no_member_after", func(t *testing.T) { testNoMemberIdle(t) })
