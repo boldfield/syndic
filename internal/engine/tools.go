@@ -659,3 +659,37 @@ func withReviewerExchange(msgs, earlier []transport.Message) []transport.Message
 	out = append(out, earlier[2:]...)
 	return append(out, msgs[2:]...)
 }
+
+// callsInPhase returns the participant's calls in the turn that were made in
+// attempts of the given phase. In a deliberate turn a participant makes calls
+// as a proposer, a critic, an integrator and a reviewer, and each role's
+// results are its own: the integrator's author evidence and a reviewer's
+// citable results are those of the author and review phases, never those of a
+// proposal or a critique.
+func callsInPhase(tx *journal.Tx, turnID, participant, phase string) ([]journal.ToolCall, error) {
+	calls, err := tx.ToolCallsByTurn(turnID, participant)
+	if err != nil {
+		return nil, err
+	}
+	phases := map[string]string{}
+	out := calls[:0:0]
+	for _, c := range calls {
+		ph, ok := phases[c.AttemptID]
+		if !ok {
+			a, err := tx.GetAttempt(c.AttemptID)
+			if err != nil {
+				return nil, err
+			}
+			ph = a.Phase
+			phases[c.AttemptID] = ph
+		}
+		if ph == phase {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// proposalLimitStatement is sent, with no tool definitions, to a proposer or
+// critic that has reached its lookup bound for the phase.
+const proposalLimitStatement = "No further lookups are available in this phase: the bound on your lookups has been reached. Answer from what you have."

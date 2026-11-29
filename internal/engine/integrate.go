@@ -18,6 +18,9 @@ import (
 // integration_dispatched, sets the phase and hands the integrator's dispatch
 // to the scheduler. e.mu is held.
 func (e *Engine) startIntegration(t *openTurn) {
+	// The first review starts every participant's count from zero, and the
+	// integrator's per-turn bound from none used.
+	t.resetReviewerCounts()
 	fail := reasonIntegrationFailed + t.author
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		if err := tx.SetDeliberationPhase(t.id, journal.PhaseIntegrate); err != nil {
@@ -52,8 +55,8 @@ func (e *Engine) startIntegrator(t *openTurn) {
 }
 
 // dispatchIntegrator builds the integration prompt, which carries every
-// proposal and every critique complete, and dispatches it with no tool
-// definitions. e.mu is held.
+// proposal and every critique complete, and dispatches it with the preset's
+// tool definitions. e.mu is held.
 func (e *Engine) dispatchIntegrator(t *openTurn) (transport.CompleteRequest, string, error) {
 	own := slices.Index(t.proposers, t.author)
 	if own < 0 {
@@ -66,7 +69,16 @@ func (e *Engine) dispatchIntegrator(t *openTurn) (transport.CompleteRequest, str
 	if msgs, err = prompt.AppendAttachments(msgs, t.input, t.attachments, e.rand); err != nil {
 		return transport.CompleteRequest{}, "", err
 	}
-	req, attemptID, err := e.dispatchAuthorWith(t, msgs, nil, msgs[len(msgs)-1].Content, StateAuthorDispatched, senderUser, false)
+	defs, limited, err := e.authorToolDefs(t)
+	if err != nil {
+		return transport.CompleteRequest{}, "", err
+	}
+	request := msgs[len(msgs)-1].Content
+	if limited {
+		msgs = append(msgs, transport.Message{Role: "user", Content: toolLimitStatement})
+	}
+	t.toolLimited = limited
+	req, attemptID, err := e.dispatchAuthorWith(t, msgs, defs, request, StateAuthorDispatched, senderUser, false)
 	if err == nil {
 		t.integrationAttempt = attemptID
 	}

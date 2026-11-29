@@ -44,7 +44,7 @@ type frozenInputs struct {
 // with nothing staged has no change set and an empty changes hash.
 func frozenInputsFor(tx *journal.Tx, turnID, author string) (frozenInputs, error) {
 	var fi frozenInputs
-	calls, err := tx.ToolCallsByTurn(turnID, author)
+	calls, err := callsInPhase(tx, turnID, author, phaseAuthor)
 	if err != nil {
 		return fi, err
 	}
@@ -166,7 +166,7 @@ func packetFor(tx *journal.Tx, turnID, author string) (reviewerPacket, error) {
 		}
 		p.diffs = b.String()
 	}
-	calls, err := tx.ToolCallsByTurn(turnID, author)
+	calls, err := callsInPhase(tx, turnID, author, phaseAuthor)
 	if err != nil {
 		return p, err
 	}
@@ -206,7 +206,7 @@ func packetFor(tx *journal.Tx, turnID, author string) (reviewerPacket, error) {
 // citing one transfers to the author. Only the reviewer's own calls count;
 // the author's and the other reviewer's never appear.
 func recordReviewerEvidence(tx *journal.Tx, turnID, participant, verdictID string, frozenVersion int) (map[string]string, error) {
-	calls, err := tx.ToolCallsByTurn(turnID, participant)
+	calls, err := callsInPhase(tx, turnID, participant, phaseReview)
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +226,9 @@ func recordReviewerEvidence(tx *journal.Tx, turnID, participant, verdictID strin
 	}
 	obsIDs, err := tx.UnboundObservationIDs(turnID, participant)
 	if err != nil {
+		return nil, err
+	}
+	if obsIDs, err = reviewObservations(tx, turnID, obsIDs); err != nil {
 		return nil, err
 	}
 	// A verdict that rested on no lookups has no evidence to journal, and
@@ -253,6 +256,41 @@ func recordReviewerEvidence(tx *journal.Tx, turnID, participant, verdictID strin
 		return nil, err
 	}
 	return results, nil
+}
+
+// reviewObservations keeps the observations among ids that a review attempt
+// made. A participant's observations in a proposal or a critique were made
+// before any candidate existed and are in the record the candidate binds.
+func reviewObservations(tx *journal.Tx, turnID string, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return ids, nil
+	}
+	all, err := tx.Observations(turnID)
+	if err != nil {
+		return nil, err
+	}
+	attempts := map[string]string{}
+	for _, o := range all {
+		attempts[o.ID] = o.AttemptID
+	}
+	phases := map[string]string{}
+	out := ids[:0:0]
+	for _, id := range ids {
+		aid := attempts[id]
+		ph, ok := phases[aid]
+		if !ok {
+			a, err := tx.GetAttempt(aid)
+			if err != nil {
+				return nil, err
+			}
+			ph = a.Phase
+			phases[aid] = ph
+		}
+		if ph == phaseReview {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 
 // openBlockEvidence returns the evidence fields of the reviewer's blocks
