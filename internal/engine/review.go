@@ -73,10 +73,10 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 	expected := e.built.Participants[t.author].Expected
 	gate := transport.CheckResult(req, res, expected)
 	isDeliberate := t.mode == config.ModeDeliberate
-	// The integrator is offered no tool definitions yet, so a call in its
-	// reply is a failure, not a step.
-	isToolStep := gate == nil && transport.IsToolStep(res) && !isDeliberate
-	failed := gate != nil || (isDeliberate && (fail != nil || transport.IsToolStep(res)))
+	// A call in the integrator's reply is a step to execute, as an author's
+	// is. The refusal of a step nothing was offered for follows below.
+	isToolStep := gate == nil && transport.IsToolStep(res)
+	failed := gate != nil || (isDeliberate && fail != nil)
 
 	var hash, candidateID string
 	var delibDoc, disposition []byte
@@ -117,6 +117,9 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 				return err
 			}
 			if endReason = e.toolStepRefusal(t, req); endReason != "" {
+				if isDeliberate && endReason == reasonToolStepNotOffered {
+					endReason = reasonIntegrationFailed + t.author
+				}
 				ended = true
 				term, err = e.endIn(tx, emit, t, StateIncomplete, endReason)
 			}
