@@ -1,0 +1,264 @@
+package engine_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// The effect phase of apply (v9 delta, section 5, "Apply" steps 1, 3 and 4):
+// files first, then each effect in order, once, and anything but done stops
+// the run.
+
+// effectApprovedTurn runs a review turn whose author stages one effect per
+// argument string and which the reviewer approves.
+func effectApprovedTurn(t *testing.T, c mcpCallHarness, args ...string) (*enginetest.Harness, *mcpSeam, string) {
+	t.Helper()
+	var tcs []string
+	for _, a := range args {
+		tcs = append(tcs, "mcp_0_alpha|"+a)
+	}
+	c.roster = strings.Replace(mcpEffectRoster, "max_calls = 4", "max_calls = 20\nmax_effects = 8", 1)
+	c.scripts = mcpAuthorCalls(nil, tcs...)
+	c.scripts["reviewer"] = []fake.Step{approveStep()}
+	h, seam := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	return h, seam, reply.TurnID
+}
+
+func effectSet(t *testing.T, h *enginetest.Harness, turn string) journal.EffectSet {
+	t.Helper()
+	var set journal.EffectSet
+	if err := h.Store.Tx(func(tx *journal.Tx) (err error) {
+		set, err = tx.EffectSet(turn)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return set
+}
+
+func effectStates(set journal.EffectSet) []string {
+	var out []string
+	for _, e := range set.Effects {
+		out = append(out, e.State)
+	}
+	return out
+}
+
+func wantStates(t *testing.T, set journal.EffectSet, set0 string, want ...string) {
+	t.Helper()
+	got := effectStates(set)
+	if set.State() != set0 || strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("set %s %v, want %s %v", set.State(), got, set0, want)
+	}
+}
+
+func TestApplySendsNothingBeforeApplyThenEffectsRunInOrder(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	c := mcpCallHarness{reply: func(_ context.Context, req engine.MCPCallRequest) mcp.CallReply {
+		mu.Lock()
+		order = append(order, string(req.Args))
+		mu.Unlock()
+		return okReply(context.TODO(), req)
+	}}
+	h, seam, turn := effectApprovedTurn(t, c, `{"q":"a"}`, `{"q":"b"}`, `{"q":"c"}`)
+	if seam.sent() != 0 {
+		t.Fatalf("%d calls sent before apply", seam.sent())
+	}
+	reply, err := h.Engine.Apply(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, ""); got != `{"q":"a"}{"q":"b"}{"q":"c"}` {
+		t.Fatalf("order %q", got)
+	}
+	if reply.EffectsState != journal.EffectSetApplied || reply.State != journal.EffectSetApplied || len(reply.Effects) != 3 {
+		t.Fatalf("reply %+v", reply)
+	}
+	// The dispatch was journaled before each send.
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetApplied, "done", "done", "done")
+	// A second apply on an applied set sends nothing.
+	if _, err := h.Engine.Apply(turn); err != nil || seam.sent() != 3 {
+		t.Fatalf("second apply: err %v, sent %d", err, seam.sent())
+	}
+}
+
+func TestApplyOutcomesStopTheRun(t *testing.T) {
+	cases := []struct {
+		name  string
+		reply mcp.CallReply
+		want  string
+	}{
+		{"server error", mcp.CallReply{Kind: mcp.CallServerError, Sent: true, Rendered: mcp.Rendered{Text: "no"}}, journal.EffectFailed},
+		{"input", mcp.CallReply{Kind: mcp.CallInputRequired, Sent: true}, journal.EffectFailed},
+		{"protocol", mcp.CallReply{Kind: mcp.CallProtocolError, Sent: true, Error: &mcp.AnswerError{Code: -1, Message: "x"}}, journal.EffectFailed},
+		{"timeout", mcp.CallReply{Kind: mcp.CallCancelled, Sent: true, Err: context.DeadlineExceeded}, journal.EffectUncertain},
+		{"dropped", mcp.CallReply{Kind: mcp.CallTransport, Sent: true, Err: errors.New("eof")}, journal.EffectUncertain},
+		{"malformed", mcp.CallReply{Kind: mcp.CallMalformed, Sent: true, Err: errors.New("bad")}, journal.EffectUncertain},
+		{"task", mcp.CallReply{Kind: mcp.CallTask, Sent: true}, journal.EffectUncertain},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := mcpCallHarness{reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply { return tc.reply }}
+			h, seam, turn := effectApprovedTurn(t, c, `{"q":"a"}`, `{"q":"b"}`)
+			reply, err := h.Engine.Apply(turn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantStates(t, effectSet(t, h, turn), journal.EffectSetStopped, tc.want, journal.EffectPending)
+			if reply.EffectsState != journal.EffectSetStopped || seam.sent() != 1 {
+				t.Fatalf("reply %+v, sent %d", reply, seam.sent())
+			}
+			if _, err := h.Engine.Apply(turn); err != nil || seam.sent() != 1 {
+				t.Fatalf("second apply: err %v, sent %d", err, seam.sent())
+			}
+		})
+	}
+}
+
+func TestApplyStoresALargeReplyWholeAsDone(t *testing.T) {
+	big := strings.Repeat("x", 5000) // over tools.max_result_bytes (100)
+	c := mcpCallHarness{reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+		return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: big}}
+	}}
+	h, _, turn := effectApprovedTurn(t, c, `{"q":"a"}`)
+	if _, err := h.Engine.Apply(turn); err != nil {
+		t.Fatal(err)
+	}
+	set := effectSet(t, h, turn)
+	wantStates(t, set, journal.EffectSetApplied, "done")
+	var got []byte
+	if err := h.Store.Tx(func(tx *journal.Tx) (err error) {
+		got, err = tx.Content(set.Effects[0].ReplySHA256)
+		return err
+	}); err != nil || string(got) != big {
+		t.Fatalf("stored %d bytes, err %v", len(got), err)
+	}
+}
+
+func TestApplyIsExclusiveDuringTheEffectPhase(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	c := mcpCallHarness{reply: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+		close(entered)
+		<-release
+		return okReply(ctx, req)
+	}}
+	h, _, turn := effectApprovedTurn(t, c, `{"q":"a"}`)
+	done := make(chan error, 1)
+	go func() { _, err := h.Engine.Apply(turn); done <- err }()
+	<-entered
+	_, err := h.Engine.Apply(turn)
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeBusy, "apply")
+	_, err = h.Engine.Submit(toolReq("s2", "mcpreview", workspaceDir(t)))
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeBusy, "apply")
+	_, err = h.Engine.Discard(turn)
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeBusy, "apply")
+	if st := effectSet(t, h, turn).State(); st != journal.EffectSetInFlight {
+		t.Fatalf("state during the send = %s", st)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyResumableSetSendsTheSecondInTheSameRun(t *testing.T) {
+	c := mcpCallHarness{}
+	h, seam, turn := effectApprovedTurn(t, c, `{"q":"a"}`, `{"q":"b"}`)
+	set := effectSet(t, h, turn)
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		if err := tx.DispatchEffect(set.Effects[0].ID); err != nil {
+			return err
+		}
+		_, err := tx.RecordEffectOutcome(set.Effects[0].ID, journal.EffectDone, []byte("ok"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetResumable, "done", "pending")
+	if _, err := h.Engine.Apply(turn); err != nil {
+		t.Fatal(err)
+	}
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetApplied, "done", "done")
+	if seam.sent() != 1 || string(seam.calls[0].Args) != `{"q":"b"}` {
+		t.Fatalf("sent %d: %+v", seam.sent(), seam.calls)
+	}
+}
+
+func TestApplyEffectOnlyTurnIsDiscardedByTheSameRequest(t *testing.T) {
+	h, seam, turn := effectApprovedTurn(t, mcpCallHarness{}, `{"q":"a"}`)
+	reply, err := h.Engine.Discard(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.EffectsState != journal.EffectSetDiscarded {
+		t.Fatalf("reply %+v", reply)
+	}
+	if _, err := h.Engine.Apply(turn); err != nil || seam.sent() != 0 {
+		t.Fatalf("apply of a discarded set: err %v, sent %d", err, seam.sent())
+	}
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetDiscarded, "pending")
+}
+
+func TestApplyEffectsOnlyRunAfterTheChangeSetIsApplied(t *testing.T) {
+	roster := strings.Replace(mcpEffectRoster, `tools = ["mcp:docs"]`, `tools = ["mcp:docs", "write"]`, 1)
+	roster = strings.Replace(roster, "max_calls = 4", "max_calls = 20", 1)
+	write := toolStepWith(writeCall("w1", "n1.txt", "one\n"), call("e1", "mcp_0_alpha", `{"q":"a"}`))
+	c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
+		"author":   {write, enginetest.Reply(authorText)},
+		"reviewer": {approveStep()},
+	}}
+	run := func(t *testing.T, conflict bool) (*enginetest.Harness, *mcpSeam, string, string) {
+		h, seam := c.start(t)
+		dir := workspaceDir(t)
+		reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		if conflict {
+			if err := os.WriteFile(filepath.Join(dir, "n1.txt"), []byte("other\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return h, seam, reply.TurnID, dir
+	}
+	t.Run("applied", func(t *testing.T) {
+		h, seam, turn, dir := run(t, false)
+		reply, err := h.Engine.Apply(turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reply.State != journal.ChangeSetApplied || reply.EffectsState != journal.EffectSetApplied || seam.sent() != 1 {
+			t.Fatalf("reply %+v, sent %d", reply, seam.sent())
+		}
+		fileIs(t, dir, "n1.txt", "one\n")
+	})
+	t.Run("not applied", func(t *testing.T) {
+		h, seam, turn, _ := run(t, true)
+		if _, err := h.Engine.Apply(turn); err == nil {
+			t.Fatal("apply over a changed base succeeded")
+		}
+		if seam.sent() != 0 {
+			t.Fatalf("%d effects sent although the change set is not applied", seam.sent())
+		}
+		wantStates(t, effectSet(t, h, turn), journal.EffectSetAppliable, "pending")
+	})
+}
