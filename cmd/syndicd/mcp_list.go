@@ -1,172 +1,256 @@
 package main
 
-// The daemon's listing of remote MCP servers: the existing remote transport,
-// revision detection and tool listing, joined into the engine's seam. Local
-// servers have no transport here and stay unoffered.
+// The daemon's listing of MCP servers: the remote transport and the local
+// sandboxed instances, joined into the engine's seam. Both listings are the
+// shared ones of packages client and local.
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/execproxy"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/client"
-	"github.com/boldfield/syndic/internal/mcp/remote"
-	"github.com/boldfield/syndic/internal/mcp/wire"
+	"github.com/boldfield/syndic/internal/mcp/local"
+	"github.com/boldfield/syndic/internal/sandbox"
 )
+
+// Reasons a local server is not offered for the run; a detail may follow
+// after a colon.
+const (
+	mcpLocalNoBackend   = "no_sandbox_backend"
+	mcpLocalUnsupported = "sandbox_unsupported"
+	mcpLocalSelfTest    = "server_self_test_failed"
+)
+
+// mcpSelfTestTimeout bounds the run-wide server self-test.
+const mcpSelfTestTimeout = 2 * time.Minute
+
+// localDeps is what the local lister needs that exists only once the engine
+// does. The daemon fills it before the engine starts.
+type localDeps struct {
+	Exec       engine.ExecOptions
+	Store      *journal.Store
+	Gate       *sandbox.Gate
+	RosterPath string
+	StateDir   string
+
+	// Roster and SelfTest replace reading RosterPath and running
+	// sandbox.RunServersAtStart; they are set by tests.
+	Roster   *config.Roster
+	SelfTest func(ctx context.Context, b sandbox.Backend, cfg sandbox.ServerSelfTestConfig) sandbox.SelfTestResult
+}
 
 // newMCPOptions builds the engine's MCP seam from the secret resolver. The
 // revision detected for each HTTP server is kept for the run (v9 delta,
-// section 3, "Choosing the revision"); a later listing that fails in a way
-// that contradicts it drops it, so the server is detected again next time.
-func newMCPOptions(secrets config.SecretResolver) engine.MCPOptions {
-	l := &remoteLister{secrets: secrets, kept: map[string]mcp.Decision{}}
+// section 3, "Choosing the revision"). A local server is listed through a
+// listing instance; with no deps, or a roster that cannot be read, it stays
+// unoffered.
+func newMCPOptions(secrets config.SecretResolver, deps *localDeps) engine.MCPOptions {
+	remote := &client.RemoteLister{Secrets: secrets}
+	loc := &localLister{secrets: secrets, deps: deps}
 	return engine.MCPOptions{
 		List: func(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
-			if cfg.Transport != "http" {
+			var got client.Listed
+			var err error
+			switch cfg.Transport {
+			case "http":
+				got, err = remote.List(ctx, name, cfg, opts)
+			case "stdio":
+				got, err = loc.list(ctx, name, cfg, opts)
+			default:
 				return engine.MCPListed{}, engine.ErrMCPNoTransport
 			}
-			return l.list(ctx, name, cfg, opts)
+			if err != nil {
+				return engine.MCPListed{}, err
+			}
+			return engine.MCPListed{Listing: got.Listing, Revision: got.Revision}, nil
 		},
 	}
 }
 
-// remoteLister lists remote servers and keeps each one's detected revision.
-type remoteLister struct {
+// localLister builds the run's local lister on first use, since it needs the
+// roster's execution settings and the backend they select.
+type localLister struct {
 	secrets config.SecretResolver
+	deps    *localDeps
 
-	mu   sync.Mutex
-	kept map[string]mcp.Decision
+	mu sync.Mutex
+	l  *local.Lister
 }
 
-func (l *remoteLister) decision(ctx context.Context, name, protocol string, cur *client.CurrentHTTP) mcp.Decision {
-	if protocol != mcp.ProtocolAuto {
-		// A named revision sends nothing; there is nothing to keep.
-		return client.DiscoverHTTP(ctx, protocol, cur)
-	}
-	l.mu.Lock()
-	d, ok := l.kept[name]
-	l.mu.Unlock()
-	if ok {
-		return d
-	}
-	d = client.DiscoverHTTP(ctx, protocol, cur)
-	if d.Outcome == mcp.OutcomeCurrent || d.Outcome == mcp.OutcomeLegacy {
-		l.mu.Lock()
-		l.kept[name] = d
-		l.mu.Unlock()
-	}
-	return d
-}
-
-func (l *remoteLister) forget(name string) {
-	l.mu.Lock()
-	delete(l.kept, name)
-	l.mu.Unlock()
-}
-
-// contradicts reports whether a listing failure is evidence that the server
-// does not speak the kept revision: a 400, 404 or 405 that carried no
-// JSON-RPC answer, a JSON-RPC error answering the handshake or the listing,
-// or an initialize result naming another revision. An authentication
-// failure, a 5xx, a transport failure, a malformed success and a listing
-// past its bounds are reported as what they are and keep the decision.
-func contradicts(err error) bool {
-	var se *client.StatusError
-	if errors.As(err, &se) {
-		return se.Status == 400 || se.Status == 404 || se.Status == 405
-	}
-	var we *wire.Error
-	return errors.As(err, &we) || errors.Is(err, client.ErrLegacyVersion)
-}
-
-func (l *remoteLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
-	got, err := l.listOnce(ctx, name, cfg, opts)
-	if err != nil && contradicts(err) {
-		l.forget(name)
-	}
-	return got, err
-}
-
-// listOnce lists cfg's tools under the kept or a freshly detected revision.
-func (l *remoteLister) listOnce(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
-	// The static credential, a bearer token or a header set, goes through
-	// the transport, which attaches it to the configured origin only.
-	var cred *mcp.Credential
-	if cfg.Auth != nil {
-		val, err := l.secrets.Resolve(*cfg.Auth)
-		if err != nil {
-			return engine.MCPListed{}, fmt.Errorf("auth secret: %w", err)
-		}
-		if cred, err = mcp.ParseStaticCredential(cfg.URL, val); err != nil {
-			return engine.MCPListed{}, fmt.Errorf("auth secret: %w", err)
-		}
-	}
-	tr, err := remote.NewTransport(remote.Config{URL: cfg.URL, AddressAllow: cfg.AddressAllow, AuthOrigins: cfg.AuthOrigins, Credential: cred})
+func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
+	lister, err := l.get()
 	if err != nil {
-		return engine.MCPListed{}, err
+		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
 	}
-	protocol := cfg.Protocol
-	if protocol == "" {
-		protocol = mcp.ProtocolAuto
-	}
-	info := client.DefaultClientInfo()
-	var n int64
-	next := func() int64 { n++; return n }
-	cur := &client.CurrentHTTP{URL: cfg.URL, Transport: tr, Info: info}
-	d := l.decision(ctx, name, protocol, cur)
-	switch d.Outcome {
-	case mcp.OutcomeCurrent:
-		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
-			rep, err := cur.Send(ctx, next(), "tools/list", listParams(cursor))
-			if err != nil {
-				return nil, err
-			}
-			return result(rep)
-		}, opts)
-		if err != nil {
-			return engine.MCPListed{}, err
-		}
-		return engine.MCPListed{Listing: ls, Revision: d.Revision}, nil
-	case mcp.OutcomeLegacy:
-		sess, err := client.OpenLegacyHTTP(ctx, client.LegacyHTTPConfig{URL: cfg.URL, Transport: tr, Info: info})
-		if err != nil {
-			return engine.MCPListed{}, err
-		}
-		defer sess.Close(context.WithoutCancel(ctx))
-		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
-			rep, err := sess.Call(ctx, "tools/list", listParams(cursor))
-			if err != nil {
-				return nil, err
-			}
-			return result(rep)
-		}, opts)
-		if err != nil {
-			return engine.MCPListed{}, err
-		}
-		return engine.MCPListed{Listing: ls, Revision: d.Revision}, nil
-	}
-	if d.Err != nil {
-		return engine.MCPListed{}, d.Err
-	}
-	return engine.MCPListed{}, errors.New(d.Reason)
+	return lister.List(ctx, name, cfg, opts)
 }
 
-func listParams(cursor string) json.RawMessage {
-	if cursor == "" {
-		return json.RawMessage(`{}`)
+// get returns the run's lister, building it on first use. The build, with its
+// self-test, runs under a context of its own, so a listing that is cancelled
+// or times out cannot fail it; only a completed build is kept, so a transient
+// error is retried by the next listing.
+func (l *localLister) get() (*local.Lister, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.l != nil {
+		return l.l, nil
 	}
-	b, _ := json.Marshal(map[string]string{"cursor": cursor})
-	return b
+	built, err := l.build(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	l.l = built
+	return built, nil
 }
 
-func result(rep client.HTTPReply) (json.RawMessage, error) {
-	if e := rep.Response.Error; e != nil {
-		return nil, fmt.Errorf("server error: %w", e)
+func (l *localLister) build(ctx context.Context) (*local.Lister, error) {
+	d := l.deps
+	if d == nil || d.Store == nil {
+		return nil, engine.ErrMCPNoTransport
 	}
-	return rep.Response.Result, nil
+	roster := d.Roster
+	if roster == nil {
+		var err error
+		if roster, err = config.Load(d.RosterPath); err != nil {
+			return nil, fmt.Errorf("roster: %w", err)
+		}
+	}
+	ex := roster.ExecSettings()
+	system := sandbox.SystemLocations{
+		Path:          filepath.SplitList(ex.Path),
+		ReadOnlyPaths: slices.Clone(ex.ReadOnlyPaths),
+		Devices:       slices.Clone(sandbox.DeviceNodes),
+	}
+	networkList := false
+	if roster.MCP != nil {
+		for _, s := range roster.MCP.Servers {
+			if s.Transport == "stdio" && len(s.NetworkAllow) > 0 {
+				networkList = true
+			}
+		}
+	}
+	none := ex.Sandbox == config.ExecSandboxNone
+	var backend sandbox.Backend
+	switch {
+	case none:
+		backend = sandbox.NewNone(d.Exec.Supervisor)
+	case d.Exec.Backend != nil:
+		backend = d.Exec.Backend
+	case d.Exec.NewBackend != nil:
+		if b := d.Exec.NewBackend(ctx, d.Exec.Supervisor, system); b != nil {
+			backend = b
+		}
+	}
+	seq := sandbox.Sequence{
+		KillGrace:       time.Duration(ex.KillGraceS) * time.Second,
+		CleanupDeadline: time.Duration(ex.CleanupDeadlineS) * time.Second,
+	}
+	off := ""
+	switch {
+	case backend == nil:
+		off = mcpLocalNoBackend
+	case !none:
+		enforced, reason := backend.Capabilities()
+		if ok, missing := sandbox.Supported(enforced, networkList); !ok {
+			detail := "missing " + missing.String()
+			if reason != "" {
+				detail = reason + "; " + detail
+			}
+			off = fmt.Sprintf("%s:%s:%s", mcpLocalUnsupported, backend.Name(), detail)
+		}
+	}
+	if off == "" && !none {
+		cfg := d.Exec.SelfTest
+		cfg.Path, cfg.System, cfg.NetworkList, cfg.Sequence, cfg.Gate = ex.Path, system, networkList, seq, d.Gate
+		run := d.SelfTest
+		if run == nil {
+			run = sandbox.RunServersAtStart
+		}
+		stCtx, cancel := context.WithTimeout(ctx, mcpSelfTestTimeout)
+		res := run(stCtx, backend, sandbox.ServerSelfTestConfig{SelfTestConfig: cfg})
+		cancel()
+		if !res.Passed() {
+			var names []string
+			for _, c := range res.Failed() {
+				names = append(names, string(c.Check))
+			}
+			off = mcpLocalSelfTest + ":" + strings.Join(names, ",")
+		}
+	}
+	scrub := mcp.NewScrubList()
+	stderrLimit := 0
+	if roster.MCP != nil && roster.MCP.MaxStderrBytes != nil {
+		stderrLimit = *roster.MCP.MaxStderrBytes
+	}
+	var servers map[string]config.MCPServer
+	if roster.MCP != nil {
+		servers = roster.MCP.Servers
+	}
+	launcher := &local.Launcher{Servers: servers, Path: ex.Path, System: system, Secrets: l.secrets, Scrub: scrub}
+	if !none {
+		launcher.Proxy = d.instanceProxy
+	}
+	return local.NewLister(local.RunConfig{
+		Launcher:    launcher,
+		Backend:     backend,
+		Sequence:    seq,
+		Gate:        d.Gate,
+		Journal:     d.Store,
+		StderrLimit: stderrLimit,
+		Notice:      func(line string) { log.Print(line) },
+		StateRoot:   filepath.Join(d.StateDir, "mcp-state"),
+		Off:         func() string { return off },
+	}), nil
+}
+
+// instanceProxy opens the proxy of one listing instance. Its Unix socket lies
+// in a directory of its own, outside every directory the server may use.
+func (d *localDeps) instanceProxy(req mcp.InstanceRequest, patterns []string) (local.ProxyListener, error) {
+	cfg := execproxy.InstanceConfig{
+		Patterns:  patterns,
+		Network:   proxyNetwork(),
+		Journal:   execproxy.MCPStoreJournal{Store: d.Store, InstanceID: req.ID},
+		OwnerLive: func() error { return nil },
+	}
+	dir := ""
+	if cfg.Network == "unix" {
+		var err error
+		if dir, err = os.MkdirTemp("", "mcp-proxy-"); err != nil {
+			return local.ProxyListener{}, err
+		}
+		cfg.Addr = filepath.Join(dir, "proxy.sock")
+	}
+	ip, err := execproxy.NewInstance(cfg)
+	if err != nil {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+		return local.ProxyListener{}, err
+	}
+	addr := d.Exec.ProxyAddr
+	if addr == "" {
+		addr = ip.Addr()
+	}
+	return local.ProxyListener{
+		Listener: sandbox.Listener{Network: ip.Network(), Address: ip.Addr()},
+		URL:      ip.ProxyURL(addr),
+		End: func() {
+			ip.BeginTermination()
+			if dir != "" {
+				_ = os.RemoveAll(dir)
+			}
+		},
+	}, nil
 }

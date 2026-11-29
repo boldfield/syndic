@@ -1,0 +1,248 @@
+package local
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/mcptest"
+	"github.com/boldfield/syndic/internal/sandbox"
+)
+
+// bridgeBackend runs the fake backend and joins each server process's own
+// ends to a fixture server on an in-memory pipe pair.
+type bridgeBackend struct {
+	*sandbox.Fake
+	srv *mcptest.Server
+	t   *testing.T
+	n   int
+}
+
+func (b *bridgeBackend) Start(ctx context.Context, spec sandbox.Spec) (sandbox.Process, error) {
+	call := b.n
+	b.n++
+	p, err := b.Fake.Start(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	if b.srv != nil {
+		conn := b.srv.Stdio(b.t)
+		sp := b.Server(call)
+		go func() { _, _ = io.Copy(conn.W, sp.ServerIn()) }()
+		go func() { _, _ = io.Copy(sp.ServerOut(), conn.R) }()
+	}
+	return p, nil
+}
+
+type mapSecrets map[string]string
+
+func (m mapSecrets) Resolve(ref config.SecretRef) (string, error) {
+	v, ok := m[ref.Name]
+	if !ok {
+		return "", fmt.Errorf("secret %s not found", ref)
+	}
+	return v, nil
+}
+
+func listerFixture(t *testing.T, srv *mcptest.Server, servers map[string]config.MCPServer, secrets config.SecretResolver, off func() string) (*Lister, *bridgeBackend, *journal.Store, *sandbox.Gate, *mcp.ScrubList) {
+	t.Helper()
+	return listerFixtureScripts(t, srv, servers, secrets, off, longRunning, longRunning, longRunning)
+}
+
+func listerFixtureScripts(t *testing.T, srv *mcptest.Server, servers map[string]config.MCPServer, secrets config.SecretResolver, off func() string, scripts ...sandbox.FakeScript) (*Lister, *bridgeBackend, *journal.Store, *sandbox.Gate, *mcp.ScrubList) {
+	t.Helper()
+	db, err := journal.Open(filepath.Join(t.TempDir(), "journal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := journal.NewStore(db)
+	b := &bridgeBackend{Fake: sandbox.NewFake(sandbox.Required(false), scripts...), srv: srv, t: t}
+	gate := &sandbox.Gate{}
+	scrub := mcp.NewScrubList()
+	l := NewLister(RunConfig{
+		Launcher:  &Launcher{Servers: servers, Path: "/usr/bin", System: sandbox.SystemLocations{Path: []string{"/usr/bin"}}, Secrets: secrets, Scrub: scrub},
+		Backend:   b,
+		Sequence:  sandbox.Sequence{KillGrace: 20 * time.Millisecond, CleanupDeadline: 100 * time.Millisecond},
+		Gate:      gate,
+		Journal:   store,
+		StateRoot: t.TempDir(),
+		TempRoot:  t.TempDir(),
+		Off:       off,
+	})
+	return l, b, store, gate, scrub
+}
+
+func stdioServer() config.MCPServer {
+	return config.MCPServer{Transport: "stdio", Command: "srv", Args: []string{"--a", "b"}}
+}
+
+func TestListerListsUnderEachRevision(t *testing.T) {
+	for _, rev := range []string{mcptest.Current, mcptest.Legacy} {
+		t.Run(rev, func(t *testing.T) {
+			srv := mcptest.New(mcptest.Config{Revisions: []string{rev}, Tools: []json.RawMessage{mcptest.NewTool("a", "d"), mcptest.NewTool("b", "d")}, PageSize: 1})
+			l, b, store, _, _ := listerFixture(t, srv, map[string]config.MCPServer{"srv": stdioServer()}, nil, nil)
+			got, err := l.List(t.Context(), "srv", stdioServer(), mcp.ListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Revision != rev || len(got.Listing.Tools) != 2 {
+				t.Fatalf("got %q with %d tools", got.Revision, len(got.Listing.Tools))
+			}
+			if srv.Called("tools/call") {
+				t.Fatal("a listing instance received a tool call")
+			}
+			kinds := eventKinds(t, store)
+			if len(kinds) != 2 || kinds[0] != "mcp_instance_started" || kinds[1] != "mcp_instance_ended" {
+				t.Fatalf("events = %v", kinds)
+			}
+			if u := unresolved(t, store); len(u) != 0 {
+				t.Fatalf("unresolved = %+v", u)
+			}
+			spec := b.Starts()[0]
+			if strings.Join(spec.Argv, " ") != "srv --a b" || !spec.ServerPipes || spec.Proxy != nil {
+				t.Fatalf("spec = %+v", spec)
+			}
+		})
+	}
+}
+
+func TestLauncherEnvironmentAndScrub(t *testing.T) {
+	cfg := stdioServer()
+	cfg.Env = map[string]config.SecretRef{"API_KEY": {Source: "env", Name: "k"}}
+	scrub := mcp.NewScrubList()
+	ln := &Launcher{Servers: map[string]config.MCPServer{"srv": cfg}, Path: "/usr/bin", Secrets: mapSecrets{"k": "s3cret-value"}, Scrub: scrub}
+	got, err := ln.Launch(mcp.InstanceRequest{InstanceRecord: mcp.InstanceRecord{Server: "srv", Kind: mcp.ListingInstance, StateDir: "/st", TempDir: "/tmp/x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"API_KEY=s3cret-value", "HOME=/st", "LANG=C.UTF-8", "PATH=/usr/bin", "TERM=dumb", "TMPDIR=/tmp/x"}
+	if strings.Join(got.Spec.Env, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("env = %v", got.Spec.Env)
+	}
+	if out, n := scrub.Scrub("x s3cret-value y"); n != 1 || strings.Contains(out, "s3cret") {
+		t.Fatalf("scrub = %q, %d", out, n)
+	}
+	if got.Spec.ScratchDir != "/st" || got.Spec.Proxy != nil || got.End != nil {
+		t.Fatalf("spec = %+v", got.Spec)
+	}
+}
+
+func TestLauncherNetworkNeedsProxy(t *testing.T) {
+	cfg := stdioServer()
+	cfg.NetworkAllow = []string{"example.com"}
+	ln := &Launcher{Servers: map[string]config.MCPServer{"srv": cfg}, Path: "/usr/bin"}
+	req := mcp.InstanceRequest{InstanceRecord: mcp.InstanceRecord{Server: "srv", Kind: mcp.ListingInstance, StateDir: "/st", TempDir: "/t"}}
+	if _, err := ln.Launch(req); err == nil {
+		t.Fatal("a network list with no proxy was launched")
+	}
+	ended := false
+	ln.Proxy = func(r mcp.InstanceRequest, p []string) (ProxyListener, error) {
+		return ProxyListener{Listener: sandbox.Listener{Network: "tcp", Address: "127.0.0.1:9"}, URL: "http://u:p@127.0.0.1:9", End: func() { ended = true }}, nil
+	}
+	got, err := ln.Launch(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(got.Spec.Env, "\n")
+	if got.Spec.Proxy == nil || !strings.Contains(joined, "HTTPS_PROXY=http://u:p@127.0.0.1:9") {
+		t.Fatalf("spec = %+v", got.Spec)
+	}
+	got.End()
+	if !ended {
+		t.Fatal("End did not reach the proxy")
+	}
+}
+
+func TestListerOffReasonsStartNothing(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{})
+	t.Run("off", func(t *testing.T) {
+		l, b, store, _, _ := listerFixture(t, srv, map[string]config.MCPServer{"srv": stdioServer()}, nil, func() string { return "sandbox_unsupported:x" })
+		_, err := l.List(t.Context(), "srv", stdioServer(), mcp.ListOptions{})
+		if !errors.Is(err, mcp.ErrNotOffered) || !strings.Contains(err.Error(), "sandbox_unsupported:x") {
+			t.Fatalf("err = %v", err)
+		}
+		if len(b.Starts()) != 0 || len(eventKinds(t, store)) != 0 {
+			t.Fatal("something started")
+		}
+	})
+	t.Run("gate", func(t *testing.T) {
+		l, b, store, gate, _ := listerFixture(t, srv, map[string]config.MCPServer{"srv": stdioServer()}, nil, nil)
+		gate.Close("test")
+		_, err := l.List(t.Context(), "srv", stdioServer(), mcp.ListOptions{})
+		if !errors.Is(err, sandbox.ErrGateClosed) || !errors.Is(err, mcp.ErrNotOffered) {
+			t.Fatalf("err = %v", err)
+		}
+		if len(b.Starts()) != 0 || len(eventKinds(t, store)) != 0 {
+			t.Fatal("something started")
+		}
+	})
+}
+
+func TestListerTimeoutEndsInstance(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Discover: &mcptest.Reply{Silent: true}, Initialize: &mcptest.Reply{Silent: true}})
+	l, _, store, _, _ := listerFixture(t, srv, map[string]config.MCPServer{"srv": stdioServer()}, nil, nil)
+	one := 1
+	cfg := stdioServer()
+	cfg.TimeoutS = &one
+	start := time.Now()
+	_, err := l.List(t.Context(), "srv", cfg, mcp.ListOptions{})
+	if !errors.Is(err, mcp.ErrNotOffered) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("did not stop at the timeout")
+	}
+	kinds := eventKinds(t, store)
+	if len(kinds) != 2 || kinds[1] != "mcp_instance_ended" {
+		t.Fatalf("events = %v", kinds)
+	}
+}
+
+func TestLauncherWorkspaceIsReadOnlyAndBaseUntouched(t *testing.T) {
+	base := sandbox.SystemLocations{Path: []string{"/usr/bin"}, ReadOnlyPaths: []string{"/usr", "/lib"}}
+	ln := &Launcher{Servers: map[string]config.MCPServer{"srv": stdioServer()}, Path: "/usr/bin", System: base}
+	got, err := ln.Launch(mcp.InstanceRequest{InstanceRecord: mcp.InstanceRecord{Server: "srv", Kind: mcp.ListingInstance, StateDir: "/st", TempDir: "/tmp/x", WorkspaceDir: "/ws"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(got.Spec.System.ReadOnlyPaths, "/ws") || !slices.Contains(got.Spec.System.ReadOnlyPaths, "/usr") {
+		t.Fatalf("read-only = %v", got.Spec.System.ReadOnlyPaths)
+	}
+	if len(base.ReadOnlyPaths) != 2 || slices.Contains(ln.System.ReadOnlyPaths, "/ws") {
+		t.Fatalf("base mutated: %v", ln.System.ReadOnlyPaths)
+	}
+}
+
+func TestListerScrubsListingError(t *testing.T) {
+	const secret = "reviewer-secret-value"
+	cfg := stdioServer()
+	cfg.Env = map[string]config.SecretRef{"API_KEY": {Source: "env", Name: "k"}}
+	for name, script := range map[string]sandbox.FakeScript{
+		"ended":       longRunning,
+		"unconfirmed": {Runtime: time.Hour, NeverConfirm: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rep := mcptest.ErrorReply(-32000, secret)
+			srv := mcptest.New(mcptest.Config{List: &rep})
+			l, _, _, _, _ := listerFixtureScripts(t, srv, map[string]config.MCPServer{"srv": cfg}, mapSecrets{"k": secret}, nil, script)
+			_, err := l.List(t.Context(), "srv", cfg, mcp.ListOptions{})
+			if err == nil || strings.Contains(err.Error(), secret) || !errors.Is(err, mcp.ErrNotOffered) {
+				t.Fatalf("err = %v", err)
+			}
+			if name == "unconfirmed" && !errors.Is(err, mcp.ErrContainmentUnverified) {
+				t.Fatalf("err = %v, want containment unverified", err)
+			}
+		})
+	}
+}

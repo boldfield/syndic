@@ -1,0 +1,230 @@
+package client
+
+// Listing of one server's tools, shared by the daemon and the command line
+// (v9 delta, section 3, "Listing"): revision detection, then tools/list
+// following cursors to the end within the bounds of mcp.ListOptions. Nothing
+// here sends a tool call.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/remote"
+	"github.com/boldfield/syndic/internal/mcp/wire"
+)
+
+// Listed is one server's listing and the revision it was read under.
+type Listed struct {
+	Listing  *mcp.Listing
+	Revision string
+}
+
+// ListParams are the params of one tools/list request.
+func ListParams(cursor string) json.RawMessage {
+	if cursor == "" {
+		return json.RawMessage(`{}`)
+	}
+	b, _ := json.Marshal(map[string]string{"cursor": cursor})
+	return b
+}
+
+// ResultOf returns the result of a reply, or its JSON-RPC error.
+func ResultOf(rep HTTPReply) (json.RawMessage, error) {
+	return wireResult(rep.Response)
+}
+
+func wireResult(r wire.Response) (json.RawMessage, error) {
+	if e := r.Error; e != nil {
+		return nil, fmt.Errorf("server error: %w", e)
+	}
+	return r.Result, nil
+}
+
+// ListStdio lists the tools of the stdio server whose standard input is w and
+// whose output is s, under the revision protocol names, detecting it when it
+// is "auto" or empty. It waits at most until ctx's deadline for discovery.
+func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream, opts mcp.ListOptions) (Listed, error) {
+	if protocol == "" {
+		protocol = mcp.ProtocolAuto
+	}
+	info := DefaultClientInfo()
+	var wait time.Duration
+	if dl, ok := ctx.Deadline(); ok {
+		if wait = time.Until(dl); wait <= 0 {
+			return Listed{}, context.DeadlineExceeded
+		}
+	}
+	d := DiscoverStdio(protocol, wait, w, s, info)
+	switch d.Outcome {
+	case mcp.OutcomeCurrent:
+		var n int64
+		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
+			n++
+			r, err := SendCurrentStdioContext(ctx, w, s, n, "tools/list", ListParams(cursor), info)
+			if err != nil {
+				return nil, err
+			}
+			return wireResult(r)
+		}, opts)
+		if err != nil {
+			return Listed{}, err
+		}
+		return Listed{Listing: ls, Revision: d.Revision}, nil
+	case mcp.OutcomeLegacy:
+		sess, err := OpenLegacyStdio(w, s, info)
+		if err != nil {
+			return Listed{}, err
+		}
+		defer sess.Close()
+		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
+			r, err := sess.SendContext(ctx, sess.NextID(), "tools/list", ListParams(cursor))
+			if err != nil {
+				return nil, err
+			}
+			return wireResult(r)
+		}, opts)
+		if err != nil {
+			return Listed{}, err
+		}
+		return Listed{Listing: ls, Revision: d.Revision}, nil
+	}
+	if d.Err != nil {
+		return Listed{}, d.Err
+	}
+	return Listed{}, errors.New(d.Reason)
+}
+
+// RemoteLister lists remote servers and keeps each one's detected revision
+// for the run (v9 delta, section 3, "Choosing the revision"); a later
+// listing that fails in a way that contradicts it drops it, so the server is
+// detected again next time.
+type RemoteLister struct {
+	Secrets config.SecretResolver
+
+	mu   sync.Mutex
+	kept map[string]mcp.Decision
+}
+
+func (l *RemoteLister) decision(ctx context.Context, name, protocol string, cur *CurrentHTTP) mcp.Decision {
+	if protocol != mcp.ProtocolAuto {
+		// A named revision sends nothing; there is nothing to keep.
+		return DiscoverHTTP(ctx, protocol, cur)
+	}
+	l.mu.Lock()
+	d, ok := l.kept[name]
+	l.mu.Unlock()
+	if ok {
+		return d
+	}
+	d = DiscoverHTTP(ctx, protocol, cur)
+	if d.Outcome == mcp.OutcomeCurrent || d.Outcome == mcp.OutcomeLegacy {
+		l.mu.Lock()
+		if l.kept == nil {
+			l.kept = map[string]mcp.Decision{}
+		}
+		l.kept[name] = d
+		l.mu.Unlock()
+	}
+	return d
+}
+
+func (l *RemoteLister) forget(name string) {
+	l.mu.Lock()
+	delete(l.kept, name)
+	l.mu.Unlock()
+}
+
+// contradicts reports whether a listing failure is evidence that the server
+// does not speak the kept revision: a 400, 404 or 405 that carried no
+// JSON-RPC answer, a JSON-RPC error answering the handshake or the listing,
+// or an initialize result naming another revision. An authentication
+// failure, a 5xx, a transport failure, a malformed success and a listing
+// past its bounds are reported as what they are and keep the decision.
+func contradicts(err error) bool {
+	var se *StatusError
+	if errors.As(err, &se) {
+		return se.Status == 400 || se.Status == 404 || se.Status == 405
+	}
+	var we *wire.Error
+	return errors.As(err, &we) || errors.Is(err, ErrLegacyVersion)
+}
+
+// List lists the tools of the remote server name configured by cfg.
+func (l *RemoteLister) List(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (Listed, error) {
+	got, err := l.listOnce(ctx, name, cfg, opts)
+	if err != nil && contradicts(err) {
+		l.forget(name)
+	}
+	return got, err
+}
+
+// listOnce lists cfg's tools under the kept or a freshly detected revision.
+func (l *RemoteLister) listOnce(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (Listed, error) {
+	// The static credential, a bearer token or a header set, goes through
+	// the transport, which attaches it to the configured origin only.
+	var cred *mcp.Credential
+	if cfg.Auth != nil {
+		val, err := l.Secrets.Resolve(*cfg.Auth)
+		if err != nil {
+			return Listed{}, fmt.Errorf("auth secret: %w", err)
+		}
+		if cred, err = mcp.ParseStaticCredential(cfg.URL, val); err != nil {
+			return Listed{}, fmt.Errorf("auth secret: %w", err)
+		}
+	}
+	tr, err := remote.NewTransport(remote.Config{URL: cfg.URL, AddressAllow: cfg.AddressAllow, AuthOrigins: cfg.AuthOrigins, Credential: cred})
+	if err != nil {
+		return Listed{}, err
+	}
+	protocol := cfg.Protocol
+	if protocol == "" {
+		protocol = mcp.ProtocolAuto
+	}
+	info := DefaultClientInfo()
+	var n int64
+	next := func() int64 { n++; return n }
+	cur := &CurrentHTTP{URL: cfg.URL, Transport: tr, Info: info}
+	d := l.decision(ctx, name, protocol, cur)
+	switch d.Outcome {
+	case mcp.OutcomeCurrent:
+		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
+			rep, err := cur.Send(ctx, next(), "tools/list", ListParams(cursor))
+			if err != nil {
+				return nil, err
+			}
+			return ResultOf(rep)
+		}, opts)
+		if err != nil {
+			return Listed{}, err
+		}
+		return Listed{Listing: ls, Revision: d.Revision}, nil
+	case mcp.OutcomeLegacy:
+		sess, err := OpenLegacyHTTP(ctx, LegacyHTTPConfig{URL: cfg.URL, Transport: tr, Info: info})
+		if err != nil {
+			return Listed{}, err
+		}
+		defer sess.Close(context.WithoutCancel(ctx))
+		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
+			rep, err := sess.Call(ctx, "tools/list", ListParams(cursor))
+			if err != nil {
+				return nil, err
+			}
+			return ResultOf(rep)
+		}, opts)
+		if err != nil {
+			return Listed{}, err
+		}
+		return Listed{Listing: ls, Revision: d.Revision}, nil
+	}
+	if d.Err != nil {
+		return Listed{}, d.Err
+	}
+	return Listed{}, errors.New(d.Reason)
+}
