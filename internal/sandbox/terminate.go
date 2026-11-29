@@ -89,3 +89,17 @@ func confirmedWithin(p Terminable, d time.Duration) bool {
 		}
 	}
 }
+
+// Recoverer is implemented by a backend that can find, after the engine that
+// started a call has died, what remains of that call's containment (v7 delta,
+// section 8, "Engine stop and recovery"). The engine terminates what it
+// returns under the same sequence as any other command, and removes the call's
+// directories only once the sequence confirms the containment empty. A backend
+// that does not implement it cannot be shown to hold nothing of an earlier
+// run, and the engine treats a leftover directory as containment unverified.
+type Recoverer interface {
+	// Recover returns the containment still running for the call whose
+	// scratch directory is scratchDir, or nil when nothing of it is. An error
+	// means the backend cannot tell.
+	Recover(ctx context.Context, scratchDir string) (Terminable, error)
+}

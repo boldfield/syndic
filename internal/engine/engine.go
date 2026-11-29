@@ -534,7 +534,8 @@ func (e *Engine) Start() error {
 			}
 		}
 
-		return nil
+		// A command that was running is abandoned and never rerun.
+		return recoverExecCallsIn(tx)
 	})
 	if err != nil {
 		return fmt.Errorf("engine: recovery: %w", err)
@@ -762,6 +763,10 @@ func (e *Engine) Start() error {
 	if err != nil {
 		return fmt.Errorf("engine: load holds: %w", err)
 	}
+
+	// Directories an earlier run left are removed only once nothing of their
+	// containment is running; otherwise exec is not offered for the run.
+	e.recoverExecDirs(context.Background())
 
 	// Classify applies a crash left unfinished; this writes no workspace file.
 	if err := e.recoverApplies(); err != nil {

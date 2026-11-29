@@ -615,6 +615,13 @@ func (tx *Tx) ExecCallsByTurn(turnID string) ([]ExecCall, error) {
 	return tx.queryExecCalls(` WHERE c.turn_id = ?`, turnID)
 }
 
+// UnfinishedExecCalls returns every bash call, of any turn, that has neither a
+// result nor an outcome: a command that was running when its engine stopped.
+func (tx *Tx) UnfinishedExecCalls() ([]ExecCall, error) {
+	return tx.queryExecCalls(` WHERE r.tool_call_id IS NULL
+		AND NOT EXISTS (SELECT 1 FROM exec_outcomes o WHERE o.tool_call_id = e.tool_call_id)`)
+}
+
 // ExecCallsByTurn returns a turn's bash calls with their results and outcomes.
 func (s *Store) ExecCallsByTurn(turnID string) (calls []ExecCall, err error) {
 	err = s.Tx(func(tx *Tx) error {

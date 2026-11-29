@@ -219,6 +219,7 @@ func (e *Engine) turnEnded(t *openTurn) {
 		e.attemptDone(t, id)
 	}
 	e.dropQueued(t)
+	e.closeTurnEnd(t)
 }
 
 func (e *Engine) onTurnDeadline(t *openTurn) {

@@ -1,0 +1,243 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/sandbox"
+	"github.com/boldfield/syndic/internal/tools"
+)
+
+// What governs a running command and what becomes of it when the turn ends,
+// the engine stops or its containment cannot be confirmed (v7 delta, section
+// 8, "Lifecycle", and section 3, "Containment unverified"). A command's own
+// timeout, the turn's end and the turn deadline bound it; the calling
+// attempt's deadline does not, since the call runs after that attempt has
+// completed, and the budget does not, since a command is local execution.
+
+// execAreaPrefix names the directory made for each call; execMarker is the
+// file in it that names the call, so that recovery knows whose it is.
+const (
+	execAreaPrefix = "syndic-exec-"
+	execMarker     = "call"
+)
+
+// turnEndChan returns a channel closed when t reaches a terminal state. e.mu
+// is held.
+func (e *Engine) turnEndChan(t *openTurn) <-chan struct{} {
+	if t.endCh == nil {
+		t.endCh = make(chan struct{})
+		if t.endClosed {
+			close(t.endCh)
+		}
+	}
+	return t.endCh
+}
+
+// closeTurnEnd is run by every terminal path once the turn has ended. e.mu
+// is held.
+func (e *Engine) closeTurnEnd(t *openTurn) {
+	if t.endClosed {
+		return
+	}
+	t.endClosed = true
+	if t.endCh != nil {
+		close(t.endCh)
+	}
+}
+
+// execContext is the context of a running command: it ends with the turn's
+// deadline and with the turn's reaching any terminal state, and with nothing
+// else.
+func (e *Engine) execContext(t *openTurn) (context.Context, context.CancelFunc) {
+	ctx, cancel := e.turnContext(t)
+	e.mu.Lock()
+	ended := e.turnEndChan(t)
+	e.mu.Unlock()
+	go func() {
+		select {
+		case <-ended:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+// execAbandonCause is why a command of turn t was terminated by its context:
+// the cancellation, the deadline, the engine's stop or another terminal
+// transition. A context that ended before the turn's terminal state was
+// recorded ended with the deadline.
+func (e *Engine) execAbandonCause(t *openTurn) string {
+	row, err := e.store.GetTurn(t.id)
+	switch {
+	case err != nil || row.TerminalState == "":
+		return journal.ExecCauseTurnDeadline
+	case row.TerminalState == StateCancelled:
+		return journal.ExecCauseCancelled
+	case row.TerminalReason == reasonDeadlineTurn:
+		return journal.ExecCauseTurnDeadline
+	case row.TerminalReason == reasonEngineStop:
+		return journal.ExecCauseEngineStop
+	}
+	return journal.ExecCauseTerminalTransition
+}
+
+// recordAbandoned journals that the call delivers no result, with the cause
+// the turn's end gives. A call already journaled abandoned is left as it is.
+func (e *Engine) recordAbandoned(t *openTurn, callID string) error {
+	err := e.recordExecOutcome(callID, journal.ExecAbandoned, e.execAbandonCause(t))
+	if errors.Is(err, journal.ErrExecOutcomeRecorded) {
+		return nil
+	}
+	return err
+}
+
+// execRefused ends a call the gate refused. The turn open and the caller's
+// epoch current, the caller's next attempt carries the tool error; otherwise
+// the call is abandoned, journaled so when its command had been recorded, and
+// nothing is delivered. recorded says whether the call's command is journaled.
+func (e *Engine) execRefused(t *openTurn, callID string, recorded bool, recheck func() error, reason string) (tools.Result, error) {
+	if err := recheck(); err != nil {
+		if recorded && errors.Is(err, errToolAbandoned) {
+			if rerr := e.recordAbandoned(t, callID); rerr != nil {
+				return tools.Result{}, rerr
+			}
+		}
+		return tools.Result{}, err
+	}
+	return e.journalToolError(callID, execErrNotOffered, "bash is not available: %s:%s", execOffGateClosed, reason)
+}
+
+// recoverExecCallsIn journals, inside the recovery Tx, every command that was
+// running when the engine stopped as abandoned. It is never rerun.
+func recoverExecCallsIn(tx *journal.Tx) error {
+	calls, err := tx.UnfinishedExecCalls()
+	if err != nil {
+		return fmt.Errorf("unfinished exec calls: %w", err)
+	}
+	for _, c := range calls {
+		if _, err := tx.RecordExecOutcome(c.ToolCallID, journal.ExecAbandoned, journal.ExecCauseRecovery); err != nil {
+			return fmt.Errorf("abandon exec call %s: %w", c.ToolCallID, err)
+		}
+	}
+	return nil
+}
+
+// execArea is the directory call directories are made in.
+func (e *Engine) execArea() string {
+	if e.exec.TempDir != "" {
+		return e.exec.TempDir
+	}
+	return os.TempDir()
+}
+
+// recoverExecDirs deals with the directories an earlier run left. Before one
+// is removed it is established that nothing of that run's containment is
+// running: the backend finds what remains and the termination sequence ends
+// it. A directory whose containment cannot be shown empty stays, the call is
+// journaled containment unverified and the gate closes, so that exec is not
+// offered for the run. A directory is taken to be this journal's only when the
+// call it names is recorded here.
+func (e *Engine) recoverExecDirs(ctx context.Context) {
+	area := e.execArea()
+	entries, err := os.ReadDir(area)
+	if err != nil {
+		return
+	}
+	var seq sandbox.Sequence
+	var backend sandbox.Backend
+	if e.execState != nil {
+		seq, backend = e.execState.selfTest.Sequence, e.execState.backend
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() || !strings.HasPrefix(ent.Name(), execAreaPrefix) {
+			continue
+		}
+		root := filepath.Join(area, ent.Name())
+		b, err := os.ReadFile(filepath.Join(root, execMarker))
+		if err != nil || len(b) == 0 {
+			continue
+		}
+		callID := string(b)
+		var tc journal.ToolCall
+		var started, confirmed bool
+		if err := e.store.Tx(func(tx *journal.Tx) error {
+			var err error
+			if tc, err = tx.GetToolCall(callID); err != nil {
+				return err
+			}
+			calls, err := tx.ExecCallsByTurn(tc.TurnID)
+			if err != nil {
+				return err
+			}
+			for _, c := range calls {
+				if c.ToolCallID == callID {
+					started, confirmed = true, containmentConfirmed(c)
+				}
+			}
+			return nil
+		}); err != nil {
+			continue
+		}
+		if started && !confirmed {
+			if cause, ok := e.establishNoContainment(ctx, backend, seq, filepath.Join(root, "scratch")); !ok {
+				e.execGate.Close(fmt.Sprintf("call %s: containment of an earlier run not confirmed empty", callID))
+				if err := e.recordExecOutcome(callID, journal.ExecContainmentUnverified, cause); err != nil && !errors.Is(err, journal.ErrExecOutcomeRecorded) {
+					log.Printf("engine: call %s: containment outcome not journaled: %v", callID, err)
+				}
+				continue
+			}
+		}
+		if err := removeCallArea(root); err != nil {
+			log.Printf("engine: call %s: exec directory of an earlier run not removed: %v", callID, err)
+		}
+	}
+}
+
+// establishNoContainment terminates whatever remains of an earlier run's
+// containment for the call whose scratch directory is scratchDir. It reports
+// false, with the cause to journal, when nothing can show it empty.
+func (e *Engine) establishNoContainment(ctx context.Context, backend sandbox.Backend, seq sandbox.Sequence, scratchDir string) (string, bool) {
+	rec, ok := backend.(sandbox.Recoverer)
+	if !ok {
+		return journal.ExecCauseRecovery, false
+	}
+	term, err := rec.Recover(ctx, scratchDir)
+	if err != nil {
+		return journal.ExecCauseRecovery, false
+	}
+	if term == nil {
+		return "", true
+	}
+	if !seq.Run(term, false, nil) {
+		return journal.ExecCauseCleanupDeadline, false
+	}
+	return "", true
+}
+
+// containmentConfirmed reports whether the call's own run already confirmed
+// its containment empty: it delivered a result, or was abandoned by a
+// termination that did not wait on recovery and was not unverified. A call
+// recovery abandoned, or one that is unverified, has not.
+func containmentConfirmed(c journal.ExecCall) bool {
+	if c.Result != nil {
+		return true
+	}
+	abandoned := false
+	for _, o := range c.Outcomes {
+		switch {
+		case o.Kind == journal.ExecContainmentUnverified:
+			return false
+		case o.Kind == journal.ExecAbandoned && o.Cause != journal.ExecCauseRecovery:
+			abandoned = true
+		}
+	}
+	return abandoned
+}

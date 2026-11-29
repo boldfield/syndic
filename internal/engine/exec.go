@@ -172,11 +172,14 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 		return e.journalToolError(call.ID, execErrNotOffered, "bash is not available: %s", reason)
 	}
 
-	ctx, cancel := e.turnContext(t)
+	ctx, cancel := e.execContext(t)
 	defer cancel()
 	if reason := e.ExecBeforeCommand(ctx, t.id); reason != "" {
 		if ctx.Err() != nil {
 			return tools.Result{}, errToolAbandoned
+		}
+		if err := recheck(); err != nil {
+			return tools.Result{}, err
 		}
 		return e.journalToolError(call.ID, execErrNotOffered, "bash is not available: %s", reason)
 	}
@@ -210,6 +213,10 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 			log.Printf("engine: call %s: exec directory not removed: %v", call.ID, err)
 		}
 	}()
+	// The marker names the call, so that recovery knows whose the directory is.
+	if err := os.WriteFile(filepath.Join(root, execMarker), []byte(call.ID), 0o600); err != nil {
+		return tools.Result{}, fmt.Errorf("engine: exec marker: %w", err)
+	}
 	scratchDir, tmpDir := filepath.Join(root, "scratch"), filepath.Join(root, "tmp")
 	if err := os.Mkdir(tmpDir, 0o700); err != nil {
 		return tools.Result{}, fmt.Errorf("engine: exec temporary directory: %w", err)
@@ -250,7 +257,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 		return tools.Result{}, err
 	}
 	if reason, closed := e.execGate.Closed(); closed {
-		return e.journalToolError(call.ID, execErrNotOffered, "bash is not available: %s:%s", execOffGateClosed, reason)
+		return e.execRefused(t, call.ID, false, recheck, reason)
 	}
 
 	spec := sandbox.Spec{ScratchDir: scratchDir, TempDir: tmpDir, System: st.selfTest.System}
@@ -307,18 +314,29 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 	case errors.Is(err, sandbox.ErrGateClosed):
 		// Nothing started: the gate closed after the pre-check. The turn was
 		// not cancelled and nothing was abandoned, so no outcome is
-		// recorded; the tool error is the record.
+		// recorded while the turn is open; the tool error is the record.
 		reason, _ := e.execGate.Closed()
-		return e.journalToolError(call.ID, execErrNotOffered, "bash is not available: %s:%s", execOffGateClosed, reason)
+		return e.execRefused(t, call.ID, true, recheck, reason)
 	case errors.Is(err, command.ErrContainmentUnverified):
 		retain = true
 		e.execGate.Close(fmt.Sprintf("call %s: containment not confirmed empty", call.ID))
 		if err := e.recordExecOutcome(call.ID, journal.ExecContainmentUnverified, journal.ExecCauseCleanupDeadline); err != nil {
 			return tools.Result{}, err
 		}
+		// The turn open and the epoch current, the caller's next attempt
+		// carries the tool error; otherwise the call is abandoned beside the
+		// containment failure and nothing is delivered.
+		if err := recheck(); err != nil {
+			if errors.Is(err, errToolAbandoned) {
+				if rerr := e.recordAbandoned(t, call.ID); rerr != nil {
+					return tools.Result{}, rerr
+				}
+			}
+			return tools.Result{}, err
+		}
 		return e.journalToolError(call.ID, execErrUnverified, "the command's containment could not be confirmed; bash is unavailable for the rest of the run")
 	case errors.Is(err, command.ErrTerminatedByCaller):
-		if err := e.recordExecOutcome(call.ID, journal.ExecAbandoned, journal.ExecCauseTurnDeadline); err != nil {
+		if err := e.recordAbandoned(t, call.ID); err != nil {
 			return tools.Result{}, err
 		}
 		return tools.Result{}, errToolAbandoned
