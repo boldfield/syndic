@@ -9,6 +9,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 )
@@ -170,4 +171,64 @@ func (e *Engine) mcpUnstageEffect(t *openTurn, attemptID string, hook func(turnI
 		}
 		return e.mcpStageResult(call, fmt.Sprintf("Effect %s is removed and will not run.", in.EffectID))
 	}
+}
+
+// promptEffects is the staged effect list as a reviewer's request carries it:
+// each effect with the pinned definition of its tool and its arguments. The
+// definition is the turn's, which is the one the effect's pin names.
+func (t *openTurn) promptEffects() []prompt.Effect {
+	if len(t.effects) == 0 {
+		return nil
+	}
+	out := make([]prompt.Effect, len(t.effects))
+	for i, s := range t.effects {
+		var def []byte
+		if t.mcp != nil {
+			def = t.mcp.offered[mcp.Tool{Server: s.Server, Tool: s.Tool}].bytes
+		}
+		out[i] = prompt.Effect{ID: s.ID, Server: s.Server, Tool: s.Tool, Definition: def, Arguments: s.Arguments}
+	}
+	return out
+}
+
+// effectInputs is the staged list as the journal stores it.
+func (t *openTurn) effectInputs() []journal.EffectInput {
+	out := make([]journal.EffectInput, len(t.effects))
+	for i, s := range t.effects {
+		out[i] = journal.EffectInput{Server: s.Server, ServerIdentity: s.ServerIdentity, Tool: s.Tool, PinSHA256: s.Pin, Args: s.Arguments}
+	}
+	return out
+}
+
+// storeEffectSetIn gives a turn that has become terminal, approved or
+// overridden, with staged effects its effect set, with the canary set as it
+// now stands (v9 delta, section 5, "After approval"). e.mu is held.
+func (e *Engine) storeEffectSetIn(tx *journal.Tx, t *openTurn, state string) error {
+	if len(t.effects) == 0 {
+		return nil
+	}
+	switch state {
+	case StateApproved, StateOverridden:
+	case StateIncomplete:
+		// An override acts on a turn that has already left e.open, taking the
+		// staged effects and the canary set with it, so an incomplete turn
+		// with a candidate stores its set now, as it would be after override.
+		turn, err := tx.GetTurn(t.id)
+		if err != nil {
+			return err
+		}
+		if turn.CandidateID == "" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	canary := tools.CanarySet{}.Bytes()
+	if t.screener != nil {
+		canary = t.screener.CanarySet().Bytes()
+	}
+	if _, err := tx.CreateEffectSet(t.id, canary, t.effectInputs()); err != nil {
+		return fmt.Errorf("store effect set: %w", err)
+	}
+	return nil
 }

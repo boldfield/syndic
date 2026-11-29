@@ -203,6 +203,9 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 	if err := tx.EndTurn(t.id, state, reason); err != nil {
 		return nil, err
 	}
+	if err := e.storeEffectSetIn(tx, t, state); err != nil {
+		return nil, err
+	}
 	if err := emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: state, Reason: &reason}); err != nil {
 		return nil, err
 	}

@@ -1043,3 +1043,80 @@ func TestMCPStagedEffectsBindCandidateHash(t *testing.T) {
 		t.Fatalf("frozen candidate hash %s, want %s (without effects: %s)", frozen, with, without)
 	}
 }
+
+// Every reviewer's request carries each staged effect with its arguments and
+// pinned definition, and the approved turn has an effect set with the canary
+// set stored.
+func TestMCPReviewerRequestCarriesEffectsAndApprovalStoresSet(t *testing.T) {
+	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
+		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`)), enginetest.Reply(authorText)},
+		"reviewer": {approveStep()},
+	}}
+	h, _ := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+
+	reviews := h.Adapters["reviewer"].Calls()
+	if len(reviews) != 1 {
+		t.Fatalf("reviewer calls = %d, want 1", len(reviews))
+	}
+	var user string
+	for _, m := range reviews[0].Request.Messages {
+		if m.Role == "user" {
+			user = m.Content
+		}
+	}
+	for _, want := range []string{"BEGIN EFFECT e1 =====", "Server: docs", "Tool: alpha", `{"q":"a"}`, string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes)} {
+		if !strings.Contains(user, want) {
+			t.Fatalf("reviewer request lacks %q:\n%s", want, user)
+		}
+	}
+
+	var set journal.EffectSet
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		var err error
+		set, err = tx.EffectSet(turn)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Effects) != 1 || set.Effects[0].Tool != "alpha" || set.State() != journal.EffectSetAppliable || len(set.Canary) == 0 {
+		t.Fatalf("effect set %+v", set)
+	}
+}
+
+// An incomplete turn with a candidate and staged effects that is overridden
+// has an effect set with the canary set stored.
+func TestMCPOverriddenTurnHasEffectSet(t *testing.T) {
+	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
+		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`)), enginetest.Reply(authorText)},
+		"reviewer": {blockStep("b1")},
+	}}
+	h, _ := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	if row := waitEnded(t, h, turn); row.TerminalState != engine.StateIncomplete {
+		t.Fatalf("turn ended %q, want incomplete", row.TerminalState)
+	}
+	if err := h.Engine.Override(turn, "false alarm"); err != nil {
+		t.Fatal(err)
+	}
+	var set journal.EffectSet
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		var err error
+		set, err = tx.EffectSet(turn)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(set.Effects) != 1 || set.Effects[0].Tool != "alpha" || len(set.Canary) == 0 {
+		t.Fatalf("effect set %+v", set)
+	}
+}

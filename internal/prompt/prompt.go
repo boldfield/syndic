@@ -99,6 +99,9 @@ type ReviewInput struct {
 	// Attachments are the turn's stored attachments; the request carries them
 	// after the input, in ascending byte order of path.
 	Attachments []Attachment
+	// Effects are the turn's staged effects, in call order; each is given in
+	// full after the candidate and adds no block when there are none.
+	Effects []Effect
 }
 
 // reviewerPacketNote is appended to a reviewer system message when a change
@@ -212,6 +215,14 @@ func Reviewer(in ReviewInput) ([]transport.Message, error) {
 	if packet != "" {
 		userContent += "\n\n" + strings.TrimSuffix(packet, "\n\n")
 	}
+	effects, effectsNote, err := effectsBlocks(in.Delimiter, in.Effects)
+	if err != nil {
+		return nil, err
+	}
+	if effects != "" {
+		userContent += "\n\n" + strings.TrimSuffix(effects, "\n\n")
+		systemContent += "\n\n" + effectsNote
+	}
 
 	return []transport.Message{
 		{
@@ -239,6 +250,9 @@ func Repair(original ReviewInput, originalOutput string, repairAttemptID string)
 	systemContent := reviewerSystem(repairAttemptID, original.CandidateHash)
 	if original.Diffs != "" || original.AuthorEvidence != "" {
 		systemContent += "\n\n" + reviewerPacketNote
+	}
+	if len(original.Effects) > 0 {
+		systemContent += "\n\n" + reviewerEffectsNote
 	}
 
 	repairInstruction := fmt.Sprintf("Your reply above did not contain a valid VERDICT v1 block, so it could not be counted. Send the same review again in the required format shown in the system message. Do not change your judgment: the same verdict, and for a block the same evidence and remedy. Changing it here is a protocol violation. Your earlier reply is kept in the transcript. The attempt ID to copy is now: %s.", repairAttemptID)
@@ -554,6 +568,8 @@ type ReviewerRevisionInput struct {
 	AuthorEvidence string
 	// Attachments are as in ReviewInput.
 	Attachments []Attachment
+	// Effects are as in ReviewInput.
+	Effects []Effect
 }
 
 // reviewerRevisionSystem builds the system message for a reviewer revision prompt.
@@ -639,6 +655,11 @@ func ReviewerRevision(in ReviewerRevisionInput) ([]transport.Message, error) {
 		return nil, err
 	}
 	userContent.WriteString(packet)
+	effects, effectsNote, err := effectsBlocks(in.Delimiter, in.Effects)
+	if err != nil {
+		return nil, err
+	}
+	userContent.WriteString(effects)
 
 	// Render open blocks fenced with collision checks
 	if len(in.OpenBlocks) > 0 {
@@ -662,6 +683,9 @@ func ReviewerRevision(in ReviewerRevisionInput) ([]transport.Message, error) {
 	systemContent := reviewerRevisionSystem(in.AttemptID, in.CandidateHash, in.Round)
 	if note != "" {
 		systemContent += "\n\n" + note
+	}
+	if effectsNote != "" {
+		systemContent += "\n\n" + effectsNote
 	}
 
 	return []transport.Message{
@@ -691,6 +715,9 @@ func RepairRevision(original ReviewerRevisionInput, originalOutput string, repai
 	system := reviewerRevisionSystem(repairAttemptID, original.CandidateHash, original.Round)
 	if original.Diffs != "" || original.AuthorEvidence != "" {
 		system += "\n\n" + reviewerPacketNote
+	}
+	if len(original.Effects) > 0 {
+		system += "\n\n" + reviewerEffectsNote
 	}
 	return []transport.Message{
 		{Role: "system", Content: system},
