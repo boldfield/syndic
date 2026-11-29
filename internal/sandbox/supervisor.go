@@ -33,9 +33,12 @@ const (
 )
 
 // When the Spec names a Lock, descriptor 5 of the supervisor is the lock
-// file, its lock taken. The supervisor does nothing with it but keep it open,
-// close-on-exec: it exits only once nothing it contains remains, so the lock
-// is free once nothing does.
+// file, its lock taken and the first line of its record written. The
+// supervisor keeps it open, close-on-exec: it exits only once nothing it
+// contains remains, so the lock is free once nothing does. It appends the
+// command's process ID to the record once the command has started, and
+// empties the record once nothing remains.
+const supervisorLockFD = 5
 
 // Container is how a backend contains one command inside the supervisor and
 // enumerates what it contains (v7 delta, section 3, P). The supervisor knows
@@ -93,6 +96,8 @@ type supervisorConfig struct {
 	// Probe asks the supervisor to prepare its container and report, as
 	// started or start_failed, whether it could, and to run no command.
 	Probe bool `json:"probe,omitempty"`
+	// Lock says that descriptor supervisorLockFD is the lock file.
+	Lock bool `json:"lock,omitempty"`
 }
 
 // supervisorRequest is a later message from the engine.
@@ -177,7 +182,13 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 	}
 	var lockFile *os.File
 	if lock != "" {
-		if lockFile, err = takeLock(lock); err != nil {
+		lockFile, err = takeLock(lock)
+		if err == nil {
+			if err = writeLockRecord(lockFile, cfg.Container, cfg.ContainerConfig); err != nil {
+				_ = lockFile.Close()
+			}
+		}
+		if err != nil {
 			_ = ctl.Close()
 			_ = childCtl.Close()
 			_ = pr.Close()
@@ -190,7 +201,8 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 	cmd := exec.Command(s.Command[0], s.Command[1:]...)
 	cmd.ExtraFiles = []*os.File{childCtl, pw} // supervisorControlFD, supervisorOutputFD
 	if lockFile != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, lockFile) // descriptor 5
+		cmd.ExtraFiles = append(cmd.ExtraFiles, lockFile) // supervisorLockFD
+		cfg.Lock = true
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	// The supervisor treats SIGTERM as the engine's death. The signal is
@@ -205,6 +217,10 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 	_ = childCtl.Close()
 	_ = pw.Close()
 	if lockFile != nil {
+		if err != nil {
+			// Nothing started: no record is left for recovery.
+			_ = lockFile.Truncate(0)
+		}
 		// The supervisor's descriptor shares the open file, and with it the
 		// lock, which therefore lasts until the supervisor exits.
 		_ = lockFile.Close()
@@ -475,6 +491,9 @@ func Supervise(stderr io.Writer) int {
 		exited: make(chan struct{}),
 		empty:  make(chan struct{}),
 	}
+	if cfg.Lock && isOpen(supervisorLockFD) {
+		s.lock = os.NewFile(supervisorLockFD, "supervisor-lock")
+	}
 	defer s.release()
 	if cfg.Probe {
 		_ = out.Close()
@@ -488,6 +507,12 @@ func Supervise(stderr io.Writer) int {
 	if err := s.startCommand(cfg, out); err != nil {
 		s.report(supervisorEvent{Event: eventStartFailed, Error: err.Error()})
 		return 1
+	}
+	if s.lock != nil {
+		// Recorded before the start is reported. A supervisor killed
+		// before this leaves no process ID for recovery to find what
+		// survives it by.
+		_ = appendLockPID(s.lock, s.cmd.Process.Pid)
 	}
 	s.report(supervisorEvent{Event: eventStarted, PID: s.cmd.Process.Pid})
 
@@ -535,6 +560,8 @@ type supervisor struct {
 	seq       Sequence
 	container Container
 	cmd       *exec.Cmd
+	// lock is the lock file, nil when the engine gave none.
+	lock *os.File
 
 	sendMu sync.Mutex
 
@@ -586,11 +613,17 @@ type releaser interface {
 	release()
 }
 
-// release releases the container's files, if it has any, once. It runs
-// before the supervisor reports the containment empty, and again when the
-// supervisor returns, to cover the paths that report no emptiness.
+// release empties the lock file's record and releases the container's
+// files, if it has any, once. It runs before the supervisor reports the
+// containment empty, and again when the supervisor returns, to cover the
+// paths that report no emptiness: on each, nothing contained remains or
+// nothing started. The record is emptied first, so that a supervisor killed
+// in between leaves at worst files, not a record of nothing.
 func (s *supervisor) release() {
 	s.releaseOnce.Do(func() {
+		if s.lock != nil {
+			_ = s.lock.Truncate(0)
+		}
 		if r, ok := s.container.(releaser); ok {
 			r.release()
 		}
