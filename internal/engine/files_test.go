@@ -340,8 +340,8 @@ func TestFilesScanBoundIsResumable(t *testing.T) {
 	c := openFilesWorkspace(t, dir)
 
 	page, reads := listCounted(t, c, "f", nil, MaxFilesLimit, maxScan, wire.MaxFrameBytes)
-	if len(page.Entries) != min(MaxFilesLimit, maxScan) || page.Truncated != (maxScan < MaxFilesLimit) {
-		t.Fatalf("first page: %d entries, truncated %v", len(page.Entries), page.Truncated)
+	if len(page.Entries) != min(MaxFilesLimit, maxScan) || page.Truncated != (maxScan < MaxFilesLimit) || reads > maxScan {
+		t.Fatalf("first page: %d entries, truncated %v, read %d entries (bound %d)", len(page.Entries), page.Truncated, reads, maxScan)
 	}
 	if page.NextCursor == nil {
 		t.Fatal("first page has no cursor")
