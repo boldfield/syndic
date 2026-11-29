@@ -54,6 +54,13 @@ func TestLinuxNamespacesEnforcement(t *testing.T) {
 		checkServerPipes(t, b, c.scratch, c.tmp, c.helper)
 	})
 	t.Run("self_test", func(t *testing.T) { runSelfTestOn(t, b, defaultSystem()) })
+	t.Run("server_self_test", func(t *testing.T) {
+		sys := defaultSystem()
+		res := sandbox.RunServersAtStart(context.Background(), b, serverSelfTestConfig(t, sys))
+		if err := res.Err(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func namespaceBackend(t *testing.T) *sandbox.LinuxNamespaces {
