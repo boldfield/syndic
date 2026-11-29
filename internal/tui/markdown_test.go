@@ -72,7 +72,7 @@ var goldenCases = []goldenCase{
 		name:     "ordered and heading",
 		in:       "# Title #\n1. one",
 		raw:      "  # Title #\n  1. one",
-		rendered: "  \x1b[1mTitle\x1b[0m\n  1. one",
+		rendered: "  \x1b[1;4mTitle\x1b[0m\n  1. one",
 	},
 }
 
