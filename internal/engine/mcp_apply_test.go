@@ -546,3 +546,160 @@ func finalNoop(t *testing.T, h *enginetest.Harness, seam *mcpSeam, turn, state s
 		t.Fatalf("set %s, want %s", got.State(), state)
 	}
 }
+
+// effectRecoveryRoster is the roster effectApprovedTurn runs under.
+var effectRecoveryRoster = strings.Replace(mcpEffectRoster, "max_calls = 4", "max_calls = 20\nmax_effects = 8", 1)
+
+// crashApply runs the apply of turn with the engine stopped at point, and
+// returns the harness of the restarted engine and its seam, which counts only
+// the calls the restarted engine sends.
+func crashApply(t *testing.T, h *enginetest.Harness, seam *mcpSeam, turn, point, continueAfter string) (*enginetest.Harness, *mcpSeam) {
+	t.Helper()
+	h.Engine.SetEffectCrashHook(func(p string) bool { return p == point })
+	_, err := h.Engine.ApplyAfter(turn, continueAfter)
+	if !errors.Is(err, engine.ErrEffectCrash) {
+		t.Fatalf("apply stopped at %s: err %v", point, err)
+	}
+	return (mcpCallHarness{roster: effectRecoveryRoster, prev: h}).start(t)
+}
+
+func TestApplyCrashAroundTheSendRecoversUncertainAndSendsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		point string
+		sent  int
+	}{{engine.EffectCrashAfterDispatch, 0}, {engine.EffectCrashAfterSend, 1}} {
+		t.Run(tc.point, func(t *testing.T) {
+			h, seam, turn := effectApprovedTurn(t, mcpCallHarness{}, `{"q":"a"}`, `{"q":"b"}`)
+			h2, seam2 := crashApply(t, h, seam, turn, tc.point, "")
+			if seam.sent() != tc.sent || seam2.sent() != 0 {
+				t.Fatalf("sent %d before the crash, %d in recovery", seam.sent(), seam2.sent())
+			}
+			set := effectSet(t, h2, turn)
+			wantStates(t, set, journal.EffectSetStopped, journal.EffectUncertain, journal.EffectPending)
+			// The next apply sends nothing: the stopping effect is uncertain.
+			reply, err := h2.Engine.Apply(turn)
+			if err != nil || seam2.sent() != 0 || reply.EffectsState != journal.EffectSetStopped {
+				t.Fatalf("apply after recovery: %+v, err %v, sent %d", reply, err, seam2.sent())
+			}
+		})
+	}
+}
+
+func TestApplyAFinalEffectInFlightIsNotFinalAndRecoversStopped(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	c := mcpCallHarness{reply: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+		close(started)
+		<-release
+		return okReply(ctx, req)
+	}}
+	h, _, turn := effectApprovedTurn(t, c, `{"q":"a"}`)
+	done := make(chan error, 1)
+	go func() { _, err := h.Engine.Apply(turn); done <- err }()
+	<-started
+	inFlight := effectSet(t, h, turn)
+	_, discardErr := h.Engine.Discard(turn)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if inFlight.State() != journal.EffectSetInFlight || journal.EffectSetFinal(inFlight.State()) || len(inFlight.Canary) == 0 {
+		t.Fatalf("state %s, canary %q while the call was out", inFlight.State(), inFlight.Canary)
+	}
+	_ = wantRefusalDetail(t, discardErr, wire.ErrorCodeBusy, "apply")
+	// The outcome then recorded gives applied, and no state was final before.
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetApplied, journal.EffectDone)
+}
+
+func TestApplyAFinalEffectCrashedInFlightRecoversUncertain(t *testing.T) {
+	h, seam, turn := effectApprovedTurn(t, mcpCallHarness{}, `{"q":"a"}`)
+	h.Engine.SetEffectCrashHook(func(p string) bool { return p == engine.EffectCrashAfterDispatch })
+	if _, err := h.Engine.Apply(turn); !errors.Is(err, engine.ErrEffectCrash) {
+		t.Fatal(err)
+	}
+	set := effectSet(t, h, turn)
+	if set.State() != journal.EffectSetInFlight || len(set.Canary) == 0 {
+		t.Fatalf("state %s, canary %q", set.State(), set.Canary)
+	}
+	if journal.EffectSetFinal(set.State()) {
+		t.Fatal("an in flight set is final")
+	}
+	h2, seam2 := (mcpCallHarness{roster: effectRecoveryRoster, prev: h}).start(t)
+	wantStates(t, effectSet(t, h2, turn), journal.EffectSetStopped, journal.EffectUncertain)
+	if seam.sent() != 0 || seam2.sent() != 0 {
+		t.Fatal("a call was sent")
+	}
+}
+
+func TestApplyCrashBetweenEffectsRecoversResumable(t *testing.T) {
+	for _, point := range []string{engine.EffectCrashAfterOutcome, engine.EffectCrashAfterAck} {
+		t.Run(point, func(t *testing.T) {
+			c := mcpCallHarness{}
+			var first *mcp.CallReply
+			if point == engine.EffectCrashAfterAck {
+				// The first effect is uncertain; the human acknowledges it.
+				r := mcp.CallReply{Kind: mcp.CallTransport, Sent: true, Err: errors.New("eof")}
+				first = &r
+				n := 0
+				c.reply = func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+					n++
+					if n == 1 {
+						return *first
+					}
+					return okReply(ctx, req)
+				}
+			}
+			h, seam, turn := effectApprovedTurn(t, c, `{"q":"a"}`, `{"q":"b"}`, `{"q":"c"}`)
+			cont := ""
+			if first != nil {
+				if _, err := h.Engine.Apply(turn); err != nil {
+					t.Fatal(err)
+				}
+				cont = effectSet(t, h, turn).Effects[0].ID
+			}
+			h2, seam2 := crashApply(t, h, seam, turn, point, cont)
+			wantStates(t, effectSet(t, h2, turn), journal.EffectSetResumable, effectStates(effectSet(t, h2, turn))[0], journal.EffectPending, journal.EffectPending)
+			if seam2.sent() != 0 {
+				t.Fatalf("recovery sent %d calls", seam2.sent())
+			}
+			sentBefore := seam.sent()
+			reply, err := h2.Engine.Apply(turn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reply.EffectsState != journal.EffectSetApplied && reply.EffectsState != journal.EffectSetClosed {
+				t.Fatalf("state %s", reply.EffectsState)
+			}
+			// Every pending effect is sent once and the first never again.
+			if seam2.sent() != 2 {
+				t.Fatalf("restarted engine sent %d, want 2 (first engine sent %d)", seam2.sent(), sentBefore)
+			}
+		})
+	}
+}
+
+func TestApplyConcurrentRequestsDispatchEachEffectOnce(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	started := make(chan struct{})
+	c := mcpCallHarness{reply: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+		once.Do(func() { close(started) })
+		<-release
+		return okReply(ctx, req)
+	}}
+	h, seam, turn := effectApprovedTurn(t, c, `{"q":"a"}`, `{"q":"b"}`)
+	first := make(chan error, 1)
+	go func() { _, err := h.Engine.Apply(turn); first <- err }()
+	<-started
+	if _, err := h.Engine.Apply(turn); err == nil {
+		t.Fatal("a second apply was not refused busy")
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if seam.sent() != 2 {
+		t.Fatalf("%d calls sent, want 2", seam.sent())
+	}
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetApplied, journal.EffectDone, journal.EffectDone)
+}

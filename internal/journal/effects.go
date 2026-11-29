@@ -433,3 +433,35 @@ func (tx *Tx) DiscardEffectSet(turnID string) error {
 	}
 	return tx.emitTools(turnID, "effect_set_discarded", map[string]any{})
 }
+
+// RecoverDispatchingEffects journals, for every effect found dispatching with
+// no outcome, the outcome uncertain with no reply, whether or not its call had
+// left. Every other effect keeps its state and acknowledgement. It sends
+// nothing and returns the ids it recovered.
+func (tx *Tx) RecoverDispatchingEffects() ([]string, error) {
+	rows, err := tx.tx.Query(`SELECT id FROM effects WHERE state = ? ORDER BY turn_id, ordinal`, EffectDispatching)
+	if err != nil {
+		return nil, fmt.Errorf("query dispatching effects: %w", err)
+	}
+	ids, err := func() ([]string, error) {
+		defer func() { _ = rows.Close() }()
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, fmt.Errorf("scan dispatching effect: %w", err)
+			}
+			ids = append(ids, id)
+		}
+		return ids, rows.Err()
+	}()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if _, err := tx.RecordEffectOutcome(id, EffectUncertain, nil); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
