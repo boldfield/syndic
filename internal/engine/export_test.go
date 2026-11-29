@@ -234,3 +234,13 @@ var RemoveCallArea = removeCallArea
 func (e *Engine) SetExecBeforeExposeHook(f func()) {
 	e.execBeforeExpose = f
 }
+
+// AttachmentBlockBytesForTest is the admission length of the block for files
+// of the given path-to-content map.
+func AttachmentBlockBytesForTest(files map[string]string) int {
+	var atts []journal.AttachmentContent
+	for p, c := range files {
+		atts = append(atts, journal.AttachmentContent{Path: p, Content: []byte(c)})
+	}
+	return attachmentBlockBytes(atts)
+}
