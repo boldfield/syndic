@@ -204,10 +204,26 @@ func (t *openTurn) effectInputs() []journal.EffectInput {
 // overridden, with staged effects its effect set, with the canary set as it
 // now stands (v9 delta, section 5, "After approval"). e.mu is held.
 func (e *Engine) storeEffectSetIn(tx *journal.Tx, t *openTurn, state string) error {
-	if (state != StateApproved && state != StateOverridden) || len(t.effects) == 0 {
+	if len(t.effects) == 0 {
 		return nil
 	}
-	var canary []byte
+	switch state {
+	case StateApproved, StateOverridden:
+	case StateIncomplete:
+		// An override acts on a turn that has already left e.open, taking the
+		// staged effects and the canary set with it, so an incomplete turn
+		// with a candidate stores its set now, as it would be after override.
+		turn, err := tx.GetTurn(t.id)
+		if err != nil {
+			return err
+		}
+		if turn.CandidateID == "" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	canary := tools.CanarySet{}.Bytes()
 	if t.screener != nil {
 		canary = t.screener.CanarySet().Bytes()
 	}
