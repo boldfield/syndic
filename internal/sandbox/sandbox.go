@@ -159,6 +159,12 @@ type Spec struct {
 	// pipes to the engine and standard error a third, in place of a command's
 	// /dev/null input and one merged output pipe.
 	ServerPipes bool
+	// Lock, when set, is a path outside the scratch and temporary
+	// directories at which the backend's supervisor holds a lock for as long
+	// as anything of the command's containment may run, so that recovery
+	// can tell, after the engine has died, whether anything still does
+	// (v7 delta, section 8, "Engine stop and recovery").
+	Lock string
 }
 
 // Backend is a sandbox mechanism on a platform at a stated configuration

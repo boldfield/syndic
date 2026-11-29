@@ -253,10 +253,14 @@ type Engine struct {
 	crashHook func() bool
 
 	// mu owns everything below.
-	mu            sync.Mutex
-	started       bool
-	cancelers     int        // goroutines calling Adapter.Cancel; Stop waits for none
-	cancelersOut  *sync.Cond // signalled on e.mu when cancelers drops to zero
+	mu           sync.Mutex
+	started      bool
+	cancelers    int        // goroutines calling Adapter.Cancel; Stop waits for none
+	cancelersOut *sync.Cond // signalled on e.mu when cancelers drops to zero
+	// execRunning counts bash calls journaling and running their command, so
+	// that Stop waits for a running command's termination and its outcome to
+	// be journaled; cancelersOut is signalled when it drops to zero.
+	execRunning   int
 	rosterAbs     string
 	journalPath   string
 	secretsDir    string
@@ -534,7 +538,8 @@ func (e *Engine) Start() error {
 			}
 		}
 
-		return nil
+		// A command that was running is abandoned and never rerun.
+		return recoverExecCallsIn(tx)
 	})
 	if err != nil {
 		return fmt.Errorf("engine: recovery: %w", err)
@@ -762,6 +767,10 @@ func (e *Engine) Start() error {
 	if err != nil {
 		return fmt.Errorf("engine: load holds: %w", err)
 	}
+
+	// Directories an earlier run left are removed only once nothing of their
+	// containment is running; otherwise exec is not offered for the run.
+	e.recoverExecDirs(context.Background())
 
 	// Classify applies a crash left unfinished; this writes no workspace file.
 	if err := e.recoverApplies(); err != nil {

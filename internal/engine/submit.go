@@ -53,6 +53,11 @@ type openTurn struct {
 	// (the author, per turn) and mcp.max_reviewer_calls (anyone else, per
 	// round). Owned by Engine.mu.
 	mcpCalls map[string]int
+	// endCh is closed when the turn reaches a terminal state, so that a
+	// running command is terminated; endClosed says it has been. Owned by
+	// Engine.mu.
+	endCh     chan struct{}
+	endClosed bool
 
 	// The pin file as read at submit, fixed for the turn, and what the turn
 	// offers from it; mcp is set once by prepareMCPTurn.

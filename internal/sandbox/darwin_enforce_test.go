@@ -61,6 +61,7 @@ func TestMacOSSandboxExecEnforcement(t *testing.T) {
 	t.Run("self_test", func(t *testing.T) { runSelfTestOn(t, b, macDefaultSystem()) })
 	t.Run("listener_only", func(t *testing.T) { testListenerOnly(t, b, helper) })
 	t.Run("fork_storm", func(t *testing.T) { testForkStorm(t, b) })
+	t.Run("recover_killed_supervisor", func(t *testing.T) { testRecoverKilledSupervisor(t, b) })
 	t.Run("no_member_after", func(t *testing.T) { testNoMemberIdle(t) })
 }
 
@@ -189,6 +190,65 @@ func testNoMemberIdle(t *testing.T) {
 	if len(members) != 0 {
 		t.Errorf("a scan with no call running finds members %v", members)
 	}
+}
+
+// testRecoverKilledSupervisor: a supervisor killed outright frees its lock
+// while a member of its profile survives. Recovery finds the member by the
+// call's membership tokens, terminates it and confirms the containment empty
+// before reporting nothing left; it does not take the free lock as empty.
+func testRecoverKilledSupervisor(t *testing.T, b *sandbox.MacOSSandboxExec) {
+	c := newMacCall(t)
+	pidFile := filepath.Join(c.scratch, "pid")
+	spec := c.spec(nil, "/bin/sh", "-c", `trap "" TERM; sleep 1000 & echo $! > `+pidFile+`; wait`)
+	spec.Lock = filepath.Join(t.TempDir(), "supervisor.lock")
+	proc, err := b.Start(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, proc.Output()) }()
+	if !waitFile(pidFile, 30*time.Second) {
+		t.Fatal("the command did not start its member")
+	}
+	var member int
+	for deadline := time.Now().Add(10 * time.Second); member == 0 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		raw, _ := os.ReadFile(pidFile)
+		member, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+	}
+	if member == 0 {
+		t.Fatal("no member process ID written")
+	}
+	t.Cleanup(func() { _ = syscall.Kill(member, syscall.SIGKILL) })
+
+	sup := sandbox.SupervisorPID(proc)
+	if err := syscall.Kill(sup, syscall.SIGKILL); err != nil {
+		t.Fatalf("kill the supervisor: %v", err)
+	}
+	_, _ = proc.Wait()
+	for deadline := time.Now().Add(30 * time.Second); !errors.Is(syscall.Kill(sup, 0), syscall.ESRCH); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the supervisor did not exit")
+		}
+	}
+	if err := syscall.Kill(member, 0); err != nil {
+		t.Fatalf("the member did not survive its supervisor: %v", err)
+	}
+
+	found, err := b.Recover(context.Background(), spec)
+	if err != nil || found == nil {
+		t.Fatalf("Recover after the supervisor was killed: %v, %v; want the surviving member", found, err)
+	}
+	if !(sandbox.Sequence{KillGrace: 200 * time.Millisecond, CleanupDeadline: 10 * time.Second}).Run(found, false, nil) {
+		t.Fatal("the surviving member was not terminated and confirmed gone")
+	}
+	for deadline := time.Now().Add(10 * time.Second); !errors.Is(syscall.Kill(member, 0), syscall.ESRCH); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("member %d still runs after recovery confirmed empty", member)
+		}
+	}
+	if found, err := b.Recover(context.Background(), spec); err != nil || found != nil {
+		t.Errorf("Recover once the member has gone: %v, %v; want nothing", found, err)
+	}
+	_ = proc.Output().Close()
 }
 
 // waitFile waits up to d for path to exist.
