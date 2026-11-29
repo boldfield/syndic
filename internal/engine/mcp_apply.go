@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -39,10 +42,119 @@ func (e *Engine) mcpMaxMessageBytes() int {
 	return mcpDefaultMaxMessageBytes
 }
 
+// Rules recorded when an apply-time check fails.
+const (
+	effectRuleIdentity     = "server_identity_changed"
+	effectRulePinFile      = "pin_changed"
+	effectRuleListing      = "listing_failed"
+	effectRuleToolAbsent   = "tool_not_listed"
+	effectRulePinMismatch  = "definition_pin_mismatch"
+	effectRuleCanaryStored = "canary_set_unreadable"
+)
+
+// parseCanarySet reads the canary set as it is stored with an effect set: a
+// JSON array of hex windows (tools.CanarySet.Bytes).
+func parseCanarySet(stored []byte) (tools.CanarySet, error) {
+	set := tools.CanarySet{}
+	if len(stored) == 0 {
+		return set, nil
+	}
+	var hexes []string
+	if err := json.Unmarshal(stored, &hexes); err != nil {
+		return nil, err
+	}
+	for _, h := range hexes {
+		raw, err := hex.DecodeString(h)
+		if err != nil || len(raw) != 16 {
+			return nil, fmt.Errorf("bad canary window %q", h)
+		}
+		var k [16]byte
+		copy(k[:], raw)
+		set[k] = struct{}{}
+	}
+	return set, nil
+}
+
 // effectApplyChecks is step 2 of an apply, the checks made on the eligible
 // effect just before it is sent. It returns the rule that failed, or "" when
-// the effect may be sent. Another task adds the checks; none fails here.
+// the effect may be sent. The server's present identity, the pin file's pin
+// and a listing made now must all still give what was approved, and the
+// arguments must pass the pre-send checks against the canary set stored with
+// the set. A local server's execution gate and a remote server's login are
+// checked by the listing, which a closed gate or a missing token fails.
 func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) string {
+	e.mu.Lock()
+	roster := e.roster
+	var cfg config.MCPServer
+	have := false
+	if roster != nil && roster.MCP != nil {
+		cfg, have = roster.MCP.Servers[eff.Server]
+	}
+	e.mu.Unlock()
+	if !have {
+		return effectRuleNoServer
+	}
+	if e.mcp.List == nil {
+		return effectRuleNoTransport
+	}
+
+	snap, _, err := readMCPPins(roster, e.rosterPath)
+	if err != nil || snap == nil {
+		return effectRulePinFile
+	}
+	if _, pin, ok := snap.Lookup(eff.Server, eff.Tool); !ok || pin != eff.PinSHA256 {
+		return effectRulePinFile
+	}
+
+	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
+	if cfg.TimeoutS != nil {
+		timeout = time.Duration(*cfg.TimeoutS) * time.Second
+	}
+	ctx, cancel := e.mcpContext()
+	defer cancel()
+	lctx, lcancel := context.WithTimeout(ctx, timeout)
+	listed, err := e.mcp.List(lctx, eff.Server, cfg, mcpListOptions(roster))
+	lcancel()
+	if err != nil || listed.Listing == nil {
+		return effectRuleListing
+	}
+	if listed.Identity == "" || listed.Identity != eff.ServerIdentity {
+		return effectRuleIdentity
+	}
+	found := false
+	for _, lt := range listed.Listing.Tools {
+		if lt.Name != eff.Tool {
+			continue
+		}
+		if lt.Definition == nil || lt.Definition.Pin != eff.PinSHA256 {
+			return effectRulePinMismatch
+		}
+		found = true
+		break
+	}
+	if !found {
+		return effectRuleToolAbsent
+	}
+
+	if !cfg.FileEgress {
+		canary, err := parseCanarySet(set.Canary)
+		if err != nil {
+			return effectRuleCanaryStored
+		}
+		var args []byte
+		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
+			args, err = tx.Content(eff.ArgsSHA256)
+			return err
+		}); err != nil {
+			return effectRuleCanaryStored
+		}
+		e.mu.Lock()
+		maxString := e.mcpMaxStringBytes()
+		e.mu.Unlock()
+		if v := tools.CheckMCPArguments(args, canary, maxString); !v.Allowed {
+			return v.Rule
+		}
+	}
 	return ""
 }
 
