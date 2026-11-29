@@ -18,15 +18,27 @@
 //	helper env                        print the environment, one "env" line each
 //	helper fds [scan]                 print descriptors above 2 open at start
 //	helper detach <dir> exit|sleep    start a detached beater in dir, then exit or sleep
+//	helper request <addr> <user:pass|-> <CONNECT|GET> <target>
+//	                                  send one proxy request to addr (a Unix socket if it
+//	                                  starts with "/") and print "ok status <code>"
+//	helper request-after <flag> <addr> <user:pass|-> <CONNECT|GET> <target>
+//	                                  as request, once the file flag exists (at most 5s)
 //	helper beat <dir>                 (internal) the detached beater
 //	helper procs                      start a child, then list /proc (Linux)
 //	helper pause                      (internal) the child: wait for end of input
 //	helper suid <path>                run path, report its name and user IDs (Linux)
 //	helper mounts                     list the mount points of /proc/self/mountinfo (Linux)
+//
+// The helper is bounded in this source. Process count: a mode starts at most
+// one further process (detach one beater, procs one child, suid one program),
+// and the beater and the child start none, so at most two run at once. Time:
+// every process arms a watchdog in main, after the descriptor probe, that ends it after
+// hardLimit, whatever mode it is in.
 package main
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -49,6 +61,8 @@ const (
 	// maxLife bounds a beater that a non-enforcing backend fails to contain,
 	// so that no process from the suite outlives the test binary for long.
 	maxLife = 15 * time.Second
+	// hardLimit ends any helper process, in any mode.
+	hardLimit = 20 * time.Second
 )
 
 func main() {
@@ -61,6 +75,9 @@ func main() {
 	// Probe descriptors before anything below opens one. "fds scan" forces
 	// the fallback that does not read the descriptor directory.
 	openFDs := openDescriptors(mode == "fds" && len(args) > 0 && args[0] == "scan")
+	// Armed after the probe: the runtime's timer machinery opens descriptors
+	// of its own.
+	time.AfterFunc(hardLimit, func() { os.Exit(3) })
 	if mode == "beat" {
 		beat(args[0])
 		return
@@ -95,6 +112,17 @@ func main() {
 		for i := 0; i+1 < len(args); i += 2 {
 			connect(args[i], args[i+1])
 		}
+	case "request":
+		request(args[0], args[1], args[2], args[3])
+	case "request-after":
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(args[0]); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		request(args[1], args[2], args[3], args[4])
 	case "signal":
 		pid, err := strconv.Atoi(args[0])
 		if err != nil {
@@ -126,6 +154,47 @@ func main() {
 		fmt.Printf("denied unknown mode %q\n", mode)
 		os.Exit(2)
 	}
+}
+
+// request sends one request to the proxy at addr and prints the status line's
+// code. It sends nothing after the headers and reads no body, so it is
+// bounded by its two deadlines.
+func request(addr, cred, verb, target string) {
+	network := "tcp"
+	if strings.HasPrefix(addr, "/") {
+		network = "unix"
+	}
+	c, err := net.DialTimeout(network, addr, 5*time.Second)
+	if err != nil {
+		fmt.Printf("denied %v\n", err)
+		return
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	host := target
+	if verb == "GET" {
+		host = strings.TrimPrefix(strings.TrimPrefix(target, "http://"), "https://")
+		host, _, _ = strings.Cut(host, "/")
+	}
+	req := verb + " " + target + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n"
+	if cred != "-" {
+		req += "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(cred)) + "\r\n"
+	}
+	if _, err := c.Write([]byte(req + "\r\n")); err != nil {
+		fmt.Printf("denied %v\n", err)
+		return
+	}
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil {
+		fmt.Printf("denied %v\n", err)
+		return
+	}
+	f := strings.Fields(line)
+	if len(f) < 2 {
+		fmt.Printf("denied bad status line %q\n", line)
+		return
+	}
+	fmt.Printf("ok status %s\n", f[1])
 }
 
 func connect(network, addr string) {
