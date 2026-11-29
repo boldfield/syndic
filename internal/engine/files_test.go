@@ -3,13 +3,16 @@ package engine
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -26,6 +29,13 @@ func writeTree(t *testing.T, dir string, files ...string) {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(p, []byte(f), 0o644); err != nil {
+			// A filesystem that only stores UTF-8 names (APFS) refuses the
+			// others; such a name cannot exist there, so there is nothing
+			// to leave out.
+			if errors.Is(err, syscall.EILSEQ) && !utf8.ValidString(f) {
+				t.Logf("filesystem refuses non-UTF-8 name %q", f)
+				continue
+			}
 			t.Fatal(err)
 		}
 	}
@@ -359,15 +369,29 @@ func TestFilesFrameCapCountsEncodedBytes(t *testing.T) {
 func TestFilesReplyFitsOneFrame(t *testing.T) {
 	dir := t.TempDir()
 	long := strings.Repeat("<", 250)
-	parent := filepath.Join(dir, long, long, long)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
+	// The tree is built one directory at a time, relative to its parent:
+	// its full paths are longer than PATH_MAX on macOS (1,024 bytes).
+	parent, err := os.OpenRoot(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
+	for range 3 {
+		if err := parent.Mkdir(long, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		child, err := parent.OpenRoot(long)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = parent.Close()
+		parent = child
+	}
 	for i := 0; i < MaxFilesLimit; i++ {
-		if err := os.WriteFile(filepath.Join(parent, fmt.Sprintf("%s%03d", strings.Repeat("<", 240), i)), nil, 0o644); err != nil {
+		if err := parent.WriteFile(fmt.Sprintf("%s%03d", strings.Repeat("<", 240), i), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	_ = parent.Close()
 	c := openFilesWorkspace(t, dir)
 	const id = "req-1"
 	budget := FilesBodyBudget(id)
