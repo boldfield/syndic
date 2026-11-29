@@ -76,11 +76,10 @@ type MCPOptions struct {
 	// shared with or resumed for another owner. A nil Call leaves every call
 	// a tool error that sends nothing.
 	Call func(ctx context.Context, req MCPCallRequest) mcp.CallReply
-	// Preflight stands in for the pre-send checks and the referee (v9
-	// delta, section 4, steps 2 and 3), which are other tasks'. It returns
-	// nil to let the call proceed, or the refusal. A nil Preflight, the
-	// daemon's, answers every call with the tool error
-	// mcp_referee_unavailable and sends nothing.
+	// Preflight stands in for the pre-send checks (v9 delta, section 4,
+	// step 2), which are another task's. It returns nil to let the call
+	// proceed to the referee, or the refusal. A nil Preflight runs no
+	// pre-send check.
 	Preflight func(ctx context.Context, req MCPCallRequest) error
 	// Scrub holds every credential value the engine holds for any server in
 	// its list. Everything a server returns is scrubbed with it before it is

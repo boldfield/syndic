@@ -253,6 +253,24 @@ type refereeDecisionEvent struct {
 // the turn budget and returns an error that is errToolAbandoned: it is not a
 // deny. Any other error leaves no decision and the call must not run.
 func (e *Engine) dispatchReferee(c refereeCall) (refereeOutcome, error) {
+	return e.dispatchRefereeWith(c, func(t *openTurn) ([]transport.Message, error) {
+		prior, err := e.priorWebCalls(t.id, c)
+		if err != nil {
+			return nil, err
+		}
+		return referee.PromptMessages(referee.Payload{
+			UserInput:  t.input,
+			CallName:   c.name,
+			CallURL:    c.target,
+			PriorCalls: prior,
+		}), nil
+	}, e.recordRefereeDecision)
+}
+
+// dispatchRefereeWith is dispatchReferee for a call whose request messages
+// prompt builds, and whose decision record journals. e.mu is held when prompt
+// runs.
+func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]transport.Message, error), record func(*journal.Tx, hub.Emit, string, refereeCall, refereeOutcome) error) (refereeOutcome, error) {
 	e.mu.Lock()
 	t := e.open
 	if t == nil || t.id != c.turnID || e.turnExpired(t) {
@@ -267,17 +285,17 @@ func (e *Engine) dispatchReferee(c refereeCall) (refereeOutcome, error) {
 	}
 	if e.poolHeld(e.poolOf(c.caller)) {
 		out := refereeOutcome{reason: "capacity is held", cause: refereeCausePoolHeld}
-		err := e.tx(func(tx *journal.Tx, emit hub.Emit) error { return e.recordRefereeDecision(tx, emit, t.id, c, out) })
+		err := e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, out) })
 		e.mu.Unlock()
 		return out, err
 	}
 	adapter := e.adapters[manifest.RefereeLabel(ref.RunEndpoint, ref.Model)]
-	calls, err := e.priorWebCalls(t.id, c)
+	msgs, err := prompt(t)
 	if err != nil {
 		e.mu.Unlock()
 		return refereeOutcome{}, err
 	}
-	req, attemptID, err := e.beginReferee(t, c, ref, run, calls)
+	req, attemptID, err := e.beginRefereeWith(t, c.caller, ref, run, msgs, nil, e.refereeMaxOutput())
 	if err != nil {
 		defer e.mu.Unlock()
 		if r, ok := asRefusal(err); ok {
@@ -299,7 +317,9 @@ func (e *Engine) dispatchReferee(c refereeCall) (refereeOutcome, error) {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out, err := e.completeReferee(t, c, ref, req, attemptID, res, fail)
+	out, err := e.completeRefereeWith(t, c.caller, ref, req, attemptID, res, fail, func(tx *journal.Tx, emit hub.Emit, out refereeOutcome) error {
+		return record(tx, emit, t.id, c, out)
+	})
 	// Once the result is recorded the attempt is no longer pending, so no
 	// hold of it can open later, and any hold opened by now carries the
 	// adapter itself. Had the record failed, the attempt would still be
@@ -365,21 +385,6 @@ func webTarget(name string, args []byte) string {
 		return parsed.Query
 	}
 	return parsed.URL
-}
-
-// beginReferee reserves the referee request in the turn's budget and records
-// its attempt, in one transaction. The request carries the fixed template and
-// the payload and nothing else; tools.referee.max_output_tokens bounds its
-// output and the reservation uses that bound. It returns a *budgetRefusal
-// when the request does not fit. e.mu is held.
-func (e *Engine) beginReferee(t *openTurn, c refereeCall, ref manifest.Referee, run config.EndpointProfile, prior []referee.WebCall) (transport.CompleteRequest, string, error) {
-	msgs := referee.PromptMessages(referee.Payload{
-		UserInput:  t.input,
-		CallName:   c.name,
-		CallURL:    c.target,
-		PriorCalls: prior,
-	})
-	return e.beginRefereeWith(t, c.caller, ref, run, msgs, nil, e.refereeMaxOutput())
 }
 
 // beginRefereeWith reserves a referee request of msgs and the tool definitions
@@ -453,19 +458,12 @@ func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Refer
 	return req, attemptID, nil
 }
 
-// completeReferee accepts the referee's result, charges it, and journals the
-// decision, in one transaction. An allow comes only from a result that was
-// accepted for the current epoch, passed the identity and completion checks
-// and parsed as an allow; a late or quarantined result, a failed gate, an
-// error or a timeout denies. A failure that leaves the work's outcome unknown
-// opens a capacity hold. e.mu is held.
-func (e *Engine) completeReferee(t *openTurn, c refereeCall, ref manifest.Referee, req transport.CompleteRequest, attemptID string, res transport.CompleteResult, fail *failure) (refereeOutcome, error) {
-	return e.completeRefereeWith(t, c.caller, ref, req, attemptID, res, fail, func(tx *journal.Tx, emit hub.Emit, out refereeOutcome) error {
-		return e.recordRefereeDecision(tx, emit, t.id, c, out)
-	})
-}
-
-// completeRefereeWith is completeReferee for a decision recorded by record.
+// completeRefereeWith accepts the referee's result, charges it, and journals
+// the decision with record, in one transaction. An allow comes only from a
+// result that was accepted for the current epoch, passed the identity and
+// completion checks and parsed as an allow; a late or quarantined result, a
+// failed gate, an error or a timeout denies. A failure that leaves the work's
+// outcome unknown opens a capacity hold.
 // When the request offered tool definitions, an accepted, checked result that
 // finishes with the tool-call status and carries calls is a read step, not a
 // decision: it is charged and journaled like any attempt, record is not

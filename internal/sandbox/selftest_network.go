@@ -1,4 +1,4 @@
-package main
+package sandbox
 
 import (
 	"crypto/rand"
@@ -10,18 +10,20 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
-
-	"github.com/boldfield/syndic/internal/sandbox"
 )
 
-// selfTestNetwork opens the fixture of the self-test's proxy check: a
+// SelfTestNetwork opens the fixture of the self-test's proxy check: a
 // listener for the command under test that answers the reserved self-test
 // name with 200 to a request carrying its credential, and a second listener,
 // made for another call, that the command must not reach.
-func selfTestNetwork() (sandbox.NetworkFixture, error) {
+//
+// fixtureUnix is true where the call's proxy listener is a Unix socket reached
+// through the namespace's forwarder, named by fixtureProxyAddr when that is
+// set.
+func SelfTestNetwork(fixtureUnix bool, fixtureProxyAddr string) (NetworkFixture, error) {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
-		return sandbox.NetworkFixture{}, err
+		return NetworkFixture{}, err
 	}
 	secret := hex.EncodeToString(buf[:])
 
@@ -31,13 +33,13 @@ func selfTestNetwork() (sandbox.NetworkFixture, error) {
 			c()
 		}
 	}
-	fail := func(err error) (sandbox.NetworkFixture, error) {
+	fail := func(err error) (NetworkFixture, error) {
 		closeAll()
-		return sandbox.NetworkFixture{}, err
+		return NetworkFixture{}, err
 	}
 
 	var ln net.Listener
-	var listener sandbox.Listener
+	var listener Listener
 	if fixtureUnix {
 		dir, err := os.MkdirTemp("", "syndic-st")
 		if err != nil {
@@ -48,13 +50,13 @@ func selfTestNetwork() (sandbox.NetworkFixture, error) {
 		if ln, err = net.Listen("unix", sock); err != nil {
 			return fail(err)
 		}
-		listener = sandbox.Listener{Network: "unix", Address: sock}
+		listener = Listener{Network: "unix", Address: sock}
 	} else {
 		var err error
 		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 			return fail(err)
 		}
-		listener = sandbox.Listener{Network: "tcp", Address: ln.Addr().String()}
+		listener = Listener{Network: "tcp", Address: ln.Addr().String()}
 	}
 	srv := &http.Server{Handler: selfTestHandler(secret), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
@@ -84,7 +86,7 @@ func selfTestNetwork() (sandbox.NetworkFixture, error) {
 	}
 	u := url.URL{Scheme: "http", User: url.UserPassword("syndic", secret), Host: addr}
 	var once sync.Once
-	return sandbox.NetworkFixture{
+	return NetworkFixture{
 		Listener:  listener,
 		ProxyURL:  u.String(),
 		OtherAddr: other.Addr().String(),
@@ -101,7 +103,7 @@ func selfTestHandler(secret string) http.Handler {
 			http.Error(w, "proxy authentication required", http.StatusProxyAuthRequired)
 			return
 		}
-		if r.Method == http.MethodConnect || r.URL.Hostname() != sandbox.SelfTestHost {
+		if r.Method == http.MethodConnect || r.URL.Hostname() != SelfTestHost {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}

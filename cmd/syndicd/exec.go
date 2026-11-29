@@ -26,7 +26,7 @@ func execOptions(stateDir string) (engine.ExecOptions, error) {
 		NewBackend:   platformBackend,
 		ProxyNetwork: proxyNetwork(),
 		ProxyAddr:    fixtureProxyAddr,
-		SelfTest:     sandbox.SelfTestConfig{StateDir: stateDir, Helper: exe, Network: selfTestNetwork},
+		SelfTest:     sandbox.SelfTestConfig{StateDir: stateDir, Helper: exe, Network: func() (sandbox.NetworkFixture, error) { return sandbox.SelfTestNetwork(fixtureUnix, fixtureProxyAddr) }},
 	}, nil
 }
 

@@ -386,6 +386,39 @@ type StatusReply struct {
 	TurnsOpen            []string       `json:"turns_open"`
 	EngineStartedAt      string         `json:"engine_started_at"`
 	Revision             Revision       `json:"revision"`
+	// Exec is the state of the exec tool group (v7 delta, sections 3 and 4).
+	Exec *ExecStatus `json:"exec,omitempty"`
+}
+
+// ExecStatus is the participants reply's account of command execution: whether
+// exec is offered for the run and, when it is not, why; the sandbox backend;
+// the opt-out line under sandbox = "none"; and, for every participant holding
+// exec under a non-empty network list, that participant named as exposed with
+// the list (v7 delta, section 4, "What this does not do").
+type ExecStatus struct {
+	Offered bool `json:"offered"`
+	// OffReason is why exec is offered to no one for the run; empty when
+	// Offered. Its start is a stable code, a detail may follow after a colon.
+	OffReason string `json:"off_reason,omitempty"`
+	// Backend is the sandbox backend's name; empty when there is none.
+	Backend string `json:"backend,omitempty"`
+	// OptOut is the line carried under sandbox = "none"; empty otherwise.
+	OptOut string `json:"opt_out,omitempty"`
+	// Participants are the participants some preset gives exec, sorted.
+	Participants []string `json:"participants,omitempty"`
+	// Unoffered is the reason exec is not offered to a participant holding it
+	// while it is offered to the run: the participant's or its referee's
+	// tool_calls, or the open turn's failed self-test.
+	Unoffered map[string]string `json:"unoffered,omitempty"`
+	// Exposed names each participant offered exec under a non-empty network
+	// list, with the list.
+	Exposed []ExecExposure `json:"exposed,omitempty"`
+}
+
+// ExecExposure is one participant that holds exec under a network list.
+type ExecExposure struct {
+	Participant  string   `json:"participant"`
+	NetworkAllow []string `json:"network_allow"`
 }
 
 type SubmitRequest struct {
@@ -972,6 +1005,14 @@ const (
 	EventKindApplyFinished      = "apply_finished"
 	EventKindApplyRecovered     = "apply_recovered"
 	EventKindChangeSetDiscarded = "change_set_discarded"
+
+	// Command evidence (v7 delta, section 8): a bash call with its referee
+	// decision, the command, and its result or the outcome that delivered none.
+	EventKindRefereeRead               = "referee_read"
+	EventKindExecCall                  = "exec_call"
+	EventKindExecResult                = "exec_result"
+	EventKindExecAbandoned             = "exec_abandoned"
+	EventKindExecContainmentUnverified = "exec_containment_unverified"
 )
 
 // EvidenceEventKinds are the event kinds an evidence request returns.
@@ -990,6 +1031,11 @@ var EvidenceEventKinds = []string{
 	EventKindApplyFinished,
 	EventKindApplyRecovered,
 	EventKindChangeSetDiscarded,
+	EventKindRefereeRead,
+	EventKindExecCall,
+	EventKindExecResult,
+	EventKindExecAbandoned,
+	EventKindExecContainmentUnverified,
 }
 
 var EventKinds = []string{
@@ -1031,4 +1077,9 @@ var EventKinds = []string{
 	EventKindApplyFinished,
 	EventKindApplyRecovered,
 	EventKindChangeSetDiscarded,
+	EventKindRefereeRead,
+	EventKindExecCall,
+	EventKindExecResult,
+	EventKindExecAbandoned,
+	EventKindExecContainmentUnverified,
 }
