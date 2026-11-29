@@ -55,6 +55,10 @@ type ParticipantInfo struct {
 	InDefaultPreset          bool
 	// WebOff is why the web tools are not offered to the participant.
 	WebOff string
+	// WebFile is true when a preset gives the participant web while some role
+	// of that preset holds read or write, and that web is offered: the
+	// engine reports only a live exposure (wire.Participant.WebFile).
+	WebFile bool
 	// SearchOff is why web_search is not offered to the participant.
 	SearchOff string
 }
@@ -719,6 +723,7 @@ func MergeStatus(s State, status *wire.StatusReply) State {
 			AcceptUnknownTruncation:  p.AcceptUnknownTruncation,
 			InDefaultPreset:          p.InDefaultPreset,
 			WebOff:                   webOff,
+			WebFile:                  p.WebFile,
 			SearchOff:                searchOff,
 		}
 	}

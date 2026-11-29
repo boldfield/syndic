@@ -633,7 +633,11 @@ func replayThenLive(t *testing.T) {
 	turnID := s.Submit(t, c, "s1")
 	s.WaitTerminal(turnID)
 
-	const before, after, size = 3000, 3000, 64
+	// The engine queues live events for a subscriber while it is still
+	// replaying, and cuts it off as lagging once that queue (1024 events)
+	// is full. after stays below it, so however far the replay has got
+	// when the appends run, delivery never depends on scheduling.
+	const before, after, size = 3000, 1000, 64
 	since := s.maxSeq(t) - 3
 	s.flood(t, before, size, 100)
 	atSubscribe := s.maxSeq(t)
