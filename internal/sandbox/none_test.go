@@ -86,6 +86,13 @@ func TestNoneDescriptors(t *testing.T) {
 	}
 }
 
+// TestNoneServerPipes checks a server's protocol pipes on the unsandboxed
+// backend.
+func TestNoneServerPipes(t *testing.T) {
+	dir := t.TempDir()
+	checkServerPipes(t, noneBackend(t), dir, dir, contracttest.BuildHelper(t))
+}
+
 const noneContractEnv = "SYNDIC_SANDBOX_NONE_CONTRACT"
 
 // TestNoneContract runs the contract suite against the unsandboxed backend.

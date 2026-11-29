@@ -32,6 +32,16 @@ const (
 	supervisorOutputFD = 4
 )
 
+// When the Spec has ServerPipes, descriptors 6, 7 and 8 of the supervisor
+// are the command's standard input (read end), standard output and standard
+// error (write ends). The command gets them as its own 0, 1 and 2 and
+// inherits no other.
+const (
+	supervisorServerStdinFD  = 6
+	supervisorServerStdoutFD = 7
+	supervisorServerStderrFD = 8
+)
+
 // When the Spec names a Lock, descriptor 5 of the supervisor is the lock
 // file, its lock taken and the first line of its record written. The
 // supervisor keeps it open, close-on-exec: it exits only once nothing it
@@ -98,6 +108,10 @@ type supervisorConfig struct {
 	Probe bool `json:"probe,omitempty"`
 	// Lock says that descriptor supervisorLockFD is the lock file.
 	Lock bool `json:"lock,omitempty"`
+	// ServerPipes says that descriptors supervisorServerStdinFD to
+	// supervisorServerStderrFD are the command's standard input, output and
+	// error.
+	ServerPipes bool `json:"server_pipes,omitempty"`
 }
 
 // supervisorRequest is a later message from the engine.
@@ -139,7 +153,57 @@ func (s Supervisor) start(ctx context.Context, l launch, spec Spec) (*supervised
 		Env:             spec.Env,
 		KillGrace:       s.Sequence.KillGrace,
 		CleanupDeadline: s.Sequence.CleanupDeadline,
+		ServerPipes:     spec.ServerPipes,
 	})
+}
+
+// startProcess is start as a backend's Start returns it: with
+// spec.ServerPipes the Process is a serverProcess, with the engine's ends of
+// the command's three protocol pipes.
+func (s Supervisor) startProcess(ctx context.Context, l launch, spec Spec) (Process, error) {
+	p, err := s.start(ctx, l, spec)
+	if err != nil {
+		return nil, err
+	}
+	if p.server == nil {
+		return p, nil
+	}
+	return &serverProcess{supervisedProcess: p}, nil
+}
+
+// serverProcess is the Process of a command started with Spec.ServerPipes:
+// standard input, standard output and standard error are three separate
+// pipes to the engine.
+type serverProcess struct {
+	*supervisedProcess
+}
+
+// Stdin is the engine's end of the server's standard input. Closing it gives
+// the server end of file.
+func (p *serverProcess) Stdin() io.WriteCloser { return p.server.in }
+
+// Stdout is the engine's end of the server's standard output.
+func (p *serverProcess) Stdout() io.ReadCloser { return p.server.out }
+
+// Stderr is the engine's end of the server's standard error.
+func (p *serverProcess) Stderr() io.ReadCloser { return p.server.err }
+
+// Output carries nothing for a server, as the fake's does when its script
+// has no chunks: it is already at end of file, holds no descriptor and
+// blocks no one.
+func (p *serverProcess) Output() io.ReadCloser { return io.NopCloser(strings.NewReader("")) }
+
+// serverEnds are the engine's ends of a server's three pipes.
+type serverEnds struct {
+	in  *os.File // write end of standard input
+	out *os.File // read end of standard output
+	err *os.File // read end of standard error
+}
+
+func (e *serverEnds) close() {
+	_ = e.in.Close()
+	_ = e.out.Close()
+	_ = e.err.Close()
 }
 
 // probe starts a throwaway supervisor that prepares the container l
@@ -180,6 +244,27 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 		_ = childCtl.Close()
 		return nil, err
 	}
+	// The command's three pipes, as the engine's ends and the command's.
+	var srvEnds *serverEnds
+	var srvChild []*os.File // stdin read end, stdout write end, stderr write end
+	closeServer := func() {
+		if srvEnds != nil {
+			srvEnds.close()
+			for _, f := range srvChild {
+				_ = f.Close()
+			}
+		}
+	}
+	if cfg.ServerPipes {
+		var err error
+		if srvEnds, srvChild, err = newServerPipes(); err != nil {
+			_ = ctl.Close()
+			_ = childCtl.Close()
+			_ = pr.Close()
+			_ = pw.Close()
+			return nil, err
+		}
+	}
 	var lockFile *os.File
 	if lock != "" {
 		lockFile, err = takeLock(lock)
@@ -193,6 +278,7 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 			_ = childCtl.Close()
 			_ = pr.Close()
 			_ = pw.Close()
+			closeServer()
 			return nil, err
 		}
 	}
@@ -203,6 +289,14 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 	if lockFile != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, lockFile) // supervisorLockFD
 		cfg.Lock = true
+	}
+	if srvEnds != nil {
+		// Positions 5 to 7 of ExtraFiles are descriptors 6 to 8; a nil entry
+		// leaves 5 unused when there is no lock.
+		for len(cmd.ExtraFiles) < supervisorServerStdinFD-3 {
+			cmd.ExtraFiles = append(cmd.ExtraFiles, nil)
+		}
+		cmd.ExtraFiles = append(cmd.ExtraFiles, srvChild...)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	// The supervisor treats SIGTERM as the engine's death. The signal is
@@ -216,6 +310,12 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 	err = cmd.Start()
 	_ = childCtl.Close()
 	_ = pw.Close()
+	// The engine's copies of the command's ends go once the supervisor holds
+	// its own, so that end of file reaches the engine when the command and
+	// its descendants have closed theirs.
+	for _, f := range srvChild {
+		_ = f.Close()
+	}
 	if lockFile != nil {
 		if err != nil {
 			// Nothing started: no record is left for recovery.
@@ -228,7 +328,15 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 	if err != nil {
 		_ = ctl.Close()
 		_ = pr.Close()
+		if srvEnds != nil {
+			srvEnds.close()
+		}
 		return nil, fmt.Errorf("sandbox: start supervisor: %w", err)
+	}
+	if srvEnds != nil {
+		// A server's output is its two protocol pipes; the one merged pipe
+		// is not read.
+		_ = pr.Close()
 	}
 
 	p := &supervisedProcess{
@@ -240,6 +348,7 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 		empty:   make(chan struct{}),
 		done:    make(chan struct{}),
 		reaped:  make(chan struct{}),
+		server:  srvEnds,
 	}
 	go p.read()
 	go p.reap()
@@ -289,12 +398,38 @@ func controlPair() (engine, child *os.File, err error) {
 	return os.NewFile(uintptr(fds[0]), "supervisor-control"), os.NewFile(uintptr(fds[1]), "supervisor-control"), nil
 }
 
+// newServerPipes returns the engine's and the command's ends of a server's
+// three pipes, all close-on-exec: the command's reach it as descriptors only
+// by the supervisor's choice of ExtraFiles.
+func newServerPipes() (*serverEnds, []*os.File, error) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("sandbox: server pipes: %w", err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		return nil, nil, fmt.Errorf("sandbox: server pipes: %w", err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		for _, f := range []*os.File{inR, inW, outR, outW} {
+			_ = f.Close()
+		}
+		return nil, nil, fmt.Errorf("sandbox: server pipes: %w", err)
+	}
+	return &serverEnds{in: inW, out: outR, err: errR}, []*os.File{inR, outW, errW}, nil
+}
+
 // supervisedProcess is the engine's handle on a command run by a
 // supervisor.
 type supervisedProcess struct {
 	cmd *exec.Cmd
 	ctl *os.File
 	out *os.File
+	// server is the engine's ends of a server's pipes, nil for a command.
+	server *serverEnds
 
 	sendMu sync.Mutex
 
@@ -392,6 +527,9 @@ func (p *supervisedProcess) reap() {
 func (p *supervisedProcess) abandon() {
 	_ = p.ctl.Close()
 	_ = p.out.Close()
+	if p.server != nil {
+		p.server.close()
+	}
 }
 
 func (p *supervisedProcess) isEmpty() bool {
@@ -504,7 +642,19 @@ func Supervise(stderr io.Writer) int {
 		s.report(supervisorEvent{Event: eventStarted})
 		return 0
 	}
-	if err := s.startCommand(cfg, out); err != nil {
+	var server *serverFiles
+	if cfg.ServerPipes {
+		if !isOpen(supervisorServerStdinFD) || !isOpen(supervisorServerStdoutFD) || !isOpen(supervisorServerStderrFD) {
+			s.report(supervisorEvent{Event: eventStartFailed, Error: "no protocol pipes"})
+			return 1
+		}
+		server = &serverFiles{
+			in:  os.NewFile(supervisorServerStdinFD, "server-stdin"),
+			out: os.NewFile(supervisorServerStdoutFD, "server-stdout"),
+			err: os.NewFile(supervisorServerStderrFD, "server-stderr"),
+		}
+	}
+	if err := s.startCommand(cfg, out, server); err != nil {
 		s.report(supervisorEvent{Event: eventStartFailed, Error: err.Error()})
 		return 1
 	}
@@ -575,8 +725,25 @@ type supervisor struct {
 	empty  chan struct{} // nothing contained remains
 }
 
-func (s *supervisor) startCommand(cfg supervisorConfig, out *os.File) error {
+// serverFiles are the supervisor's descriptors for a server's three pipes.
+type serverFiles struct {
+	in, out, err *os.File
+}
+
+func (f *serverFiles) close() {
+	_ = f.in.Close()
+	_ = f.out.Close()
+	_ = f.err.Close()
+}
+
+// startCommand starts the command, on the one output pipe or, when server is
+// not nil, on the three protocol pipes. It closes out and server's files,
+// whether or not the start succeeds: the supervisor itself holds none.
+func (s *supervisor) startCommand(cfg supervisorConfig, out *os.File, server *serverFiles) error {
 	defer func() { _ = out.Close() }()
+	if server != nil {
+		defer server.close()
+	}
 	if len(cfg.Argv) == 0 {
 		return errors.New("empty argument vector")
 	}
@@ -593,6 +760,11 @@ func (s *supervisor) startCommand(cfg supervisorConfig, out *os.File) error {
 		Env:    append([]string{}, cfg.Env...),
 		Stdout: out,
 		Stderr: out,
+	}
+	if server != nil {
+		s.cmd.Stdin = server.in
+		s.cmd.Stdout = server.out
+		s.cmd.Stderr = server.err
 	}
 	if err := s.container.Prepare(s.cmd); err != nil {
 		return err
