@@ -1,8 +1,12 @@
 package candidate
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/boldfield/syndic/internal/deliberate"
 )
 
 func TestCanonicalFormatV3(t *testing.T) {
@@ -1683,5 +1687,100 @@ func TestV5RejectsInvalidDeliberationAndEffects(t *testing.T) {
 		if _, err := Canonical(id); err == nil {
 			t.Errorf("effects hash %q accepted", h)
 		}
+	}
+}
+
+func TestV5EffectsAlwaysNone(t *testing.T) {
+	id := deliberationIdentity()
+	want, err := Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id.EffectsHash = strings.Repeat("c", 64)
+	got, err := Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Error("a supplied effects hash must not change the v5 form yet")
+	}
+	canonical, _ := Canonical(id)
+	if !strings.Contains(string(canonical), "\neffects:none\n") {
+		t.Errorf("effects line must be none: %q", canonical)
+	}
+}
+
+// Acceptance: "changing one byte of a proposal, of a critique or of the
+// disposition changes `deliberation_hash` and the candidate hash."
+func TestV5ByteChangeInDeliberationChangesBothHashes(t *testing.T) {
+	proposals := [][]byte{[]byte("proposal one"), []byte("proposal two")}
+	critiques := [][]byte{[]byte("critique one"), []byte("critique two")}
+	disposition := []byte("disposition")
+	compute := func(p, c [][]byte, d []byte) (string, string) {
+		doc, err := deliberate.Document(p, c, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dh := deliberate.Hash(doc)
+		id := deliberationIdentity()
+		id.DeliberationHash = dh
+		ch, err := Hash(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dh, ch
+	}
+	baseD, baseC := compute(proposals, critiques, disposition)
+	cases := map[string]func() ([][]byte, [][]byte, []byte){
+		"proposal": func() ([][]byte, [][]byte, []byte) {
+			return [][]byte{[]byte("proposal onf"), proposals[1]}, critiques, disposition
+		},
+		"critique": func() ([][]byte, [][]byte, []byte) {
+			return proposals, [][]byte{[]byte("critique onf"), critiques[1]}, disposition
+		},
+		"disposition": func() ([][]byte, [][]byte, []byte) {
+			return proposals, critiques, []byte("disposition!")
+		},
+	}
+	for name, f := range cases {
+		p, c, d := f()
+		dh, ch := compute(p, c, d)
+		if dh == baseD {
+			t.Errorf("%s: deliberation_hash unchanged", name)
+		}
+		if ch == baseC {
+			t.Errorf("%s: candidate hash unchanged", name)
+		}
+	}
+}
+
+// Acceptance: "the candidate form begins `syndic-candidate/v5` and carries the
+// `attachments`, `effects` and `deliberation` lines." and "a candidate outside
+// deliberate mode has `deliberation:none`."
+func TestCanonicalV5Exact(t *testing.T) {
+	id := deliberationIdentity()
+	canonical, err := Canonical(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentSum := sha256.Sum256(id.Content)
+	want := "syndic-candidate/v5\n" +
+		"manifest:manifest123\nturn:turn456\nauthor_attempt:attempt789\n" +
+		fmt.Sprintf("content_sha256:%x\ncontent_len:6\n", contentSum) +
+		"evidence:none\ncontext:none\nround:0\nchanges:none\n" +
+		"attachments:none\neffects:none\ndeliberation:none\n"
+	if string(canonical) != want {
+		t.Errorf("canonical v5 mismatch.\nwant %q\ngot  %q", want, canonical)
+	}
+	sum := sha256.Sum256([]byte(want))
+	h, _ := Hash(id)
+	if h != fmt.Sprintf("%x", sum) {
+		t.Errorf("hash is not sha256 of canonical form")
+	}
+
+	id.DeliberationHash = strings.Repeat("e", 64)
+	canonical, _ = Canonical(id)
+	if !strings.HasSuffix(string(canonical), "attachments:none\neffects:none\ndeliberation:"+id.DeliberationHash+"\n") {
+		t.Errorf("deliberate-mode tail wrong: %q", canonical)
 	}
 }

@@ -25,7 +25,7 @@ type Identity struct {
 	Round            int            // v2: revision round number
 	ChangesHash      string         // v2: empty for none, or 64-char lowercase hex SHA-256
 	Attachments      []Attachment   // v3: attachment metadata in canonical order
-	EffectsHash      string         // v5: empty for none, or 64-char lowercase hex SHA-256; not yet supplied by any caller
+	EffectsHash      string         // v5: empty for none, or 64-char lowercase hex SHA-256; accepted and validated but not yet serialized; the form always writes effects:none
 	DeliberationHash string         // v5: empty outside deliberate mode, or 64-char lowercase hex SHA-256
 }
 
@@ -50,11 +50,8 @@ func Canonical(id Identity) ([]byte, error) {
 
 	var buf bytes.Buffer
 	buf.Write(v3)
-	if id.EffectsHash == "" {
-		buf.WriteString("effects:none\n")
-	} else {
-		fmt.Fprintf(&buf, "effects:%s\n", id.EffectsHash)
-	}
+	// The effects hash is supplied by a later milestone; until then the line is always none.
+	buf.WriteString("effects:none\n")
 	if id.DeliberationHash == "" {
 		buf.WriteString("deliberation:none\n")
 	} else {
@@ -313,15 +310,18 @@ func validateIdentity(id Identity) error {
 		}
 	}
 
-	for name, h := range map[string]string{"effects_hash": id.EffectsHash, "deliberation_hash": id.DeliberationHash} {
-		if h == "" {
+	for _, f := range []struct{ name, hash string }{
+		{"effects_hash", id.EffectsHash},
+		{"deliberation_hash", id.DeliberationHash},
+	} {
+		if f.hash == "" {
 			continue
 		}
-		if h == "none" {
-			return fmt.Errorf("%s must not be literal 'none'; use empty string for absent", name)
+		if f.hash == "none" {
+			return fmt.Errorf("%s must not be literal 'none'; use empty string for absent", f.name)
 		}
-		if !isSHA256Hex(h) {
-			return fmt.Errorf("%s must be 64 lowercase hex characters or empty, got %q", name, h)
+		if !isSHA256Hex(f.hash) {
+			return fmt.Errorf("%s must be 64 lowercase hex characters or empty, got %q", f.name, f.hash)
 		}
 	}
 
