@@ -45,6 +45,7 @@ type Engine interface {
 	Cancel(turnID string) error
 	Override(turnID, reason string) error
 	Apply(turnID string) (wire.ApplyReply, error)
+	ApplyAfter(turnID, continueAfter string) (wire.ApplyReply, error)
 	Discard(turnID string) (wire.DiscardReply, error)
 	Release(wire.ReleaseRequest) (wire.ReleaseReply, error)
 	Stopping() <-chan struct{}
@@ -751,10 +752,10 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "override", wire.OverrideReply{State: "overridden"}, c.server.engine.Override(req.TurnID, req.Reason))
 	case wire.RequestApply:
 		var req wire.ApplyRequest
-		if !c.decode(frame, &req, "turn_id") {
+		if !c.decode(frame, &req, "turn_id", "continue_after") {
 			return
 		}
-		reply, err := c.server.engine.Apply(req.TurnID)
+		reply, err := c.server.engine.ApplyAfter(req.TurnID, req.ContinueAfter)
 		c.respond(frame.ID, "apply", reply, err)
 	case wire.RequestDiscard:
 		var req wire.DiscardRequest

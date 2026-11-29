@@ -484,6 +484,9 @@ type OverrideReply struct {
 // ApplyRequest asks to apply a turn's change set (v5 delta section 6).
 type ApplyRequest struct {
 	TurnID string `json:"turn_id"`
+	// ContinueAfter names the stopping effect of a stopped effect set that
+	// the human acknowledges before the apply goes on (v9 delta section 5).
+	ContinueAfter string `json:"continue_after,omitempty"`
 }
 
 // ChangePath is one path of a change set with its own outcome: pending,
