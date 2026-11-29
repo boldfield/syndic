@@ -220,6 +220,9 @@ func (e *Engine) turnEnded(t *openTurn) {
 	}
 	e.dropQueued(t)
 	e.closeTurnEnd(t)
+	if end := e.mcp.EndTurn; end != nil {
+		go end(t.id)
+	}
 }
 
 func (e *Engine) onTurnDeadline(t *openTurn) {
