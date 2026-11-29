@@ -81,6 +81,99 @@ func webFileParticipants(s State) []string {
 	return out
 }
 
+// execLines is the exec state of the participants reply: offered or not and
+// why, the backend, the opt-out line, and each participant exposed to a network
+// list with the list. Nothing when the engine reports no exec state or no participant holds exec. Every
+// string comes from the engine's config or a command's host list, so each goes
+// through safe text.
+func execLines(s State, width int) []string {
+	if s.Status == nil || s.Status.Exec == nil {
+		return nil
+	}
+	ex := s.Status.Exec
+	if len(ex.Participants) == 0 && ex.OptOut == "" {
+		return nil // no roster participant holds exec: nothing to report
+	}
+	var out []string
+	if ex.Offered {
+		out = append(out, "exec: offered")
+	} else {
+		out = append(out, "exec: not offered: "+plain(orDash(ex.OffReason)))
+	}
+	if ex.Backend != "" {
+		out = append(out, "exec backend: "+plain(ex.Backend))
+	}
+	if ex.OptOut != "" {
+		out = append(out, wrapText(ex.OptOut, width)...) // the engine's own line, as sent
+	}
+	for _, id := range ex.Participants {
+		if r, ok := ex.Unoffered[id]; ok {
+			out = append(out, "exec off for "+plain(id)+": "+plain(r))
+		}
+	}
+	for _, e := range ex.Exposed {
+		hosts := make([]string, len(e.NetworkAllow))
+		for i, h := range e.NetworkAllow {
+			hosts[i] = plain(h)
+		}
+		out = append(out, "exec exposed: "+plain(e.Participant)+" with network list "+strings.Join(hosts, ", "))
+	}
+	if len(ex.Participants) > 0 {
+		names := make([]string, len(ex.Participants))
+		for i, id := range ex.Participants {
+			names[i] = plain(id)
+		}
+		out = append(out, "exec participants: "+strings.Join(names, ", "))
+	}
+	return out
+}
+
+// execHolder reports whether a preset gives the participant exec.
+func execHolder(s State, id string) bool {
+	return s.Status != nil && s.Status.Exec != nil && slices.Contains(s.Status.Exec.Participants, id)
+}
+
+// execCell is the participant's exec state for the table: "-" when it does not
+// hold exec, "off" when it holds it but is not offered it, else "exec", with
+// "!net" for a network list.
+func execCell(s State, id string) string {
+	if !execHolder(s, id) {
+		return "-"
+	}
+	ex := s.Status.Exec
+	if _, off := ex.Unoffered[id]; off || !ex.Offered {
+		return "off"
+	}
+	for _, e := range ex.Exposed {
+		if e.Participant == id {
+			return "exec+net"
+		}
+	}
+	return "exec"
+}
+
+// execDetail is the selected participant's exec lines: whether it is offered
+// and, beside every holder, the opt-out line when the sandbox is none.
+func execDetail(s State, id string, width int) []string {
+	if !execHolder(s, id) {
+		return nil
+	}
+	ex := s.Status.Exec
+	line := "  exec: offered"
+	if r, off := ex.Unoffered[id]; off {
+		line = "  exec: not offered: " + plain(r)
+	} else if !ex.Offered {
+		line = "  exec: not offered: " + plain(orDash(ex.OffReason))
+	}
+	out := []string{line}
+	if ex.OptOut != "" {
+		for _, l := range wrapText(ex.OptOut, max(width-2, 1)) {
+			out = append(out, "  "+l)
+		}
+	}
+	return out
+}
+
 // markedSameFamily reports whether p is a reviewer of the current turn whose
 // reported model is in the author's family.
 func markedSameFamily(s State, p ParticipantInfo) bool {
@@ -106,6 +199,7 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 	if exposed := webFileParticipants(s); len(exposed) > 0 {
 		head = append(head, "web + file content: allowed for "+strings.Join(exposed, ", ")+"; pre-send checks + referee")
 	}
+	head = append(head, execLines(s, width)...)
 	// The chat's banner strip folds past maxBannerLines into "+<n> more";
 	// this tab lists every banner that applies.
 	if all := renderBanners(s); len(all) > maxBannerLines {
@@ -123,7 +217,7 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 			}
 		}
 		if p, ok := s.Participants[selectedID]; ok {
-			detail = participantDetail(s, p, now)
+			detail = append(participantDetail(s, p, now), execDetail(s, p.ID, width)...)
 		}
 	}
 	// Probe subjects are listed in full below the pools, since they are not
@@ -183,6 +277,7 @@ func participantTable(s State, ids []string, selectedID string, width int, now t
 			}
 			return m
 		}},
+		{"exec", 2, func(p ParticipantInfo) string { return execCell(s, p.ID) }},
 		{"roles", 2, func(p ParticipantInfo) string { return orDash(strings.Join(p.EligibleRoles, ",")) }},
 		{"probed", 3, func(p ParticipantInfo) string {
 			if p.ProbeObservedAt == nil {

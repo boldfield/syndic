@@ -42,6 +42,21 @@ type ToolCallInfo struct {
 	ByteLen   int64
 	ErrorCode string
 	Seq       int64
+
+	// The command of a bash call and how it ended (v7 delta, section 8). Exit
+	// is set once exec_result arrives; Abandoned names the cause of an
+	// exec_abandoned or exec_containment_unverified outcome.
+	HasExit      bool
+	ExitCode     int
+	Signal       int
+	TimedOut     bool
+	Truncated    bool
+	NoCapture    bool
+	OutputSHA256 string
+	Abandoned    string
+	// Output is the kept output, once its content is loaded.
+	Output       string
+	OutputLoaded bool
 }
 
 // The payloads of the journaled tool events, with the field names the journal
@@ -61,6 +76,21 @@ type toolResultBody struct {
 	Status    string `json:"status"`
 	ByteLen   int64  `json:"byte_len"`
 	ErrorCode string `json:"error_code"`
+}
+
+type execResultBody struct {
+	CallID          string `json:"call_id"`
+	ExitCode        int    `json:"exit_code"`
+	Signal          *int   `json:"signal"`
+	TimedOut        bool   `json:"timed_out"`
+	Truncated       bool   `json:"truncated"`
+	CaptureComplete bool   `json:"capture_complete"`
+	OutputSHA256    string `json:"output_sha256"`
+}
+
+type execOutcomeBody struct {
+	CallID string `json:"call_id"`
+	Cause  string `json:"cause"`
 }
 
 type refereeBody struct {
@@ -122,6 +152,42 @@ func applyEvidence(s State, turnID string, seq int64, kind string, body json.Raw
 		if b.ResultID != "" {
 			results[b.ResultID] = b.CallID
 		}
+	case wire.EventKindExecResult:
+		var b execResultBody
+		if json.Unmarshal(body, &b) != nil || b.CallID == "" {
+			return s
+		}
+		c := calls[b.CallID]
+		c.ID, c.HasExit, c.ExitCode, c.TimedOut = b.CallID, true, b.ExitCode, b.TimedOut
+		c.Signal = 0
+		if b.Signal != nil {
+			c.Signal = *b.Signal
+		}
+		c.Truncated, c.NoCapture, c.OutputSHA256 = b.Truncated, !b.CaptureComplete, b.OutputSHA256
+		if c.TurnID == "" {
+			c.TurnID = turnOf(c.AttemptID)
+		}
+		calls[b.CallID] = c
+	case wire.EventKindExecAbandoned, wire.EventKindExecContainmentUnverified:
+		var b execOutcomeBody
+		if json.Unmarshal(body, &b) != nil || b.CallID == "" {
+			return s
+		}
+		c := calls[b.CallID]
+		c.ID = b.CallID
+		cause := b.Cause
+		if kind == wire.EventKindExecContainmentUnverified {
+			cause = "containment unverified: " + cause
+		} else {
+			cause = "abandoned: " + cause
+		}
+		if c.Abandoned == "" || kind == wire.EventKindExecAbandoned {
+			c.Abandoned = cause
+		}
+		if c.TurnID == "" {
+			c.TurnID = turnOf(c.AttemptID)
+		}
+		calls[b.CallID] = c
 	case wire.EventKindWebRefereeDecision, wire.EventKindRefereeDecision:
 		var b refereeBody
 		if json.Unmarshal(body, &b) != nil || b.CallID == "" {
@@ -167,7 +233,7 @@ func targetOf(args []byte) string {
 	if json.Unmarshal(args, &m) != nil {
 		return ""
 	}
-	for _, k := range []string{"path", "url", "query", "pattern"} {
+	for _, k := range []string{"path", "url", "query", "pattern", "command"} {
 		var v string
 		if raw, ok := m[k]; ok && json.Unmarshal(raw, &v) == nil && v != "" {
 			return v
@@ -183,18 +249,23 @@ func fillTargets(s State, cc *ContentCache) State {
 	}
 	var calls map[string]ToolCallInfo
 	for id, c := range s.ToolCalls {
-		if c.Target != "" || c.ArgsSHA256 == "" {
-			continue
+		changed := false
+		if c.Target == "" && c.ArgsSHA256 != "" {
+			if it := cc.Get(wire.ContentRef(c.ArgsSHA256)); it.Ready && it.Err == nil {
+				if t := targetOf([]byte(it.Data)); t != "" {
+					c.Target, changed = t, true
+				}
+			}
 		}
-		it := cc.Get(wire.ContentRef(c.ArgsSHA256))
-		if !it.Ready || it.Err != nil {
-			continue
+		if !c.OutputLoaded && c.OutputSHA256 != "" {
+			if it := cc.Get(wire.ContentRef(c.OutputSHA256)); it.Ready && it.Err == nil {
+				c.Output, c.OutputLoaded, changed = it.Data, true, true
+			}
 		}
-		if t := targetOf([]byte(it.Data)); t != "" {
+		if changed {
 			if calls == nil {
 				calls = copyMap(s.ToolCalls)
 			}
-			c.Target = t
 			calls[id] = c
 		}
 	}
@@ -211,6 +282,9 @@ func toolArgRefs(s State, turnID string) []string {
 	for _, c := range sortedCalls(s, turnID) {
 		if c.Target == "" && c.ArgsSHA256 != "" {
 			refs = append(refs, wire.ContentRef(c.ArgsSHA256))
+		}
+		if !c.OutputLoaded && c.OutputSHA256 != "" {
+			refs = append(refs, wire.ContentRef(c.OutputSHA256))
 		}
 	}
 	return refs
@@ -271,19 +345,68 @@ func toolText(s State, c ToolCallInfo, showAllow bool) string {
 	if c.Target != "" {
 		parts = append(parts, c.Target)
 	}
-	parts = append(parts, status)
+	if c.Class == "exec" {
+		parts = append(parts, execOutcome(c, status))
+	} else {
+		parts = append(parts, status)
+	}
 	line := strings.Join(parts, " ")
-	if c.Referee == "deny" || (showAllow && c.Referee != "") {
+	if c.Referee == "deny" || (showAllow && c.Referee != "") || (c.Class == "exec" && c.Referee != "") {
 		line += " · referee: " + c.Referee
 	}
 	return line
 }
 
+// execOutcome is how a bash call ended: the exit status, a signal, timed_out,
+// the tool error, or why it delivered no result. status is the call's result
+// status, "running" while it has none.
+func execOutcome(c ToolCallInfo, status string) string {
+	switch {
+	case c.HasExit:
+		out := fmt.Sprintf("exit %d", c.ExitCode)
+		if c.Signal != 0 {
+			out += fmt.Sprintf(" signal %d", c.Signal)
+		}
+		if c.TimedOut {
+			out += " timed_out"
+		}
+		if c.Truncated {
+			out += " truncated"
+		}
+		if c.NoCapture {
+			out += " capture incomplete"
+		}
+		return out
+	case c.Abandoned != "":
+		return c.Abandoned
+	case c.ErrorCode != "":
+		return status + " " + c.ErrorCode
+	case c.Referee == "deny" && c.Status == "":
+		return "denied"
+	}
+	return status
+}
+
+// execOutputLines is the full output of a finished command, through safe
+// text, indented under its call; nothing until the content is loaded.
+func execOutputLines(c ToolCallInfo, width int) []string {
+	if c.Class != "exec" || !c.OutputLoaded || c.Output == "" {
+		return nil
+	}
+	return SafeTextWithPrefix(c.Output, width)
+}
+
 // toolProgressLines are the lines the chat's progress line is followed by
 // while the turn runs: one per tool call.
-func toolProgressLines(s State, turnID string) []string {
+// A positive width wraps each line to it, so the decision and outcome that
+// follow a long command stay visible.
+func toolProgressLines(s State, turnID string, width int) []string {
 	var lines []string
 	for _, c := range sortedCalls(s, turnID) {
+		if width > 0 {
+			lines = append(lines, SafeTextWithPrefix(toolLine(s, c, false), width)...)
+			continue
+		}
 		lines = append(lines, contentPrefix+toolLine(s, c, false))
 	}
 	return lines
@@ -322,7 +445,9 @@ func resultText(c ToolCallInfo) string {
 // any other call sits under the attempt that made it. Each is wrapped to width.
 func attemptToolLines(s State, turnID, attemptID string, width int) []string {
 	var lines []string
-	add := func(text string) { lines = append(lines, SafeTextWithPrefix(text, width)...) }
+	// A call line is escaped first, so a newline in a command stays inside
+	// its line as \x0a, as in the progress line.
+	add := func(text string) { lines = append(lines, SafeTextWithPrefix(safeLine(text), width)...) }
 	reported := map[string]bool{}
 	for _, v := range s.Verdicts {
 		for _, c := range verdictCalls(s, v) {
@@ -332,6 +457,7 @@ func attemptToolLines(s State, turnID, attemptID string, width int) []string {
 	for _, c := range sortedCalls(s, turnID) {
 		if c.AttemptID == attemptID && !reported[c.ID] {
 			add(toolText(s, c, true))
+			lines = append(lines, execOutputLines(c, width)...)
 		}
 	}
 	for _, v := range s.Verdicts {
@@ -344,6 +470,7 @@ func attemptToolLines(s State, turnID, attemptID string, width int) []string {
 		for _, c := range calls {
 			add(toolText(s, c, true))
 			add("  " + resultText(c))
+			lines = append(lines, execOutputLines(c, width)...)
 		}
 	}
 	return lines

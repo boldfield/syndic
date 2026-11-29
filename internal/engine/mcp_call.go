@@ -308,7 +308,9 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 			TurnID: t.id, Participant: caller,
 			Owner: mcpSessionOwner(cfg, t.id, caller),
 		}
-		ctx, cancel := e.turnContext(t)
+		// The call's context ends with the turn's deadline and with the turn's
+		// reaching any terminal state (section 9).
+		ctx, cancel := e.execContext(t)
 		defer cancel()
 
 		// Step 2: the pre-send checks. With file_egress = true the operator has
@@ -377,7 +379,7 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		reply := e.mcp.Call(sctx, req)
 		timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		scancel()
-		return e.mcpFinish(call, rec.ID, reply, timedOut, recheck)
+		return e.mcpFinish(t, ctx, call, rec.ID, reply, timedOut, recheck)
 	}
 }
 
@@ -500,7 +502,13 @@ func mcpClassify(reply mcp.CallReply, timedOut bool, limit int) mcpOutcome {
 // journaled whatever the step's state, since the call was sent; the result
 // reaches the model only if the step is still live. Nothing here sends
 // anything.
-func (e *Engine) mcpFinish(call journal.ToolCall, mcpCallID string, reply mcp.CallReply, timedOut bool, recheck func() error) (tools.Result, error) {
+func (e *Engine) mcpFinish(t *openTurn, ctx context.Context, call journal.ToolCall, mcpCallID string, reply mcp.CallReply, timedOut bool, recheck func() error) (tools.Result, error) {
+	// A call in flight when the turn is cancelled, reaches its deadline or
+	// becomes terminal is abandoned: no result is delivered, whatever the
+	// reply was, and nothing is sent again (section 9).
+	if ctx.Err() != nil {
+		return e.mcpAbandon(t, mcpCallID)
+	}
 	limit := e.maxResultBytes()
 	if limit <= 0 {
 		limit = tools.DefaultMaxResultBytes
@@ -510,6 +518,12 @@ func (e *Engine) mcpFinish(call journal.ToolCall, mcpCallID string, reply mcp.Ca
 	}
 	out := mcpClassify(reply, timedOut, limit)
 	out.content = e.mcpScrub(out.content)
+	if err := recheck(); err != nil {
+		if errors.Is(err, errToolAbandoned) {
+			return e.mcpAbandon(t, mcpCallID)
+		}
+		return tools.Result{}, err
+	}
 	if err := e.store.Tx(func(tx *journal.Tx) error {
 		var body []byte
 		if out.state != journal.MCPStateAbandoned {
@@ -519,9 +533,6 @@ func (e *Engine) mcpFinish(call journal.ToolCall, mcpCallID string, reply mcp.Ca
 		return err
 	}); err != nil {
 		return tools.Result{}, fmt.Errorf("journal outcome of mcp call %s: %w", mcpCallID, err)
-	}
-	if err := recheck(); err != nil {
-		return tools.Result{}, err
 	}
 	status := journal.ToolCallExecuted
 	if out.code != "" {
@@ -534,4 +545,19 @@ func (e *Engine) mcpFinish(call journal.ToolCall, mcpCallID string, reply mcp.Ca
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
 	}
 	return tools.Result{Content: out.content, ErrorCode: out.code}, nil
+}
+
+// mcpAbandon journals a sent call abandoned, with the cause the turn's end
+// gives, and ends the step: no result is delivered. A call already journaled
+// with an outcome is left as it is.
+func (e *Engine) mcpAbandon(t *openTurn, mcpCallID string) (tools.Result, error) {
+	cause := e.execAbandonCause(t)
+	err := e.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.RecordMCPOutcome(mcpCallID, journal.MCPStateAbandoned, nil, cause)
+		return err
+	})
+	if err != nil && !errors.Is(err, journal.ErrMCPOutcomeRecorded) {
+		return tools.Result{}, fmt.Errorf("journal abandoned mcp call %s: %w", mcpCallID, err)
+	}
+	return tools.Result{}, errToolAbandoned
 }

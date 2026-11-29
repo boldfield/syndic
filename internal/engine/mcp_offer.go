@@ -92,6 +92,11 @@ type MCPOptions struct {
 	// "Self-test"). ctx is the engine's start context, which ends when the
 	// engine stops; Prepare bounds its own work within it.
 	Prepare func(ctx context.Context, roster *config.Roster)
+
+	// EndTurn is called once a turn has become terminal, with its id: any
+	// remote session held for the turn ends (v9 delta, section 9). It runs
+	// off the engine's lock and must not block the engine.
+	EndTurn func(turnID string)
 }
 
 // mcpOffered is one tool that is offered for a turn.
