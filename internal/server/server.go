@@ -752,7 +752,7 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "override", wire.OverrideReply{State: "overridden"}, c.server.engine.Override(req.TurnID, req.Reason))
 	case wire.RequestApply:
 		var req wire.ApplyRequest
-		if !c.decode(frame, &req, "turn_id", "continue_after") {
+		if !c.decode(frame, &req, "turn_id") {
 			return
 		}
 		reply, err := c.server.engine.ApplyAfter(req.TurnID, req.ContinueAfter)
