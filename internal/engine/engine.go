@@ -788,6 +788,7 @@ func (e *Engine) Start() error {
 	// Directories an earlier run left are removed only once nothing of their
 	// containment is running; otherwise exec is not offered for the run.
 	e.recoverExecDirs(context.Background())
+	e.recoverMCPInstances(context.Background())
 
 	// Classify applies a crash left unfinished; this writes no workspace file.
 	if err := e.recoverApplies(); err != nil {

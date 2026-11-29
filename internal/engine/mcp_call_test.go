@@ -141,6 +141,8 @@ type mcpCallHarness struct {
 	prev *enginetest.Harness
 	// listed, when set, adjusts each listing the seam returns.
 	listed func(engine.MCPListed) engine.MCPListed
+	// recover is MCPOptions.RecoverInstance.
+	recover func(context.Context, journal.MCPInstance) bool
 }
 
 func okReply(context.Context, engine.MCPCallRequest) mcp.CallReply {
@@ -158,6 +160,10 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	}
 	if c.revision == "" {
 		c.revision = client2026
+	}
+	if c.recover == nil {
+		// An instance an earlier run left is confirmed gone unless a test says not.
+		c.recover = func(context.Context, journal.MCPInstance) bool { return true }
 	}
 	alpha := mcpToolJSON("alpha", "searches")
 	seam := &mcpSeam{}
@@ -177,6 +183,8 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 		Scrub:    c.scrub,
 		EndTurn:  c.endTurn,
 		StateKey: c.stateKey,
+
+		RecoverInstance: c.recover,
 	}
 	if !c.noPreflight {
 		opts.Preflight = func(context.Context, engine.MCPCallRequest) error {
