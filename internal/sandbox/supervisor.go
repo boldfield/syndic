@@ -30,12 +30,12 @@ const (
 	supervisorControlFD = 3
 	// supervisorOutputFD is the write end of the command's one pipe.
 	supervisorOutputFD = 4
-	// supervisorLockFD, given when the Spec names a Lock, holds the lock
-	// file's lock for as long as the supervisor runs. The supervisor does
-	// nothing with it but keep it open, close-on-exec: it exits only once
-	// nothing it contains remains, so the lock is free once nothing does.
-	supervisorLockFD = 5
 )
+
+// When the Spec names a Lock, descriptor 5 of the supervisor is the lock
+// file, its lock taken. The supervisor does nothing with it but keep it open,
+// close-on-exec: it exits only once nothing it contains remains, so the lock
+// is free once nothing does.
 
 // Container is how a backend contains one command inside the supervisor and
 // enumerates what it contains (v7 delta, section 3, P). The supervisor knows
@@ -190,7 +190,7 @@ func (s Supervisor) run(ctx context.Context, l launch, lock string, cfg supervis
 	cmd := exec.Command(s.Command[0], s.Command[1:]...)
 	cmd.ExtraFiles = []*os.File{childCtl, pw} // supervisorControlFD, supervisorOutputFD
 	if lockFile != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, lockFile) // supervisorLockFD
+		cmd.ExtraFiles = append(cmd.ExtraFiles, lockFile) // descriptor 5
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	// The supervisor treats SIGTERM as the engine's death. The signal is
