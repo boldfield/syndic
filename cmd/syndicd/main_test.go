@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -932,8 +934,181 @@ func TestProbeEvidenceDirDefaults(t *testing.T) {
 	}
 }
 
+// probeStubRoster writes a roster with one api participant on an endpoint
+// served by a local stub, and returns the roster path. The participant has
+// no probe record, so the first start of the engine probes it.
+func probeStubRoster(t *testing.T, dir string) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/models"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"object": "list",
+				"data":   []map[string]string{{"id": "test-model", "object": "model"}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"id":      "chatcmpl-123",
+				"object":  "chat.completion",
+				"model":   "test-model",
+				"choices": []map[string]interface{}{{"message": map[string]string{"role": "assistant", "content": "test"}, "finish_reason": "stop"}},
+				"usage":   map[string]int{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	rosterPath := filepath.Join(dir, "roster.toml")
+	content := fmt.Sprintf(`
+default_preset = "test-preset"
+
+[[endpoints]]
+name = "test-endpoint"
+base_url = "%s"
+dialect = "chat_completions_v1"
+models = ["test-model"]
+declared_location = "local"
+declared_execution = "remote"
+declared_billing = "none"
+network_dependency = "none"
+max_tokens_field = "max_tokens"
+tokens_per_byte_max = 1.0
+
+[[participants]]
+id = "author"
+model = "test-model"
+route = "api"
+endpoint = "test-endpoint"
+eligible_roles = ["author"]
+pool = "default"
+
+[[participants]]
+id = "reviewer"
+model = "test-model"
+route = "api"
+endpoint = "test-endpoint"
+eligible_roles = ["reviewer"]
+pool = "default"
+
+[presets.test-preset]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+`, server.URL)
+	if err := os.WriteFile(rosterPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return rosterPath
+}
+
+// startDaemonProbing starts the engine in a temporary working directory
+// against a stub endpoint with no probe record, waits until the start-time
+// probe has written an export to waitDir, then stops it. It returns the
+// engine's stderr.
+func startDaemonProbing(t *testing.T, waitDir string, extra ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	rosterPath := probeStubRoster(t, dir)
+	return startDaemonOnce(t, waitDir, dir, rosterPath, extra...)
+}
+
+func startDaemonOnce(t *testing.T, waitDir, dir, rosterPath string, extra ...string) string {
+	t.Helper()
+	runtimeDir := filepath.Join(dir, "runtime")
+	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+
+	sigChan := make(chan os.Signal, 2)
+	var stdout, stderr threadSafeBuffer
+	done := make(chan int, 1)
+	args := append([]string{
+		"--roster", rosterPath,
+		"--journal", filepath.Join(dir, "journal.db"),
+		"--secrets-dir", filepath.Join(dir, "secrets"),
+	}, extra...)
+	go func() { done <- run(args, &stdout, &stderr, sigChan) }()
+
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if entries, err := os.ReadDir(waitDir); err == nil && len(entries) > 0 {
+			break
+		}
+		select {
+		case code := <-done:
+			t.Fatalf("engine exited with %d before probing; stderr: %s", code, stderr.String())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	sigChan <- os.Interrupt
+	if code := <-done; code != 0 {
+		t.Fatalf("exit code %d; stderr: %s", code, stderr.String())
+	}
+	return stderr.String()
+}
+
+func requireEntries(t *testing.T, dir string, want int) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	if len(entries) != want {
+		t.Fatalf("want %d entries in %s, got %d", want, dir, len(entries))
+	}
+}
+
+func TestStartProbeWritesToXDGDataHome(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	xdg := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdg)
+
+	exportDir := filepath.Join(xdg, "syndic", "evidence")
+	stderr := startDaemonProbing(t, exportDir)
+	requireEntries(t, exportDir, 1)
+	requireEntries(t, filepath.Join(xdg, "syndic", "evidence-raw"), 1)
+	requireEntries(t, cwd, 0)
+	if got := strings.Count(stderr, exportDir); got != 1 {
+		t.Fatalf("want export directory %q named once, got %d; stderr: %s", exportDir, got, stderr)
+	}
+}
+
+func TestStartProbeWritesToHomeWithoutXDGDataHome(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	home := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("HOME", home)
+
+	share := filepath.Join(home, ".local", "share", "syndic")
+	startDaemonProbing(t, filepath.Join(share, "evidence"))
+	requireEntries(t, filepath.Join(share, "evidence"), 1)
+	requireEntries(t, filepath.Join(share, "evidence-raw"), 1)
+	requireEntries(t, cwd, 0)
+}
+
+func TestStartProbeExplicitExportDirIsUsed(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	xdg := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdg)
+
+	explicit := filepath.Join(t.TempDir(), "committed")
+	startDaemonProbing(t, explicit, "--probe-export-dir", explicit)
+	requireEntries(t, explicit, 1)
+	if _, err := os.Stat(filepath.Join(xdg, "syndic", "evidence")); !os.IsNotExist(err) {
+		t.Fatalf("default export directory should not exist, stat err: %v", err)
+	}
+	requireEntries(t, cwd, 0)
+}
+
 // TestStartTwiceLeavesWorkingDirectoryClean starts the engine twice from a
-// temporary working directory and checks that it writes nothing there.
+// temporary working directory, the first start running a real probe, and
+// checks that it writes nothing there.
 func TestStartTwiceLeavesWorkingDirectoryClean(t *testing.T) {
 	cwd := t.TempDir()
 	t.Chdir(cwd)
@@ -941,56 +1116,15 @@ func TestStartTwiceLeavesWorkingDirectoryClean(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", xdg)
 
 	dir := t.TempDir()
-	rosterPath := filepath.Join(dir, "roster.toml")
-	journalPath := filepath.Join(dir, "journal.db")
-	runtimeDir := filepath.Join(dir, "runtime")
-	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
-	if err := os.WriteFile(rosterPath, []byte(enginetest.RosterTOML), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	roster, err := config.Load(rosterPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	db, err := journal.Open(journalPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedProbeRecords(t, journal.NewStore(db), roster)
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
+	rosterPath := probeStubRoster(t, dir)
+	exportDir := filepath.Join(xdg, "syndic", "evidence")
 	for i := 0; i < 2; i++ {
-		sigChan := make(chan os.Signal, 2)
-		var stdout, stderr threadSafeBuffer
-		done := make(chan int, 1)
-		go func() {
-			done <- run([]string{
-				"--roster", rosterPath,
-				"--journal", journalPath,
-				"--secrets-dir", filepath.Join(dir, "secrets"),
-			}, &stdout, &stderr, sigChan)
-		}()
-		time.Sleep(500 * time.Millisecond)
-		sigChan <- os.Interrupt
-		if code := <-done; code != 0 {
-			t.Fatalf("start %d: exit code %d; stderr: %s", i+1, code, stderr.String())
-		}
-		want := filepath.Join(xdg, "syndic", "evidence")
-		if got := strings.Count(stderr.String(), want); got != 1 {
-			t.Fatalf("start %d: want export directory %q named once, got %d; stderr: %s", i+1, want, got, stderr.String())
+		stderr := startDaemonOnce(t, exportDir, dir, rosterPath)
+		if got := strings.Count(stderr, exportDir); got != 1 {
+			t.Fatalf("start %d: want export directory %q named once, got %d; stderr: %s", i+1, exportDir, got, stderr)
 		}
 	}
-
-	entries, err := os.ReadDir(cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("working directory has %d new entries", len(entries))
-	}
+	requireEntries(t, exportDir, 1)
+	requireEntries(t, filepath.Join(xdg, "syndic", "evidence-raw"), 1)
+	requireEntries(t, cwd, 0)
 }
