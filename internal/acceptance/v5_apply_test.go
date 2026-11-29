@@ -25,8 +25,8 @@ func init() {
 	cover(applyPara, "a retry after a partial apply writes the pending files, skips the done ones and reports a conflicting one by name, leaving the state `conflict`", "TestApply_PartialRetry")
 	cover(applyPara, "an apply whose workspace directory is renamed after the root is opened completes against the renamed directory", "TestApply_RootRelocation")
 	cover(applyPara, "a second `apply` while one runs, an `apply` while a turn is open and a `submit` while an apply runs are each refused `busy`", "TestApply_BusyExclusion")
-	cover(applyPara, "discard preserves per-path outcomes in history", "TestApply_DiscardPartialConflict")
-	cover(applyPara, "recovery classifies without automatic writes", "TestApply_RecoveryWritesNothing")
+	cover(applyPara, "discard moves a `partial` and a `conflict` change set to `discarded`", "TestApply_DiscardPartialConflict")
+	cover(applyPara, "recovery of an unfinished apply writes nothing", "TestApply_RecoveryWritesNothing")
 	cover(applyPara, "a missing workspace root returns `workspace_missing` and writes nothing", "TestApply_MissingWorkspace")
 	cover(applyPara, "a file edited between classification and rename is caught by the pre-rename re-verification and reported `conflict`", "TestApply_EditedBetweenClassificationAndRename")
 	cover(applyPara, "history carries the change set's state and each path's own outcome", "TestApply_HistoryCarriesStateAndOutcome")
@@ -36,6 +36,18 @@ func init() {
 const (
 	apAnswer = "applied changes"
 )
+
+// apApprove returns a reviewer step that approves the candidate.
+func apApprove() fake.Step {
+	return enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		return fake.VerdictApprove(req.Envelope.CandidateHash, req.Envelope.AttemptID)
+	})
+}
+
+// apAuthorReply returns an author step with a final text answer.
+func apAuthorReply(text string) fake.Step {
+	return enginetest.Reply(text)
+}
 
 func apRoster(reviewers ...string) string {
 	if len(reviewers) == 0 {
@@ -76,6 +88,7 @@ func apStep(before func(), calls ...transport.ToolCall) fake.Step {
 		Kind:            fake.StepKindReply,
 		Status:          transport.StatusToolCalls,
 		TransportStatus: transport.TransportStatusOK,
+		Text:            "working",
 		ToolCalls:       calls,
 		Build: func(transport.CompleteRequest) string {
 			if before != nil {
@@ -134,9 +147,9 @@ func TestApply_BaseChangedRefusal(t *testing.T) {
 		"author": {
 			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -179,9 +192,9 @@ func TestApply_StaleInodeReopening(t *testing.T) {
 		"author": {
 			apStep(nil, apEdit("e1", "original.txt", "original\n", "new content\n")),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -229,9 +242,9 @@ func TestApply_NoReplaceCreate(t *testing.T) {
 		"author": {
 			apStep(nil, apWrite("w1", "newfile.txt", "new content\n")),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -286,9 +299,9 @@ func TestApply_IdempotentRetry(t *testing.T) {
 		"author": {
 			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -344,9 +357,9 @@ func TestApply_PartialRetry(t *testing.T) {
 				apWrite("w2", "file2.txt", "content2\n"),
 			),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -418,9 +431,9 @@ func TestApply_RootRelocation(t *testing.T) {
 		"author": {
 			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -459,9 +472,9 @@ func TestApply_BusyExclusion(t *testing.T) {
 		"author": {
 			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -497,9 +510,9 @@ func TestApply_DiscardPartialConflict(t *testing.T) {
 				apWrite("w2", "file2.txt", "content2\n"),
 			),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -564,9 +577,9 @@ func TestApply_RecoveryWritesNothing(t *testing.T) {
 				apWrite("w2", "file2.txt", "content2\n"),
 			),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -618,9 +631,9 @@ func TestApply_MissingWorkspace(t *testing.T) {
 		"author": {
 			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -657,9 +670,9 @@ func TestApply_EditedBetweenClassificationAndRename(t *testing.T) {
 		"author": {
 			apStep(nil, apEdit("e1", "original.txt", "original\n", "edited\n")),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -697,9 +710,9 @@ func TestApply_HistoryCarriesStateAndOutcome(t *testing.T) {
 		"author": {
 			apStep(nil, apWrite("w1", "file.txt", "new content\n")),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -752,9 +765,9 @@ func TestApply_DiscardAfterPartialShowsOutcomes(t *testing.T) {
 				apWrite("w3", "file3.txt", "content3\n"),
 			),
 			apStep(nil),
-			enginetest.Reply(apAnswer),
+			apAuthorReply(apAnswer),
 		},
-		"reviewer": append([]fake.Step(nil), repeat(8)...),
+		"reviewer": {apApprove(), apAuthorReply("ok"), apAuthorReply("ok"), apAuthorReply("ok")},
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
