@@ -94,3 +94,31 @@ func TestStartLogOmitsSandboxNoneLineUnderRequired(t *testing.T) {
 		t.Fatalf("start log carries %q without sandbox = \"none\": %q", line, got)
 	}
 }
+
+// fileWebRosterTOML gives one preset both read and web, which the roster
+// allows by default.
+func fileWebRosterTOML() string {
+	r := strings.Replace(enginetest.RosterTOML, `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
+referee_model = "refmodel"`, 1)
+	return r + `
+[presets.webfile]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["read", "web"]
+`
+}
+
+func TestStartLogStatesFileWebExposure(t *testing.T) {
+	const line = "web with file content: author can send file content to the web"
+	if got := startStderr(t, fileWebRosterTOML(), line); !strings.Contains(got, line+"\n") {
+		t.Fatalf("start log lacks %q: %q", line, got)
+	}
+}
+
+func TestStartLogOmitsFileWebLineWithoutTheCombination(t *testing.T) {
+	const line = "web with file content"
+	if got := startStderr(t, enginetest.RosterTOML, line); strings.Contains(got, line) {
+		t.Fatalf("start log carries %q without the combination: %q", line, got)
+	}
+}

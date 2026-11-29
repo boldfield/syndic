@@ -58,7 +58,7 @@ of it.
 | a path swapped for a symbolic link between the check and the open is refused at open | `internal/acceptance.TestSnapshot_ComponentSwappedInsideWalkRefused` |
 | `web_fetch` refuses a non-`http(s)` scheme and any URL resolving to a loopback, private, link-local, multicast, unspecified or IPv4-mapped address, including a redirect target that does | `internal/tools.TestScreenSchemeRuleRunsWithoutAllowlist`, `internal/tools.TestValidateAddress`, `internal/tools.TestForbiddenResolutionsRefusedWithoutDial`, `internal/tools.TestForbiddenIPLiteralsRefused`, `internal/tools.TestWebFetchSameHostHopAddressRefusedWithoutDial` |
 | a preset with `read` and `web` is accepted by default and refused at roster load with `tools.allow_web_with_read = false` | `internal/config.TestAllowWebWithReadValidation`, `internal/acceptance.TestReviewer_WebWithReadAcceptedByDefaultRefusedWhenOff` |
-| with the combination in effect the participants reply names the exposed participants and the engine's start log states it | `internal/config.TestFileWebExposed`, `internal/engine.TestParticipantsFileWebExposureAcrossRoles`, `internal/tui.TestParticipantsShowFileWebPolicyAndMissingReferee` [gap 1] |
+| with the combination in effect the participants reply names the exposed participants and the engine's start log states it | `internal/config.TestFileWebExposed`, `internal/engine.TestParticipantsFileWebExposureAcrossRoles`, `internal/tui.TestParticipantsShowFileWebPolicyAndMissingReferee`, `cmd/syndicd.TestStartLogStatesFileWebExposure`, `cmd/syndicd.TestStartLogOmitsFileWebLineWithoutTheCombination` |
 | every fetch is journaled with its URL before the request is sent | `internal/engine.TestWebFetchURLJournaledBeforeRequestIsSent`, `internal/acceptance.TestPresend_FetchRefusalsJournaled` |
 | a protected file cannot be read by any tool of any role | `internal/workspace.TestConfinedProtectedPaths_DotEnv`, `internal/workspace.TestConfinedWriteFileProtected`, `internal/workspace.TestConfinedStatProtected`, `internal/tools.TestSearchFilesWholeWorkspaceSkipsProtectedAndBinary`, `internal/acceptance.TestSnapshot_ConfinedPathsRefused` |
 | a write leaves the workspace byte-identical until `apply` | `internal/tools.TestWorkspaceByteIdenticalBeforeApply` |
@@ -196,7 +196,7 @@ here. Milestone D's ledger lists the first two as deferred to this one.
 
 | Clause | Tests |
 | --- | --- |
-| Budget: revision rounds, tool attempts and referee decisions are each reserved and charged against the one turn budget, and a dispatch that does not fit ends the turn `budget:turn` and is not sent | `internal/acceptance.TestBudget_RevisionRoundExceedsTurnBudget`, `internal/engine.TestAuthorToolLoopChargesTurnBudget`, `internal/acceptance.TestReferee_ReservationFailureEndsBudgetTurn`, `internal/acceptance.TestReferee_DecisionReservedAdmittedChargedReconciled` [gap 2] |
+| Budget: revision rounds, tool attempts and referee decisions are each reserved and charged against the one turn budget, and a dispatch that does not fit ends the turn `budget:turn` and is not sent | `internal/acceptance.TestBudget_RevisionRoundExceedsTurnBudget`, `internal/engine.TestAuthorToolLoopChargesTurnBudget`, `internal/acceptance.TestReferee_ReservationFailureEndsBudgetTurn`, `internal/acceptance.TestReferee_DecisionReservedAdmittedChargedReconciled`, `internal/acceptance.TestBudget_RevisionToolAndRefereeShareOneTurnBudget` |
 | Revision: a revision request carries the tool results a block cites and no other reviewer's result | `internal/acceptance.TestRevision_RevisionCarriesCitedResultsOnly`, `internal/acceptance.TestReviewer_LookupResultStaysWithItsReviewer`, `internal/engine.TestCitedReviewerResultTransfersToAuthor`, `internal/engine.TestMaintainedBlockCitationTransfersOnEveryRevision` |
 | Revision: an identical answer over a changed change set is not `revision_unchanged` | `internal/acceptance.TestRevision_ChangedChangeSetIsAChange` |
 | Context: history carries each earlier turn's change-set state and each path's outcome, and a changed annotation changes `context_hash` | `internal/acceptance.TestApply_HistoryCarriesStateAndOutcomes`, `internal/acceptance.TestContext_ChangedPathAnnotationChangesHash`, `internal/history.TestEffectStateChangesHashAndTrimDropsFields` |
@@ -222,19 +222,8 @@ the tools. These are the same gates, shown holding for the tool features.
 
 ## Open gaps
 
-Two clauses are not fully proved. Neither is waived: each is the exact piece
-that is missing.
-
-- [gap 1] Tools, "with the combination in effect the participants reply names
-  the exposed participants and the engine's start log states it". The
-  participants reply half is proved. No code writes the start-log line for a
-  preset that combines file tools with `web`: `cmd/syndicd/main.go` logs the
-  external spending control and the exec sandbox notice, and nothing for this
-  combination, so there is no test to name. Needs a start-log line in
-  `cmd/syndicd` and a test beside `TestStartLogCarriesSandboxNoneLine`.
-- [gap 2] Budget, "revision rounds, tool attempts and referee decisions
-  together would exceed `turn_max_estimated_tokens`". Each of the three is
-  proved to draw on the turn budget and to refuse a dispatch that does not fit.
-  No single test runs a revision, a tool step and a referee decision in one turn
-  against one budget and shows the total, rather than each part alone, crossing
-  it.
+None. The two clauses once listed here are now proved: the start-log line by
+`cmd/syndicd.TestStartLogStatesFileWebExposure`, and the shared turn budget by
+`internal/acceptance.TestBudget_RevisionToolAndRefereeShareOneTurnBudget`,
+which runs a tool step, a referee decision, a review and a revision against one
+budget and shows the turn ending at the revision that did not fit.

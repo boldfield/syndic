@@ -353,3 +353,25 @@ func (e *Engine) ExecBeforeCommand(ctx context.Context, turnID string) string {
 	}
 	return turn.reason
 }
+
+// FileWebNotice is the line the start log carries when some preset combines
+// file tools with web and allows it (tools.allow_web_with_read = true): it
+// names the participants exposed to web with file content, in order. Empty when
+// no preset has the combination in effect.
+func (e *Engine) FileWebNotice() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var ids []string
+	for _, preset := range e.roster.Presets {
+		for _, id := range e.roster.FileWebExposed(preset) {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	slices.Sort(ids)
+	return "web with file content: " + strings.Join(ids, ", ") + " can send file content to the web"
+}
