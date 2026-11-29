@@ -162,6 +162,8 @@ func (w *filesWalk) dir(rel string, depth int) error {
 		return nil // unreadable subdirectory: not selectable
 	}
 	defer func() { _ = d.Close() }()
+	// The walk order needs the directory's names sorted, so one directory is
+	// read whole; the examined bound counts the entries consumed from it.
 	names, err := d.Readdirnames(-1)
 	if err != nil {
 		return nil
@@ -186,6 +188,13 @@ func (w *filesWalk) dir(rel string, depth int) error {
 				descendOnly = true
 			}
 		}
+		// Every entry the walk consumes counts toward the bound, whatever
+		// becomes of it.
+		if w.examined >= w.maxScan {
+			w.scanStop = true
+			return errFilesStop
+		}
+		w.examined++
 		if !validFileName(name) {
 			continue
 		}
@@ -200,13 +209,9 @@ func (w *filesWalk) dir(rel string, depth int) error {
 			continue
 		}
 		if w.c.IsProtected(child) {
+			w.last = child
 			continue
 		}
-		if w.examined >= w.maxScan {
-			w.scanStop = true
-			return errFilesStop
-		}
-		w.examined++
 		var st unix.Stat_t
 		if err := unix.Fstatat(int(d.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			continue // removed while listing
@@ -239,9 +244,16 @@ func (w *filesWalk) add(path string, size int64) error {
 	if err != nil {
 		return err
 	}
-	// The entry, its separator and the cursor it might force.
-	cost := len(enc) + 1 + len(path)
-	if len(w.entries) > 0 && w.size+cost > w.maxSize {
+	cur, err := json.Marshal(path)
+	if err != nil {
+		return err
+	}
+	// The entry, its separator and the encoded cursor it might force.
+	cost := len(enc) + 1 + len(cur)
+	if w.size+cost > w.maxSize {
+		if len(w.entries) == 0 {
+			return nil // a path too deep for any frame is not selectable
+		}
 		w.frameCut = true
 		return errFilesStop
 	}

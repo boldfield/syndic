@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/wire"
@@ -73,7 +75,7 @@ func TestFilesPagesNestedInWalkOrder(t *testing.T) {
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("limit %d: got %v, want %v", limit, got, want)
 		}
-		if limit == 6 || limit == 200 {
+		if limit == 200 {
 			if pages != 1 {
 				t.Fatalf("limit %d: %d pages, want 1", limit, pages)
 			}
@@ -177,5 +179,55 @@ func TestEnumerateFilesWorkspaceIsExplicitAndConfined(t *testing.T) {
 		if _, werr, _ := e.EnumerateFiles(req); werr == nil || werr.Code != wire.ErrorCodeBadRequest {
 			t.Fatalf("%+v: want bad_request, got %v", req, werr)
 		}
+	}
+}
+
+func TestFilesEncodedReplyFitsCap(t *testing.T) {
+	var names []string
+	for i := 0; i < 30; i++ {
+		names = append(names, fmt.Sprintf("<&>\"%03d", i))
+	}
+	c := filesConfined(t, filesTree(t, names...))
+	const cap = 700
+	req := FilesRequest{}
+	var all int
+	for {
+		r, err := listFiles(c, req, MaxFilesExamined, cap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(r)
+		if len(b) > cap {
+			t.Fatalf("encoded reply %d bytes, cap %d", len(b), cap)
+		}
+		all += len(r.Entries)
+		if r.NextCursor == nil {
+			break
+		}
+		req.Cursor = *r.NextCursor
+	}
+	if all != 30 {
+		t.Fatalf("got %d files, want 30", all)
+	}
+}
+
+func TestFilesOversizedFirstPathSkipped(t *testing.T) {
+	c := filesConfined(t, filesTree(t, strings.Repeat("x", 200)))
+	r, err := listFiles(c, FilesRequest{}, MaxFilesExamined, 100)
+	if err != nil || len(r.Entries) != 0 {
+		t.Fatalf("got %+v %v", r, err)
+	}
+}
+
+func TestFilesScanBoundCountsProtectedEntries(t *testing.T) {
+	root := filesTree(t, "p1", "p2", "p3", "p4", "p5", "z.txt")
+	c := filesConfined(t, root, "p*")
+	r, _ := listFiles(c, FilesRequest{}, 3, 1<<20)
+	if !r.Truncated || len(r.Entries) != 0 || r.NextCursor == nil {
+		t.Fatalf("reply = %+v", r)
+	}
+	got, _ := pageAll(t, c, FilesRequest{}, 3, 1<<20)
+	if fmt.Sprint(got) != "[z.txt]" {
+		t.Fatalf("got %v", got)
 	}
 }
