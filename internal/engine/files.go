@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -13,15 +14,14 @@ const (
 	maxFilesResults  = 200
 	maxFilesExamined = 20000
 	maxFilesLimit    = 200
+	maxFrameSize     = 65536 // Approximate frame cap
 )
 
 // EnumerateFiles lists files matching a query within a confined workspace.
 // It respects the confined walk rules: no symlinks, no protected paths, no control/non-UTF8 names.
-// At most maxFilesResults are returned, and at most maxFilesExamined entries are examined.
-// The function returns truncated=true when the scan bound stops it.
-// path is the directory to list files from (relative to the workspace root; "" or "." means root).
-// All results are returned in depth-first lexicographic order. Pagination uses the last
-// returned path as the cursor.
+// At most maxFilesResults are returned, at most maxFilesExamined entries are examined per request,
+// and the encoded response is bounded to fit one frame.
+// Pagination uses the last returned path as the cursor.
 func EnumerateFiles(c *workspace.Confined, path, query, cursor *string, limit *int) (*wire.FilesReply, error) {
 	pathStr := "."
 	if path != nil && *path != "" {
@@ -52,46 +52,58 @@ func EnumerateFiles(c *workspace.Confined, path, query, cursor *string, limit *i
 	}
 
 	// Enumerate files using confined walk
-	var entries []wire.FileEntry
-	examined := 0
-	truncated := false
-
-	err := enumerateFilesList(c, pathStr, queryStr, cursorStr, &entries, &examined, pageLimit, &truncated)
-	if err != nil {
-		// Don't expose internal filesystem errors; return empty list
-		return &wire.FilesReply{Entries: []wire.FileEntry{}, Truncated: false}, nil
+	state := &enumerationState{
+		query:       queryStr,
+		cursor:      cursorStr,
+		limit:       pageLimit,
+		maxExamined: maxFilesExamined,
+		workspace:   c,
+		queryLower:  queryStr,
 	}
+
+	enumerateFilesList(c, pathStr, state)
 
 	reply := &wire.FilesReply{
-		Entries:   entries,
-		Truncated: truncated,
+		Entries:   state.entries,
+		Truncated: state.truncated,
 	}
 
-	// Set next cursor if there are more entries and we haven't hit truncation
-	// When truncated, don't send a cursor as the scan bound was hit
-	if len(entries) > 0 && !truncated {
-		// Last entry path becomes the next cursor
-		last := entries[len(entries)-1].Path
+	// Set next cursor only if we have results and stopped due to limit (not truncation)
+	// Never send next_cursor when truncated is true
+	if len(state.entries) > 0 && !state.truncated && state.hasMore {
+		last := state.entries[len(state.entries)-1].Path
 		reply.NextCursor = ptrString(last)
 	}
 
 	return reply, nil
 }
 
-// enumerateFilesList recursively enumerates all files in a directory tree, respecting pagination.
-// Files are visited in depth-first lexicographic order. Directories are traversed in sorted order.
-// The cursor is used to skip files lexicographically up to and including the cursor path.
-func enumerateFilesList(c *workspace.Confined, root, query, cursor string, entries *[]wire.FileEntry, examined *int, limit int, truncated *bool) error {
+type enumerationState struct {
+	query       string
+	cursor      string
+	limit       int
+	maxExamined int
+	workspace   *workspace.Confined
+	queryLower  string
+
+	entries   []wire.FileEntry
+	examined  int
+	truncated bool
+	hasMore   bool // set when we stopped due to limit and more entries remain
+}
+
+// enumerateFilesList recursively enumerates all files in a directory tree.
+// Files are visited in depth-first lexicographic order.
+// The cursor is used to skip to the first entry after the cursor.
+func enumerateFilesList(c *workspace.Confined, root string, state *enumerationState) {
 	// Examine the root directory
 	ex, err := c.Examine(root)
 	if err != nil {
-		// Silently skip inaccessible directories (confined walk behavior)
-		return nil
+		return // Skip inaccessible directories
 	}
 
 	if !ex.IsDir {
-		// Not a directory, can't enumerate
-		return nil
+		return // Not a directory
 	}
 
 	// Sort entries for deterministic ordering
@@ -100,13 +112,6 @@ func enumerateFilesList(c *workspace.Confined, root, query, cursor string, entri
 	})
 
 	for _, entry := range ex.Entries {
-		// Check examination limit (count before we evaluate the entry)
-		*examined++
-		if *examined > maxFilesExamined {
-			*truncated = true
-			return nil
-		}
-
 		// Build the full relative path with forward slashes
 		var entryRel string
 		if root == "." {
@@ -115,47 +120,67 @@ func enumerateFilesList(c *workspace.Confined, root, query, cursor string, entri
 			entryRel = root + "/" + entry.Name
 		}
 
-		// Skip entries before the cursor (lexicographic order)
-		if cursor != "" && entryRel <= cursor {
-			continue
-		}
-
 		// Check if name contains control characters or is not valid UTF-8
 		if !isValidName(entry.Name) {
 			continue
 		}
 
+		// Count this entry as examined
+		state.examined++
+		if state.examined > state.maxExamined {
+			state.truncated = true
+			return
+		}
+
 		// Process based on type
 		switch entry.Type {
 		case "f":
-			// Regular file - check if it matches query and add to results
-			if matchesQuery(entryRel, query) {
+			// Regular file - skip if we've already returned it (cursor pagination)
+			if state.cursor != "" && entryRel <= state.cursor {
+				continue
+			}
+
+			// Check if it matches query and add to results
+			if matchesQuery(entryRel, state.queryLower) {
 				// Get file size using Stat
 				info, err := c.Stat(entryRel)
 				if err == nil {
-					*entries = append(*entries, wire.FileEntry{
+					newEntry := wire.FileEntry{
 						Path: entryRel,
 						Size: info.Size(),
-					})
-					if len(*entries) >= limit {
-						return nil
+					}
+					state.entries = append(state.entries, newEntry)
+
+					// Check if we've hit the limit
+					if len(state.entries) >= state.limit {
+						// We hit the limit; check if there might be more
+						state.hasMore = true
+						return
+					}
+
+					// Check frame size (approximate)
+					if len(state.entries) > 0 {
+						if data, err := json.Marshal(state.entries); err == nil && len(data) > maxFrameSize {
+							// Frame would be too large; treat as if we hit limit
+							state.entries = state.entries[:len(state.entries)-1]
+							state.hasMore = true
+							return
+						}
 					}
 				}
 			}
 		case "d":
-			// Directory - recurse into it
-			if err := enumerateFilesList(c, entryRel, query, cursor, entries, examined, limit, truncated); err != nil {
-				return err
-			}
-			// Check if we've filled the limit or hit truncation
-			if len(*entries) >= limit || *truncated {
-				return nil
+			// Directory - always recurse, even if the directory path itself <= cursor
+			// because there might be files inside with paths > cursor
+			enumerateFilesList(c, entryRel, state)
+
+			// Check if we need to stop after recursion
+			if state.truncated || (len(state.entries) >= state.limit && state.hasMore) {
+				return
 			}
 		}
 		// Ignore symlinks (type == "l") and other types (type == "o")
 	}
-
-	return nil
 }
 
 // isValidName checks if a filename contains no control characters and is valid UTF-8.
@@ -176,11 +201,11 @@ func isValidName(name string) bool {
 }
 
 // matchesQuery checks if a path matches the query as a case-insensitive substring.
-func matchesQuery(path, query string) bool {
-	if query == "" {
+func matchesQuery(path, queryLower string) bool {
+	if queryLower == "" {
 		return true
 	}
-	return strings.Contains(strings.ToLower(path), query)
+	return strings.Contains(strings.ToLower(path), queryLower)
 }
 
 // validateFileListPath validates that a path is relative and doesn't escape.
@@ -202,7 +227,7 @@ func ptrString(s string) *string {
 }
 
 // EnumerateFiles is an Engine method that lists files within the engine's confined workspace.
-// The workspace parameter is relative to the engine's workspace root (e.g., ".", "src", "docs/api").
+// The workspace parameter is the workspace path relative to the engine's root (e.g., ".", "src").
 // Files are enumerated using the roster's protected patterns for confinement.
 func (e *Engine) EnumerateFiles(workspacePath, query, cursor *string, limit *int) (*wire.FilesReply, error) {
 	e.mu.Lock()
@@ -212,15 +237,14 @@ func (e *Engine) EnumerateFiles(workspacePath, query, cursor *string, limit *int
 	}
 	e.mu.Unlock()
 
-	// For now, use the current working directory as the workspace root.
-	// In a real deployment, this would be configured or determined from the run context.
+	// Use the current working directory as the workspace root.
 	workspaceRoot := "."
 
 	// Open the workspace with confined walk using the roster's protected patterns
 	ws, err := workspace.OpenConfined(workspaceRoot, patterns)
 	if err != nil {
-		// If we can't open the workspace, return an empty list
-		return &wire.FilesReply{Entries: []wire.FileEntry{}, Truncated: false}, nil
+		// If we can't open the workspace, return an error
+		return nil, err
 	}
 	defer func() { _ = ws.Close() }()
 
