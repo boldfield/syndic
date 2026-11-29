@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,7 +119,7 @@ func TestFilesCursorLimitTruncatedRoundtrip(t *testing.T) {
 	tmpDir := t.TempDir()
 	// Create many files to trigger paging
 	for i := 0; i < 300; i++ {
-		path := filepath.Join(tmpDir, "file%03d.txt")
+		path := filepath.Join(tmpDir, fmt.Sprintf("file%03d.txt", i))
 		if err := os.WriteFile(path, []byte("content"), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -208,7 +209,7 @@ func TestFilesFrameCapGuarantee(t *testing.T) {
 	tmpDir := t.TempDir()
 	// Create many files with long paths to test frame cap
 	for i := 0; i < 100; i++ {
-		path := filepath.Join(tmpDir, strings.Repeat("deep/", 5), "file%03d.txt")
+		path := filepath.Join(tmpDir, strings.Repeat("deep/", 5), fmt.Sprintf("file%03d.txt", i))
 		dir := filepath.Dir(path)
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			t.Fatal(err)
