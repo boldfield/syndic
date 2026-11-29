@@ -121,6 +121,8 @@ type mcpCallHarness struct {
 	scrub       *mcp.ScrubList
 	revision    string
 	opts        []enginetest.Option
+	// endTurn is MCPOptions.EndTurn.
+	endTurn func(turnID string)
 }
 
 func okReply(context.Context, engine.MCPCallRequest) mcp.CallReply {
@@ -151,7 +153,8 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 			seam.record(req)
 			return c.reply(ctx, req)
 		},
-		Scrub: c.scrub,
+		Scrub:   c.scrub,
+		EndTurn: c.endTurn,
 	}
 	if !c.noPreflight {
 		opts.Preflight = func(context.Context, engine.MCPCallRequest) error {
