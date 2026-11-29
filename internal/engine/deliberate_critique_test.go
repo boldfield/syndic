@@ -20,14 +20,14 @@ func lastUser(c fake.CompleteCall) string {
 // Each proposer critiques once, carrying every proposal verbatim, its own as
 // "your proposal"; critiques are recorded with numbered labels and
 // critique_max_output_tokens bounds them. The turn then reaches integration,
-// which no task has built.
+// and the integration is dispatched.
 func TestDeliberateCritiquesCompleteOnFirstReply(t *testing.T) {
 	h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
 		"author":   {enginetest.Reply("author proposal"), enginetest.Reply("author critique")},
 		"reviewer": {enginetest.Reply("reviewer proposal"), enginetest.Reply("reviewer critique")},
 	})
 	turnID := submitDeliberate(t, h)
-	wantEnd(t, h, turnID, engine.StateIncomplete, "deliberate_phase_unsupported:integrate")
+	wantEnd(t, h, turnID, engine.StateIncomplete, "integration_failed:author")
 
 	items, _, err := h.Store.DeliberationItems(turnID, "", 10)
 	if err != nil || len(items) != 4 {
@@ -44,7 +44,7 @@ func TestDeliberateCritiquesCompleteOnFirstReply(t *testing.T) {
 	}
 	for id, a := range h.Adapters {
 		calls := a.Calls()
-		if len(calls) != 2 {
+		if len(calls) < 2 {
 			t.Fatalf("%s: %d calls", id, len(calls))
 		}
 		c := calls[1]

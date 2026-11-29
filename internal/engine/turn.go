@@ -255,7 +255,11 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 			break
 		}
 	}
-	maxOut := budget.ClampOutput(*t.eff.Budgets.AuthorMaxOutputTokens, e.built.Participants[t.author].OutputBound)
+	bound := *t.eff.Budgets.AuthorMaxOutputTokens
+	if t.mode == config.ModeDeliberate {
+		bound = *t.eff.Budgets.IntegratorMaxOutputTokens
+	}
+	maxOut := budget.ClampOutput(bound, e.built.Participants[t.author].OutputBound)
 	deadline := e.attemptDeadline(t)
 
 	var req transport.CompleteRequest
