@@ -24,6 +24,10 @@ type Confined struct {
 	// opened and before the next openat. Tests use it to swap path components
 	// at a deterministic point inside the walk.
 	afterComponent func(i int, name string)
+
+	// onDirEntry, when non-nil, runs once for every directory entry a Dir
+	// reads; see SetDirEntryObserver.
+	onDirEntry func()
 }
 
 // SetAfterComponent installs a hook that runs after each opened component of a
