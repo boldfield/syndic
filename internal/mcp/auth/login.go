@@ -60,6 +60,10 @@ type Tokens struct {
 	RefreshToken string    `json:"refresh_token,omitempty"`
 	Scope        string    `json:"scope,omitempty"`
 	Expiry       time.Time `json:"expiry,omitzero"`
+	// Unusable is set when the issuer rejected a refresh: the login is not
+	// used again, and the operator must log in anew, which stores a record
+	// with a new generation and no mark.
+	Unusable bool `json:"unusable,omitempty"`
 }
 
 // LoginKey is the secret store key of the tokens of one issuer, one resource

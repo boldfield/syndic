@@ -1,0 +1,302 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/authtest"
+	"github.com/boldfield/syndic/internal/mcp/remote"
+	"github.com/boldfield/syndic/internal/secretstore"
+)
+
+type tokenEnv struct {
+	s     *authtest.Server
+	store *secretstore.Store
+	ts    *TokenSource
+	ref   LoginRef
+	d     *Discoverer
+	later time.Duration
+}
+
+// newTokenEnv logs in to a fake server and returns a source for the login.
+func newTokenEnv(t *testing.T, mut ...func(*authtest.Config)) *tokenEnv {
+	t.Helper()
+	s := authtest.New(t, mut...)
+	r := runLogin(t, s, authtest.ResourcePath, nil, false)
+	if r.err != nil {
+		t.Fatalf("login: %v", r.err)
+	}
+	d, err := NewDiscoverer(Config{URL: s.ResourceURL(), AuthOrigins: []string{s.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := LoginRef{Issuer: s.IssuerURL(), Resource: s.ResourceURL(), ClientID: authtest.StaticClientID}
+	e := &tokenEnv{s: s, store: r.store, ref: ref, d: d}
+	e.ts = NewTokenSource(d, r.store, ref)
+	e.ts.Now = func() time.Time { return time.Now().Add(e.later) }
+	return e
+}
+
+func (e *tokenEnv) refreshes() int {
+	n := 0
+	for _, r := range e.s.RequestsTo(authtest.TokenPath) {
+		if r.Form.Get("grant_type") == "refresh_token" {
+			n++
+		}
+	}
+	return n
+}
+
+// calls counts the requests that carried a token to the resource; the
+// unauthenticated probes of discovery are not calls.
+func (e *tokenEnv) calls() int {
+	n := 0
+	for _, r := range e.s.RequestsTo(authtest.ResourcePath) {
+		if r.Header.Get("Authorization") != "" {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *tokenEnv) record(t *testing.T) (*Tokens, string) {
+	t.Helper()
+	raw, gen, err := e.store.Get(LoginKey(e.ref.Issuer, e.ref.Resource, e.ref.ClientID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := DecodeTokens(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec, gen
+}
+
+func (e *tokenEnv) get(t *testing.T) (*http.Response, error) {
+	t.Helper()
+	tr, err := remote.NewTransport(remote.Config{URL: e.s.ResourceURL(), AuthOrigins: []string{e.s.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &http.Client{Transport: e.ts.Transport(tr)}
+	return c.Get(e.s.ResourceURL())
+}
+
+func TestExpiredTokenRefreshedBeforeTheCall(t *testing.T) {
+	e := newTokenEnv(t)
+	before, gen := e.record(t)
+	e.later = 2 * time.Hour
+	resp, err := e.get(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if n := e.refreshes(); n != 1 {
+		t.Fatalf("refreshes = %d", n)
+	}
+	after, gen2 := e.record(t)
+	if after.AccessToken == before.AccessToken || gen2 != gen {
+		t.Fatalf("access token not replaced or generation changed")
+	}
+	// The call used the new token, and the refresh came first.
+	reqs := e.s.RequestsTo(authtest.ResourcePath)
+	last := reqs[len(reqs)-1]
+	if last.Header.Get("Authorization") != "Bearer "+after.AccessToken {
+		t.Fatal("call did not carry the refreshed token")
+	}
+}
+
+func TestOneRefreshForConcurrentCalls(t *testing.T) {
+	e := newTokenEnv(t)
+	e.later = 2 * time.Hour
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := e.ts.Header(context.Background())
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := e.refreshes(); n != 1 {
+		t.Fatalf("refreshes = %d, want 1", n)
+	}
+}
+
+func TestRotatedRefreshTokenStoredBeforeUse(t *testing.T) {
+	e := newTokenEnv(t)
+	before, gen := e.record(t)
+	e.later = 2 * time.Hour
+	h, err := e.ts.Header(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, gen2 := e.record(t)
+	if after.RefreshToken == before.RefreshToken || after.RefreshToken == "" {
+		t.Fatal("refresh token was not rotated into the store")
+	}
+	if h != "Bearer "+after.AccessToken {
+		t.Fatal("returned header is not the stored access token")
+	}
+	if gen2 != gen {
+		t.Fatal("rotation changed the generation")
+	}
+}
+
+func TestTokensGoOnlyWhereTheyBelong(t *testing.T) {
+	e := newTokenEnv(t)
+	e.later = 2 * time.Hour
+	resp, err := e.get(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	for _, r := range e.s.Requests() {
+		if r.Path != authtest.ResourcePath && r.Header.Get("Authorization") != "" {
+			t.Errorf("Authorization sent to %s", r.Path)
+		}
+		if r.Path != authtest.TokenPath && (r.Form.Get("refresh_token") != "" || r.Form.Get("client_secret") != "") {
+			t.Errorf("refresh token or secret sent to %s", r.Path)
+		}
+	}
+	// A request to another origin, with a caller-set header, carries none.
+	other := authtest.New(t)
+	tr, _ := remote.NewTransport(remote.Config{URL: e.s.ResourceURL(), AuthOrigins: []string{other.URL}})
+	req, _ := http.NewRequest(http.MethodGet, other.URL+authtest.ResourcePath, nil)
+	req.Header.Set("Authorization", "Bearer caller")
+	if r, err := e.ts.Transport(tr).RoundTrip(req); err == nil {
+		_ = r.Body.Close()
+	}
+	for _, r := range other.Requests() {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("Authorization reached another origin")
+		}
+	}
+}
+
+func TestIssuerChangeStopsUseOfStoredTokens(t *testing.T) {
+	e := newTokenEnv(t)
+	e.later = 2 * time.Hour
+	e.s.Set(func(c *authtest.Config) { c.PRMIssuer = e.s.URL + "/other-issuer" })
+	_, err := e.ts.Header(context.Background())
+	if !errors.Is(err, ErrLoginUnusable) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := e.refreshes(); n != 0 {
+		t.Fatalf("refreshes = %d", n)
+	}
+	if n := e.calls(); n != 0 {
+		t.Fatalf("resource calls = %d", n)
+	}
+}
+
+func TestMissingScopeIsAToolErrorNamingIt(t *testing.T) {
+	e := newTokenEnv(t)
+	e.s.Set(func(c *authtest.Config) { c.MissingScope = "files:write" })
+	tokenReqs := len(e.s.RequestsTo(authtest.TokenPath))
+	authReqs := len(e.s.RequestsTo(authtest.AuthorizePath))
+	_, err := e.get(t)
+	var ms *MissingScopeError
+	if !errors.As(err, &ms) || ms.Scope != "files:write" {
+		t.Fatalf("err = %v", err)
+	}
+	if len(e.s.RequestsTo(authtest.TokenPath)) != tokenReqs || len(e.s.RequestsTo(authtest.AuthorizePath)) != authReqs {
+		t.Fatal("a scope was requested")
+	}
+	if n := e.calls(); n != 1 {
+		t.Fatalf("call sent %d times", n)
+	}
+}
+
+func TestRejectedRefreshMarksTheLoginUnusable(t *testing.T) {
+	e := newTokenEnv(t, func(c *authtest.Config) { c.RejectRefresh = true })
+	e.later = 2 * time.Hour
+	authReqs := len(e.s.RequestsTo(authtest.AuthorizePath))
+	_, gen := e.record(t)
+	_, err := e.ts.Header(context.Background())
+	if !errors.Is(err, ErrLoginUnusable) {
+		t.Fatalf("err = %v", err)
+	}
+	if rec, g := e.record(t); !rec.Unusable || g != gen {
+		t.Fatal("login not marked unusable under the same generation")
+	}
+	n := e.refreshes()
+	if _, err := e.ts.Header(context.Background()); !errors.Is(err, ErrLoginUnusable) {
+		t.Fatalf("second err = %v", err)
+	}
+	if e.refreshes() != n {
+		t.Fatal("an unusable login was refreshed again")
+	}
+	if len(e.s.RequestsTo(authtest.AuthorizePath)) != authReqs {
+		t.Fatal("a login was opened")
+	}
+	if n := e.calls(); n != 0 {
+		t.Fatalf("a call was sent: %d", n)
+	}
+}
+
+func TestNoLoginIsUnusable(t *testing.T) {
+	e := newTokenEnv(t)
+	other, err := secretstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewTokenSource(e.d, other, e.ref).Header(context.Background()); !errors.Is(err, ErrLoginUnusable) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGenerationAcrossRefreshAndLogin(t *testing.T) {
+	e := newTokenEnv(t)
+	in := mcp.PresentInputs{
+		Table:       map[string]string{"url": e.s.ResourceURL()},
+		LoginKey:    LoginKey(e.ref.Issuer, e.ref.Resource, e.ref.ClientID),
+		DecodeLogin: DecodeLogin,
+	}
+	id := func() string {
+		t.Helper()
+		v, err := mcp.PresentServerIdentity(e.store, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	approved := id()
+
+	// A refresh and a rotation leave server_identity unchanged.
+	e.later = 2 * time.Hour
+	if _, err := e.ts.Header(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.refreshes() != 1 || id() != approved {
+		t.Fatal("refresh changed server_identity")
+	}
+
+	// A second login, to a second account or to the first again, does.
+	for i := range 2 {
+		if r := runLoginWith(t, e.s, authtest.ResourcePath, e.store, nil, false); r.err != nil {
+			t.Fatal(r.err)
+		}
+		now := id()
+		if now == approved {
+			t.Fatalf("login %d left server_identity unchanged", i+2)
+		}
+		approved = now
+	}
+}
