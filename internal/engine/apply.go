@@ -162,6 +162,11 @@ func (e *Engine) Apply(turnID string) (wire.ApplyReply, error) {
 // applyChangeSet is the file phase of an apply (v5 delta section 6).
 func (e *Engine) applyChangeSet(turnID, workspace string, cs journal.ChangeSet, overridden bool) (wire.ApplyReply, error) {
 	res, err := e.store.ApplyChangeSet(workspace, cs.ID, overridden)
+	// The store journals the apply events itself, outside the hub's
+	// transaction; hand them to the live subscribers, whatever the outcome.
+	if ferr := e.hub.Flush(); ferr != nil && err == nil {
+		err = fmt.Errorf("publish apply events: %w", ferr)
+	}
 	var changed *journal.BaseChangedError
 	switch {
 	case errors.As(err, &changed):

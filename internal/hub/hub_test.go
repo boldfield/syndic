@@ -1055,3 +1055,39 @@ func TestCloseWhileWaitingWithTxInFlight(t *testing.T) {
 		t.Fatal("Next did not return")
 	}
 }
+
+func TestFlushDeliversEventsWrittenOutsideTx(t *testing.T) {
+	t.Parallel()
+	store := setupTestDB(t)
+	hub := New(store, 10)
+	sub, _, err := hub.Subscribe(0)
+	if err != nil {
+		t.Fatalf("Subscribe failed: %v", err)
+	}
+	defer sub.Close()
+
+	if err := store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.Emit("", "direct", json.RawMessage(`{}`))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Tx(func(tx *journal.Tx, emit Emit) error { return emit("", "viahub", map[string]string{}) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, want := range []string{"direct", "viahub"} {
+		event, err := sub.Next(ctx)
+		if err != nil {
+			t.Fatalf("Next failed: %v", err)
+		}
+		if event.Kind != want {
+			t.Errorf("got %q, want %q", event.Kind, want)
+		}
+	}
+}

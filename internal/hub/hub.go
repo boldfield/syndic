@@ -16,13 +16,16 @@ type Hub struct {
 	queueSize int
 	mu        sync.Mutex
 	subs      map[*Subscription]bool
+	published int64
 }
 
 func New(store *journal.Store, queueSize int) *Hub {
 	if queueSize <= 0 {
 		queueSize = 1024
 	}
+	published, _ := store.MaxSeq()
 	return &Hub{
+		published: published,
 		store:     store,
 		queueSize: queueSize,
 		subs:      make(map[*Subscription]bool),
@@ -84,7 +87,40 @@ func (h *Hub) Tx(fn func(tx *journal.Tx, emit Emit) error) error {
 	if err != nil {
 		return err
 	}
+	if len(emittedEvents) > 0 && emittedEvents[0].Seq == h.published+1 {
+		h.deliver(emittedEvents)
+		return nil
+	}
+	return h.flushLocked()
+}
 
+// Flush delivers to the live subscribers every journaled event they have not
+// been given yet. It covers the events a caller wrote straight to the store,
+// outside Tx, such as the apply events.
+func (h *Hub) Flush() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.flushLocked()
+}
+
+// flushLocked is Flush with h.mu held.
+func (h *Hub) flushLocked() error {
+	for {
+		events, err := h.store.EventsSince(h.published, 1024)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			return nil
+		}
+		h.deliver(events)
+	}
+}
+
+// deliver queues events to every subscriber, marking a full one lagging, and
+// records them as published. h.mu is held.
+func (h *Hub) deliver(emittedEvents []journal.Event) {
+	h.published = emittedEvents[len(emittedEvents)-1].Seq
 	var laggingSubs []*Subscription
 	for sub := range h.subs {
 		skipThisSub := false
@@ -107,8 +143,6 @@ func (h *Hub) Tx(fn func(tx *journal.Tx, emit Emit) error) error {
 	for _, sub := range laggingSubs {
 		delete(h.subs, sub)
 	}
-
-	return nil
 }
 
 func (h *Hub) Subscribe(sinceSeq int64) (*Subscription, int64, error) {

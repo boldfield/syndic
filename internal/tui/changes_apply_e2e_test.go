@@ -208,3 +208,32 @@ func TestAttachedAfterAnApplyShowsApplied(t *testing.T) {
 		return strings.Contains(changesTab(second), "state: applied · 1 of 1 paths applied")
 	})
 }
+
+func TestAttachedTabReadsAppliedWhenAnotherClientApplies(t *testing.T) {
+	r := startStagedRig(t)
+	d := r.d
+	d.until("the changes tab loaded", func(string) bool {
+		return strings.Contains(changesTab(d), "base check: every path is at its base")
+	})
+	applyElsewhere(t, r)
+	d.until("the tab to read applied without any action here", func(string) bool {
+		v := changesTab(d)
+		return strings.Contains(v, "state: applied · 1 of 1 paths applied") &&
+			strings.Contains(v, "README.md (modify): applied") &&
+			!strings.Contains(v, "every path is at its base")
+	})
+}
+
+func TestAttachedTabReadsDiscardedWhenAnotherClientDiscards(t *testing.T) {
+	r := startStagedRig(t)
+	d := r.d
+	d.until("the changes tab loaded", func(string) bool {
+		return strings.Contains(changesTab(d), "base check: every path is at its base")
+	})
+	if _, err := dial(t, r.paths).Discard(context.Background(), r.turn); err != nil {
+		t.Fatal(err)
+	}
+	d.until("the tab to read discarded without any action here", func(string) bool {
+		return strings.Contains(changesTab(d), "state: discarded · 0 of 1 paths applied")
+	})
+}
