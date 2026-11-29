@@ -360,7 +360,7 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		}
 		// A server that lets file content into arguments is marked, durably,
 		// before the first call is sent to it.
-		if err := e.mcpMarkBeforeCall(en.Server, req); err != nil {
+		if err := e.mcpMarkBeforeCall(t, en.Server, req); err != nil {
 			return tools.Result{}, fmt.Errorf("journal file-holding mark: %w", err)
 		}
 		var rec journal.MCPCall

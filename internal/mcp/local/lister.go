@@ -32,6 +32,8 @@ type RunConfig struct {
 	StderrLimit int
 	// Notice receives the line for a server that runs unconfined.
 	Notice func(line string)
+	// BeforeStart is Config.BeforeStart.
+	BeforeStart func(req mcp.InstanceRequest) error
 	// StateRoot holds the instances' state directories.
 	StateRoot string
 	// TempRoot is where each instance's temporary directory is made; empty
@@ -55,6 +57,7 @@ func NewConfig(c RunConfig) Config {
 		Launch:      c.Launcher.Launch,
 		Scrub:       c.Launcher.Scrub,
 		Notice:      c.Notice,
+		BeforeStart: c.BeforeStart,
 	}
 }
 

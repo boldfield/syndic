@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -39,7 +41,7 @@ func (e *Engine) loadMCPMarks(roster *config.Roster) error {
 // when the instance holds a persistent directory (stateKey), the directory's.
 // A mark already in force is not journaled again. The roster's marks are
 // updated only once the journal holds them.
-func (e *Engine) mcpMarkExposure(server string, cfg config.MCPServer, stateKey string) error {
+func (e *Engine) mcpMarkExposure(server string, cfg config.MCPServer, stateKey string, destination bool) error {
 	e.mu.Lock()
 	var marks *config.MCPMarks
 	if e.roster != nil {
@@ -47,7 +49,7 @@ func (e *Engine) mcpMarkExposure(server string, cfg config.MCPServer, stateKey s
 	}
 	e.mu.Unlock()
 	dest := config.MCPDestination(cfg)
-	needDest := !marks.Destination(dest)
+	needDest := destination && !marks.Destination(dest)
 	needDir := stateKey != "" && !marks.Directory(server, stateKey)
 	if !needDest && !needDir {
 		return nil
@@ -78,10 +80,10 @@ func (e *Engine) mcpMarkExposure(server string, cfg config.MCPServer, stateKey s
 
 // MarkMCPWorkspaceStart journals the marks that precede a server process
 // started with a workspace copy: the destination's and, when the instance
-// holds a persistent directory, its key's. The daemon binds it to
-// mcp.Instances.BeforeStart. It marks nothing for a server the roster does
+// holds a persistent directory, its key's. Without a workspace copy only the
+// directory's is journaled. The daemon binds it to mcp.Instances.BeforeStart. It marks nothing for a server the roster does
 // not hold.
-func (e *Engine) MarkMCPWorkspaceStart(server, stateKey string) error {
+func (e *Engine) MarkMCPWorkspaceStart(server, stateKey string, workspace bool) error {
 	e.mu.Lock()
 	var cfg config.MCPServer
 	ok := false
@@ -92,22 +94,47 @@ func (e *Engine) MarkMCPWorkspaceStart(server, stateKey string) error {
 	if !ok {
 		return fmt.Errorf("server %q is not in the roster", server)
 	}
-	return e.mcpMarkExposure(server, cfg, stateKey)
+	return e.mcpMarkExposure(server, cfg, stateKey, workspace)
 }
 
 // mcpMarkBeforeCall marks the server before the first tools/call is sent to
 // one whose configuration lets file content into arguments. Other calls mark
 // nothing: a server that is file-holding by its workspace was marked when its
 // process started.
-func (e *Engine) mcpMarkBeforeCall(server string, req MCPCallRequest) error {
+func (e *Engine) mcpMarkBeforeCall(t *openTurn, server string, req MCPCallRequest) error {
 	if !req.Config.FileEgress {
 		return nil
 	}
-	key := ""
+	var key string
 	if e.mcp.StateKey != nil {
 		key = e.mcp.StateKey(req)
+	} else {
+		key = mcpStateKeyOf(t, req)
 	}
-	return e.mcpMarkExposure(server, req.Config, key)
+	return e.mcpMarkExposure(server, req.Config, key, true)
+}
+
+// mcpStateKeyOf is the key of the persistent directory the instance serving
+// req holds (mcp.StateKey), or "" when the server holds none.
+func mcpStateKeyOf(t *openTurn, req MCPCallRequest) string {
+	if req.Config.Transport != config.MCPTransportStdio || req.Config.State != config.MCPStatePersistent {
+		return ""
+	}
+	sr := mcp.StateRequest{Server: req.Server, Kind: mcp.TurnInstance, State: mcp.StatePersistent, Participant: req.Participant}
+	if req.Config.Instance == config.MCPInstanceRun {
+		sr.Kind = mcp.RunInstance
+	} else {
+		if t == nil || t.workspace == "" {
+			return ""
+		}
+		sum := sha256.Sum256([]byte(t.workspace))
+		sr.WorkspaceHash = hex.EncodeToString(sum[:])
+	}
+	key, err := mcp.StateKey(sr)
+	if err != nil {
+		return ""
+	}
+	return key
 }
 
 // mcpExposeResult adds a result of a file-holding server to the turn's canary
