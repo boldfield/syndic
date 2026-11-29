@@ -8,6 +8,7 @@ import (
 	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/config"
+	deliberate_ "github.com/boldfield/syndic/internal/deliberate"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/prompt"
@@ -70,9 +71,15 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 
 	expected := e.built.Participants[t.author].Expected
 	gate := transport.CheckResult(req, res, expected)
-	isToolStep := gate == nil && transport.IsToolStep(res)
+	deliberate := t.mode == config.ModeDeliberate
+	// The integrator is offered no tool definitions yet, so a call in its
+	// reply is a failure, not a step.
+	isToolStep := gate == nil && transport.IsToolStep(res) && !deliberate
+	failed := gate != nil || (deliberate && (fail != nil || transport.IsToolStep(res)))
 
 	var hash, candidateID string
+	var delibDoc []byte
+	var text string
 	var round, frozenVersion int
 	var lines []string
 	var quarantined, ended, exceeded bool
@@ -113,11 +120,34 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			}
 			return err
 		}
-		if gate != nil {
+		if failed {
 			ended = true
 			endReason = reasonAuthorFailed + authorFailedStatus(res, gate)
+			if deliberate {
+				endReason = reasonIntegrationFailed + t.author
+			}
 			term, err = e.endIn(tx, emit, t, StateIncomplete, endReason)
 			return err
+		}
+		text = res.Text
+		var disposition []byte
+		if deliberate {
+			// Only a result that passed acceptance and the gate is parsed. The
+			// raw result is kept whole whether or not it parses.
+			if err = tx.SetAttemptText(attemptID, res.Text); err != nil {
+				return err
+			}
+			var answer []byte
+			if answer, disposition, err = deliberate_.ParseEnvelope([]byte(res.Text)); err != nil {
+				if _, ok := deliberate_.ReasonOf(err); !ok {
+					return err
+				}
+				ended = true
+				endReason = reasonIntegrationMalformed + t.author
+				term, err = e.endIn(tx, emit, t, StateIncomplete, endReason)
+				return err
+			}
+			text = string(answer)
 		}
 		fi, err := frozenInputsFor(tx, t.id, t.author)
 		if err != nil {
@@ -132,7 +162,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		default:
 			lines = authorChangeLines(res)
 		}
-		if t.revising && sameRevision(t.candidate, t.changeLines, res.Text, lines) {
+		if t.revising && sameRevision(t.candidate, t.changeLines, text, lines) {
 			// The author produced nothing new; the human decides with the
 			// blocks still open.
 			ended = true
@@ -147,16 +177,24 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if atts, err = tx.TurnAttachments(t.id); err != nil {
 			return err
 		}
+		var delibHash string
+		if deliberate {
+			if delibDoc, err = e.deliberationDocument(t, disposition); err != nil {
+				return err
+			}
+			delibHash = deliberate_.Hash(delibDoc)
+		}
 		hash, err = candidate.Hash(candidate.Identity{
-			ManifestHash:    e.manifestHash,
-			TurnID:          t.id,
-			AuthorAttemptID: attemptID,
-			ContextHash:     t.contextHash,
-			Round:           round,
-			Content:         []byte(res.Text),
-			Evidence:        fi.evidence,
-			ChangesHash:     fi.changesHash,
-			Attachments:     attachmentsForCandidate(atts),
+			ManifestHash:     e.manifestHash,
+			TurnID:           t.id,
+			AuthorAttemptID:  attemptID,
+			ContextHash:      t.contextHash,
+			Round:            round,
+			Content:          []byte(text),
+			DeliberationHash: delibHash,
+			Evidence:         fi.evidence,
+			ChangesHash:      fi.changesHash,
+			Attachments:      attachmentsForCandidate(atts),
 		})
 		if err != nil {
 			return err
@@ -166,12 +204,17 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			if turn, err = tx.GetTurn(t.id); err != nil {
 				return err
 			}
-			candidateID, err = tx.SetLatestCandidate(t.id, res.Text, hash, round, turn.CandidateID)
+			candidateID, err = tx.SetLatestCandidate(t.id, text, hash, round, turn.CandidateID)
 		} else {
-			candidateID, err = tx.FreezeCandidate(t.id, res.Text, hash)
+			candidateID, err = tx.FreezeCandidate(t.id, text, hash)
 		}
 		if err != nil {
 			return err
+		}
+		if deliberate {
+			if err := e.bindDeliberation(tx, t, attemptID, candidateID, round+1, disposition, delibHash); err != nil {
+				return err
+			}
 		}
 		if len(fi.changes) > 0 {
 			if _, err := tx.FreezeChangeSet(t.id, candidateID, fi.snapshotHash, fi.changesHash); err != nil {
@@ -211,7 +254,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 	if isToolStep {
 		return false, true
 	}
-	t.candidate = res.Text
+	t.candidate = text
 	t.candidateHash = hash
 	t.candidateID = candidateID
 	t.frozenVersion = frozenVersion
