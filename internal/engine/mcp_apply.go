@@ -11,6 +11,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/auth"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -353,6 +354,14 @@ func (e *Engine) skipEffect(effectID, rule string) error {
 // of credentials, whatever its size: the tools' result bound does not apply.
 func (e *Engine) effectOutcome(reply mcp.CallReply) (string, []byte) {
 	bound := e.mcpMaxMessageBytes()
+	// A call that was not sent, or that the server refused for a missing
+	// scope, did nothing: an unusable login or a short token is a failed
+	// effect that names why, not an uncertain one.
+	var scope *auth.MissingScopeError
+	if reply.Kind == mcp.CallNotSent || errors.As(reply.Err, &scope) {
+		body := e.mcpScrub([]byte("the effect was not sent: " + mcpQuote(fmt.Sprint(reply.Err))))
+		return journal.EffectFailed, body
+	}
 	switch reply.Kind {
 	case mcp.CallResult, mcp.CallServerError:
 		body := e.mcpScrub([]byte(reply.Rendered.Text))

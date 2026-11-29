@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sync"
 	"time"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/auth"
 	"github.com/boldfield/syndic/internal/mcp/remote"
 	"github.com/boldfield/syndic/internal/mcp/wire"
 )
@@ -115,6 +117,12 @@ func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream
 // detected again next time.
 type RemoteLister struct {
 	Secrets config.SecretResolver
+	// Tokens, when set, returns the token source of the server's stored
+	// login, or nil for a server that has none. A server with a source
+	// sends the login's access token, refreshed when it has expired, to
+	// its configured origin only; an unusable login or a missing scope
+	// fails the listing and opens no login.
+	Tokens func(name string, cfg config.MCPServer) *auth.TokenSource
 
 	mu   sync.Mutex
 	kept map[string]mcp.Decision
@@ -191,6 +199,12 @@ func (l *RemoteLister) listOnce(ctx context.Context, name string, cfg config.MCP
 	if err != nil {
 		return Listed{}, err
 	}
+	var rt http.RoundTripper = tr
+	if l.Tokens != nil && cfg.Auth == nil {
+		if ts := l.Tokens(name, cfg); ts != nil {
+			rt = ts.Transport(tr)
+		}
+	}
 	protocol := cfg.Protocol
 	if protocol == "" {
 		protocol = mcp.ProtocolAuto
@@ -198,7 +212,7 @@ func (l *RemoteLister) listOnce(ctx context.Context, name string, cfg config.MCP
 	info := DefaultClientInfo()
 	var n int64
 	next := func() int64 { n++; return n }
-	cur := &CurrentHTTP{URL: cfg.URL, Transport: tr, Info: info}
+	cur := &CurrentHTTP{URL: cfg.URL, Transport: rt, Info: info}
 	d := l.decision(ctx, name, protocol, cur)
 	switch d.Outcome {
 	case mcp.OutcomeCurrent:
@@ -214,7 +228,7 @@ func (l *RemoteLister) listOnce(ctx context.Context, name string, cfg config.MCP
 		}
 		return Listed{Listing: ls, Revision: d.Revision}, nil
 	case mcp.OutcomeLegacy:
-		sess, err := OpenLegacyHTTP(ctx, LegacyHTTPConfig{URL: cfg.URL, Transport: tr, Info: info})
+		sess, err := OpenLegacyHTTP(ctx, LegacyHTTPConfig{URL: cfg.URL, Transport: rt, Info: info})
 		if err != nil {
 			return Listed{}, err
 		}

@@ -122,14 +122,7 @@ func (s *TokenSource) header(ctx context.Context, checkMeta bool) (string, error
 	mu := lockFor(s.key)
 	mu.Lock()
 	defer mu.Unlock()
-	// The store's credential lock spans processes, so a daemon and a command
-	// never present one refresh token twice; the record is read under it.
-	unlock, err := s.store.Lock(s.key)
-	if err != nil {
-		return "", fmt.Errorf("lock login: %w", err)
-	}
-	defer unlock()
-	rec, gen, err := s.load()
+	rec, _, err := s.load()
 	if err != nil {
 		return "", err
 	}
@@ -139,8 +132,23 @@ func (s *TokenSource) header(ctx context.Context, checkMeta bool) (string, error
 		}
 	}
 	if s.expired(rec) {
-		if rec, err = s.refresh(ctx, rec, gen); err != nil {
+		// The store's credential lock spans processes, so a daemon and a
+		// command never present one refresh token twice. It is held only for
+		// the refresh, and the record is read again under it, since another
+		// process may have refreshed meanwhile.
+		unlock, err := s.store.Lock(s.key)
+		if err != nil {
+			return "", fmt.Errorf("lock login: %w", err)
+		}
+		defer unlock()
+		var gen string
+		if rec, gen, err = s.load(); err != nil {
 			return "", err
+		}
+		if s.expired(rec) {
+			if rec, err = s.refresh(ctx, rec, gen); err != nil {
+				return "", err
+			}
 		}
 	}
 	return "Bearer " + rec.AccessToken, nil
