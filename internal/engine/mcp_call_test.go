@@ -1,0 +1,699 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/client"
+	"github.com/boldfield/syndic/internal/mcp/mcptest"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+)
+
+// Tests of a read call (v9 delta, section 4, steps 1 and 4, "Result" and
+// "Repeatability"; section 3, "Legacy").
+
+// mcpCallRoster configures the docs server with small bounds: 64 bytes of
+// arguments, four author calls a turn, one reviewer call a round, a second's
+// timeout and 100 bytes of result.
+const mcpCallRoster = `
+[mcp]
+max_argument_bytes = 64
+max_calls = 4
+max_reviewer_calls = 1
+
+[mcp.docs]
+transport = "http"
+url = "https://mcp.example.com/mcp"
+timeout_s = 1
+[mcp.docs.tools]
+alpha = "read"
+fanout = "read"
+loose = "read"
+
+[presets.mcpsolo]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["mcp:docs"]
+
+[presets.mcpreview]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:docs"]
+reviewer_tools = ["mcp:docs"]
+
+[tools]
+max_result_bytes = 100
+`
+
+const (
+	mcpCallIdentity = "a1b2c3-identity"
+	// mcpLooseJSON uses a keyword outside the supported subset.
+	mcpLooseJSON = `{"name":"loose","description":"regex","inputSchema":{"type":"object","properties":{"q":{"type":"string","pattern":"^a"}}}}`
+)
+
+// mcpFanoutJSON applies 8*8*8 integer checks to each element of v through
+// references, so a long array exhausts the validation bound.
+func mcpFanoutJSON() string {
+	refs := func(name string) string {
+		return strings.TrimSuffix(strings.Repeat(`{"$ref":"#/$defs/`+name+`"},`, 8), ",")
+	}
+	return `{"name":"fanout","description":"deep","inputSchema":{"type":"object","properties":{"v":{"type":"array","items":{"allOf":[` + refs("x") + `]}}},` +
+		`"$defs":{"z":{"type":"integer"},"y":{"allOf":[` + refs("z") + `]},"x":{"allOf":[` + refs("y") + `]}}}}`
+}
+
+// mcpSeam is the test's MCPOptions: it records every request the engine hands
+// the seam, with what the journal held of the turn's MCP calls at that
+// moment, and how often the preflight ran.
+type mcpSeam struct {
+	h *enginetest.Harness
+
+	mu        sync.Mutex
+	calls     []engine.MCPCallRequest
+	journaled [][]journal.MCPCall
+	preflight int
+}
+
+func (s *mcpSeam) sent() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.calls)
+}
+
+func (s *mcpSeam) record(req engine.MCPCallRequest) {
+	var seen []journal.MCPCall
+	_ = s.h.Store.Tx(func(tx *journal.Tx) error {
+		var err error
+		seen, err = tx.MCPCallsByTurn(req.TurnID)
+		return err
+	})
+	s.mu.Lock()
+	s.calls = append(s.calls, req)
+	s.journaled = append(s.journaled, seen)
+	s.mu.Unlock()
+}
+
+// mcpCallHarness is the roster, scripts and seam of one run.
+type mcpCallHarness struct {
+	roster  string
+	scripts map[string][]fake.Step
+	// reply answers each call the seam receives; nil is the text "found it".
+	reply func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply
+	// noPreflight leaves Preflight nil, as the daemon does.
+	noPreflight bool
+	scrub       *mcp.ScrubList
+	revision    string
+	opts        []enginetest.Option
+}
+
+func okReply(context.Context, engine.MCPCallRequest) mcp.CallReply {
+	return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: "found it"}}
+}
+
+// start builds the engine with the seam over the harness and starts it.
+func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
+	t.Helper()
+	if c.roster == "" {
+		c.roster = mcpCallRoster
+	}
+	if c.reply == nil {
+		c.reply = okReply
+	}
+	if c.revision == "" {
+		c.revision = client2026
+	}
+	alpha := mcpToolJSON("alpha", "searches")
+	seam := &mcpSeam{}
+	opts := engine.MCPOptions{
+		List: func(ctx context.Context, s string, cfg config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
+			l, err := mcpFakeList(c.revision, alpha, mcpFanoutJSON(), mcpLooseJSON)(ctx, s, cfg, o)
+			l.Identity = mcpCallIdentity
+			return l, err
+		},
+		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+			seam.record(req)
+			return c.reply(ctx, req)
+		},
+		Scrub: c.scrub,
+	}
+	if !c.noPreflight {
+		opts.Preflight = func(context.Context, engine.MCPCallRequest) error {
+			seam.mu.Lock()
+			seam.preflight++
+			seam.mu.Unlock()
+			return nil
+		}
+	}
+	hopts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes),
+		enginetest.WithMCP(opts), enginetest.NoStart())
+	h := enginetest.New(t, refereeRoster(c.roster), c.scripts, append(hopts, c.opts...)...)
+	seam.h = h
+	mcpPinFile(t, h.RosterPath, alpha, mcpFanoutJSON(), mcpLooseJSON)
+	if err := h.Engine.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return h, seam
+}
+
+// mcpAuthorCalls scripts an author that makes the calls, each written
+// "name|arguments", in one step and then answers.
+func mcpAuthorCalls(specs ...string) map[string][]fake.Step {
+	var tcs []transport.ToolCall
+	for i, s := range specs {
+		name, args, _ := strings.Cut(s, "|")
+		tcs = append(tcs, call(fmt.Sprintf("c%d", i), name, args))
+	}
+	return map[string][]fake.Step{"author": {toolStepWith(tcs...), enginetest.Reply(authorText)}}
+}
+
+// mcpSolo runs a solo turn with the author's calls and returns its journaled
+// calls.
+func mcpSolo(t *testing.T, c mcpCallHarness, specs ...string) (*enginetest.Harness, *mcpSeam, string, []journal.ToolCall) {
+	t.Helper()
+	c.scripts = mcpAuthorCalls(specs...)
+	h, seam := c.start(t)
+	turn := mcpSubmit(t, h, "s1")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	return h, seam, turn, toolCalls(t, h, turn)
+}
+
+func codes(calls []journal.ToolCall) []string {
+	var out []string
+	for _, c := range calls {
+		code := ""
+		if c.Result != nil {
+			code = c.Result.ErrorCode
+		}
+		out = append(out, code)
+	}
+	return out
+}
+
+func wantCodes(t *testing.T, calls []journal.ToolCall, want ...string) {
+	t.Helper()
+	if got := codes(calls); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("codes = %v, want %v", got, want)
+	}
+}
+
+// mcpResultText is the content the model received for a journaled call.
+func mcpResultText(t *testing.T, h *enginetest.Harness, c journal.ToolCall) string {
+	t.Helper()
+	if c.Result == nil {
+		t.Fatal("call has no result")
+	}
+	b, err := h.Store.Content(c.Result.ResultSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// mcpCallsOf is the turn's journaled MCP calls.
+func mcpCallsOf(t *testing.T, h *enginetest.Harness, turn string) []journal.MCPCall {
+	t.Helper()
+	var out []journal.MCPCall
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		var err error
+		out, err = tx.MCPCallsByTurn(turn)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Arguments with a duplicate member name, invalid against the pinned schema,
+// over the size bound, or past the call bound are refused before the
+// referee, with a tool error naming the rule, and the attempt continues.
+func TestMCPCallRefusedBeforeTheReferee(t *testing.T) {
+	valid := `mcp_0_alpha|{"q":"a"}`
+	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{},
+		`mcp_0_alpha|{"q":"a","q":"b"}`,
+		`mcp_0_alpha|{"q":1}`,
+		`mcp_0_alpha|{}`,
+		`mcp_0_alpha|{"q":"`+strings.Repeat("x", 100)+`"}`,
+		`mcp_0_alpha|[]`,
+		`mcp_0_alpha|not json`,
+		valid, valid, valid, valid, valid,
+	)
+	wantCodes(t, calls,
+		"mcp_arguments_malformed", "mcp_arguments_invalid", "mcp_arguments_invalid",
+		"mcp_arguments_too_large", "mcp_arguments_malformed", "mcp_arguments_malformed",
+		"", "", "", "", "mcp_call_limit")
+	if seam.preflight != 4 || seam.sent() != 4 {
+		t.Fatalf("preflight %d, sent %d, want 4 each: only the valid calls within the bound reach the referee", seam.preflight, seam.sent())
+	}
+	if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, "canonical form") {
+		t.Fatalf("duplicate member reason %q", got)
+	}
+	if got := mcpResultText(t, h, calls[1]); !strings.Contains(got, "must be of type string") {
+		t.Fatalf("type reason %q", got)
+	}
+	if got := mcpResultText(t, h, calls[2]); !strings.Contains(got, `required member "q"`) {
+		t.Fatalf("required reason %q", got)
+	}
+	if got := mcpResultText(t, h, calls[3]); !strings.Contains(got, "mcp.max_argument_bytes") {
+		t.Fatalf("size reason %q", got)
+	}
+	if got := mcpResultText(t, h, calls[10]); !strings.Contains(got, "(mcp.max_calls)") {
+		t.Fatalf("call bound reason %q, want it to name mcp.max_calls", got)
+	}
+	if n := len(mcpCallsOf(t, h, turn)); n != 4 {
+		t.Fatalf("%d MCP calls journaled, want the 4 sent", n)
+	}
+}
+
+// Arguments that exhaust the validation bound are refused before the
+// referee, while the same tool accepts small arguments.
+func TestMCPCallValidationBoundIsRefused(t *testing.T) {
+	nums := make([]string, 300)
+	for i := range nums {
+		nums[i] = fmt.Sprint(i)
+	}
+	roster := strings.Replace(mcpCallRoster, "max_argument_bytes = 64", "max_argument_bytes = 16384", 1)
+	h, seam, _, calls := mcpSolo(t, mcpCallHarness{roster: roster},
+		`mcp_1_fanout|{"v":[1,2,3]}`,
+		`mcp_1_fanout|{"v":[`+strings.Join(nums, ",")+`]}`,
+	)
+	wantCodes(t, calls, "", "mcp_validation_bound")
+	if seam.preflight != 1 || seam.sent() != 1 {
+		t.Fatalf("preflight %d, sent %d, want 1 each", seam.preflight, seam.sent())
+	}
+	if got := mcpResultText(t, h, calls[1]); !strings.Contains(got, "bound on validation") {
+		t.Fatalf("reason %q", got)
+	}
+}
+
+// A tool whose pinned schema uses a keyword outside the supported subset is
+// not offered, with that reason, and a call to it is a tool error.
+func TestMCPToolWithUnsupportedSchemaIsNotOffered(t *testing.T) {
+	h, seam, _, calls := mcpSolo(t, mcpCallHarness{}, `mcp_2_loose|{"q":"abc"}`)
+	for _, d := range requestsOf(h, "author")[0].Tools {
+		if strings.Contains(d.Function.Name, "loose") {
+			t.Fatalf("offered %q", d.Function.Name)
+		}
+	}
+	off := authorOff(t, h)
+	if reason := off["docs/loose"]; !strings.HasPrefix(reason, "unsupported_schema:") || !strings.Contains(reason, `"pattern"`) {
+		t.Fatalf("loose: reason %q (all: %v)", reason, off)
+	}
+	wantCodes(t, calls, "not_offered")
+	if seam.sent() != 0 {
+		t.Fatal("sent")
+	}
+}
+
+// The call is journaled before it is sent, with its server identity, pin and
+// revision, and is sent under the turn's revision with its canonical
+// arguments; the result reaches the model and the outcome is journaled.
+func TestMCPCallJournaledBeforeSent(t *testing.T) {
+	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{}, `mcp_0_alpha| { "q" : "a" } `)
+	if seam.sent() != 1 || len(seam.journaled[0]) != 1 {
+		t.Fatalf("sent %d, journaled at send %d", seam.sent(), len(seam.journaled[0]))
+	}
+	j := seam.journaled[0][0]
+	pin := mcpDef(t, mcpToolJSON("alpha", "searches")).Pin
+	if j.State != journal.MCPStateSent || j.ServerIdentity != mcpCallIdentity || j.Revision != client2026 || j.PinSHA256 != pin {
+		t.Fatalf("journaled at send: %+v", j)
+	}
+	if j.Server != "docs" || j.Tool != "alpha" || j.Participant != "author" || j.RefereeDecision != journal.RefereeAllow {
+		t.Fatalf("journaled at send: %+v", j)
+	}
+	req := seam.calls[0]
+	if string(req.Args) != `{"q":"a"}` || req.Revision != client2026 || req.Identity != mcpCallIdentity || req.Pin != pin ||
+		req.Server != "docs" || req.Tool != "alpha" || req.TurnID != turn || req.Participant != "author" ||
+		req.Owner != "turn:"+turn+"/author" || req.Config.URL != "https://mcp.example.com/mcp" {
+		t.Fatalf("request %+v", req)
+	}
+	wantCodes(t, calls, "")
+	if calls[0].Result.Status != journal.ToolCallExecuted || mcpResultText(t, h, calls[0]) != "found it" {
+		t.Fatalf("result %+v", calls[0].Result)
+	}
+	after := mcpCallsOf(t, h, turn)
+	if len(after) != 1 || after[0].State != journal.MCPStateResult || after[0].ResultByteLen != int64(len("found it")) {
+		t.Fatalf("after: %+v", after)
+	}
+	// The next author attempt carries the result as a tool message.
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 2 || toolMessage(reqs[1], "c0") == nil || !strings.Contains(toolMessage(reqs[1], "c0").Content, "found it") {
+		t.Fatalf("continuation lacks the result: %d requests", len(reqs))
+	}
+}
+
+// Without a referee, as in production until the referee task merges, a call
+// is the tool error mcp_referee_unavailable and sends nothing.
+func TestMCPCallWithoutRefereeIsAToolError(t *testing.T) {
+	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{noPreflight: true}, `mcp_0_alpha|{"q":"a"}`)
+	wantCodes(t, calls, "mcp_referee_unavailable")
+	if seam.sent() != 0 {
+		t.Fatal("sent")
+	}
+	if n := len(mcpCallsOf(t, h, turn)); n != 0 {
+		t.Fatalf("%d MCP calls journaled, want none", n)
+	}
+}
+
+// A result over tools.max_result_bytes is an error, not truncated.
+func TestMCPCallResultOverTheBoundIsAnError(t *testing.T) {
+	reply := func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+		return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: strings.Repeat("r", 101)}}
+	}
+	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{reply: reply}, `mcp_0_alpha|{"q":"a"}`)
+	wantCodes(t, calls, "mcp_result_too_large")
+	if got := mcpResultText(t, h, calls[0]); strings.Contains(got, "rrrr") || !strings.Contains(got, "tools.max_result_bytes") || !strings.Contains(got, "not truncated") {
+		t.Fatalf("content %q", got)
+	}
+	if seam.sent() != 1 {
+		t.Fatalf("sent %d", seam.sent())
+	}
+	if after := mcpCallsOf(t, h, turn); len(after) != 1 || after[0].State != journal.MCPStateError {
+		t.Fatalf("after: %+v", after)
+	}
+	// Exactly the bound is not over it.
+	reply = func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+		return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: strings.Repeat("r", 100)}}
+	}
+	_, _, _, calls = mcpSolo(t, mcpCallHarness{reply: reply}, `mcp_0_alpha|{"q":"a"}`)
+	wantCodes(t, calls, "")
+}
+
+// mcpHTTPSeam sends each call to a fake server over HTTP under the current
+// revision through the real client, as the daemon would: one POST per call.
+func mcpHTTPSeam(srv *httptest.Server) func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+	var mu sync.Mutex
+	var n int64
+	return func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+		mu.Lock()
+		n++
+		id := n
+		mu.Unlock()
+		cur := &client.CurrentHTTP{URL: srv.URL, Transport: srv.Client().Transport, Info: client.DefaultClientInfo()}
+		return mcp.Call(ctx, client.CurrentHTTPCall(cur, id), req.Tool, req.Args, mcp.CallOptions{})
+	}
+}
+
+// A reply asking for input, a reply deferring to a task and a malformed
+// reply are each a tool error, and nothing further is sent: the server sees
+// one tools/call and no other request.
+func TestMCPCallUnusableRepliesSendNothingFurther(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply mcptest.Reply
+		code  string
+	}{
+		"input":     {mcptest.InputRequired(), "mcp_input_required"},
+		"task":      {mcptest.Task(), "mcp_task_deferred"},
+		"malformed": {mcptest.Reply{Body: []byte(`{"jsonrpc":"2.0","id":1,"result":`)}, "mcp_malformed_reply"},
+		"duplicate": {mcptest.Reply{Body: []byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[],"content":[]}}`)}, "mcp_malformed_reply"},
+		"error":     {mcptest.ErrorReply(mcptest.CodeInvalidParams, "no"), "mcp_protocol_error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("alpha", "a")}, Calls: map[string][]mcptest.Reply{"alpha": {tc.reply}}})
+			srv := fs.HTTP(t)
+			h, seam, turn, calls := mcpSolo(t, mcpCallHarness{reply: mcpHTTPSeam(srv)}, `mcp_0_alpha|{"q":"a"}`)
+			wantCodes(t, calls, tc.code)
+			if seam.sent() != 1 || fs.Count("tools/call") != 1 || len(fs.Methods()) != 1 {
+				t.Fatalf("sent %d, server saw %v, want one tools/call and nothing else", seam.sent(), fs.Methods())
+			}
+			if after := mcpCallsOf(t, h, turn); len(after) != 1 || after[0].State != journal.MCPStateError {
+				t.Fatalf("after: %+v", after)
+			}
+			if got := mcpResultText(t, h, calls[0]); strings.Contains(got, "task-1") || len(got) > 400 {
+				t.Fatalf("content %q carries the task or is unbounded", got)
+			}
+		})
+	}
+}
+
+// A server-marked error is rendered under its line and is a tool error.
+func TestMCPCallServerErrorIsAToolError(t *testing.T) {
+	fs := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("alpha", "a")}, Calls: map[string][]mcptest.Reply{"alpha": {
+		{Result: map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": "nope"}}}},
+	}}})
+	h, _, _, calls := mcpSolo(t, mcpCallHarness{reply: mcpHTTPSeam(fs.HTTP(t))}, `mcp_0_alpha|{"q":"a"}`)
+	wantCodes(t, calls, "mcp_server_error")
+	if got := mcpResultText(t, h, calls[0]); got != mcp.ErrorLine+"\nnope" {
+		t.Fatalf("content %q", got)
+	}
+}
+
+// A timed-out call is a tool error and is not sent again: the server sees
+// one tools/call.
+func TestMCPCallTimedOutIsNotSentAgain(t *testing.T) {
+	fs := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("alpha", "a")}, Calls: map[string][]mcptest.Reply{"alpha": {{Delay: 5 * time.Second}}}})
+	srv := fs.HTTP(t)
+	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{reply: mcpHTTPSeam(srv)}, `mcp_0_alpha|{"q":"a"}`, `mcp_0_alpha|{"q":"b"}`)
+	wantCodes(t, calls, "mcp_timeout", "mcp_timeout")
+	if seam.sent() != 2 || fs.Count("tools/call") != 2 {
+		t.Fatalf("sent %d, server saw %d tools/call, want one per call and no retry", seam.sent(), fs.Count("tools/call"))
+	}
+	if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, "not sent again") {
+		t.Fatalf("content %q", got)
+	}
+	after := mcpCallsOf(t, h, turn)
+	if len(after) != 2 || after[0].State != journal.MCPStateError || after[1].State != journal.MCPStateError {
+		t.Fatalf("after: %+v", after)
+	}
+}
+
+// A call the seam could not send is journaled abandoned with its cause.
+func TestMCPCallNotSentIsAbandoned(t *testing.T) {
+	reply := func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+		return mcp.CallReply{Kind: mcp.CallNotSent, Err: errors.New("token refresh failed")}
+	}
+	h, _, turn, calls := mcpSolo(t, mcpCallHarness{reply: reply}, `mcp_0_alpha|{"q":"a"}`)
+	wantCodes(t, calls, "mcp_not_sent")
+	after := mcpCallsOf(t, h, turn)
+	if len(after) != 1 || after[0].State != journal.MCPStateAbandoned || after[0].Cause != "not_sent" {
+		t.Fatalf("after: %+v", after)
+	}
+}
+
+// Credential values never reach the journal or the model, in a result or in
+// a reason that quotes one.
+func TestMCPCallResultIsScrubbed(t *testing.T) {
+	scrub := mcp.NewScrubList()
+	scrub.Add("s3cr3t-value")
+	reply := func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+		return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: "token s3cr3t-value here"}}
+	}
+	h, _, turn, calls := mcpSolo(t, mcpCallHarness{reply: reply, scrub: scrub}, `mcp_0_alpha|{"q":"a"}`)
+	if got := mcpResultText(t, h, calls[0]); strings.Contains(got, "s3cr3t") || !strings.Contains(got, "token ") {
+		t.Fatalf("result %q", got)
+	}
+	after := mcpCallsOf(t, h, turn)
+	body, err := h.Store.Content(after[0].ResultSHA256)
+	if err != nil || strings.Contains(string(body), "s3cr3t") {
+		t.Fatalf("journaled body %q, %v", body, err)
+	}
+	reply = func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+		return mcp.CallReply{Kind: mcp.CallTransport, Sent: true, Err: errors.New("connection reset by s3cr3t-value")}
+	}
+	h, _, _, calls = mcpSolo(t, mcpCallHarness{reply: reply, scrub: scrub}, `mcp_0_alpha|{"q":"a"}`)
+	wantCodes(t, calls, "mcp_transport_error")
+	if got := mcpResultText(t, h, calls[0]); strings.Contains(got, "s3cr3t") {
+		t.Fatalf("reason %q", got)
+	}
+}
+
+// mcpLegacySeam sends each call through a legacy HTTP session held per
+// owner, opened by the real client's handshake, as the daemon would: a
+// session is never shared with or resumed for another owner.
+func mcpLegacySeam(t *testing.T, srv *httptest.Server) func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+	var mu sync.Mutex
+	sessions := map[string]*client.LegacyHTTP{}
+	t.Cleanup(func() {
+		for _, s := range sessions {
+			s.Close(context.Background())
+		}
+	})
+	return func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+		mu.Lock()
+		defer mu.Unlock()
+		sess := sessions[req.Owner]
+		if sess == nil {
+			var err error
+			sess, err = client.OpenLegacyHTTP(ctx, client.LegacyHTTPConfig{URL: srv.URL, Transport: srv.Client().Transport, Info: client.DefaultClientInfo()})
+			if err != nil {
+				return mcp.CallReply{Kind: mcp.CallNotSent, Err: err}
+			}
+			sessions[req.Owner] = sess
+		}
+		return mcp.Call(ctx, client.LegacyHTTPCall(sess), req.Tool, req.Args, mcp.CallOptions{})
+	}
+}
+
+// Under the legacy revision a remote session belongs to one participant for
+// one turn: the author and a reviewer calling the same server in one turn
+// each own a session, so the server sees two handshakes, and the owner of
+// one participant's two calls is the same.
+func TestMCPLegacyRemoteSessionIsNeverSharedByTwoParticipants(t *testing.T) {
+	fs := mcptest.New(mcptest.Config{Revisions: []string{mcptest.Legacy}, SessionID: "sess", Tools: []json.RawMessage{mcptest.NewTool("alpha", "a")}})
+	srv := fs.HTTP(t)
+	c := mcpCallHarness{
+		revision: mcptest.Legacy,
+		reply:    mcpLegacySeam(t, srv),
+		scripts: map[string][]fake.Step{
+			"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`), call("a2", "mcp_0_alpha", `{"q":"b"}`)), enginetest.Reply(authorText)},
+			"reviewer": {toolStepWith(call("r1", "mcp_0_alpha", `{"q":"c"}`)), approveStep()},
+		},
+	}
+	h, seam := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+
+	if seam.sent() != 3 || fs.Count("tools/call") != 3 {
+		t.Fatalf("sent %d, server saw %d tools/call", seam.sent(), fs.Count("tools/call"))
+	}
+	if fs.Count("initialize") != 2 {
+		t.Fatalf("server saw %d handshakes, want one per participant", fs.Count("initialize"))
+	}
+	owners := map[string]map[string]bool{}
+	for _, req := range seam.calls {
+		if req.Revision != mcptest.Legacy || req.TurnID != turn {
+			t.Fatalf("request %+v", req)
+		}
+		if owners[req.Participant] == nil {
+			owners[req.Participant] = map[string]bool{}
+		}
+		owners[req.Participant][req.Owner] = true
+	}
+	if len(owners["author"]) != 1 || len(owners["reviewer"]) != 1 {
+		t.Fatalf("owners %v, want one per participant", owners)
+	}
+	for o := range owners["author"] {
+		if owners["reviewer"][o] {
+			t.Fatalf("author and reviewer share the owner %q", o)
+		}
+	}
+	recorded := mcpCallsOf(t, h, turn)
+	if len(recorded) != 3 {
+		t.Fatalf("%d MCP calls journaled", len(recorded))
+	}
+	by := map[string]int{}
+	for _, r := range recorded {
+		by[r.Participant]++
+		if r.Revision != mcptest.Legacy || r.State != journal.MCPStateResult {
+			t.Fatalf("recorded %+v", r)
+		}
+	}
+	if by["author"] != 2 || by["reviewer"] != 1 {
+		t.Fatalf("by participant: %v", by)
+	}
+}
+
+// A reviewer's calls are bounded by mcp.max_reviewer_calls for the round, and
+// the refusal names that rule, not the author's.
+func TestMCPReviewerCallBound(t *testing.T) {
+	c := mcpCallHarness{scripts: map[string][]fake.Step{
+		"author":   {enginetest.Reply(authorText)},
+		"reviewer": {toolStepWith(call("r1", "mcp_0_alpha", `{"q":"a"}`), call("r2", "mcp_0_alpha", `{"q":"b"}`)), approveStep()},
+	}}
+	h, seam := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	calls, err := h.Store.ToolCallsByTurn(reply.TurnID, "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCodes(t, calls, "", "mcp_call_limit")
+	if got := mcpResultText(t, h, calls[1]); !strings.Contains(got, "(mcp.max_reviewer_calls)") {
+		t.Fatalf("call bound reason %q, want it to name mcp.max_reviewer_calls", got)
+	}
+	if seam.sent() != 1 {
+		t.Fatalf("sent %d", seam.sent())
+	}
+}
+
+// mcpEffectRoster is mcpCallRoster with alpha classed "effect", which the
+// roster allows only in a review preset and only to the author.
+const mcpEffectRoster = `
+[mcp]
+max_argument_bytes = 64
+max_calls = 4
+max_reviewer_calls = 1
+
+[mcp.docs]
+transport = "http"
+url = "https://mcp.example.com/mcp"
+timeout_s = 1
+[mcp.docs.tools]
+alpha = "effect"
+fanout = "read"
+loose = "read"
+
+[presets.mcpreview]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:docs"]
+
+[tools]
+max_result_bytes = 100
+`
+
+// An effect tool is staged, never sent during the turn (v9 delta, section
+// 5). This task wires only the read call path: a call by the author to a tool
+// the operator classed "effect" reaches neither the referee nor the MCP Call
+// seam, is a tool error naming the rule, journals no MCP call, and the turn
+// goes on.
+func TestMCPEffectToolIsNotDispatchedDuringTheTurn(t *testing.T) {
+	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
+		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`), call("a2", "mcp_1_fanout", `{"v":[1]}`)), enginetest.Reply(authorText)},
+		"reviewer": {approveStep()},
+	}}
+	h, seam := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+
+	calls, err := h.Store.ToolCallsByTurn(turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCodes(t, calls, "mcp_effect_unavailable", "")
+	if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, "effect tool") || !strings.Contains(got, "not run during the turn") {
+		t.Fatalf("result %q", got)
+	}
+	var sent int
+	for _, req := range seam.calls {
+		if req.Tool == "alpha" {
+			sent++
+		}
+	}
+	if sent != 0 {
+		t.Fatalf("effect tool was sent %d times during the turn", sent)
+	}
+	if seam.sent() != 1 || seam.preflight != 1 {
+		t.Fatalf("sent %d, preflight %d, want 1 each: only the read call reaches the referee and the seam", seam.sent(), seam.preflight)
+	}
+	for _, r := range mcpCallsOf(t, h, turn) {
+		if r.Tool == "alpha" {
+			t.Fatalf("effect tool journaled as an MCP call: %+v", r)
+		}
+	}
+}
