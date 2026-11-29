@@ -31,7 +31,7 @@ import (
 //	Referee     deny, timeout, adapter error, malformed, cut-off, wrong status engine.TestCommandRefereeDenies
 //	Referee     ... each yields a tool error to the caller and runs nothing    engine.TestBashRefereeDenyYieldsToolErrorAndRunsNothing
 //	Referee     a late referee allow runs nothing                              engine.TestCommandRefereeLateAllowRunsNothing
-//	Referee     a referee attempt's deadline passing yields a deny (timeout)   engine.TestCommandRefereeDenies
+//	Referee     a referee attempt's deadline passing yields a deny (timeout)   engine.TestBashRefereeAttemptDeadlinePassingDenies
 //	Lifecycle   cancelled turn terminates the command, abandoned, no result    engine.TestBashCancelTerminatesRunningCommand
 //	Lifecycle   the turn deadline does the same                                engine.TestBashTurnDeadlineTerminatesRunningCommand
 //	Lifecycle   calling attempt's deadline does not terminate the command      engine.TestBashAttemptDeadlineDoesNotTerminateCommand
@@ -65,6 +65,7 @@ var v7EngineClauses = []string{
 	"engine.TestCommandRefereeReservationFailureEndsBudgetTurn",
 	"engine.TestCommandRefereeDenies",
 	"engine.TestBashRefereeDenyYieldsToolErrorAndRunsNothing",
+	"engine.TestBashRefereeAttemptDeadlinePassingDenies",
 	"engine.TestCommandRefereeLateAllowRunsNothing",
 	"engine.TestBashCancelTerminatesRunningCommand",
 	"engine.TestBashTurnDeadlineTerminatesRunningCommand",

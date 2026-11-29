@@ -18,6 +18,7 @@ import (
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 const commandAllow = "allow the command reads files"
@@ -404,14 +405,15 @@ func TestBashRefereeDenyYieldsToolErrorAndRunsNothing(t *testing.T) {
 	cases := []struct {
 		name string
 		step fake.Step
+		held bool
 	}{
-		{"deny", enginetest.Reply("deny not related")},
-		{"refusal", refused},
-		{"malformed", enginetest.Reply("maybe")},
-		{"cut off", cutOff},
-		{"calls under another status", wrongStatus},
-		{"timeout", timedOut},
-		{"adapter error", fake.Step{Kind: fake.StepKindError, Err: errors.New("broke")}},
+		{"deny", enginetest.Reply("deny not related"), false},
+		{"refusal", refused, false},
+		{"malformed", enginetest.Reply("maybe"), false},
+		{"cut off", cutOff, false},
+		{"calls under another status", wrongStatus, false},
+		{"timeout", timedOut, true},
+		{"adapter error", fake.Step{Kind: fake.StepKindError, Err: errors.New("broke")}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -422,6 +424,7 @@ func TestBashRefereeDenyYieldsToolErrorAndRunsNothing(t *testing.T) {
 				return err == nil && len(cs) == 1 && cs[0].Result != nil
 			})
 			wantCalls(t, toolCalls(t, run.h, run.turn), [2]string{journal.ToolCallError, "referee_denied"})
+			assertRefusalDelivered(t, run, c.held)
 			if got := len(run.be.seen()); got != 0 {
 				t.Fatalf("%d commands started, want none", got)
 			}
@@ -430,5 +433,57 @@ func TestBashRefereeDenyYieldsToolErrorAndRunsNothing(t *testing.T) {
 				t.Fatalf("decisions %+v, err %v", ds, err)
 			}
 		})
+	}
+}
+
+// assertRefusalDelivered waits for the author's continuation after the denied
+// call and checks that its tool message carries the refused-command result.
+func assertRefusalDelivered(t *testing.T, run *bashRun, held bool) {
+	t.Helper()
+	delivered := func() bool {
+		for _, r := range requestsOf(run.h, "author") {
+			for _, m := range r.Messages {
+				if m.Role == "tool" && m.ToolCallID == "b0" && strings.Contains(m.Content, "the command was refused") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if held {
+		// A timeout or an adapter error leaves an uncertain-capacity hold on
+		// the pool, which keeps the continuation back until it is released.
+		waitFor(t, "the hold's release", func() bool {
+			_, err := run.h.Engine.Release(wire.ReleaseRequest{Pool: "default", Reason: "test"})
+			return err == nil
+		})
+	}
+	defer func() {
+		if t.Failed() {
+			for i, r := range requestsOf(run.h, "author") {
+				t.Logf("request %d: %d messages", i, len(r.Messages))
+			}
+		}
+	}()
+	waitFor(t, "the refused-command result in a request to the author", delivered)
+}
+
+// A referee attempt whose real deadline passes while it hangs is a timeout
+// deny: the caller gets the tool error and nothing starts.
+func TestBashRefereeAttemptDeadlinePassingDenies(t *testing.T) {
+	step := fake.Step{Kind: fake.StepKindHang}
+	run := startBashScripts(t, []string{"echo hi"}, []sandbox.FakeScript{{}}, "\n[presets.exec.deadlines]\nattempt = \"1s\"\n", nil, &step)
+	waitFor(t, "the call's result", func() bool {
+		cs, err := run.h.Store.ToolCallsByTurn(run.turn, "author")
+		return err == nil && len(cs) == 1 && cs[0].Result != nil
+	})
+	wantCalls(t, toolCalls(t, run.h, run.turn), [2]string{journal.ToolCallError, "referee_denied"})
+	assertRefusalDelivered(t, run, true)
+	ds, err := run.h.Store.RefereeDecisionsByTurn(run.turn)
+	if err != nil || len(ds) != 1 || ds[0].Decision != journal.RefereeDeny || ds[0].Cause != journal.RefereeCauseTimeout {
+		t.Fatalf("decisions %+v, err %v: want a timeout deny", ds, err)
+	}
+	if got := len(run.be.seen()); got != 0 {
+		t.Fatalf("%d commands started, want none", got)
 	}
 }
