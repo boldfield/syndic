@@ -875,13 +875,14 @@ func TestMCPCallPresendChecksRefuseBeforeTheReferee(t *testing.T) {
 		`mcp_0_alpha|{"q":"see `+mcpPresendSecret+`"}`,
 		`mcp_0_alpha|{"q":"`+b64+`"}`,
 		`mcp_0_alpha|{"q":"`+mcpPresendSecret[:12]+`","r":"`+mcpPresendSecret[12:]+`"}`,
+		`mcp_0_alpha|{"q":"a","`+mcpPresendSecret+`":1}`,
 		`mcp_0_alpha|{"q":"fine"}`,
 	)
-	wantCodes(t, calls, "mcp_refused", "mcp_refused", "mcp_refused", "mcp_refused", "")
+	wantCodes(t, calls, "mcp_refused", "mcp_refused", "mcp_refused", "mcp_refused", "mcp_refused", "")
 	if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, "mcp_shape") {
 		t.Fatalf("shape reason %q", got)
 	}
-	for _, c := range calls[1:4] {
+	for _, c := range calls[1:5] {
 		if got := mcpResultText(t, h, c); !strings.Contains(got, "mcp_canary") || strings.Contains(got, mcpPresendSecret[:16]) {
 			t.Fatalf("canary reason %q", got)
 		}
@@ -908,5 +909,33 @@ func TestMCPCallFileEgressSkipsThePresendChecks(t *testing.T) {
 		if w.ID == "author" && (len(w.MCPFileEgress) != 1 || w.MCPFileEgress[0] != "docs") {
 			t.Fatalf("author MCPFileEgress = %v, want [docs]", w.MCPFileEgress)
 		}
+	}
+}
+
+// Bytes the model read with a file tool are in the turn's corpus: a later MCP
+// call carrying 16 of them is refused before the referee.
+func TestMCPCallPresendRefusesBytesOfAFileRead(t *testing.T) {
+	c := mcpCallHarness{roster: mcpPresendRoster + strings.Replace(mcpCallRoster[strings.Index(mcpCallRoster, "[presets.mcpsolo]"):], `tools = ["mcp:docs"]`, `tools = ["read", "mcp:docs"]`, 1)}
+	// The read call is not an MCP call, so only the MCP call reaches the referee.
+	c.referee = []fake.Step{allowReply()}
+	tcs := []transport.ToolCall{
+		call("c0", "read_file", `{"path":"secret.txt"}`),
+		call("c1", "mcp_0_alpha", `{"q":"`+mcpPresendSecret[:20]+`"}`),
+	}
+	c.scripts = map[string][]fake.Step{"author": {toolStepWith(tcs...), enginetest.Reply(authorText)}}
+	h, seam := c.start(t)
+	dir := workspaceDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte(mcpPresendSecret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpsolo", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	calls := toolCalls(t, h, reply.TurnID)
+	wantCodes(t, calls, "", "mcp_refused")
+	if seam.preflight != 0 || seam.sent() != 0 {
+		t.Fatalf("preflight %d, sent %d, want none", seam.preflight, seam.sent())
 	}
 }

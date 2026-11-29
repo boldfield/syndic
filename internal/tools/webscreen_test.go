@@ -417,6 +417,8 @@ func TestCheckMCPArgumentsCanary(t *testing.T) {
 		"hex":             `{"q":"` + hx + `"}`,
 		"percent":         `{"q":"` + strings.ReplaceAll(piece, " ", "%20") + `"}`,
 		"nested decoding": `{"q":"` + nested + `"}`,
+		"base64 in prose": `{"q":"data: ` + b64 + ` end"}`,
+		"hex in prose":    `{"q":"dump ` + hx + `, thanks"}`,
 		"split values":    `{"a":"` + piece[:9] + `","b":["` + piece[9:] + `"]}`,
 	}
 	for name, args := range cases {

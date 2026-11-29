@@ -170,14 +170,13 @@ func (e *Engine) mcpPresendCheck(t *openTurn, cfg config.MCPServer, canon []byte
 	if cfg.FileEgress {
 		return tools.Verdict{Allowed: true}
 	}
-	var set tools.CanarySet
-	if t.screener != nil {
-		set = t.screener.CanarySet()
-	}
 	e.mu.Lock()
 	maxString := e.mcpMaxStringBytes()
 	e.mu.Unlock()
-	return tools.CheckMCPArguments(canon, set, maxString)
+	if t.screener == nil {
+		return tools.CheckMCPArguments(canon, nil, maxString)
+	}
+	return t.screener.CheckMCPArguments(canon, maxString)
 }
 
 // mcpCanonicalArguments returns the canonical form of a call's arguments: the
