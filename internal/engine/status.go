@@ -3,6 +3,8 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -69,6 +71,7 @@ func (e *Engine) Status() (wire.StatusReply, error) {
 	}
 
 	reply.ProbeSubjects = e.probeSubjects()
+	reply.Exec = e.execStatus()
 
 	names := make([]string, 0, len(poolNames))
 	for name := range poolNames {
@@ -356,4 +359,39 @@ func presetNames(r *config.Roster) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// execStatus is the participants reply's account of exec (v7 delta, section 4,
+// "What this does not do"; section 3, "The opt-out"). e.mu is held.
+func (e *Engine) execStatus() *wire.ExecStatus {
+	off := e.execRunOff()
+	st := &wire.ExecStatus{Offered: off == "", OffReason: off}
+	if e.execState != nil {
+		if e.execState.backend != nil {
+			st.Backend = e.execState.backend.Name()
+		}
+		if e.execState.none {
+			st.OptOut = manifest.SandboxNoneNotice
+		}
+	}
+	holders := map[string]bool{}
+	lists := map[string][]string{}
+	for _, preset := range e.roster.Presets {
+		list := e.roster.EffectiveNetworkAllow(preset)
+		for _, id := range preset.ExecParticipants() {
+			holders[id] = true
+			for _, h := range list {
+				if !slices.Contains(lists[id], h) {
+					lists[id] = append(lists[id], h)
+				}
+			}
+		}
+	}
+	st.Participants = slices.Sorted(maps.Keys(holders))
+	for _, id := range st.Participants {
+		if len(lists[id]) > 0 {
+			st.Exposed = append(st.Exposed, wire.ExecExposure{Participant: id, NetworkAllow: lists[id]})
+		}
+	}
+	return st
 }

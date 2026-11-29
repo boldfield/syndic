@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -150,5 +151,75 @@ func TestRunManifestHasNoSandboxWithoutExec(t *testing.T) {
 	}
 	if _, ok := top["exec_sandbox"]; ok {
 		t.Fatalf("exec_sandbox without any preset granting exec: %s", top["exec_sandbox"])
+	}
+}
+
+// The participants reply names every participant holding exec under a
+// non-empty network list as exposed, with the list (v7 delta, section 4).
+func TestStatusNamesExposedParticipantsAndList(t *testing.T) {
+	roster := execRoster(`
+[tools.exec]
+network_allow = ["proxy.golang.org"]
+`)
+	h := enginetest.New(t, roster, nil, execOpts(t, passingBackend(allCaps), fakeShell(t, "bash"))...)
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := st.Exec
+	if ex == nil || ex.Backend != "fake" || ex.OptOut != "" {
+		t.Fatalf("exec status = %+v", ex)
+	}
+	if len(ex.Participants) == 0 || len(ex.Exposed) != len(ex.Participants) {
+		t.Fatalf("participants %v, exposed %v", ex.Participants, ex.Exposed)
+	}
+	for i, x := range ex.Exposed {
+		if x.Participant != ex.Participants[i] || !slices.Equal(x.NetworkAllow, []string{"proxy.golang.org"}) {
+			t.Fatalf("exposed[%d] = %+v", i, x)
+		}
+	}
+}
+
+// With an empty list nobody is exposed; under the opt-out the reply carries the
+// line; with no shell the reply says why exec is unoffered.
+func TestStatusExecOptOutAndOffReason(t *testing.T) {
+	h := enginetest.New(t, execRoster(""), nil, execOpts(t, passingBackend(allCaps), fakeShell(t, "bash"))...)
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Exec == nil || len(st.Exec.Exposed) != 0 || len(st.Exec.Participants) == 0 {
+		t.Fatalf("exec status = %+v", st.Exec)
+	}
+
+	roster := refereeRoster(`
+[presets.execreview]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read", "exec"]
+
+[tools.exec]
+sandbox = "none"
+`)
+	h = enginetest.New(t, roster, nil, append(refereeOpts(), enginetest.WithExec(engine.ExecOptions{
+		Shells: []string{fakeShell(t, "bash")},
+	}))...)
+	st, err = h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "exec: sandbox none; filesystem and network confinement are unenforced"
+	if st.Exec == nil || st.Exec.OptOut != line || st.Exec.Backend != "none" {
+		t.Fatalf("exec status = %+v", st.Exec)
+	}
+
+	h = enginetest.New(t, execRoster(""), nil, execOpts(t, passingBackend(allCaps), "/nonexistent/shell")...)
+	st, err = h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Exec == nil || st.Exec.Offered || !strings.HasPrefix(st.Exec.OffReason, "no_shell") {
+		t.Fatalf("exec status = %+v", st.Exec)
 	}
 }
