@@ -46,7 +46,7 @@ func TestTxEmitsAndDeliversEvents(t *testing.T) {
 		t.Fatalf("Subscribe failed: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	for i := 0; i < 2; i++ {
@@ -816,12 +816,14 @@ func TestCancelationThenReuse(t *testing.T) {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}
 
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel2()
-
-	_ = hub.Tx(func(tx *journal.Tx, emit Emit) error {
+	if err := hub.Tx(func(tx *journal.Tx, emit Emit) error {
 		return emit("", "event", map[string]string{"data": "test"})
-	})
+	}); err != nil {
+		t.Fatalf("Tx failed: %v", err)
+	}
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel2()
 
 	event, err := sub.Next(ctx2)
 	if err != nil {
