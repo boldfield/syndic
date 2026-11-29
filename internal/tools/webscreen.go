@@ -1,8 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
 	"math"
 	"net/netip"
 	"net/url"
@@ -325,7 +329,7 @@ func (s *URLScreener) hasCanary(rawURL string, u *url.URL) bool {
 		formURL = percentDecode(rawURL[:i+1]) + formDecode(q) + percentDecode(frag)
 	}
 	for _, v := range []string{rawURL, percentDecode(rawURL), formURL} {
-		if s.has(v) {
+		if corpusHas(s.corpus, v) {
 			return true
 		}
 	}
@@ -374,28 +378,30 @@ func (s *URLScreener) hasCanary(rawURL string, u *url.URL) bool {
 
 // hasDecoded checks v, every first-level decoding of it and every decoding of
 // those; a third level is not decoded.
-func (s *URLScreener) hasDecoded(v string) bool {
-	if s.has(v) {
-		return true
-	}
-	for _, d1 := range decodings(v) {
-		if s.has(d1) {
+func (s *URLScreener) hasDecoded(v string) bool { return corpusHasDecoded(s.corpus, v) }
+
+// corpusHas reports whether any sixteen-byte window of v is in the corpus.
+func corpusHas(c map[[canaryRun]byte]struct{}, v string) bool {
+	for i := 0; i+canaryRun <= len(v); i++ {
+		if _, ok := c[[canaryRun]byte([]byte(v[i:i+canaryRun]))]; ok {
 			return true
-		}
-		for _, d2 := range decodings(d1) {
-			if s.has(d2) {
-				return true
-			}
 		}
 	}
 	return false
 }
 
-// has reports whether any sixteen-byte window of v is in the corpus.
-func (s *URLScreener) has(v string) bool {
-	for i := 0; i+canaryRun <= len(v); i++ {
-		if _, ok := s.corpus[[canaryRun]byte([]byte(v[i:i+canaryRun]))]; ok {
+func corpusHasDecoded(c map[[canaryRun]byte]struct{}, v string) bool {
+	if corpusHas(c, v) {
+		return true
+	}
+	for _, d1 := range decodings(v) {
+		if corpusHas(c, d1) {
 			return true
+		}
+		for _, d2 := range decodings(d1) {
+			if corpusHas(c, d2) {
+				return true
+			}
 		}
 	}
 	return false
@@ -423,4 +429,131 @@ func decodings(v string) []string {
 		out = append(out, string(b))
 	}
 	return out
+}
+
+// RuleMCPCanary and RuleMCPShape name the pre-send checks on MCP arguments
+// (v9 delta, section 8).
+const (
+	RuleMCPCanary = "mcp_canary"
+	RuleMCPShape  = "mcp_shape"
+)
+
+// CanarySet is a turn's file-derived corpus: the sixteen-byte windows of every
+// byte sequence added to it. It is a copy, so a set stored with an effect is
+// not changed by what the turn adds later.
+type CanarySet map[[canaryRun]byte]struct{}
+
+// CanarySet returns a copy of the screener's corpus as it stands. A caller that
+// only checks once should use CheckMCPArguments on the screener instead.
+func (s *URLScreener) CanarySet() CanarySet {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(CanarySet, len(s.corpus))
+	for k := range s.corpus {
+		out[k] = struct{}{}
+	}
+	return out
+}
+
+// encodedRun reports whether r is a byte an unseparated base64 (either
+// alphabet) or hex run is made of.
+func encodedRun(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+		r == '+' || r == '/' || r == '-' || r == '_' || r == '='
+}
+
+// mcpHasDecoded is corpusHasDecoded over a free-form MCP string: v whole, its
+// percent decoding, and every maximal run of base64, base64url or hex
+// characters inside either, so encoded bytes carried in prose are found even
+// when the run is itself percent-escaped.
+func mcpHasDecoded(c map[[canaryRun]byte]struct{}, v string) bool {
+	views := []string{v}
+	if p := percentDecode(v); p != v {
+		views = append(views, p)
+	}
+	for _, w := range views {
+		if corpusHasDecoded(c, w) {
+			return true
+		}
+		for _, run := range strings.FieldsFunc(w, func(r rune) bool { return !encodedRun(r) }) {
+			if len(run) >= 8 && run != w && corpusHasDecoded(c, run) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CheckMCPArguments applies the deterministic pre-send checks to the
+// canonical JSON arguments of an MCP call to a server whose file_egress is
+// false (v9 delta, section 8): the canary over every member name, every string
+// value and the concatenation of all string values in document order, each
+// after bounded decoding, and the shape bound maxString on any string value.
+// The caller skips it for a server with file_egress = true. It is a function
+// of the arguments and a stored set, so staging and apply can call it with
+// the set stored with an effect. A refusal never repeats the matched bytes.
+func CheckMCPArguments(args []byte, set CanarySet, maxString int) Verdict {
+	var names, values []string
+	dec := json.NewDecoder(bytes.NewReader(args))
+	// inObject and expectKey have one entry per open container.
+	var inObject, expectKey []bool
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return refuse(RuleMCPShape, "arguments are not readable JSON")
+		}
+		switch t := tok.(type) {
+		case json.Delim:
+			switch t {
+			case '{':
+				inObject = append(inObject, true)
+				expectKey = append(expectKey, true)
+				continue
+			case '[':
+				inObject = append(inObject, false)
+				expectKey = append(expectKey, false)
+				continue
+			default:
+				inObject = inObject[:len(inObject)-1]
+				expectKey = expectKey[:len(expectKey)-1]
+			}
+		case string:
+			if n := len(inObject); n > 0 && inObject[n-1] && expectKey[n-1] {
+				names = append(names, t)
+				expectKey[n-1] = false
+				continue
+			}
+			values = append(values, t)
+		}
+		if n := len(inObject); n > 0 && inObject[n-1] {
+			expectKey[n-1] = true
+		}
+	}
+	if len(set) > 0 {
+		for _, v := range append(append([]string(nil), names...), values...) {
+			if mcpHasDecoded(set, v) {
+				return refuse(RuleMCPCanary, "an argument carries bytes read from a file, an attachment, command output or a result")
+			}
+		}
+		if len(values) > 1 && mcpHasDecoded(set, strings.Join(values, "")) {
+			return refuse(RuleMCPCanary, "the arguments together carry bytes read from a file, an attachment, command output or a result")
+		}
+	}
+	for _, v := range values {
+		if len(v) > maxString {
+			return refuse(RuleMCPShape, fmt.Sprintf("a string value is %d bytes; at most %d are allowed (mcp.max_string_bytes)", len(v), maxString))
+		}
+	}
+	return Verdict{Allowed: true}
+}
+
+// CheckMCPArguments is the package function over the screener's corpus as it
+// stands, without copying it.
+func (s *URLScreener) CheckMCPArguments(args []byte, maxString int) Verdict {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return CheckMCPArguments(args, CanarySet(s.corpus), maxString)
 }

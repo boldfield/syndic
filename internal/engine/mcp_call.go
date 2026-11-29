@@ -27,8 +27,8 @@ import (
 // scrubbed and bounded. Nothing here sends a call twice: not after a timeout,
 // a dropped connection, a malformed reply or a reply the engine cannot use.
 //
-// The pre-send checks (step 2) are another task's; MCPOptions.Preflight stands
-// in for them. Step 3 is v5's referee: a deny, a timeout, an adapter error and
+// The pre-send checks (step 2) are mcpPresendCheck; MCPOptions.Preflight runs
+// after them. Step 3 is v5's referee: a deny, a timeout, an adapter error and
 // a malformed reply each end the call with a tool error and send nothing, and
 // a late allow authorizes nothing.
 
@@ -68,6 +68,7 @@ const (
 	mcpDefaultMaxCalls         = 20
 	mcpDefaultMaxReviewerCalls = 10
 	mcpDefaultMaxArgBytes      = 16384
+	mcpDefaultMaxStringBytes   = 2048
 )
 
 // mcpOwnerRun is the owner of a session or instance every participant shares:
@@ -152,6 +153,30 @@ func (e *Engine) mcpMaxArgumentBytes() int {
 		return *e.roster.MCP.MaxArgumentBytes
 	}
 	return mcpDefaultMaxArgBytes
+}
+
+// mcpMaxStringBytes is mcp.max_string_bytes. e.mu is held.
+func (e *Engine) mcpMaxStringBytes() int {
+	if e.roster != nil && e.roster.MCP != nil && e.roster.MCP.MaxStringBytes != nil {
+		return *e.roster.MCP.MaxStringBytes
+	}
+	return mcpDefaultMaxStringBytes
+}
+
+// mcpPresendCheck is the canary and shape check (v9 delta, section 8) on the
+// canonical arguments of a call to the server cfg, against the turn's canary
+// set as it stands. It allows every call to a server with file_egress = true.
+func (e *Engine) mcpPresendCheck(t *openTurn, cfg config.MCPServer, canon []byte) tools.Verdict {
+	if cfg.FileEgress {
+		return tools.Verdict{Allowed: true}
+	}
+	e.mu.Lock()
+	maxString := e.mcpMaxStringBytes()
+	e.mu.Unlock()
+	if t.screener == nil {
+		return tools.CheckMCPArguments(canon, nil, maxString)
+	}
+	return t.screener.CheckMCPArguments(canon, maxString)
 }
 
 // mcpCanonicalArguments returns the canonical form of a call's arguments: the
@@ -287,7 +312,12 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		ctx, cancel := e.execContext(t)
 		defer cancel()
 
-		// Step 2 is another task's; Preflight stands in for it.
+		// Step 2: the pre-send checks. With file_egress = true the operator has
+		// accepted the server as a destination for file content and both are
+		// skipped. Preflight runs after them.
+		if v := e.mcpPresendCheck(t, cfg, canon); !v.Allowed {
+			return e.mcpToolError(call, mcpErrRefused, "the call was refused by the %s check: %s", v.Rule, v.Reason)
+		}
 		if e.mcp.Preflight != nil {
 			if err := e.mcp.Preflight(ctx, req); err != nil {
 				return e.mcpToolError(call, mcpErrRefused, "the call was refused: %v", err)

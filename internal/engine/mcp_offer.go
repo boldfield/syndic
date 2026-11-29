@@ -621,3 +621,22 @@ func (e *Engine) mcpOffFor(id string) []wire.MCPOff {
 	}
 	return out
 }
+
+// mcpFileEgressFor is the servers with file_egress = true that participant id
+// holds a tool of under any preset, sorted, for the participants reply.
+// e.mu is held.
+func (e *Engine) mcpFileEgressFor(id string) []string {
+	if e.roster == nil || e.roster.MCP == nil {
+		return nil
+	}
+	var out []string
+	for _, p := range e.roster.Presets {
+		for _, r := range mcpGrantsOf(e.roster, mcpRoleSets(p, id)) {
+			if e.roster.MCP.Servers[r.Server].FileEgress && !slices.Contains(out, r.Server) {
+				out = append(out, r.Server)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
