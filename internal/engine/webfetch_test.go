@@ -30,7 +30,7 @@ func fetchCall(id, url string) transport.ToolCall {
 }
 
 // newFetchHarness is newSearchHarness with the public host served by handler.
-func newFetchHarness(t *testing.T, roster string, scripts map[string][]fake.Step, handler http.HandlerFunc) *searchHarness {
+func newFetchHarness(t *testing.T, roster string, scripts map[string][]fake.Step, handler http.HandlerFunc, extra ...enginetest.Option) *searchHarness {
 	t.Helper()
 	sh := &searchHarness{secrets: &recordingSecrets{}}
 	ts := httptest.NewTLSServer(handler)
@@ -42,6 +42,7 @@ func newFetchHarness(t *testing.T, roster string, scripts map[string][]fake.Step
 		enginetest.WithModelToolCalls("lan", "refmodel", transport.TriYes),
 		enginetest.WithSearchNetwork(sh.net.network()),
 		enginetest.WithSecrets(sh.secrets))
+	opts = append(opts, extra...)
 	sh.Harness = enginetest.New(t, roster, scripts, opts...)
 	sh.net.h = sh.Harness
 	return sh

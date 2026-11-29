@@ -62,6 +62,9 @@ const (
 	// history document's input fields are the user's own words and must not be
 	// passed in.
 	RouteHistory
+	// RouteCommandOutput is the output of a command a participant ran, in
+	// the kept raw bytes or the rendered text.
+	RouteCommandOutput
 )
 
 // Verdict is the outcome of screening one URL. A refusal names the rule and a
