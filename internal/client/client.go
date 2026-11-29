@@ -430,6 +430,20 @@ func (c *Client) Reviews(ctx context.Context, turnID string, cursor *string, lim
 	return &reply, nil
 }
 
+// Deliberation returns one page of a deliberate turn's proposals, critiques
+// and dispositions.
+func (c *Client) Deliberation(ctx context.Context, turnID string, cursor *string, limit *int) (*wire.DeliberationReply, error) {
+	var reply wire.DeliberationReply
+	body, err := c.doRequest(ctx, wire.RequestDeliberation, wire.DeliberationRequest{TurnID: turnID, Cursor: cursor, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return nil, fmt.Errorf("unmarshal deliberation reply: %w", err)
+	}
+	return &reply, nil
+}
+
 // SubmitToConversation resolves prefix, any unique prefix of a conversation
 // id, and submits req to the conversation it names. An unknown or ambiguous
 // prefix is returned before anything is sent: no submit frame is written. A

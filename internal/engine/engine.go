@@ -252,6 +252,11 @@ type Engine struct {
 	// further is written. It is set before any request.
 	crashHook func() bool
 
+	// effectCrashHook lets tests stop an apply at a crash point of the effect
+	// phase: when it returns true the apply returns errEffectCrash and
+	// nothing further is written or sent. It is set before any request.
+	effectCrashHook func(point string) bool
+
 	// mu owns everything below.
 	mu           sync.Mutex
 	started      bool
@@ -539,7 +544,15 @@ func (e *Engine) Start() error {
 		}
 
 		// A command that was running is abandoned and never rerun.
-		return recoverExecCallsIn(tx)
+		if err := recoverExecCallsIn(tx); err != nil {
+			return err
+		}
+		// An effect found dispatching with no outcome is uncertain and its
+		// set stopped; recovery sends nothing.
+		if _, err := tx.RecoverDispatchingEffects(); err != nil {
+			return fmt.Errorf("recover dispatching effects: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("engine: recovery: %w", err)

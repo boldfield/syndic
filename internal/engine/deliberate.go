@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -34,7 +35,7 @@ func (e *Engine) startProposals(t *openTurn) {
 		if err := tx.SetDeliberationPhase(t.id, journal.PhasePropose); err != nil {
 			return err
 		}
-		return tx.EmitDeliberationEvent(t.id, journal.EventProposalsDispatched)
+		return emit(t.id, journal.EventProposalsDispatched, map[string]any{"turn_id": t.id})
 	})
 	if err != nil {
 		e.finishLocked(t, StateIncomplete, reasonProposalFailed+t.proposers[0]+":error")
@@ -55,7 +56,7 @@ func (e *Engine) startProposals(t *openTurn) {
 // own goroutine. It runs with e.mu held and the pool slot taken.
 func (e *Engine) startProposer(t *openTurn, i int) {
 	id := t.proposers[i]
-	req, err := e.dispatchProposer(t, id)
+	req, err := e.dispatchProposer(t, id, nil)
 	if err != nil {
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
@@ -68,24 +69,142 @@ func (e *Engine) startProposer(t *openTurn, i int) {
 	go e.runProposer(t, i, req)
 }
 
+// startProposerStep begins the proposer's attempt that follows an executed
+// lookup step and calls the adapter on its own goroutine. It runs with e.mu
+// held and the pool slot taken.
+func (e *Engine) startProposerStep(t *openTurn, i int, step *reviewerStep) {
+	id := t.proposers[i]
+	req, err := e.dispatchProposer(t, id, step)
+	if err != nil {
+		if r, ok := asRefusal(err); ok {
+			e.finishBudget(t, r)
+		} else {
+			e.finishLocked(t, StateIncomplete, reasonProposalFailed+id+":error")
+		}
+		e.releaseLocked(id)
+		return
+	}
+	go e.runProposer(t, i, req)
+}
+
 // runProposer calls the proposer, handles its result and gives back the pool
-// slot.
+// slot. An accepted lookup step keeps the slot while its calls run.
 func (e *Engine) runProposer(t *openTurn, i int, req transport.CompleteRequest) {
-	res, fail := e.complete(t, t.proposers[i], req)
-	e.completeProposal(t, i, req, res, fail)
-	e.release(t.proposers[i])
+	id := t.proposers[i]
+	res, fail := e.complete(t, id, req)
+	if e.completeProposal(t, i, req, res, fail) {
+		e.executePhaseStep(t, id, reasonProposalFailed, req, res, func(step *reviewerStep) {
+			e.startProposerStep(t, i, step)
+		})
+		return
+	}
+	e.release(id)
+}
+
+// executePhaseStep runs the accepted lookup step of a proposer or a critic
+// with its pool slot still taken and e.mu not held, as executeReviewerStep
+// does for a reviewer, and hands its next attempt, carrying the results, to
+// the scheduler through next. The calls count against the participant's bound
+// for the phase, and no other participant sees them. A step that cannot run
+// ends the turn with reason, the phase's failure reason, and the participant.
+func (e *Engine) executePhaseStep(t *openTurn, id, reason string, req transport.CompleteRequest, res transport.CompleteResult, next func(*reviewerStep)) {
+	e.mu.Lock()
+	remaining := e.reviewerCallsRemaining(t, id)
+	hook := e.beforeEffect
+	var patterns []string
+	if e.roster != nil && e.roster.Tools != nil {
+		patterns = e.roster.Tools.ProtectedPaths
+	}
+	e.mu.Unlock()
+
+	out, err := e.performToolStep(t, id, req, req.Envelope.AttemptID, res, remaining, patterns, hook)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.open != t {
+		e.releaseLocked(id)
+		return
+	}
+	switch {
+	case errors.Is(err, errToolStepIDs):
+		e.finishLocked(t, StateIncomplete, reason+id+":tool_call_ids")
+	case err != nil:
+		e.finishLocked(t, StateIncomplete, reason+id+":error")
+	case out.ended != "":
+		e.finishLocked(t, StateIncomplete, reason+id+":tool_step:"+out.ended)
+	default:
+		if t.reviewerCalls == nil {
+			t.reviewerCalls = map[string]int{}
+		}
+		t.reviewerCalls[id] += out.used
+		e.releaseLocked(id)
+		step := &reviewerStep{prior: req, res: res, out: out}
+		if err := e.schedule(t, id, func() { next(step) }); err != nil {
+			e.finishLocked(t, StateIncomplete, reason+id+":error")
+		}
+		return
+	}
+	e.releaseLocked(id)
+}
+
+// phaseRequest returns the messages of a proposer's or critic's attempt and
+// the text journaled as its request. The first attempt of a phase carries the
+// phase's prompt, first, journaled as firstRequest; one that follows a lookup
+// step carries the earlier messages of this participant's own attempt, the
+// step and its results, so nothing of an earlier phase and nothing of another
+// participant. limited adds the statement that no further lookups are
+// available, sent with no definitions.
+func (e *Engine) phaseRequest(first []transport.Message, firstRequest string, step *reviewerStep, limited bool) ([]transport.Message, string, error) {
+	msgs, request := first, firstRequest
+	if step != nil {
+		var err error
+		if msgs, request, err = e.toolStepMessages(step.prior, step.res, step.out, false); err != nil {
+			return nil, "", err
+		}
+	}
+	if limited {
+		msgs = append(msgs[:len(msgs):len(msgs)], transport.Message{Role: "user", Content: proposalLimitStatement})
+		request += proposalLimitStatement + "\n"
+	}
+	return msgs, request, nil
+}
+
+// resetReviewerCounts starts every participant's lookup counts from zero: a
+// proposal, a critique and each round of final review count separately.
+func (t *openTurn) resetReviewerCounts() {
+	t.reviewerCalls = nil
+	t.execCalls = nil
+	t.mcpCalls = nil
 }
 
 // dispatchProposer records the request message and the proposer's attempt,
 // reserves its budget and emits its state, in one transaction. The request is
-// the proposal prompt and offers no tool definitions. e.mu is held.
-func (e *Engine) dispatchProposer(t *openTurn, id string) (transport.CompleteRequest, error) {
+// the proposal prompt, or with step the earlier messages and the results of
+// the proposer's own executed lookups, and offers the definitions of the
+// preset's reviewer_tools until the proposer's bound for the phase is
+// reached. e.mu is held.
+func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (transport.CompleteRequest, error) {
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.ProposerMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
-	msgs, err := prompt.AppendAttachments(prompt.Proposal(t.history, t.input), t.input, t.attachments, e.rand)
+	defs, limited, err := e.reviewerToolDefs(t, id)
 	if err != nil {
 		return transport.CompleteRequest{}, err
+	}
+	var first []transport.Message
+	if step == nil {
+		first, err = prompt.AppendAttachments(prompt.Proposal(t.history, t.input), t.input, t.attachments, e.rand)
+		if err != nil {
+			return transport.CompleteRequest{}, err
+		}
+	}
+	msgs, request, err := e.phaseRequest(first, t.input, step, limited)
+	if err != nil {
+		return transport.CompleteRequest{}, err
+	}
+	sender := senderUser
+	if step != nil {
+		sender = senderEngine
 	}
 
 	var req transport.CompleteRequest
@@ -95,11 +214,11 @@ func (e *Engine) dispatchProposer(t *openTurn, id string) (transport.CompleteReq
 		if err != nil {
 			return err
 		}
-		estimated, err := e.reserve(tx, t, id, msgs, nil, maxOut)
+		estimated, err := e.reserve(tx, t, id, msgs, defs, maxOut)
 		if err != nil {
 			return err
 		}
-		msgID, sum, size, err := tx.AppendMessage(t.id, phaseProposal, senderUser, []string{id}, []byte(t.input), nil)
+		msgID, sum, size, err := tx.AppendMessage(t.id, phaseProposal, sender, []string{id}, []byte(request), nil)
 		if err != nil {
 			return err
 		}
@@ -107,7 +226,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string) (transport.CompleteReq
 			MsgID:   msgID,
 			TurnID:  t.id,
 			Phase:   phaseProposal,
-			Sender:  senderUser,
+			Sender:  sender,
 			SHA256:  sum,
 			ByteLen: int64(size),
 		}); err != nil {
@@ -152,6 +271,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string) (transport.CompleteReq
 			},
 			Model:           p.Model,
 			Messages:        msgs,
+			Tools:           defs,
 			MaxOutputTokens: maxOut,
 			Deadline:        deadline,
 		}
@@ -169,26 +289,29 @@ func (e *Engine) dispatchProposer(t *openTurn, id string) (transport.CompleteReq
 // completeProposal runs accept and gate for a proposer's result and records
 // its text as the proposal. The first reply that carries no tool call
 // completes it: no verdict parser runs on it, no envelope is expected and
-// there is no repair. A result that fails acceptance or the gate, does not
-// complete or carries a tool call ends the turn proposal_failed. When every
-// proposal is recorded, proposals_complete is journaled.
-func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) {
+// there is no repair. A reply that carries calls to a request that offered
+// definitions is an accepted lookup step, which it reports for the caller to
+// execute. A result that fails acceptance or the gate, does not complete or
+// carries a call to a request that offered none ends the turn proposal_failed.
+// When every proposal is recorded, proposals_complete is journaled.
+func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (step bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	id := t.proposers[i]
 	attemptID := req.Envelope.AttemptID
 	gate := transport.CheckResult(req, res, e.built.Participants[id].Expected)
-	// The request offered no tool definitions, so a call in the reply is not
-	// a completion.
-	failed := gate != nil || fail != nil || transport.IsToolStep(res)
+	isStep := gate == nil && fail == nil && transport.IsToolStep(res) && len(req.Tools) > 0
+	// A call in the reply to a request that offered no definitions is not a
+	// completion.
+	failed := gate != nil || fail != nil || (transport.IsToolStep(res) && !isStep)
 
 	var quarantined, exceeded, complete bool
 	var term *terminal
 	var held *hold
 	var endReason string
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		quarantined, exceeded, complete, term, held, endReason = false, false, false, nil, nil, ""
+		quarantined, exceeded, complete, term, held, endReason, step = false, false, false, nil, nil, "", false
 		accepted, err := tx.AcceptResult(attemptID, req.Envelope.Epoch, "", outputOf(res))
 		if err != nil {
 			return err
@@ -208,6 +331,10 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 		}
 		if held, err = e.failedIn(tx, emit, id, attemptID, fail); err != nil {
 			return err
+		}
+		if isStep {
+			step = true
+			return nil
 		}
 		if failed {
 			endReason = reasonProposalFailed + id
@@ -231,7 +358,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 			return nil
 		}
 		complete = true
-		if err := tx.EmitDeliberationEvent(t.id, journal.EventProposalsComplete); err != nil {
+		if err := emit(t.id, journal.EventProposalsComplete, map[string]any{"turn_id": t.id}); err != nil {
 			return err
 		}
 		return nil
@@ -252,6 +379,9 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 	if e.lastInflight(id) {
 		delete(e.running, id)
 	}
+	if step {
+		return true
+	}
 	if !failed {
 		t.proposals[i] = res.Text
 		t.proposalsDone++
@@ -264,6 +394,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 	if complete {
 		e.startCritiques(t)
 	}
+	return false
 }
 
 // startCritiques begins the critique phase: it journals critiques_dispatched,
@@ -272,11 +403,12 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 func (e *Engine) startCritiques(t *openTurn) {
 	t.critiques = make([]string, len(t.proposers))
 	t.critiqueAttempts = map[string]string{}
+	t.resetReviewerCounts()
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		if err := tx.SetDeliberationPhase(t.id, journal.PhaseCritique); err != nil {
 			return err
 		}
-		return tx.EmitDeliberationEvent(t.id, journal.EventCritiquesDispatched)
+		return emit(t.id, journal.EventCritiquesDispatched, map[string]any{"turn_id": t.id})
 	})
 	if err != nil {
 		e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+t.proposers[0]+":error")
@@ -297,7 +429,7 @@ func (e *Engine) startCritiques(t *openTurn) {
 // goroutine. It runs with e.mu held and the pool slot taken.
 func (e *Engine) startCritic(t *openTurn, i int) {
 	id := t.proposers[i]
-	req, err := e.dispatchCritic(t, i)
+	req, err := e.dispatchCritic(t, i, nil)
 	if err != nil {
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
@@ -310,28 +442,71 @@ func (e *Engine) startCritic(t *openTurn, i int) {
 	go e.runCritic(t, i, req)
 }
 
+// startCriticStep begins the critic's attempt that follows an executed lookup
+// step and calls the adapter on its own goroutine. It runs with e.mu held and
+// the pool slot taken.
+func (e *Engine) startCriticStep(t *openTurn, i int, step *reviewerStep) {
+	id := t.proposers[i]
+	req, err := e.dispatchCritic(t, i, step)
+	if err != nil {
+		if r, ok := asRefusal(err); ok {
+			e.finishBudget(t, r)
+		} else {
+			e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+id+":error")
+		}
+		e.releaseLocked(id)
+		return
+	}
+	go e.runCritic(t, i, req)
+}
+
 // runCritic calls the critic, handles its result and gives back the pool slot.
+// An accepted lookup step keeps the slot while its calls run.
 func (e *Engine) runCritic(t *openTurn, i int, req transport.CompleteRequest) {
-	res, fail := e.complete(t, t.proposers[i], req)
-	e.completeCritique(t, i, req, res, fail)
-	e.release(t.proposers[i])
+	id := t.proposers[i]
+	res, fail := e.complete(t, id, req)
+	if e.completeCritique(t, i, req, res, fail) {
+		e.executePhaseStep(t, id, reasonCritiqueFailed, req, res, func(step *reviewerStep) {
+			e.startCriticStep(t, i, step)
+		})
+		return
+	}
+	e.release(id)
 }
 
 // dispatchCritic records the request message and the critic's attempt,
 // reserves its budget and emits its state, in one transaction. The request
-// carries every proposal, complete, and offers no tool definitions. e.mu is
-// held.
-func (e *Engine) dispatchCritic(t *openTurn, i int) (transport.CompleteRequest, error) {
+// carries every proposal, complete, or with step the earlier messages and the
+// results of the critic's own executed lookups, and offers the definitions of
+// the preset's reviewer_tools until the critic's bound for the phase is
+// reached. e.mu is held.
+func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transport.CompleteRequest, error) {
 	id := t.proposers[i]
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.CritiqueMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
-	msgs, err := prompt.Critique(t.history, t.input, t.proposals, i, e.rand)
+	defs, limited, err := e.reviewerToolDefs(t, id)
 	if err != nil {
 		return transport.CompleteRequest{}, err
 	}
-	if msgs, err = prompt.AppendAttachments(msgs, t.input, t.attachments, e.rand); err != nil {
+	var first []transport.Message
+	var firstRequest string
+	if step == nil {
+		if first, err = prompt.Critique(t.history, t.input, t.proposals, i, e.rand); err != nil {
+			return transport.CompleteRequest{}, err
+		}
+		if first, err = prompt.AppendAttachments(first, t.input, t.attachments, e.rand); err != nil {
+			return transport.CompleteRequest{}, err
+		}
+		firstRequest = first[len(first)-1].Content
+	}
+	msgs, request, err := e.phaseRequest(first, firstRequest, step, limited)
+	if err != nil {
 		return transport.CompleteRequest{}, err
+	}
+	sender := senderUser
+	if step != nil {
+		sender = senderEngine
 	}
 
 	var req transport.CompleteRequest
@@ -341,11 +516,11 @@ func (e *Engine) dispatchCritic(t *openTurn, i int) (transport.CompleteRequest, 
 		if err != nil {
 			return err
 		}
-		estimated, err := e.reserve(tx, t, id, msgs, nil, maxOut)
+		estimated, err := e.reserve(tx, t, id, msgs, defs, maxOut)
 		if err != nil {
 			return err
 		}
-		msgID, sum, size, err := tx.AppendMessage(t.id, phaseCritique, senderUser, []string{id}, []byte(msgs[len(msgs)-1].Content), nil)
+		msgID, sum, size, err := tx.AppendMessage(t.id, phaseCritique, sender, []string{id}, []byte(request), nil)
 		if err != nil {
 			return err
 		}
@@ -353,7 +528,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int) (transport.CompleteRequest, 
 			MsgID:   msgID,
 			TurnID:  t.id,
 			Phase:   phaseCritique,
-			Sender:  senderUser,
+			Sender:  sender,
 			SHA256:  sum,
 			ByteLen: int64(size),
 		}); err != nil {
@@ -398,6 +573,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int) (transport.CompleteRequest, 
 			},
 			Model:           p.Model,
 			Messages:        msgs,
+			Tools:           defs,
 			MaxOutputTokens: maxOut,
 			Deadline:        deadline,
 		}
@@ -413,24 +589,27 @@ func (e *Engine) dispatchCritic(t *openTurn, i int) (transport.CompleteRequest, 
 }
 
 // completeCritique is completeProposal for a critic: the first reply with no
-// tool call is the critique, with no parser and no repair. A result that
-// fails acceptance or the gate, does not complete or carries a tool call ends
-// the turn critique_failed. When every critique is recorded, critiques_complete
-// is journaled and integration begins.
-func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) {
+// tool call is the critique, with no parser and no repair, and a reply with
+// calls to a request that offered definitions is a lookup step it reports. A
+// result that fails acceptance or the gate, does not complete or carries a
+// call to a request that offered none ends the turn critique_failed. When
+// every critique is recorded, critiques_complete is journaled and integration
+// begins.
+func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (step bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	id := t.proposers[i]
 	attemptID := req.Envelope.AttemptID
 	gate := transport.CheckResult(req, res, e.built.Participants[id].Expected)
-	failed := gate != nil || fail != nil || transport.IsToolStep(res)
+	isStep := gate == nil && fail == nil && transport.IsToolStep(res) && len(req.Tools) > 0
+	failed := gate != nil || fail != nil || (transport.IsToolStep(res) && !isStep)
 
 	var quarantined, exceeded, complete bool
 	var term *terminal
 	var held *hold
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		quarantined, exceeded, complete, term, held = false, false, false, nil, nil
+		quarantined, exceeded, complete, term, held, step = false, false, false, nil, nil, false
 		accepted, err := tx.AcceptResult(attemptID, req.Envelope.Epoch, "", outputOf(res))
 		if err != nil {
 			return err
@@ -450,6 +629,10 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		}
 		if held, err = e.failedIn(tx, emit, id, attemptID, fail); err != nil {
 			return err
+		}
+		if isStep {
+			step = true
+			return nil
 		}
 		if failed {
 			term, err = e.endIn(tx, emit, t, StateIncomplete, reasonCritiqueFailed+id)
@@ -472,7 +655,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 			return nil
 		}
 		complete = true
-		if err := tx.EmitDeliberationEvent(t.id, journal.EventCritiquesComplete); err != nil {
+		if err := emit(t.id, journal.EventCritiquesComplete, map[string]any{"turn_id": t.id}); err != nil {
 			return err
 		}
 		return nil
@@ -493,6 +676,9 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 	if e.lastInflight(id) {
 		delete(e.running, id)
 	}
+	if step {
+		return true
+	}
 	if !failed {
 		t.critiques[i] = res.Text
 		t.critiquesDone++
@@ -505,4 +691,5 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 	if complete {
 		e.startIntegration(t)
 	}
+	return false
 }
