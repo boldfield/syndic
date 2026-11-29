@@ -2,8 +2,10 @@ package local
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/mcp"
@@ -12,10 +14,13 @@ import (
 
 // ProxyListener is one instance's proxy: where the server reaches it, the URL
 // its proxy variables carry, and End, which closes the listener and revokes
-// its credential when the instance's termination begins.
+// its credential when the instance's termination begins. Secrets holds the
+// forms of the credential a server may echo (the password and its encoded
+// forms); the launcher scrubs them along with the password in URL.
 type ProxyListener struct {
 	Listener sandbox.Listener
 	URL      string
+	Secrets  []string
 	End      func()
 }
 
@@ -93,6 +98,12 @@ func (l *Launcher) Launch(req mcp.InstanceRequest) (Launch, error) {
 		if err != nil {
 			return Launch{}, fmt.Errorf("mcp: server %q: proxy: %w", req.Server, err)
 		}
+		// The proxy credential reaches the environment through the proxy
+		// variables: it is scrubbed as a secret from env is, before the
+		// server starts (v9 delta, section 11).
+		if l.Scrub != nil {
+			l.Scrub.Add(proxySecrets(px)...)
+		}
 		out.Spec.Proxy = &sandbox.Listener{Network: px.Listener.Network, Address: px.Listener.Address}
 		proxyURL = px.URL
 		out.End = px.End
@@ -104,4 +115,23 @@ func (l *Launcher) Launch(req mcp.InstanceRequest) (Launch, error) {
 	out.Spec.System.ReadOnlyPaths = append(slices.Clone(l.System.ReadOnlyPaths), pol.ReadOnly...)
 	out.Spec.Env = pol.Env(l.Path, proxyURL, source)
 	return out, nil
+}
+
+// proxySecrets is every form of the proxy's credential to scrub: the forms
+// the proxy names and the password the URL carries, so a proxy that names
+// none still has its password listed.
+func proxySecrets(px ProxyListener) []string {
+	vals := slices.Clone(px.Secrets)
+	if u, err := url.Parse(px.URL); err == nil && u.User != nil {
+		if pw, ok := u.User.Password(); ok {
+			vals = append(vals, pw)
+			// The password as it stands in the URL, when escaping changes it.
+			if raw := u.User.String(); raw != "" {
+				if _, enc, ok := strings.Cut(raw, ":"); ok && enc != pw {
+					vals = append(vals, enc)
+				}
+			}
+		}
+	}
+	return vals
 }

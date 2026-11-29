@@ -445,3 +445,111 @@ func TestNewMCPOptionsInterruptedPrepareIsNotKept(t *testing.T) {
 		t.Fatalf("self-test ran %d times in all; want a second, completed run", runs)
 	}
 }
+
+// A listing whose context is already done, after a Prepare the same stop
+// interrupted, builds nothing: the self-test does not run again under a
+// context that cannot use its result, and no process starts. A later listing
+// with a live context builds and lists.
+func TestNewMCPOptionsDoneListingDoesNotRebuildAfterInterruptedPrepare(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("echo", "d")}})
+	runs := 0
+	ctxAware := func(ctx context.Context, _ sandbox.Backend, _ sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+		runs++
+		if ctx.Err() != nil {
+			return sandbox.SelfTestResult{Checks: []sandbox.CheckResult{{Check: sandbox.CheckReadState, Ran: true, Detail: "cancelled"}}}
+		}
+		return sandbox.SelfTestResult{}
+	}
+	deps, b, roster := localDepsFor(t, srv, sandbox.Required(false), ctxAware)
+	opts := newMCPOptions(noSecrets{}, deps)
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	opts.Prepare(stopped, roster)
+	if runs != 1 {
+		t.Fatalf("self-test ran %d times in Prepare", runs)
+	}
+	_, err := opts.List(stopped, "l", roster.MCP.Servers["l"], mcp.ListOptions{})
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), local.OffSelfTest) {
+		t.Fatalf("err = %v", err)
+	}
+	if runs != 1 {
+		t.Fatalf("self-test ran %d times: the done listing built again", runs)
+	}
+	if len(b.Starts()) != 0 {
+		t.Fatal("a process started")
+	}
+	got, err := opts.List(t.Context(), "l", roster.MCP.Servers["l"], mcp.ListOptions{})
+	if err != nil || len(got.Listing.Tools) != 1 {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	if runs != 2 {
+		t.Fatalf("self-test ran %d times in all; want a second, completed run", runs)
+	}
+}
+
+// A stop that arrives while a listing builds the lister itself interrupts
+// the self-test rather than leaving the stop waiting on it. The interrupted
+// build is not kept as a failed self-test, and a later listing builds again.
+func TestNewMCPOptionsStopDuringListingBuildInterruptsIt(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("echo", "d")}})
+	var runs atomic.Int32
+	blocking := func(ctx context.Context, _ sandbox.Backend, _ sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+		if runs.Add(1) == 1 {
+			// The first run ends only when it is interrupted.
+			<-ctx.Done()
+			return sandbox.SelfTestResult{Checks: []sandbox.CheckResult{{Check: sandbox.CheckReadState, Ran: true, Detail: "cancelled"}}}
+		}
+		return sandbox.SelfTestResult{}
+	}
+	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), blocking)
+	opts := newMCPOptions(noSecrets{}, deps)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	time.AfterFunc(50*time.Millisecond, cancel)
+	start := time.Now()
+	_, err := opts.List(ctx, "l", roster.MCP.Servers["l"], mcp.ListOptions{})
+	if err == nil || strings.Contains(err.Error(), local.OffSelfTest) {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("the stop waited %v on the self-test", d)
+	}
+	got, err := opts.List(t.Context(), "l", roster.MCP.Servers["l"], mcp.ListOptions{})
+	if err != nil || len(got.Listing.Tools) != 1 {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	if n := runs.Load(); n != 2 {
+		t.Fatalf("self-test ran %d times in all; want a second, completed run", n)
+	}
+}
+
+// A listing's deadline does not interrupt the build it started: the
+// self-test completes, the build is kept, and the next listing uses it
+// without another self-test. Only a cancel interrupts it.
+func TestNewMCPOptionsListingDeadlineDoesNotInterruptBuild(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("echo", "d")}})
+	var runs atomic.Int32
+	slow := func(ctx context.Context, _ sandbox.Backend, _ sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+		runs.Add(1)
+		select {
+		case <-ctx.Done():
+			return sandbox.SelfTestResult{Checks: []sandbox.CheckResult{{Check: sandbox.CheckReadState, Ran: true, Detail: "cancelled"}}}
+		case <-time.After(300 * time.Millisecond):
+			return sandbox.SelfTestResult{}
+		}
+	}
+	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), slow)
+	opts := newMCPOptions(noSecrets{}, deps)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := opts.List(ctx, "l", roster.MCP.Servers["l"], mcp.ListOptions{}); err == nil || strings.Contains(err.Error(), local.OffSelfTest) {
+		t.Fatalf("err = %v", err)
+	}
+	got, err := opts.List(t.Context(), "l", roster.MCP.Servers["l"], mcp.ListOptions{})
+	if err != nil || len(got.Listing.Tools) != 1 {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	if n := runs.Load(); n != 1 {
+		t.Fatalf("self-test ran %d times; the completed build was not kept", n)
+	}
+}

@@ -252,6 +252,7 @@ func (p *proxyOpener) open(req mcp.InstanceRequest, patterns []string) (ProxyLis
 	return ProxyListener{
 		Listener: sandbox.Listener{Network: ip.Network(), Address: ip.Addr()},
 		URL:      ip.ProxyURL(addr),
+		Secrets:  ip.ScrubValues(),
 		End: func() {
 			ip.BeginTermination()
 			if dir != "" {

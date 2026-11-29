@@ -2,10 +2,13 @@ package local
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
@@ -103,5 +106,47 @@ func TestNewRunNoBackend(t *testing.T) {
 	_, err = l.List(t.Context(), "l", config.MCPServer{Transport: "stdio", Command: "srv"}, mcp.ListOptions{})
 	if !errors.Is(err, mcp.ErrNotOffered) || !strings.Contains(err.Error(), OffNoBackend) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The proxy NewRun opens for an instance puts its credential on the run's
+// scrub list before the instance starts: the password the proxy variables
+// carry and the Basic token a client derives from it.
+func TestNewRunProxyCredentialIsScrubbed(t *testing.T) {
+	passing := func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+		return sandbox.SelfTestResult{}
+	}
+	o := runOptions(t, sandbox.NewFake(sandbox.Required(true), sandbox.FakeScript{Runtime: time.Hour}), passing)
+	o.Roster.MCP.Servers["l"] = config.MCPServer{Transport: "stdio", Command: "srv", NetworkAllow: []string{"example.com"}}
+	l, err := NewRun(t.Context(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := l.run.Launcher
+	req := mcp.InstanceRequest{ID: "i1", InstanceRecord: mcp.InstanceRecord{Server: "l", Kind: mcp.ListingInstance, StateDir: t.TempDir(), TempDir: t.TempDir()}}
+	got, err := launcher.Launch(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.End()
+	var proxyURL string
+	for _, kv := range got.Spec.Env {
+		if v, ok := strings.CutPrefix(kv, "HTTPS_PROXY="); ok {
+			proxyURL = v
+		}
+	}
+	u, err := url.Parse(proxyURL)
+	if err != nil || u.User == nil {
+		t.Fatalf("HTTPS_PROXY = %q (%v)", proxyURL, err)
+	}
+	password, ok := u.User.Password()
+	if !ok || password == "" {
+		t.Fatalf("proxy URL %q carries no password", proxyURL)
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte(u.User.Username() + ":" + password))
+	for _, form := range []string{password, basic} {
+		if _, n := launcher.Scrub.Scrub("echo " + form); n != 1 {
+			t.Fatalf("credential form %q is not on the scrub list", form)
+		}
 	}
 }

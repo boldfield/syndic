@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -74,7 +75,7 @@ type localLister struct {
 }
 
 func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
-	lister, err := l.get()
+	lister, err := l.get(ctx)
 	if err != nil {
 		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
 	}
@@ -100,16 +101,36 @@ func (l *localLister) prepare(ctx context.Context, roster *config.Roster) {
 }
 
 // get returns the run's lister, building it on first use when prepare has
-// not. The build, with its self-test, runs under a context of its own, so a
-// listing that is cancelled or times out cannot fail it; only a completed
-// build is kept, so a transient error is retried by the next listing.
-func (l *localLister) get() (*local.Lister, error) {
+// not. A listing whose ctx is already done builds nothing: the engine's
+// stop, or the cancel that interrupted prepare, must not start the self-test
+// again under this listing. Otherwise the build runs under a context of its
+// own that ends only if the listing is cancelled, never when its deadline
+// passes: a timed-out listing cannot fail the self-test, while the engine's
+// stop interrupts it. Only a completed build is kept, so an interrupted or
+// failed build is retried by the next listing whose context is live.
+func (l *localLister) get(ctx context.Context) (*local.Lister, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.l != nil {
 		return l.l, nil
 	}
-	built, err := l.build(context.Background(), nil)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	bctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.Canceled) {
+				cancel()
+			}
+		case <-done:
+		}
+	}()
+	built, err := l.build(bctx, nil)
 	if err != nil {
 		return nil, err
 	}

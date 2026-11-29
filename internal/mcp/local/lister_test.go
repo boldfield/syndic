@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -305,5 +306,73 @@ func TestListerLateDiscoveryReplyIsNotMistakenForInitialize(t *testing.T) {
 	}
 	if !slices.Contains(srv.Methods(), "initialize") {
 		t.Fatalf("methods = %v", srv.Methods())
+	}
+}
+
+// The proxy credential reaches the server through the proxy variables. A
+// server that echoes it, as the password the URL carries or as the Basic
+// token a client derives from it, has every form scrubbed from the listing
+// error and from the journal: the forms are listed before the server starts.
+func TestListerScrubsProxyCredentialFromListingError(t *testing.T) {
+	const password = "proxy-password-value"
+	basic := base64.StdEncoding.EncodeToString([]byte("syndic:" + password))
+	cfg := stdioServer()
+	cfg.NetworkAllow = []string{"example.com"}
+	for name, named := range map[string]bool{"named forms": true, "url only": false} {
+		t.Run(name, func(t *testing.T) {
+			echo := "proxy said " + password
+			if named {
+				echo += " and " + basic
+			}
+			rep := mcptest.ErrorReply(-32000, echo)
+			srv := mcptest.New(mcptest.Config{List: &rep})
+			l, b, store, _, scrub := listerFixture(t, srv, map[string]config.MCPServer{"srv": cfg}, nil, nil)
+			px := ProxyListener{Listener: sandbox.Listener{Network: "tcp", Address: "127.0.0.1:9"}, URL: "http://syndic:" + password + "@127.0.0.1:9", End: func() {}}
+			if named {
+				px.Secrets = []string{password, basic}
+			}
+			l.run.Launcher.Proxy = func(mcp.InstanceRequest, []string) (ProxyListener, error) { return px, nil }
+			_, err := l.List(t.Context(), "srv", cfg, mcp.ListOptions{})
+			if err == nil || !errors.Is(err, mcp.ErrNotOffered) {
+				t.Fatalf("err = %v", err)
+			}
+			if strings.Contains(err.Error(), password) || strings.Contains(err.Error(), basic) {
+				t.Fatalf("listing error carries the proxy credential: %v", err)
+			}
+			if _, n := scrub.Scrub(password); n != 1 {
+				t.Fatal("the proxy password is not on the scrub list")
+			}
+			if _, n := scrub.Scrub(basic); named && n != 1 {
+				t.Fatal("the Basic token is not on the scrub list")
+			}
+			starts := b.Starts()
+			if len(starts) != 1 || !strings.Contains(strings.Join(starts[0].Env, "\n"), "HTTPS_PROXY=http://syndic:"+password+"@127.0.0.1:9") {
+				t.Fatalf("starts = %+v", starts)
+			}
+			evs, err := store.EventsSince(0, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range evs {
+				if strings.Contains(string(e.Data), password) || strings.Contains(string(e.Data), basic) {
+					t.Fatalf("journal row %s carries the proxy credential: %s", e.Kind, e.Data)
+				}
+			}
+		})
+	}
+}
+
+// proxySecrets lists the password a proxy URL carries in both the decoded
+// form and the escaped form that stands in the URL, with whatever the proxy
+// names.
+func TestProxySecretsFromURL(t *testing.T) {
+	got := proxySecrets(ProxyListener{URL: "http://syndic:p%40ss%2Fword@127.0.0.1:9", Secrets: []string{"named"}})
+	for _, want := range []string{"named", "p@ss/word", "p%40ss%2Fword"} {
+		if !slices.Contains(got, want) {
+			t.Fatalf("secrets = %q, want %q", got, want)
+		}
+	}
+	if got := proxySecrets(ProxyListener{URL: "http://127.0.0.1:9"}); len(got) != 0 {
+		t.Fatalf("secrets of a URL with no credential = %q", got)
 	}
 }
