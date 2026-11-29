@@ -63,6 +63,7 @@ func Run(t *testing.T, backend sandbox.Backend) {
 	t.Run("temp_dir_writable", h.tempDirWritable)
 	t.Run("no_survivor", h.noSurvivor)
 	t.Run("self_test_offers", h.selfTestOffers)
+	h.instanceClauses(t)
 	SelfTestFailures(t, backend)
 }
 
@@ -80,6 +81,7 @@ type harness struct {
 	system  sandbox.SystemLocations
 	roster  *config.Roster
 	server  config.MCPServer
+	dirs    *mcp.StateDirs
 }
 
 func newHarness(t *testing.T, backend sandbox.Backend) *harness {
@@ -131,6 +133,7 @@ func newHarness(t *testing.T, backend sandbox.Backend) *harness {
 		},
 		roster: roster,
 		server: server,
+		dirs:   &mcp.StateDirs{Root: filepath.Join(root, "state")},
 	}
 }
 
@@ -145,10 +148,36 @@ type session struct {
 	ended bool
 }
 
-// start opens an instance of the fixture under the server policy with the
+// start opens a turn instance of the fixture under the server policy with the
 // given workspace copy (empty for none) and network list.
 func (h *harness) start(workspace string, networkAllow []string) *session {
 	h.t.Helper()
+	return h.open(openOpts{workspace: workspace, networkAllow: networkAllow})
+}
+
+// openOpts says what open starts; the zero value is a turn instance of the
+// participant "author" in workspace "ws-a" with a fresh state directory.
+type openOpts struct {
+	// kind is TurnInstance (the default), ApplyInstance or RunInstance.
+	kind string
+	// state is mcp.StateFresh (the default) or mcp.StatePersistent.
+	state string
+	// participant and wsHash are the persistent directory's key.
+	participant, wsHash string
+	workspace           string
+	networkAllow        []string
+	// instances, when set, starts the instance; a run instance needs the
+	// same one for every open.
+	instances *mcp.Instances
+	// held, when set, is the state directory to use; none is acquired.
+	held *mcp.StateDir
+}
+
+func (h *harness) newInstances(networkAllow []string) *mcp.Instances {
+	return h.lister(networkAllow).Instances()
+}
+
+func (h *harness) lister(networkAllow []string) *local.Lister {
 	cfg := h.server
 	cfg.NetworkAllow = networkAllow
 	launcher := &local.Launcher{
@@ -158,36 +187,70 @@ func (h *harness) start(workspace string, networkAllow []string) *session {
 		Secrets: resolver("listed-value"),
 		Scrub:   mcp.NewScrubList(),
 	}
-	lister := local.NewLister(local.RunConfig{
+	return local.NewLister(local.RunConfig{
 		Launcher: launcher, Backend: h.backend, Sequence: sequence,
 		Journal: h.store, Notice: func(string) {},
 		StateRoot: filepath.Join(h.root, "state"), TempRoot: h.root,
 	})
-	dirs := &mcp.StateDirs{Root: filepath.Join(h.root, "state")}
-	state, err := dirs.Acquire(mcp.StateRequest{Server: serverName, Kind: mcp.TurnInstance})
-	if err != nil {
-		h.t.Fatal(err)
+}
+
+func (h *harness) open(o openOpts) *session {
+	h.t.Helper()
+	if o.kind == "" {
+		o.kind = mcp.TurnInstance
+	}
+	if o.participant == "" {
+		o.participant = "author"
+	}
+	if o.wsHash == "" {
+		o.wsHash = "ws-a"
+	}
+	if o.instances == nil {
+		o.instances = h.newInstances(o.networkAllow)
+	}
+	state := o.held
+	if state == nil {
+		var err error
+		state, err = h.dirs.Acquire(mcp.StateRequest{
+			Server: serverName, Kind: o.kind, State: o.state,
+			Participant: o.participant, WorkspaceHash: o.wsHash,
+		})
+		if err != nil {
+			h.t.Fatal(err)
+		}
 	}
 	tmp, err := os.MkdirTemp(h.root, "tmp-")
 	if err != nil {
 		h.t.Fatal(err)
 	}
+	owner := "turn:t1/" + o.participant
+	switch o.kind {
+	case mcp.ApplyInstance:
+		owner = "apply:a1"
+	case mcp.RunInstance:
+		owner = ""
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), callLimit)
 	defer cancel()
-	inst, err := lister.Instances().Open(ctx, mcp.InstanceRequest{InstanceRecord: mcp.InstanceRecord{
-		Server: serverName, Kind: mcp.TurnInstance, Owner: "contract",
-		StateDir: state.Path, TempDir: filepath.Clean(tmp), WorkspaceDir: workspace,
-	}})
+	inst, err := o.instances.Open(ctx, mcp.InstanceRequest{InstanceRecord: state.For(mcp.InstanceRecord{
+		Server: serverName, Kind: o.kind, Owner: owner,
+		TempDir: filepath.Clean(tmp), WorkspaceDir: o.workspace,
+	})})
 	if err != nil {
 		h.t.Fatalf("start the fixture server: %v", err)
 	}
 	s := &session{h: h, inst: inst, state: state, tmp: tmp}
 	h.t.Cleanup(func() { _ = s.end() })
-	stream := &wire.Stream{Messages: wire.NewLineReader(inst.Stdout(), wire.DefaultLimits())}
-	if s.sess, err = client.OpenLegacyStdioContext(ctx, inst.Stdin(), stream, client.DefaultClientInfo()); err != nil {
+	if s.sess, err = h.handshake(ctx, inst); err != nil {
 		h.t.Fatalf("initialize the fixture server: %v", err)
 	}
 	return s
+}
+
+// handshake opens the protocol session on inst's pipes.
+func (h *harness) handshake(ctx context.Context, inst *mcp.Instance) (*client.LegacyStdio, error) {
+	stream := &wire.Stream{Messages: wire.NewLineReader(inst.Stdout(), wire.DefaultLimits())}
+	return client.OpenLegacyStdioContext(ctx, inst.Stdin(), stream, client.DefaultClientInfo())
 }
 
 // end ends the instance, once, and returns what End did.

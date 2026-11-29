@@ -33,6 +33,8 @@ const (
 	dialLimit   = 2 * time.Second
 	readLimit   = 1 << 16
 	beatEvery   = 50 * time.Millisecond
+	// sleepLimit bounds the sleep tool, which a test cancels.
+	sleepLimit = 20 * time.Second
 	// stderrBanner is written to standard error as the server starts.
 	stderrBanner = "fixture-banner: standard error is for the log"
 )
@@ -42,7 +44,7 @@ const (
 const protocolRevision = "2025-11-25"
 
 // toolNames lists the fixture's tools in the order it lists them.
-var toolNames = []string{"echo", "read_path", "write_path", "connect", "print_env", "store", "fetch", "stderr", "detach"}
+var toolNames = []string{"echo", "read_path", "write_path", "connect", "print_env", "store", "fetch", "stderr", "detach", "sleep"}
 
 type rpcRequest struct {
 	ID     json.RawMessage `json:"id"`
@@ -54,6 +56,10 @@ type callParams struct {
 	Name      string            `json:"name"`
 	Arguments map[string]string `json:"arguments"`
 }
+
+// sawPrefix starts the line written to standard error for each request the
+// server receives, so a test can tell which requests an instance was sent.
+const sawPrefix = "fixture-saw: "
 
 // fixture is one server's state: whether its one child has been started.
 type fixture struct {
@@ -80,6 +86,7 @@ func serveFixture(in io.Reader, out, errw io.Writer) {
 		if len(strings.TrimSpace(string(line))) > 0 {
 			var req rpcRequest
 			if json.Unmarshal(line, &req) == nil && req.ID != nil {
+				_, _ = fmt.Fprintln(errw, sawPrefix+req.Method)
 				writeLine(out, f.reply(req))
 			}
 		}
@@ -181,6 +188,9 @@ func (f *fixture) runTool(p callParams) string {
 		return "ok " + string(b)
 	case "stderr":
 		_, _ = fmt.Fprintln(f.errw, a["text"])
+		return "ok"
+	case "sleep":
+		time.Sleep(sleepLimit)
 		return "ok"
 	case "detach":
 		if f.detached {
