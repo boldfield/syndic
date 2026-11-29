@@ -3,12 +3,15 @@ package engine
 import (
 	"fmt"
 	"slices"
+	"time"
 
+	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/deliberate"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // startIntegration begins the integration phase: it journals
@@ -98,4 +101,136 @@ func (e *Engine) bindDeliberation(tx *journal.Tx, t *openTurn, attemptID, candid
 		return err
 	}
 	return tx.SetCandidateDeliberationHash(candidateID, hash)
+}
+
+// integrationRepair is the one repair a malformed integration result gets: the
+// request it answered and the malformed result.
+type integrationRepair struct {
+	req       transport.CompleteRequest
+	malformed string
+}
+
+// repairIntegration gives the integrator's pool slot back and hands its repair
+// to the scheduler. The allowance is one per integration attempt: the repair
+// is an attempt that records the one it repairs, and a malformed result of
+// such an attempt ends the turn, so a revision's integration, a new attempt,
+// has its own.
+func (e *Engine) repairIntegration(t *openTurn) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r := t.integrationRepair
+	t.integrationRepair = nil
+	e.releaseLocked(t.author)
+	if r == nil || e.open != t {
+		return
+	}
+	if err := e.schedule(t, t.author, func() { e.startIntegrationRepair(t, *r) }); err != nil {
+		e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
+	}
+}
+
+// startIntegrationRepair begins the repair attempt and calls the adapter on its
+// own goroutine. It runs with e.mu held and the pool slot taken.
+func (e *Engine) startIntegrationRepair(t *openTurn, r integrationRepair) {
+	req, attemptID, err := e.dispatchIntegrationRepair(t, r)
+	if err != nil {
+		if ref, ok := asRefusal(err); ok {
+			e.finishBudget(t, ref)
+		} else {
+			e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
+		}
+		e.releaseLocked(t.author)
+		return
+	}
+	go e.runAuthor(t, req, attemptID)
+}
+
+// dispatchIntegrationRepair records the repair attempt, which carries the
+// original request's messages, the malformed result and the repair
+// instruction, offers no tool definitions and has the integration bound. It
+// records the attempt it repairs. e.mu is held.
+func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (transport.CompleteRequest, string, error) {
+	p := e.participantConfig(t.author)
+	maxOut := budget.ClampOutput(*t.eff.Budgets.IntegratorMaxOutputTokens, e.built.Participants[t.author].OutputBound)
+	deadline := e.attemptDeadline(t)
+	msgs := prompt.IntegrationRepair(r.req.Messages, r.malformed)
+
+	var req transport.CompleteRequest
+	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		turn, err := tx.GetTurn(t.id)
+		if err != nil {
+			return err
+		}
+		estimated, err := e.reserve(tx, t, t.author, msgs, nil, maxOut)
+		if err != nil {
+			return err
+		}
+		msgID, sum, size, err := tx.AppendMessage(t.id, phaseAuthor, senderEngine, []string{t.author}, []byte(msgs[len(msgs)-1].Content), nil)
+		if err != nil {
+			return err
+		}
+		if err := emit(t.id, wire.EventKindMessageAppended, wire.EvMessageAppended{
+			MsgID:   msgID,
+			TurnID:  t.id,
+			Phase:   phaseAuthor,
+			Sender:  senderEngine,
+			SHA256:  sum,
+			ByteLen: int64(size),
+		}); err != nil {
+			return err
+		}
+		attemptID, err := tx.BeginAttemptWith(journal.AttemptParams{
+			TurnID:                t.id,
+			Participant:           t.author,
+			Phase:                 phaseAuthor,
+			Epoch:                 turn.Epoch,
+			Deadline:              &deadline,
+			MaxOutputTokens:       maxOut,
+			EstimatedPromptTokens: estimated,
+			RepairOf:              r.req.Envelope.AttemptID,
+		})
+		if err != nil {
+			return err
+		}
+		repairOf := r.req.Envelope.AttemptID
+		if err := emit(t.id, wire.EventKindAttemptBegun, wire.EvAttemptBegun{
+			AttemptID:             attemptID,
+			Participant:           t.author,
+			Phase:                 phaseAuthor,
+			Epoch:                 int64(turn.Epoch),
+			Deadline:              deadline.Format(time.RFC3339Nano),
+			MaxOutputTokens:       int64(maxOut),
+			EstimatedPromptTokens: int64(estimated),
+			RepairOf:              &repairOf,
+		}); err != nil {
+			return err
+		}
+		if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{
+			Participant: t.author,
+			State:       ParticipantRunning,
+		}); err != nil {
+			return err
+		}
+		req = transport.CompleteRequest{
+			Envelope: transport.AttemptEnvelope{
+				Participant: t.author,
+				TurnID:      t.id,
+				Phase:       phaseAuthor,
+				Epoch:       turn.Epoch,
+				AttemptID:   attemptID,
+			},
+			Model:           p.Model,
+			Messages:        msgs,
+			MaxOutputTokens: maxOut,
+			Deadline:        deadline,
+		}
+		return nil
+	})
+	if err != nil {
+		return transport.CompleteRequest{}, "", err
+	}
+	t.integrationAttempt = req.Envelope.AttemptID
+	e.markRunning(t.author)
+	e.armAttempt(t, req.Envelope.AttemptID, deadline)
+	return req, req.Envelope.AttemptID, nil
 }

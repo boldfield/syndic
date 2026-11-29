@@ -86,10 +86,11 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 	var term *terminal
 	var held *hold
 	var endReason string
+	var repair bool
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		hash, candidateID, round, frozenVersion, lines = "", "", 0, 0, nil
 		quarantined, ended, exceeded, term, held = false, false, false, nil, nil
-		endReason = ""
+		endReason, repair = "", false
 		accepted, err := tx.AcceptResult(attemptID, req.Envelope.Epoch, "", outputOf(res))
 		if err != nil {
 			return err
@@ -141,6 +142,16 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			if answer, disposition, err = deliberate.ParseEnvelope([]byte(res.Text)); err != nil {
 				if _, ok := deliberate.ReasonOf(err); !ok {
 					return err
+				}
+				// One repair per integration attempt; a repair is itself
+				// repaired never.
+				var attempt *journal.AttemptRow
+				if attempt, err = tx.GetAttempt(attemptID); err != nil {
+					return err
+				}
+				if attempt.RepairOf == nil {
+					repair = true
+					return nil
 				}
 				ended = true
 				endReason = reasonIntegrationMalformed + t.author
@@ -264,6 +275,10 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 	}
 	if isToolStep {
 		return false, true
+	}
+	if repair {
+		t.integrationRepair = &integrationRepair{req: req, malformed: res.Text}
+		return false, false
 	}
 	t.candidate = text
 	t.candidateHash = hash
