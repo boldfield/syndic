@@ -386,6 +386,11 @@ func TestEventKindsConstant(t *testing.T) {
 		"exec_result",
 		"exec_abandoned",
 		"exec_containment_unverified",
+		"proposals_dispatched",
+		"proposals_complete",
+		"critiques_dispatched",
+		"critiques_complete",
+		"integration_dispatched",
 	}
 
 	// Check exact set match
