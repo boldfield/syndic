@@ -56,6 +56,8 @@ type Fake struct {
 	starts   []Spec
 	terms    []FakeTermination
 	servers  map[int]*FakeServerProcess
+	// leftovers are what Recover reports, by scratch directory.
+	leftovers map[string]*FakeLeftover
 }
 
 // ErrFakeExhausted is returned by Start when no script is queued.
@@ -363,6 +365,79 @@ func (p *fakeProcess) ConfirmEmpty(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+	return nil
+}
+
+// AddLeftover registers what an earlier engine left running for the call
+// whose scratch directory is scratchDir, as Recover reports it: a contained
+// process that SIGTERM ends unless the script says IgnoreTerm, that SIGKILL
+// ends, and that nothing ends when the script says NeverConfirm.
+func (f *Fake) AddLeftover(scratchDir string, script FakeScript) *FakeLeftover {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l := &FakeLeftover{backend: f, script: script, call: -1}
+	if f.leftovers == nil {
+		f.leftovers = map[string]*FakeLeftover{}
+	}
+	f.leftovers[scratchDir] = l
+	return l
+}
+
+// Recover implements Recoverer.
+func (f *Fake) Recover(ctx context.Context, spec Spec) (Terminable, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l, ok := f.leftovers[spec.ScratchDir]
+	if !ok {
+		return nil, nil
+	}
+	return l, nil
+}
+
+// FakeLeftover is a contained process an earlier engine left running.
+type FakeLeftover struct {
+	// OnTerminate, when set before the leftover is recovered, runs at each
+	// Terminate call.
+	OnTerminate func(sig syscall.Signal)
+
+	backend *Fake
+	script  FakeScript
+	call    int
+
+	mu   sync.Mutex
+	dead bool
+}
+
+// Alive reports whether the process still runs.
+func (l *FakeLeftover) Alive() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.dead
+}
+
+// Terminate implements Terminable.
+func (l *FakeLeftover) Terminate(sig syscall.Signal) error {
+	l.backend.mu.Lock()
+	l.backend.terms = append(l.backend.terms, FakeTermination{Call: l.call, Signal: sig})
+	l.backend.mu.Unlock()
+	if l.OnTerminate != nil {
+		l.OnTerminate(sig)
+	}
+	if l.script.NeverConfirm || (sig == syscall.SIGTERM && l.script.IgnoreTerm) {
+		return nil
+	}
+	l.mu.Lock()
+	l.dead = true
+	l.mu.Unlock()
+	return nil
+}
+
+// ConfirmEmpty implements Terminable.
+func (l *FakeLeftover) ConfirmEmpty(ctx context.Context) error {
+	if l.Alive() {
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	return nil
 }

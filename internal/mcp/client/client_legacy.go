@@ -142,6 +142,34 @@ func OpenLegacyStdio(w io.Writer, s *wire.Stream, info ClientInfo) (*LegacyStdio
 	return l, nil
 }
 
+// OpenLegacyStdioContext is OpenLegacyStdio that stops writing and reading
+// when ctx ends and returns ctx's error (SendContext). The session's writer
+// must keep concurrent writes whole (wire.WriteLineContext).
+func OpenLegacyStdioContext(ctx context.Context, w io.Writer, s *wire.Stream, info ClientInfo) (*LegacyStdio, error) {
+	l := &LegacyStdio{w: w, s: s}
+	params, err := InitializeParams(info)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := l.SendContext(ctx, l.NextID(), "initialize", params)
+	if err != nil {
+		l.ended = true
+		return nil, err
+	}
+	if err := CheckInitializeResult(resp); err != nil {
+		l.ended = true
+		return nil, err
+	}
+	if err := wire.WriteLineContext(ctx, w, wire.NewNotification("notifications/initialized", nil)); err != nil {
+		l.ended = true
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("mcp: writing notification: %w", err)
+	}
+	return l, nil
+}
+
 // NextID returns a request id not used before in this session, so the owner
 // knows the id to name in Cancel.
 func (l *LegacyStdio) NextID() int64 { return l.ids.Next() }

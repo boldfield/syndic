@@ -110,6 +110,16 @@ func runBashTurnWith(t *testing.T, commands []string, allowed int, extra string,
 // allowed command given.
 func runBashScripts(t *testing.T, commands []string, cmdScripts []sandbox.FakeScript, extra string, setup func(*enginetest.Harness)) *bashRun {
 	t.Helper()
+	run := startBashScripts(t, commands, cmdScripts, extra, setup, nil)
+	wantEnd(t, run.h, run.turn, engine.StateSoloComplete, "solo_ok")
+	run.calls = toolCalls(t, run.h, run.turn)
+	return run
+}
+
+// startBashScripts submits the turn of runBashScripts and returns without
+// waiting for it to end. allow replaces the referee's allow reply when not nil.
+func startBashScripts(t *testing.T, commands []string, cmdScripts []sandbox.FakeScript, extra string, setup func(*enginetest.Harness), allow *fake.Step) *bashRun {
+	t.Helper()
 	network := strings.Contains(extra, "network_allow")
 	area := t.TempDir()
 	allowed := len(cmdScripts)
@@ -123,6 +133,10 @@ func runBashScripts(t *testing.T, commands []string, cmdScripts []sandbox.FakeSc
 	}
 	script := []fake.Step{toolStepWith(step...)}
 	for i := 0; i < allowed; i++ {
+		if i == 0 && allow != nil {
+			script = append(script, *allow)
+			continue
+		}
 		script = append(script, enginetest.Reply(commandAllow))
 	}
 	script = append(script, enginetest.Reply("final answer"))
@@ -149,8 +163,7 @@ func runBashScripts(t *testing.T, commands []string, cmdScripts []sandbox.FakeSc
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
-	return &bashRun{h: h, be: be, turn: reply.TurnID, ws: ws, area: area, calls: toolCalls(t, h, reply.TurnID)}
+	return &bashRun{h: h, be: be, turn: reply.TurnID, ws: ws, area: area}
 }
 
 // A command over 4,096 bytes is refused before the scratch build: nothing is

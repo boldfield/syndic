@@ -135,6 +135,9 @@ type runSlot struct {
 // InstanceRequest says what to start.
 type InstanceRequest struct {
 	InstanceRecord
+	// ID is the instance's journal id. Open sets it, after the start is
+	// journaled and before Instances.Start is called.
+	ID string
 	// Args is passed through to Instances.Start unchanged, for the caller's
 	// spec: the argument vector, environment and system locations.
 	Args any
@@ -214,6 +217,7 @@ func (m *Instances) open(ctx context.Context, req InstanceRequest) (*Instance, e
 		_ = inst.finish()
 		return nil, err
 	}
+	req.ID = id
 	proc, err := m.Start(ctx, req)
 	if err != nil {
 		err = fmt.Errorf("mcp: start server %q: %w", req.Server, err)

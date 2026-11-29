@@ -1,0 +1,148 @@
+package local
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/client"
+	"github.com/boldfield/syndic/internal/mcp/wire"
+	"github.com/boldfield/syndic/internal/sandbox"
+)
+
+// RunConfig is what the lister of a run is built from. NewRun fills it from
+// the roster; the daemon and the command line both reach it that way.
+type RunConfig struct {
+	// Launcher builds each instance's spec.
+	Launcher *Launcher
+	// Backend, Sequence and Gate are the run's sandbox backend, termination
+	// sequence and execution gate.
+	Backend  sandbox.Backend
+	Sequence sandbox.Sequence
+	Gate     *sandbox.Gate
+	// Journal records the instances.
+	Journal *journal.Store
+	// StderrLimit is mcp.max_stderr_bytes; zero takes the design's value.
+	StderrLimit int
+	// Notice receives the line for a server that runs unconfined.
+	Notice func(line string)
+	// StateRoot holds the instances' state directories.
+	StateRoot string
+	// TempRoot is where each instance's temporary directory is made; empty
+	// means os.TempDir().
+	TempRoot string
+	// Off returns why local servers are not offered for the run: an
+	// unsupported backend or a failed self-test. Empty means they are. It is
+	// asked before anything is started.
+	Off func() string
+}
+
+// NewConfig assembles Config, the instances' binding, from a run's
+// configuration.
+func NewConfig(c RunConfig) Config {
+	return Config{
+		Backend:     c.Backend,
+		Sequence:    c.Sequence,
+		Gate:        c.Gate,
+		Journal:     c.Journal,
+		StderrLimit: c.StderrLimit,
+		Launch:      c.Launcher.Launch,
+		Scrub:       c.Launcher.Scrub,
+		Notice:      c.Notice,
+	}
+}
+
+// Lister lists local servers: for each it opens a listing instance, detects
+// the revision, lists the tools and ends the instance.
+type Lister struct {
+	run       RunConfig
+	instances *mcp.Instances
+	dirs      *mcp.StateDirs
+}
+
+// NewLister returns the lister of a run.
+func NewLister(c RunConfig) *Lister {
+	return &Lister{run: c, instances: New(NewConfig(c)), dirs: &mcp.StateDirs{Root: c.StateRoot}}
+}
+
+// Instances is the lister's instances, for the owner that ends the run.
+func (l *Lister) Instances() *mcp.Instances { return l.instances }
+
+// List lists the tools of the stdio server name. It is bound by the server's
+// timeout_s (config.DefaultMCPTimeoutS when unset) and by opts. A listing
+// instance receives no tool call and keeps no state: its directories are
+// removed once the instance has ended. A server that is off for the run, whose
+// gate is closed, that fails to start or does not answer in time is not
+// offered, and the error says why.
+func (l *Lister) List(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
+	if cfg.Transport != "stdio" {
+		return client.Listed{}, fmt.Errorf("mcp: server %q is not a local server", name)
+	}
+	if l.run.Off != nil {
+		if reason := l.run.Off(); reason != "" {
+			return client.Listed{}, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, name, reason)
+		}
+	}
+	if l.run.Gate != nil {
+		if err := l.run.Gate.Enter(); err != nil {
+			return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
+		}
+	}
+	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
+	if cfg.TimeoutS != nil {
+		timeout = time.Duration(*cfg.TimeoutS) * time.Second
+	}
+	state, err := l.dirs.Acquire(mcp.StateRequest{Server: name, Kind: mcp.ListingInstance})
+	if err != nil {
+		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
+	}
+	tmp, err := os.MkdirTemp(l.run.TempRoot, "mcp-listing-")
+	if err != nil {
+		_ = state.Release()
+		return client.Listed{}, fmt.Errorf("%w: %s: temporary directory: %w", mcp.ErrNotOffered, name, err)
+	}
+	req := mcp.InstanceRequest{InstanceRecord: mcp.InstanceRecord{
+		Server: name, Kind: mcp.ListingInstance, Owner: "listing",
+		StateDir: state.Path, TempDir: filepath.Clean(tmp),
+	}}
+	got, err := mcp.Offer(ctx, l.instances, req, timeout, func(ctx context.Context, inst *mcp.Instance) (client.Listed, error) {
+		s := &wire.Stream{Messages: wire.NewLineReader(inst.Stdout(), wire.DefaultLimits())}
+		return client.ListStdio(ctx, cfg.Protocol, inst.Stdin(), s, opts)
+	})
+	if errors.Is(err, mcp.ErrContainmentUnverified) {
+		// What may still run keeps its directories until it is confirmed gone.
+		return got, l.scrubErr(err)
+	}
+	_ = state.Release()
+	_ = os.RemoveAll(tmp)
+	return got, l.scrubErr(err)
+}
+
+// scrubbedError carries the message with secret values removed and keeps the
+// original for errors.Is and errors.As.
+type scrubbedError struct {
+	msg string
+	err error
+}
+
+func (e *scrubbedError) Error() string { return e.msg }
+func (e *scrubbedError) Unwrap() error { return e.err }
+
+// scrubErr removes the values that reached the server's environment from an
+// error that may quote what the server sent.
+func (l *Lister) scrubErr(err error) error {
+	if err == nil || l.run.Launcher == nil || l.run.Launcher.Scrub == nil {
+		return err
+	}
+	msg, n := l.run.Launcher.Scrub.Scrub(err.Error())
+	if n == 0 {
+		return err
+	}
+	return &scrubbedError{msg: msg, err: err}
+}
