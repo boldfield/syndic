@@ -89,7 +89,7 @@ func TestHelpListsCommandsAndKeys(t *testing.T) {
 	}
 	// Every command and key line is shown on some page.
 	seen := v
-	for range 5 {
+	for range 7 {
 		a.update(tea.KeyMsg{Type: tea.KeyPgDown})
 		seen += "\n" + a.View()
 	}

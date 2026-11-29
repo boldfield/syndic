@@ -67,6 +67,20 @@ func countUnprobed(s State) int {
 	return count
 }
 
+// webFileParticipants names the participants exposed to web with file content
+// (ParticipantInfo.WebFile), in display order, each as it is shown elsewhere.
+// The engine reports the exposure only when it is live, so a participant whose
+// built-in web is not offered but who holds a web MCP tool is still named.
+func webFileParticipants(s State) []string {
+	var out []string
+	for _, id := range participantIDs(s) {
+		if s.Participants[id].WebFile {
+			out = append(out, plain(id))
+		}
+	}
+	return out
+}
+
 // markedSameFamily reports whether p is a reviewer of the current turn whose
 // reported model is in the author's family.
 func markedSameFamily(s State, p ParticipantInfo) bool {
@@ -88,6 +102,9 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 	}
 	if unprobed := countUnprobed(s); unprobed > 0 {
 		head = append(head, fmt.Sprintf("participants: %d unprobed", unprobed))
+	}
+	if exposed := webFileParticipants(s); len(exposed) > 0 {
+		head = append(head, "web + file content: allowed for "+strings.Join(exposed, ", ")+"; pre-send checks + referee")
 	}
 	// The chat's banner strip folds past maxBannerLines into "+<n> more";
 	// this tab lists every banner that applies.
@@ -273,6 +290,9 @@ func participantDetail(s State, p ParticipantInfo, now time.Time) []string {
 	}
 	if p.RetryCommand != "" {
 		lines = append(lines, "  retry: "+plain(p.RetryCommand))
+	}
+	if p.WebFile {
+		lines = append(lines, "  web + file content: allowed, pre-send checks + referee")
 	}
 	if p.WebOff != "" {
 		lines = append(lines, "  web: not offered, "+plain(p.WebOff))
