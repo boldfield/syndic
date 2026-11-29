@@ -372,6 +372,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		screener                               *tools.URLScreener
 		rec                                    budgetRecord
 		attachments                            []journal.AttachmentContent
+		stored                                 []prompt.Attachment
 	)
 	// The attachment policy needs only the roster, so it runs before the
 	// transaction and before any file is opened.
@@ -485,6 +486,18 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		if err != nil {
 			return err
 		}
+		// Every request of the turn is built from the stored content, never
+		// from the live file again. Read inside the transaction so a failure
+		// rolls the turn back instead of stranding a submitted turn.
+		if len(attachments) > 0 {
+			recs, err := tx.TurnAttachments(turnID)
+			if err != nil {
+				return fmt.Errorf("stored attachments: %w", err)
+			}
+			for _, a := range recs {
+				stored = append(stored, prompt.Attachment{Path: a.Path, Content: a.Content})
+			}
+		}
 		if mcpPinHash != "" {
 			if err := tx.SetTurnMCPPinFile(turnID, mcpPinHash); err != nil {
 				return err
@@ -510,19 +523,6 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			return wire.SubmitReply{}, we
 		}
 		return wire.SubmitReply{}, fmt.Errorf("engine: submit: %w", err)
-	}
-
-	// Every request of the turn is built from the stored content, never from
-	// the live file again.
-	var stored []prompt.Attachment
-	if len(attachments) > 0 {
-		recs, err := e.store.TurnAttachments(turnID)
-		if err != nil {
-			return wire.SubmitReply{}, fmt.Errorf("engine: submit: stored attachments: %w", err)
-		}
-		for _, a := range recs {
-			stored = append(stored, prompt.Attachment{Path: a.Path, Content: a.Content})
-		}
 	}
 
 	t := &openTurn{

@@ -120,7 +120,7 @@ func AppendAttachments(msgs []transport.Message, input string, atts []Attachment
 		}
 	}
 	if at < 0 {
-		return nil, errors.New("input message not found")
+		return nil, errors.New("prompt: input message not found")
 	}
 	for range maxAttachmentDelimiterTries {
 		delimiter, err := NewDelimiter(rand)
