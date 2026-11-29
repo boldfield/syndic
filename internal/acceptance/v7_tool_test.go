@@ -56,7 +56,8 @@ import (
 //	               the hash is the SHA-256 of its canonical JSON
 //	Manifest       ... as the engine writes it into the run manifest        engine.TestRunManifestRecordsSandboxPolicy
 //	Opt-out        participants reply carries the stated line               engine.TestStatusExecOptOutAndOffReason
-//	Opt-out        start log and manifest carry the stated line             engine.TestRunManifestCarriesSandboxNoneLine
+//	Opt-out        manifest carries the stated line                         engine.TestRunManifestCarriesSandboxNoneLine
+//	Opt-out        start log carries the stated line                        cmd/syndicd.TestStartLogCarriesSandboxNoneLine
 //	Opt-out        non-empty network_allow refused at load                  config.TestExecRules
 //	Opt-out        exec in a solo preset refused at load                    config.TestExecRules
 
@@ -89,6 +90,7 @@ var v7ToolClauses = []string{
 	"engine.TestRunManifestRecordsSandboxPolicy",
 	"engine.TestStatusExecOptOutAndOffReason",
 	"engine.TestRunManifestCarriesSandboxNoneLine",
+	"cmd/syndicd.TestStartLogCarriesSandboxNoneLine",
 }
 
 // Every test the table names exists, and the header's table names the same
@@ -119,7 +121,11 @@ func TestV7ToolClauseTable(t *testing.T) {
 			t.Fatalf("malformed reference %q", ref)
 		}
 		if tests[pkg] == nil {
-			files, err := parseFiles(filepath.Join(root, "internal", pkg), "*_test.go")
+			dir := filepath.Join(root, "internal", pkg)
+			if strings.HasPrefix(pkg, "cmd/") {
+				dir = filepath.Join(root, pkg)
+			}
+			files, err := parseFiles(dir, "*_test.go")
 			if err != nil {
 				t.Fatalf("package %s: %v", pkg, err)
 			}
