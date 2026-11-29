@@ -21,15 +21,10 @@ func TestDeliberateIntegrationFreezesCandidate(t *testing.T) {
 	raw := "=== SYNDIC ANSWER ===\nthe answer\n=== SYNDIC DISPOSITION ===\nadopted all"
 	h := enginetest.New(t, integrationRoster(""), map[string][]fake.Step{
 		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(raw)},
-		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2")},
+		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
 	})
 	turnID := submitDeliberate(t, h)
-	// Final review is built by a later task: the turn ends with the candidate
-	// kept and no reviewer is dispatched after integration.
-	wantEnd(t, h, turnID, engine.StateIncomplete, "deliberate_phase_unsupported:review")
-	if got := len(h.Adapters["reviewer"].Calls()); got != 2 {
-		t.Fatalf("reviewer called %d times; a final review was dispatched", got)
-	}
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
 
 	if eventCount(h, journal.EventIntegrationDispatched) != 1 {
 		t.Fatal("integration_dispatched not journaled once")
@@ -150,10 +145,10 @@ func TestDeliberateIntegrationRepaired(t *testing.T) {
 	raw := "no markers here"
 	h := enginetest.New(t, integrationRoster(""), map[string][]fake.Step{
 		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(raw), enginetest.Reply(goodEnvelope)},
-		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2")},
+		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
 	})
 	turnID := submitDeliberate(t, h)
-	wantEnd(t, h, turnID, engine.StateIncomplete, "deliberate_phase_unsupported:review")
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
 	calls := h.Adapters["author"].Calls()
 	if len(calls) != 4 {
 		t.Fatalf("author called %d times", len(calls))

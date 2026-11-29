@@ -558,6 +558,10 @@ func (e *Engine) Start() error {
 	if err != nil {
 		return &RosterError{Err: err}
 	}
+	// The marks are read before any preset is checked.
+	if err := e.loadMCPMarks(roster); err != nil {
+		return err
+	}
 	if err := roster.Validate(); err != nil {
 		return &RosterError{Err: err}
 	}

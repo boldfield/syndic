@@ -719,7 +719,7 @@ func (r *Roster) Validate() error {
 		// and file content cannot meet in one preset.
 		if web := r.WebWithFileViolation(preset, false); len(web) > 0 {
 			var exposed []string
-			for _, fr := range FileRoutes(preset, false) {
+			for _, fr := range r.FileRoutes(preset, false) {
 				exposed = append(exposed, fr.Participant)
 			}
 			errs = append(errs, fmt.Errorf("preset %q: cannot combine web (participants: %v) with read/write (file content reaches participants: %v) when tools.allow_web_with_read=false",

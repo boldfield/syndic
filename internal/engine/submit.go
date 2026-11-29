@@ -86,6 +86,11 @@ type openTurn struct {
 	critiquesDone    int
 	critiqueAttempts map[string]string
 
+	// disposition is the current candidate's disposition and deliberateReviews
+	// each reviewer's first-round user message, kept for its repair.
+	disposition       string
+	deliberateReviews map[string]string
+
 	// integrationAttempt is the integrator's attempt id.
 	integrationAttempt string
 	// integrationRepair is set when an integration attempt's result was
@@ -455,7 +460,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			return werr
 		}
 		seedAttachmentCanary(screener, attachments)
-		tainted = tainted || eff.Preset.GrantsFileTools() || len(attachments) > 0
+		tainted = tainted || e.roster.GrantsFileTools(eff.Preset) || len(attachments) > 0
 		if rec, err = e.projectBudget(eff, req.Input, doc, maxRounds, attachmentBlockBytes(attachments)); err != nil {
 			return err
 		}
