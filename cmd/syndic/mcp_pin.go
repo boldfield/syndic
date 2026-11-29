@@ -7,8 +7,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,23 +18,23 @@ import (
 	"time"
 
 	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/client"
-	"github.com/boldfield/syndic/internal/mcp/remote"
+	"github.com/boldfield/syndic/internal/mcp/local"
+	"github.com/boldfield/syndic/internal/sandbox"
 )
-
-// mcpListTimeout bounds one listing.
-const mcpListTimeout = 2 * time.Minute
 
 // mcpLister lists one server's tools. It is a variable so tests list without
 // a server.
-var mcpLister = listRemoteServer
+var mcpLister = listServer
 
 // mcpTarget is a roster, the server named on the command line and the bounds
 // a listing is held to.
 type mcpTarget struct {
 	name    string
 	srv     config.MCPServer
+	roster  *config.Roster
 	opts    mcp.ListOptions
 	pinPath string
 	secrets config.SecretResolver
@@ -66,6 +64,7 @@ func loadMCPTarget(rosterFlag, secretsFlag, name string) (*mcpTarget, int) {
 	t := &mcpTarget{
 		name:    name,
 		srv:     srv,
+		roster:  r,
 		pinPath: filepath.Join(filepath.Dir(rosterPath), mcp.PinFileName),
 		secrets: config.NewEnvFileResolver(resolveSecretsDir(secretsFlag)),
 	}
@@ -81,9 +80,7 @@ func loadMCPTarget(rosterFlag, secretsFlag, name string) (*mcpTarget, int) {
 func (t *mcpTarget) list() (*mcp.Listing, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, mcpListTimeout)
-	defer cancel()
-	return mcpLister(ctx, t.name, t.srv, t.secrets, t.opts)
+	return mcpLister(ctx, t)
 }
 
 func mcpFlags(name string) (*flag.FlagSet, *string, *string) {
@@ -245,77 +242,73 @@ func confirm(in *bufio.Reader, out io.Writer, prompt string) bool {
 	return false
 }
 
-// listRemoteServer lists a remote server's tools through the remote
-// transport, under the revision the roster names or the one detected.
-func listRemoteServer(ctx context.Context, name string, cfg config.MCPServer, secrets config.SecretResolver, opts mcp.ListOptions) (*mcp.Listing, error) {
-	if cfg.Transport != "http" {
-		return nil, fmt.Errorf("mcp server %q is a local server; only a remote server can be listed here", name)
-	}
-	var cred *mcp.Credential
-	if cfg.Auth != nil {
-		val, err := secrets.Resolve(*cfg.Auth)
-		if err != nil {
-			return nil, fmt.Errorf("auth secret: %w", err)
+// listServer lists a server's tools: a remote server through the remote
+// transport, a local one through a listing instance that ends after the
+// listing and receives no tool call. Each is bound by the server's timeout_s.
+func listServer(ctx context.Context, t *mcpTarget) (*mcp.Listing, error) {
+	switch t.srv.Transport {
+	case "http":
+		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
+		if t.srv.TimeoutS != nil {
+			timeout = time.Duration(*t.srv.TimeoutS) * time.Second
 		}
-		if cred, err = mcp.ParseStaticCredential(cfg.URL, val); err != nil {
-			return nil, fmt.Errorf("auth secret: %w", err)
-		}
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		got, err := (&client.RemoteLister{Secrets: t.secrets}).List(ctx, t.name, t.srv, t.opts)
+		return got.Listing, err
+	case "stdio":
+		return listLocalServer(ctx, t)
 	}
-	tr, err := remote.NewTransport(remote.Config{URL: cfg.URL, AddressAllow: cfg.AddressAllow, AuthOrigins: cfg.AuthOrigins, Credential: cred})
+	return nil, fmt.Errorf("mcp server %q has no transport that can be listed", t.name)
+}
+
+// adjustListing, when set, changes the options a local listing is built from.
+// It is nil outside tests, which replace the sandbox backend.
+var adjustListing func(*local.RunOptions)
+
+// listLocalServer lists a local server through the run's local lister, built
+// here with no engine: its journal and state directories are temporary, and
+// the daemon's journal is not touched.
+func listLocalServer(ctx context.Context, t *mcpTarget) (*mcp.Listing, error) {
+	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	protocol := cfg.Protocol
-	if protocol == "" {
-		protocol = mcp.ProtocolAuto
+	if exe, err = filepath.Abs(exe); err != nil {
+		return nil, err
 	}
-	info := client.DefaultClientInfo()
-	var n int64
-	next := func() int64 { n++; return n }
-	cur := &client.CurrentHTTP{URL: cfg.URL, Transport: tr, Info: info}
-	d := client.DiscoverHTTP(ctx, protocol, cur)
-	switch d.Outcome {
-	case mcp.OutcomeCurrent:
-		return mcp.ListTools(func(cursor string) (json.RawMessage, error) {
-			rep, err := cur.Send(ctx, next(), "tools/list", mcpListParams(cursor))
-			if err != nil {
-				return nil, err
-			}
-			return mcpResult(rep)
-		}, opts)
-	case mcp.OutcomeLegacy:
-		sess, err := client.OpenLegacyHTTP(ctx, client.LegacyHTTPConfig{URL: cfg.URL, Transport: tr, Info: info})
-		if err != nil {
-			return nil, err
-		}
-		defer sess.Close(context.WithoutCancel(ctx))
-		return mcp.ListTools(func(cursor string) (json.RawMessage, error) {
-			rep, err := sess.Call(ctx, "tools/list", mcpListParams(cursor))
-			if err != nil {
-				return nil, err
-			}
-			return mcpResult(rep)
-		}, opts)
+	dir, err := os.MkdirTemp("", "syndic-mcp-")
+	if err != nil {
+		return nil, err
 	}
-	if d.Err != nil {
-		return nil, d.Err
+	defer func() { _ = os.RemoveAll(dir) }()
+	db, err := journal.Open(filepath.Join(dir, "journal.sqlite"))
+	if err != nil {
+		return nil, fmt.Errorf("journal: %w", err)
 	}
-	return nil, errors.New(d.Reason)
-}
-
-func mcpListParams(cursor string) json.RawMessage {
-	if cursor == "" {
-		return json.RawMessage(`{}`)
+	defer func() { _ = db.Close() }()
+	o := local.RunOptions{
+		Roster:       t.roster,
+		Supervisor:   sandbox.Supervisor{Command: []string{exe, sandbox.SupervisorArg}},
+		NewBackend:   platformBackend,
+		SelfTest:     sandbox.SelfTestConfig{StateDir: dir, Helper: exe},
+		Journal:      journal.NewStore(db),
+		Secrets:      t.secrets,
+		StateDir:     dir,
+		TempRoot:     dir,
+		ProxyNetwork: listingProxyNetwork,
+		ProxyAddr:    listingProxyAddr,
+		Notice:       func(line string) { say(os.Stderr, "%s\n", line) },
 	}
-	b, _ := json.Marshal(map[string]string{"cursor": cursor})
-	return b
-}
-
-func mcpResult(rep client.HTTPReply) (json.RawMessage, error) {
-	if e := rep.Response.Error; e != nil {
-		return nil, fmt.Errorf("server error: %w", e)
+	if adjustListing != nil {
+		adjustListing(&o)
 	}
-	return rep.Response.Result, nil
+	l, err := local.NewRun(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	got, err := l.List(ctx, t.name, t.srv, t.opts)
+	return got.Listing, err
 }
 
 // say writes to a command's output; a failed write to the terminal has no
