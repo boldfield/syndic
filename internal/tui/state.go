@@ -88,7 +88,6 @@ type TurnInfo struct {
 	ID              string
 	State           string
 	Preset          string
-	Mode            string // the turn's mode once the record says; deliberate turns are also known by their preset
 	Phase           string // a deliberate turn's phase: propose, critique, integrate or review
 	QuickProfile    *string
 	ModeOverride    bool // true if /mode set the preset for this turn
@@ -883,9 +882,6 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	// open one only fills a missing estimate.
 	// The turn record is where a reopened or reattached turn gets its round
 	// count, limit and input; events only cover what this process watched.
-	if turn.Mode != "" {
-		ti.Mode = turn.Mode
-	}
 	if turn.Phase != nil && (final || ti.Phase == "") {
 		ti.Phase = *turn.Phase
 	}

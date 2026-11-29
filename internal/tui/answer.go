@@ -290,18 +290,30 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 // the preset has exactly one required reviewer. Review mode has none.
 func integratedLine(s State, ti TurnInfo) string {
 	dp, ok := deliberatePresetOf(s, ti)
-	if !ok {
+	if !ok || ti.CandidateHash == nil {
 		return ""
 	}
 	integrator := ""
 	if ids := deliberateWith(dp, "integrator"); len(ids) > 0 {
 		integrator = ids[0]
 	}
-	line := fmt.Sprintf("integrated by %s from %d proposals", integrator, len(deliberateWith(dp, "proposer")))
+	line := fmt.Sprintf("integrated by %s from %d proposals", integrator, proposalsReceived(s, ti.ID))
 	if dp.OneNonAuthorReviewer {
 		line += ", " + oneNonAuthorReviewer
 	}
 	return line
+}
+
+// proposalsReceived counts the participants whose proposal attempt for the turn
+// has finished.
+func proposalsReceived(s State, turnID string) int {
+	seen := map[string]bool{}
+	for _, ai := range s.Attempts {
+		if ai.TurnID == turnID && ai.Phase == "proposal" && attemptDone(ai) {
+			seen[ai.Participant] = true
+		}
+	}
+	return len(seen)
 }
 
 // noApprovedAnswer is the line later turns see in place of the answer of a

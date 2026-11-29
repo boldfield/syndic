@@ -42,6 +42,9 @@ func deliberateState(state string, proposers, reviewers []string) State {
 		dp.Parts = append(dp.Parts, wire.DeliberatePart{Participant: id, Parts: parts[id]})
 	}
 	s.Status = &wire.StatusReply{Deliberate: []wire.DeliberatePreset{dp}}
+	for _, id := range proposers {
+		s.Attempts["p-"+id] = AttemptInfo{TurnID: "t1", Phase: "proposal", Participant: id, Status: "complete"}
+	}
 	s.Attempts["a1"] = AttemptInfo{TurnID: "t1", Phase: "review", Participant: reviewers[0], Status: "complete"}
 	s.Verdicts["v1"] = VerdictInfo{ID: "v1", AttemptID: "a1", Class: "valid"}
 	return s
@@ -110,6 +113,8 @@ func TestDeliberateParticipantsTab(t *testing.T) {
 func TestDeliberateProgressLine(t *testing.T) {
 	now := stripT0.Add(5 * time.Second)
 	s := deliberateState("proposals_dispatched", []string{"a", "b"}, []string{"b"})
+	delete(s.Attempts, "p-a")
+	delete(s.Attempts, "p-b")
 	s.Participants["a"] = ParticipantInfo{ID: "a", State: "running"}
 	s.Participants["b"] = ParticipantInfo{ID: "b", State: "idle"}
 	body, _ := json.Marshal(wire.EvDeliberation{TurnID: "t1"})
@@ -129,5 +134,39 @@ func TestDeliberateProgressLine(t *testing.T) {
 		if !strings.Contains(line, want) {
 			t.Errorf("no %q in %q", want, line)
 		}
+	}
+}
+
+func TestDeliberateIntegratedLineNeedsCandidate(t *testing.T) {
+	s := deliberateState("cancelled", []string{"a", "b", "c"}, []string{"b"})
+	ti := s.Turns["t1"]
+	ti.CandidateHash = nil
+	ti.Phase = "propose"
+	s.Turns["t1"] = ti
+	if got := integratedLine(s, ti); got != "" {
+		t.Errorf("integration line without a candidate: %q", got)
+	}
+	// n counts proposals received, not the roster.
+	s = deliberateState("approved", []string{"a", "b", "c"}, []string{"b"})
+	delete(s.Attempts, "p-c")
+	if got := integratedLine(s, s.Turns["t1"]); !strings.HasPrefix(got, "integrated by a from 2 proposals") {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestDeliberateStatusLine(t *testing.T) {
+	one := deliberateState("running", []string{"a", "b"}, []string{"b"})
+	if got := statusItemsOf(one, stripT0, false, false).preset; got != "deliberate, "+oneNonAuthorReviewer {
+		t.Errorf("one reviewer: %q", got)
+	}
+	idle := deliberateState("running", []string{"a", "b"}, []string{"b"})
+	idle.CurrentTurn = ""
+	idle.Status.DefaultPreset = "deliberate"
+	if got := statusItemsOf(idle, stripT0, false, false).preset; got != "deliberate, "+oneNonAuthorReviewer {
+		t.Errorf("idle: %q", got)
+	}
+	two := deliberateState("running", []string{"a", "b"}, []string{"x", "y"})
+	if got := statusItemsOf(two, stripT0, false, false).preset; got != "deliberate" {
+		t.Errorf("two reviewers: %q", got)
 	}
 }
