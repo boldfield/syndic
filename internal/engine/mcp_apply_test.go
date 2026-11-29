@@ -262,3 +262,38 @@ func TestApplyEffectsOnlyRunAfterTheChangeSetIsApplied(t *testing.T) {
 		wantStates(t, effectSet(t, h, turn), journal.EffectSetAppliable, "pending")
 	})
 }
+
+func TestApplyStoresFailedRepliesWhole(t *testing.T) {
+	long := strings.Repeat("m", 600)
+	cases := []struct {
+		name  string
+		reply mcp.CallReply
+		want  []string
+	}{
+		{"input", mcp.CallReply{Kind: mcp.CallInputRequired, Sent: true, Result: []byte(`{"resultType":"input_required","note":"` + long + `"}`)}, []string{long}},
+		{"protocol", mcp.CallReply{Kind: mcp.CallProtocolError, Sent: true, Error: &mcp.AnswerError{Code: -32000, Message: long, Data: []byte(`{"detail":"dd"}`)}}, []string{long, `{"detail":"dd"}`, "-32000"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := mcpCallHarness{reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply { return tc.reply }}
+			h, _, turn := effectApprovedTurn(t, c, `{"q":"a"}`)
+			if _, err := h.Engine.Apply(turn); err != nil {
+				t.Fatal(err)
+			}
+			set := effectSet(t, h, turn)
+			wantStates(t, set, journal.EffectSetStopped, journal.EffectFailed)
+			var got []byte
+			if err := h.Store.Tx(func(tx *journal.Tx) (err error) {
+				got, err = tx.Content(set.Effects[0].ReplySHA256)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(string(got), w) {
+					t.Fatalf("stored reply lacks %.40q: %q", w, got)
+				}
+			}
+		})
+	}
+}

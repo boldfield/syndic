@@ -195,13 +195,24 @@ func (e *Engine) effectOutcome(reply mcp.CallReply) (string, []byte) {
 		}
 		return journal.EffectDone, body
 	case mcp.CallInputRequired:
-		return journal.EffectFailed, []byte("the server asked for input; the engine supplies none and the call is over")
+		body := e.mcpScrub([]byte("the server asked for input; the engine supplies none and the call is over: " + string(reply.Result)))
+		if len(body) > bound {
+			return journal.EffectUncertain, nil
+		}
+		return journal.EffectFailed, body
 	case mcp.CallProtocolError:
 		msg := "no error object"
 		if reply.Error != nil {
-			msg = mcpQuote(fmt.Sprintf("%d %s", reply.Error.Code, reply.Error.Message))
+			msg = fmt.Sprintf("%d %s", reply.Error.Code, reply.Error.Message)
+			if len(reply.Error.Data) > 0 {
+				msg += " " + string(reply.Error.Data)
+			}
 		}
-		return journal.EffectFailed, e.mcpScrub([]byte("the server answered with a protocol error: " + msg))
+		body := e.mcpScrub([]byte("the server answered with a protocol error: " + msg))
+		if len(body) > bound {
+			return journal.EffectUncertain, nil
+		}
+		return journal.EffectFailed, body
 	}
 	return journal.EffectUncertain, nil
 }
