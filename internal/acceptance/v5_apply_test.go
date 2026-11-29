@@ -25,8 +25,8 @@ func init() {
 	cover(applyPara, "a retry after a partial apply writes the pending files, skips the done ones and reports a conflicting one by name, leaving the state `conflict`", "TestApply_PartialRetry")
 	cover(applyPara, "an apply whose workspace directory is renamed after the root is opened completes against the renamed directory", "TestApply_RootRelocation")
 	cover(applyPara, "a second `apply` while one runs, an `apply` while a turn is open and a `submit` while an apply runs are each refused `busy`", "TestApply_BusyExclusion")
-	cover(applyPara, "discard moves a `partial` and a `conflict` change set to `discarded`", "TestApply_DiscardPartialConflict")
-	cover(applyPara, "recovery of an unfinished apply writes nothing", "TestApply_RecoveryWritesNothing")
+	cover(applyPara, "discard preserves per-path outcomes in history", "TestApply_DiscardPartialConflict")
+	cover(applyPara, "recovery classifies without automatic writes", "TestApply_RecoveryWritesNothing")
 	cover(applyPara, "a missing workspace root returns `workspace_missing` and writes nothing", "TestApply_MissingWorkspace")
 	cover(applyPara, "a file edited between classification and rename is caught by the pre-rename re-verification and reported `conflict`", "TestApply_EditedBetweenClassificationAndRename")
 	cover(applyPara, "history carries the change set's state and each path's own outcome", "TestApply_HistoryCarriesStateAndOutcome")
@@ -41,14 +41,25 @@ func apRoster(reviewers ...string) string {
 	if len(reviewers) == 0 {
 		reviewers = []string{"reviewer"}
 	}
-	quoted := make([]string, len(reviewers))
-	for i, id := range reviewers {
-		quoted[i] = `"` + id + `"`
+	toml := revRoster(0, 5, reviewers...)
+	const presetTools = "\ntools = [\"read\", \"write\"]\nreviewer_tools = [\"read\"]\n"
+	const toolsConfig = "\n[tools]\nmax_calls_per_turn = 30\nmax_reviewer_calls = 30\n"
+
+	presetIdx := strings.Index(toml, "[presets.review]\n")
+	if presetIdx != -1 {
+		endOfLine := strings.Index(toml[presetIdx:], "\n") + presetIdx
+		nextSection := strings.Index(toml[endOfLine:], "\n[")
+		if nextSection == -1 {
+			toml = toml[:endOfLine] + presetTools
+		} else {
+			toml = toml[:endOfLine+nextSection] + presetTools + toml[endOfLine+nextSection:]
+		}
 	}
-	preset := "\n[presets.review]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [" + strings.Join(quoted, ", ") + "]\n"
-	preset += "tools = [\"read\", \"write\"]\nreviewer_tools = [\"read\"]\n"
-	return revRoster(0, 5, reviewers...) + preset +
-		"\n[tools]\nmax_calls_per_turn = 30\nmax_reviewer_calls = 30\n"
+
+	if !strings.Contains(toml, "[tools]") {
+		toml += toolsConfig
+	}
+	return toml
 }
 
 func apWorkspace(t *testing.T) string {
@@ -125,7 +136,7 @@ func TestApply_BaseChangedRefusal(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -170,7 +181,7 @@ func TestApply_StaleInodeReopening(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -220,7 +231,7 @@ func TestApply_NoReplaceCreate(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -277,7 +288,7 @@ func TestApply_IdempotentRetry(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -335,7 +346,7 @@ func TestApply_PartialRetry(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -409,7 +420,7 @@ func TestApply_RootRelocation(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -450,7 +461,7 @@ func TestApply_BusyExclusion(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -488,7 +499,7 @@ func TestApply_DiscardPartialConflict(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -555,7 +566,7 @@ func TestApply_RecoveryWritesNothing(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -609,7 +620,7 @@ func TestApply_MissingWorkspace(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -648,7 +659,7 @@ func TestApply_EditedBetweenClassificationAndRename(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -688,7 +699,7 @@ func TestApply_HistoryCarriesStateAndOutcome(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
@@ -743,7 +754,7 @@ func TestApply_DiscardAfterPartialShowsOutcomes(t *testing.T) {
 			apStep(nil),
 			enginetest.Reply(apAnswer),
 		},
-		"reviewer": repeat(2),
+		"reviewer": append([]fake.Step(nil), repeat(8)...),
 	})
 	c := s.Dial(t)
 	turnID := s.apSubmit(t, c, "s1", dir)
