@@ -2,7 +2,6 @@ package engine_test
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -85,9 +84,57 @@ func TestParticipantsDeliberateParts(t *testing.T) {
 		}
 	})
 	t.Run("projection only for the open turn's preset", func(t *testing.T) {
-		d := statusPreset(t, statusRoster("proposers = [\"author\", \"reviewer\"]\nintegrator = \"author\"\n"), "status")
-		if len(d.Phases) != 0 || strings.Contains(d.Preset, " ") {
-			t.Errorf("got %+v", d)
+		roster := statusRoster("proposers = [\"author\", \"reviewer\"]\nintegrator = \"author\"\n") +
+			"\n[presets.other]\nmode = \"deliberate\"\nproposers = [\"author\", \"reviewer\"]\nintegrator = \"author\"\n"
+		h := enginetest.New(t, roster, nil)
+		before, err := h.Engine.Status()
+		if err != nil {
+			t.Fatal(err)
 		}
+		for _, d := range before.Deliberate {
+			if len(d.Phases) != 0 {
+				t.Fatalf("no open turn, but %s has phases %+v", d.Preset, d.Phases)
+			}
+		}
+		release := h.Hold("author")
+		name := "status"
+		if _, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "q", Preset: &name}); err != nil {
+			t.Fatal(err)
+		}
+		st, err := h.Engine.Status()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := h.Engine.ProjectBudget("status", "q")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := 0
+		for _, d := range st.Deliberate {
+			switch d.Preset {
+			case "status":
+				seen++
+				if len(d.Phases) == 0 || !slices.Equal(phaseNames(d.Phases), phaseNames(want.Phases)) {
+					t.Errorf("status phases %v, want %v", phaseNames(d.Phases), phaseNames(want.Phases))
+				}
+			case "other":
+				seen++
+				if len(d.Phases) != 0 {
+					t.Errorf("other preset got phases %+v", d.Phases)
+				}
+			}
+		}
+		if seen != 2 {
+			t.Fatalf("saw %d presets in %+v", seen, st.Deliberate)
+		}
+		release()
 	})
+}
+
+func phaseNames(ps []wire.PhaseEstimate) []string {
+	var out []string
+	for _, p := range ps {
+		out = append(out, p.Phase+":"+p.Participant)
+	}
+	return out
 }

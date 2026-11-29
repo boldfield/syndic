@@ -14,12 +14,12 @@ import (
 // proposal, critique or disposition is stored in tool_content under its
 // SHA-256. Nothing here is written for a turn that is not deliberate.
 
-// ErrDeliberationItemRecorded is returned for a second proposal or critique
-// from one participant in a turn, or a second disposition for one candidate.
 // ErrInvalidDeliberationCursor is returned for a cursor DeliberationItems
 // did not issue.
 var ErrInvalidDeliberationCursor = errors.New("invalid deliberation cursor")
 
+// ErrDeliberationItemRecorded is returned for a second proposal or critique
+// from one participant in a turn, or a second disposition for one candidate.
 var ErrDeliberationItemRecorded = errors.New("deliberation item already recorded")
 
 // Deliberate mode and its phases.
