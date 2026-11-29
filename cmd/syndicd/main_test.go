@@ -913,18 +913,84 @@ func TestProbeEvidenceDirDefaults(t *testing.T) {
 	if got, want := resolveProbeRawDir(""), filepath.Join("/xdg/data", "syndic", "evidence-raw"); got != want {
 		t.Fatalf("raw dir default = %q, want %q", got, want)
 	}
-	if got := resolveProbeExportDir(""); got != "./docs/evidence" {
-		t.Fatalf("export dir default = %q, want ./docs/evidence", got)
+	if got, want := resolveProbeExportDir(""), filepath.Join("/xdg/data", "syndic", "evidence"); got != want {
+		t.Fatalf("export dir default = %q, want %q", got, want)
 	}
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("HOME", "/home/op")
 	if got, want := resolveProbeRawDir(""), filepath.Join("/home/op", ".local", "share", "syndic", "evidence-raw"); got != want {
 		t.Fatalf("raw dir without XDG_DATA_HOME = %q, want %q", got, want)
 	}
+	if got, want := resolveProbeExportDir(""), filepath.Join("/home/op", ".local", "share", "syndic", "evidence"); got != want {
+		t.Fatalf("export dir without XDG_DATA_HOME = %q, want %q", got, want)
+	}
 	if got := resolveProbeRawDir("/r"); got != "/r" {
 		t.Fatalf("explicit raw dir = %q", got)
 	}
 	if got := resolveProbeExportDir("/e"); got != "/e" {
 		t.Fatalf("explicit export dir = %q", got)
+	}
+}
+
+// TestStartTwiceLeavesWorkingDirectoryClean starts the engine twice from a
+// temporary working directory and checks that it writes nothing there.
+func TestStartTwiceLeavesWorkingDirectoryClean(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	xdg := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdg)
+
+	dir := t.TempDir()
+	rosterPath := filepath.Join(dir, "roster.toml")
+	journalPath := filepath.Join(dir, "journal.db")
+	runtimeDir := filepath.Join(dir, "runtime")
+	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	if err := os.WriteFile(rosterPath, []byte(enginetest.RosterTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roster, err := config.Load(rosterPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := journal.Open(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedProbeRecords(t, journal.NewStore(db), roster)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ {
+		sigChan := make(chan os.Signal, 2)
+		var stdout, stderr threadSafeBuffer
+		done := make(chan int, 1)
+		go func() {
+			done <- run([]string{
+				"--roster", rosterPath,
+				"--journal", journalPath,
+				"--secrets-dir", filepath.Join(dir, "secrets"),
+			}, &stdout, &stderr, sigChan)
+		}()
+		time.Sleep(500 * time.Millisecond)
+		sigChan <- os.Interrupt
+		if code := <-done; code != 0 {
+			t.Fatalf("start %d: exit code %d; stderr: %s", i+1, code, stderr.String())
+		}
+		want := filepath.Join(xdg, "syndic", "evidence")
+		if got := strings.Count(stderr.String(), want); got != 1 {
+			t.Fatalf("start %d: want export directory %q named once, got %d; stderr: %s", i+1, want, got, stderr.String())
+		}
+	}
+
+	entries, err := os.ReadDir(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("working directory has %d new entries", len(entries))
 	}
 }
