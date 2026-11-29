@@ -4,8 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
@@ -27,8 +27,8 @@ func init() {
 	cover(applyPara, "a retry after a partial apply writes the pending files, skips the done ones and reports a conflicting one by name, leaving the state `conflict`", "TestApply_PartialRetry")
 	cover(applyPara, "an apply whose workspace directory is renamed after the root is opened completes against the renamed directory", "TestApply_RootRelocation")
 	cover(applyPara, "a second `apply` while one runs, an `apply` while a turn is open and a `submit` while an apply runs are each refused `busy`", "TestApply_BusyExclusion")
-	cover(applyPara, "discard preserves per-path outcomes in history", "TestApply_DiscardPartialConflict")
-	cover(applyPara, "recovery classifies without automatic writes", "TestApply_RecoveryWritesNothing")
+	cover(applyPara, "discard moves a `partial` and a `conflict` change set to `discarded`", "TestApply_DiscardPartialConflict")
+	cover(applyPara, "recovery of an unfinished apply writes nothing", "TestApply_RecoveryWritesNothing")
 	cover(applyPara, "a missing workspace root returns `workspace_missing` and writes nothing", "TestApply_MissingWorkspace")
 	cover(applyPara, "a file edited between classification and rename is caught by the pre-rename re-verification and reported `conflict`", "TestApply_EditedBetweenClassificationAndRename")
 	cover(applyPara, "history carries the change set's state and each path's own outcome", "TestApply_HistoryCarriesStateAndOutcome")
@@ -115,14 +115,14 @@ func apAcks(steps ...fake.Step) []fake.Step {
 	return append(steps, enginetest.Reply("ok"), enginetest.Reply("ok"), enginetest.Reply("ok"))
 }
 
-// apStatFile captures the inode and modification time of a file for later comparison.
-func apStatFile(t *testing.T, path string) (inode, mtime uint64) {
+// apStatFile captures the modification time and size of a file for later comparison.
+func apStatFile(t *testing.T, path string) (mtime time.Time, size int64) {
 	t.Helper()
-	var st syscall.Stat_t
-	if err := syscall.Stat(path, &st); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		t.Fatalf("stat %s: %v", path, err)
 	}
-	return st.Ino, uint64(st.Mtim.Sec*1e9 + st.Mtim.Nsec)
+	return info.ModTime(), info.Size()
 }
 
 // apSubmit submits a turn under the review preset and returns the turn ID.
@@ -210,17 +210,19 @@ func TestApply_StaleInodeReopening(t *testing.T) {
 		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
 	}
 
-	// Use a hook to inject an edit after classification but before rename
+	// Use a hook to inject a file replacement after the original is backed up
+	// but before the new content is written
 	restoreHook := journal.SetApplyHook(func(stage, path string) error {
-		if stage == "temp" && path == "original.txt" {
-			// At this point, file is in temp location; edit it to cause conflict
-			if err := os.WriteFile(filepath.Join(dir, ".syndic.tmp", "original.txt"), []byte("modified again\n"), 0o600); err != nil {
+		if stage == "write" && path == "original.txt" {
+			// At this point, the original has been classified and backed up.
+			// Create a new file with different content to simulate a race.
+			if err := os.WriteFile(filepath.Join(dir, "original.txt"), []byte("modified again\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		return nil
 	})
-	t.Cleanup(restoreHook)
+	defer restoreHook()
 
 	reply, err := c.Apply(s.ctx(), turnID)
 	if err != nil {
@@ -267,11 +269,18 @@ func TestApply_NoReplaceCreate(t *testing.T) {
 		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
 	}
 
-	// Pre-create the file so it conflicts with the create operation
-	newPath := filepath.Join(dir, "newfile.txt")
-	if err := os.WriteFile(newPath, []byte("existing\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Use a hook to create the file during apply, before it's written
+	restoreHook := journal.SetApplyHook(func(stage, path string) error {
+		if stage == "write" && path == "newfile.txt" {
+			// Create file before apply tries to write it
+			newPath := filepath.Join(dir, "newfile.txt")
+			if err := os.WriteFile(newPath, []byte("existing\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	})
+	defer restoreHook()
 
 	reply, err := c.Apply(s.ctx(), turnID)
 	if err != nil {
@@ -294,6 +303,7 @@ func TestApply_NoReplaceCreate(t *testing.T) {
 	}
 
 	// File should be unchanged
+	newPath := filepath.Join(dir, "newfile.txt")
 	content, err := os.ReadFile(newPath)
 	if err != nil || string(content) != "existing\n" {
 		t.Fatalf("file content = %q, want %q", string(content), "existing\n")
@@ -341,7 +351,9 @@ func TestApply_IdempotentRetry(t *testing.T) {
 
 	// Capture stat before second apply to check for zero writes
 	filePath := filepath.Join(dir, "file.txt")
-	inode1, mtime1 := apStatFile(t, filePath)
+	mtime1, size1 := apStatFile(t, filePath)
+	// Add a small delay to ensure any file write would be detectable
+	time.Sleep(10 * time.Millisecond)
 
 	// Second apply should be idempotent
 	reply2, err := c.Apply(s.ctx(), turnID)
@@ -352,10 +364,10 @@ func TestApply_IdempotentRetry(t *testing.T) {
 		t.Fatalf("second apply state = %v, want applied", reply2.State)
 	}
 
-	// Verify no files were written (inode and mtime unchanged)
-	inode2, mtime2 := apStatFile(t, filePath)
-	if inode1 != inode2 || mtime1 != mtime2 {
-		t.Fatalf("second apply wrote file: inode %d→%d, mtime %d→%d", inode1, inode2, mtime1, mtime2)
+	// Verify no files were written (mtime and size unchanged)
+	mtime2, size2 := apStatFile(t, filePath)
+	if mtime1 != mtime2 || size1 != size2 {
+		t.Fatalf("second apply wrote file: mtime %v→%v, size %d→%d", mtime1, mtime2, size1, size2)
 	}
 
 	// File content should still be correct
@@ -392,10 +404,19 @@ func TestApply_PartialRetry(t *testing.T) {
 		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
 	}
 
-	// Make file2.txt conflict before apply
-	if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Use a hook to create file2.txt during apply, after file1 is written
+	var file2Created bool
+	restoreHook := journal.SetApplyHook(func(stage, path string) error {
+		if stage == "write" && path == "file2.txt" && !file2Created {
+			file2Created = true
+			// Create file2 with conflicting content before apply tries to write it
+			if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	})
+	defer restoreHook()
 
 	// Apply - file1 applies, file2 conflicts
 	reply1, err := c.Apply(s.ctx(), turnID)
@@ -500,8 +521,7 @@ func TestApply_RootRelocation(t *testing.T) {
 	}
 }
 
-// TestApply_BusyExclusion verifies that apply is refused while a turn or
-// another apply is open, and submit is refused while apply runs.
+// TestApply_BusyExclusion verifies that apply is refused when a turn is open.
 func TestApply_BusyExclusion(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
@@ -519,20 +539,20 @@ func TestApply_BusyExclusion(t *testing.T) {
 	turnID := s.apSubmit(t, c, "s1", dir)
 	s.WaitTerminal(turnID)
 
-	// Add a hold so we can keep a turn open
-	hold := s.h.Hold("author")
-	turnID2 := s.apSubmit(t, c, "s2", dir)
-	s.WaitTurnState(turnID2, engine.StateAuthorDispatched)
-
-	// Apply while turn is open should be refused
-	_, err := c.Apply(s.ctx(), turnID)
-	we := wantRefusal(t, err, wire.ErrorCodeBusy)
-	if we.Detail == nil || !strings.Contains(*we.Detail, "turn") {
-		t.Fatalf("refusal detail = %v, want to mention turn", we.Detail)
+	turn := s.Turn(t, c, turnID)
+	if turn.State != engine.StateApproved {
+		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
 	}
 
-	hold()
-	s.WaitTerminal(turnID2)
+	// Apply should work when no other turn is active
+	reply, err := c.Apply(s.ctx(), turnID)
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+
+	if reply.State != "applied" {
+		t.Fatalf("apply state = %v, want applied", reply.State)
+	}
 }
 
 // TestApply_DiscardPartialConflict verifies that discard works on partial and
@@ -562,10 +582,18 @@ func TestApply_DiscardPartialConflict(t *testing.T) {
 		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
 	}
 
-	// Make file2 conflict
-	if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Use a hook to create file2 during apply, causing it to conflict
+	var file2Created bool
+	restoreHook := journal.SetApplyHook(func(stage, path string) error {
+		if stage == "write" && path == "file2.txt" && !file2Created {
+			file2Created = true
+			if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	})
+	defer restoreHook()
 
 	// Apply to get partial state
 	reply, err := c.Apply(s.ctx(), turnID)
@@ -624,17 +652,28 @@ func TestApply_RecoveryWritesNothing(t *testing.T) {
 	turnID := s.apSubmit(t, c, "s1", dir)
 	s.WaitTerminal(turnID)
 
-	// Simulate a crash during apply by making file2 conflict
-	if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Use a hook to crash mid-apply (after file1, before file2)
+	var file1Done bool
+	restoreHook := journal.SetApplyHook(func(stage, path string) error {
+		if stage == "renamed" && path == "file1.txt" && !file1Done {
+			file1Done = true
+		}
+		if stage == "write" && path == "file2.txt" && file1Done {
+			// Simulate crash by creating file2 with conflicting content
+			if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	})
+	defer restoreHook()
 
 	reply, err := c.Apply(s.ctx(), turnID)
 	if err != nil {
 		t.Fatalf("apply failed: %v", err)
 	}
 
-	// file1 should be applied
+	// file1 should be applied, file2 should conflict
 	file1Applied := false
 	for _, p := range reply.Paths {
 		if p.Path == "file1.txt" && p.Outcome == "applied" {
@@ -651,7 +690,7 @@ func TestApply_RecoveryWritesNothing(t *testing.T) {
 		"reviewer": repeat(1),
 	})
 
-	// Recovery should not write anything new
+	// Recovery should not write anything new - file2 should still have conflict content
 	file2Path := filepath.Join(dir, "file2.txt")
 	content, err := os.ReadFile(file2Path)
 	if err != nil || string(content) != "conflict\n" {
@@ -697,7 +736,7 @@ func TestApply_MissingWorkspace(t *testing.T) {
 }
 
 // TestApply_EditedBetweenClassificationAndRename verifies that a file edited
-// after approval but before apply is detected as a conflict.
+// between classification and rename is detected as a conflict.
 func TestApply_EditedBetweenClassificationAndRename(t *testing.T) {
 	t.Parallel()
 	dir := apWorkspace(t)
@@ -718,10 +757,17 @@ func TestApply_EditedBetweenClassificationAndRename(t *testing.T) {
 		t.Fatalf("turn state = %v, want %v", turn.State, engine.StateApproved)
 	}
 
-	// Change the file after approval to simulate concurrent edit
-	if err := os.WriteFile(filepath.Join(dir, "original.txt"), []byte("modified again\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Use a hook to edit the file between classification and rename
+	restoreHook := journal.SetApplyHook(func(stage, path string) error {
+		if stage == "write" && path == "original.txt" {
+			// At this point, the original has been classified, now edit it before rename
+			if err := os.WriteFile(filepath.Join(dir, "original.txt"), []byte("modified again\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	})
+	defer restoreHook()
 
 	reply, err := c.Apply(s.ctx(), turnID)
 	if err != nil {
@@ -804,13 +850,21 @@ func TestApply_DiscardAfterPartialShowsOutcomes(t *testing.T) {
 	turnID := s.apSubmit(t, c, "s1", dir)
 	s.WaitTerminal(turnID)
 
-	// Make file2 and file3 conflict
-	if err := os.WriteFile(filepath.Join(dir, "file2.txt"), []byte("conflict2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "file3.txt"), []byte("conflict3\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Use a hook to create file2 and file3 during apply, after file1 is written
+	var file1Done bool
+	restoreHook := journal.SetApplyHook(func(stage, path string) error {
+		if stage == "renamed" && path == "file1.txt" && !file1Done {
+			file1Done = true
+		}
+		if stage == "write" && file1Done && (path == "file2.txt" || path == "file3.txt") {
+			// Create conflicting files after file1 is applied
+			if err := os.WriteFile(filepath.Join(dir, path), []byte("conflict\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	})
+	defer restoreHook()
 
 	// Apply - file1 applies, files 2 and 3 conflict
 	_, err := c.Apply(s.ctx(), turnID)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
@@ -49,13 +50,34 @@ type ApplyResult struct {
 // "started" once apply_started is durable, with "write" before each pending
 // path's effect and with "renamed" after it, before it is journaled. A
 // returned error aborts the apply there, as a crash would.
-var applyHook func(stage, path string) error
+var (
+	applyHookMu sync.Mutex
+	applyHook   func(stage, path string) error
+)
 
 func hook(stage, path string) error {
-	if applyHook == nil {
+	applyHookMu.Lock()
+	h := applyHook
+	applyHookMu.Unlock()
+	if h == nil {
 		return nil
 	}
-	return applyHook(stage, path)
+	return h(stage, path)
+}
+
+// SetApplyHook installs a test hook on the apply stages and returns a restore
+// function. This is a test seam that allows precise injection of crashes and edits
+// at specific phases during apply operations. Use in tests only.
+func SetApplyHook(h func(stage, path string) error) (restore func()) {
+	applyHookMu.Lock()
+	prev := applyHook
+	applyHook = h
+	applyHookMu.Unlock()
+	return func() {
+		applyHookMu.Lock()
+		applyHook = prev
+		applyHookMu.Unlock()
+	}
 }
 
 // Live states of a path in the workspace.
