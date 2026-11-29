@@ -31,6 +31,27 @@ const (
 	effectRuleNoTransport = "no_transport"
 )
 
+// Crash points of the effect phase, for tests (SetEffectCrashHook).
+const (
+	// EffectCrashAfterDispatch: effect_dispatch is journaled, nothing sent.
+	EffectCrashAfterDispatch = "after_dispatch"
+	// EffectCrashAfterSend: the call has been sent, no outcome is journaled.
+	EffectCrashAfterSend = "after_send"
+	// EffectCrashAfterOutcome: an outcome is journaled, the next effect is
+	// not yet dispatched.
+	EffectCrashAfterOutcome = "after_outcome"
+	// EffectCrashAfterAck: an acknowledgement is journaled, the next effect
+	// is not yet dispatched.
+	EffectCrashAfterAck = "after_ack"
+)
+
+var errEffectCrash = errors.New("engine: stopped at an effect crash point")
+
+// crashAt reports whether a test stopped the engine at the crash point.
+func (e *Engine) crashAt(point string) bool {
+	return e.effectCrashHook != nil && e.effectCrashHook(point)
+}
+
 // mcpMaxMessageBytes is mcp.max_message_bytes. e.mu is not required: the
 // roster is read as a snapshot by the caller's start.
 func (e *Engine) mcpMaxMessageBytes() int {
@@ -250,6 +271,9 @@ func (e *Engine) applyEffects(turnID, continueAfter string, reply wire.ApplyRepl
 			if err := e.acknowledgeStopping(turnID, continueAfter); err != nil {
 				return wire.ApplyReply{}, err
 			}
+			if e.crashAt(EffectCrashAfterAck) {
+				return wire.ApplyReply{}, errEffectCrash
+			}
 		}
 	}
 	for {
@@ -270,6 +294,9 @@ func (e *Engine) applyEffects(turnID, continueAfter string, reply wire.ApplyRepl
 		}
 		if stopped {
 			return e.withEffects(turnID, reply)
+		}
+		if e.crashAt(EffectCrashAfterOutcome) {
+			return wire.ApplyReply{}, errEffectCrash
 		}
 	}
 }
@@ -312,6 +339,9 @@ func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool
 	if err != nil {
 		return false, fmt.Errorf("engine: journal effect dispatch: %w", err)
 	}
+	if e.crashAt(EffectCrashAfterDispatch) {
+		return false, errEffectCrash
+	}
 
 	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
 	if cfg.TimeoutS != nil {
@@ -325,6 +355,9 @@ func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool
 		TurnID: eff.TurnID, Participant: "apply", Owner: "apply:" + eff.TurnID,
 	})
 	cancel()
+	if e.crashAt(EffectCrashAfterSend) {
+		return false, errEffectCrash
+	}
 
 	state, body := e.effectOutcome(reply)
 	err = e.store.Tx(func(tx *journal.Tx) error {
