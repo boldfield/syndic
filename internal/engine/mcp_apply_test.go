@@ -2,7 +2,9 @@ package engine_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"github.com/boldfield/syndic/internal/config"
 	"os"
 	"path/filepath"
 	"strings"
@@ -296,4 +298,101 @@ func TestApplyStoresFailedRepliesWhole(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A failed apply-time check marks the effect skipped and sends nothing; a
+// later apply re-checks it and sends it when the check now passes.
+func TestApplyChecksSkipTheEffectAndALaterApplyRechecks(t *testing.T) {
+	const secret = "0123456789abcdef-secret-bytes\n"
+	type fix struct {
+		name string
+		// run breaks the check after approval and returns the repair.
+		run func(t *testing.T, h *enginetest.Harness, list *func(engine.MCPListed) engine.MCPListed) func()
+	}
+	otherDef := mcpToolJSON("alpha", "searches differently")
+	cases := []fix{
+		{"server identity changed", func(t *testing.T, _ *enginetest.Harness, list *func(engine.MCPListed) engine.MCPListed) func() {
+			*list = func(l engine.MCPListed) engine.MCPListed { l.Identity = "other-url-identity"; return l }
+			return func() { *list = nil }
+		}},
+		{"tool re-pinned to its new definition", func(t *testing.T, h *enginetest.Harness, list *func(engine.MCPListed) engine.MCPListed) func() {
+			*list = func(l engine.MCPListed) engine.MCPListed {
+				l2, _ := mcpFakeList(client2026, otherDef)(context.Background(), "docs", config.MCPServer{}, mcp.ListOptions{})
+				l2.Identity = l.Identity
+				return l2
+			}
+			mcpPinFile(t, h.RosterPath, otherDef)
+			return func() {
+				*list = nil
+				mcpPinFile(t, h.RosterPath, mcpToolJSON("alpha", "searches"))
+			}
+		}},
+		{"tool no longer listed", func(t *testing.T, _ *enginetest.Harness, list *func(engine.MCPListed) engine.MCPListed) func() {
+			*list = func(l engine.MCPListed) engine.MCPListed {
+				l2, _ := mcpFakeList(client2026, mcpFanoutJSON())(context.Background(), "docs", config.MCPServer{}, mcp.ListOptions{})
+				l2.Identity = l.Identity
+				return l2
+			}
+			return func() { *list = nil }
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var list func(engine.MCPListed) engine.MCPListed
+			c := mcpCallHarness{listed: func(l engine.MCPListed) engine.MCPListed {
+				if list != nil {
+					return list(l)
+				}
+				return l
+			}}
+			h, seam, turn := effectApprovedTurn(t, c, `{"q":"a"}`)
+			repair := tc.run(t, h, &list)
+			reply, err := h.Engine.Apply(turn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantStates(t, effectSet(t, h, turn), journal.EffectSetStopped, journal.EffectSkipped)
+			if seam.sent() != 0 || reply.Effects[0].Rule == "" {
+				t.Fatalf("sent %d, reply %+v", seam.sent(), reply)
+			}
+			repair()
+			if _, err := h.Engine.Apply(turn); err != nil {
+				t.Fatal(err)
+			}
+			wantStates(t, effectSet(t, h, turn), journal.EffectSetApplied, journal.EffectDone)
+			if seam.sent() != 1 {
+				t.Fatalf("sent %d after the check passed", seam.sent())
+			}
+		})
+	}
+
+	t.Run("canary", func(t *testing.T) {
+		roster := strings.Replace(mcpEffectRoster, `tools = ["mcp:docs"]`, `tools = ["mcp:docs", "read"]`, 1)
+		roster = strings.Replace(roster, "max_calls = 4", "max_calls = 20\nmax_effects = 8", 1)
+		// The effect is staged before the file is read, so staging passes and
+		// the stored canary set holds the file.
+		args, _ := json.Marshal(map[string]string{"q": secret})
+		step := toolStepWith(call("e1", "mcp_0_alpha", string(args)), readCall("r1"))
+		c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
+			"author":   {step, enginetest.Reply(authorText)},
+			"reviewer": {approveStep()},
+		}}
+		h, seam := c.start(t)
+		dir := workspaceWith(t, map[string]string{"a.txt": secret})
+		reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		if _, err := h.Engine.Apply(reply.TurnID); err != nil {
+			t.Fatal(err)
+		}
+		wantStates(t, effectSet(t, h, reply.TurnID), journal.EffectSetStopped, journal.EffectSkipped)
+		if r := effectSet(t, h, reply.TurnID).Effects[0].SkippedRule; r != "mcp_canary" {
+			t.Fatalf("rule %q", r)
+		}
+		if seam.sent() != 0 {
+			t.Fatalf("sent %d", seam.sent())
+		}
+	})
 }
