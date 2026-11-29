@@ -426,8 +426,8 @@ func TestBudgets_ProjectionMatchesPromptBuilders(t *testing.T) {
 	if turn.Budget.Projected == nil || *turn.Budget.Projected != int64(want) {
 		t.Fatalf("turn reports a projection of %d, the prompt builders give %d", budgetsInt(turn.Budget.Projected), want)
 	}
-	if turn.Budget.Limit == nil || *turn.Budget.Limit != 250000 {
-		t.Fatalf("turn limit = %d, want the default 250000", budgetsInt(turn.Budget.Limit))
+	if turn.Budget.Limit == nil || *turn.Budget.Limit != 2000000 {
+		t.Fatalf("turn limit = %d, want the default 2000000", budgetsInt(turn.Budget.Limit))
 	}
 	// The overheads are in the sum: it exceeds the same sum without them.
 	bare := budget.Overheads{}
@@ -728,7 +728,7 @@ func TestBudgets_BudgetExhausted(t *testing.T) {
 	// reviewer reports more than the whole limit; reviewer2 is still in
 	// flight when it does.
 	usage := &transport.Usage{Prompt: 260000, Completion: 10}
-	s := newSuite(t, budgetsRoster(budgetsCfg{tpbm: "1.0", second: true}), map[string][]fake.Step{
+	s := newSuite(t, budgetsRoster(budgetsCfg{tpbm: "1.0", second: true, budgets: "turn_max_estimated_tokens = 250000"}), map[string][]fake.Step{
 		"author":    budgetsScript(4),
 		"reviewer":  budgetsScript(4, budgetsStep(budgetsReplyText, "", usage)),
 		"reviewer2": budgetsScript(4),
