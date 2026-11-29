@@ -322,6 +322,10 @@ func TestBashRecoveryUnverifiedLeavesDirectory(t *testing.T) {
 	scratch := run.be.seen()[0].scratch
 	be2 := sandbox.NewFake(allCaps, append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)...)
 	be2.AddLeftover(scratch, sandbox.FakeScript{NeverConfirm: true})
+	attemptsBefore, err := run.h.Store.ListAttempts(run.turn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	eng := restartedWithExec(t, run, be2, extra)
 
 	c := execCallOf(t, run.h, run.turn)
@@ -339,6 +343,15 @@ func TestBashRecoveryUnverifiedLeavesDirectory(t *testing.T) {
 		t.Errorf("exec off reason %q", r)
 	}
 	noCommandStarted(t, be2, run.area)
+	// No continuation is dispatched to any caller: the turn gains no attempt.
+	time.Sleep(300 * time.Millisecond)
+	attemptsAfter, err := run.h.Store.ListAttempts(run.turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attemptsAfter) != len(attemptsBefore) {
+		t.Errorf("%d attempts after the restart, %d before: a continuation was dispatched", len(attemptsAfter), len(attemptsBefore))
+	}
 }
 
 // A backend that cannot find what an earlier run left cannot show it empty.
