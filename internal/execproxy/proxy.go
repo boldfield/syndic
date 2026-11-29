@@ -274,6 +274,14 @@ func (p *Proxy) Env(addr string) []string {
 // Credential returns the proxy password (for tests and forwarders).
 func (p *Proxy) Credential() string { return p.secret }
 
+// ScrubValues returns the forms in which the credential may reach a process's
+// output and be echoed back: the password, as it stands in the proxy URL, and
+// the Basic token of the Proxy-Authorization header a client derives from it.
+// Every form belongs on the scrub list before the process starts.
+func (p *Proxy) ScrubValues() []string {
+	return []string{p.secret, base64.StdEncoding.EncodeToString([]byte(credentialUser + ":" + p.secret))}
+}
+
 func (p *Proxy) authorized(r *http.Request) bool {
 	h := r.Header.Get("Proxy-Authorization")
 	scheme, rest, ok := strings.Cut(h, " ")
