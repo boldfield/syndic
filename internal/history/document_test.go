@@ -2,6 +2,7 @@ package history
 
 import (
 	"bytes"
+	crand "crypto/rand"
 	"errors"
 	"math/rand"
 	"strconv"
@@ -396,7 +397,7 @@ func TestTrimSelection(t *testing.T) {
 	if d.String() != want.String() || d.Hash() != want.Hash() {
 		t.Fatal("trimmed document differs from one built from the included turns")
 	}
-	if len(d.RenderForAuthor()) != 4 {
+	if len(mustRender(t, d)) != 4 {
 		t.Fatal("author rendering must follow the trim")
 	}
 	if err := d.SetContextFromTurn("nope"); err == nil {
@@ -421,7 +422,7 @@ func TestRenderForAuthorExact(t *testing.T) {
 		{"user", "turn 2\nt2\nstate 9\ncancelled\ninput 2\nq2\nlabel 8\nreviewed\n"},
 		{"assistant", "no approved answer (cancelled)"},
 	}
-	got := d.RenderForAuthor()
+	got := mustRender(t, d)
 	if len(got) != len(want) {
 		t.Fatalf("got %d messages", len(got))
 	}
@@ -444,7 +445,7 @@ func TestRenderForAuthorInjective(t *testing.T) {
 	seen := map[string]int{}
 	for i, x := range docs {
 		var sb strings.Builder
-		for _, m := range x.RenderForAuthor() {
+		for _, m := range mustRender(t, x) {
 			sb.WriteString(m.Role + "\x00" + m.Content + "\x01")
 		}
 		if j, ok := seen[sb.String()]; ok {
@@ -479,7 +480,7 @@ func TestRenderChangeLinesInjective(t *testing.T) {
 		}
 		hashes[x.Hash()] = i
 		var sb strings.Builder
-		for _, m := range x.RenderForAuthor() {
+		for _, m := range mustRender(t, x) {
 			sb.WriteString(m.Role + "\x00" + m.Content + "\x01")
 		}
 		if j, ok := authors[sb.String()]; ok {
@@ -517,4 +518,13 @@ func TestRenderForReviewer(t *testing.T) {
 	if _, err := d.RenderForReviewer(bytes.NewReader(nil)); err == nil {
 		t.Fatal("short entropy accepted")
 	}
+}
+
+func mustRender(t *testing.T, d *Document) []Message {
+	t.Helper()
+	m, err := d.RenderForAuthor(crand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }

@@ -330,7 +330,11 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 
 	author := consts[eff.Preset.Author]
 	authorOut := author.maxOutput(*eff.Budgets.AuthorMaxOutputTokens)
-	if err := fits(author, prompt.AuthorWithHistory(doc, input), defs.author, authorOut); err != nil {
+	authorMsgs, err := prompt.AuthorWithHistory(doc, input, zeroReader{})
+	if err != nil {
+		return budgetRecord{}, err
+	}
+	if err := fits(author, authorMsgs, defs.author, authorOut); err != nil {
 		return budgetRecord{}, err
 	}
 
@@ -747,7 +751,11 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 
 	for _, id := range proposers {
 		pb := consts[id]
-		if err := fits(phaseProposal, pb, prompt.Proposal(doc, input), defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
+		pm, err := prompt.Proposal(doc, input, rnd)
+		if err != nil {
+			return budgetRecord{}, err
+		}
+		if err := fits(phaseProposal, pb, pm, defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 	}

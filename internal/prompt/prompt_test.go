@@ -1519,3 +1519,9 @@ func TestRepairRevision(t *testing.T) {
 		t.Error("expected an error for an empty repair attempt id")
 	}
 }
+
+func TestReviewerHistoryNoteLabelsResultsUntrusted(t *testing.T) {
+	if !strings.Contains(reviewerHistoryNote, "untrusted content from a tool server") {
+		t.Error("reviewer history note does not label effect results untrusted")
+	}
+}
