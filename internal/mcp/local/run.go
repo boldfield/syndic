@@ -97,6 +97,9 @@ type RunOptions struct {
 	// Notice receives the line for a server that runs unconfined; nil logs
 	// it.
 	Notice func(line string)
+	// BeforeStart journals the file-holding marks before a process starts
+	// with a workspace copy (mcp.Instances.BeforeStart).
+	BeforeStart func(req mcp.InstanceRequest) error
 }
 
 // NewRun assembles a run's local servers: it selects the backend, checks
@@ -203,6 +206,7 @@ func NewRun(ctx context.Context, o RunOptions) (*Lister, error) {
 		Journal:     o.Journal,
 		StderrLimit: stderrLimit,
 		Notice:      notice,
+		BeforeStart: o.BeforeStart,
 		StateRoot:   filepath.Join(o.StateDir, StateSubdir),
 		TempRoot:    o.TempRoot,
 		Off:         func() string { return off },

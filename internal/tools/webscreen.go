@@ -70,6 +70,9 @@ const (
 	// RouteCommandOutput is the output of a command a participant ran, in
 	// the kept raw bytes or the rendered text.
 	RouteCommandOutput
+	// RouteMCPResult is a result of a file-holding MCP server, in the reply's
+	// text bytes or the rendered text.
+	RouteMCPResult
 )
 
 // Verdict is the outcome of screening one URL. A refusal names the rule and a

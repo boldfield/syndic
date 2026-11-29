@@ -446,6 +446,9 @@ type Roster struct {
 	Quick         map[string]QuickProfile `toml:"quick"`
 	Tools         *ToolsConfig            `toml:"tools"`
 	MCP           *MCPConfig              `toml:"mcp"`
+
+	// mcpMarks is the file-holding marks the journal holds (SetMCPMarks).
+	mcpMarks *MCPMarks
 }
 
 // String returns a string representation that never contains resolved secret values.

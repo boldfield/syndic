@@ -130,6 +130,15 @@ type mcpCallHarness struct {
 	opts        []enginetest.Option
 	// endTurn is MCPOptions.EndTurn.
 	endTurn func(turnID string)
+	// marks journals marks before the engine starts, as an earlier run left them.
+	marks func(tx *journal.Tx) error
+	// stateKey is MCPOptions.StateKey.
+	stateKey func(req engine.MCPCallRequest) string
+	// pin names the servers whose tools are pinned; nil pins docs.
+	pin []string
+	// prev, when set, is crashed and the engine started on its journal, as
+	// a restart after it.
+	prev *enginetest.Harness
 }
 
 func okReply(context.Context, engine.MCPCallRequest) mcp.CallReply {
@@ -160,8 +169,9 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 			seam.record(req)
 			return c.reply(ctx, req)
 		},
-		Scrub:   c.scrub,
-		EndTurn: c.endTurn,
+		Scrub:    c.scrub,
+		EndTurn:  c.endTurn,
+		StateKey: c.stateKey,
 	}
 	if !c.noPreflight {
 		opts.Preflight = func(context.Context, engine.MCPCallRequest) error {
@@ -173,9 +183,22 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	}
 	hopts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes),
 		enginetest.WithMCP(opts), enginetest.NoStart())
+	if c.prev != nil {
+		c.prev.Crash()
+		hopts = append(hopts, enginetest.OnJournalOf(c.prev))
+	}
 	h := enginetest.New(t, refereeRoster(c.roster), c.scripts, append(hopts, c.opts...)...)
 	seam.h = h
-	mcpPinFile(t, h.RosterPath, alpha, mcpFanoutJSON(), mcpLooseJSON)
+	if c.pin == nil {
+		mcpPinFile(t, h.RosterPath, alpha, mcpFanoutJSON(), mcpLooseJSON)
+	} else {
+		mcpPinServers(t, h.RosterPath, c.pin, alpha, mcpFanoutJSON(), mcpLooseJSON)
+	}
+	if c.marks != nil {
+		if err := h.Store.Tx(c.marks); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := h.Engine.Start(); err != nil {
 		t.Fatal(err)
 	}

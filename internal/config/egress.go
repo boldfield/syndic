@@ -324,7 +324,7 @@ func (r *Roster) FileEgressAllowed(participantID string) bool {
 // the conversation's taint, so both hold the same rule.
 func (r *Roster) FileEgressViolations(p Preset, tainted bool) []FileRoute {
 	var bad []FileRoute
-	for _, fr := range FileRoutes(p, tainted) {
+	for _, fr := range r.FileRoutes(p, tainted) {
 		if !r.FileEgressAllowed(fr.Participant) {
 			bad = append(bad, fr)
 		}
@@ -350,6 +350,7 @@ func (r *Roster) AllowWebWithFile(p Preset) bool {
 // tainted; otherwise nil. A preset whose only tool is web, in an untainted
 // conversation, is unaffected.
 func (r *Roster) WebWithFileViolation(p Preset, tainted bool) []string {
+	p = r.EffectivePreset(p)
 	if r.AllowWebWithFile(p) || (!tainted && !p.GrantsFileTools()) {
 		return nil
 	}
@@ -361,6 +362,7 @@ func (r *Roster) WebWithFileViolation(p Preset, tainted bool) []string {
 // role of the preset holds read or write; otherwise nil. Roles are counted
 // across the preset, so author read with reviewer web exposes the reviewer.
 func (r *Roster) FileWebExposed(p Preset) []string {
+	p = r.EffectivePreset(p)
 	if !r.AllowWebWithFile(p) || !p.GrantsFileTools() {
 		return nil
 	}

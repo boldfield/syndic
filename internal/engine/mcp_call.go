@@ -375,6 +375,11 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		if err := recheck(); err != nil {
 			return tools.Result{}, err
 		}
+		// A server that lets file content into arguments is marked, durably,
+		// before the first call is sent to it.
+		if err := e.mcpMarkBeforeCall(t, en.Server, req); err != nil {
+			return tools.Result{}, fmt.Errorf("journal file-holding mark: %w", err)
+		}
 		var rec journal.MCPCall
 		if err := e.store.Tx(func(tx *journal.Tx) error {
 			var err error
@@ -395,7 +400,7 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		reply := e.mcp.Call(sctx, req)
 		timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		scancel()
-		return e.mcpFinish(t, ctx, call, rec.ID, reply, timedOut, recheck)
+		return e.mcpFinish(t, ctx, call, en.Server, rec.ID, reply, timedOut, recheck)
 	}
 }
 
@@ -518,7 +523,11 @@ func mcpClassify(reply mcp.CallReply, timedOut bool, limit int) mcpOutcome {
 // journaled whatever the step's state, since the call was sent; the result
 // reaches the model only if the step is still live. Nothing here sends
 // anything.
-func (e *Engine) mcpFinish(t *openTurn, ctx context.Context, call journal.ToolCall, mcpCallID string, reply mcp.CallReply, timedOut bool, recheck func() error) (tools.Result, error) {
+func (e *Engine) mcpFinish(t *openTurn, ctx context.Context, call journal.ToolCall, server, mcpCallID string, reply mcp.CallReply, timedOut bool, recheck func() error) (tools.Result, error) {
+	// A result of a file-holding server enters the canary set as it is
+	// recorded, before any later pre-send check and whatever becomes of its
+	// delivery.
+	e.mcpExposeResult(t, server, reply)
 	// A call in flight when the turn is cancelled, reaches its deadline or
 	// becomes terminal is abandoned: no result is delivered, whatever the
 	// reply was, and nothing is sent again (section 9).
