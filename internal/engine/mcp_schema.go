@@ -19,8 +19,9 @@ import (
 // Validation of a call's arguments against the tool's pinned input schema (v9
 // delta, section 4, step 1), written against the standard library for a
 // subset of JSON Schema 2020-12. The subset is closed: a schema is compiled
-// when the tool is offered, and one that uses a keyword outside the subset, a
-// keyword with a value of the wrong shape, a reference the compiler cannot
+// when the tool is offered, and one that declares another dialect, uses a
+// keyword outside the subset, a keyword with a value of the wrong shape, a
+// reference the compiler cannot
 // resolve to a schema position, or a reference cycle that consumes no
 // instance data is not offered, with that reason. A call is therefore only
 // ever validated against a schema every part of which this file understands,
@@ -70,6 +71,10 @@ const (
 	mcpKwSchemaMap                            // the value is an object whose members are schemas
 	mcpKwAssertion                            // the value is checked by checkMCPAssertion
 )
+
+// mcpDialect2020 is the meta-schema URI of JSON Schema 2020-12, the only
+// dialect a pinned input schema may declare.
+const mcpDialect2020 = "https://json-schema.org/draft/2020-12/schema"
 
 // mcpKeywords is the supported subset. Any other member of a schema object
 // makes the schema unsupported.
@@ -248,7 +253,15 @@ func (c *mcpSchemaCompiler) walk(node any, ptr string, depth int) error {
 // checkMCPAnnotation checks the shape of a keyword that asserts nothing.
 func checkMCPAnnotation(k string, v any) error {
 	switch k {
-	case "$schema", "$comment", "title", "description", "format":
+	case "$schema":
+		// The design admits JSON Schema 2020-12, declared or undeclared; a
+		// schema naming another dialect is unoffered, since its keywords may
+		// mean something else there.
+		s, ok := v.(string)
+		if !ok || strings.TrimSuffix(s, "#") != mcpDialect2020 {
+			return fmt.Errorf("$schema declares %s, not JSON Schema 2020-12", mcpDescribe(v))
+		}
+	case "$comment", "title", "description", "format":
 		if _, ok := v.(string); !ok {
 			return fmt.Errorf("%s is %s, not a string", k, mcpDescribe(v))
 		}
@@ -579,7 +592,7 @@ type mcpInvalidError struct {
 }
 
 func (e *mcpInvalidError) Error() string {
-	where := "the arguments"
+	where := "the argument object"
 	if e.path != "" {
 		where = "argument " + e.path
 	}
@@ -600,7 +613,7 @@ type mcpValidator struct {
 func validateMCPArguments(s *mcpSchema, canon []byte) error {
 	inst, err := decodeMCPJSON(canon)
 	if err != nil {
-		return &mcpInvalidError{msg: "are not JSON: " + err.Error()}
+		return &mcpInvalidError{msg: "is not JSON: " + err.Error()}
 	}
 	v := &mcpValidator{s: s}
 	return v.validate(s.root, inst, "", 0)

@@ -42,6 +42,10 @@ func TestMCPSchemaOutsideTheSubsetIsRefused(t *testing.T) {
 		{`{"type":"object","pattern":"^a$"}`, `unsupported keyword "pattern"`},
 		{`{"type":"object","properties":{"q":{"patternProperties":{}}}}`, `unsupported keyword "patternProperties"`},
 		{`{"type":"object","$id":"https://example.com/s"}`, `unsupported keyword "$id"`},
+		{`{"$schema":"http://json-schema.org/draft-07/schema#","type":"object"}`, `$schema declares "http://json-schema.org/draft-07/schema#", not JSON Schema 2020-12`},
+		{`{"type":"object","properties":{"q":{"$schema":"https://json-schema.org/draft/2019-09/schema"}}}`, `#/properties/q/$schema: $schema declares "https://json-schema.org/draft/2019-09/schema", not JSON Schema 2020-12`},
+		{`{"type":"object","$defs":{"d":{"$schema":"https://json-schema.org/draft/2020-12/schema#x"}}}`, `not JSON Schema 2020-12`},
+		{`{"$schema":1,"type":"object"}`, `$schema declares a number, not JSON Schema 2020-12`},
 		{`{"type":"object","$anchor":"a"}`, `unsupported keyword "$anchor"`},
 		{`{"type":"object","$dynamicRef":"#a"}`, `unsupported keyword "$dynamicRef"`},
 		{`{"type":"object","x-mcp-extra":1}`, `unsupported keyword "x-mcp-extra"`},
@@ -80,6 +84,21 @@ func TestMCPSchemaOutsideTheSubsetIsRefused(t *testing.T) {
 
 // A $ref must be a JSON pointer, percent-decoded and with only the two
 // escapes, that names a schema position of this schema.
+// A schema may declare the 2020-12 dialect, with or without the empty
+// fragment, at the root or in any subschema, and may leave it undeclared.
+func TestMCPSchemaDeclaringTheSupportedDialectIsAccepted(t *testing.T) {
+	for _, schema := range []string{
+		`{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object"}`,
+		`{"$schema":"https://json-schema.org/draft/2020-12/schema#","type":"object"}`,
+		`{"type":"object","properties":{"q":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"string"}}}`,
+		`{"type":"object","properties":{"$schema":{"type":"string"}}}`,
+	} {
+		if _, err := compileMCPSchema(schemaDef(schema)); err != nil {
+			t.Errorf("%s: %v", schema, err)
+		}
+	}
+}
+
 func TestMCPSchemaReferencesMustNameASchemaPosition(t *testing.T) {
 	for _, tc := range []struct{ schema, want string }{
 		{`{"type":"object","$ref":"other.json#/x"}`, `points outside the schema`},
