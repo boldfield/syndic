@@ -11,39 +11,49 @@ type mdBlock interface {
 // index of the first line after it, or nil when the line does not start one.
 type blockStart struct {
 	name string
-	try  func(lines [][]safeToken, i int) (mdBlock, int)
+	try  func(lines [][]safeToken, i int, ctx blockCtx) (mdBlock, int)
+}
+
+// blockCtx is where a content is divided: the available width its blocks are
+// drawn in, and how many containers enclose it.
+type blockCtx struct {
+	width int
+	depth int
 }
 
 // blockStarts is the addendum's order for a line no open block claims, blocks
 // 1 to 8. Entries with a nil try are named extension points for later tasks:
-// display math (2), block quote (3), reference definition (7) and table (8).
-// Block 9 (indented code) and block 10 (paragraph) follow and cannot
-// interrupt a paragraph, so they are tried by divideBlocks itself.
-var blockStarts = []blockStart{
-	{"fenced code", startFencedCode},
-	{"display math", nil},
-	{"block quote", nil},
-	{"thematic break", startThematicBreak},
-	{"heading", startHeading},
-	// Block 6. A later task replaces this with the list item container.
-	{"list item", startListLine},
-	{"reference definition", nil},
-	{"table", nil},
+// display math (2), reference definition (7) and table (8). Block 9 (indented
+// code) and block 10 (paragraph) follow and cannot interrupt a paragraph, so
+// they are tried by divideBlocks itself. It is a function because the
+// containers divide their content with divideBlocks.
+func blockStarts() []blockStart {
+	return []blockStart{
+		{"fenced code", startFencedCode},
+		{"display math", nil},
+		{"block quote", startBlockQuote},
+		{"thematic break", startThematicBreak},
+		{"heading", startHeading},
+		{"list item", startListItem},
+		{"reference definition", nil},
+		{"table", nil},
+	}
 }
 
 // divideBlocks is the block pass over one content, a sequence of lines.
-func divideBlocks(content [][]safeToken) []mdBlock {
+func divideBlocks(content [][]safeToken, ctx blockCtx) []mdBlock {
 	var blocks []mdBlock
+	starts := blockStarts()
 	for i := 0; i < len(content); {
-		blk, next := startBlock(content, i)
+		blk, next := startBlock(content, i, ctx, starts)
 		blocks = append(blocks, blk)
 		i = next
 	}
 	return blocks
 }
 
-func startBlock(content [][]safeToken, i int) (mdBlock, int) {
-	if b, next := tryStarts(content, i); b != nil {
+func startBlock(content [][]safeToken, i int, ctx blockCtx, starts []blockStart) (mdBlock, int) {
+	if b, next := tryStarts(content, i, ctx, starts); b != nil {
 		return b, next
 	}
 	if allSpaces(content[i]) {
@@ -52,15 +62,15 @@ func startBlock(content [][]safeToken, i int) (mdBlock, int) {
 	if countLeadingSpaces(content[i]) >= 4 && (i == 0 || allSpaces(content[i-1])) {
 		return startIndentedCode(content, i)
 	}
-	return startParagraph(content, i)
+	return startParagraph(content, i, ctx, starts)
 }
 
-func tryStarts(content [][]safeToken, i int) (mdBlock, int) {
-	for _, s := range blockStarts {
+func tryStarts(content [][]safeToken, i int, ctx blockCtx, starts []blockStart) (mdBlock, int) {
+	for _, s := range starts {
 		if s.try == nil {
 			continue
 		}
-		if b, next := s.try(content, i); b != nil {
+		if b, next := s.try(content, i, ctx); b != nil {
 			return b, next
 		}
 	}
@@ -105,7 +115,7 @@ type fencedCode struct {
 	lines  [][]safeToken
 }
 
-func startFencedCode(content [][]safeToken, i int) (mdBlock, int) {
+func startFencedCode(content [][]safeToken, i int, _ blockCtx) (mdBlock, int) {
 	marker, n, indent, rest, ok := fenceRun(content[i])
 	if !ok {
 		return nil, i
@@ -160,7 +170,7 @@ func codeRows(line []safeToken, width int, indent bool) [][]styledTok {
 
 type thematicBreak struct{}
 
-func startThematicBreak(content [][]safeToken, i int) (mdBlock, int) {
+func startThematicBreak(content [][]safeToken, i int, _ blockCtx) (mdBlock, int) {
 	line := content[i]
 	ind := countLeadingSpaces(line)
 	if ind > 3 {
@@ -199,7 +209,7 @@ type heading struct {
 	text  []safeToken
 }
 
-func startHeading(content [][]safeToken, i int) (mdBlock, int) {
+func startHeading(content [][]safeToken, i int, _ blockCtx) (mdBlock, int) {
 	line := content[i]
 	ind := countLeadingSpaces(line)
 	if ind > 3 {
@@ -266,47 +276,6 @@ func setextLevel(line []safeToken) int {
 	return 0
 }
 
-// listLine is a bullet or ordered line, drawn one line at a time as built.
-// A later task replaces it with the list item container.
-type listLine struct{ line []safeToken }
-
-func startListLine(content [][]safeToken, i int) (mdBlock, int) {
-	line := content[i]
-	ind := countLeadingSpaces(line)
-	rest := line[ind:]
-	if len(rest) >= 2 && (rest[0].text == "-" || rest[0].text == "*" || rest[0].text == "+") && isSpaceTok(rest[1]) {
-		return listLine{line}, i + 1
-	}
-	d := 0
-	for d < len(rest) && len(rest[d].text) == 1 && rest[d].text[0] >= '0' && rest[d].text[0] <= '9' {
-		d++
-	}
-	if d > 0 && d+1 < len(rest) && (rest[d].text == "." || rest[d].text == ")") && isSpaceTok(rest[d+1]) {
-		return listLine{line}, i + 1
-	}
-	return nil, i
-}
-
-func (b listLine) draw(width int) [][]styledTok {
-	line := b.line
-	ind := countLeadingSpaces(line)
-	rest := line[ind:]
-	var out []styledTok
-	if rest[0].text == "-" || rest[0].text == "*" || rest[0].text == "+" {
-		out = plainToks(line[:ind], 0)
-		out = append(out, plainToks(stText("• "), 0)...)
-		out = append(out, renderInline(rest[1+countLeadingSpaces(rest[1:]):], 0)...)
-		return wrapUnits(out, width)
-	}
-	d := 0
-	for d < len(rest) && len(rest[d].text) == 1 && rest[d].text[0] >= '0' && rest[d].text[0] <= '9' {
-		d++
-	}
-	out = plainToks(line[:ind+d+2], 0)
-	out = append(out, renderInline(rest[d+1+countLeadingSpaces(rest[d+1:]):], 0)...)
-	return wrapUnits(out, width)
-}
-
 type indentedCode struct{ lines [][]safeToken }
 
 func startIndentedCode(content [][]safeToken, i int) (mdBlock, int) {
@@ -341,7 +310,7 @@ func (b *indentedCode) draw(width int) [][]styledTok {
 
 type paragraph struct{ lines [][]safeToken }
 
-func startParagraph(content [][]safeToken, i int) (mdBlock, int) {
+func startParagraph(content [][]safeToken, i int, ctx blockCtx, starts []blockStart) (mdBlock, int) {
 	if i+1 < len(content) {
 		if level := setextLevel(content[i+1]); level > 0 {
 			text := trimTrailingSpaces(content[i])
@@ -354,7 +323,7 @@ func startParagraph(content [][]safeToken, i int) (mdBlock, int) {
 		if allSpaces(content[j]) {
 			break
 		}
-		if b, _ := tryStarts(content, j); b != nil {
+		if b, _ := tryStarts(content, j, ctx, starts); b != nil {
 			break
 		}
 	}
