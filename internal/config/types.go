@@ -59,6 +59,11 @@ type Deadlines struct {
 	Provisional *bool     `toml:"provisional"`
 }
 
+// DefaultTurnMaxEstimatedTokens is the turn budget when a roster leaves
+// turn_max_estimated_tokens unset. The owner's ruling OQ-10 raised it from
+// 250000: an author attempt in a tool loop carries every earlier tool result.
+const DefaultTurnMaxEstimatedTokens = 2000000
+
 // Defaults of the deliberate-mode output bounds (v8 section 4).
 const (
 	DefaultProposerMaxOutputTokens   = 4096
@@ -522,7 +527,7 @@ func (r *Roster) ApplyDefaults() {
 		r.Budgets.DeliveryMaxTokens = &dmt
 	}
 	if r.Budgets.TurnMaxEstimatedTokens == nil {
-		tmet := 250000
+		tmet := DefaultTurnMaxEstimatedTokens
 		r.Budgets.TurnMaxEstimatedTokens = &tmet
 	}
 

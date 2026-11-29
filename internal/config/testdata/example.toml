@@ -21,7 +21,7 @@ context_margin              = 0.10
 author_max_output_tokens    = 4096
 reviewer_max_output_tokens  = 2048
 delivery_max_tokens         = 64
-turn_max_estimated_tokens   = 250000
+turn_max_estimated_tokens   = 2000000
 
 # engine: engine-wide settings
 [engine]
