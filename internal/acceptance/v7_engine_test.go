@@ -29,6 +29,7 @@ import (
 //	Referee     ... the bound as the roster configures it                      engine.TestCommandRefereeMaxReadsIsConfigured
 //	Referee     reservation over the rendered request; failure: budget:turn    engine.TestCommandRefereeReservationFailureEndsBudgetTurn
 //	Referee     deny, timeout, adapter error, malformed, cut-off, wrong status engine.TestCommandRefereeDenies
+//	Referee     ... each yields a tool error to the caller and runs nothing    engine.TestBashRefereeDenyYieldsToolErrorAndRunsNothing
 //	Referee     a late referee allow runs nothing                              engine.TestCommandRefereeLateAllowRunsNothing
 //	Referee     a referee attempt's deadline passing yields a deny (timeout)   engine.TestCommandRefereeDenies
 //	Lifecycle   cancelled turn terminates the command, abandoned, no result    engine.TestBashCancelTerminatesRunningCommand
@@ -37,6 +38,7 @@ import (
 //	Lifecycle   budget exhausted: command finishes, next reservation ends turn engine.TestBashBudgetExhaustionDoesNotTerminateCommand
 //	Lifecycle   recovery reruns nothing, terminates a survivor first           engine.TestBashRecoveryTerminatesSurvivorBeforeRemovingDirectory
 //	Lifecycle   recovery unverified: directory left, exec not offered          engine.TestBashRecoveryUnverifiedLeavesDirectory
+//	Lifecycle   ... no continuation is dispatched to any caller            engine.TestBashRecoveryUnverifiedLeavesDirectory
 //	Lifecycle   ... a backend that cannot find leftovers is unverified         engine.TestBashRecoveryWithoutRecovererIsUnverified
 //	Lifecycle   recovery adds no outcome to a call the gate refused            engine.TestBashRecoveryLeavesGateRefusedCall
 //	Evidence    author's result reaches every reviewer verbatim                engine.TestBashAuthorResultIsEvidenceAndTurnTainted
@@ -62,6 +64,7 @@ var v7EngineClauses = []string{
 	"engine.TestCommandRefereeMaxReadsIsConfigured",
 	"engine.TestCommandRefereeReservationFailureEndsBudgetTurn",
 	"engine.TestCommandRefereeDenies",
+	"engine.TestBashRefereeDenyYieldsToolErrorAndRunsNothing",
 	"engine.TestCommandRefereeLateAllowRunsNothing",
 	"engine.TestBashCancelTerminatesRunningCommand",
 	"engine.TestBashTurnDeadlineTerminatesRunningCommand",

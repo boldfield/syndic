@@ -14,6 +14,7 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/observation"
 	"github.com/boldfield/syndic/internal/referee"
+	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -389,5 +390,45 @@ func TestCommandRefereeReservationFailureEndsBudgetTurn(t *testing.T) {
 	}
 	if n := len(refereeAttempts(t, second.h, second.turn)); n != 1 {
 		t.Fatalf("%d referee attempts begun, want the first only", n)
+	}
+}
+
+// A command the referee does not allow yields a tool error to the caller and
+// starts nothing on the sandbox backend, whatever the cause of the deny.
+func TestBashRefereeDenyYieldsToolErrorAndRunsNothing(t *testing.T) {
+	refused := fake.Step{Kind: fake.StepKindReply, Status: transport.StatusRefused, TransportStatus: transport.TransportStatusOK}
+	cutOff := fake.Step{Kind: fake.StepKindReply, Text: "allow because", Status: transport.StatusTruncated, TransportStatus: transport.TransportStatusOK}
+	timedOut := fake.Step{Kind: fake.StepKindReply, Status: transport.StatusInterrupted, TransportStatus: transport.TransportStatusTimeout}
+	wrongStatus := toolStepWith(call("x", tools.NameReadFile, `{"path":"a.txt"}`))
+	wrongStatus.Status = transport.StatusComplete
+	cases := []struct {
+		name string
+		step fake.Step
+	}{
+		{"deny", enginetest.Reply("deny not related")},
+		{"refusal", refused},
+		{"malformed", enginetest.Reply("maybe")},
+		{"cut off", cutOff},
+		{"calls under another status", wrongStatus},
+		{"timeout", timedOut},
+		{"adapter error", fake.Step{Kind: fake.StepKindError, Err: errors.New("broke")}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			step := c.step
+			run := startBashScripts(t, []string{"echo hi"}, []sandbox.FakeScript{{}}, "", nil, &step)
+			waitFor(t, "the call's result", func() bool {
+				cs, err := run.h.Store.ToolCallsByTurn(run.turn, "author")
+				return err == nil && len(cs) == 1 && cs[0].Result != nil
+			})
+			wantCalls(t, toolCalls(t, run.h, run.turn), [2]string{journal.ToolCallError, "referee_denied"})
+			if got := len(run.be.seen()); got != 0 {
+				t.Fatalf("%d commands started, want none", got)
+			}
+			ds, err := run.h.Store.RefereeDecisionsByTurn(run.turn)
+			if err != nil || len(ds) != 1 || ds[0].Decision != journal.RefereeDeny {
+				t.Fatalf("decisions %+v, err %v", ds, err)
+			}
+		})
 	}
 }
