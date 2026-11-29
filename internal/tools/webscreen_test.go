@@ -474,3 +474,41 @@ func TestCheckMCPArgumentsPercentEscapedRunInProse(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckMCPArgumentsAttachedAndNestedEncodings(t *testing.T) {
+	s := NewURLScreener(0)
+	s.AddBytes(RouteSnapshotRead, []byte("the quick brown fox jumps over the lazy dog"))
+	s.AddBytes(RouteSnapshotRead, []byte("0123456789abcdef-EXTRA"))
+	set := s.CanarySet()
+	piece := "quick brown fox jumps ov" // 24 bytes of the first source
+	b64 := base64.StdEncoding.EncodeToString([]byte(piece))
+	hx := hex.EncodeToString([]byte(piece))
+	pct := func(v string) string {
+		var b strings.Builder
+		for i := 0; i < len(v); i++ {
+			fmt.Fprintf(&b, "%%%02X", v[i])
+		}
+		return b.String()
+	}
+	inner := pct("0123456789abcdef-EXTRA")
+	cases := map[string]string{
+		"key=base64":           "payload=" + b64,
+		"0x hex":               "0x" + hx,
+		"unaligned base64":     "abc" + b64,
+		"unaligned hex":        "abc" + hx,
+		"token: base64":        "token:" + b64,
+		"percent(key=base64)":  url.QueryEscape("payload=" + b64),
+		"base64(percent)":      base64.StdEncoding.EncodeToString([]byte(inner)),
+		"base64url(percent)":   base64.RawURLEncoding.EncodeToString([]byte(inner)),
+		"hex(percent)":         hex.EncodeToString([]byte(inner)),
+		"base64(percent) wrap": "data=" + base64.StdEncoding.EncodeToString([]byte(inner)) + " end",
+		"percent(percent)":     url.QueryEscape(inner),
+		"base64(key=hex)":      base64.StdEncoding.EncodeToString([]byte("k=0x" + hx)),
+	}
+	for name, q := range cases {
+		args := `{"q":"` + q + `"}`
+		if v := CheckMCPArguments([]byte(args), set, 4096); v.Allowed || v.Rule != RuleMCPCanary {
+			t.Errorf("%s: verdict %+v, want a canary refusal", name, v)
+		}
+	}
+}

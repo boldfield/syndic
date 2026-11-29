@@ -48,7 +48,7 @@ func TestCommandOutputCanaryBothForms(t *testing.T) {
 func TestMCPPresendCheckSeesCommandOutputAndEffectFields(t *testing.T) {
 	out := "build output line: token=zq81-mx44-pp07-wk92"
 	res := &command.Result{Kept: []byte(out), Output: command.Render([]byte(out))}
-	effectArgs := []byte(`{"title":"quarterly-report-final-v3"}`)
+	effectArgs := []byte(`{"title":"quarterly-report-final-v3","body":"line one\nline \"two\" here"}`)
 	effectResult := []byte("ticket QX-99812-ALPHA-OMEGA created")
 
 	s := tools.NewURLScreener(10)
@@ -62,6 +62,7 @@ func TestMCPPresendCheckSeesCommandOutputAndEffectFields(t *testing.T) {
 		"command output":      `{"q":"x ` + out[19:40] + `"}`,
 		"command output name": `{"` + out[19:40] + `":1}`,
 		"effect arguments":    `{"q":"quarterly-report-final"}`,
+		"effect escaped arg":  `{"q":"one\nline \"two\" h"}`,
 		"effect result":       `{"q":"` + string(effectResult[7:30]) + `"}`,
 	} {
 		if v := e.mcpPresendCheck(turn, cfg, []byte(args)); v.Allowed || v.Rule != tools.RuleMCPCanary {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -139,11 +140,32 @@ func seedHistoryCorpus(tx *journal.Tx, s *tools.URLScreener, doc *history.Docume
 // set names "the effect fields of the history document". An effect's
 // arguments and result come from a server call, so they are added whether or
 // not the turn is file-tainted. A result carried by reference is not in the
-// document and so is not added.
+// document and so is not added. Each JSON string in them is also added
+// unescaped, as the check compares unescaped strings.
 func seedEffectFields(s *tools.URLScreener, turn history.Turn) {
 	for _, ef := range turn.Effects {
-		s.AddBytes(tools.RouteHistory, ef.Arguments)
-		s.AddBytes(tools.RouteHistory, ef.Result)
+		for _, b := range [][]byte{ef.Arguments, ef.Result} {
+			s.AddBytes(tools.RouteHistory, b)
+			for _, str := range jsonStrings(b) {
+				s.AddBytes(tools.RouteHistory, []byte(str))
+			}
+		}
+	}
+}
+
+// jsonStrings returns every member name and string value of a JSON document,
+// unescaped, in document order; it stops at the first unreadable token.
+func jsonStrings(b []byte) []string {
+	var out []string
+	dec := json.NewDecoder(bytes.NewReader(b))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return out
+		}
+		if str, ok := tok.(string); ok {
+			out = append(out, str)
+		}
 	}
 }
 

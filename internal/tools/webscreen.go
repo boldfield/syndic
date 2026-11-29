@@ -455,34 +455,116 @@ func (s *URLScreener) CanarySet() CanarySet {
 	return out
 }
 
-// encodedRun reports whether r is a byte an unseparated base64 (either
-// alphabet) or hex run is made of.
-func encodedRun(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
-		r == '+' || r == '/' || r == '-' || r == '_' || r == '='
-}
-
-// mcpHasDecoded is corpusHasDecoded over a free-form MCP string: v whole, its
-// percent decoding, and every maximal run of base64, base64url or hex
-// characters inside either, so encoded bytes carried in prose are found even
-// when the run is itself percent-escaped.
+// mcpHasDecoded reports whether v, or any decoding of it at most two levels
+// deep, holds a sixteen-byte window of the corpus. Each level is mcpDecodings,
+// so percent, base64, base64url and hex are each tried alone and each nested
+// once inside any one, and an encoded run is found wherever it sits in prose.
 func mcpHasDecoded(c map[[canaryRun]byte]struct{}, v string) bool {
-	views := []string{v}
-	if p := percentDecode(v); p != v {
-		views = append(views, p)
+	if corpusHas(c, v) {
+		return true
 	}
-	for _, w := range views {
-		if corpusHasDecoded(c, w) {
+	for _, d1 := range mcpDecodings(v) {
+		if corpusHas(c, d1) {
 			return true
 		}
-		for _, run := range strings.FieldsFunc(w, func(r rune) bool { return !encodedRun(r) }) {
-			if len(run) >= 8 && run != w && corpusHasDecoded(c, run) {
+		for _, d2 := range mcpDecodings(d1) {
+			if corpusHas(c, d2) {
 				return true
 			}
 		}
 	}
 	return false
 }
+
+// minBase64Run is the shortest unpadded base64 run that decodes to a full
+// canary window; nothing shorter can hold one at any level.
+var minBase64Run = base64.RawStdEncoding.EncodedLen(canaryRun)
+
+// mcpDecodings returns one level of decodings of a free-form MCP string: its
+// percent decoding, and every maximal run of standard base64, base64url or hex
+// characters inside it, decoded at every alignment. A run ends at any byte
+// outside its alphabet, "=" included, so a "key=" or "0x" prefix or padding
+// does not hide what follows, and a run that starts with unrelated letters
+// still lines up at one of the four (base64) or two (hex) start offsets.
+// Decodings shorter than a canary window are dropped: they cannot match, and
+// no further decoding makes them longer.
+func mcpDecodings(v string) []string {
+	var out []string
+	seen := map[string]bool{}
+	keep := func(d string) {
+		if len(d) >= canaryRun && !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	if p := percentDecode(v); p != v {
+		keep(p)
+	}
+	tried := map[string]bool{}
+	for _, a := range []struct {
+		in  func(byte) bool
+		enc *base64.Encoding
+	}{
+		{isBase64Std, base64.RawStdEncoding},
+		{isBase64URL, base64.RawURLEncoding},
+	} {
+		for _, run := range byteRuns(v, a.in) {
+			// A run with neither alphabet's own characters is the same
+			// run in both; decode it once.
+			if tried[run] {
+				continue
+			}
+			tried[run] = true
+			for off := 0; off < 4 && len(run)-off >= minBase64Run; off++ {
+				r := run[off:]
+				if len(r)%4 == 1 {
+					r = r[:len(r)-1]
+				}
+				if b, err := a.enc.DecodeString(r); err == nil {
+					keep(string(b))
+				}
+			}
+		}
+	}
+	for _, run := range byteRuns(v, isHexDigit) {
+		for off := 0; off < 2 && len(run)-off >= 2*canaryRun; off++ {
+			r := run[off:]
+			if b, err := hex.DecodeString(r[:len(r)&^1]); err == nil {
+				keep(string(b))
+			}
+		}
+	}
+	return out
+}
+
+// byteRuns returns the maximal runs of v whose every byte satisfies in.
+func byteRuns(v string, in func(byte) bool) []string {
+	var runs []string
+	start := -1
+	for i := 0; i <= len(v); i++ {
+		if i < len(v) && in(v[i]) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 {
+			runs = append(runs, v[start:i])
+			start = -1
+		}
+	}
+	return runs
+}
+
+func isAlnum(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+func isBase64Std(b byte) bool { return isAlnum(b) || b == '+' || b == '/' }
+
+func isBase64URL(b byte) bool { return isAlnum(b) || b == '-' || b == '_' }
+
+func isHexDigit(b byte) bool { return unhex(b) >= 0 }
 
 // CheckMCPArguments applies the deterministic pre-send checks to the
 // canonical JSON arguments of an MCP call to a server whose file_egress is
