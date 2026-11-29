@@ -141,21 +141,90 @@ func TestDeliberateLateIntegrationEndsTurn(t *testing.T) {
 	}
 }
 
-// A malformed envelope ends the turn integration_malformed:<id> with the raw
-// result journaled whole and no candidate.
-func TestDeliberateIntegrationMalformed(t *testing.T) {
+const goodEnvelope = "=== SYNDIC ANSWER ===\nthe answer\n=== SYNDIC DISPOSITION ===\nadopted all"
+
+// A malformed result is repaired once, by a request that carries the original
+// messages and the malformed result, offers no tool and records the attempt
+// it repairs; both requests carry the integration bound.
+func TestDeliberateIntegrationRepaired(t *testing.T) {
 	raw := "no markers here"
 	h := enginetest.New(t, integrationRoster(""), map[string][]fake.Step{
-		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(raw)},
+		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(raw), enginetest.Reply(goodEnvelope)},
+		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2")},
+	})
+	turnID := submitDeliberate(t, h)
+	wantEnd(t, h, turnID, engine.StateIncomplete, "deliberate_phase_unsupported:review")
+	calls := h.Adapters["author"].Calls()
+	if len(calls) != 4 {
+		t.Fatalf("author called %d times", len(calls))
+	}
+	orig, rep := calls[2].Request, calls[3].Request
+	if len(rep.Tools) != 0 {
+		t.Fatalf("repair offers %d tools", len(rep.Tools))
+	}
+	n := len(orig.Messages)
+	if len(rep.Messages) != n+2 {
+		t.Fatalf("repair has %d messages, original %d", len(rep.Messages), n)
+	}
+	for i, m := range orig.Messages {
+		if rep.Messages[i].Role != m.Role || rep.Messages[i].Content != m.Content {
+			t.Fatalf("message %d changed", i)
+		}
+	}
+	if m := rep.Messages[n]; m.Role != "assistant" || m.Content != raw {
+		t.Fatalf("malformed result message = %+v", m)
+	}
+	if m := rep.Messages[n+1]; m.Role != "user" || !strings.Contains(m.Content, "=== SYNDIC ANSWER ===") {
+		t.Fatalf("repair instruction = %+v", m)
+	}
+	if orig.MaxOutputTokens != 6144 || rep.MaxOutputTokens != 6144 {
+		t.Fatalf("bounds %d, %d", orig.MaxOutputTokens, rep.MaxOutputTokens)
+	}
+	atts := phaseAttempts(t, h, turnID, "author")
+	if len(atts) != 2 || atts[0].RepairOf != nil || atts[1].RepairOf == nil || *atts[1].RepairOf != atts[0].ID {
+		t.Fatalf("attempts = %+v", atts)
+	}
+	if atts[1].MaxOutputTokens == nil || *atts[1].MaxOutputTokens != 6144 {
+		t.Fatalf("repair attempt bound = %v", atts[1].MaxOutputTokens)
+	}
+	items, _, _ := h.Store.DeliberationItems(turnID, "", 10)
+	if len(items) != 5 {
+		t.Fatalf("%d items", len(items))
+	}
+}
+
+// A tool call in the repair reply is a failure, not a second repair.
+func TestDeliberateIntegrationRepairToolCall(t *testing.T) {
+	h := enginetest.New(t, integrationRoster(""), map[string][]fake.Step{
+		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply("bad"), toolStep()},
+		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2")},
+	})
+	turnID := submitDeliberate(t, h)
+	wantEnd(t, h, turnID, engine.StateIncomplete, "integration_failed:author")
+	if got := len(h.Adapters["author"].Calls()); got != 4 {
+		t.Fatalf("author called %d times", got)
+	}
+}
+
+// A second malformed result ends the turn integration_malformed:<id> with
+// each raw result journaled whole and no candidate.
+func TestDeliberateIntegrationMalformedTwice(t *testing.T) {
+	h := enginetest.New(t, integrationRoster(""), map[string][]fake.Step{
+		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply("first"), enginetest.Reply("second")},
 		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2")},
 	})
 	turnID := submitDeliberate(t, h)
 	wantEnd(t, h, turnID, engine.StateIncomplete, "integration_malformed:author")
 	atts := phaseAttempts(t, h, turnID, "author")
-	if len(atts) != 1 || atts[0].RawOutput == nil || !strings.Contains(*atts[0].RawOutput, raw) {
+	if len(atts) != 2 || atts[0].RawOutput == nil || !strings.Contains(*atts[0].RawOutput, "first") ||
+		atts[1].RawOutput == nil || !strings.Contains(*atts[1].RawOutput, "second") {
 		t.Fatalf("attempts = %+v", atts)
 	}
-	if got := len(h.Adapters["author"].Calls()); got != 3 {
+	if got := len(h.Adapters["author"].Calls()); got != 4 {
 		t.Fatalf("author called %d times", got)
+	}
+	items, _, _ := h.Store.DeliberationItems(turnID, "", 10)
+	if len(items) != 4 {
+		t.Fatalf("%d items; a disposition was recorded", len(items))
 	}
 }

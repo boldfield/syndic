@@ -69,6 +69,10 @@ func (e *Engine) runAuthor(t *openTurn, req transport.CompleteRequest, attemptID
 		e.executeToolStep(t, req, attemptID, res)
 		return
 	}
+	if t.integrationRepair != nil {
+		e.repairIntegration(t)
+		return
+	}
 	e.release(t.author)
 	if proceed {
 		e.runReviewers(t)

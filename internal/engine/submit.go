@@ -83,6 +83,9 @@ type openTurn struct {
 
 	// integrationAttempt is the integrator's attempt id.
 	integrationAttempt string
+	// integrationRepair is set when an integration attempt's result was
+	// malformed and its one repair is next to be dispatched.
+	integrationRepair *integrationRepair
 
 	// Review state, owned by Engine.mu.
 	required      []string
