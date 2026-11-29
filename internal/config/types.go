@@ -60,8 +60,8 @@ type Deadlines struct {
 }
 
 // DefaultTurnMaxEstimatedTokens is the turn budget when a roster leaves
-// turn_max_estimated_tokens unset. The owner's ruling OQ-10 raised it from
-// 250000: an author attempt in a tool loop carries every earlier tool result.
+// turn_max_estimated_tokens unset. The owner's ruling OQ-10 raised it far above
+// its first value: an author attempt in a tool loop carries every earlier tool result.
 const DefaultTurnMaxEstimatedTokens = 2000000
 
 // Defaults of the deliberate-mode output bounds (v8 section 4).
