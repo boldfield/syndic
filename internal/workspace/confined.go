@@ -409,3 +409,14 @@ func (c *Confined) Examine(path string) (Examination, error) {
 	}
 	return Examination{}, fmt.Errorf("%q: %w", path, ErrNotRegular)
 }
+
+// OpenDir opens a directory ("." is the root) through the same confined walk
+// as OpenFile. The caller closes it. It reads no entry; the caller lists the
+// descriptor.
+func (c *Confined) OpenDir(path string) (*os.File, error) {
+	fd, norm, err := c.openWalk(path, unix.O_RDONLY|unix.O_DIRECTORY, 0, true)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), norm), nil
+}
