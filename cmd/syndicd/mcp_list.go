@@ -28,6 +28,9 @@ type localDeps struct {
 	Gate       *sandbox.Gate
 	RosterPath string
 	StateDir   string
+	// BeforeStart journals the file-holding marks before a server process
+	// starts; the daemon binds it to the engine once it exists.
+	BeforeStart func(req mcp.InstanceRequest) error
 
 	// Roster and SelfTest replace reading RosterPath and running
 	// sandbox.RunServersAtStart; they are set by tests.
@@ -168,5 +171,6 @@ func (l *localLister) build(ctx context.Context, roster *config.Roster) (*local.
 		TempRoot:     d.Exec.TempDir,
 		ProxyNetwork: d.Exec.ProxyNetwork,
 		ProxyAddr:    d.Exec.ProxyAddr,
+		BeforeStart:  d.BeforeStart,
 	})
 }

@@ -129,6 +129,7 @@ type options struct {
 	secrets        config.SecretResolver
 	exec           engine.ExecOptions
 	mcp            engine.MCPOptions
+	prev           *Harness
 }
 
 // Option adjusts how New seeds and starts the harness.
@@ -246,6 +247,13 @@ func WithMCP(m engine.MCPOptions) Option {
 	return func(o *options) { o.mcp = m }
 }
 
+// OnJournalOf builds the engine on prev's journal and hub, as an engine
+// started after prev's: nothing is seeded, since prev seeded it, and the
+// journal is left for prev to close. Crash prev first.
+func OnJournalOf(prev *Harness) Option {
+	return func(o *options) { o.prev = prev }
+}
+
 // NoStart builds the engine without starting it.
 func NoStart() Option {
 	return func(o *options) { o.noStart = true }
@@ -322,19 +330,28 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 		t.Fatalf("load roster: %v", err)
 	}
 
-	db, err := journal.Open(filepath.Join(dir, "journal.db"))
-	if err != nil {
-		t.Fatalf("open journal: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("close journal: %v", err)
+	var (
+		db    *journal.DB
+		store *journal.Store
+		h     *hub.Hub
+	)
+	if o.prev != nil {
+		db, store, h = o.prev.DB, o.prev.Store, o.prev.Hub
+	} else {
+		db, err = journal.Open(filepath.Join(dir, "journal.db"))
+		if err != nil {
+			t.Fatalf("open journal: %v", err)
 		}
-	})
-	store := journal.NewStore(db)
-	h := hub.New(store, 0)
+		t.Cleanup(func() {
+			if err := db.Close(); err != nil {
+				t.Errorf("close journal: %v", err)
+			}
+		})
+		store = journal.NewStore(db)
+		h = hub.New(store, 0)
 
-	seedProbeRecords(t, store, roster, o)
+		seedProbeRecords(t, store, roster, o)
+	}
 
 	hn := &Harness{
 		T:          t,
