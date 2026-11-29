@@ -20,9 +20,6 @@ const (
 	// complete or is late; a malformed envelope.
 	reasonIntegrationFailed    = "integration_failed:"
 	reasonIntegrationMalformed = "integration_malformed:"
-	// reasonPhaseUnsupported ends a deliberate turn that reaches a phase no
-	// task has built yet; it carries the phase's name.
-	reasonPhaseUnsupported = "deliberate_phase_unsupported:"
 )
 
 // startProposals begins a deliberate turn: it journals proposals_dispatched,

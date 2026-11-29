@@ -86,6 +86,11 @@ type openTurn struct {
 	critiquesDone    int
 	critiqueAttempts map[string]string
 
+	// disposition is the current candidate's disposition and deliberateReviews
+	// each reviewer's first-round user message, kept for its repair.
+	disposition       string
+	deliberateReviews map[string]string
+
 	// integrationAttempt is the integrator's attempt id.
 	integrationAttempt string
 	// integrationRepair is set when an integration attempt's result was

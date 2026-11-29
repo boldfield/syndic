@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/boldfield/syndic/internal/budget"
@@ -78,7 +79,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 	failed := gate != nil || (isDeliberate && (fail != nil || transport.IsToolStep(res)))
 
 	var hash, candidateID string
-	var delibDoc []byte
+	var delibDoc, disposition []byte
 	var text string
 	var round, frozenVersion int
 	var lines []string
@@ -131,7 +132,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			return err
 		}
 		text = res.Text
-		var disposition []byte
+		disposition = nil
 		if isDeliberate {
 			// Only a result that passed acceptance and the gate is parsed. The
 			// raw result is kept whole whether or not it parses.
@@ -239,12 +240,8 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			return err
 		}
 		if isDeliberate {
-			// Final review of a deliberate turn is built by a later task; the
-			// candidate is kept and no reviewer is dispatched.
-			ended = true
-			endReason = reasonPhaseUnsupported + journal.PhaseReview
-			term, err = e.endIn(tx, emit, t, StateIncomplete, endReason)
-			return err
+			// Final review follows: the turn is in the review phase from here.
+			return tx.SetDeliberationPhase(t.id, journal.PhaseReview)
 		}
 		return nil
 	})
@@ -285,6 +282,9 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 	t.candidateID = candidateID
 	t.frozenVersion = frozenVersion
 	t.changeLines = lines
+	if isDeliberate {
+		t.disposition = string(disposition)
+	}
 	if t.revising {
 		t.revising = false
 		t.round = round
@@ -444,7 +444,7 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 			if err != nil {
 				return err
 			}
-			if msgs, err = t.reviewerMessages(attemptID, delimiter, blocks); err != nil {
+			if msgs, err = e.firstReviewMessages(t, id, attemptID, delimiter, blocks); err != nil {
 				return err
 			}
 			if limited {
@@ -610,6 +610,26 @@ func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 	go e.runReviewer(t, d)
 }
 
+// firstReviewMessages builds a reviewer's first request for the current
+// candidate. A deliberate turn's reviewer also receives every proposal, every
+// critique and the candidate's disposition; the user message is kept for the
+// reviewer's repair. The integrator is never a reviewer here: only
+// t.required are dispatched.
+func (e *Engine) firstReviewMessages(t *openTurn, id, attemptID, delimiter string, blocks []journal.ReviewerBlock) ([]transport.Message, error) {
+	if t.mode != config.ModeDeliberate || t.round != 0 {
+		return t.reviewerMessages(attemptID, delimiter, blocks)
+	}
+	msgs, err := prompt.DeliberateReview(t.reviewInput(attemptID, delimiter), t.proposals, t.critiques, t.disposition, slices.Index(t.proposers, id), e.rand)
+	if err != nil {
+		return nil, err
+	}
+	if t.deliberateReviews == nil {
+		t.deliberateReviews = map[string]string{}
+	}
+	t.deliberateReviews[id] = msgs[1].Content
+	return msgs, nil
+}
+
 // newDelimiter returns a delimiter that appears in neither the request nor
 // the candidate. The attempt id does not affect the collision check, so a
 // placeholder stands in for it until the attempt row exists.
@@ -670,6 +690,10 @@ func (e *Engine) beginRepair(tx *journal.Tx, emit hub.Emit, t *openTurn, origina
 	msgs, err := t.repairMessages(originalDispatch.attemptID, delimiter, blocks, originalOutput, repairAttemptID)
 	if err != nil {
 		return nil, err
+	}
+	if user, ok := t.deliberateReviews[originalDispatch.participant]; ok && t.round == 0 {
+		// The repair carries the deliberate review's user message.
+		msgs[1].Content = user
 	}
 	// The repair carries the reviewer's own earlier lookups: whatever its
 	// original request held after the prompt, and so none of another
