@@ -33,9 +33,11 @@ func TestMarkdownSetextAndThematicBreak(t *testing.T) {
 }
 
 func TestMarkdownHeadingStyles(t *testing.T) {
-	checkRows(t, "# a", 80, "  \x1b[1;4ma\x1b[0m")
-	checkRows(t, "## a", 80, "  \x1b[1ma\x1b[0m")
-	checkRows(t, "### a", 80, "  \x1b[1;3ma\x1b[0m")
+	for _, w := range []int{80, 40} {
+		checkRows(t, "# a", w, "  \x1b[1;4ma\x1b[0m")
+		checkRows(t, "## a", w, "  \x1b[1ma\x1b[0m")
+		checkRows(t, "### a", w, "  \x1b[1;3ma\x1b[0m")
+	}
 	checkRows(t, "###### a ##", 40, "  \x1b[1;3ma\x1b[0m")
 	checkRows(t, "#", 80, "  ")
 	checkRows(t, "# #", 80, "  ")
@@ -44,8 +46,10 @@ func TestMarkdownHeadingStyles(t *testing.T) {
 
 func TestMarkdownFencedCodeRules(t *testing.T) {
 	code := "\x1b[36m"
-	checkRows(t, "```sh DO NOT RUN\nx\n```", 80, "  [sh DO NOT RUN]", "    "+code+"x\x1b[0m")
-	checkRows(t, "```a\x1b\nx\n```", 80, "  [a\\x1b]", "    "+code+"x\x1b[0m")
+	for _, w := range []int{80, 40} {
+		checkRows(t, "```sh DO NOT RUN\nx\n```", w, "  [sh DO NOT RUN]", "    "+code+"x\x1b[0m")
+		checkRows(t, "```a\x1b\nx\n```", w, "  [a\\x1b]", "    "+code+"x\x1b[0m")
+	}
 	checkRows(t, "~~~\n a\n~~~~", 80, "    "+code+" a\x1b[0m")
 	checkRows(t, "  ```\n  a\n   b\n    c\n  ```", 80,
 		"    "+code+"a\x1b[0m", "    "+code+" b\x1b[0m", "    "+code+"  c\x1b[0m")
@@ -71,7 +75,9 @@ func TestMarkdownFencedCodeBidiWidths(t *testing.T) {
 func TestMarkdownParagraphKeepsLines(t *testing.T) {
 	checkRows(t, "one\ntwo\nthree", 80, "  one", "  two", "  three")
 	checkRows(t, "one\ntwo\nthree", 40, "  one", "  two", "  three")
-	checkRows(t, "one\\\n  two", 40, "  one\\", "    two")
+	for _, w := range []int{80, 40} {
+		checkRows(t, "one\\\n  two", w, "  one\\", "    two")
+	}
 	checkRows(t, "a\n\n\nb", 40, "  a", "  ", "  ", "  b")
 	checkRows(t, "a\n    b", 40, "  a", "      b")
 }
