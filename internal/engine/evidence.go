@@ -210,6 +210,23 @@ func recordReviewerEvidence(tx *journal.Tx, turnID, participant, verdictID strin
 	if err != nil {
 		return nil, err
 	}
+	current, err := currentRoundAttempts(tx, turnID)
+	if err != nil {
+		return nil, err
+	}
+	// A block named in an earlier round and still open keeps transferring what
+	// it cited; no new block may cite a result from before this round.
+	blocks, err := tx.ReviewerOpenBlocks(turnID, participant)
+	if err != nil {
+		return nil, err
+	}
+	var carried []string
+	for _, b := range blocks {
+		if b.VerdictID != verdictID {
+			carried = append(carried, b.Evidence)
+		}
+	}
+	carriedText := strings.Join(carried, "\n")
 	var resultIDs []string
 	results := map[string]string{}
 	for _, c := range calls {
@@ -222,7 +239,9 @@ func recordReviewerEvidence(tx *journal.Tx, turnID, participant, verdictID strin
 			return nil, err
 		}
 		resultIDs = append(resultIDs, c.Result.ID)
-		results[c.Result.ID] = string(body)
+		if current[c.AttemptID] || strings.Contains(carriedText, c.Result.ID) {
+			results[c.Result.ID] = string(body)
+		}
 	}
 	obsIDs, err := tx.UnboundObservationIDs(turnID, participant)
 	if err != nil {
@@ -569,4 +588,24 @@ func (e *Engine) exposeCommandOutput(t *openTurn, res *command.Result) {
 	}
 	t.screener.AddBytes(tools.RouteCommandOutput, res.Kept)
 	t.screener.AddBytes(tools.RouteCommandOutput, []byte(res.Output))
+}
+
+// currentRoundAttempts returns the ids of the turn's review attempts made
+// since the last author attempt, which are the attempts of the candidate now
+// under review.
+func currentRoundAttempts(tx *journal.Tx, turnID string) (map[string]bool, error) {
+	attempts, err := tx.ListAttempts(turnID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, a := range attempts {
+		switch a.Phase {
+		case phaseAuthor:
+			out = map[string]bool{}
+		case phaseReview:
+			out[a.ID] = true
+		}
+	}
+	return out, nil
 }

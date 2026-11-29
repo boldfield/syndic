@@ -310,3 +310,33 @@ reviewer_tools = ["web"]
 		t.Fatalf("refusal %q, want the count rule", text)
 	}
 }
+
+// A block opened in a later review round that names a result from an earlier
+// round is refused as an unresolvable citation: nothing of the result reaches
+// the integrator's second revision.
+func TestDeliberateCitationOfEarlierRoundRefused(t *testing.T) {
+	dir := workspaceDir(t)
+	var h *enginetest.Harness
+	cite := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		calls := reviewerCallsOf(t, h, req.Envelope.TurnID, "reviewer")
+		return strings.Join([]string{"VERDICT v2", "candidate: " + req.Envelope.CandidateHash, "attempt: " + req.Envelope.AttemptID, "round: 1",
+			"block-state: b1 withdrawn", "verdict: block", "severity: high", "block_id: b2", "evidence: see " + calls[0].Result.ID, "remedy: r", "reason: r", "END VERDICT"}, "\n")
+	})
+	h = enginetest.New(t, deliberateToolRoster("5"), map[string][]fake.Step{
+		"author": {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(deliberateEnvelope), enginetest.Reply(revisedEnvelope), enginetest.Reply(revisedEnvelope)},
+		"reviewer": {
+			enginetest.Reply("p2"), enginetest.Reply("c2"),
+			lookupStep(readCall("r1")), blockStep("b1"),
+			cite, v2Verdict("2", "approve", "", "b2 withdrawn"),
+		},
+	})
+	turnID := submitDeliberateTools(t, h, dir)
+	waitEnded(t, h, turnID)
+	reqs := requestsOf(h, "author")
+	if len(reqs) < 5 {
+		t.Fatalf("%d integrator requests, want 5", len(reqs))
+	}
+	if strings.Contains(requestText(reqs[4]), fileMarker) {
+		t.Fatal("a round-1 result reached the second revision through a round-2 citation")
+	}
+}
