@@ -333,6 +333,13 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 		if err != nil {
 			return err
 		}
+		// Load attachments early so delimiter checking includes them
+		atts, err := tx.TurnAttachments(t.id)
+		if err != nil {
+			return err
+		}
+		promptAtts := journalAttachmentsToPrompt(atts)
+
 		var delimiter string
 		if step != nil {
 			delimiter = step.delimiter
@@ -352,7 +359,7 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 			if t.screener != nil {
 				t.screener.AddBytes(tools.RouteDiff, []byte(t.pkt.diffs))
 			}
-			if delimiter, err = e.newDelimiter(t); err != nil {
+			if delimiter, err = e.newDelimiterWithAttachments(t, promptAtts); err != nil {
 				return err
 			}
 		}
@@ -375,11 +382,6 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 			if err != nil {
 				return err
 			}
-			atts, err := tx.TurnAttachments(t.id)
-			if err != nil {
-				return err
-			}
-			promptAtts := journalAttachmentsToPrompt(atts)
 			if msgs, err = t.reviewerMessages(attemptID, delimiter, blocks, promptAtts); err != nil {
 				return err
 			}
@@ -546,16 +548,17 @@ func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 	go e.runReviewer(t, d)
 }
 
-// newDelimiter returns a delimiter that appears in neither the request nor
-// the candidate. The attempt id does not affect the collision check, so a
-// placeholder stands in for it until the attempt row exists.
-func (e *Engine) newDelimiter(t *openTurn) (string, error) {
+// newDelimiterWithAttachments returns a delimiter that appears in neither the
+// request, the candidate, nor any attachment content. The attempt id does not
+// affect the collision check, so a placeholder stands in for it until the
+// attempt row exists.
+func (e *Engine) newDelimiterWithAttachments(t *openTurn, attachments []prompt.Attachment) (string, error) {
 	for range maxDelimiterTries {
 		delimiter, err := prompt.NewDelimiter(e.rand)
 		if err != nil {
 			return "", err
 		}
-		_, err = t.reviewerMessages("pending", delimiter, nil, nil)
+		_, err = t.reviewerMessages("pending", delimiter, nil, attachments)
 		if errors.Is(err, prompt.ErrDelimiterCollision) {
 			continue
 		}

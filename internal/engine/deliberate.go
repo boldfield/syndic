@@ -82,11 +82,29 @@ func (e *Engine) dispatchProposer(t *openTurn, id string) (transport.CompleteReq
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.ProposerMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
-	msgs := prompt.Proposal(t.history, t.input)
+
+	var msgs []transport.Message
+	atts, err := e.store.TurnAttachments(t.id)
+	if err != nil {
+		return transport.CompleteRequest{}, err
+	}
+	if len(atts) > 0 {
+		delimiter, err := prompt.NewDelimiter(e.rand)
+		if err != nil {
+			return transport.CompleteRequest{}, err
+		}
+		promptAtts := journalAttachmentsToPrompt(atts)
+		msgs, err = prompt.ProposalWithAttachments(t.history, t.input, promptAtts, delimiter)
+		if err != nil {
+			return transport.CompleteRequest{}, err
+		}
+	} else {
+		msgs = prompt.Proposal(t.history, t.input)
+	}
 
 	var req transport.CompleteRequest
 	var attemptID string
-	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		turn, err := tx.GetTurn(t.id)
 		if err != nil {
 			return err
@@ -322,9 +340,25 @@ func (e *Engine) dispatchCritic(t *openTurn, i int) (transport.CompleteRequest, 
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.CritiqueMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
-	msgs, err := prompt.Critique(t.history, t.input, t.proposals, i, e.rand)
+
+	var msgs []transport.Message
+	atts, err := e.store.TurnAttachments(t.id)
 	if err != nil {
 		return transport.CompleteRequest{}, err
+	}
+	var critiqueErr error
+	if len(atts) > 0 {
+		delimiter, err := prompt.NewDelimiter(e.rand)
+		if err != nil {
+			return transport.CompleteRequest{}, err
+		}
+		promptAtts := journalAttachmentsToPrompt(atts)
+		msgs, critiqueErr = prompt.CritiqueWithAttachments(t.history, t.input, t.proposals, i, e.rand, promptAtts, delimiter)
+	} else {
+		msgs, critiqueErr = prompt.Critique(t.history, t.input, t.proposals, i, e.rand)
+	}
+	if critiqueErr != nil {
+		return transport.CompleteRequest{}, critiqueErr
 	}
 
 	var req transport.CompleteRequest

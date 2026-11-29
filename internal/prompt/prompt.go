@@ -180,6 +180,11 @@ func Reviewer(in ReviewInput) ([]transport.Message, error) {
 	if strings.Contains(in.Candidate, in.Delimiter) {
 		return nil, ErrDelimiterCollision
 	}
+	for _, att := range in.Attachments {
+		if bytes.Contains(att.Content, []byte(in.Delimiter)) {
+			return nil, ErrDelimiterCollision
+		}
+	}
 
 	delimBeginReq := fmt.Sprintf("===== %s BEGIN REQUEST =====", in.Delimiter)
 	delimEndReq := fmt.Sprintf("===== %s END REQUEST =====", in.Delimiter)
@@ -467,6 +472,11 @@ func AuthorRevision(in AuthorRevisionInput) ([]transport.Message, error) {
 			return nil, ErrDelimiterCollision
 		}
 	}
+	for _, att := range in.Attachments {
+		if bytes.Contains(att.Content, []byte(in.Delimiter)) {
+			return nil, ErrDelimiterCollision
+		}
+	}
 
 	// Select cited results first; only those are collision-checked and rendered.
 	cited := make([][]string, len(in.ReviewerFeedback))
@@ -604,6 +614,11 @@ func ReviewerRevision(in ReviewerRevisionInput) ([]transport.Message, error) {
 			strings.Contains(block.Severity, in.Delimiter) ||
 			strings.Contains(block.Evidence, in.Delimiter) ||
 			strings.Contains(block.Remedy, in.Delimiter) {
+			return nil, ErrDelimiterCollision
+		}
+	}
+	for _, att := range in.Attachments {
+		if bytes.Contains(att.Content, []byte(in.Delimiter)) {
 			return nil, ErrDelimiterCollision
 		}
 	}

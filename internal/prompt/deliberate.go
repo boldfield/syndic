@@ -40,6 +40,20 @@ func Proposal(doc *history.Document, input string) []transport.Message {
 	return msgs
 }
 
+// ProposalWithAttachments returns the proposer's messages with attachments.
+// Attachments are rendered after the input using RenderAttachments.
+// It checks for delimiter collisions with attachment content.
+func ProposalWithAttachments(doc *history.Document, input string, attachments []Attachment, delimiter string) ([]transport.Message, error) {
+	for _, att := range attachments {
+		if strings.Contains(string(att.Content), delimiter) {
+			return nil, ErrDelimiterCollision
+		}
+	}
+	msgs := AuthorWithHistoryAndAttachments(doc, input, attachments, delimiter)
+	msgs[0].Content = paragraphs(msgs[0].Content, ProposalInstruction)
+	return msgs, nil
+}
+
 // label returns the label of the i-th (0-based) text for the recipient own
 // (0-based): "your <kind>" for its own, "<kind> <n>" for the others.
 func label(kind string, i, own int) string {
@@ -87,6 +101,12 @@ func withUser(doc *history.Document, input string, ps ...string) []transport.Mes
 	return append(AuthorWithHistory(doc, input), transport.Message{Role: "user", Content: paragraphs(ps...)})
 }
 
+// withUserAndAttachments returns the author messages for doc, input and attachments
+// followed by one user message holding the given paragraphs.
+func withUserAndAttachments(doc *history.Document, input string, attachments []Attachment, delimiter string, ps ...string) []transport.Message {
+	return append(AuthorWithHistoryAndAttachments(doc, input, attachments, delimiter), transport.Message{Role: "user", Content: paragraphs(ps...)})
+}
+
 // Critique returns the messages for the proposer whose proposal is
 // proposals[own]: the history and input as an author sees them, then one user
 // message carrying every proposal, complete and fenced. proposals are in roster
@@ -100,6 +120,25 @@ func Critique(doc *history.Document, input string, proposals []string, own int, 
 		return nil, err
 	}
 	return withUser(doc, input, append([]string{CritiqueInstruction, deliberateDataNote}, ps...)...), nil
+}
+
+// CritiqueWithAttachments returns the messages for the proposer with attachments.
+// Attachments are rendered after the input using RenderAttachments.
+// It checks for delimiter collisions with attachment content.
+func CritiqueWithAttachments(doc *history.Document, input string, proposals []string, own int, rand io.Reader, attachments []Attachment, delimiter string) ([]transport.Message, error) {
+	if own < 0 || own >= len(proposals) {
+		return nil, fmt.Errorf("own index %d out of range for %d proposals", own, len(proposals))
+	}
+	for _, att := range attachments {
+		if strings.Contains(string(att.Content), delimiter) {
+			return nil, ErrDelimiterCollision
+		}
+	}
+	ps, err := fenceAll(rand, "proposal", proposals, own)
+	if err != nil {
+		return nil, err
+	}
+	return withUserAndAttachments(doc, input, attachments, delimiter, append([]string{CritiqueInstruction, deliberateDataNote}, ps...)...), nil
 }
 
 // Integration returns the integrator's messages. The integrator is the
