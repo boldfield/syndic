@@ -82,8 +82,6 @@ func TestMCPSchemaOutsideTheSubsetIsRefused(t *testing.T) {
 	}
 }
 
-// A $ref must be a JSON pointer, percent-decoded and with only the two
-// escapes, that names a schema position of this schema.
 // A schema may declare the 2020-12 dialect, with or without the empty
 // fragment, at the root or in any subschema, and may leave it undeclared.
 func TestMCPSchemaDeclaringTheSupportedDialectIsAccepted(t *testing.T) {
@@ -99,6 +97,8 @@ func TestMCPSchemaDeclaringTheSupportedDialectIsAccepted(t *testing.T) {
 	}
 }
 
+// A $ref must be a JSON pointer, percent-decoded and with only the two
+// escapes, that names a schema position of this schema.
 func TestMCPSchemaReferencesMustNameASchemaPosition(t *testing.T) {
 	for _, tc := range []struct{ schema, want string }{
 		{`{"type":"object","$ref":"other.json#/x"}`, `points outside the schema`},

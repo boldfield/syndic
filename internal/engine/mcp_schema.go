@@ -21,13 +21,12 @@ import (
 // subset of JSON Schema 2020-12. The subset is closed: a schema is compiled
 // when the tool is offered, and one that declares another dialect, uses a
 // keyword outside the subset, a keyword with a value of the wrong shape, a
-// reference the compiler cannot
-// resolve to a schema position, or a reference cycle that consumes no
-// instance data is not offered, with that reason. A call is therefore only
-// ever validated against a schema every part of which this file understands,
-// and the validator fails closed on any shape it did not expect. Validation
-// is bounded in depth and in steps; arguments that exhaust either bound are
-// refused.
+// reference the compiler cannot resolve to a schema position, or a reference
+// cycle that consumes no instance data is not offered, with that reason. A
+// call is therefore only ever validated against a schema every part of which
+// this file understands, and the validator fails closed on any shape it did
+// not expect. Validation is bounded in depth and in steps; arguments that
+// exhaust either bound are refused.
 //
 // References. A $ref is a URI reference whose only supported form is a
 // fragment that is a JSON pointer (RFC 6901) into this schema: "#", or "#/"

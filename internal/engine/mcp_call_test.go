@@ -621,3 +621,75 @@ func TestMCPReviewerCallBound(t *testing.T) {
 		t.Fatalf("sent %d", seam.sent())
 	}
 }
+
+// mcpEffectRoster is mcpCallRoster with alpha classed "effect", which the
+// roster allows only in a review preset and only to the author.
+const mcpEffectRoster = `
+[mcp]
+max_argument_bytes = 64
+max_calls = 4
+max_reviewer_calls = 1
+
+[mcp.docs]
+transport = "http"
+url = "https://mcp.example.com/mcp"
+timeout_s = 1
+[mcp.docs.tools]
+alpha = "effect"
+fanout = "read"
+loose = "read"
+
+[presets.mcpreview]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:docs"]
+
+[tools]
+max_result_bytes = 100
+`
+
+// An effect tool is staged, never sent during the turn (v9 delta, section
+// 5). This task wires only the read call path: a call by the author to a tool
+// the operator classed "effect" reaches neither the referee nor the MCP Call
+// seam, is a tool error naming the rule, journals no MCP call, and the turn
+// goes on.
+func TestMCPEffectToolIsNotDispatchedDuringTheTurn(t *testing.T) {
+	c := mcpCallHarness{roster: mcpEffectRoster, scripts: map[string][]fake.Step{
+		"author":   {toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`), call("a2", "mcp_1_fanout", `{"v":[1]}`)), enginetest.Reply(authorText)},
+		"reviewer": {approveStep()},
+	}}
+	h, seam := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+
+	calls, err := h.Store.ToolCallsByTurn(turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCodes(t, calls, "mcp_effect_unavailable", "")
+	if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, "effect tool") || !strings.Contains(got, "not run during the turn") {
+		t.Fatalf("result %q", got)
+	}
+	var sent int
+	for _, req := range seam.calls {
+		if req.Tool == "alpha" {
+			sent++
+		}
+	}
+	if sent != 0 {
+		t.Fatalf("effect tool was sent %d times during the turn", sent)
+	}
+	if seam.sent() != 1 || seam.preflight != 1 {
+		t.Fatalf("sent %d, preflight %d, want 1 each: only the read call reaches the referee and the seam", seam.sent(), seam.preflight)
+	}
+	for _, r := range mcpCallsOf(t, h, turn) {
+		if r.Tool == "alpha" {
+			t.Fatalf("effect tool journaled as an MCP call: %+v", r)
+		}
+	}
+}

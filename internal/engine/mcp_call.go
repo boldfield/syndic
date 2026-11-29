@@ -38,6 +38,7 @@ const (
 	mcpErrValidationBound = "mcp_validation_bound"
 	mcpErrCallLimit       = "mcp_call_limit"
 	mcpErrRefereeMissing  = "mcp_referee_unavailable"
+	mcpErrEffectUnstaged  = "mcp_effect_unavailable"
 	mcpErrRefused         = "mcp_refused"
 	mcpErrNoTransport     = "mcp_no_transport"
 	mcpErrNoIdentity      = "mcp_no_server_identity"
@@ -190,7 +191,29 @@ func (e *Engine) mcpToolError(call journal.ToolCall, code string, format string,
 	return tools.Result{Content: msg, ErrorCode: code}, nil
 }
 
-// mcpCallEffect is the effect of a call by caller to the MCP tool en. It
+// mcpEffect is the effect of a call by caller to the offered MCP tool en,
+// chosen by the class the operator gave the tool. A read tool may run during
+// the turn, so its effect is the call path. An effect tool is staged, never
+// sent during the turn (v9 delta, section 5); staging is another task's, so
+// until it merges a call to one is the tool error mcp_effect_unavailable,
+// which sends nothing and runs no referee. t.mcp is never changed once built,
+// so the class is read without the lock.
+func (e *Engine) mcpEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
+	if t.mcp != nil && t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}].class == config.MCPClassRead {
+		return e.mcpCallEffect(t, caller, attemptID, en, hook)
+	}
+	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+		if hook != nil {
+			hook(t.id, attemptID, call.Name)
+			if err := recheck(); err != nil {
+				return tools.Result{}, err
+			}
+		}
+		return e.mcpToolError(call, mcpErrEffectUnstaged, "tool %s of server %s is an effect tool: it is staged, not run during the turn, and staging is not available", en.Tool, en.Server)
+	}
+}
+
+// mcpCallEffect is the effect of a call by caller to the read tool en. It
 // journals its own outcomes against the accepted call, as the other tools do.
 func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
 	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
