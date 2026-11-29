@@ -25,7 +25,9 @@ var errStopTerminal = errors.New("engine: stop: terminal transaction failed")
 // Release refuse from now on, the open turn ends as incomplete with reason
 // engine_stop, deliveries of earlier turns are dropped or cancelled, and the
 // adapter cancellations get stop_grace, measured with the engine's Clock, to
-// return. engine_stopping is emitted, and Stopping() closed, before the
+// return. A running command is terminated by the turn's end, and Stop waits
+// for its termination sequence, which is bounded, and for its outcome to be
+// journaled. engine_stopping is emitted, and Stopping() closed, before the
 // cancellations start; what they confirm within the grace period is recorded
 // after it, and after Stop returns nothing more is written to the journal.
 //
@@ -131,6 +133,17 @@ wait:
 		case <-ctx.Done():
 			ctxErr = ctx.Err()
 			break wait
+		default:
+		}
+		e.cancelersOut.Wait()
+	}
+	// A running command is terminated by the turn's end under its own
+	// bounded sequence; its outcome is journaled before Stop returns.
+	for e.execRunning > 0 && ctxErr == nil {
+		select {
+		case <-ctx.Done():
+			ctxErr = ctx.Err()
+			continue
 		default:
 		}
 		e.cancelersOut.Wait()
