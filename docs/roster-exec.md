@@ -90,13 +90,7 @@ are unenforced.
 
 What it gives up:
 
-- a command can read and write the live workspace and any other file the
-  engine's user can, including protected paths and syndic's own state;
-- a command can use the network without restriction;
-- a command can leave processes running after the call;
-- the guarantees that rest on the sandbox do not hold: the workspace unchanged
-  by a command, writes discarded, the proxy as the only route, and a result
-  delivered only once nothing contained remains.
+A command can therefore read and write the live workspace and any other file the engine's user can, including protected paths and syndic's own state; can use the network without restriction; and can leave processes running after the call. Capabilities F, N1, N2 and P do not hold, and the guarantees of sections 4 and 5 that rest on them (the workspace unchanged, writes discarded, the proxy as the only route) do not hold either.
 
 Consequently a non-empty `network_allow` is refused at load (the list would
 restrict nothing), and `exec` in a solo preset is invalid at load (a command

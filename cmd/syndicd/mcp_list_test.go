@@ -347,13 +347,13 @@ func TestNewMCPOptionsSlowSelfTestDoesNotSpendListingBudget(t *testing.T) {
 	runs := 0
 	slow := func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
 		runs++
-		time.Sleep(1100 * time.Millisecond)
+		time.Sleep(2 * time.Second)
 		return sandbox.SelfTestResult{}
 	}
 	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), slow)
 	opts := newMCPOptions(noSecrets{}, deps)
 	opts.Prepare(t.Context(), roster)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 	got, err := opts.List(ctx, "l", roster.MCP.Servers["l"], mcp.ListOptions{})
 	if err != nil || len(got.Listing.Tools) != 1 {
