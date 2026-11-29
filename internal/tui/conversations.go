@@ -386,13 +386,17 @@ func cmdBudget(a *App, _ []string) tea.Cmd {
 		a.refusal = "engine: not connected"
 		return nil
 	}
-	gen, cl, ctx := a.gen, a.cl, a.ctx
+	gen, cl, ctx, st := a.gen, a.cl, a.ctx, a.state
 	return func() tea.Msg {
 		tr, err := cl.Turn(ctx, id)
 		if err != nil {
 			return commandMsg{gen: gen, err: err}
 		}
-		return commandMsg{gen: gen, text: budgetLine(id, tr.Budget)}
+		text := budgetLine(id, tr.Budget)
+		if dp, ok := deliberatePresetNamed(st, tr.Preset); ok && dp.OneNonAuthorReviewer {
+			text += "\n  " + oneNonAuthorReviewer
+		}
+		return commandMsg{gen: gen, text: text}
 	}
 }
 

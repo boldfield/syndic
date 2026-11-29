@@ -88,6 +88,8 @@ type TurnInfo struct {
 	ID              string
 	State           string
 	Preset          string
+	Mode            string // the turn's mode once the record says; deliberate turns are also known by their preset
+	Phase           string // a deliberate turn's phase: propose, critique, integrate or review
 	QuickProfile    *string
 	ModeOverride    bool // true if /mode set the preset for this turn
 	SubmittedAt     time.Time
@@ -488,6 +490,9 @@ func apply(s State, f wire.Frame) State {
 			turns := copyMap(s.Turns)
 			if ti, ok := turns[body.TurnID]; ok {
 				ti.CandidateHash = &body.CandidateHash
+				if ti.Phase != "" {
+					ti.Phase = "review" // a deliberate turn's candidate is under review
+				}
 				turns[body.TurnID] = ti
 			}
 			s.Turns = turns
@@ -607,9 +612,15 @@ func apply(s State, f wire.Frame) State {
 		wire.EventKindExecAbandoned, wire.EventKindExecContainmentUnverified:
 		s = applyEvidence(s, "", f.Seq, f.Kind, f.Body)
 
+	case wire.EventKindProposalsDispatched, wire.EventKindCritiquesDispatched, wire.EventKindIntegrationDispatched:
+		s = setDeliberatePhase(s, f.Body, map[string]string{
+			wire.EventKindProposalsDispatched:   "propose",
+			wire.EventKindCritiquesDispatched:   "critique",
+			wire.EventKindIntegrationDispatched: "integrate",
+		}[f.Kind])
+
 	case wire.EventKindCapacity, wire.EventKindVerdictsDelivered,
-		wire.EventKindProposalsDispatched, wire.EventKindProposalsComplete, wire.EventKindCritiquesDispatched,
-		wire.EventKindCritiquesComplete, wire.EventKindIntegrationDispatched:
+		wire.EventKindProposalsComplete, wire.EventKindCritiquesComplete:
 		// These events don't directly update state; they're informational.
 	}
 
@@ -642,6 +653,21 @@ func withQueuedParticipant(ti TurnInfo, id string) TurnInfo {
 		ti.ReviewerStates[id] = "queued"
 	}
 	return ti
+}
+
+// setDeliberatePhase records the phase a deliberate-turn event starts.
+func setDeliberatePhase(s State, body json.RawMessage, phase string) State {
+	var ev wire.EvDeliberation
+	if json.Unmarshal(body, &ev) != nil {
+		return s
+	}
+	turns := copyMap(s.Turns)
+	if ti, ok := turns[ev.TurnID]; ok {
+		ti.Phase = phase
+		turns[ev.TurnID] = ti
+		s.Turns = turns
+	}
+	return s
 }
 
 func setTurnState(s State, turnID, state string) State {
@@ -857,6 +883,12 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	// open one only fills a missing estimate.
 	// The turn record is where a reopened or reattached turn gets its round
 	// count, limit and input; events only cover what this process watched.
+	if turn.Mode != "" {
+		ti.Mode = turn.Mode
+	}
+	if turn.Phase != nil && (final || ti.Phase == "") {
+		ti.Phase = *turn.Phase
+	}
 	ti.recordRound = max(ti.recordRound, turn.Round)
 	ti.Round = max(ti.eventRounds, ti.recordRound)
 	switch {
