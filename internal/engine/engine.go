@@ -605,6 +605,9 @@ func (e *Engine) Start() error {
 
 	// The servers are listed with e.mu released: a listing reaches a server.
 	e.mu.Unlock()
+	// An earlier run's instances are resolved first: one that cannot be
+	// confirmed gone closes the gate before any listing starts a server.
+	e.recoverMCPInstances(context.Background(), roster, execSt)
 	mcpCtx, mcpCancel := e.mcpContext()
 	mcpRecord, mcpOff := e.mcpStartRecord(mcpCtx, roster, path)
 	mcpCancel()
@@ -788,7 +791,6 @@ func (e *Engine) Start() error {
 	// Directories an earlier run left are removed only once nothing of their
 	// containment is running; otherwise exec is not offered for the run.
 	e.recoverExecDirs(context.Background())
-	e.recoverMCPInstances(context.Background())
 
 	// Classify applies a crash left unfinished; this writes no workspace file.
 	if err := e.recoverApplies(); err != nil {

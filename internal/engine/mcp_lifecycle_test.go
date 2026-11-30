@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -107,12 +108,21 @@ func TestApplyContainmentUnverifiedStopsAndTheGateSkipsLaterLocalEffects(t *test
 // The next start resolves an instance an unclean stop left through the
 // backend's recovery and v7's sequence.
 func TestStartResolvesUnresolvedInstances(t *testing.T) {
-	for _, never := range []bool{false, true} {
+	for _, tc := range []struct {
+		never bool
+		kind  string
+	}{{false, "fresh"}, {false, "persistent"}, {true, "fresh"}} {
+		never := tc.never
 		var id string
-		dir, state := t.TempDir(), t.TempDir()
+		var listed []string
+		dir, state := t.TempDir(), filepath.Join(t.TempDir(), tc.kind, "state-1")
+		if err := os.MkdirAll(state, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		be := sandbox.NewFake(allCaps, append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)...)
 		left := be.AddLeftover(state, sandbox.FakeScript{NeverConfirm: never})
 		c := mcpCallHarness{roster: mcpGateRoster + "\n[tools.exec]\nkill_grace_s = 1\ncleanup_deadline_s = 1\n", pin: []string{"docs", "loc"},
+			listErr: func(server string) error { listed = append(listed, server); return nil },
 			opts: []enginetest.Option{enginetest.WithExec(engine.ExecOptions{
 				Backend:  be,
 				Shells:   []string{fakeShell(t, "bash")},
@@ -133,12 +143,16 @@ func TestStartResolvesUnresolvedInstances(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, statErr := os.Stat(dir)
+		_, stateErr := os.Stat(state)
 		reason, closed := h.Engine.ExecGate().Closed()
 		if !never {
-			if left.Alive() || len(open) != 0 || !os.IsNotExist(statErr) || closed {
-				t.Fatalf("confirmed: alive %v, open %v, dir err %v, gate %q", left.Alive(), open, statErr, reason)
+			if left.Alive() || len(open) != 0 || !os.IsNotExist(statErr) || closed || (tc.kind == "fresh") != os.IsNotExist(stateErr) {
+				t.Fatalf("confirmed %s: alive %v, open %v, dir err %v, state err %v, gate %q", tc.kind, left.Alive(), open, statErr, stateErr, reason)
 			}
 			continue
+		}
+		if slices.Contains(listed, "loc") {
+			t.Fatalf("listed %v: a local server started before recovery closed the gate", listed)
 		}
 		if len(open) != 1 || open[0].ID != id || !open[0].ContainmentUnverified() || statErr != nil || !closed || !strings.Contains(reason, "loc") {
 			t.Fatalf("unconfirmed: open %v, dir err %v, gate %q", open, statErr, reason)

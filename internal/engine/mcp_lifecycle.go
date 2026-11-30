@@ -94,7 +94,7 @@ func (e *Engine) mcpGateOffs(id string, have []wire.MCPOff) []wire.MCPOff {
 // and its temporary and workspace directories removed; any other is journaled
 // as containment unverified, its directories stay, and the gate closes. With
 // no way to recover an instance none can be confirmed.
-func (e *Engine) recoverMCPInstances(ctx context.Context) {
+func (e *Engine) recoverMCPInstances(ctx context.Context, roster *config.Roster, execSt *execState) {
 	var open []journal.MCPInstance
 	if err := e.store.Tx(func(tx *journal.Tx) (err error) {
 		open, err = tx.UnresolvedMCPInstances("")
@@ -105,7 +105,7 @@ func (e *Engine) recoverMCPInstances(ctx context.Context) {
 		return
 	}
 	for _, in := range open {
-		if e.establishNoInstance(ctx, in) {
+		if e.establishNoInstance(ctx, roster, execSt, in) {
 			if err := e.store.Tx(func(tx *journal.Tx) error { return tx.RecordMCPInstanceEnded(in.ID) }); err != nil {
 				log.Printf("engine: mcp instance %s: end not journaled: %v", in.ID, err)
 				continue
@@ -113,7 +113,7 @@ func (e *Engine) recoverMCPInstances(ctx context.Context) {
 			if in.TempDir != "" && filepath.IsAbs(in.TempDir) {
 				_ = os.Remove(mcp.InstanceLock(in.TempDir))
 			}
-			for _, dir := range []string{in.TempDir, in.WorkspaceDir} {
+			for _, dir := range []string{in.TempDir, in.WorkspaceDir, freshStateDir(in.StateDir)} {
 				if dir == "" || !filepath.IsAbs(dir) {
 					continue
 				}
@@ -136,8 +136,8 @@ func (e *Engine) recoverMCPInstances(ctx context.Context) {
 // instance and reports whether its containment is confirmed empty. The
 // backend finds the instance by its state directory and supervisor lock, and
 // v7's sequence, bounded by the cleanup deadline, ends what it finds.
-func (e *Engine) establishNoInstance(ctx context.Context, in journal.MCPInstance) bool {
-	backend, seq := e.mcpRecoveryBackend()
+func (e *Engine) establishNoInstance(ctx context.Context, roster *config.Roster, execSt *execState, in journal.MCPInstance) bool {
+	backend, seq := e.mcpRecoveryBackend(roster, execSt)
 	if backend == nil {
 		return false
 	}
@@ -158,17 +158,17 @@ func (e *Engine) establishNoInstance(ctx context.Context, in journal.MCPInstance
 // and the termination sequence: exec's, when the run chose one, and otherwise
 // chosen as exec chooses it, since a run with servers and no exec still has
 // servers to recover. A nil backend is one that cannot be found.
-func (e *Engine) mcpRecoveryBackend() (sandbox.Backend, sandbox.Sequence) {
-	if e.roster == nil {
+func (e *Engine) mcpRecoveryBackend(roster *config.Roster, execSt *execState) (sandbox.Backend, sandbox.Sequence) {
+	if roster == nil {
 		return nil, sandbox.Sequence{}
 	}
-	ex := e.roster.ExecSettings()
+	ex := roster.ExecSettings()
 	seq := sandbox.Sequence{
 		KillGrace:       time.Duration(ex.KillGraceS) * time.Second,
 		CleanupDeadline: time.Duration(ex.CleanupDeadlineS) * time.Second,
 	}
-	if e.execState != nil && e.execState.backend != nil {
-		return e.execState.backend, seq
+	if execSt != nil && execSt.backend != nil {
+		return execSt.backend, seq
 	}
 	switch {
 	case ex.Sandbox == config.ExecSandboxNone:
@@ -184,4 +184,15 @@ func (e *Engine) mcpRecoveryBackend() (sandbox.Backend, sandbox.Sequence) {
 		return e.exec.NewBackend(context.Background(), e.exec.Supervisor, system), seq
 	}
 	return nil, seq
+}
+
+// freshStateDir is dir when it is a fresh state directory, which is removed
+// once its instance is confirmed gone, and empty when it is a persistent one
+// or none, which stay. The state directories hand out fresh ones under a
+// "fresh" parent and persistent ones under a "persistent" parent.
+func freshStateDir(dir string) string {
+	if dir == "" || filepath.Base(filepath.Dir(dir)) != "fresh" {
+		return ""
+	}
+	return dir
 }
