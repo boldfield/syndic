@@ -46,6 +46,7 @@ type Engine interface {
 	Cancel(turnID string) error
 	Override(turnID, reason string) error
 	Apply(turnID string) (wire.ApplyReply, error)
+	ApplyAfter(turnID, continueAfter string) (wire.ApplyReply, error)
 	Discard(turnID string) (wire.DiscardReply, error)
 	Release(wire.ReleaseRequest) (wire.ReleaseReply, error)
 	EnumerateFiles(req engine.FilesRequest, maxBody int) (engine.FilesPage, error)
@@ -756,7 +757,7 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		if !c.decode(frame, &req, "turn_id") {
 			return
 		}
-		reply, err := c.server.engine.Apply(req.TurnID)
+		reply, err := c.server.engine.ApplyAfter(req.TurnID, req.ContinueAfter)
 		c.respond(frame.ID, "apply", reply, err)
 	case wire.RequestDiscard:
 		var req wire.DiscardRequest

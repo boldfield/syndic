@@ -31,6 +31,27 @@ const (
 	effectRuleNoTransport = "no_transport"
 )
 
+// Crash points of the effect phase, for tests (SetEffectCrashHook).
+const (
+	// EffectCrashAfterDispatch: effect_dispatch is journaled, nothing sent.
+	EffectCrashAfterDispatch = "after_dispatch"
+	// EffectCrashAfterSend: the call has been sent, no outcome is journaled.
+	EffectCrashAfterSend = "after_send"
+	// EffectCrashAfterOutcome: an outcome is journaled, the next effect is
+	// not yet dispatched.
+	EffectCrashAfterOutcome = "after_outcome"
+	// EffectCrashAfterAck: an acknowledgement is journaled, the next effect
+	// is not yet dispatched.
+	EffectCrashAfterAck = "after_ack"
+)
+
+var errEffectCrash = errors.New("engine: stopped at an effect crash point")
+
+// crashAt reports whether a test stopped the engine at the crash point.
+func (e *Engine) crashAt(point string) bool {
+	return e.effectCrashHook != nil && e.effectCrashHook(point)
+}
+
 // mcpMaxMessageBytes is mcp.max_message_bytes. e.mu is not required: the
 // roster is read as a snapshot by the caller's start.
 func (e *Engine) mcpMaxMessageBytes() int {
@@ -188,10 +209,73 @@ func effectsReply(set journal.EffectSet, reply wire.ApplyReply) wire.ApplyReply 
 	return reply
 }
 
+// stoppingEffect returns the set's stopping effect: the effect that is
+// skipped, failed or uncertain and not acknowledged.
+func stoppingEffect(set journal.EffectSet) (journal.Effect, bool) {
+	for _, f := range set.Effects {
+		switch f.State {
+		case journal.EffectSkipped, journal.EffectFailed, journal.EffectUncertain:
+			if !f.Acknowledged() {
+				return f, true
+			}
+		}
+	}
+	return journal.Effect{}, false
+}
+
+// acknowledgeStopping journals the human's acknowledgement of the stopping
+// effect continueAfter names. A set that is no longer stopped at that effect
+// is refused and nothing is journaled.
+func (e *Engine) acknowledgeStopping(turnID, continueAfter string) error {
+	err := e.store.Tx(func(tx *journal.Tx) error {
+		set, err := tx.EffectSet(turnID)
+		if err != nil {
+			return err
+		}
+		if set.State() != journal.EffectSetStopped {
+			return errContinueAfter
+		}
+		stopping, ok := stoppingEffect(set)
+		if !ok || stopping.ID != continueAfter {
+			return errContinueAfter
+		}
+		return tx.AcknowledgeEffect(stopping.ID, stopping.State)
+	})
+	if errors.Is(err, errContinueAfter) {
+		r := notAppliable("continue_after")
+		r.TurnID = strPtr(turnID)
+		return r
+	}
+	if err != nil {
+		return fmt.Errorf("engine: journal effect acknowledgement: %w", err)
+	}
+	return nil
+}
+
+var errContinueAfter = errors.New("continue_after does not name the stopping effect")
+
 // applyEffects runs the effect phase for turnID and returns the reply with
-// the set's state after it. It returns when no effect is eligible or one ends
-// in anything but done.
-func (e *Engine) applyEffects(turnID string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+// the set's state after it. A continueAfter is acknowledged first, unless the
+// set is already final. It returns when no effect is eligible or one ends in
+// anything but done.
+func (e *Engine) applyEffects(turnID, continueAfter string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+	if continueAfter != "" {
+		var cur journal.EffectSet
+		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
+			cur, err = tx.EffectSet(turnID)
+			return err
+		}); err != nil {
+			return wire.ApplyReply{}, fmt.Errorf("engine: effect set: %w", err)
+		}
+		if !journal.EffectSetFinal(cur.State()) {
+			if err := e.acknowledgeStopping(turnID, continueAfter); err != nil {
+				return wire.ApplyReply{}, err
+			}
+			if e.crashAt(EffectCrashAfterAck) {
+				return wire.ApplyReply{}, errEffectCrash
+			}
+		}
+	}
 	for {
 		var set journal.EffectSet
 		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
@@ -210,6 +294,9 @@ func (e *Engine) applyEffects(turnID string, reply wire.ApplyReply) (wire.ApplyR
 		}
 		if stopped {
 			return e.withEffects(turnID, reply)
+		}
+		if e.crashAt(EffectCrashAfterOutcome) {
+			return wire.ApplyReply{}, errEffectCrash
 		}
 	}
 }
@@ -252,6 +339,9 @@ func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool
 	if err != nil {
 		return false, fmt.Errorf("engine: journal effect dispatch: %w", err)
 	}
+	if e.crashAt(EffectCrashAfterDispatch) {
+		return false, errEffectCrash
+	}
 
 	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
 	if cfg.TimeoutS != nil {
@@ -265,6 +355,9 @@ func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool
 		TurnID: eff.TurnID, Participant: "apply", Owner: "apply:" + eff.TurnID,
 	})
 	cancel()
+	if e.crashAt(EffectCrashAfterSend) {
+		return false, errEffectCrash
+	}
 
 	state, body := e.effectOutcome(reply)
 	err = e.store.Tx(func(tx *journal.Tx) error {

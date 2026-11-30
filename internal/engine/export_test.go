@@ -244,3 +244,14 @@ func AttachmentBlockBytesForTest(files map[string]string) int {
 	}
 	return attachmentBlockBytes(atts)
 }
+
+// SetEffectCrashHook installs a hook the effect phase of an apply consults at
+// each crash point (EffectCrash*). When it returns true the apply stops there
+// with ErrEffectCrash: nothing further is journaled or sent. Call it before
+// the first request.
+func (e *Engine) SetEffectCrashHook(f func(point string) bool) {
+	e.effectCrashHook = f
+}
+
+// ErrEffectCrash is what an apply stopped by the effect crash hook returns.
+var ErrEffectCrash = errEffectCrash
