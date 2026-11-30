@@ -193,7 +193,11 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 	}
 	var first []transport.Message
 	if step == nil {
-		first, err = prompt.AppendAttachments(prompt.Proposal(t.history, t.input), t.input, t.attachments, e.rand)
+		var pm []transport.Message
+		if pm, err = prompt.Proposal(t.history, t.input, e.rand); err != nil {
+			return transport.CompleteRequest{}, err
+		}
+		first, err = prompt.AppendAttachments(pm, t.input, t.attachments, e.rand)
 		if err != nil {
 			return transport.CompleteRequest{}, err
 		}

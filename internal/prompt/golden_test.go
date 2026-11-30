@@ -1,6 +1,7 @@
 package prompt
 
 import (
+	"crypto/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,7 +79,7 @@ func renderMessages(msgs []transport.Message) string {
 
 func TestGoldenAuthorSystem(t *testing.T) {
 	assertGolden(t, "author_system.txt", Author("x")[0].Content)
-	assertGolden(t, "author_system.txt", AuthorWithHistory(goldenHistory(t), "x")[0].Content)
+	assertGolden(t, "author_system.txt", authorSystemOf(t))
 	msgs, err := AuthorRevision(goldenAuthorRevisionInput(t))
 	if err != nil {
 		t.Fatal(err)
@@ -195,4 +196,13 @@ func TestGoldenUserMessagesUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertGolden(t, "author_revision_messages.txt", renderMessages(msgs[1:]))
+}
+
+func authorSystemOf(t *testing.T) string {
+	t.Helper()
+	msgs, err := AuthorWithHistory(goldenHistory(t), "x", rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msgs[0].Content
 }

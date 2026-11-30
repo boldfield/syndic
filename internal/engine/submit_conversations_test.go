@@ -203,7 +203,7 @@ func TestSubmitFreezesRealHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"syndic-history/v1\n", "first question", "first answer", "unreviewed (solo)", first.TurnID} {
+	for _, want := range []string{"syndic-history/v2\n", "first question", "first answer", "unreviewed (solo)", first.TurnID} {
 		if !strings.Contains(string(doc), want) {
 			t.Fatalf("frozen document lacks %q:\n%s", want, doc)
 		}

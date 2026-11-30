@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -781,7 +782,7 @@ func TestContext_CanonicalDocument(t *testing.T) {
 	doc := frozenDoc(t, s, second.ContextHash)
 
 	// The document's layout: its first line, then length-prefixed fields.
-	want := "syndic-history/v1\n" +
+	want := "syndic-history/v2\n" +
 		field("turn", first.TurnID) + field("state", engine.StateApproved) +
 		field("input", "first question") + field("answer", "answer to first question") + field("label", "reviewed")
 	if string(doc) != want {
@@ -797,7 +798,11 @@ func TestContext_CanonicalDocument(t *testing.T) {
 
 	// The author's history messages are the document's rendering, exactly.
 	var wantMsgs []transport.Message
-	for _, m := range parsed.RenderForAuthor() {
+	rendered, err := parsed.RenderForAuthor(crand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range rendered {
 		wantMsgs = append(wantMsgs, transport.Message{Role: m.Role, Content: m.Content})
 	}
 	msgs := lastCall(t, s, "author", "author").Messages

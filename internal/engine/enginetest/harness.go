@@ -40,7 +40,15 @@ const (
 	// EngineVersion is the engine version the harness starts with.
 	EngineVersion = "enginetest"
 
-	waitTimeout = 10 * time.Second
+	// catchUpTimeout bounds how long Events waits for the subscription to
+	// reach the journal's last event before returning what it has.
+	catchUpTimeout = 10 * time.Second
+	// WaitTimeout bounds how long a test waits for the engine to reach a
+	// state. Waits poll and end as soon as the state is seen, so the bound
+	// costs a passing test nothing; it is long because a loaded machine (the
+	// whole suite running at once beside other builds) can make an ordinary
+	// turn take many times its idle wall-clock time.
+	WaitTimeout = 60 * time.Second
 )
 
 // RosterTOML is a valid roster with an author, a reviewer, a review default
@@ -540,7 +548,7 @@ func (h *Harness) Events() []Event {
 	if err != nil {
 		h.T.Fatalf("MaxSeq: %v", err)
 	}
-	deadline := time.Now().Add(waitTimeout)
+	deadline := time.Now().Add(catchUpTimeout)
 	for {
 		h.mu.Lock()
 		caughtUp := len(h.events) > 0 && h.events[len(h.events)-1].Seq >= target
@@ -570,7 +578,7 @@ func (h *Harness) TurnStates(turnID string) []string {
 // for the turn, and fails the test if none arrives.
 func (h *Harness) WaitTurnState(turnID, state string) {
 	h.T.Helper()
-	deadline := time.Now().Add(waitTimeout)
+	deadline := time.Now().Add(WaitTimeout)
 	for time.Now().Before(deadline) {
 		for _, s := range h.TurnStates(turnID) {
 			if s == state {
