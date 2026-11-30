@@ -793,6 +793,11 @@ func (e *Engine) Start() error {
 	if err := e.recoverApplies(); err != nil {
 		return fmt.Errorf("engine: recover applies: %w", err)
 	}
+	// Recovery journals through the store, outside the hub's transaction;
+	// publish its events to clients that attached while the engine probed.
+	if err := e.hub.Flush(); err != nil {
+		return fmt.Errorf("engine: publish recovered applies: %w", err)
+	}
 
 	e.started = true
 	return nil

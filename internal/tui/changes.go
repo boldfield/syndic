@@ -567,14 +567,15 @@ type baseCheck struct {
 // baseCheckMsg carries a finished base check.
 type baseCheckMsg struct {
 	turn  string
+	seq   int
 	check baseCheck
 }
 
 // baseCheckCmd classifies every path of the change set from the live
 // workspace, as the engine does before an apply. It writes nothing.
-func baseCheckCmd(workspace, turnID string, cs wire.ChangeSetRecord) tea.Cmd {
+func baseCheckCmd(workspace, turnID string, seq int, cs wire.ChangeSetRecord) tea.Cmd {
 	return func() tea.Msg {
-		return baseCheckMsg{turn: turnID, check: classifyPaths(workspace, cs)}
+		return baseCheckMsg{turn: turnID, seq: seq, check: classifyPaths(workspace, cs)}
 	}
 }
 
@@ -640,7 +641,7 @@ func classifyPath(root *os.Root, p wire.ChangeSetPathRecord) string {
 
 // baseCheckLine is the base check's result in one line.
 func baseCheckLine(cs wire.ChangeSetRecord, bc *baseCheck) string {
-	if bc == nil || !bc.done || bc.changeSet != cs.ID {
+	if bc == nil || !bc.done || bc.changeSet != cs.ID || bc.state != cs.State {
 		return "base check: checking the workspace…"
 	}
 	if bc.err != "" {
@@ -1193,22 +1194,79 @@ func (a *App) applyFormKey(k string) tea.Cmd {
 	return nil
 }
 
+// applyDoneMsg is the engine's reply or refusal to an apply or discard this
+// App sent. Whatever it says, the turn's record is read again: the engine's
+// answer is only a text, and the record is what the tabs show.
+type applyDoneMsg struct {
+	gen       int
+	turn      string
+	changeSet string
+	discard   bool
+	text      string
+	err       error
+}
+
 // sendApply sends apply or discard for the turn and reports the change set's
 // state and each path's outcome.
 func (a *App) sendApply(turn, changeSet string, discard bool) tea.Cmd {
 	gen, cl := a.gen, a.cl
 	return func() tea.Msg {
+		done := applyDoneMsg{gen: gen, turn: turn, changeSet: changeSet, discard: discard}
 		if discard {
 			r, err := cl.Discard(context.Background(), turn)
 			if err != nil {
-				return commandMsg{gen: gen, err: err}
+				done.err = err
+				return done
 			}
-			return commandMsg{gen: gen, text: changeResultText("discarded", turn, changeSet, r.State, r.Paths)}
+			done.text = changeResultText("discarded", turn, changeSet, r.State, r.Paths)
+			return done
 		}
 		r, err := cl.Apply(context.Background(), turn)
 		if err != nil {
-			return commandMsg{gen: gen, err: err}
+			done.err = err
+			return done
 		}
-		return commandMsg{gen: gen, text: changeResultText("applied", turn, changeSet, r.State, r.Paths)}
+		done.text = changeResultText("applied", turn, changeSet, r.State, r.Paths)
+		return done
 	}
+}
+
+// onApplyDone shows what the engine answered and reads the turn's record
+// again, so the changes tab and the apply form show the engine's state and not
+// the copy held from before.
+func (a *App) onApplyDone(msg applyDoneMsg) (tea.Model, tea.Cmd) {
+	if msg.gen != a.gen {
+		return a, nil
+	}
+	line := msg.text
+	if msg.err != nil {
+		line = notAppliableLine(msg.err, msg.changeSet, msg.discard)
+		if line == "" {
+			line = formatRefusal(msg.err)
+		}
+	}
+	a.say(line)
+	if a.cl == nil {
+		return a, nil
+	}
+	return a, turnCmd(a.ctx, a.gen, a.cl, msg.turn)
+}
+
+// notAppliableLine is the refusal of an apply or discard the engine refused
+// with not_appliable, in the wording of the local check: the state the engine
+// gave. It is empty for any other refusal, and for one that names no state.
+func notAppliableLine(err error, changeSet string, discard bool) string {
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrorCodeNotAppliable || we.Detail == nil {
+		return ""
+	}
+	state := *we.Detail
+	if state == "" || state == "state" || state == "no_change_set" {
+		return ""
+	}
+	verb := "apply"
+	if discard {
+		verb = "discard"
+	}
+	return safeLine("change set " + changeSet + " is " + state + "; nothing to " + verb)
 }
