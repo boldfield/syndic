@@ -110,13 +110,13 @@ type App struct {
 	list          listState // the command list's selection and dismissal
 	showShortHelp bool      // ? showed the short help line
 
-	reviewsDrawer       *ReviewsDrawer  // the reviews drawer state
-	reviewCountFinal    map[string]bool // true once the count was read from a terminal turn
-	reviewCounts        map[string]*int // review_count per turn, from conversation info; a key marks the count as read
-	reviewsLoading      map[string]bool // turns whose reviews are being fetched
-	deliberationLoading map[string]bool // turns whose proposals and critiques are being fetched
-	deliberationSeen    map[string]int  // accepted proposals and critiques at each turn's last fetch
-	drawerAnimating     bool            // a drawerFrameMsg is on its way
+	reviewsDrawer       *ReviewsDrawer    // the reviews drawer state
+	reviewCountFinal    map[string]bool   // true once the count was read from a terminal turn
+	reviewCounts        map[string]*int   // review_count per turn, from conversation info; a key marks the count as read
+	reviewsLoading      map[string]bool   // turns whose reviews are being fetched
+	deliberationLoading map[string]bool   // turns whose proposals and critiques are being fetched
+	deliberationSeen    map[string]string // what each turn's deliberation fetch last saw change: see deliberationMark
+	drawerAnimating     bool              // a drawerFrameMsg is on its way
 
 	// Conversation startup options
 	conversationID string   // the open conversation; empty until the first submit creates one
@@ -215,7 +215,7 @@ func NewApp(ctx context.Context, socketPath string, opts ...Option) *App {
 		reviewCounts:           map[string]*int{},
 		reviewsLoading:         make(map[string]bool),
 		deliberationLoading:    make(map[string]bool),
-		deliberationSeen:       make(map[string]int),
+		deliberationSeen:       make(map[string]string),
 		missedTerminalEvents:   make(map[string]string),
 		missedTerminalEventsTm: make(map[string]string),
 		isFirstConnect:         true,
@@ -404,6 +404,7 @@ func (a *App) fetchDeliberationForTurn(turnID string) tea.Cmd {
 		return nil
 	}
 	a.deliberationLoading[turnID] = true
+	a.deliberationSeen[turnID] = a.deliberationMark(turnID)
 	return func() tea.Msg {
 		var all []wire.DeliberationItem
 		var cursor *string
@@ -437,8 +438,8 @@ func (a *App) fetchDeliberationForTurn(turnID string) tea.Cmd {
 	}
 }
 
-// syncDeliberation refetches the open drawer's deliberate turn when a proposal
-// or critique has been accepted since it was last fetched.
+// syncDeliberation refetches the open drawer's deliberate turn when its items
+// may have changed since it was last fetched.
 func (a *App) syncDeliberation() tea.Cmd {
 	if !a.reviewsDrawer.IsOpen() {
 		return nil
@@ -448,20 +449,28 @@ func (a *App) syncDeliberation() tea.Cmd {
 	if !a.reviewsDrawer.deliberate[turnID] {
 		return nil
 	}
+	if a.deliberationMark(turnID) == a.deliberationSeen[turnID] {
+		return nil
+	}
+	return a.fetchDeliberationForTurn(turnID)
+}
+
+// deliberationMark names what a deliberate turn's items depend on: the
+// proposals and critiques accepted, and the candidate and round a disposition
+// is recorded for, which move without another proposal or critique.
+func (a *App) deliberationMark(turnID string) string {
 	n := 0
 	for _, ai := range a.state.Attempts {
 		if ai.TurnID == turnID && (ai.Phase == "proposal" || ai.Phase == "critique") && attemptDone(ai) {
 			n++
 		}
 	}
-	if n == a.deliberationSeen[turnID] {
-		return nil
+	ti := a.state.Turns[turnID]
+	hash := ""
+	if ti.CandidateHash != nil {
+		hash = *ti.CandidateHash
 	}
-	cmd := a.fetchDeliberationForTurn(turnID)
-	if cmd != nil {
-		a.deliberationSeen[turnID] = n
-	}
-	return cmd
+	return fmt.Sprintf("%d/%s/%d", n, hash, ti.Round)
 }
 
 // updateDrawerTurns updates the drawer with the current chat turns and roster order.

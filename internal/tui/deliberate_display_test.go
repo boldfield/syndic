@@ -2,13 +2,22 @@ package tui
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/wire"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -364,12 +373,189 @@ func TestDrawerDeliberateReviewedHasNoUnreviewedLine(t *testing.T) {
 }
 
 func TestChatShowsNoProposalOrCritique(t *testing.T) {
-	s := deliberateState("running", []string{"a", "b"}, []string{"b"})
-	s.Attempts["c-b"] = AttemptInfo{TurnID: "t1", Phase: "critique", Participant: "b", Status: "complete"}
-	got := renderChat(s, chatInput{content: NewContentCache(), answer: func(string) answerInput { return answerInput{content: NewContentCache()} }})
-	for _, bad := range []string{"UNREVIEWED PROPOSAL", "UNREVIEWED CRITIQUE", "proposal from", "critique from"} {
-		if strings.Contains(got, bad) {
-			t.Errorf("chat shows %q: %q", bad, got)
+	for _, state := range []string{"running", "approved"} {
+		s := deliberateState(state, []string{"a", "b"}, []string{"b"})
+		s.Attempts["c-b"] = AttemptInfo{TurnID: "t1", Phase: "critique", Participant: "b", Status: "complete"}
+		cc := NewContentCache()
+		cc.Store("attempt:p-a", "proposal from a", nil)
+		cc.Store("attempt:p-b", "proposal from b", nil)
+		cc.Store("attempt:c-b", "critique from b", nil)
+		got := renderChat(s, chatInput{content: cc, answer: func(string) answerInput { return answerInput{content: cc, drafts: true} }})
+		for _, bad := range []string{"UNREVIEWED PROPOSAL", "UNREVIEWED CRITIQUE", "proposal from", "critique from"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("%s: chat shows %q: %q", state, bad, got)
+			}
 		}
+	}
+}
+
+// deliberationEngine answers hello, deliberation and content requests from
+// items, and counts the deliberation requests.
+type deliberationEngine struct {
+	mu     sync.Mutex
+	items  []wire.DeliberationItem
+	bodies map[string]string
+	calls  int
+}
+
+func (e *deliberationEngine) add(phase, who, body string, round *int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sum := sha256.Sum256([]byte(body))
+	ref := fmt.Sprintf("ref-%d", len(e.items))
+	if e.bodies == nil {
+		e.bodies = map[string]string{}
+	}
+	e.bodies[ref] = body
+	e.items = append(e.items, wire.DeliberationItem{Phase: phase, Participant: who, Round: round,
+		Content: wire.ContentReference{Ref: ref, SHA256: hex.EncodeToString(sum[:]), ByteLen: int64(len(body))}})
+}
+
+func (e *deliberationEngine) count() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.calls
+}
+
+func (e *deliberationEngine) serve(t *testing.T, conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	r, w := wire.NewReader(conn), wire.NewWriter(conn)
+	for {
+		f, err := r.Read()
+		if err != nil {
+			return
+		}
+		var body any = struct{}{}
+		e.mu.Lock()
+		switch f.Type {
+		case wire.RequestHello:
+			body = wire.HelloReply{Protocol: wire.ProtocolVersion, State: "running"}
+		case wire.RequestDeliberation:
+			e.calls++
+			body = wire.DeliberationReply{Items: append([]wire.DeliberationItem(nil), e.items...)}
+		case wire.RequestContent:
+			var req wire.ContentRequest
+			_ = json.Unmarshal(f.Body, &req)
+			data := e.bodies[req.Ref]
+			sum := sha256.Sum256([]byte(data))
+			body = wire.ContentReply{Ref: req.Ref, Data: wire.EncodePage([]byte(data)), Total: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
+		}
+		e.mu.Unlock()
+		out, err := wire.NewReply(f.ID, body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := w.Write(out); err != nil {
+			return
+		}
+	}
+}
+
+func dialDeliberationEngine(t *testing.T, e *deliberationEngine) *client.Client {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "g20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go e.serve(t, conn)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cl, err := client.Dial(ctx, filepath.Join(dir, "s"), "test", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cl.Close() })
+	return cl
+}
+
+// An item accepted while the drawer is open appears without reopening it: a
+// proposal or critique under the unreviewed line, then the disposition when
+// the candidate freezes and again when a revision records another.
+func TestDrawerDeliberationRefreshesWhileOpen(t *testing.T) {
+	e := &deliberationEngine{}
+	a := chatApp(t)
+	a.height = 40
+	a.cl = dialDeliberationEngine(t, e)
+	a.state = deliberateState("proposals_dispatched", []string{"a", "b"}, []string{"b"})
+	delete(a.state.Attempts, "p-a")
+	delete(a.state.Attempts, "p-b")
+	a.state.Status.Revision = wire.Revision{Default: 2, Ceiling: 5}
+	ti := a.state.Turns["t1"]
+	ti.CandidateHash = nil
+	a.state.Turns["t1"] = ti
+	a.updateDrawerTurns()
+
+	view := func() string {
+		return ansi.Strip(strings.Join(a.reviewsDrawer.lines(80, a.content), "\n"))
+	}
+	step := func(what string, change func(), want ...string) {
+		t.Helper()
+		before := e.count()
+		change()
+		runCmd(t, a, a.syncDeliberation())
+		if e.count() != before+1 {
+			t.Fatalf("%s: %d deliberation requests, want %d", what, e.count(), before+1)
+		}
+		v := view()
+		for _, w := range want {
+			if !strings.Contains(v, w) {
+				t.Errorf("%s: %q missing from %q", what, w, v)
+			}
+		}
+	}
+
+	runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyCtrlO}))
+	if !a.reviewsDrawer.IsOpen() || e.count() != 1 {
+		t.Fatalf("open %v, %d deliberation requests; want one fetch on open", a.reviewsDrawer.IsOpen(), e.count())
+	}
+	if cmd := a.syncDeliberation(); cmd != nil {
+		t.Fatal("a second fetch for the same data")
+	}
+
+	e.add("propose", "a", "proposal from a", nil)
+	step("proposal", func() {
+		a.state.Attempts["p-a"] = AttemptInfo{TurnID: "t1", Phase: "proposal", Participant: "a", Status: "complete"}
+	}, "UNREVIEWED PROPOSAL", "proposal from a")
+
+	e.add("critique", "b", "critique from b", nil)
+	a.reviewsDrawer.SelectRoundRight()
+	step("critique", func() {
+		a.state.Attempts["c-b"] = AttemptInfo{TurnID: "t1", Phase: "critique", Participant: "b", Status: "complete"}
+	}, "UNREVIEWED CRITIQUE", "critique from b")
+
+	one, two := 1, 2
+	e.add("integrate", "a", "first disposition", &one)
+	a.reviewsDrawer.SelectRoundRight()
+	step("candidate frozen", func() {
+		h := "hash1"
+		ti := a.state.Turns["t1"]
+		ti.CandidateHash = &h
+		a.state.Turns["t1"] = ti
+	}, "first disposition")
+
+	e.add("integrate", "a", "second disposition", &two)
+	step("revision", func() {
+		h := "hash2"
+		ti := a.state.Turns["t1"]
+		ti.CandidateHash, ti.Round = &h, 1
+		a.state.Turns["t1"] = ti
+	}, "second disposition")
+	if v := view(); strings.Contains(v, "first disposition") {
+		t.Errorf("revision: the earlier candidate's disposition shows: %q", v)
 	}
 }
