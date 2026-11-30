@@ -88,7 +88,9 @@ func TestV6DrawerKeysThroughUpdateAndView(t *testing.T) {
 		switch {
 		case strings.Contains(l, "first question") && !styled:
 			t.Errorf("the selected input is not highlighted: %q", l)
-		case strings.Contains(l, "second question") && styled:
+		case strings.Contains(l, "second question") && l == selectedInput.Render(userMark+"second question"):
+			// v6 addendum 4 section 4 styles every prompt; only the selection's own style is
+			// reserved for the selected one.
 			t.Errorf("an unselected input is highlighted: %q", l)
 		}
 	}

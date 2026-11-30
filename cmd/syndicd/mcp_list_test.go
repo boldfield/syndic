@@ -17,6 +17,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/client"
 	"github.com/boldfield/syndic/internal/mcp/local"
 	"github.com/boldfield/syndic/internal/mcp/mcptest"
 	"github.com/boldfield/syndic/internal/sandbox"
@@ -192,7 +193,7 @@ func TestNewMCPOptionsSendsStaticCredential(t *testing.T) {
 				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(req.ID) + `,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}`))
 			}))
 			defer srv.Close()
-			opts := newMCPOptions(oneSecret(tc.secret), nil, nil)
+			opts := newMCPOptions(oneSecret(tc.secret), client.NewLoginStore(t.TempDir()), nil)
 			cfg := config.MCPServer{Transport: "http", URL: srv.URL, Protocol: mcp.CurrentRevision, Auth: &config.SecretRef{Source: "env", Name: "TOK"}}
 			got, err := opts.List(context.Background(), "s", cfg, mcp.ListOptions{})
 			if err != nil {
