@@ -24,10 +24,12 @@ func cmdMCP(args []string) int {
 			return cmdMCPInspect(args[1:])
 		case "pin":
 			return cmdMCPPin(args[1:])
+		case "clear-provenance":
+			return cmdMCPClearProvenance(args[1:])
 		}
 	}
 	if len(args) == 0 || args[0] != "login" {
-		fmt.Fprintln(os.Stderr, "usage: syndic mcp inspect|pin|login [options] <server>")
+		fmt.Fprintln(os.Stderr, "usage: syndic mcp inspect|pin|login|clear-provenance [options] <server>")
 		return 2
 	}
 	fs := flag.NewFlagSet("mcp login", flag.ContinueOnError)
