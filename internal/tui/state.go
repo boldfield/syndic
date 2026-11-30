@@ -417,7 +417,9 @@ func apply(s State, f wire.Frame) State {
 			if s.CurrentTurn != "" {
 				turns := copyMap(s.Turns)
 				if ti, ok := turns[s.CurrentTurn]; ok {
-					if body.Phase == "author" && ti.Author == "" {
+					// A deliberate turn's author attempt is its integration, which
+					// names the author whatever a queued participant suggested.
+					if body.Phase == "author" && (ti.Author == "" || ti.Phase != "" && ti.Author != body.Participant) {
 						ti.Author = body.Participant
 						if pi, ok := s.Participants[body.Participant]; ok {
 							ti.AuthorState = pi.State
@@ -639,7 +641,12 @@ func copyMap[K comparable, V any](m map[K]V) map[K]V {
 // attempt began to the turn's roster, so the progress line marks it queued.
 // The engine runs one turn at a time, so a queued dispatch is the open
 // turn's: its author while the turn is authoring, else one of its reviewers.
+// A deliberate turn has no author before integration: a participant queued
+// while proposing or critiquing is a proposer.
 func withQueuedParticipant(ti TurnInfo, id string) TurnInfo {
+	if ti.Phase == "propose" || ti.Phase == "critique" {
+		return ti
+	}
 	switch ti.State {
 	case "submitted", "author_dispatched":
 		if ti.Author == "" {
@@ -663,6 +670,11 @@ func setDeliberatePhase(s State, body json.RawMessage, phase string) State {
 	turns := copyMap(s.Turns)
 	if ti, ok := turns[ev.TurnID]; ok {
 		ti.Phase = phase
+		// Before integration there is no author; one inferred from a queued
+		// participant was a proposer, so the integrator replaces it.
+		if !hasAuthorAttempt(s, ev.TurnID) {
+			ti.Author, ti.AuthorState = "", ""
+		}
 		turns[ev.TurnID] = ti
 		s.Turns = turns
 	}
@@ -927,7 +939,7 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	for _, ar := range turn.Attempts {
 		switch ar.Phase {
 		case "author":
-			if ti.Author == "" {
+			if ti.Author == "" || ti.Phase != "" && ti.Author != ar.Participant {
 				ti.Author = ar.Participant
 				ti.AuthorState = s.Participants[ar.Participant].State
 			}
@@ -1028,4 +1040,14 @@ func getDetail(detail *string) string {
 		return ""
 	}
 	return *detail
+}
+
+// hasAuthorAttempt reports whether the turn has begun an author attempt.
+func hasAuthorAttempt(s State, turnID string) bool {
+	for _, ai := range s.Attempts {
+		if ai.TurnID == turnID && ai.Phase == "author" {
+			return true
+		}
+	}
+	return false
 }

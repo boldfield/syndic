@@ -238,3 +238,61 @@ func TestDeliberatePresetEveryDisplay(t *testing.T) {
 		}
 	}
 }
+
+// A participant queued while proposing or critiquing is a proposer, not the
+// author: the integrator is the one the progress line names from integration on.
+func TestDeliberateQueuedProposerIsNotAuthor(t *testing.T) {
+	now := stripT0.Add(5 * time.Second)
+	for _, early := range []bool{false, true} {
+		s := deliberateState("submitted", []string{"integrator", "critic"}, []string{"critic"})
+		ti := s.Turns["t1"]
+		ti.Phase, ti.CandidateHash = "", nil
+		s.Turns["t1"] = ti
+		for id := range s.Attempts {
+			delete(s.Attempts, id)
+		}
+		s.Participants["integrator"] = ParticipantInfo{ID: "integrator", State: "idle"}
+		s.Participants["critic"] = ParticipantInfo{ID: "critic", State: "idle"}
+		deliberation, _ := json.Marshal(wire.EvDeliberation{TurnID: "t1"})
+		queued, _ := json.Marshal(wire.EvParticipantState{Participant: "critic", State: "queued"})
+		seq := int64(1)
+		step := func(kind string, body []byte) {
+			s = apply(s, wire.Frame{Seq: seq, Kind: kind, Body: body})
+			seq++
+		}
+		if early {
+			// Queued before the turn named its phase.
+			step(wire.EventKindParticipantState, queued)
+			step(wire.EventKindProposalsDispatched, deliberation)
+		} else {
+			step(wire.EventKindProposalsDispatched, deliberation)
+			step(wire.EventKindParticipantState, queued)
+		}
+		step(wire.EventKindCritiquesDispatched, deliberation)
+		step(wire.EventKindParticipantState, queued)
+		step(wire.EventKindIntegrationDispatched, deliberation)
+		begun, _ := json.Marshal(wire.EvAttemptBegun{AttemptID: "i1", Participant: "integrator", Phase: "author"})
+		step(wire.EventKindAttemptBegun, begun)
+		running, _ := json.Marshal(wire.EvParticipantState{Participant: "integrator", State: "running"})
+		step(wire.EventKindParticipantState, running)
+		if got := s.Turns["t1"].Author; got != "integrator" {
+			t.Fatalf("early=%v: author %q, want integrator", early, got)
+		}
+		line := progressLine(s, "t1", now, true)
+		if !strings.Contains(line, "phase integrate") || !strings.Contains(line, "running integrator") || strings.Contains(line, "critic") {
+			t.Errorf("early=%v: integrate progress %q", early, line)
+		}
+		frozen, _ := json.Marshal(wire.EvCandidateFrozen{TurnID: "t1", CandidateHash: "abcdef1234567890"})
+		step(wire.EventKindCandidateFrozen, frozen)
+		state, _ := json.Marshal(wire.EvTurnState{TurnID: "t1", State: "candidate_frozen"})
+		step(wire.EventKindTurnState, state)
+		step(wire.EventKindParticipantState, queued)
+		line = progressLine(s, "t1", now, true)
+		if !strings.Contains(line, "phase review") || !strings.Contains(line, "integrator") || !strings.Contains(line, "- critic") {
+			t.Errorf("early=%v: review progress %q", early, line)
+		}
+		if got := s.Turns["t1"].Author; got != "integrator" {
+			t.Errorf("early=%v: review author %q, want integrator", early, got)
+		}
+	}
+}
