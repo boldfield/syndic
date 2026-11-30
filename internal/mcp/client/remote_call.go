@@ -34,7 +34,10 @@ type RemoteCaller struct {
 	ended    map[string]bool // turns whose owners may open no session
 	// afterSession, when set, runs between opening a session and sending on it.
 	afterSession func()
-	endedLog     []string // order of ended, oldest first, bounded by maxEndedTurns
+	// beforeOpen, when set, runs after a session is registered and before it
+	// is opened.
+	beforeOpen func()
+	endedLog   []string // order of ended, oldest first, bounded by maxEndedTurns
 }
 
 // maxEndedTurns bounds how many ended turns are remembered.
@@ -115,11 +118,22 @@ func (c *RemoteCaller) session(ctx context.Context, name, owner string, cfg Lega
 		c.sessions[key] = os
 	}
 	c.mu.Unlock()
+	if c.beforeOpen != nil {
+		c.beforeOpen()
+	}
 
 	os.mu.Lock()
 	defer os.mu.Unlock()
 	if os.sess != nil {
 		return os, nil
+	}
+	// EndTurn may have run since the check above and dropped os from the map;
+	// a session opened on it would be reachable by nothing that closes it.
+	c.mu.Lock()
+	live := !c.ended[turnOf(owner)] && c.sessions[key] == os
+	c.mu.Unlock()
+	if !live {
+		return nil, errTurnEnded
 	}
 	sess, err := OpenLegacyHTTP(ctx, cfg)
 	if err != nil {
