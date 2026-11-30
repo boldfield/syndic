@@ -150,3 +150,102 @@ max_calls_per_turn = 30
 		}
 	}
 }
+
+// bashStep is a tool step calling bash with the command.
+func bashStep(id, command string) fake.Step {
+	args, _ := json.Marshal(map[string]string{"command": command})
+	return toolStepWith(call(id, tools.NameBash, string(args)))
+}
+
+// runIntegratorBash runs a deliberate turn, with exec only in tools, in which
+// the integrator runs one command in integration and one in the revision a
+// block forces. outputs are what the two commands print. It returns the
+// harness.
+func runIntegratorBash(t *testing.T, outputs [2]string) *enginetest.Harness {
+	t.Helper()
+	area := t.TempDir()
+	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
+	for _, o := range outputs {
+		scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(o)}}})
+	}
+	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	opts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes), enginetest.WithExec(engine.ExecOptions{
+		Backend:  be,
+		Shells:   []string{fakeShell(t, "bash")},
+		SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+		TempDir:  area,
+	}))
+	allow := func() fake.Step { return enginetest.Reply(commandAllow) }
+	h := enginetest.New(t, deliberateExecRoster(`tools = ["read", "write", "exec"]
+reviewer_tools = ["read"]
+
+[tools]
+max_calls_per_turn = 30
+`), map[string][]fake.Step{
+		"author": {
+			enginetest.Reply("p1"), enginetest.Reply("c1"),
+			bashStep("i1", "echo one"), allow(), enginetest.Reply(deliberateEnvelope),
+			bashStep("i2", "echo two"), allow(), enginetest.Reply(strings.Replace(deliberateEnvelope, "the answer", "the revised answer", 1)),
+		},
+		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+	}, opts...)
+	name := "deliberate"
+	rounds := 2
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t), MaxRounds: &rounds})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	return h
+}
+
+// The integrator, with exec in tools, is offered bash in integration and in
+// the revision and no one else is; its command's output reaches the required
+// reviewer verbatim in each review, and changing it changes the candidate
+// hash.
+func TestDeliberateIntegratorBashInIntegrationAndRevision(t *testing.T) {
+	h := runIntegratorBash(t, [2]string{"OUT-ONE\n", "OUT-TWO\n"})
+
+	var authorOffers int
+	for id, calls := range h.Adapters {
+		for i, c := range calls.Calls() {
+			req := c.Request
+			if req.Model == "refmodel" {
+				continue
+			}
+			want := id == "author" && req.Envelope.Phase == "author"
+			if hasTool(req, tools.NameBash) != want {
+				t.Errorf("%s call %d (%s) offered %q, bash want %v", id, i, req.Envelope.Phase, defNames(req), want)
+			}
+			if want {
+				authorOffers++
+			}
+		}
+	}
+	// Integration and the revision each make two requests: the tool step and
+	// the answer after it.
+	if authorOffers != 4 {
+		t.Errorf("the integrator was offered bash %d times, want 4", authorOffers)
+	}
+
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) != 4 {
+		t.Fatalf("%d reviewer requests, want 4", len(reqs))
+	}
+	first, second := reqs[2], reqs[3]
+	if !strings.Contains(requestText(first), "OUT-ONE") {
+		t.Errorf("the first review lacks the integration command's output:\n%s", requestText(first))
+	}
+	if !strings.Contains(requestText(second), "OUT-TWO") {
+		t.Errorf("the review after the revision lacks the revision command's output:\n%s", requestText(second))
+	}
+
+	other := runIntegratorBash(t, [2]string{"OTHER-ONE\n", "OUT-TWO\n"})
+	oreqs := requestsOf(other, "reviewer")
+	if len(oreqs) != 4 {
+		t.Fatalf("%d reviewer requests, want 4", len(oreqs))
+	}
+	if first.Envelope.CandidateHash == oreqs[2].Envelope.CandidateHash {
+		t.Error("changing the integrator's command output did not change the candidate hash")
+	}
+}
