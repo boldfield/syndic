@@ -29,7 +29,8 @@ func renderAnswerMarkdown(text string, width int, raw bool, noColor bool) string
 		return strings.Join(SafeTextWithPrefix(text, width), "\n")
 	}
 	content := splitLines(safeTokens([]byte(text)))
-	rows := drawBlocks(divideBlocks(content), max(width, minContentWidth)-len(contentPrefix))
+	avail := max(width, minContentWidth) - len(contentPrefix)
+	rows := drawBlocks(divideBlocks(content, blockCtx{width: avail}), avail)
 	return strings.Join(emitRows(rows), "\n")
 }
 

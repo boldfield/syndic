@@ -36,7 +36,7 @@ var goldenCases = []goldenCase{
 		name:     "outcome-like Markdown keeps its words and checkbox",
 		in:       "**APPROVED**\n- [x] approved",
 		raw:      "  **APPROVED**\n  - [x] approved",
-		rendered: "  \x1b[1mAPPROVED\x1b[0m\n  • [x] approved",
+		rendered: "  \x1b[1mAPPROVED\x1b[0m\n  ☑ approved",
 	},
 	{
 		name:     "hostile bytes are escaped before rendering",
