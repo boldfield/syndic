@@ -21,7 +21,8 @@ type answerInput struct {
 	rawMode        bool   // true when Markdown rendering is disabled
 	width          int    // terminal width; content is wrapped and indented to it when positive
 	now            time.Time
-	reviewCount    *int // number of accepted verdicts for this turn, from conversation info
+	reviewCount    *int          // number of accepted verdicts for this turn, from conversation info
+	budgetNotice   *BudgetNotice // the last budget event this process saw
 }
 
 // answerTurn picks the turn the answer tab is about: the open turn, else the
@@ -238,6 +239,9 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 	case "incomplete":
 		if ti.TerminalReason != nil {
 			add("reason", shownPlain(*ti.TerminalReason, in.width))
+			if text := budgetExplanation(turnID, *ti.TerminalReason, in.budgetNotice, ti.Budget); text != "" {
+				add("budget", shownPlain(text, in.width))
+			}
 		}
 		for _, b := range blockItems(in.openBlocks, in.width) {
 			add(b.id, b.lines...)

@@ -284,6 +284,7 @@ func (a *App) answerIn(turnID string) answerInput {
 		now:            a.now(),
 		width:          a.width,
 		reviewCount:    a.reviewCounts[turnID],
+		budgetNotice:   a.state.LastBudgetNotice,
 	}
 }
 
