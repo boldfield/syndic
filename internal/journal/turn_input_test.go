@@ -15,7 +15,7 @@ const (
 	answerMarker   = "APPROVED-ANSWER-MARKER"
 )
 
-// deliberateFixture journals a deliberate turn the way the engine does: the
+// deliberateFixture journals a deliberate turn the way the engine does (the schema's mode for it is review): the
 // proposers' first requests carry the input, then critiques, then an
 // integration request (phase author, sender user) carrying everything.
 func deliberateFixture(t *testing.T, integrate bool) (*convFixture, string, string) {
@@ -116,11 +116,14 @@ func TestDeliberateTurnInputIntegrated(t *testing.T) {
 	f, conv, turn := deliberateFixture(t, true)
 	checkTurnInput(t, f, conv, turn)
 	var hist []journal.HistoryTurn
-	_ = f.store.Tx(func(tx *journal.Tx) error {
+	err := f.store.Tx(func(tx *journal.Tx) error {
 		var e error
 		hist, e = tx.ConversationHistory(conv)
 		return e
 	})
+	if err != nil || len(hist) != 1 {
+		t.Fatalf("history: %v, %d turns", err, len(hist))
+	}
 	if hist[0].Answer != answerMarker {
 		t.Errorf("answer = %q", hist[0].Answer)
 	}
@@ -131,29 +134,58 @@ func TestDeliberateTurnInputEndedInProposal(t *testing.T) {
 	checkTurnInput(t, f, conv, turn)
 }
 
-func TestReviewOnlyHistoryHashFixed(t *testing.T) {
+// plainTurnFixture journals a non-deliberate turn: the input, then a later
+// author/user revision message that must not be taken for the input.
+func plainTurnFixture(t *testing.T, mode, input string) (*convFixture, string, string) {
+	t.Helper()
 	f := newConvFixture(t)
 	runID, _, err := f.store.CreateRun([]byte("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	conv := f.createConversation(t, nil)
-	turn := f.createTurn(t, runID, conv)
-	f.addMessage(t, turn, "review input")
-	f.addMessage(t, turn, "revision request") // a later author message is not the input
+	var turn string
+	err = f.store.Tx(func(tx *journal.Tx) error {
+		var e error
+		turn, e = tx.CreateTurnWithConversation(runID, mode, nil, conv)
+		return e
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.addMessage(t, turn, input)
+	f.addMessage(t, turn, "revision request")
 	if err := f.store.Tx(func(tx *journal.Tx) error { return tx.EndTurn(turn, "approved", "done") }); err != nil {
 		t.Fatal(err)
 	}
+	return f, conv, turn
+}
+
+func TestSoloAndReviewTurnInputUnchanged(t *testing.T) {
+	for _, mode := range []string{"solo", "review"} {
+		t.Run(mode, func(t *testing.T) {
+			f, conv, turn := plainTurnFixture(t, mode, inputMarker)
+			checkTurnInput(t, f, conv, turn)
+		})
+	}
+}
+
+func TestReviewOnlyHistoryHashFixed(t *testing.T) {
+	f, conv, _ := plainTurnFixture(t, "review", "review input")
 	var hist []journal.HistoryTurn
-	_ = f.store.Tx(func(tx *journal.Tx) error {
+	err := f.store.Tx(func(tx *journal.Tx) error {
 		var e error
 		hist, e = tx.ConversationHistory(conv)
 		return e
 	})
+	if err != nil || len(hist) != 1 {
+		t.Fatalf("history: %v, %d turns", err, len(hist))
+	}
 	doc := history.New()
 	if err := doc.AddTurn(history.Turn{ID: "t", State: hist[0].State, Label: "reviewed", Input: []byte(hist[0].Input), Answer: []byte(hist[0].Answer)}); err != nil {
 		t.Fatal(err)
 	}
+	// Fixed against the pre-change readers: the history bytes must not move.
 	const want = "638a9496b52e3b46254826683ffe6290e28e4cd398d7feb769f6cb035509384d"
 	if got := doc.Hash(); got != want {
 		t.Errorf("history hash = %s, want %s", got, want)
