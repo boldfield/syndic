@@ -231,10 +231,10 @@ func mcpServerNames(roster *config.Roster) []string {
 // what the manifest records: the hash of the pin file as read now and the
 // revision in use with each server. It also keeps the tools it could not
 // offer for the participants reply. It holds no lock.
-func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rosterPath string) (*manifest.MCP, []wire.MCPOff) {
+func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rosterPath string) (*manifest.MCP, []wire.MCPOff, map[string]mcpServerListing) {
 	servers := mcpServerNames(roster)
 	if len(servers) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	snap, hash, perr := readMCPPins(roster, rosterPath)
 	if perr != nil {
@@ -245,17 +245,59 @@ func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rost
 	}
 	results := e.listMCPServers(ctx, roster, servers)
 	rec := &manifest.MCP{PinFileSHA256: hash, Servers: map[string]manifest.MCPServer{}}
+	listings := make(map[string]mcpServerListing, len(servers))
 	for _, name := range servers {
 		r := results[name]
 		if r.err != nil {
 			rec.Servers[name] = manifest.MCPServer{Detail: r.err.Error()}
 			continue
 		}
+		listings[name] = mcpServerListing{identity: r.listed.Identity, pins: mcpPinStates(snap, name, r.listed.Listing)}
 		rec.Servers[name] = manifest.MCPServer{Revision: r.listed.Revision}
 	}
 	grants := allMCPTools(roster)
 	t := buildMCPTurn(roster, snap, hash, perr, results, grants, nil)
-	return rec, t.off
+	return rec, t.off, listings
+}
+
+// mcpServerListing is what the last listing of a server gave the participants
+// reply: its identity and the pin state of each tool the listing held.
+type mcpServerListing struct {
+	identity string
+	pins     map[string]string
+}
+
+// Pin states in the participants reply.
+const (
+	mcpPinPinned   = "pinned"
+	mcpPinUnpinned = "unpinned"
+	mcpPinChanged  = "changed"
+)
+
+// mcpPinStates is the pin state of each tool of a listing against the pin
+// file: pinned when the file holds the listed definition's pin, changed when
+// it holds another, unpinned when it holds none.
+func mcpPinStates(snap *mcp.Snapshot, server string, l *mcp.Listing) map[string]string {
+	out := map[string]string{}
+	if l == nil {
+		return out
+	}
+	for _, lt := range l.Tools {
+		if lt.Definition == nil {
+			continue
+		}
+		state := mcpPinUnpinned
+		if snap != nil {
+			if _, pin, ok := snap.Lookup(server, lt.Name); ok {
+				state = mcpPinChanged
+				if pin == lt.Definition.Pin {
+					state = mcpPinPinned
+				}
+			}
+		}
+		out[lt.Name] = state
+	}
+	return out
 }
 
 // allMCPTools is every tool the roster names, for the start listing.

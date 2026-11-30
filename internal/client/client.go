@@ -269,8 +269,15 @@ func (c *Client) Transcript(ctx context.Context, turnID, cursor string, limit in
 // lost, asking again returns the journaled state (an applied set writes
 // nothing) or the same refusal.
 func (c *Client) Apply(ctx context.Context, turnID string) (wire.ApplyReply, error) {
+	return c.ApplyAfter(ctx, turnID, "")
+}
+
+// ApplyAfter applies the turn's change set and effect set. continueAfter
+// names the stopping effect of a stopped effect set that the human
+// acknowledges before the apply goes on; empty for a plain apply.
+func (c *Client) ApplyAfter(ctx context.Context, turnID, continueAfter string) (wire.ApplyReply, error) {
 	var reply wire.ApplyReply
-	body, err := c.doRequest(ctx, wire.RequestApply, wire.ApplyRequest{TurnID: turnID})
+	body, err := c.doRequest(ctx, wire.RequestApply, wire.ApplyRequest{TurnID: turnID, ContinueAfter: continueAfter})
 	if err != nil {
 		return reply, err
 	}
@@ -280,7 +287,8 @@ func (c *Client) Apply(ctx context.Context, turnID string) (wire.ApplyReply, err
 	return reply, nil
 }
 
-// Discard discards the turn's change set; it changes no path outcome.
+// Discard discards the turn's change set and effect set; it changes no path
+// or effect outcome.
 func (c *Client) Discard(ctx context.Context, turnID string) (wire.DiscardReply, error) {
 	var reply wire.DiscardReply
 	body, err := c.doRequest(ctx, wire.RequestDiscard, wire.DiscardRequest{TurnID: turnID})
