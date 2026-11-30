@@ -136,3 +136,37 @@ func TestMarkdownTableBounds(t *testing.T) {
 		})
 	})
 }
+
+func TestMarkdownInlineBounds(t *testing.T) {
+	repeated := func(unit string) func(n int) string {
+		return func(n int) string { return strings.Repeat(unit, n/len(unit)) }
+	}
+	t.Run("unclosed ~~", func(t *testing.T) {
+		checkLinearTime(t, "unclosed ~~", false, repeated("~~a "))
+	})
+	t.Run("unclosed $", func(t *testing.T) {
+		checkLinearTime(t, "unclosed $", false, repeated("$a "))
+	})
+	t.Run("unclosed $$", func(t *testing.T) {
+		checkLinearTime(t, "unclosed $$", false, repeated("$$a "))
+	})
+	t.Run("unclosed backslash-paren", func(t *testing.T) {
+		checkLinearTime(t, "unclosed \\(", false, repeated(`\(a `))
+	})
+	t.Run("backtick runs of different lengths, none closed", func(t *testing.T) {
+		checkLinearTime(t, "backtick runs", false, func(n int) string {
+			// the input is the sum of the run lengths, about runs²/2
+			runs := int(math.Sqrt(float64(2 * n)))
+			var b strings.Builder
+			for i := 1; i <= runs; i++ {
+				b.WriteString(strings.Repeat("`", i))
+				b.WriteString("a ")
+			}
+			return b.String()
+		})
+	})
+	t.Run("the same fixtures across lines", func(t *testing.T) {
+		checkLinearTime(t, "unclosed ~~ on lines", false, repeated("~~a\n"))
+		checkLinearTime(t, "unclosed \\( on lines", false, repeated("\\(a\n"))
+	})
+}
