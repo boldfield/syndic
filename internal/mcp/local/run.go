@@ -82,6 +82,10 @@ type RunOptions struct {
 	Journal *journal.Store
 	// Secrets resolves the references in each server's env, at start.
 	Secrets config.SecretResolver
+	// Scrub, when set, is the scrub list every value of a server's env is
+	// added to, before the server starts; nil makes the run a list of its
+	// own.
+	Scrub *mcp.ScrubList
 	// StateDir is the engine's state directory; the instances' state
 	// directories lie under its StateSubdir.
 	StateDir string
@@ -190,7 +194,11 @@ func NewRun(ctx context.Context, o RunOptions) (*Lister, error) {
 	if o.Roster.MCP != nil && o.Roster.MCP.MaxStderrBytes != nil {
 		stderrLimit = *o.Roster.MCP.MaxStderrBytes
 	}
-	launcher := &Launcher{Servers: servers, Path: ex.Path, System: system, Secrets: o.Secrets, Scrub: mcp.NewScrubList()}
+	scrub := o.Scrub
+	if scrub == nil {
+		scrub = mcp.NewScrubList()
+	}
+	launcher := &Launcher{Servers: servers, Path: ex.Path, System: system, Secrets: o.Secrets, Scrub: scrub}
 	if !none {
 		launcher.Proxy = (&proxyOpener{store: o.Journal, network: o.ProxyNetwork, addr: o.ProxyAddr}).open
 	}
