@@ -51,6 +51,7 @@ type App struct {
 	state         State
 	tab           tab
 	input         textarea.Model
+	inputModel    *InputModel   // manages attachment tokens atomically
 	refusal       string        // the one-line message under the body: a refusal, or what a command did
 	panel         []string      // lines shown in place of the tab until dismissed: /help, /why, the release warning
 	panelRow      int           // first visible line of the panel; PgUp and PgDn move it
@@ -192,11 +193,14 @@ func WithRounds(n int) Option {
 // NewApp returns an App that talks to the engine socket at socketPath.
 func NewApp(ctx context.Context, socketPath string, opts ...Option) *App {
 	ctx, cancel := context.WithCancel(ctx)
+	pendingAttachments := NewPendingAttachments()
+	input := newInput()
 	a := &App{
 		ctx:                    ctx,
 		cancel:                 cancel,
 		socket:                 socketPath,
-		input:                  newInput(),
+		input:                  input,
+		inputModel:             NewInputModel(input, pendingAttachments),
 		chatFollow:             NewFollow(),
 		tFollow:                NewFollow(),
 		width:                  80,
@@ -206,7 +210,7 @@ func NewApp(ctx context.Context, socketPath string, opts ...Option) *App {
 		content:                NewContentCache(),
 		candidateIDByTurn:      make(map[string]string),
 		inputs:                 make(map[string]string),
-		pendingAttachments:     NewPendingAttachments(),
+		pendingAttachments:     pendingAttachments,
 		openBlocksByTurn:       make(map[string][]wire.OpenBlock),
 		overrideReasons:        make(map[string]string),
 		quarantined:            make(map[string]bool),
@@ -911,8 +915,8 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 // fit, it is laid out again from its first line, so no line above the cursor
 // stays scrolled out of sight.
 func (a *App) updateInput(msg tea.Msg) tea.Cmd {
-	var cmd tea.Cmd
-	a.input, cmd = a.input.Update(msg)
+	cmd := a.inputModel.Update(msg)
+	a.input = *a.inputModel.TextArea()
 	n := inputLines(a.input)
 	if a.inputOverflow && n <= maxInputRows {
 		row, li := a.input.Line(), a.input.LineInfo()
@@ -1527,13 +1531,14 @@ func (a *App) layout() heights {
 	})
 }
 
-// regionWant is the want with the command list and short help filled in.
+// regionWant is the want with the command list, attached line and short help filled in.
 func (a *App) regionWant() regionWant {
 	w := a.want
 	if a.commandListOpen() {
 		w.ListLines = len(commandListMatches(a.input.Value()))
 	}
 	w.Help = a.showShortHelp
+	w.Attached = a.pendingAttachments.Count() > 0
 	return w
 }
 
@@ -1683,6 +1688,24 @@ func (a *App) tabBar() string {
 	return strings.Join(parts, tabGap)
 }
 
+// attachedLine renders the pending attachment set with paths and sizes.
+func (a *App) attachedLine() string {
+	paths := a.pendingAttachments.Paths()
+	if len(paths) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, path := range paths {
+		refCount := a.pendingAttachments.RefCount(path)
+		if refCount > 1 {
+			parts = append(parts, fmt.Sprintf("%s (×%d)", path, refCount))
+		} else {
+			parts = append(parts, path)
+		}
+	}
+	return "Attached: " + strings.Join(parts, ", ")
+}
+
 // statusLine is the strip with the hints at its right edge, w cells wide:
 // ctrl+o: reviews while the chat tab is active, then keyHint.
 func (a *App) statusLine(w int) string {
@@ -1826,7 +1849,7 @@ func (a *App) View() string {
 		output = append(output, padLine(listLines, i, w))
 	}
 	for range hs.Attached {
-		output = append(output, "")
+		output = append(output, ansi.Truncate(a.attachedLine(), w, ""))
 	}
 	for range hs.Help {
 		output = append(output, ansi.Truncate(a.shortHelpLine(), w, ""))
