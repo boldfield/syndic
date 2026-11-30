@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
@@ -16,6 +17,7 @@ import (
 	"github.com/boldfield/syndic/internal/server"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -255,6 +257,37 @@ func TestAttachedDuringStartupTabReadsTheRecoveredApply(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The turn's terminal deliveries may still be in flight once it reads
+	// approved. The engine stops only after each has ended, so the restart
+	// recovers the apply and nothing else.
+	settled := func() bool {
+		recipients := -1
+		for _, ev := range r.h.Events() {
+			if vd, ok := ev.Payload.(*wire.EvVerdictsDelivered); ok && vd.TurnID == r.turn {
+				recipients = len(vd.Recipients)
+			}
+		}
+		attempts, err := r.h.Store.ListAttempts(r.turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended := 0
+		for _, a := range attempts {
+			if a.Phase != "terminal_delivery" {
+				continue
+			}
+			if a.State == "pending" {
+				return false
+			}
+			ended++
+		}
+		return ended == recipients
+	}
+	for deadline := time.Now().Add(10 * time.Second); !settled(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the turn's terminal deliveries never ended")
+		}
+	}
 	if err := r.h.Engine.Stop(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -302,13 +335,23 @@ func TestAttachedDuringStartupTabReadsTheRecoveredApply(t *testing.T) {
 	srv = server.New(server.Options{Paths: r.paths, Engine: eng, Store: r.h.Store, Hub: r.h.Hub})
 	t.Cleanup(func() {
 		cancel()
-		<-served
+		select {
+		case <-opened:
+			<-served
+		default:
+		}
 		_ = srv.Close()
 		_ = eng.Stop(context.Background())
 	})
 	started := make(chan error, 1)
 	go func() { started <- eng.Start() }()
-	<-opened
+	select {
+	case <-opened:
+	case err := <-started:
+		t.Fatalf("the restarted engine stopped before opening its run: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the restarted engine never opened its run")
+	}
 
 	d.until("the TUI to attach during startup and read the unfinished apply", func(string) bool {
 		v := changesTab(d)
