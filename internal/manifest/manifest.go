@@ -274,6 +274,7 @@ func Build(in Input) (Built, error) {
 		if err != nil {
 			return Built{}, err
 		}
+		fillRefereeFigures(in.Roster, participants, &ref)
 		referees[ep.Name] = ref
 		if probeManifest != nil {
 			refereeRecords[ep.Name] = probeManifest
@@ -321,6 +322,42 @@ func buildReferee(in Input, ep config.EndpointProfile) (Referee, *evidence.Probe
 		CommandTemplateHash: referee.CommandTemplateHash(), MCPTemplateHash: referee.MCPTemplateHash(),
 		Participant: p,
 	}, probeManifest, nil
+}
+
+// fillRefereeFigures gives a usable referee the context bound and the
+// bytes-per-token figure its own probe record lacks, taken from the roster
+// participants that run the same model on the endpoint the referee runs on
+// (OQ-12). Each figure is the smallest among those participants that have
+// one, so a reservation never understates a request. A figure the referee's
+// own record supplies is never replaced, and a source is recorded as it is
+// for a participant.
+func fillRefereeFigures(roster *config.Roster, participants map[string]Participant, ref *Referee) {
+	if !ref.Usable || (ref.ContextBound != nil && ref.BytesPerToken != nil) {
+		return
+	}
+	var context *int
+	var bytesPerToken *float64
+	var contextSource, bytesSource string
+	for _, rp := range roster.Participants {
+		if rp.Endpoint != ref.RunEndpoint || rp.Model != ref.Model {
+			continue
+		}
+		mp := participants[rp.ID]
+		if mp.ContextBound != nil && (context == nil || *mp.ContextBound < *context) {
+			v := *mp.ContextBound
+			context, contextSource = &v, mp.ContextSource
+		}
+		if mp.BytesPerToken != nil && (bytesPerToken == nil || *mp.BytesPerToken < *bytesPerToken) {
+			v := *mp.BytesPerToken
+			bytesPerToken, bytesSource = &v, mp.BytesPerTokenSource
+		}
+	}
+	if ref.ContextBound == nil && context != nil {
+		ref.ContextBound, ref.ContextSource = context, contextSource
+	}
+	if ref.BytesPerToken == nil && bytesPerToken != nil {
+		ref.BytesPerToken, ref.BytesPerTokenSource = bytesPerToken, bytesSource
+	}
 }
 
 // buildParticipant constructs a Participant from a roster entry and probe records.
