@@ -211,7 +211,6 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 
 	switch ti.State {
 	case "approved":
-		candidate()
 		if ti.CandidateHash != nil {
 			hash := *ti.CandidateHash
 			hash = hash[:min(12, len(hash))]
@@ -227,6 +226,7 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 				add("lookups", fmt.Sprintf("%schecked with %d lookups", contentPrefix, n))
 			}
 		}
+		candidate()
 
 	case "solo_complete":
 		add("outcome", outcomeLines(markSolo, "UNREVIEWED (solo)", in)...)
@@ -237,6 +237,7 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		}
 
 	case "incomplete":
+		add("outcome", outcomeLines(markIncomplete, "INCOMPLETE, not approved", in)...)
 		if ti.TerminalReason != nil {
 			add("reason", shownPlain(*ti.TerminalReason, in.width))
 			if text := budgetExplanation(turnID, *ti.TerminalReason, in.budgetNotice, ti.Budget); text != "" {
@@ -245,9 +246,6 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		}
 		for _, b := range blockItems(in.openBlocks, in.width) {
 			add(b.id, b.lines...)
-		}
-		if ti.CandidateHash != nil {
-			add("outcome", outcomeLines(markIncomplete, "INCOMPLETE, not approved", in)...)
 		}
 		add("no-answer", noApprovedAnswer(ti.State))
 		if ti.CandidateHash != nil {

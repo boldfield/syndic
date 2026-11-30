@@ -129,8 +129,8 @@ func TestAnswerApproved(t *testing.T) {
 	}
 	want := "approved by reviewer against " + (*reply.CandidateHash)[:12]
 	v := untilView(t, r, answerText, want)
-	if strings.Index(v, answerText) > strings.Index(v, "approved by") {
-		t.Fatalf("approval line precedes the text:\n%s", v)
+	if strings.Index(v, answerText) < strings.Index(v, "approved by") {
+		t.Fatalf("the text precedes the approval line (v6 addendum 4 section 4 puts the outcome group first):\n%s", v)
 	}
 }
 
@@ -168,8 +168,12 @@ func TestAnswerAuthorFailureShowsReasonAndNoCandidate(t *testing.T) {
 	r := startAnswerRig(t, h)
 	r.typeLine("question")
 	v := untilView(t, r, "author_failed:truncated")
-	if strings.Contains(v, "cut off") || strings.Contains(v, "INCOMPLETE, not approved") || strings.Contains(v, "approved by") {
-		t.Fatalf("a turn without a candidate shows candidate text or banners:\n%s", v)
+	if strings.Contains(v, "cut off") || strings.Contains(v, "approved by") {
+		t.Fatalf("a turn without a candidate shows candidate text or an approval:\n%s", v)
+	}
+	// v6 addendum 4 section 4: the outcome line is drawn with or without a candidate, before the reason.
+	if i, j := strings.Index(v, "INCOMPLETE, not approved"), strings.Index(v, "author_failed:truncated"); i < 0 || i > j {
+		t.Fatalf("an incomplete turn without a candidate lacks its outcome line before the reason:\n%s", v)
 	}
 }
 
@@ -293,10 +297,10 @@ func TestAnswerLongCandidateScrollsToTheLastLine(t *testing.T) {
 	h := scripted(t, enginetest.Reply(strings.TrimRight(text.String(), "\n")), approve())
 	r := startAnswerRig(t, h)
 	r.typeLine("question")
-	// The chat starts at the bottom, so the approval line and the answer's last line are
-	// shown (addendum 1, section 3). The approval can be drawn before the answer is
-	// fetched, and paging before then would page over a chat shorter than the view.
-	untilView(t, r, "approved by", "line 4999\n")
+	// The chat starts at the bottom, so the answer's last line is shown (addendum 1,
+	// section 3); the approval line is above the answer. Paging before the answer is
+	// fetched would page over a chat shorter than the view.
+	untilView(t, r, "line 4999\n")
 
 	// A waiter on the program's goroutine records every line any View showed.
 	seenLines := map[string]bool{}
@@ -324,11 +328,11 @@ func TestAnswerLongCandidateScrollsToTheLastLine(t *testing.T) {
 	for i := 0; i < 700; i++ {
 		send(r, tea.KeyMsg{Type: tea.KeyPgDown})
 	}
-	// Past the end: the approval line stays, nothing panics, and Up moves at once.
+	// Past the end: the last line stays, nothing panics, and Up moves at once.
 	for i := 0; i < 50; i++ {
 		send(r, tea.KeyMsg{Type: tea.KeyDown})
 	}
-	end := untilView(t, r, "approved by")
+	end := untilView(t, r, "line 4999\n")
 	send(r, tea.KeyMsg{Type: tea.KeyUp})
 	if view(t, r) == end {
 		t.Fatal("Up after over-scrolling did not move")
