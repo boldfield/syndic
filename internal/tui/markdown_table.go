@@ -18,6 +18,7 @@ type table struct {
 	header [][]safeToken
 	aligns []int
 	body   [][][]safeToken // each row has exactly len(header) cells
+	defs   *linkDefs
 }
 
 // splitTableLine finds a table line's cells. A cell boundary is a `|` preceded
@@ -141,7 +142,7 @@ func startTable(content [][]safeToken, i int, ctx blockCtx) (mdBlock, int) {
 	probe := ctx
 	probe.probe = true
 	starts := blockStarts()[:6]
-	t := &table{header: header, aligns: aligns}
+	t := &table{header: header, aligns: aligns, defs: ctx.defs}
 	j := i + 2
 	for ; j < len(content); j++ {
 		if allSpaces(content[j]) {
@@ -159,10 +160,10 @@ func startTable(content [][]safeToken, i int, ctx blockCtx) (mdBlock, int) {
 	return t, j
 }
 
-func renderCells(cells [][]safeToken, st mdStyle) [][]styledTok {
+func renderCells(cells [][]safeToken, st mdStyle, defs *linkDefs) [][]styledTok {
 	out := make([][]styledTok, len(cells))
 	for i, c := range cells {
-		out[i] = renderInline(c, st)
+		out[i] = renderInline(c, st, defs)
 	}
 	return out
 }
@@ -177,7 +178,7 @@ func toksWidth(toks []styledTok) int {
 
 func (t *table) draw(width int) [][]styledTok {
 	n := len(t.header)
-	header := renderCells(t.header, styleBold)
+	header := renderCells(t.header, styleBold, t.defs)
 	body := make([][][]styledTok, len(t.body))
 	nat := make([]int, n)
 	for c := range nat {
@@ -190,7 +191,7 @@ func (t *table) draw(width int) [][]styledTok {
 	}
 	measure(header)
 	for r, cells := range t.body {
-		body[r] = renderCells(cells, 0)
+		body[r] = renderCells(cells, 0, t.defs)
 		measure(body[r])
 	}
 	widths, ok := narrowColumns(nat, width)
