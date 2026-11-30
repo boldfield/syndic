@@ -2,6 +2,9 @@ package engine
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -331,7 +334,8 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 
 	author := consts[eff.Preset.Author]
 	authorOut := author.maxOutput(*eff.Budgets.AuthorMaxOutputTokens)
-	authorMsgs, err := prompt.AuthorWithHistory(doc, input, cyclingReader())
+	delim := standInDelimiter(doc, input)
+	authorMsgs, err := prompt.AuthorWithHistory(doc, input, standInReader(delim))
 	if err != nil {
 		return budgetRecord{}, err
 	}
@@ -339,7 +343,6 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 		return budgetRecord{}, err
 	}
 
-	delim := standInDelimiter(doc, input)
 	if eff.Preset.Mode != modeSolo {
 		candidate := author.standIn(authorOut)
 		review := prompt.ReviewInput{
@@ -683,43 +686,52 @@ func (e *Engine) settleQuarantined(tx *journal.Tx, emit hub.Emit, turnID, attemp
 	return exceeded, e.releaseLateIn(tx, emit, attemptID, res)
 }
 
-// fillReader supplies the random bytes of a projected prompt's delimiters;
-// only their length matters. Each read fills with a different byte, so a
-// delimiter redrawn after a collision with the content differs from the last
-// and a result such as a run of zeros cannot fail the projection.
-type fillReader struct{ n *byte }
-
-func (z fillReader) Read(p []byte) (int, error) {
-	*z.n++
-	for i := range p {
-		p[i] = *z.n
-	}
-	return len(p), nil
-}
-
-// cyclingReader returns a fillReader whose successive reads differ.
-func cyclingReader() fillReader { return fillReader{n: new(byte)} }
-
-// standInDelimiter is a stand-in delimiter as long as standInToken that occurs
-// in neither the included history nor any of texts, so a projection over a
-// history whose effect results hold, say, a run of zeros cannot fail on a
-// delimiter collision. Only its length matters to the projection.
+// standInDelimiter is a stand-in delimiter, as long as a real one, that occurs
+// in neither the included history nor any of texts, so no content, an effect
+// result included, can make a projection fail on a delimiter collision. Only
+// its length matters to the projection. Each candidate is drawn from a hash
+// of all that content and a counter, so content cannot be written to hold it:
+// the first candidate collides only by chance, and the loop ends.
 func standInDelimiter(doc *history.Document, texts ...string) string {
 	var hist []byte
 	if doc != nil {
 		hist = doc.Bytes()
 	}
-	rnd := cyclingReader()
-	for range 256 {
-		d, err := prompt.NewDelimiter(rnd)
-		if err != nil {
-			break
-		}
+	h := sha256.New()
+	field := func(b []byte) {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(b))))
+		h.Write(b)
+	}
+	field(hist)
+	for _, t := range texts {
+		field([]byte(t))
+	}
+	seed := h.Sum(nil)
+	for i := uint64(0); ; i++ {
+		sum := sha256.Sum256(binary.BigEndian.AppendUint64(slices.Clone(seed), i))
+		d := hex.EncodeToString(sum[:16])
 		if !bytes.Contains(hist, []byte(d)) && !slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(s, d) }) {
 			return d
 		}
 	}
-	return standInToken
+}
+
+// standInReader supplies the random bytes of a projected prompt's delimiters:
+// every delimiter drawn from it is delim, so a projection whose content does
+// not hold delim never meets a collision, however many it draws.
+func standInReader(delim string) fixedReader {
+	b, _ := hex.DecodeString(delim)
+	return fixedReader(b)
+}
+
+// fixedReader repeats its bytes from the start on every read.
+type fixedReader []byte
+
+func (r fixedReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r[i%len(r)]
+	}
+	return len(p), nil
 }
 
 // projectDeliberate is projectBudget for a deliberate preset. It builds every
@@ -774,7 +786,8 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		return nil
 	}
 
-	rnd := cyclingReader()
+	delim := standInDelimiter(doc, input)
+	rnd := standInReader(delim)
 	proposals := make([]string, len(proposers))
 	critiques := make([]string, len(proposers))
 	for i, id := range proposers {
@@ -825,7 +838,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		Candidate:     candidate,
 		CandidateHash: standInHash,
 		AttemptID:     standInToken,
-		Delimiter:     standInDelimiter(doc, input),
+		Delimiter:     delim,
 		History:       doc,
 	}
 	delivery := prompt.DeliveryInput{
