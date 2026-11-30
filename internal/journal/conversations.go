@@ -50,20 +50,30 @@ func firstLine(text string, maxCells int) string {
 	return runewidth.Truncate(text, maxCells, "")
 }
 
+// turnInputMessage returns a SELECT of column col from the message holding
+// what the user typed in the turn whose id is the SQL expression turnID. A
+// deliberate turn journals its input as its proposers' first requests (phase
+// proposal); its author message from the user is the integration request,
+// which carries every proposal and critique. Any other turn's input is its
+// first author message from the user.
+func turnInputMessage(col, turnID string) string {
+	return `SELECT m.` + col + ` FROM messages m WHERE m.turn_id = ` + turnID + `
+		AND m.sender = 'user' AND m.phase IN ('proposal', 'author')
+		ORDER BY (m.phase = 'proposal') DESC, m.sequence LIMIT 1`
+}
+
 // convColumns is the single column list behind every conversation query; the
 // FROM clause must alias conversations as c. last_submitted_at comes from the
 // durable turns.submitted_at of the latest turn (the same turn the ordering key
 // picks); preview is the first line of the first turn's input: its first user message.
-const convColumns = `
+var convColumns = `
 	c.id, c.created_at, c.workspace,
 	(SELECT t2.submitted_at FROM turns t2 WHERE t2.conversation_id = c.id ORDER BY t2.rowid DESC LIMIT 1),
 	(SELECT COUNT(*) FROM turns t2 WHERE t2.conversation_id = c.id),
 	EXISTS(SELECT 1 FROM turns t2 WHERE t2.conversation_id = c.id AND t2.terminal_state IS NULL),
-	(SELECT m.content FROM messages m
-		WHERE m.turn_id = (
-			SELECT t3.id FROM turns t3 WHERE t3.conversation_id = c.id
-			ORDER BY t3.rowid ASC LIMIT 1
-		) AND m.phase = 'author' AND m.sender = 'user' ORDER BY m.sequence LIMIT 1)`
+	(` + turnInputMessage("content", `(
+		SELECT t3.id FROM turns t3 WHERE t3.conversation_id = c.id
+		ORDER BY t3.rowid ASC LIMIT 1)`) + `)`
 
 // scanConvRow scans a conversation row from the query result using a Scan function.
 // Expects: id, created_at, workspace, last_submitted_at, turn_count, running, preview
@@ -477,9 +487,7 @@ type HistoryTurn struct {
 func (tx *Tx) ConversationHistory(conversationID string) ([]HistoryTurn, error) {
 	rows, err := tx.tx.Query(`
 		SELECT t.id, t.terminal_state, t.mode, t.file_tainted,
-			COALESCE((SELECT m.content FROM messages m
-				WHERE m.turn_id = t.id AND m.phase = 'author' AND m.sender = 'user'
-				ORDER BY m.sequence LIMIT 1), ''),
+			COALESCE((`+turnInputMessage("content", "t.id")+`), ''),
 			COALESCE((SELECT c.content FROM candidates c WHERE c.id = t.candidate_id),
 				(SELECT a.text FROM attempts a
 					WHERE a.turn_id = t.id AND a.phase = 'author' AND a.text IS NOT NULL
