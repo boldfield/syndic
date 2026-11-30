@@ -15,6 +15,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -884,5 +885,68 @@ func TestOverrideAfterPresetRenameDeliversFromRunManifest(t *testing.T) {
 	sort.Strings(recipients)
 	if strings.Join(recipients, ",") != "author,r1,r2" {
 		t.Fatalf("delivery recipients = %v", recipients)
+	}
+}
+
+// releasedHoldRestart kills an engine with r1's attempt pending, journals a
+// hold for it already released the given way, and restarts on that journal.
+func releasedHoldRestart(t *testing.T, how string) (*enginetest.Harness, *second, string) {
+	t.Helper()
+	h, _, attemptID := killedMidReview(t, oneReviewer(""))
+	h.Crash()
+	if err := h.Store.OpenHold(journal.Hold{
+		AttemptID:    attemptID,
+		Pool:         "p",
+		EndpointName: "local",
+		Model:        "llama3",
+		Group:        []journal.GroupMember{{EndpointName: "local", Model: "llama3"}},
+		HeldSince:    h.Clock.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Store.ReleaseHold(attemptID, how, "released while pending"); err != nil {
+		t.Fatal(err)
+	}
+	if got := getAttempt(t, h, attemptID).State; got != "pending" {
+		t.Fatalf("attempt state before restart = %q", got)
+	}
+	s := restart(t, h, oneReviewer(""), approvers("r1"))
+	return h, s, attemptID
+}
+
+func TestRestartRecoversPendingAttemptWithReleasedHold(t *testing.T) {
+	for _, how := range []string{"server_confirmed", "operator"} {
+		t.Run(how, func(t *testing.T) {
+			h, s, attemptID := releasedHoldRestart(t, how)
+			if got := getAttempt(t, h, attemptID).State; got != "unknown" {
+				t.Fatalf("attempt state = %q", got)
+			}
+			hold, found := getHold(t, h, attemptID)
+			if !found || hold.ReleasedAt == nil || hold.ReleasedHow != how {
+				t.Fatalf("hold = %+v, found %v", hold, found)
+			}
+			if holds := s.poolHolds(t, "p"); len(holds) != 0 {
+				t.Fatalf("pool holds = %+v", holds)
+			}
+			var unknown int
+			for _, ev := range h.Events() {
+				if p, ok := ev.Payload.(*wire.EvAttemptUnknown); ok && p.AttemptID == attemptID {
+					unknown++
+				}
+			}
+			if unknown != 1 {
+				t.Fatalf("attempt_unknown events = %d", unknown)
+			}
+			var rows int
+			if err := h.Store.Tx(func(tx *journal.Tx) error {
+				has, err := tx.HasHold(attemptID)
+				if has {
+					rows = 1
+				}
+				return err
+			}); err != nil || rows != 1 {
+				t.Fatalf("hold row present %d, err %v", rows, err)
+			}
+		})
 	}
 }
