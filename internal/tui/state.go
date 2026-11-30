@@ -922,7 +922,9 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	}
 
 	budget := turn.Budget
-	ti.Budget = &budget
+	if final || ti.Budget == nil || budget.Projected != nil || budget.Charged != nil || budget.Reserved != nil || budget.Limit != nil || budget.Exhausted {
+		ti.Budget = &budget
+	}
 	if turn.Budget.Limit != nil {
 		ti.LimitTokens = *turn.Budget.Limit
 	}

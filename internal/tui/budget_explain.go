@@ -28,22 +28,24 @@ func budgetExplanation(turnID, reason string, notice *BudgetNotice, rec *wire.Bu
 		}
 		return nil
 	}
-	var admitted, estimated, limit *int64
+	// The engine sets Estimated (the turn's projected total) for budget:turn
+	// and Admission (the request's need) for budget:context.
+	var admitted, estimated, noticeLimit *int64
 	if seen {
 		admitted, estimated = notice.Admitted, notice.Estimated
 		if notice.Limit > 0 {
-			limit = &notice.Limit
+			noticeLimit = &notice.Limit
 		}
 	}
-	var reserved, charged, projected, recLimit *int64
+	var charged, recLimit *int64
 	if rec != nil {
-		reserved, charged, projected, recLimit = rec.Reserved, rec.Charged, rec.Projected, rec.Limit
+		charged, recLimit = rec.Charged, rec.Limit
 	}
-	limit = first(limit, recLimit)
 
 	switch {
 	case reason == "budget:turn":
-		used := first(admitted, reserved, charged)
+		used := first(estimated, charged)
+		limit := first(noticeLimit, recLimit)
 		s := "the turn's token budget was reached"
 		if used != nil && limit != nil {
 			s += fmt.Sprintf(": %d of %d tokens", *used, *limit)
@@ -55,7 +57,8 @@ func budgetExplanation(turnID, reason string, notice *BudgetNotice, rec *wire.Bu
 		return s + ". Raise turn_max_estimated_tokens under [budgets] in the roster and restart syndicd."
 	case strings.HasPrefix(reason, "budget:context:"):
 		participant := strings.TrimPrefix(reason, "budget:context:")
-		needed := first(estimated, projected)
+		// The record holds no context figures, only the turn's.
+		needed, limit := first(admitted), first(noticeLimit)
 		s := "the request to " + participant + " did not fit its context"
 		if needed != nil && limit != nil {
 			s += fmt.Sprintf(": %d of %d tokens", *needed, *limit)

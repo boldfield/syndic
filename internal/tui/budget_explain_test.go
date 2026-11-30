@@ -30,7 +30,7 @@ const turnSentence = "the turn's token budget was reached: 900 of 1000 tokens. R
 
 func TestBudgetTurnExplainedLive(t *testing.T) {
 	a := budgetApp("budget:turn", nil, 200)
-	a.state.LastBudgetNotice = &BudgetNotice{Kind: "turn_max_estimated_tokens", TurnID: "t1", Admitted: i64(900), Estimated: i64(300), Limit: 1000}
+	a.state.LastBudgetNotice = &BudgetNotice{Kind: "turn_max_estimated_tokens", TurnID: "t1", Estimated: i64(900), Limit: 1000}
 	v := a.View()
 	if !strings.Contains(v, "budget:turn") || !strings.Contains(v, turnSentence) {
 		t.Fatalf("chat lacks the explanation:\n%s", v)
@@ -44,7 +44,7 @@ func TestBudgetTurnExplainedLive(t *testing.T) {
 }
 
 func TestBudgetTurnExplainedFromRecord(t *testing.T) {
-	rec := &wire.BudgetRecord{Reserved: i64(900), Limit: i64(1000), Exhausted: true}
+	rec := &wire.BudgetRecord{Reserved: i64(200), Charged: i64(900), Limit: i64(1000), Exhausted: true}
 	a := budgetApp("budget:turn", rec, 200)
 	if v := a.View(); !strings.Contains(v, turnSentence) {
 		t.Fatalf("chat lacks the explanation from the record:\n%s", v)
@@ -56,7 +56,7 @@ func TestBudgetTurnExplainedFromRecord(t *testing.T) {
 
 func TestBudgetContextExplained(t *testing.T) {
 	a := budgetApp("budget:context:reviewer", nil, 200)
-	a.state.LastBudgetNotice = &BudgetNotice{Kind: "context", TurnID: "t1", Participant: ptr("reviewer"), Estimated: i64(5000), Limit: 4096}
+	a.state.LastBudgetNotice = &BudgetNotice{Kind: "context", TurnID: "t1", Participant: ptr("reviewer"), Admitted: i64(5000), Limit: 4096}
 	want := "the request to reviewer did not fit its context: 5000 of 4096 tokens. Start a new conversation with /new, or use a participant with a larger context."
 	if v := a.View(); !strings.Contains(v, want) {
 		t.Fatalf("chat lacks the explanation:\n%s", v)
@@ -81,13 +81,13 @@ func TestBudgetExplanationWithoutFigures(t *testing.T) {
 func TestBudgetParticipantDrawnSafe(t *testing.T) {
 	a := budgetApp("budget:context:evil\x1b[31m", nil, 200)
 	v := a.View()
-	if strings.Contains(v, "\x1b[31m") || !strings.Contains(v, "the request to evil") {
+	if strings.Contains(v, "\x1b[31m") || !strings.Contains(v, `evil\x1b[31m did not fit`) || !strings.Contains(v, "the request to evil") {
 		t.Fatalf("participant not drawn as safe text:\n%q", v)
 	}
 }
 
 func TestBudgetExplanationWrapsAt40(t *testing.T) {
-	a := budgetApp("budget:turn", &wire.BudgetRecord{Reserved: i64(900), Limit: i64(1000)}, 40)
+	a := budgetApp("budget:turn", &wire.BudgetRecord{Charged: i64(900), Limit: i64(1000)}, 40)
 	v := a.View()
 	if !strings.Contains(strings.Join(strings.Fields(v), ""), "Raiseturn_max_estimated_tokens") {
 		t.Fatalf("explanation missing:\n%s", v)
@@ -96,5 +96,13 @@ func TestBudgetExplanationWrapsAt40(t *testing.T) {
 		if w := ansi.StringWidth(row); w > 40 {
 			t.Fatalf("row of %d columns: %q", w, row)
 		}
+	}
+}
+
+func TestBudgetContextFromRecordHasNoFigures(t *testing.T) {
+	rec := &wire.BudgetRecord{Projected: i64(12000), Charged: i64(900), Limit: i64(1000)}
+	got := budgetExplanation("t1", "budget:context:reviewer", nil, rec)
+	if strings.ContainsAny(got, "0123456789") {
+		t.Fatalf("got %q", got)
 	}
 }
