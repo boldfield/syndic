@@ -24,7 +24,7 @@ func cmdProbe(fs *flag.FlagSet, args []string) int {
 	endpointName := fs.String("endpoint", "", "endpoint profile name")
 	modelName := fs.String("model", "", "model name")
 	rawDir := fs.String("raw-dir", "", "directory for raw records (default: $XDG_DATA_HOME/syndic/evidence-raw)")
-	exportDir := fs.String("export-dir", "", "directory for redacted exports (default: ./docs/evidence)")
+	exportDir := fs.String("export-dir", "", "directory for redacted exports (default: $XDG_DATA_HOME/syndic/evidence; use --export-dir ./docs/evidence to produce an export to commit)")
 	journalPath := fs.String("journal", "", "path to journal database (default: $XDG_DATA_HOME/syndic/journal.sqlite)")
 	secretsDir := fs.String("secrets-dir", "", "directory for file secret references (default: $XDG_CONFIG_HOME/syndic/secrets)")
 	contextTokens := fs.Int("context-tokens", 0, "assumed context length for over-length test")
@@ -270,7 +270,7 @@ func resolveExportDir(custom string) string {
 	if custom != "" {
 		return custom
 	}
-	return "./docs/evidence"
+	return evidence.DefaultExportDir()
 }
 
 func resolveJournalPath(custom string) string {

@@ -15,6 +15,18 @@ import (
 	"github.com/boldfield/syndic/internal/transport"
 )
 
+// DefaultExportDir is where redacted exports go when no directory is given:
+// $XDG_DATA_HOME/syndic/evidence, or $HOME/.local/share/syndic/evidence,
+// beside the raw directory and the journal. Both `syndic probe` and `syndicd`
+// resolve it here so they cannot drift.
+func DefaultExportDir() string {
+	xdgData := os.Getenv("XDG_DATA_HOME")
+	if xdgData == "" {
+		xdgData = filepath.Join(os.Getenv("HOME"), ".local", "share")
+	}
+	return filepath.Join(xdgData, "syndic", "evidence")
+}
+
 // now is the clock used for file names; tests replace it.
 var now = time.Now
 

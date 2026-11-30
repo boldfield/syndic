@@ -14,6 +14,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/evidence"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/lockfile"
@@ -52,7 +53,7 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	secretsDir := fs.String("secrets-dir", "", "directory for file secret references")
 	probeMissing := fs.Bool("probe-missing", false, "at start, also probe participants on endpoints declared metered or unknown that have no usable record")
 	probeRawDir := fs.String("probe-raw-dir", "", "directory for raw records of start-time probes (default: $XDG_DATA_HOME/syndic/evidence-raw)")
-	probeExportDir := fs.String("probe-export-dir", "", "directory for redacted exports of start-time probes (default: ./docs/evidence)")
+	probeExportDir := fs.String("probe-export-dir", "", "directory for redacted exports of start-time probes (default: $XDG_DATA_HOME/syndic/evidence; use --probe-export-dir ./docs/evidence to produce exports to commit)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -223,6 +224,8 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 		_, _ = fmt.Fprintf(stderr, "%v\n", err)
 		return 1
 	}
+
+	_, _ = fmt.Fprintf(stderr, "start-time probe exports: %s\n", absPath(*probeExportDir))
 
 	// Log external spending control settings at start
 	logExternalSpendingControl(stderr, eng)
@@ -420,7 +423,7 @@ func resolveProbeExportDir(custom string) string {
 	if custom != "" {
 		return custom
 	}
-	return "./docs/evidence"
+	return evidence.DefaultExportDir()
 }
 
 // absPath resolves p against the working directory, or returns it as given
