@@ -1553,7 +1553,7 @@ func (a *App) regionWant() regionWant {
 		w.ListLines = len(commandListMatches(a.input.Value()))
 	}
 	w.Help = a.showShortHelp
-	w.Attached = len(a.attached.tokens) > 0
+	w.Attached = w.Attached || len(a.attached.tokens) > 0
 	return w
 }
 

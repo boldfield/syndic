@@ -208,6 +208,9 @@ func (s *attachments) keepCursorOut(from, to int) int {
 // attachedLine is the attached line: exactly the set the next submit sends,
 // each path with its size.
 func (a *App) attachedLine() string {
+	if len(a.attached.tokens) == 0 {
+		return ""
+	}
 	var parts []string
 	for _, p := range a.attached.paths() {
 		parts = append(parts, safeLine(p)+" ("+formatAttachmentSize(a.attached.sizes[p])+")")
