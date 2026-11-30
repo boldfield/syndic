@@ -122,6 +122,10 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 	if e.mcp.List == nil {
 		return effectRuleNoTransport
 	}
+	// A local server's effect meets the run's gate in its turn.
+	if _, closed := e.mcpLocalGate(cfg); closed {
+		return effectRuleGate
+	}
 
 	snap, _, err := readMCPPins(roster, e.rosterPath)
 	if err != nil || snap == nil {
@@ -141,6 +145,11 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 	listed, err := e.mcp.List(lctx, eff.Server, cfg, mcpListOptions(roster))
 	lcancel()
 	if err != nil || listed.Listing == nil {
+		// A listing instance that was not confirmed gone closes the run's
+		// gate, as a listing made for an offer does.
+		if errors.Is(err, mcp.ErrContainmentUnverified) {
+			e.closeMCPGate(eff.Server, "containment not confirmed empty")
+		}
 		switch code, _, _ := mcpLoginFailure(err); code {
 		case mcpErrLoginUnusable:
 			return effectRuleLoginUnusable
@@ -394,6 +403,7 @@ func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool
 		TurnID: eff.TurnID, Participant: "apply", Owner: "apply:" + eff.TurnID,
 	})
 	cancel()
+	e.noteMCPContainment(eff.Server, reply)
 	if e.crashAt(EffectCrashAfterSend) {
 		return false, errEffectCrash
 	}
@@ -425,6 +435,11 @@ func (e *Engine) skipEffect(effectID, rule string) error {
 // of credentials, whatever its size: the tools' result bound does not apply.
 func (e *Engine) effectOutcome(reply mcp.CallReply) (string, []byte) {
 	bound := e.mcpMaxMessageBytes()
+	// An effect in flight on an instance not confirmed gone is uncertain
+	// whatever the reply was: the server may still be running.
+	if errors.Is(reply.Err, mcp.ErrContainmentUnverified) || errors.Is(reply.CancelErr, mcp.ErrContainmentUnverified) {
+		return journal.EffectUncertain, nil
+	}
 	// The apply-time listing has found a usable token; one that becomes
 	// unusable before the send, or a reply that the token lacks a scope, is
 	// known to the engine and is not uncertain. The effect has been
