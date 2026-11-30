@@ -338,6 +338,9 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		if v := e.mcpPresendCheck(t, cfg, canon); !v.Allowed {
 			return e.mcpToolError(call, mcpErrRefused, "the call was refused by the %s check: %s", v.Rule, v.Reason)
 		}
+		if reason, closed := e.mcpLocalGate(cfg); closed {
+			return e.mcpToolError(call, mcpErrNotSent, "the call was not sent: %s:%s", execOffGateClosed, reason)
+		}
 		if e.mcp.Preflight != nil {
 			if err := e.mcp.Preflight(ctx, req); err != nil {
 				return e.mcpToolError(call, mcpErrRefused, "the call was refused: %v", err)
@@ -401,6 +404,7 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		}
 		sctx, scancel := context.WithTimeout(ctx, timeout)
 		reply := e.mcp.Call(sctx, req)
+		e.noteMCPContainment(en.Server, reply)
 		timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		scancel()
 		return e.mcpFinish(t, ctx, call, en.Server, rec.ID, reply, timedOut, recheck)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,6 +36,12 @@ func (b *bridgeBackend) Start(ctx context.Context, spec sandbox.Spec) (sandbox.P
 	p, err := b.Fake.Start(ctx, spec)
 	if err != nil {
 		return nil, err
+	}
+	if spec.Lock != "" {
+		// The supervisor creates its lock file and leaves it on a clean exit.
+		if err := os.WriteFile(spec.Lock, nil, 0o600); err != nil {
+			return nil, err
+		}
 	}
 	if b.srv != nil {
 		conn := b.srv.Stdio(b.t)
@@ -115,6 +122,20 @@ func TestListerListsUnderEachRevision(t *testing.T) {
 				t.Fatalf("spec = %+v", spec)
 			}
 		})
+	}
+}
+
+// A listing instance that ended cleanly leaves nothing in the temporary root,
+// its supervisor lock included.
+func TestListerEndedInstanceLeavesNoLock(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Revisions: []string{mcptest.Current}, Tools: []json.RawMessage{mcptest.NewTool("a", "d")}})
+	l, _, _, _, _ := listerFixture(t, srv, map[string]config.MCPServer{"srv": stdioServer()}, nil, nil)
+	if _, err := l.List(t.Context(), "srv", stdioServer(), mcp.ListOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	left, err := os.ReadDir(l.run.TempRoot)
+	if err != nil || len(left) != 0 {
+		t.Fatalf("temporary root holds %v (err %v)", left, err)
 	}
 }
 
