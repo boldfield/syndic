@@ -28,11 +28,13 @@ func budgetExplanation(turnID, reason string, notice *BudgetNotice, rec *wire.Bu
 		}
 		return nil
 	}
-	// The engine sets Estimated (the turn's projected total) for budget:turn
-	// and Admission (the request's need) for budget:context.
-	var admitted, estimated, noticeLimit *int64
+	// The engine sets Admission (the request's need) for budget:context. Its
+	// Estimated for budget:turn includes the refused reservation, which the
+	// record never holds, so the turn's used figure comes only from the record's
+	// Charged and the line reads the same live and after a restart.
+	var admitted, noticeLimit *int64
 	if seen {
-		admitted, estimated = notice.Admitted, notice.Estimated
+		admitted = notice.Admitted
 		if notice.Limit > 0 {
 			noticeLimit = &notice.Limit
 		}
@@ -44,7 +46,7 @@ func budgetExplanation(turnID, reason string, notice *BudgetNotice, rec *wire.Bu
 
 	switch {
 	case reason == "budget:turn":
-		used := first(estimated, charged)
+		used := first(charged)
 		limit := first(noticeLimit, recLimit)
 		s := "the turn's token budget was reached"
 		if used != nil && limit != nil {
