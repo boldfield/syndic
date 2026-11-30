@@ -146,9 +146,7 @@ func TestTypedAndPastedAtWordsAttachNothing(t *testing.T) {
 func TestPasteBeforeATokenKeepsIt(t *testing.T) {
 	a := offlineApp(t)
 	a.insertAttachment("file.txt", 12)
-	for range 1 {
-		press(a, keyOf(tea.KeyLeft))
-	}
+	press(a, keyOf(tea.KeyLeft))
 	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("@file.txt"), Paste: true})
 	if got := a.input.Value(); got != "@file.txt@file.txt" {
 		t.Fatalf("value = %q", got)
@@ -262,5 +260,41 @@ func TestSubmitSendsThePendingSet(t *testing.T) {
 	}
 	if want := `review @"my file.txt" @b.txt @"my file.txt" @typed.txt`; req.Input != want {
 		t.Errorf("input = %q, want %q", req.Input, want)
+	}
+}
+
+func TestDeletingTypedAtNextToATokenKeepsTheToken(t *testing.T) {
+	for _, typed := range []string{"@", "@@"} {
+		a := offlineApp(t)
+		typeRunes(a, typed)
+		a.insertAttachment("a.txt", 1)
+		press(a, keyOf(tea.KeyLeft))
+		press(a, keyOf(tea.KeyBackspace))
+		want := typed[1:] + "@a.txt"
+		if got := a.input.Value(); got != want {
+			t.Fatalf("%q: value = %q, want %q", typed, got, want)
+		}
+		if p := a.attached.paths(); len(p) != 1 || p[0] != "a.txt" || len(a.attached.tokens) != 1 {
+			t.Fatalf("%q: paths = %v tokens = %+v", typed, p, a.attached.tokens)
+		}
+		if !strings.Contains(a.View(), "attached: a.txt") {
+			t.Fatalf("%q: no attached line in view", typed)
+		}
+	}
+}
+
+func TestDeletingTypedAtBetweenTokensKeepsBoth(t *testing.T) {
+	a := offlineApp(t)
+	a.insertAttachment("a.txt", 1)
+	typeRunes(a, "@")
+	a.insertAttachment("b.txt", 1)
+	press(a, keyOf(tea.KeyLeft)) // over b.txt
+	press(a, keyOf(tea.KeyLeft)) // before the typed @
+	press(a, keyOf(tea.KeyDelete))
+	if got := a.input.Value(); got != "@a.txt@b.txt" {
+		t.Fatalf("value = %q", got)
+	}
+	if p := a.attached.paths(); len(p) != 2 || len(a.attached.tokens) != 2 {
+		t.Fatalf("paths = %v tokens = %+v", p, a.attached.tokens)
 	}
 }

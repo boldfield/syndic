@@ -147,6 +147,12 @@ func (s *attachments) reconcileTokens(old []rune, oldCur int, cur []rune, curOff
 	if d := len(cur) - len(old); d > 0 && oldCur <= len(old) &&
 		slices.Equal(cur[:oldCur], old[:oldCur]) && slices.Equal(cur[oldCur+d:], old[oldCur:]) {
 		p, oldEnd, curEnd = oldCur, oldCur, oldCur+d // an insert at the cursor
+	} else if k := len(old) - len(cur); k > 0 && curOff == oldCur && oldCur+k <= len(old) &&
+		slices.Equal(cur[:oldCur], old[:oldCur]) && slices.Equal(cur[oldCur:], old[oldCur+k:]) {
+		p, oldEnd, curEnd = oldCur, oldCur+k, oldCur // a delete forward from the cursor
+	} else if k > 0 && curOff == oldCur-k && curOff >= 0 &&
+		slices.Equal(cur[:curOff], old[:curOff]) && slices.Equal(cur[curOff:], old[oldCur:]) {
+		p, oldEnd, curEnd = curOff, oldCur, curOff // a delete back from the cursor
 	} else {
 		for p < len(old) && p < len(cur) && old[p] == cur[p] {
 			p++
