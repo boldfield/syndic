@@ -1,5 +1,7 @@
 package tui
 
+import "strings"
+
 // mdBlock is one block of a content, drawn in an available width.
 type mdBlock interface {
 	// draw returns the rows of the block, each at most width cells wide
@@ -25,21 +27,21 @@ type blockCtx struct {
 }
 
 // blockStarts is the addendum's order for a line no open block claims, blocks
-// 1 to 8. Entries with a nil try are named extension points for later tasks:
-// display math (2), reference definition (7) and table (8). Block 9 (indented
+// 1 to 8. An entry with a nil try is a named extension point for a later task:
+// reference definition (7). Block 9 (indented
 // code) and block 10 (paragraph) follow and cannot interrupt a paragraph, so
 // they are tried by divideBlocks itself. It is a function because the
 // containers divide their content with divideBlocks.
 func blockStarts() []blockStart {
 	return []blockStart{
 		{"fenced code", startFencedCode},
-		{"display math", nil},
+		{"display math", startDisplayMath},
 		{"block quote", startBlockQuote},
 		{"thematic break", startThematicBreak},
 		{"heading", startHeading},
 		{"list item", startListItem},
 		{"reference definition", nil},
-		{"table", nil},
+		{"table", startTable},
 	}
 }
 
@@ -336,9 +338,55 @@ func startParagraph(content [][]safeToken, i int, ctx blockCtx, starts []blockSt
 }
 
 func (b *paragraph) draw(width int) [][]styledTok {
+	return wrapInline(renderInline(joinInlineLines(b.lines), 0), width)
+}
+
+// displayMath is a block drawn as written: its delimiter lines too.
+type displayMath struct{ lines [][]safeToken }
+
+// startDisplayMath recognises a line that is "$$" alone or "\\[" alone, apart
+// from spaces at its ends, and runs to the next line that is "$$" alone or
+// "\\]" alone respectively, or to the end of the content.
+func startDisplayMath(content [][]safeToken, i int, _ blockCtx) (mdBlock, int) {
+	closer := ""
+	switch mathDelimiterLine(content[i]) {
+	case "$$":
+		closer = "$$"
+	case "\\[":
+		closer = "\\]"
+	default:
+		return nil, i
+	}
+	j := i + 1
+	for ; j < len(content); j++ {
+		if mathDelimiterLine(content[j]) == closer {
+			j++
+			break
+		}
+	}
+	return &displayMath{lines: content[i:j]}, j
+}
+
+// mathDelimiterLine is the text of a line apart from its spaces at both ends
+// when that is one of the display math delimiters, and "" otherwise.
+func mathDelimiterLine(line []safeToken) string {
+	body := trimTrailingSpaces(line)
+	body = body[countLeadingSpaces(body):]
+	var text strings.Builder
+	for _, t := range body {
+		text.WriteString(t.text)
+	}
+	switch s := text.String(); s {
+	case "$$", "\\[", "\\]":
+		return s
+	}
+	return ""
+}
+
+func (b *displayMath) draw(width int) [][]styledTok {
 	var rows [][]styledTok
 	for _, l := range b.lines {
-		rows = append(rows, wrapUnits(renderInline(l, 0), width)...)
+		rows = append(rows, wrapUnits(plainToks(l, 0), width)...)
 	}
 	return rows
 }

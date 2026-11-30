@@ -1,5 +1,6 @@
 [chat]  transcript  participants
 conversation: new (created at the first submit) · workspace /work/space
+
 › q
 ⠋ turn in progress: running, ○ auth, ⠋ rev-a, ⠋ rev-b, 99m0s
   author bash echo hi\x0a\x1b]0;pwn\x07 && exit 3 exit 3 · referee: allow
@@ -7,7 +8,6 @@ conversation: new (created at the first submit) · workspace /work/space
   author bash sleep 999 exit 137 signal 9 timed_out truncated capture incomplete
    · referee: allow
   author bash sleep 5 abandoned: turn_deadline · referee: allow
-
 
 
 
