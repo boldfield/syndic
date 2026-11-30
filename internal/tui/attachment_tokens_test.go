@@ -298,3 +298,55 @@ func TestDeletingTypedAtBetweenTokensKeepsBoth(t *testing.T) {
 		t.Fatalf("paths = %v tokens = %+v", p, a.attached.tokens)
 	}
 }
+
+func TestInPlaceRewriteOfTokenLeavesNoRemains(t *testing.T) {
+	alt := func(r rune) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: true} }
+	for name, tc := range map[string]struct {
+		setup func(a *App)
+		key   tea.KeyMsg
+		want  string
+	}{
+		"alt+u at token start": {func(a *App) {
+			typeRunes(a, "see ")
+			a.insertAttachment("my/File.txt", 1)
+			typeRunes(a, " x")
+			for range 3 { // x, the space, then the token whole
+				press(a, keyOf(tea.KeyLeft))
+			}
+		}, alt('u'), "see  x"},
+		"alt+l reaching token": {func(a *App) {
+			typeRunes(a, "SEE ")
+			a.insertAttachment("MY/File.TXT", 1)
+			press(a, keyOf(tea.KeyHome))
+			press(a, alt('l'))
+		}, alt('l'), "see "},
+		"ctrl+t at token end": {func(a *App) {
+			typeRunes(a, "x")
+			a.insertAttachment("f.txt", 1)
+		}, keyOf(tea.KeyCtrlT), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := offlineApp(t)
+			tc.setup(a)
+			press(a, tc.key)
+			got := a.input.Value()
+			if strings.Contains(got, "@") || strings.Contains(strings.ToLower(got), "txt") {
+				t.Fatalf("value = %q, want no remains of the token", got)
+			}
+			if len(a.attached.tokens) != 0 || len(a.attached.paths()) != 0 {
+				t.Fatalf("tokens = %v paths = %v, want none", a.attached.tokens, a.attached.paths())
+			}
+		})
+	}
+}
+
+func TestWordTransformBesideTokenKeepsIt(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "see ")
+	a.insertAttachment("file.txt", 1)
+	press(a, keyOf(tea.KeyHome))
+	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}, Alt: true})
+	if got := a.input.Value(); got != "SEE @file.txt" || !slices.Equal(a.attached.paths(), []string{"file.txt"}) {
+		t.Fatalf("value = %q paths = %v", got, a.attached.paths())
+	}
+}

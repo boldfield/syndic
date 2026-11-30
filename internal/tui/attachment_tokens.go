@@ -179,6 +179,13 @@ func (s *attachments) reconcileTokens(old []rune, oldCur int, cur []rune, curOff
 			for i := max(t.start, oldEnd); i < t.end; i++ {
 				drop[i+shift] = true
 			}
+			if oldEnd > p && curEnd > p {
+				// A rewrite in place (case change, transpose): what it wrote
+				// over the token is the token's remains, not new text.
+				for i := p; i < curEnd; i++ {
+					drop[i] = true
+				}
+			}
 		}
 	}
 	out := make([]rune, 0, len(cur))
