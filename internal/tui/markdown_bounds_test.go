@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"math"
 	"runtime"
 	"runtime/debug"
@@ -168,5 +169,38 @@ func TestMarkdownInlineBounds(t *testing.T) {
 	t.Run("the same fixtures across lines", func(t *testing.T) {
 		checkLinearTime(t, "unclosed ~~ on lines", false, repeated("~~a\n"))
 		checkLinearTime(t, "unclosed \\( on lines", false, repeated("\\(a\n"))
+	})
+}
+
+func TestMarkdownLinkBounds(t *testing.T) {
+	t.Run("100,000 [x] with no definitions", func(t *testing.T) {
+		checkLinearTime(t, "[x] undefined", false, func(n int) string { return strings.Repeat("[x]", n/3) })
+	})
+	t.Run("2,000 definitions and 2,000 uses, the first 1,000 resolving", func(t *testing.T) {
+		// m definitions, then m uses of the same labels, in about 16m bytes
+		of := func(m int) string {
+			var b strings.Builder
+			for i := 0; i < m; i++ {
+				fmt.Fprintf(&b, "[d%d]: u\n", i)
+			}
+			b.WriteString("\n")
+			for i := 0; i < m; i++ {
+				fmt.Fprintf(&b, "[d%d] ", i)
+			}
+			return b.String()
+		}
+		out := RenderMarkdown(of(2000), 80, false)
+		if resolved := strings.Count(out, "\x1b[4mu\x1b[0m"); resolved != 1000 || !strings.Contains(out, " [d1999]") {
+			t.Fatalf("%d labels resolve, want the first 1,000 and no other", resolved)
+		}
+		checkLinearTime(t, "definitions and uses", false, func(n int) string { return of(n / 16) })
+	})
+	t.Run("unfinished links", func(t *testing.T) {
+		checkLinearTime(t, "[a](", false, func(n int) string { return strings.Repeat("[a](", n/4) })
+		checkLinearTime(t, "[a](b (", false, func(n int) string { return strings.Repeat(`[a](b (`, n/7) })
+		checkLinearTime(t, "[a][", false, func(n int) string { return strings.Repeat("[a][", n/4) })
+	})
+	t.Run("unclosed <", func(t *testing.T) {
+		checkLinearTime(t, "<a:", false, func(n int) string { return strings.Repeat("<a:b", n/4) })
 	})
 }
