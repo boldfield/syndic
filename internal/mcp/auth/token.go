@@ -161,17 +161,22 @@ func (s *TokenSource) Header(ctx context.Context) (string, error) {
 
 // header is Header; checkMeta says whether to read the server's metadata first.
 func (s *TokenSource) header(ctx context.Context, checkMeta bool) (string, error) {
+	// The metadata is read before the credential's lock is taken, so a slow
+	// server delays only its own listing or call.
+	if checkMeta {
+		if _, _, err := s.load(); err != nil {
+			return "", err
+		}
+		if err := s.checkIssuer(ctx); err != nil {
+			return "", err
+		}
+	}
 	mu := lockFor(s.key)
 	mu.Lock()
 	defer mu.Unlock()
 	rec, _, err := s.load()
 	if err != nil {
 		return "", err
-	}
-	if checkMeta {
-		if err := s.checkIssuer(ctx, rec); err != nil {
-			return "", err
-		}
 	}
 	if s.expired(rec) {
 		// The store's credential lock spans processes, so a daemon and a
@@ -228,8 +233,9 @@ func (s *TokenSource) load() (*Tokens, string, error) {
 
 // checkIssuer reads the server's protected-resource metadata, sending no
 // credential, and refuses the stored tokens and registration when it now
-// names another issuer than the one recorded.
-func (s *TokenSource) checkIssuer(ctx context.Context, t *Tokens) error {
+// names another issuer than the one recorded: the issuer of s.ref, which
+// load checks the stored tokens against.
+func (s *TokenSource) checkIssuer(ctx context.Context) error {
 	prm, err := s.d.protectedResource(ctx)
 	if err != nil {
 		return err
@@ -237,7 +243,7 @@ func (s *TokenSource) checkIssuer(ctx context.Context, t *Tokens) error {
 	if prm.Resource != s.d.server.String() {
 		return unusable("the server's metadata no longer names its URL as the resource")
 	}
-	if len(prm.AuthorizationServers) == 0 || prm.AuthorizationServers[0] != t.Issuer {
+	if len(prm.AuthorizationServers) == 0 || prm.AuthorizationServers[0] != s.ref.Issuer {
 		return unusable("the server's metadata now names another issuer than the one recorded")
 	}
 	return nil

@@ -259,11 +259,7 @@ func listServer(ctx context.Context, t *mcpTarget) (*mcp.Listing, error) {
 		}
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		logins, err := client.OpenLoginStore(t.secretsDir)
-		if err != nil {
-			return nil, err
-		}
-		l := &client.RemoteLister{Secrets: t.secrets, Tokens: client.LoginTokens(logins, nil)}
+		l := &client.RemoteLister{Secrets: t.secrets, Tokens: client.LoginTokens(client.NewLoginStore(t.secretsDir), nil)}
 		got, err := l.List(ctx, t.name, t.srv, t.opts)
 		return got.Listing, err
 	case "stdio":

@@ -175,13 +175,11 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 		return 1
 	}
 	mcpDeps := &localDeps{Exec: execOpts, Store: store, RosterPath: rosterAbs, StateDir: paths.Dir}
-	// A store that cannot be read leaves every remote server listed without
-	// a login; one that holds a login it needs then refuses the listing.
-	logins, err := client.OpenLoginStore(absPath(*secretsDir))
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "warning: mcp logins are not used: %v\n", err)
-		logins = nil
-	}
+	// The login store is opened on the first listing that finds its file, so
+	// a login completed while the daemon runs is used by the next run; a
+	// store that cannot be read refuses the listing of a server that may
+	// need a login.
+	logins := client.NewLoginStore(absPath(*secretsDir))
 	eng, err := engine.New(engine.Options{
 		Exec:          execOpts,
 		Store:         store,

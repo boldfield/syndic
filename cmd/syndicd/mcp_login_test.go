@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -181,11 +182,7 @@ func TestDaemonListingUsesTheStoredLogin(t *testing.T) {
 	l := newLoginServer(t)
 	dir := t.TempDir()
 	store := l.login(t, dir)
-	logins, err := client.OpenLoginStore(dir)
-	if err != nil || logins == nil {
-		t.Fatalf("open login store: %v", err)
-	}
-	opts := newMCPOptions(noSecrets{}, logins, nil)
+	opts := newMCPOptions(noSecrets{}, client.NewLoginStore(dir), nil)
 	got, err := opts.List(context.Background(), "docs", l.cfg(), mcp.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -221,13 +218,14 @@ func TestDaemonListingUsesTheStoredLogin(t *testing.T) {
 // access token.
 func TestDaemonListingRefreshesAnExpiredToken(t *testing.T) {
 	l := newLoginServer(t)
-	store := l.login(t, t.TempDir())
+	dir := t.TempDir()
+	store := l.login(t, dir)
 	l.expire(t, store)
 	before := l.stored(t, store)
 	var atFirstRequest *auth.Tokens
 	first := sync.Once{}
 	l.onBearer = func() { first.Do(func() { atFirstRequest = l.stored(t, store) }) }
-	opts := newMCPOptions(noSecrets{}, store, nil)
+	opts := newMCPOptions(noSecrets{}, client.NewLoginStore(dir), nil)
 	if _, err := opts.List(context.Background(), "docs", l.cfg(), mcp.ListOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -263,11 +261,12 @@ func TestDaemonListingWithAnUnusableLogin(t *testing.T) {
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
 			l := newLoginServer(t)
-			store := l.login(t, t.TempDir())
+			dir := t.TempDir()
+			store := l.login(t, dir)
 			l.expire(t, store)
 			opened := l.openedLogins()
 			change(l)
-			opts := newMCPOptions(noSecrets{}, store, nil)
+			opts := newMCPOptions(noSecrets{}, client.NewLoginStore(dir), nil)
 			_, err := opts.List(context.Background(), "docs", l.cfg(), mcp.ListOptions{})
 			if !errors.Is(err, auth.ErrLoginUnusable) {
 				t.Fatalf("err = %v, want an unusable login", err)
@@ -286,8 +285,9 @@ func TestDaemonListingWithAnUnusableLogin(t *testing.T) {
 func TestDaemonListingWithoutALoginSendsNoToken(t *testing.T) {
 	l := newLoginServer(t)
 	other := newLoginServer(t)
-	store := other.login(t, t.TempDir())
-	opts := newMCPOptions(noSecrets{}, store, nil)
+	dir := t.TempDir()
+	other.login(t, dir)
+	opts := newMCPOptions(noSecrets{}, client.NewLoginStore(dir), nil)
 	if _, err := opts.List(context.Background(), "docs", l.cfg(), mcp.ListOptions{}); err == nil {
 		t.Fatal("an unauthorized listing succeeded")
 	}
@@ -298,7 +298,41 @@ func TestDaemonListingWithoutALoginSendsNoToken(t *testing.T) {
 			t.Fatalf("another server's token was sent: %q", h)
 		}
 	}
-	if logins, err := client.OpenLoginStore(t.TempDir()); err != nil || logins != nil {
+	empty := t.TempDir()
+	if logins, err := client.NewLoginStore(empty).Store(); err != nil || logins != nil {
 		t.Fatalf("an empty directory gave a store: %v, %v", logins, err)
+	}
+	if entries, _ := os.ReadDir(empty); len(entries) != 0 {
+		t.Fatalf("looking up a login created %d files", len(entries))
+	}
+}
+
+// A daemon started before any login exists, even before the store file
+// does, uses a login completed afterwards on its next listing.
+func TestDaemonListingUsesALoginCompletedAfterStart(t *testing.T) {
+	l := newLoginServer(t)
+	dir := t.TempDir()
+	opts := newMCPOptions(noSecrets{}, client.NewLoginStore(dir), nil)
+	if _, err := opts.List(context.Background(), "docs", l.cfg(), mcp.ListOptions{}); err == nil {
+		t.Fatal("a listing with no login succeeded")
+	}
+	store := l.login(t, dir)
+	got, err := opts.List(context.Background(), "docs", l.cfg(), mcp.ListOptions{})
+	if err != nil {
+		t.Fatalf("listing after the login: %v", err)
+	}
+	if len(got.Listing.Tools) != 1 {
+		t.Fatalf("listing = %+v", got.Listing)
+	}
+	want := "Bearer " + l.stored(t, store).AccessToken
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.bearers) == 0 {
+		t.Fatal("the server received no request with the token")
+	}
+	for _, h := range l.bearers {
+		if h != want {
+			t.Fatalf("server received %q, want the stored token", h)
+		}
 	}
 }

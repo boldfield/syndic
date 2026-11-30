@@ -18,7 +18,6 @@ import (
 	"github.com/boldfield/syndic/internal/mcp/client"
 	"github.com/boldfield/syndic/internal/mcp/local"
 	"github.com/boldfield/syndic/internal/sandbox"
-	"github.com/boldfield/syndic/internal/secretstore"
 )
 
 // localDeps is what the local lister needs that exists only once the engine
@@ -40,13 +39,13 @@ type localDeps struct {
 }
 
 // newMCPOptions builds the engine's MCP seam from the secret resolver and the
-// secret store holding the operator's logins, nil when there is none; a
-// remote server with a stored login is listed with its token. The
+// store of the operator's logins, nil when there is none; a remote server
+// with a stored login is listed with its token. The
 // revision detected for each HTTP server is kept for the run (v9 delta,
 // section 3, "Choosing the revision"). A local server is listed through a
 // listing instance; with no deps, or a roster that cannot be read, it stays
 // unoffered.
-func newMCPOptions(secrets config.SecretResolver, logins *secretstore.Store, deps *localDeps) engine.MCPOptions {
+func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, deps *localDeps) engine.MCPOptions {
 	remote := &client.RemoteLister{Secrets: secrets, Tokens: client.LoginTokens(logins, nil)}
 	loc := &localLister{secrets: secrets, deps: deps}
 	return engine.MCPOptions{
