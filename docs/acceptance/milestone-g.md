@@ -13,13 +13,10 @@ tests owned by this task are in `internal/acceptance/v8_deliberate_test.go`.
 
 ## Not yet run
 
-Two clauses of the "Tools" paragraph name `exec` and MCP. They belong to the
-later tasks that deliver those tools in deliberate mode (v7's and v9's
-milestones), and they are not run here:
+One clause of the "Tools" paragraph names MCP. It belongs to the later task
+that delivers MCP tools in deliberate mode (v9's milestone), and it is not run
+here:
 
-- with `exec` in `reviewer_tools`, a proposer's command runs in its own
-  scratch copy under v7's reviewer rules, and with it only in `tools` no
-  proposer is offered it; and
 - an MCP `effect` staged in integration is in the candidate and is sent only on
   apply, and an MCP result in integration reaches every required reviewer
   verbatim (the "command's output and an MCP result" part of the integrator
@@ -89,12 +86,12 @@ milestones), and they are not run here:
 |---|---|
 | a proposer's and a critic's requests carry the definitions of `reviewer_tools` and never a write or `effect` tool; only the integrator's requests carry `tools` | `engine.TestDeliberateToolsByPhase`, `engine.TestIntegratorReviewerSetOffersNoEffectTool`, `engine.TestDeliberateProjectionCarriesPhaseTools` |
 | a tool result from the proposal or critique phase appears in no other participant's request and not in that participant's own later requests | `engine.TestDeliberateProposalAndCritiqueResultsStayPrivate` |
-| the integrator's tool results reach every required reviewer verbatim and changing one changes the candidate hash (the command and MCP results are not yet run) | `engine.TestDeliberateIntegratorResultBindsCandidate` |
+| the integrator's tool results reach every required reviewer verbatim and changing one changes the candidate hash (the MCP result is not yet run) | `engine.TestDeliberateIntegratorResultBindsCandidate` |
 | a result cited by a final-review block is in the integrator's revision request after that block | `engine.TestDeliberateCitedReviewResultReachesRevision` |
 | a final-review block citing a result from an earlier phase is refused as v5 refuses a citation it cannot resolve | `engine.TestDeliberateCitationOfEarlierPhaseRefused`, `engine.TestDeliberateCitationOfEarlierRoundRefused` |
 | a participant that reaches `tools.max_reviewer_calls` in its proposal has the full bound again in its critique; a reviewer that reaches it in the first review has it again in the first revision's review | `engine.TestDeliberateReviewerBoundResetsPerPhaseAndRound` |
 | a per-turn bound reached in the proposal phase is still reached in the critique phase | `engine.TestDeliberatePerTurnBoundHoldsAcrossPhases` |
-| with `exec` in `reviewer_tools` a proposer's command runs in its own scratch copy; with it only in `tools` no proposer is offered it | not yet run: owned by the `exec` task |
+| with `exec` in `reviewer_tools` a proposer's command runs in its own scratch copy; with it only in `tools` no proposer is offered it | `engine.TestDeliberateExecReviewerTools`, `engine.TestDeliberateExecOnlyInTools` |
 | an MCP `effect` staged in integration is in the candidate and is sent only on apply | not yet run: owned by the MCP task |
 | two proposers reading one path are served the same bytes | `engine.TestDeliberateProposersServedSameBytes` |
 | a deliberate preset granting `read` with a participant outside the egress destinations is refused at load | `config.TestDeliberateFileEgress`, `config.TestDeliberateWebWithFile` |
