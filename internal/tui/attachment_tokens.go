@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"sort"
 	"strings"
 )
 
@@ -9,56 +10,82 @@ type AttachmentToken struct {
 	Path string
 }
 
-// PendingAttachments tracks the files the next submit will attach, indexed by path.
+// TokenPos represents the position of a token in the input text.
+type TokenPos struct {
+	Start int    // start rune index
+	End   int    // end rune index (exclusive)
+	Path  string // the attachment path
+}
+
+// PendingAttachments tracks the files the next submit will attach, with reference counts
+// for duplicate tokens. Each token insertion increments the ref count; deletion decrements it.
+// A path remains in the set only while its ref count > 0.
 type PendingAttachments struct {
-	paths map[string]bool // map of path -> true for each attached path
+	refs map[string]int // map of path -> token reference count
 }
 
 // NewPendingAttachments creates a new empty pending attachment set.
 func NewPendingAttachments() *PendingAttachments {
-	return &PendingAttachments{paths: make(map[string]bool)}
+	return &PendingAttachments{refs: make(map[string]int)}
 }
 
-// Add adds a path to the pending attachment set.
+// Add increments the reference count for a path, adding it to the set if new.
 func (pa *PendingAttachments) Add(path string) {
-	pa.paths[path] = true
+	if pa.refs == nil {
+		pa.refs = make(map[string]int)
+	}
+	pa.refs[path]++
 }
 
-// Remove removes a path from the pending attachment set.
+// Remove decrements the reference count for a path, removing it from the set when it reaches 0.
 func (pa *PendingAttachments) Remove(path string) {
-	delete(pa.paths, path)
+	if pa.refs == nil || pa.refs[path] <= 1 {
+		delete(pa.refs, path)
+	} else {
+		pa.refs[path]--
+	}
 }
 
-// Paths returns a sorted list of all pending attachment paths.
+// Paths returns a sorted list of all pending attachment paths (one per unique path, regardless of ref count).
 func (pa *PendingAttachments) Paths() []string {
+	if pa.refs == nil {
+		return nil
+	}
 	var result []string
-	for path := range pa.paths {
+	for path := range pa.refs {
 		result = append(result, path)
 	}
-	// Sort for deterministic output and consistent display order
-	for i := 0; i < len(result); i++ {
-		for j := i + 1; j < len(result); j++ {
-			if result[j] < result[i] {
-				result[i], result[j] = result[j], result[i]
-			}
-		}
-	}
+	sort.Strings(result)
 	return result
 }
 
-// Count returns the number of unique pending attachments.
+// Count returns the number of unique pending attachment paths.
 func (pa *PendingAttachments) Count() int {
-	return len(pa.paths)
+	if pa.refs == nil {
+		return 0
+	}
+	return len(pa.refs)
+}
+
+// RefCount returns the reference count (number of tokens) for a path.
+func (pa *PendingAttachments) RefCount(path string) int {
+	if pa.refs == nil {
+		return 0
+	}
+	return pa.refs[path]
 }
 
 // Has checks if a path is in the pending attachment set.
 func (pa *PendingAttachments) Has(path string) bool {
-	return pa.paths[path]
+	if pa.refs == nil {
+		return false
+	}
+	return pa.refs[path] > 0
 }
 
 // Clear removes all pending attachments.
 func (pa *PendingAttachments) Clear() {
-	pa.paths = make(map[string]bool)
+	pa.refs = make(map[string]int)
 }
 
 // SerializeToken converts a path to its attachment token text representation.
@@ -122,62 +149,4 @@ func UnquoteTokenPath(quoted string) (string, bool) {
 		result.WriteByte(quoted[i])
 	}
 	return result.String(), true
-}
-
-// ExtractTokenPaths extracts all attachment token paths from input text.
-// A token is recognized as @path (simple) or @"..." (quoted).
-// Only tokens that were added to pending are considered real attachments;
-// typed @ words are plain text and ignored.
-func ExtractTokenPaths(text string, pending *PendingAttachments) []string {
-	var paths []string
-	seen := make(map[string]bool)
-
-	runes := []rune(text)
-	for i := 0; i < len(runes); i++ {
-		if runes[i] == '@' && i+1 < len(runes) {
-			// Check for quoted token @"..."
-			if runes[i+1] == '"' {
-				j := i + 2
-				escaped := false
-				for j < len(runes) {
-					if escaped {
-						escaped = false
-						j++
-						continue
-					}
-					if runes[j] == '\\' {
-						escaped = true
-						j++
-						continue
-					}
-					if runes[j] == '"' {
-						quoted := string(runes[i+1 : j+1])
-						if path, ok := UnquoteTokenPath(quoted); ok && pending.Has(path) && !seen[path] {
-							paths = append(paths, path)
-							seen[path] = true
-						}
-						i = j
-						break
-					}
-					j++
-				}
-			} else {
-				// Check for simple token @path
-				j := i + 1
-				for j < len(runes) && isSimpleChar(runes[j]) {
-					j++
-				}
-				if j > i+1 {
-					path := string(runes[i+1 : j])
-					if pending.Has(path) && !seen[path] {
-						paths = append(paths, path)
-						seen[path] = true
-					}
-					i = j - 1
-				}
-			}
-		}
-	}
-
-	return paths
 }

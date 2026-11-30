@@ -117,7 +117,7 @@ func TestPendingAttachments(t *testing.T) {
 		}
 	})
 
-	t.Run("count", func(t *testing.T) {
+	t.Run("count and ref count", func(t *testing.T) {
 		pa := NewPendingAttachments()
 		if pa.Count() != 0 {
 			t.Error("Count should be 0 for new attachment set")
@@ -126,6 +126,9 @@ func TestPendingAttachments(t *testing.T) {
 		if pa.Count() != 1 {
 			t.Error("Count should be 1 after one Add")
 		}
+		if pa.RefCount("file1.txt") != 1 {
+			t.Error("RefCount should be 1 after one Add")
+		}
 		pa.Add("file2.txt")
 		if pa.Count() != 2 {
 			t.Error("Count should be 2 after two Adds")
@@ -133,6 +136,9 @@ func TestPendingAttachments(t *testing.T) {
 		pa.Add("file1.txt")
 		if pa.Count() != 2 {
 			t.Error("Count should be 2 after adding duplicate")
+		}
+		if pa.RefCount("file1.txt") != 2 {
+			t.Error("RefCount should be 2 after adding duplicate")
 		}
 	})
 
@@ -145,97 +151,24 @@ func TestPendingAttachments(t *testing.T) {
 			t.Error("Count should be 0 after Clear")
 		}
 	})
-}
 
-func TestExtractTokenPaths(t *testing.T) {
-	tests := []struct {
-		name     string
-		text     string
-		pending  *PendingAttachments
-		expected []string
-	}{
-		{
-			name: "single simple token",
-			text: "Here is @file.txt",
-			pending: func() *PendingAttachments {
-				pa := NewPendingAttachments()
-				pa.Add("file.txt")
-				return pa
-			}(),
-			expected: []string{"file.txt"},
-		},
-		{
-			name: "multiple tokens",
-			text: "Files: @file1.txt and @file2.txt",
-			pending: func() *PendingAttachments {
-				pa := NewPendingAttachments()
-				pa.Add("file1.txt")
-				pa.Add("file2.txt")
-				return pa
-			}(),
-			expected: []string{"file1.txt", "file2.txt"},
-		},
-		{
-			name: "quoted token with space",
-			text: `Attachment: @"my file.txt"`,
-			pending: func() *PendingAttachments {
-				pa := NewPendingAttachments()
-				pa.Add("my file.txt")
-				return pa
-			}(),
-			expected: []string{"my file.txt"},
-		},
-		{
-			name: "typed @ word not in pending",
-			text: "Some @notadded file.txt",
-			pending: func() *PendingAttachments {
-				pa := NewPendingAttachments()
-				pa.Add("file.txt")
-				return pa
-			}(),
-			expected: []string{},
-		},
-		{
-			name: "duplicate tokens",
-			text: "@file.txt some text @file.txt",
-			pending: func() *PendingAttachments {
-				pa := NewPendingAttachments()
-				pa.Add("file.txt")
-				return pa
-			}(),
-			expected: []string{"file.txt"},
-		},
-		{
-			name: "empty text",
-			text: "",
-			pending: func() *PendingAttachments {
-				return NewPendingAttachments()
-			}(),
-			expected: []string{},
-		},
-		{
-			name: "quoted token with escaped quotes",
-			text: `Attachment: @"file\"with\"quotes.txt"`,
-			pending: func() *PendingAttachments {
-				pa := NewPendingAttachments()
-				pa.Add(`file"with"quotes.txt`)
-				return pa
-			}(),
-			expected: []string{`file"with"quotes.txt`},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := ExtractTokenPaths(tt.text, tt.pending)
-			if len(got) != len(tt.expected) {
-				t.Fatalf("ExtractTokenPaths length mismatch: got %v, want %v", got, tt.expected)
-			}
-			for i, p := range got {
-				if p != tt.expected[i] {
-					t.Errorf("ExtractTokenPaths[%d] = %q, want %q", i, p, tt.expected[i])
-				}
-			}
-		})
-	}
+	t.Run("duplicate remove", func(t *testing.T) {
+		pa := NewPendingAttachments()
+		pa.Add("file.txt")
+		pa.Add("file.txt")
+		if pa.RefCount("file.txt") != 2 {
+			t.Errorf("RefCount should be 2 after two Adds, got %d", pa.RefCount("file.txt"))
+		}
+		pa.Remove("file.txt")
+		if pa.RefCount("file.txt") != 1 {
+			t.Errorf("RefCount should be 1 after first Remove, got %d", pa.RefCount("file.txt"))
+		}
+		if !pa.Has("file.txt") {
+			t.Error("Has should return true while ref count > 0")
+		}
+		pa.Remove("file.txt")
+		if pa.Has("file.txt") {
+			t.Error("Has should return false after last Remove")
+		}
+	})
 }
