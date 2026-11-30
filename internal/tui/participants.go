@@ -200,6 +200,7 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 		head = append(head, "web + file content: allowed for "+strings.Join(exposed, ", ")+"; pre-send checks + referee")
 	}
 	head = append(head, execLines(s, width)...)
+	head = append(head, deliberateLines(s)...)
 	// The chat's banner strip folds past maxBannerLines into "+<n> more";
 	// this tab lists every banner that applies.
 	if all := renderBanners(s); len(all) > maxBannerLines {
@@ -551,6 +552,38 @@ func probeSubjectLines(s State, now time.Time) []string {
 		}
 		if subj.RetryCommand != "" {
 			lines = append(lines, "    retry: "+plain(subj.RetryCommand))
+		}
+	}
+	return lines
+}
+
+// deliberateLines describes each deliberate preset: the one-reviewer words
+// when they apply, each participant's part, `critic without a vote` for a
+// proposer that is not a required reviewer, and the open turn's projection
+// per phase.
+func deliberateLines(s State) []string {
+	if s.Status == nil {
+		return nil
+	}
+	var lines []string
+	for _, dp := range s.Status.Deliberate {
+		head := "deliberate preset " + plain(dp.Preset)
+		if dp.OneNonAuthorReviewer {
+			head += ": " + oneNonAuthorReviewer
+		}
+		lines = append(lines, head)
+		for _, p := range dp.Parts {
+			parts := make([]string, len(p.Parts))
+			for i, part := range p.Parts {
+				parts[i] = strings.ReplaceAll(part, "_", " ")
+			}
+			if slices.Contains(dp.CriticsWithoutVote, p.Participant) {
+				parts = append(parts, "critic without a vote")
+			}
+			lines = append(lines, fmt.Sprintf("  %s: %s", plain(p.Participant), strings.Join(parts, ", ")))
+		}
+		for _, ph := range dp.Phases {
+			lines = append(lines, fmt.Sprintf("  %s %s: ~%d tokens in, up to %d out", plain(ph.Phase), plain(ph.Participant), ph.EstimatedTokens, ph.MaxOutputTokens))
 		}
 	}
 	return lines

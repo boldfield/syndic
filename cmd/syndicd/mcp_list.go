@@ -38,13 +38,15 @@ type localDeps struct {
 	SelfTest func(ctx context.Context, b sandbox.Backend, cfg sandbox.ServerSelfTestConfig) sandbox.SelfTestResult
 }
 
-// newMCPOptions builds the engine's MCP seam from the secret resolver. The
+// newMCPOptions builds the engine's MCP seam from the secret resolver and the
+// store of the operator's logins, nil when there is none; a remote server
+// with a stored login is listed with its token. The
 // revision detected for each HTTP server is kept for the run (v9 delta,
 // section 3, "Choosing the revision"). A local server is listed through a
 // listing instance; with no deps, or a roster that cannot be read, it stays
 // unoffered.
-func newMCPOptions(secrets config.SecretResolver, deps *localDeps) engine.MCPOptions {
-	remote := &client.RemoteLister{Secrets: secrets}
+func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, deps *localDeps) engine.MCPOptions {
+	remote := &client.RemoteLister{Secrets: secrets, Tokens: client.LoginTokens(logins, nil)}
 	loc := &localLister{secrets: secrets, deps: deps}
 	return engine.MCPOptions{
 		Prepare: loc.prepare,

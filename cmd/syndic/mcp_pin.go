@@ -39,6 +39,8 @@ type mcpTarget struct {
 	opts    mcp.ListOptions
 	pinPath string
 	secrets config.SecretResolver
+	// secretsDir holds the secret store `syndic mcp login` writes.
+	secretsDir string
 }
 
 // loadMCPTarget loads and validates the roster and finds the named server.
@@ -68,6 +70,8 @@ func loadMCPTarget(rosterFlag, secretsFlag, name string) (*mcpTarget, int) {
 		roster:  r,
 		pinPath: filepath.Join(filepath.Dir(rosterPath), mcp.PinFileName),
 		secrets: config.NewEnvFileResolver(resolveSecretsDir(secretsFlag)),
+
+		secretsDir: resolveSecretsDir(secretsFlag),
 	}
 	if r.MCP.MaxTools != nil {
 		t.opts.MaxTools = *r.MCP.MaxTools
@@ -255,7 +259,8 @@ func listServer(ctx context.Context, t *mcpTarget) (*mcp.Listing, error) {
 		}
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		got, err := (&client.RemoteLister{Secrets: t.secrets}).List(ctx, t.name, t.srv, t.opts)
+		l := &client.RemoteLister{Secrets: t.secrets, Tokens: client.LoginTokens(client.NewLoginStore(t.secretsDir), nil)}
+		got, err := l.List(ctx, t.name, t.srv, t.opts)
 		return got.Listing, err
 	case "stdio":
 		return listLocalServer(ctx, t)
