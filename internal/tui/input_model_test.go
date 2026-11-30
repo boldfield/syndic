@@ -11,7 +11,7 @@ func TestInsertToken(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	// Test inserting a simple token
 	im.InsertToken("file.txt")
@@ -46,7 +46,7 @@ func TestDuplicateTokens(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	// Insert same token twice
 	im.InsertToken("file.txt")
@@ -67,7 +67,7 @@ func TestKeyDrivenCursorSkipsToken(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	im.InsertToken("file.txt")
 	ta.SetCursor(0)
@@ -95,10 +95,10 @@ func TestKeyDrivenBackspaceDeletesWholeToken(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	im.InsertToken("file.txt")
-	(&im.textarea).SetCursor(len(im.textarea.Value()))
+	im.textarea.SetCursor(len(im.textarea.Value()))
 
 	// Backspace should delete the whole token
 	im.Update(tea.KeyMsg{Type: tea.KeyBackspace})
@@ -115,10 +115,10 @@ func TestKeyDrivenDeleteDeletesWholeToken(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	im.InsertToken("file.txt")
-	(&im.textarea).SetCursor(0)
+	im.textarea.SetCursor(0)
 
 	// Delete at start of token should delete the whole token
 	im.Update(tea.KeyMsg{Type: tea.KeyDelete})
@@ -135,11 +135,11 @@ func TestKeyDrivenDuplicateTokenLifecycle(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	// Insert two copies of the same token
 	im.InsertToken("file.txt")
-	(&im.textarea).SetCursor(len(im.textarea.Value()))
+	im.textarea.SetCursor(len(im.textarea.Value()))
 	im.InsertToken("file.txt")
 
 	if pending.RefCount("file.txt") != 2 {
@@ -147,14 +147,14 @@ func TestKeyDrivenDuplicateTokenLifecycle(t *testing.T) {
 	}
 
 	// Delete first token - refcount should be 1
-	(&im.textarea).SetCursor(0)
+	im.textarea.SetCursor(0)
 	im.Update(tea.KeyMsg{Type: tea.KeyDelete})
 	if pending.RefCount("file.txt") != 1 {
 		t.Errorf("After deleting first token, RefCount should be 1, got %d", pending.RefCount("file.txt"))
 	}
 
 	// Delete second token - file should be removed
-	(&im.textarea).SetCursor(0)
+	im.textarea.SetCursor(0)
 	im.Update(tea.KeyMsg{Type: tea.KeyDelete})
 	if pending.Has("file.txt") {
 		t.Error("After deleting last token, file.txt should be removed from pending")
@@ -165,7 +165,7 @@ func TestKeyDrivenTypedAtTextNoAttach(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	// Type @ character followed by text
 	im.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'@'}})
@@ -186,7 +186,7 @@ func TestKeyDrivenQuotedPathRoundTrip(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	// Insert a path with space (gets quoted)
 	path := "my file.txt"
@@ -212,7 +212,7 @@ func TestKeyDrivenMixedContent(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	// Insert token, then type text, then insert another token
 	im.InsertToken("file1.txt")
@@ -220,7 +220,7 @@ func TestKeyDrivenMixedContent(t *testing.T) {
 	im.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
 	im.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
 	im.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
-	(&im.textarea).SetCursor(len(im.textarea.Value()))
+	im.textarea.SetCursor(len(im.textarea.Value()))
 	im.InsertToken("file2.txt")
 
 	value := im.textarea.Value()
@@ -239,12 +239,12 @@ func TestReconcileTokens(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	// Insert tokens properly first
 	im.InsertToken("file.txt")
-	(&im.textarea).SetValue(im.textarea.Value() + " some text ")
-	(&im.textarea).SetCursor(len(im.textarea.Value()))
+	im.textarea.SetValue(im.textarea.Value() + " some text ")
+	im.textarea.SetCursor(len(im.textarea.Value()))
 	im.InsertToken("file2.txt")
 
 	// Verify tokens are set up
@@ -281,7 +281,7 @@ func TestTypedAtSignNoAttach(t *testing.T) {
 	ta := textarea.New()
 	ta.Focus()
 	pending := NewPendingAttachments()
-	im := NewInputModel(ta, pending)
+	im := NewInputModel(&ta, pending)
 
 	// Set typed text with @ symbol
 	im.textarea.SetValue("Check @somewordthatwasneverchosen in the text")

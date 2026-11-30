@@ -200,7 +200,6 @@ func NewApp(ctx context.Context, socketPath string, opts ...Option) *App {
 		cancel:                 cancel,
 		socket:                 socketPath,
 		input:                  input,
-		inputModel:             NewInputModel(input, pendingAttachments),
 		chatFollow:             NewFollow(),
 		tFollow:                NewFollow(),
 		width:                  80,
@@ -223,6 +222,7 @@ func NewApp(ctx context.Context, socketPath string, opts ...Option) *App {
 		isFirstConnect:         true,
 		emitBell:               func() { _, _ = fmt.Fprint(os.Stdout, "\x07") },
 	}
+	a.inputModel = NewInputModel(&a.input, a.pendingAttachments)
 	a.state.ConnState = ConnStateConnecting
 	for _, o := range opts {
 		o(a)
@@ -916,7 +916,6 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 // stays scrolled out of sight.
 func (a *App) updateInput(msg tea.Msg) tea.Cmd {
 	cmd := a.inputModel.Update(msg)
-	a.input = *a.inputModel.TextArea()
 	n := inputLines(a.input)
 	if a.inputOverflow && n <= maxInputRows {
 		row, li := a.input.Line(), a.input.LineInfo()
@@ -968,6 +967,7 @@ func (a *App) setPrompt(p string) { setInputPrompt(&a.input, p, a.width) }
 // clearInput empties the input.
 func (a *App) clearInput() {
 	a.input.Reset()
+	a.inputModel.Reset()
 	a.inputOverflow = false
 	a.pendingAttachments.Clear()
 }

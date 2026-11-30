@@ -10,13 +10,13 @@ import (
 // InputModel wraps a textarea and manages attachment tokens atomically.
 // It tracks token positions as rune indices in the full text value.
 type InputModel struct {
-	textarea textarea.Model
+	textarea *textarea.Model
 	tokens   []TokenPos
 	pending  *PendingAttachments
 }
 
 // NewInputModel creates a new input model wrapping the textarea.
-func NewInputModel(ta textarea.Model, pending *PendingAttachments) *InputModel {
+func NewInputModel(ta *textarea.Model, pending *PendingAttachments) *InputModel {
 	return &InputModel{
 		textarea: ta,
 		tokens:   []TokenPos{},
@@ -41,13 +41,13 @@ func (im *InputModel) Update(msg tea.Msg) tea.Cmd {
 			return im.handleDelete()
 		default:
 			// Let textarea handle other keys, then reconcile
-			im.textarea, cmd = im.textarea.Update(msg)
+			*im.textarea, cmd = im.textarea.Update(msg)
 			im.reconcileAfterEdit()
 			return cmd
 		}
 	}
 
-	im.textarea, cmd = im.textarea.Update(msg)
+	*im.textarea, cmd = im.textarea.Update(msg)
 	im.reconcileAfterEdit()
 	return cmd
 }
@@ -58,7 +58,7 @@ func (im *InputModel) handleLeft() tea.Cmd {
 	oldPos := im.cursorRunePosition()
 
 	// Let textarea handle the left movement
-	im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	*im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyLeft})
 
 	newPos := im.cursorRunePosition()
 	if newPos == oldPos {
@@ -83,7 +83,7 @@ func (im *InputModel) handleRight() tea.Cmd {
 	oldPos := im.cursorRunePosition()
 
 	// Let textarea handle the right movement
-	im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyRight})
+	*im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyRight})
 
 	newPos := im.cursorRunePosition()
 	if newPos == oldPos {
@@ -107,7 +107,7 @@ func (im *InputModel) handleBackspace() tea.Cmd {
 	cursorPos := im.cursorRunePosition()
 	if cursorPos <= 0 {
 		var cmd tea.Cmd
-		im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+		*im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyBackspace})
 		im.reconcileAfterEdit()
 		return cmd
 	}
@@ -120,7 +120,7 @@ func (im *InputModel) handleBackspace() tea.Cmd {
 		if tok.End == cursorPos {
 			// Delete the entire token
 			newRunes := append(runes[:tok.Start], runes[tok.End:]...)
-			(&im.textarea).SetValue(string(newRunes))
+			im.textarea.SetValue(string(newRunes))
 			im.setCursorRunePosition(tok.Start)
 
 			// Remove from pending and tokens list
@@ -137,7 +137,7 @@ func (im *InputModel) handleBackspace() tea.Cmd {
 
 	// Normal backspace - let textarea handle it
 	var cmd tea.Cmd
-	im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	*im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyBackspace})
 	im.reconcileAfterEdit()
 	return cmd
 }
@@ -150,7 +150,7 @@ func (im *InputModel) handleDelete() tea.Cmd {
 
 	if cursorPos >= len(runes) {
 		var cmd tea.Cmd
-		im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyDelete})
+		*im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyDelete})
 		im.reconcileAfterEdit()
 		return cmd
 	}
@@ -160,7 +160,7 @@ func (im *InputModel) handleDelete() tea.Cmd {
 		if tok.Start == cursorPos {
 			// Delete the entire token
 			newRunes := append(runes[:tok.Start], runes[tok.End:]...)
-			(&im.textarea).SetValue(string(newRunes))
+			im.textarea.SetValue(string(newRunes))
 			// Cursor stays at the same position (which is now the next character)
 
 			// Remove from pending and tokens list
@@ -177,7 +177,7 @@ func (im *InputModel) handleDelete() tea.Cmd {
 
 	// Normal delete - let textarea handle it
 	var cmd tea.Cmd
-	im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyDelete})
+	*im.textarea, cmd = im.textarea.Update(tea.KeyMsg{Type: tea.KeyDelete})
 	im.reconcileAfterEdit()
 	return cmd
 }
@@ -311,10 +311,16 @@ func (im *InputModel) setCursorRunePosition(runePos int) {
 
 // TextArea returns a pointer to the underlying textarea.
 func (im *InputModel) TextArea() *textarea.Model {
-	return &im.textarea
+	return im.textarea
 }
 
 // Tokens returns the current token positions.
 func (im *InputModel) Tokens() []TokenPos {
 	return im.tokens
+}
+
+// Reset clears the input model and all tokens.
+func (im *InputModel) Reset() {
+	im.textarea.Reset()
+	im.tokens = []TokenPos{}
 }
