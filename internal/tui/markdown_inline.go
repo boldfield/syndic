@@ -16,7 +16,6 @@ func run(toks []safeToken, i, hi int) int {
 // the text it covered.
 const (
 	maxInlineDepth = 8
-	maxLinkDest    = 1024
 )
 
 // lineBreak is the token that stands for a line break inside an inline text.
@@ -50,9 +49,9 @@ func wrapInline(text []styledTok, width int) [][]styledTok {
 
 // renderInline renders one inline text, in which a line break is a token with
 // nl set.
-func renderInline(toks []safeToken, st mdStyle) []styledTok {
-	s := &inlineScanner{toks: toks}
-	s.scan(0, len(toks), st, 0)
+func renderInline(toks []safeToken, st mdStyle, defs *linkDefs) []styledTok {
+	s := &inlineScanner{toks: toks, defs: defs}
+	s.scan(0, len(toks), st, 0, false)
 	return s.out
 }
 
@@ -95,6 +94,8 @@ func matchBrackets(toks []safeToken) map[int]int {
 // has learned is kept per range, in scanState.
 type inlineScanner struct {
 	toks         []safeToken
+	defs         *linkDefs
+	titleFailed  map[titleKey]int
 	out          []styledTok
 	lineEnds     []int
 	brackets     map[int]int
@@ -165,7 +166,7 @@ func (s *inlineScanner) findCodeClose(from, hi, n int) int {
 // scan renders toks[lo:hi] onto the output in style st. At each position the
 // addendum's rules are tried in order and the first that matches takes its
 // text.
-func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int) {
+func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int, inLink bool) {
 	toks := s.toks
 	state := &scanState{}
 	for i := lo; i < hi; {
@@ -200,17 +201,29 @@ func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int) {
 				i += 2
 				continue
 			}
+		case "<":
+			if !inLink {
+				if end := matchAutolink(toks, i, hi); end > 0 {
+					s.out = append(s.out, plainToks(toks[i+1:end], st|styleUnderline)...)
+					i = end + 1
+					continue
+				}
+			}
 		case "[":
-			if depth < maxInlineDepth {
+			if !inLink && depth < maxInlineDepth {
 				if !s.bracketsDone {
 					s.brackets, s.bracketsDone = matchBrackets(toks), true
 				}
-				if textEnd, destEnd, ok := matchLink(toks, s.brackets, i, hi); ok {
-					s.scan(i+1, textEnd, st, depth+1)
+				if l, ok := matchLink(s, i, hi); ok {
+					s.scan(i+1, l.textEnd, st, depth+1, true)
 					s.out = append(s.out, plainToks(stText(" ("), st)...)
-					s.out = append(s.out, plainToks(toks[textEnd+2:destEnd], st|styleUnderline)...)
+					s.out = append(s.out, plainToks(l.dest, st|styleUnderline)...)
+					if l.title != nil {
+						s.out = append(s.out, plainToks(stText(" "), st)...)
+						s.out = append(s.out, plainToks(l.title, st)...)
+					}
 					s.out = append(s.out, plainToks(stText(")"), st)...)
-					i = destEnd + 1
+					i = l.end + 1
 					continue
 				}
 			}
@@ -219,7 +232,7 @@ func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int) {
 				if j := findStrikeClose(toks, i+2, hi); j >= 0 {
 					cross := st | styleStrike
 					s.out = append(s.out, plainToks(toks[i:i+2], cross)...)
-					s.scan(i+2, j, cross, depth+1)
+					s.scan(i+2, j, cross, depth+1, inLink)
 					s.out = append(s.out, plainToks(toks[j:j+2], cross)...)
 					i = j + 2
 					continue
@@ -238,7 +251,7 @@ func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int) {
 					case 3:
 						sty = styleBold | styleItalic
 					}
-					s.scan(i+n, j, st|sty, depth+1)
+					s.scan(i+n, j, st|sty, depth+1, inLink)
 					i = j + n
 					continue
 				}
@@ -350,39 +363,6 @@ func findStrikeClose(toks []safeToken, from, hi int) int {
 		}
 	}
 	return -1
-}
-
-// matchLink matches [text](dest) at i, the destination allowing balanced
-// parentheses and no spaces, bounded in length and on the line of the ']'. It
-// returns the index of ']' and of the closing ')'.
-func matchLink(toks []safeToken, brackets map[int]int, i, hi int) (textEnd, destEnd int, ok bool) {
-	k, found := brackets[i]
-	if !found || k == i+1 || k+2 >= hi || toks[k+1].text != "(" {
-		return 0, 0, false
-	}
-	depth := 1
-	for j := k + 2; j < hi && j < k+2+maxLinkDest; j++ {
-		switch toks[j].text {
-		case " ":
-			return 0, 0, false
-		case "\\":
-			j++
-		case "(":
-			depth++
-		case ")":
-			depth--
-			if depth == 0 {
-				if j == k+2 {
-					return 0, 0, false
-				}
-				return k, j, true
-			}
-		}
-		if j < hi && toks[j].nl {
-			return 0, 0, false
-		}
-	}
-	return 0, 0, false
 }
 
 // openerOK reports whether the delimiter run at i of length n can open
