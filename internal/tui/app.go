@@ -106,6 +106,7 @@ type App struct {
 	pScroll     int                       // first line shown while pScrolled
 	cScroll     int                       // first line of the changes tab shown
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
+	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
 
 	list          listState // the command list's selection and dismissal
 	showShortHelp bool      // ? showed the short help line
@@ -615,6 +616,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onBaseCheck(msg)
 	case commandMsg:
 		return a.onCommand(msg)
+	case applyDoneMsg:
+		return a.onApplyDone(msg)
 	case whyMsg:
 		return a.onWhy(msg)
 	case switchMsg:
@@ -1467,7 +1470,7 @@ func (a *App) onEvidence(msg evidenceMsg) (tea.Model, tea.Cmd) {
 
 // onBaseCheck stores a finished base check, unless the change set has moved on.
 func (a *App) onBaseCheck(msg baseCheckMsg) (tea.Model, tea.Cmd) {
-	if cs := a.state.Turns[msg.turn].ChangeSet; cs != nil && cs.ID == msg.check.changeSet {
+	if cs := a.state.Turns[msg.turn].ChangeSet; cs != nil && cs.ID == msg.check.changeSet && msg.seq == a.baseSeq[msg.turn] {
 		checks := copyMap(a.baseChecks)
 		bc := msg.check
 		checks[msg.turn] = &bc
@@ -1661,7 +1664,10 @@ func (a *App) checkBase(turnID string) tea.Cmd {
 	if workspace == "" {
 		workspace, _ = os.Getwd()
 	}
-	return baseCheckCmd(workspace, turnID, *cs)
+	seq := copyMap(a.baseSeq)
+	seq[turnID]++
+	a.baseSeq = seq
+	return baseCheckCmd(workspace, turnID, seq[turnID], *cs)
 }
 
 // tabBar names the tabs, the active one in brackets.
