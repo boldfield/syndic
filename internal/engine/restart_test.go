@@ -888,29 +888,38 @@ func TestOverrideAfterPresetRenameDeliversFromRunManifest(t *testing.T) {
 	}
 }
 
-// releasedHoldRestart kills an engine with r1's attempt pending, journals a
-// hold for it already released the given way, and restarts on that journal.
+// releasedHoldRestart cancels a turn while r1's call is held, so the terminal
+// transaction holds r1's attempt, releases that hold the given way while the
+// attempt is still pending, and restarts on the journal before the abandoned
+// call returns.
 func releasedHoldRestart(t *testing.T, how string) (*enginetest.Harness, *second, string) {
 	t.Helper()
-	h, _, attemptID := killedMidReview(t, oneReviewer(""))
-	h.Crash()
-	if err := h.Store.OpenHold(journal.Hold{
-		AttemptID:    attemptID,
-		Pool:         "p",
-		EndpointName: "local",
-		Model:        "llama3",
-		Group:        []journal.GroupMember{{EndpointName: "local", Model: "llama3"}},
-		HeldSince:    h.Clock.Now().UTC(),
-	}); err != nil {
+	scripts := map[string][]fake.Step{"author": {enginetest.Reply(authorText)}, "r1": {approveStep()}}
+	opts := []enginetest.Option{enginetest.ClockStart(farFuture)}
+	if how == "operator" {
+		opts = append(opts, enginetest.CancelUnconfirmed())
+	}
+	h := enginetest.New(t, oneReviewer(""), scripts, opts...)
+	release := h.Hold("r1")
+	turnID := submitReview(t, h, "s1")
+	waitCount(t, h, wire.EventKindAttemptBegun, 2)
+	attemptID := attemptsOf(h, turnID, "r1")[0]
+	if err := h.Engine.Cancel(turnID); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Store.ReleaseHold(attemptID, how, "released while pending"); err != nil {
-		t.Fatal(err)
+	if how == "operator" {
+		waitHold(t, h, attemptID, false)
+		if _, err := h.Engine.Release(wire.ReleaseRequest{Pool: "p", AttemptID: &attemptID, Reason: "operator release"}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	wantReleased(t, h, attemptID, how)
 	if got := getAttempt(t, h, attemptID).State; got != "pending" {
 		t.Fatalf("attempt state before restart = %q", got)
 	}
+	h.Crash()
 	s := restart(t, h, oneReviewer(""), approvers("r1"))
+	t.Cleanup(release)
 	return h, s, attemptID
 }
 
@@ -937,15 +946,8 @@ func TestRestartRecoversPendingAttemptWithReleasedHold(t *testing.T) {
 			if unknown != 1 {
 				t.Fatalf("attempt_unknown events = %d", unknown)
 			}
-			var rows int
-			if err := h.Store.Tx(func(tx *journal.Tx) error {
-				has, err := tx.HasHold(attemptID)
-				if has {
-					rows = 1
-				}
-				return err
-			}); err != nil || rows != 1 {
-				t.Fatalf("hold row present %d, err %v", rows, err)
+			if err := h.Store.OpenHold(journal.Hold{AttemptID: attemptID, Pool: "p", EndpointName: "local", Model: "llama3", HeldSince: h.Clock.Now().UTC()}); err == nil {
+				t.Fatal("a second hold was opened for the attempt")
 			}
 		})
 	}
