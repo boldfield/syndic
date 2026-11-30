@@ -49,6 +49,26 @@ func (l *LoginStore) Store() (*secretstore.Store, error) {
 	return store, nil
 }
 
+// Create returns the store, creating its file when none exists: the store a
+// server's identity reads the generations of its static secrets from. A nil
+// LoginStore is an error.
+func (l *LoginStore) Create() (*secretstore.Store, error) {
+	if l == nil {
+		return nil, errors.New("secret store: none configured")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.store != nil {
+		return l.store, nil
+	}
+	store, err := secretstore.Open(l.dir)
+	if err != nil {
+		return nil, fmt.Errorf("secret store: %w", err)
+	}
+	l.store = store
+	return store, nil
+}
+
 // LoginTokens returns the function that gives the token source of a remote
 // server's stored login, under the same address settings login used, or nil
 // when no login is stored for the server's URL. The store is looked up on

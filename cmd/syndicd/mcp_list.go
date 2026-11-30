@@ -46,25 +46,52 @@ type localDeps struct {
 // listing instance; with no deps, or a roster that cannot be read, it stays
 // unoffered.
 func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, deps *localDeps) engine.MCPOptions {
-	remote := &client.RemoteLister{Secrets: secrets, Tokens: client.LoginTokens(logins, nil)}
-	loc := &localLister{secrets: secrets, deps: deps}
+	// One scrub list serves the run: every credential value resolved for any
+	// server, issued tokens and a local server's env included.
+	scrub := mcp.NewScrubList()
+	ids := &identities{secrets: secrets, logins: logins, scrub: scrub}
+	remote := &client.RemoteLister{
+		Secrets: secrets,
+		Tokens:  client.LoginTokens(logins, func(values ...string) { scrub.Add(values...) }),
+		Scrub:   scrub,
+	}
+	caller := &client.RemoteCaller{Lister: remote}
+	loc := &localLister{secrets: secrets, deps: deps, scrub: scrub}
 	return engine.MCPOptions{
 		Prepare: loc.prepare,
+		Scrub:   scrub,
+		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+			return mcpCall(ctx, caller, req)
+		},
+		EndTurn: caller.EndTurn,
 		List: func(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
 			var got client.Listed
+			var id string
 			var err error
 			switch cfg.Transport {
 			case "http":
-				got, err = remote.List(ctx, name, cfg, opts)
+				if got, err = remote.List(ctx, name, cfg, opts); err == nil {
+					id, err = ids.remote(cfg)
+					err = identityErr(err)
+				}
 			case "stdio":
-				got, err = loc.list(ctx, name, cfg, opts)
+				var lister *local.Lister
+				if got, err = loc.list(ctx, name, cfg, opts); err == nil {
+					if lister, err = loc.get(ctx); err == nil {
+						var hash string
+						if hash, err = lister.PolicyHash(cfg); err == nil {
+							id, err = ids.local(cfg, hash)
+							err = identityErr(err)
+						}
+					}
+				}
 			default:
 				return engine.MCPListed{}, engine.ErrMCPNoTransport
 			}
 			if err != nil {
 				return engine.MCPListed{}, err
 			}
-			return engine.MCPListed{Listing: got.Listing, Revision: got.Revision}, nil
+			return engine.MCPListed{Listing: got.Listing, Revision: got.Revision, Identity: id}, nil
 		},
 	}
 }
@@ -74,6 +101,7 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 type localLister struct {
 	secrets config.SecretResolver
 	deps    *localDeps
+	scrub   *mcp.ScrubList
 
 	mu sync.Mutex
 	l  *local.Lister
@@ -169,6 +197,7 @@ func (l *localLister) build(ctx context.Context, roster *config.Roster) (*local.
 		Gate:         d.Gate,
 		Journal:      d.Store,
 		Secrets:      l.secrets,
+		Scrub:        l.scrub,
 		StateDir:     d.StateDir,
 		TempRoot:     d.Exec.TempDir,
 		ProxyNetwork: d.Exec.ProxyNetwork,
