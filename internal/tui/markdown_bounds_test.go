@@ -113,10 +113,16 @@ func TestMarkdownTableBounds(t *testing.T) {
 		}
 	})
 	t.Run("stacked, header of m units", func(t *testing.T) {
-		checkLinearTime(t, "stacked", true, func(n int) string {
-			m := n / 8
-			return "|" + strings.Repeat("h", m) + "|b|\n|-|-|\n" + strings.Repeat("|1|2|\n", m)
-		})
+		// 25 columns whose floors (6+24 and 72 of separators) do not fit 78
+		stacked := func(n int) string {
+			m := n / 100
+			return "|" + strings.Repeat("h", m) + strings.Repeat("|b", 24) + "|\n" + strings.Repeat("|-", 25) + "|\n" +
+				strings.Repeat("|1"+strings.Repeat("|2", 24)+"|\n", m)
+		}
+		if out := RenderMarkdown(stacked(1<<10), 80, false); strings.Contains(out, "┼") || !strings.Contains(out, ": 2") {
+			t.Fatalf("the fixture is not drawn stacked: %q", out)
+		}
+		checkLinearTime(t, "stacked", true, stacked)
 	})
 	t.Run("two columns, first header m units, terminal m plus 6", func(t *testing.T) {
 		checkLinearTimeAt(t, "narrowed first column", true, func(n int) (string, int) {
