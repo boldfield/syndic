@@ -111,11 +111,13 @@ type App struct {
 	list          listState // the command list's selection and dismissal
 	showShortHelp bool      // ? showed the short help line
 
-	reviewsDrawer    *ReviewsDrawer  // the reviews drawer state
-	reviewCountFinal map[string]bool // true once the count was read from a terminal turn
-	reviewCounts     map[string]*int // review_count per turn, from conversation info; a key marks the count as read
-	reviewsLoading   map[string]bool // turns whose reviews are being fetched
-	drawerAnimating  bool            // a drawerFrameMsg is on its way
+	reviewsDrawer       *ReviewsDrawer    // the reviews drawer state
+	reviewCountFinal    map[string]bool   // true once the count was read from a terminal turn
+	reviewCounts        map[string]*int   // review_count per turn, from conversation info; a key marks the count as read
+	reviewsLoading      map[string]bool   // turns whose reviews are being fetched
+	deliberationLoading map[string]bool   // turns whose proposals and critiques are being fetched
+	deliberationSeen    map[string]string // what each turn's deliberation fetch last saw change: see deliberationMark
+	drawerAnimating     bool              // a drawerFrameMsg is on its way
 
 	// Conversation startup options
 	conversationID string   // the open conversation; empty until the first submit creates one
@@ -213,6 +215,8 @@ func NewApp(ctx context.Context, socketPath string, opts ...Option) *App {
 		reviewsDrawer:          NewReviewsDrawer(),
 		reviewCounts:           map[string]*int{},
 		reviewsLoading:         make(map[string]bool),
+		deliberationLoading:    make(map[string]bool),
+		deliberationSeen:       make(map[string]string),
 		missedTerminalEvents:   make(map[string]string),
 		missedTerminalEventsTm: make(map[string]string),
 		isFirstConnect:         true,
@@ -281,6 +285,7 @@ func (a *App) answerIn(turnID string) answerInput {
 		now:            a.now(),
 		width:          a.width,
 		reviewCount:    a.reviewCounts[turnID],
+		budgetNotice:   a.state.LastBudgetNotice,
 	}
 }
 
@@ -391,10 +396,99 @@ func (a *App) fetchReviewsForTurn(turnID string) tea.Cmd {
 	}
 }
 
+// fetchDeliberationForTurn starts fetching a deliberate turn's proposals,
+// critiques and dispositions with their bodies.
+func (a *App) fetchDeliberationForTurn(turnID string) tea.Cmd {
+	if turnID == "" || a.deliberationLoading[turnID] || a.cl == nil {
+		return nil
+	}
+	if _, ok := a.reviewsDrawer.deliberate[turnID]; !ok {
+		return nil
+	}
+	a.deliberationLoading[turnID] = true
+	a.deliberationSeen[turnID] = a.deliberationMark(turnID)
+	return func() tea.Msg {
+		var all []wire.DeliberationItem
+		var cursor *string
+		limit := 50
+		for {
+			reply, err := a.cl.Deliberation(a.ctx, turnID, cursor, &limit)
+			if err != nil {
+				return deliberationMsg{turnID: turnID, err: err}
+			}
+			all = append(all, reply.Items...)
+			if reply.NextCursor == nil {
+				break
+			}
+			cursor = reply.NextCursor
+		}
+		content := make(map[string]string)
+		var failed []string
+		for _, it := range all {
+			data, err := a.cl.FetchReviewContent(a.ctx, &it.Content)
+			if err != nil {
+				failed = append(failed, formatRefusal(err))
+				continue
+			}
+			content[it.Content.Ref] = string(data)
+		}
+		var warn error
+		if len(failed) > 0 {
+			warn = errors.New(strings.Join(failed, "; "))
+		}
+		return deliberationMsg{turnID: turnID, items: all, content: content, warn: warn}
+	}
+}
+
+// syncDeliberation refetches the open drawer's deliberate turn when its items
+// may have changed since it was last fetched.
+func (a *App) syncDeliberation() tea.Cmd {
+	if !a.reviewsDrawer.IsOpen() {
+		return nil
+	}
+	a.updateDrawerTurns()
+	turnID := a.reviewsDrawer.selectedTurnID()
+	if !a.reviewsDrawer.deliberate[turnID] {
+		return nil
+	}
+	if a.deliberationMark(turnID) == a.deliberationSeen[turnID] {
+		return nil
+	}
+	return a.fetchDeliberationForTurn(turnID)
+}
+
+// deliberationMark names what a deliberate turn's items depend on: the
+// proposals and critiques accepted, and the candidate and round a disposition
+// is recorded for, which move without another proposal or critique.
+func (a *App) deliberationMark(turnID string) string {
+	n := 0
+	for _, ai := range a.state.Attempts {
+		if ai.TurnID == turnID && (ai.Phase == "proposal" || ai.Phase == "critique") && attemptDone(ai) {
+			n++
+		}
+	}
+	ti := a.state.Turns[turnID]
+	hash := ""
+	if ti.CandidateHash != nil {
+		hash = *ti.CandidateHash
+	}
+	return fmt.Sprintf("%d/%s/%d", n, hash, ti.Round)
+}
+
 // updateDrawerTurns updates the drawer with the current chat turns and roster order.
 func (a *App) updateDrawerTurns() {
 	turns := chatTurns(a.state)
 	a.reviewsDrawer.SetTurns(turns)
+
+	deliberate := make(map[string]bool)
+	for _, id := range turns {
+		if ti := a.state.Turns[id]; ti.Preset != "" {
+			if _, ok := deliberatePresetOf(a.state, ti); ok {
+				deliberate[id] = !isTerminalState(ti.State)
+			}
+		}
+	}
+	a.reviewsDrawer.SetDeliberate(deliberate)
 
 	var participants []string
 	if a.state.Status != nil {
@@ -519,7 +613,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	a.refreshApplyForm()
 	a.forgetStaleList()
 	a.clampTab()
-	cmds := []tea.Cmd{cmd, a.syncTranscript()}
+	cmds := []tea.Cmd{cmd, a.syncTranscript(), a.syncDeliberation()}
 	switch m := msg.(type) {
 	case tea.KeyMsg:
 		a.tStale = a.tStale || m.String() == "tab" || m.String() == "shift+tab"
@@ -629,6 +723,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onTranscript(msg)
 	case reviewsMsg:
 		return a.onReviews(msg)
+	case deliberationMsg:
+		return a.onDeliberation(msg)
 	case tickMsg:
 		// The message itself re-renders; keep the one tick chain going while a turn is open.
 		a.tickRunning = false
@@ -698,13 +794,13 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "up":
 			a.reviewsDrawer.SelectUp()
 			if turnID := a.reviewsDrawer.selectedTurnID(); turnID != "" {
-				return a, a.fetchReviewsForTurn(turnID)
+				return a, tea.Batch(a.fetchReviewsForTurn(turnID), a.fetchDeliberationForTurn(turnID))
 			}
 			return a, nil
 		case "down":
 			a.reviewsDrawer.SelectDown()
 			if turnID := a.reviewsDrawer.selectedTurnID(); turnID != "" {
-				return a, a.fetchReviewsForTurn(turnID)
+				return a, tea.Batch(a.fetchReviewsForTurn(turnID), a.fetchDeliberationForTurn(turnID))
 			}
 			return a, nil
 		case "left":
@@ -1890,6 +1986,34 @@ type reviewsMsg struct {
 	content map[string]string // ref -> fetched content
 	err     error
 	warn    error // content that could not be fetched or verified; the rest is still shown
+}
+
+// deliberationMsg carries the response from a deliberation request.
+type deliberationMsg struct {
+	turnID  string
+	items   []wire.DeliberationItem
+	content map[string]string // ref -> fetched content
+	err     error
+	warn    error
+}
+
+// onDeliberation stores a deliberate turn's proposals, critiques and dispositions.
+func (a *App) onDeliberation(msg deliberationMsg) (tea.Model, tea.Cmd) {
+	a.deliberationLoading[msg.turnID] = false
+	if msg.err != nil {
+		a.reviewsDrawer.SetDeliberationError(msg.turnID, msg.err)
+		a.say("deliberation: " + formatRefusal(msg.err))
+		return a, nil
+	}
+	for ref, data := range msg.content {
+		a.content.Store(ref, data, nil)
+	}
+	a.reviewsDrawer.UpdateDeliberation(msg.turnID, msg.items)
+	if msg.warn != nil {
+		a.say("deliberation: some content is unavailable: " + msg.warn.Error())
+	}
+	// More may have been accepted while this was fetched.
+	return a, a.syncDeliberation()
 }
 
 // onReviews processes a reviews response and stores fetched content.

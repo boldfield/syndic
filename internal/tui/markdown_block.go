@@ -26,7 +26,7 @@ type blockCtx struct {
 
 // blockStarts is the addendum's order for a line no open block claims, blocks
 // 1 to 8. Entries with a nil try are named extension points for later tasks:
-// display math (2), reference definition (7) and table (8). Block 9 (indented
+// display math (2) and reference definition (7). Block 9 (indented
 // code) and block 10 (paragraph) follow and cannot interrupt a paragraph, so
 // they are tried by divideBlocks itself. It is a function because the
 // containers divide their content with divideBlocks.
@@ -39,7 +39,7 @@ func blockStarts() []blockStart {
 		{"heading", startHeading},
 		{"list item", startListItem},
 		{"reference definition", nil},
-		{"table", nil},
+		{"table", startTable},
 	}
 }
 
