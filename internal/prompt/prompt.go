@@ -691,6 +691,9 @@ func ReviewerRevision(in ReviewerRevisionInput) ([]transport.Message, error) {
 	}
 
 	systemContent := reviewerRevisionSystem(in.AttemptID, in.CandidateHash, in.Round)
+	if len(in.HistoryDoc.Included()) > 0 {
+		systemContent += "\n\n" + reviewerHistoryNote
+	}
 	if note != "" {
 		systemContent += "\n\n" + note
 	}
@@ -723,6 +726,9 @@ func RepairRevision(original ReviewerRevisionInput, originalOutput string, repai
 	}
 	repairInstruction := fmt.Sprintf("Your reply above did not contain a valid VERDICT v2 block, so it could not be counted. Send the same review again in the required format shown in the system message, with one `block-state` line for each of your open blocks. Do not change your judgment: the same verdict, and for a block the same evidence and remedy. Changing it here is a protocol violation. Your earlier reply is kept in the transcript. The attempt ID to copy is now: %s.", repairAttemptID)
 	system := reviewerRevisionSystem(repairAttemptID, original.CandidateHash, original.Round)
+	if len(original.HistoryDoc.Included()) > 0 {
+		system += "\n\n" + reviewerHistoryNote
+	}
 	if original.Diffs != "" || original.AuthorEvidence != "" {
 		system += "\n\n" + reviewerPacketNote
 	}

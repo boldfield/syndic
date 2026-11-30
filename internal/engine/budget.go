@@ -330,7 +330,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 
 	author := consts[eff.Preset.Author]
 	authorOut := author.maxOutput(*eff.Budgets.AuthorMaxOutputTokens)
-	authorMsgs, err := prompt.AuthorWithHistory(doc, input, zeroReader{})
+	authorMsgs, err := prompt.AuthorWithHistory(doc, input, cyclingReader())
 	if err != nil {
 		return budgetRecord{}, err
 	}
@@ -681,13 +681,21 @@ func (e *Engine) settleQuarantined(tx *journal.Tx, emit hub.Emit, turnID, attemp
 }
 
 // zeroReader supplies the random bytes of a projected prompt's delimiters;
-// only their length matters.
-type zeroReader struct{}
+// only their length matters. Each read fills with a different byte, so a
+// delimiter redrawn after a collision with the content differs from the last
+// and a result such as a run of zeros cannot fail the projection.
+type zeroReader struct{ n *byte }
 
-func (zeroReader) Read(p []byte) (int, error) {
-	clear(p)
+func (z zeroReader) Read(p []byte) (int, error) {
+	*z.n++
+	for i := range p {
+		p[i] = *z.n
+	}
 	return len(p), nil
 }
+
+// cyclingReader returns a zeroReader whose successive reads differ.
+func cyclingReader() zeroReader { return zeroReader{n: new(byte)} }
 
 // projectDeliberate is projectBudget for a deliberate preset. It builds every
 // phase's prompts with the real builders over stand-ins: a proposal and a
@@ -741,7 +749,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		return nil
 	}
 
-	rnd := zeroReader{}
+	rnd := cyclingReader()
 	proposals := make([]string, len(proposers))
 	critiques := make([]string, len(proposers))
 	for i, id := range proposers {
