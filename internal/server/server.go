@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/lockfile"
@@ -48,6 +49,7 @@ type Engine interface {
 	ApplyAfter(turnID, continueAfter string) (wire.ApplyReply, error)
 	Discard(turnID string) (wire.DiscardReply, error)
 	Release(wire.ReleaseRequest) (wire.ReleaseReply, error)
+	EnumerateFiles(req engine.FilesRequest, maxBody int) (engine.FilesPage, error)
 	Stopping() <-chan struct{}
 }
 
@@ -827,6 +829,13 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		reply, err := buildReviews(c.server.store, frame.ID, req.TurnID, req.Cursor, req.Limit)
 		c.respond(frame.ID, "reviews", reply, err)
+	case wire.RequestFiles:
+		var req wire.FilesRequest
+		if !c.decode(frame, &req, "workspace") {
+			return
+		}
+		reply, err := buildFiles(c.server.engine, frame.ID, req)
+		c.respond(frame.ID, "files", reply, err)
 	case wire.RequestDeliberation:
 		var req wire.DeliberationRequest
 		if !c.decode(frame, &req, "turn_id") {
