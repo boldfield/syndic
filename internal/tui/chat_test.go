@@ -85,7 +85,7 @@ func TestChatShowsEachTurnsInputThenOutcome(t *testing.T) {
 
 	lines := chatView(a)
 	order := []string{
-		"› first question", "first answer", "approved by rev against abcdef123456",
+		"› first question", "approved by rev against abcdef123456", "first answer",
 		"› second question", "UNREVIEWED (solo)", "second answer",
 		"› third question", "HUMAN OVERRIDE: good enough", "third answer",
 	}

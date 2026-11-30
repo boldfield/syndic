@@ -46,6 +46,23 @@ func markSelected(l string, plain bool) string {
 
 var selectedInput = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "33", Dark: "75"})
 
+// promptMark and promptText style an unselected prompt outside plain mode: the
+// mark of userMark in the accent pair, the text in bold on every row.
+var (
+	promptMark = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "33", Dark: "75"})
+	promptText = lipgloss.NewStyle().Bold(true)
+)
+
+// stylePrompt styles one row of a prompt: the first row's mark in the accent colour,
+// and the text, which follows the mark or the content indent, in bold. The unstyled
+// mark's space and the indent stay outside any style.
+func stylePrompt(l string, first bool) string {
+	if first {
+		return promptMark.Render(strings.TrimSuffix(userMark, " ")) + " " + promptText.Render(strings.TrimPrefix(l, userMark))
+	}
+	return contentPrefix + promptText.Render(strings.TrimPrefix(l, contentPrefix))
+}
+
 // chatTurns lists the turns of the chat, oldest first.
 func chatTurns(s State) []string {
 	pos := map[string]int{}
@@ -147,7 +164,10 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 		starts = append(starts, lastTurn)
 		ai := in.answer(id)
 		isSelected := id == in.selectedDrawerTurnID
-		var turn []chatItem
+		// A turn that is drawn dim keeps its dimming and its prompt is not bold.
+		styled := !ai.plainMode && !isSelected && !trimmed[id]
+		// One blank row, the turn's first, separates it from what is above.
+		turn := []chatItem{{"blank", []string{""}}}
 		text, ok := in.inputs[id]
 		if !ok && s.Turns[id].InputRef != "" && in.content != nil {
 			text, ok = bodyRaw(in.content, s.Turns[id].InputRef), true
@@ -165,6 +185,8 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 						l = markSelected(l, ai.plainMode)
 					} else if isSelected && !ai.plainMode {
 						l = selectedInput.Render(l)
+					} else if styled {
+						l = stylePrompt(l, i == 0)
 					}
 					input = append(input, l)
 				}
@@ -173,13 +195,25 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 				lines[0] = userMark + lines[0]
 				if isSelected {
 					lines[0] = markSelected(lines[0], ai.plainMode)
+					input = append(input, strings.Join(lines, "\n"+contentPrefix))
+				} else if styled {
+					for i := range lines {
+						if i > 0 {
+							lines[i] = contentPrefix + lines[i]
+						}
+						lines[i] = stylePrompt(lines[i], i == 0)
+					}
+					input = append(input, strings.Join(lines, "\n"))
+				} else {
+					input = append(input, strings.Join(lines, "\n"+contentPrefix))
 				}
-				input = append(input, strings.Join(lines, "\n"+contentPrefix))
 			}
 		} else {
 			l := userMark + "(input not loaded)"
 			if isSelected {
 				l = markSelected(l, ai.plainMode)
+			} else if styled {
+				l = stylePrompt(l, true)
 			}
 			input = append(input, l)
 		}
@@ -204,6 +238,9 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 			turn = append(turn, chatItem{"not-in-context", []string{notInContext}})
 			if !ai.plainMode {
 				for _, it := range turn {
+					if it.id == "blank" {
+						continue
+					}
 					for i, l := range it.lines {
 						it.lines[i] = dimmed.Render(l)
 					}
