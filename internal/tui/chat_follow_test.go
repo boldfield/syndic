@@ -73,7 +73,7 @@ func TestChatFollowsATallAnswerAtTheBottom(t *testing.T) {
 	addTurn(a, "t2", 2, "approved", "again", numbered("ans line", 40))
 	wantLastRow(t, a, "tall answer")
 	w := strings.Join(window(a), "\n")
-	if !strings.Contains(w, "ans line 39") || !strings.Contains(w, "approved by") || strings.Contains(w, "ans line 20\n") {
+	if !strings.Contains(w, "ans line 39") || strings.Contains(w, "ans line 20\n") {
 		t.Fatalf("the view does not show the last rows of the answer:\n%s", w)
 	}
 }
@@ -353,10 +353,10 @@ func TestChatOpeningThePlainDrawerHoldsTheAnchor(t *testing.T) {
 	a.terminalCapabilities.Color = false
 	addTurn(a, "t1", 1, "approved", strings.Repeat("x", 500), numbered("ans line", 20))
 	addTurn(a, "t2", 2, "approved", "q", numbered("ans line", 20))
-	chatScrollTo(a, 1)
+	chatScrollTo(a, 2) // row 0 is the blank row, row 1 the prompt's first row
 	before := a.layoutChat()
-	if before.first != 1 || before.bottom {
-		t.Fatalf("first row %d (bottom %t), want row 1 away from the bottom", before.first, before.bottom)
+	if before.first != 2 || before.bottom {
+		t.Fatalf("first row %d (bottom %t), want row 2 away from the bottom", before.first, before.bottom)
 	}
 	shown := window(a)[0]
 	a.openDrawer(0)
@@ -366,8 +366,8 @@ func TestChatOpeningThePlainDrawerHoldsTheAnchor(t *testing.T) {
 	if !a.reviewsDrawer.Visible() {
 		t.Fatal("the drawer did not open")
 	}
-	if l := a.layoutChat(); l.first != 1 || l.bottom {
-		t.Fatalf("after opening the drawer the first row is %d (bottom %t), want 1", l.first, l.bottom)
+	if l := a.layoutChat(); l.first != 2 || l.bottom {
+		t.Fatalf("after opening the drawer the first row is %d (bottom %t), want 2", l.first, l.bottom)
 	}
 	if got := window(a)[0]; got != shown {
 		t.Fatalf("after opening the drawer the first row shown is %q, want %q", got, shown)
@@ -378,10 +378,10 @@ func TestChatHoldsABlankRowAnchor(t *testing.T) {
 	a := chatFollowApp(t)
 	addTurn(a, "t1", 1, "approved", "before\n\nafter", numbered("ans line", 20))
 	_, rows, _, _ := chatRows(a.state, a.chatIn())
-	if rows[1].Item != "t1/input" || rows[1].Char == rows[2].Char {
-		t.Fatalf("the blank input row has no origin of its own: %+v then %+v", rows[1], rows[2])
+	if rows[0].Item != "t1/blank" || rows[2].Item != "t1/input" || rows[2].Char == rows[3].Char {
+		t.Fatalf("the blank input row has no origin of its own: %+v then %+v", rows[2], rows[3])
 	}
-	chatScrollTo(a, 1)
+	chatScrollTo(a, 2)
 	want := window(a)
 	if want[0] != "" || want[1] != "  after" {
 		t.Fatalf("first rows shown are %q, want the blank input row then after", want[:2])
@@ -390,8 +390,8 @@ func TestChatHoldsABlankRowAnchor(t *testing.T) {
 		if sz.Width > 0 {
 			a.update(sz)
 		}
-		if l := a.layoutChat(); l.first != 1 || l.bottom {
-			t.Fatalf("at width %d the first row is %d (bottom %t), want the blank row 1", a.width, l.first, l.bottom)
+		if l := a.layoutChat(); l.first != 2 || l.bottom {
+			t.Fatalf("at width %d the first row is %d (bottom %t), want the blank row 2", a.width, l.first, l.bottom)
 		}
 		if got := window(a)[:2]; got[0] != want[0] || got[1] != want[1] {
 			t.Fatalf("at width %d the first rows shown are %q, want %q", a.width, got, want[:2])

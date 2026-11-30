@@ -527,8 +527,9 @@ func TestSelectedInputKeepsWrapping(t *testing.T) {
 	if len(plain) != len(selected) {
 		t.Fatalf("selection reflowed the chat: %d lines, was %d", len(selected), len(plain))
 	}
-	if selected[0] != selectedMark+text || ansi.StringWidth(selected[0]) != 80 {
-		t.Errorf("selected line = %q (%d cells), want the whole input in 80", selected[0], ansi.StringWidth(selected[0]))
+	// Line 0 is the blank row before the turn.
+	if selected[1] != selectedMark+text || ansi.StringWidth(selected[1]) != 80 {
+		t.Errorf("selected line = %q (%d cells), want the whole input in 80", selected[1], ansi.StringWidth(selected[1]))
 	}
 }
 
