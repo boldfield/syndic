@@ -1,6 +1,10 @@
 package engine
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -330,7 +334,12 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 
 	author := consts[eff.Preset.Author]
 	authorOut := author.maxOutput(*eff.Budgets.AuthorMaxOutputTokens)
-	if err := fits(author, prompt.AuthorWithHistory(doc, input), defs.author, authorOut); err != nil {
+	delim := standInDelimiter(doc, input)
+	authorMsgs, err := prompt.AuthorWithHistory(doc, input, standInReader(delim))
+	if err != nil {
+		return budgetRecord{}, err
+	}
+	if err := fits(author, authorMsgs, defs.author, authorOut); err != nil {
 		return budgetRecord{}, err
 	}
 
@@ -341,7 +350,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 			Candidate:     candidate,
 			CandidateHash: standInHash,
 			AttemptID:     standInToken,
-			Delimiter:     standInToken,
+			Delimiter:     delim,
 			History:       doc,
 		}
 		delivery := prompt.DeliveryInput{
@@ -389,7 +398,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 	// history. See revisionRoundCost for what a round is assumed to carry.
 	if eff.Preset.Mode != modeSolo {
 		for round := 1; round <= maxRounds; round++ {
-			cost, err := revisionRoundCost(eff, consts, defs, input, doc, round, attBytes)
+			cost, err := revisionRoundCost(eff, consts, defs, input, doc, delim, round, attBytes)
 			if err != nil {
 				return budgetRecord{}, err
 			}
@@ -455,8 +464,9 @@ func longBlockID(rv partBudget, out int, participant string, i int) string {
 // and a block it does not withdraw stays open, so by round N a reviewer may
 // hold N verdicts' worth of open blocks: N blocks, each carrying one output
 // bound of text between its evidence and remedy. Each of those requests also
-// carries the attachment block of attBytes bytes.
-func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs roleTools, input string, doc *history.Document, round, attBytes int) (int, error) {
+// carries the attachment block of attBytes bytes. delim is the stand-in
+// delimiter, one that does not occur in doc or input.
+func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs roleTools, input string, doc *history.Document, delim string, round, attBytes int) (int, error) {
 	if doc == nil {
 		doc = history.New()
 	}
@@ -473,7 +483,7 @@ func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs 
 		Input:             input,
 		PreviousCandidate: candidate,
 		ReviewerFeedback:  feedback,
-		Delimiter:         standInToken,
+		Delimiter:         delim,
 		HistoryDoc:        doc,
 	})
 	if err != nil {
@@ -499,7 +509,7 @@ func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs 
 			CandidateHash: standInHash,
 			OpenBlocks:    open,
 			AttemptID:     standInToken,
-			Delimiter:     standInToken,
+			Delimiter:     delim,
 			Round:         round,
 			HistoryDoc:    doc,
 		}
@@ -676,12 +686,51 @@ func (e *Engine) settleQuarantined(tx *journal.Tx, emit hub.Emit, turnID, attemp
 	return exceeded, e.releaseLateIn(tx, emit, attemptID, res)
 }
 
-// zeroReader supplies the random bytes of a projected prompt's delimiters;
-// only their length matters.
-type zeroReader struct{}
+// standInDelimiter is a stand-in delimiter, as long as a real one, that occurs
+// in neither the included history nor any of texts, so no content, an effect
+// result included, can make a projection fail on a delimiter collision. Only
+// its length matters to the projection. Each candidate is drawn from a hash
+// of all that content and a counter, so content cannot be written to hold it:
+// the first candidate collides only by chance, and the loop ends.
+func standInDelimiter(doc *history.Document, texts ...string) string {
+	var hist []byte
+	if doc != nil {
+		hist = doc.Bytes()
+	}
+	h := sha256.New()
+	field := func(b []byte) {
+		h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(b))))
+		h.Write(b)
+	}
+	field(hist)
+	for _, t := range texts {
+		field([]byte(t))
+	}
+	seed := h.Sum(nil)
+	for i := uint64(0); ; i++ {
+		sum := sha256.Sum256(binary.BigEndian.AppendUint64(slices.Clone(seed), i))
+		d := hex.EncodeToString(sum[:16])
+		if !bytes.Contains(hist, []byte(d)) && !slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(s, d) }) {
+			return d
+		}
+	}
+}
 
-func (zeroReader) Read(p []byte) (int, error) {
-	clear(p)
+// standInReader supplies the random bytes of a projected prompt's delimiters:
+// every delimiter drawn from it is delim, so a projection whose content does
+// not hold delim never meets a collision, however many it draws.
+func standInReader(delim string) fixedReader {
+	b, _ := hex.DecodeString(delim)
+	return fixedReader(b)
+}
+
+// fixedReader repeats its bytes from the start on every read.
+type fixedReader []byte
+
+func (r fixedReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r[i%len(r)]
+	}
 	return len(p), nil
 }
 
@@ -737,7 +786,8 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		return nil
 	}
 
-	rnd := zeroReader{}
+	delim := standInDelimiter(doc, input)
+	rnd := standInReader(delim)
 	proposals := make([]string, len(proposers))
 	critiques := make([]string, len(proposers))
 	for i, id := range proposers {
@@ -747,7 +797,11 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 
 	for _, id := range proposers {
 		pb := consts[id]
-		if err := fits(phaseProposal, pb, prompt.Proposal(doc, input), defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
+		pm, err := prompt.Proposal(doc, input, rnd)
+		if err != nil {
+			return budgetRecord{}, err
+		}
+		if err := fits(phaseProposal, pb, pm, defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 	}
@@ -784,7 +838,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		Candidate:     candidate,
 		CandidateHash: standInHash,
 		AttemptID:     standInToken,
-		Delimiter:     standInToken,
+		Delimiter:     delim,
 		History:       doc,
 	}
 	delivery := prompt.DeliveryInput{
