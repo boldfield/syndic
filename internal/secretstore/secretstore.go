@@ -120,6 +120,61 @@ func (s *Store) Put(key []string, record []byte, renew bool) (string, error) {
 	return gen, nil
 }
 
+// PutIf replaces the record under the composite key, keeping its generation,
+// only when the key's entry still has the generation want, checked and written
+// under one hold of the file lock. It reports whether it wrote; a missing key
+// or another generation writes nothing.
+func (s *Store) PutIf(key []string, record []byte, want string) (bool, error) {
+	k := encodeKey(key)
+	wrote := false
+	err := s.update(func(d *fileData) (bool, error) {
+		e, ok := d.Records[k]
+		if !ok || e.Generation != want {
+			return false, nil
+		}
+		d.Records[k] = recordEntry{Generation: e.Generation, Record: append([]byte(nil), record...)}
+		wrote = true
+		return true, nil
+	})
+	return wrote, err
+}
+
+// Lock takes an exclusive lock, held across processes, for the credential
+// under the composite key, and returns the function that releases it. It is
+// separate from the lock each operation takes, so Get and Put work under it.
+func (s *Store) Lock(key []string) (func(), error) {
+	sum := sha256.Sum256([]byte(encodeKey(key)))
+	f, err := os.OpenFile(s.path+"."+hex.EncodeToString(sum[:8])+lockSuffix, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("secretstore: open credential lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("secretstore: credential lock: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
+// Keys returns the composite keys of the records whose first part is kind, in
+// no particular order.
+func (s *Store) Keys(kind string) ([][]string, error) {
+	var out [][]string
+	err := s.update(func(d *fileData) (bool, error) {
+		for k := range d.Records {
+			var parts []string
+			if json.Unmarshal([]byte(k), &parts) != nil || len(parts) == 0 || parts[0] != kind {
+				continue
+			}
+			out = append(out, parts)
+		}
+		return false, nil
+	})
+	return out, err
+}
+
 // Get returns the record and generation stored under the composite key, or
 // ErrNotFound.
 func (s *Store) Get(key []string) ([]byte, string, error) {
