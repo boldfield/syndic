@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -175,11 +176,18 @@ func TestDaemonLocalCallSendsOnceUnderEachRevision(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
+			// The turn's instance starts before the call is journaled, which
+			// is before the result and the instance's end.
 			call := indexOf(kinds, "mcp_call", 0)
-			started := indexOf(kinds, "mcp_instance_started", call)
+			started := -1
+			for i := 0; i < call; i++ {
+				if kinds[i] == "mcp_instance_started" {
+					started = i
+				}
+			}
 			result := indexOf(kinds, "mcp_result", call)
 			ended := indexOf(kinds, "mcp_instance_ended", result)
-			if call < 0 || started < 0 || result < started || ended < result {
+			if started < 0 || call < started || result < call || ended < result {
 				t.Fatalf("journal = %v", kinds)
 			}
 			calls := authorCalls(t, h, turn)
@@ -446,5 +454,45 @@ func TestDaemonLocalCallAfterTurnEndedStartsNothing(t *testing.T) {
 	}
 	if len(b.Starts()) != starts || tests.Load() != ran || srv.Count("tools/call") != 1 {
 		t.Fatalf("a call after the turn ended started a process, ran a self-test or sent")
+	}
+}
+
+// A call to a server with workspace = "scratch" runs in an instance given a
+// workspace copy built through the engine's source, and the copy is removed
+// when the turn ends.
+func TestDaemonLocalScratchServerGetsWorkspaceCopy(t *testing.T) {
+	srv := localReadServer(mcptest.Current)
+	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+	h := startLocal(t, srv, deps, localCallRoster(5, `workspace = "scratch"`), authorCallsAlpha(`{"q":"a"}`))
+	turn := submitPreset(t, h, "mcpsolo")
+	if row := waitTerminal(t, h, turn); row.TerminalState != engine.StateSoloComplete {
+		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
+	}
+	if n := srv.Count("tools/call"); n != 1 {
+		t.Fatalf("fixture received %d tools/call, want 1", n)
+	}
+	var dirs []string
+	for _, s := range b.Starts() {
+		for _, p := range s.System.ReadOnlyPaths {
+			if strings.Contains(p, "mcp-workspace-") {
+				dirs = append(dirs, p)
+			}
+		}
+	}
+	if len(dirs) == 0 {
+		t.Fatalf("no instance was given a workspace copy: %+v", b.Starts())
+	}
+	waitTerminated(b, listings+1)
+	for _, d := range dirs {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(d); os.IsNotExist(err) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("workspace copy %s was not removed", d)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 }

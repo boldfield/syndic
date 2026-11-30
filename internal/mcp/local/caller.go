@@ -123,33 +123,60 @@ func NewCaller(l *Lister) *Caller {
 
 func notSent(err error) mcp.CallReply { return mcp.CallReply{Kind: mcp.CallNotSent, Err: err} }
 
-// Call sends the one tools/call of req to its server and returns the
-// classified reply. A closed gate, a server that is off for the run or the
-// turn, and an instance that fails to start each leave nothing sent.
-func (c *Caller) Call(ctx context.Context, req CallRequest) mcp.CallReply {
+// admit runs the checks every call and every open shares, takes the owner's
+// slot and returns the owner's live instance, starting one when it has none.
+// The slot's semaphore is held on return and released by the returned func.
+func (c *Caller) admit(ctx context.Context, req CallRequest) (*slot, *live, func(), error) {
 	if req.Config.Transport != config.MCPTransportStdio {
-		return notSent(fmt.Errorf("mcp: server %q is not a local server", req.Server))
+		return nil, nil, nil, fmt.Errorf("mcp: server %q is not a local server", req.Server)
 	}
 	if reason := c.lister.Off(); reason != "" {
-		return notSent(fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason))
+		return nil, nil, nil, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason)
 	}
 	s, err := c.slot(req)
 	if err != nil {
-		return notSent(err)
+		return nil, nil, nil, err
 	}
 	select {
 	case s.sem <- struct{}{}:
 	case <-ctx.Done():
-		return notSent(ctx.Err())
+		return nil, nil, nil, ctx.Err()
 	}
-	defer func() { <-s.sem }()
+	release := func() { <-s.sem }
 	if err := c.live(s.turn); err != nil {
-		return notSent(err)
+		release()
+		return nil, nil, nil, err
 	}
 	l, err := c.serve(ctx, req, s)
 	if err != nil {
-		return notSent(err)
+		release()
+		return nil, nil, nil, err
 	}
+	return s, l, release, nil
+}
+
+// Open starts, ahead of the call, the instance that will serve it, so the
+// instance's start is journaled before the call is. It sends nothing. An
+// error is why the call must not be sent; the caller reports it as the call's
+// refusal. A later Call finds the instance Open started.
+func (c *Caller) Open(ctx context.Context, req CallRequest) error {
+	_, _, release, err := c.admit(ctx, req)
+	if err != nil {
+		return c.lister.scrubErr(err)
+	}
+	release()
+	return nil
+}
+
+// Call sends the one tools/call of req to its server and returns the
+// classified reply. A closed gate, a server that is off for the run or the
+// turn, and an instance that fails to start each leave nothing sent.
+func (c *Caller) Call(ctx context.Context, req CallRequest) mcp.CallReply {
+	s, l, release, err := c.admit(ctx, req)
+	if err != nil {
+		return c.scrub(notSent(err))
+	}
+	defer release()
 	initFailed := false
 	reply := l.inst.Call(ctx, func(ctx context.Context) mcp.CallReply {
 		ex, err := c.exchange(ctx, req, l)
@@ -237,6 +264,11 @@ func (c *Caller) selfTest(ctx context.Context, turn string) string {
 		return ""
 	}
 	c.mu.Lock()
+	if c.stopped || c.ended[turn] {
+		// An ended turn runs no self-test and leaves no entry behind.
+		c.mu.Unlock()
+		return "turn_ended"
+	}
 	t := c.tests[turn]
 	first := t == nil
 	if first {
@@ -303,6 +335,9 @@ func (c *Caller) serve(ctx context.Context, req CallRequest, s *slot) (*live, er
 		}
 	}
 	if reason := c.selfTest(ctx, req.TurnID); reason != "" {
+		if err := c.live(s.turn); err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason)
 	}
 	if err := c.live(s.turn); err != nil {

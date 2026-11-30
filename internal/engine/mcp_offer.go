@@ -76,6 +76,13 @@ type MCPOptions struct {
 	// shared with or resumed for another owner. A nil Call leaves every call
 	// a tool error that sends nothing.
 	Call func(ctx context.Context, req MCPCallRequest) mcp.CallReply
+	// Open, when set, starts whatever the call will be served by, after the
+	// referee has allowed it and before the call is journaled, so the
+	// instance's start precedes the call's record (v9 delta, section 6,
+	// "Instances"). It sends nothing. An error is why the call is not sent:
+	// the call is journaled, and its outcome is a tool error naming the error,
+	// with Call never invoked. Call finds what Open started.
+	Open func(ctx context.Context, req MCPCallRequest) error
 	// Preflight stands in for the pre-send checks (v9 delta, section 4,
 	// step 2), which are another task's. It returns nil to let the call
 	// proceed to the referee, or the refusal. A nil Preflight runs no

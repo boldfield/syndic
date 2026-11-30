@@ -67,6 +67,12 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
 			return mcpCall(ctx, caller, loc, req)
 		},
+		Open: func(ctx context.Context, req engine.MCPCallRequest) error {
+			if req.Config.Transport != "stdio" {
+				return nil
+			}
+			return loc.open(ctx, req)
+		},
 		EndTurn: func(turnID string) {
 			caller.EndTurn(turnID)
 			loc.endTurn(turnID)
@@ -140,21 +146,46 @@ func (l *localLister) caller(ctx context.Context) (*local.Caller, error) {
 	return l.c, nil
 }
 
-// call sends one call to a local server. A server that is not offered for
-// the run is a call that sends nothing, with the reason.
-func (l *localLister) call(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+// callRequest is req as the local caller takes it.
+func callRequest(req engine.MCPCallRequest) local.CallRequest {
+	return local.CallRequest{
+		Server: req.Server, Config: req.Config, Tool: req.Tool, Args: req.Args, Revision: req.Revision,
+		TurnID: req.TurnID, Participant: req.Participant, Owner: req.Owner,
+		WorkspaceRoot: req.WorkspaceRoot, Workspace: req.Workspace,
+	}
+}
+
+// notOffered is the error of a call to a server that is not offered for the
+// run: the run's local caller could not be built.
+func (l *localLister) notOffered(ctx context.Context, server string) (*local.Caller, error) {
 	c, err := l.caller(ctx)
 	if err != nil || c == nil {
 		if err == nil {
 			err = engine.ErrMCPNoTransport
 		}
-		return mcp.CallReply{Kind: mcp.CallNotSent, Err: fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, req.Server, err)}
+		return nil, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, server, err)
 	}
-	return c.Call(ctx, local.CallRequest{
-		Server: req.Server, Config: req.Config, Tool: req.Tool, Args: req.Args, Revision: req.Revision,
-		TurnID: req.TurnID, Participant: req.Participant, Owner: req.Owner,
-		WorkspaceRoot: req.WorkspaceRoot, Workspace: req.Workspace,
-	})
+	return c, nil
+}
+
+// open starts the instance a call to a local server will be served by, before
+// the call is journaled. It sends nothing.
+func (l *localLister) open(ctx context.Context, req engine.MCPCallRequest) error {
+	c, err := l.notOffered(ctx, req.Server)
+	if err != nil {
+		return err
+	}
+	return c.Open(ctx, callRequest(req))
+}
+
+// call sends one call to a local server. A server that is not offered for
+// the run is a call that sends nothing, with the reason.
+func (l *localLister) call(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+	c, err := l.notOffered(ctx, req.Server)
+	if err != nil {
+		return mcp.CallReply{Kind: mcp.CallNotSent, Err: err}
+	}
+	return c.Call(ctx, callRequest(req))
 }
 
 // endTurn ends the turn's local instances once the turn is terminal.

@@ -398,6 +398,16 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 		if err := e.mcpMarkBeforeCall(t, en.Server, req); err != nil {
 			return tools.Result{}, fmt.Errorf("journal file-holding mark: %w", err)
 		}
+		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
+		if cfg.TimeoutS != nil {
+			timeout = time.Duration(*cfg.TimeoutS) * time.Second
+		}
+		sctx, scancel := context.WithTimeout(ctx, timeout)
+		defer scancel()
+		var openErr error
+		if e.mcp.Open != nil {
+			openErr = e.mcp.Open(sctx, req)
+		}
 		var rec journal.MCPCall
 		if err := e.store.Tx(func(tx *journal.Tx) error {
 			var err error
@@ -410,12 +420,12 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 		}); err != nil {
 			return tools.Result{}, fmt.Errorf("journal mcp call: %w", err)
 		}
-		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
-		if cfg.TimeoutS != nil {
-			timeout = time.Duration(*cfg.TimeoutS) * time.Second
+		var reply mcp.CallReply
+		if openErr != nil {
+			reply = mcp.CallReply{Kind: mcp.CallNotSent, Err: openErr}
+		} else {
+			reply = e.mcp.Call(sctx, req)
 		}
-		sctx, scancel := context.WithTimeout(ctx, timeout)
-		reply := e.mcp.Call(sctx, req)
 		e.noteMCPContainment(en.Server, reply)
 		timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		scancel()
