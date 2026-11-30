@@ -80,6 +80,7 @@ type App struct {
 	chatLaidOut          bool                                  // the chat follow holds the chat's rows as they are now: no message was handled since layoutChat
 	candidateIDByTurn    map[string]string
 	inputs               map[string]string           // what the user typed for each turn submitted by this process
+	pendingAttachments   *PendingAttachments         // files chosen to attach to the next submit
 	openBlocksByTurn     map[string][]wire.OpenBlock // open blocks from turn replies
 	overrideReasons      map[string]string           // the reason of each override event
 	terminalCapabilities TerminalCapabilities        // terminal color, alt-screen, mouse support
@@ -204,6 +205,7 @@ func NewApp(ctx context.Context, socketPath string, opts ...Option) *App {
 		content:                NewContentCache(),
 		candidateIDByTurn:      make(map[string]string),
 		inputs:                 make(map[string]string),
+		pendingAttachments:     NewPendingAttachments(),
 		openBlocksByTurn:       make(map[string][]wire.OpenBlock),
 		overrideReasons:        make(map[string]string),
 		quarantined:            make(map[string]bool),
@@ -960,6 +962,7 @@ func (a *App) setPrompt(p string) { setInputPrompt(&a.input, p, a.width) }
 func (a *App) clearInput() {
 	a.input.Reset()
 	a.inputOverflow = false
+	a.pendingAttachments.Clear()
 }
 
 // enter runs a command or submits the line. A command clears the line; a
@@ -1008,6 +1011,7 @@ func (a *App) enter() tea.Cmd {
 		conversationID:   conversationID,
 		maxRounds:        maxRounds,
 		contextFromTurn:  contextFrom,
+		attachments:      a.pendingAttachments.Paths(),
 	})
 }
 
