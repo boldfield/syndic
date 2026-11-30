@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -168,5 +169,25 @@ func TestDeliberateStatusLine(t *testing.T) {
 	two := deliberateState("running", []string{"a", "b"}, []string{"x", "y"})
 	if got := statusItemsOf(two, stripT0, false, false).preset; got != "deliberate" {
 		t.Errorf("two reviewers: %q", got)
+	}
+}
+
+func TestDeliberateCommandOutputPresetName(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		reviewers []string
+		want      bool
+	}{{"one", []string{"b"}, true}, {"two", []string{"x", "y"}, false}} {
+		a := NewApp(context.Background(), "unused.sock")
+		a.state = deliberateState("running", []string{"a", "b"}, tc.reviewers)
+		a.state.Status.Presets = []string{"deliberate"}
+		a.state.Status.DefaultPreset = "deliberate"
+		cmdMode(a, []string{"deliberate"})
+		outs := []string{a.refusal, a.roundsLine()}
+		for _, o := range outs {
+			if !strings.Contains(o, "deliberate") || strings.Contains(o, oneNonAuthorReviewer) != tc.want {
+				t.Errorf("%s: %q", tc.name, o)
+			}
+		}
 	}
 }

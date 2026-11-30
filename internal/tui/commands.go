@@ -166,7 +166,7 @@ func cmdMode(a *App, args []string) tea.Cmd {
 	for _, p := range known {
 		if p == args[0] {
 			a.state.NextPreset = p
-			a.refusal = "next submit uses preset " + p
+			a.refusal = "next submit uses preset " + presetWithReviewer(a.state, p)
 			return nil
 		}
 	}

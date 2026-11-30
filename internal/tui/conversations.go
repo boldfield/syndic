@@ -337,7 +337,7 @@ func (a *App) roundsCeiling() (int, string) {
 	if a.state.Status == nil {
 		return engineMaxRounds, "the engine's limit; the roster's is not known until connected"
 	}
-	return a.state.Status.Revision.Ceiling, "preset " + a.state.Status.DefaultPreset
+	return a.state.Status.Revision.Ceiling, "preset " + presetWithReviewer(a.state, a.state.Status.DefaultPreset)
 }
 
 // roundsLine shows the round limit in force, where it came from, and the ceiling.
@@ -348,7 +348,7 @@ func (a *App) roundsLine() string {
 	case a.roundsIsSet:
 		value = fmt.Sprintf("%d (set by %s)", a.rounds, a.roundsSource)
 	case a.state.Status != nil:
-		value = fmt.Sprintf("%d (the roster default for preset %s)", a.state.Status.Revision.Default, a.state.Status.DefaultPreset)
+		value = fmt.Sprintf("%d (the roster default for preset %s)", a.state.Status.Revision.Default, presetWithReviewer(a.state, a.state.Status.DefaultPreset))
 	default:
 		value = "the roster default, not known until connected"
 	}
