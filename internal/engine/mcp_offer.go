@@ -199,6 +199,10 @@ func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, serv
 			out[name] = mcpListResult{err: errMCPNoTransport}
 			continue
 		}
+		if reason, closed := e.mcpLocalGate(cfg); closed {
+			out[name] = mcpListResult{err: errMCPGateClosed{reason}}
+			continue
+		}
 		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
 		if cfg.TimeoutS != nil {
 			timeout = time.Duration(*cfg.TimeoutS) * time.Second
@@ -208,6 +212,9 @@ func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, serv
 		cancel()
 		if err == nil && listed.Listing == nil {
 			err = fmt.Errorf("no listing returned")
+		}
+		if errors.Is(err, mcp.ErrContainmentUnverified) {
+			e.closeMCPGate(name, "containment not confirmed empty")
 		}
 		out[name] = mcpListResult{listed: listed, err: err}
 	}
@@ -414,7 +421,11 @@ func buildMCPTurn(roster *config.Roster, snap *mcp.Snapshot, pinHash string, pin
 		switch {
 		case !listed || res.err != nil:
 			reason := mcpOffNoTransport
-			if listed && !errors.Is(res.err, errMCPNoTransport) {
+			var gate errMCPGateClosed
+			switch {
+			case listed && errors.As(res.err, &gate):
+				reason = gate.Error()
+			case listed && !errors.Is(res.err, errMCPNoTransport):
 				reason = mcpOffListing + ":" + res.err.Error()
 			}
 			off(r, reason)
@@ -612,7 +623,7 @@ func (e *Engine) prepareMCPTurn(t *openTurn) {
 // preset, for the participants reply. e.mu is held.
 func (e *Engine) mcpOffFor(id string) []wire.MCPOff {
 	if len(e.mcpOff) == 0 {
-		return nil
+		return e.mcpGateOffs(id, nil)
 	}
 	var held []config.MCPToolRef
 	for _, p := range e.roster.Presets {
@@ -624,7 +635,7 @@ func (e *Engine) mcpOffFor(id string) []wire.MCPOff {
 			out = append(out, o)
 		}
 	}
-	return out
+	return e.mcpGateOffs(id, out)
 }
 
 // mcpFileEgressFor is the servers with file_egress = true that participant id

@@ -67,7 +67,7 @@ func TestMarkdownMathRules(t *testing.T) {
 
 func TestMarkdownInlineNestingStopsAtEightLevels(t *testing.T) {
 	// eight levels: a link, ***, ___, **, __, *, _ and ~~; the ninth, a link,
-	// is drawn as written
+	// is drawn as written (as is any link in link text, by rule 5)
 	in := "[***___**__*_~~[z](u)~~_*__**___***](u)"
 	checkRows(t, in, 80, "  \x1b[1;3;9m~~[z](u)~~\x1b[0m (\x1b[4mu\x1b[0m)")
 }

@@ -30,7 +30,7 @@ func renderAnswerMarkdown(text string, width int, raw bool, noColor bool) string
 	}
 	content := splitLines(safeTokens([]byte(text)))
 	avail := max(width, minContentWidth) - len(contentPrefix)
-	rows := drawBlocks(divideBlocks(content, blockCtx{width: avail}), avail)
+	rows := drawBlocks(divideBlocks(content, blockCtx{width: avail, defs: &linkDefs{}}), avail)
 	return strings.Join(emitRows(rows), "\n")
 }
 
