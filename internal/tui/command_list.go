@@ -53,10 +53,10 @@ func (a *App) commandValue(name string) string {
 		}
 	case "mode":
 		if a.state.NextPreset != "" {
-			return a.state.NextPreset
+			return presetWithReviewer(a.state, a.state.NextPreset)
 		}
 		if a.state.Status != nil {
-			return a.state.Status.DefaultPreset
+			return presetWithReviewer(a.state, a.state.Status.DefaultPreset)
 		}
 	case "quick":
 		if qs := a.quickSelection; qs != nil {

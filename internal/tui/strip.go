@@ -49,13 +49,13 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 	}
 	next := func() {
 		if s.NextPreset != "" {
-			it.next = safeLine("next: " + s.NextPreset)
+			it.next = "next: " + presetWithReviewer(s, s.NextPreset)
 		}
 	}
 
 	if s.CurrentTurn == "" {
 		if s.Status != nil {
-			it.preset = safeLine(s.Status.DefaultPreset)
+			it.preset = presetWithReviewer(s, s.Status.DefaultPreset)
 			next()
 			it.state = "idle"
 		}
@@ -66,7 +66,7 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		return it
 	}
 
-	it.preset = safeLine(ti.Preset)
+	it.preset = presetWithReviewer(s, ti.Preset)
 	next()
 	if ti.QuickProfile != nil && *ti.QuickProfile != "" {
 		if ti.ModeOverride {
@@ -103,6 +103,15 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		it.round = fmt.Sprintf("round %d/%d", ti.Round, ti.MaxRounds)
 	}
 	return it
+}
+
+// presetWithReviewer is the preset's name, with the one-reviewer words when it
+// is a deliberate preset with exactly one required reviewer.
+func presetWithReviewer(s State, name string) string {
+	if dp, ok := deliberatePresetNamed(s, name); ok && dp.OneNonAuthorReviewer {
+		return safeLine(name + ", " + oneNonAuthorReviewer)
+	}
+	return safeLine(name)
 }
 
 // budgetMeter draws how much of the limit the estimate takes, in

@@ -77,11 +77,13 @@ func TestBudget_RevisionToolAndRefereeShareOneTurnBudget(t *testing.T) {
 		if state != engine.StateIncomplete || reason != "budget:turn" {
 			t.Fatalf("limit %d: turn ended %q %q, want incomplete budget:turn", limit, state, reason)
 		}
+		// Terminal deliveries still run: count requests first, then list attempts,
+		// which are journaled before their request and never removed.
+		sent := len(r.Adapters["author"].Calls()) + len(r.Adapters["reviewer"].Calls())
 		attempts, err := r.Store.ListAttempts(turnID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sent := len(r.Adapters["author"].Calls()) + len(r.Adapters["reviewer"].Calls())
 		if sent > len(attempts) {
 			t.Fatalf("limit %d: %d requests sent for %d attempts, a dispatch that did not fit was sent", limit, sent, len(attempts))
 		}
