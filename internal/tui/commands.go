@@ -716,6 +716,9 @@ func whyLinesRaw(id string, tr *wire.TurnReply, notice *BudgetNotice) []string {
 		} else {
 			lines = append(lines, "budget "+name)
 		}
+		if text := budgetExplanation(id, reason, notice, &tr.Budget); text != "" {
+			lines = append(lines, text)
+		}
 		b := tr.Budget
 		lines = append(lines, fmt.Sprintf("tokens: reserved %s, charged %s, limit %s (projected %s)", figure(b.Reserved), figure(b.Charged), figure(b.Limit), figure(b.Projected)))
 	}

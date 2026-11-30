@@ -108,6 +108,7 @@ type TurnInfo struct {
 	InputRef        string                // content ref of what the user typed, once the record says
 	ContextFrom     string                // first earlier turn the turn's history included, once the record says
 	ChangeSet       *wire.ChangeSetRecord // the turn's frozen change set, once the record says
+	Budget          *wire.BudgetRecord    // the turn record's budget figures, once the record says
 
 	// The two round sources each count from the turn's start, so Round takes
 	// the larger rather than adding them: a record fetched between replayed
@@ -880,6 +881,8 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 		ti.EstimatedTokens = turn.EstimatedPromptTokens
 	}
 
+	budget := turn.Budget
+	ti.Budget = &budget
 	if turn.Budget.Limit != nil {
 		ti.LimitTokens = *turn.Budget.Limit
 	}
