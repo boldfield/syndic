@@ -10,9 +10,12 @@ that proves a part. `internal/tui.TestV6Addendum2Ledger` fails if the table does
 23 rows or if a named test does not exist. Whether a test proves its line was decided by
 reading it.
 
-At a terminal below 80x24 the TUI is in plain mode and draws no Markdown (open question
-OQ-13), so the 40-column parts of the lines are proved at the renderer, by tests that
-call `RenderMarkdown` at 40, and the 40x24 reference frames are the App's plain frames.
+At a terminal below 80x24 the TUI is in plain mode and draws no Markdown. By the ruling
+recorded as OQ-13 in `docs/design/open-questions.md`, the 40-column lines of section 5
+are proved at the renderer, rendering at an available width of 40 and asserting exact
+rows with styles; through the chat tab each line is tested at 80 columns; the whole-TUI
+reference frames are the six at 80x24, and the six "40x24" references are the renderer's
+output at width 40 (`md-*-width40.txt`), not frames of the whole TUI.
 
 No test cited here contacts a real endpoint or needs a credential.
 
@@ -38,6 +41,6 @@ No test cited here contacts a real endpoint or needs a credential.
 | Text indented by four spaces after a blank line is drawn as code; the same text directly under a list item whose text column is four is that item's paragraph. | `internal/tui.TestMarkdownIndentedCode`, `internal/tui.TestMarkdownIndentedTextUnderItem` |
 | `&amp;` and `<b>x</b>` are drawn as written. | `internal/tui.TestMarkdownLiteralMarkup` |
 | An answer with an escape sequence, a carriage return and a bidirectional override inside a table cell, a block quote, a link destination, an info string and a math span draws each as its visible replacement, whole, and no such byte is written to the terminal. | `internal/tui.TestMarkdownHostileBytesAreWholeReplacements`, `internal/tui.TestMarkdownLinkDestinationReplacementIsWhole`, `internal/tui.TestMarkdownNeverEmitsControls` |
-| `/raw on` shows every example above as unformatted safe text. With colour off, the same. | `internal/tui.TestMarkdownRawAndColourOffShowSafeText`, `internal/tui.TestMarkdownPlainModeIsRaw`, `internal/tui.TestRawCommandChangesView` |
+| `/raw on` shows every example above as unformatted safe text. With colour off, the same. | `internal/tui.TestMarkdownRawAndColourOffShowSafeText`, `internal/tui.TestMarkdownRawAtWidth40ShowsSafeText`, `internal/tui.TestMarkdownPlainModeIsRaw`, `internal/tui.TestRawCommandChangesView` |
 | Each of these renders in time proportional to its length, checked by doubling the input and comparing: 100,000 unclosed `~~`; 100,000 unclosed `$`; 100,000 unclosed `\(`; 2,000 backtick runs of 2,000 different lengths, none closed; 10,000 nested `>`; 10,000 list items each indented one more than the last; quotes and list items nested alternately to 10,000; a table of 10,000 body lines drawn in rows; 100,000 `[x]` with no definitions; 2,000 definitions and 2,000 uses, of which the first 1,000 resolve. A stacked table of m body lines under a header of m units, and a two-column table in rows whose first header is m units wide over m short body lines at a terminal of m plus 6 columns, each render in time proportional to what they draw. | `internal/tui.TestMarkdownPathologicalInputIsLinear`, `internal/tui.TestMarkdownContainerBounds`, `internal/tui.TestMarkdownTableBounds`, `internal/tui.TestMarkdownInlineBounds`, `internal/tui.TestMarkdownLinkBounds` |
-| Reference frames for a table that fits, a narrowed table, a stacked table, a block quote holding a list, a task list, and a list item holding a fenced block, at 80x24 and 40x24, are checked in and compared byte for byte. | `internal/tui.TestMarkdownReferenceFrames`, `internal/tui.TestMarkdownFixturesFitEveryWidth` |
+| Reference frames for a table that fits, a narrowed table, a stacked table, a block quote holding a list, a task list, and a list item holding a fenced block, at 80x24 and 40x24, are checked in and compared byte for byte. Under OQ-13 the 80x24 frames are whole chat-tab frames and the 40x24 references are the renderer's output at width 40. | `internal/tui.TestMarkdownReferenceFrames`, `internal/tui.TestMarkdownFixturesFitEveryWidth` |
