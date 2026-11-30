@@ -7,6 +7,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -38,26 +39,98 @@ func stageEffect(t *testing.T, h *enginetest.Harness, turnID, args, state, reply
 	}
 }
 
-func TestHistoryIsV2AndBindsEffectState(t *testing.T) {
-	hashFor := func(state string) (string, string) {
-		h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2"))
-		t1 := submitSolo(t, h, soloIn("s1", "q1", nil))
-		conv := t1.ConversationID
-		stageEffect(t, h, t1.TurnID, `{"n":1}`, state, "the reply")
-		t2 := submitSolo(t, h, soloIn("s2", "q2", &conv))
-		doc, err := h.Store.HistoryDocument(t2.ContextHash)
+// finishEffect dispatches a turn's one pending effect and records its outcome.
+func finishEffect(t *testing.T, h *enginetest.Harness, turnID, state, reply string) {
+	t.Helper()
+	err := h.Store.Tx(func(tx *journal.Tx) error {
+		set, err := tx.EffectSet(turnID)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		return t2.ContextHash, string(doc)
+		if err := tx.DispatchEffect(set.Effects[0].ID); err != nil {
+			return err
+		}
+		_, err = tx.RecordEffectOutcome(set.Effects[0].ID, state, []byte(reply))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	doneHash, doneDoc := hashFor(journal.EffectDone)
-	failedHash, _ := hashFor(journal.EffectFailed)
-	if !strings.HasPrefix(doneDoc, "syndic-history/v2\n") || !strings.Contains(doneDoc, "the reply") {
-		t.Fatalf("document:\n%s", doneDoc)
+}
+
+// parsedTurn parses the stored document of hash and returns its turn id.
+func parsedTurn(t *testing.T, h *enginetest.Harness, hash, id string) (history.Turn, string) {
+	t.Helper()
+	raw, err := h.Store.HistoryDocument(hash)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if doneHash == failedHash {
+	doc, err := history.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse %s: %v\n%s", hash, err, raw)
+	}
+	for _, turn := range doc.Included() {
+		if turn.ID == id {
+			return turn, string(raw)
+		}
+	}
+	t.Fatalf("turn %s is not in the document:\n%s", id, raw)
+	return history.Turn{}, ""
+}
+
+// hashOfTurn is the context hash a v2 document holding only turn would have.
+func hashOfTurn(t *testing.T, turn history.Turn) string {
+	t.Helper()
+	doc := history.NewV2()
+	if err := doc.AddTurn(turn); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Hash()
+}
+
+// The same journaled turn is rendered twice, before and after its effect runs,
+// so the two documents hold the same ids and differ only in the effect's state
+// (and the result that state brings); their context hashes must differ.
+func TestHistoryIsV2AndBindsEffectState(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2", "a3"))
+	t1 := submitSolo(t, h, soloIn("s1", "q1", nil))
+	conv := t1.ConversationID
+	stageEffect(t, h, t1.TurnID, `{"n":1}`, "", "")
+	t2 := submitSolo(t, h, soloIn("s2", "q2", &conv))
+	before, beforeDoc := parsedTurn(t, h, t2.ContextHash, t1.TurnID)
+	if !strings.HasPrefix(beforeDoc, "syndic-history/v2\n") {
+		t.Fatalf("document:\n%s", beforeDoc)
+	}
+	if len(before.Effects) != 1 || before.Effects[0].State != history.EffectNotRun || before.Effects[0].Result != nil {
+		t.Fatalf("pending effect rendered as %+v", before.Effects)
+	}
+
+	finishEffect(t, h, t1.TurnID, journal.EffectDone, "the reply")
+	t3 := submitSolo(t, h, soloIn("s3", "q3", &conv))
+	after, afterDoc := parsedTurn(t, h, t3.ContextHash, t1.TurnID)
+	if len(after.Effects) != 1 || after.Effects[0].State != history.EffectDone || string(after.Effects[0].Result) != "the reply" {
+		t.Fatalf("done effect rendered as %+v", after.Effects)
+	}
+	if t2.ContextHash == t3.ContextHash {
 		t.Fatal("changing an effect's state left context_hash unchanged")
+	}
+	if !strings.Contains(afterDoc, "the reply") {
+		t.Fatalf("document lacks the result:\n%s", afterDoc)
+	}
+
+	// Apart from the effect's state, its result and the set state the
+	// state derives, the turn is rendered identically: the hash moved with
+	// the state and nothing else.
+	if hashOfTurn(t, before) == hashOfTurn(t, after) {
+		t.Fatal("turn hash unchanged by the effect's state")
+	}
+	moved := before
+	moved.EffectsState = after.EffectsState
+	moved.Effects = []history.Effect{before.Effects[0]}
+	moved.Effects[0].State = history.EffectDone
+	moved.Effects[0].Result = []byte("the reply")
+	if hashOfTurn(t, moved) != hashOfTurn(t, after) {
+		t.Fatalf("the turn changed beyond its effect's state:\nbefore:\n%s\nafter:\n%s", beforeDoc, afterDoc)
 	}
 }
 
