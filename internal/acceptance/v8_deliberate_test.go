@@ -12,6 +12,7 @@ import (
 	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // Acceptance of the "Budgets" and "Records and TUI" lines of section 7 of
@@ -55,13 +56,13 @@ integrator = "author"
 `
 }
 
-const v8Answer = "=== SYNDIC ANSWER ===\nthe integrated answer\n=== SYNDIC DISPOSITION ===\n%s"
+const v8Answer = "=== SYNDIC ANSWER ===\n%s\n=== SYNDIC DISPOSITION ===\n%s"
 
 // v8Turn is what one turn's participants say: a proposal and a critique each,
-// and the integrator's disposition.
+// and the integrator's answer and disposition.
 type v8Turn struct {
 	proposals, critiques []string
-	disposition          string
+	answer, disposition  string
 }
 
 // v8Scripts is turns approved without revision, repair or tool call: each
@@ -74,7 +75,7 @@ func v8Scripts(turns ...v8Turn) map[string][]fake.Step {
 		for _, turn := range turns {
 			steps = append(steps, enginetest.Reply(turn.proposals[i]), enginetest.Reply(turn.critiques[i]))
 			if i == 0 {
-				steps = append(steps, enginetest.Reply(fmt.Sprintf(v8Answer, turn.disposition)))
+				steps = append(steps, enginetest.Reply(fmt.Sprintf(v8Answer, turn.answer, turn.disposition)))
 			} else {
 				steps = append(steps, verdict(fake.VerdictApprove))
 			}
@@ -127,10 +128,21 @@ func v8Suite(t *testing.T, turns ...v8Turn) *suite {
 // v8Approved submits the deliberate preset, waits for the turn to be approved
 // and for the terminal deliveries to be dispatched, so that the adapters have
 // seen want requests in all.
-func v8Approved(t *testing.T, s *suite, submission string, want int) {
+// The turn joins the conversation named, or starts one; the reply says which.
+func v8Approved(t *testing.T, s *suite, submission string, want int) wire.SubmitReply {
+	t.Helper()
+	return v8Submit(t, s, submission, "what is the answer?", nil, want)
+}
+
+func v8Submit(t *testing.T, s *suite, submission, input string, conversation *string, want int) wire.SubmitReply {
 	t.Helper()
 	c := s.Dial(t)
-	turnID := s.SubmitPreset(t, c, submission, "deliberate")
+	preset := "deliberate"
+	reply, err := c.Submit(s.ctx(), wire.SubmitRequest{SubmissionID: submission, Input: input, Preset: &preset, ConversationID: conversation})
+	if err != nil {
+		t.Fatalf("submit %s: %v", submission, err)
+	}
+	turnID := reply.TurnID
 	if st := s.WaitTerminal(turnID); st.State != "approved" {
 		t.Fatalf("turn %s ended %q (%v), want approved", submission, st.State, st.Reason)
 	}
@@ -140,7 +152,7 @@ func v8Approved(t *testing.T, s *suite, submission string, want int) {
 			total += len(calls)
 		}
 		if total >= want {
-			return
+			return reply
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("turn %s: %d requests dispatched, want %d", submission, total, want)
@@ -152,7 +164,7 @@ func v8Approved(t *testing.T, s *suite, submission string, want int) {
 // dispatches: three proposals, three critiques, one integration, two reviews
 // and three terminal deliveries.
 func TestV8DeliberateTwelveDispatches(t *testing.T) {
-	s := v8Suite(t, v8Turn{v8Texts("proposal", 200), v8Texts("critique", 100), "adopted all"})
+	s := v8Suite(t, v8Turn{v8Texts("proposal", 200), v8Texts("critique", 100), "the integrated answer", "adopted all"})
 	v8Approved(t, s, "v8-1", 12)
 	total := 0
 	for id, calls := range v8Calls(s) {
@@ -173,7 +185,7 @@ func TestV8DeliberateNoProposalTruncated(t *testing.T) {
 	// The engine estimates at 3 bytes per token under the default calibration.
 	size := budget.StandInBytes(4096, enginetest.DefaultCalibration*0.75)
 	proposals := v8Texts("proposal", size)
-	s := v8Suite(t, v8Turn{proposals, v8Texts("critique", 100), "adopted all"})
+	s := v8Suite(t, v8Turn{proposals, v8Texts("critique", 100), "the integrated answer", "adopted all"})
 	v8Approved(t, s, "v8-1", 12)
 	calls := v8Calls(s)
 	// Each participant's calls are its proposal, critique, integration or
@@ -193,21 +205,28 @@ func TestV8DeliberateNoProposalTruncated(t *testing.T) {
 // A later turn's requests contain no proposal, critique or disposition of an
 // earlier turn.
 func TestV8DeliberateLaterTurnCarriesNoDeliberation(t *testing.T) {
-	first := v8Turn{v8Texts("first-proposal", 200), v8Texts("first-critique", 100), "first-disposition adopted all"}
-	second := v8Turn{v8Texts("second-proposal", 200), v8Texts("second-critique", 100), "second-disposition adopted all"}
+	first := v8Turn{v8Texts("first-proposal", 200), v8Texts("first-critique", 100), "first-approved-answer", "first-disposition adopted all"}
+	second := v8Turn{v8Texts("second-proposal", 200), v8Texts("second-critique", 100), "second-approved-answer", "second-disposition adopted all"}
 	s := v8Suite(t, first, second)
-	v8Approved(t, s, "v8-1", 12)
+	one := v8Submit(t, s, "v8-1", "first-input-marker", nil, 12)
 	before := map[string]int{}
 	for id, calls := range v8Calls(s) {
 		before[id] = len(calls)
 	}
-	v8Approved(t, s, "v8-2", 24)
+	v8Submit(t, s, "v8-2", "second-input-marker", &one.ConversationID, 24)
 
 	later := 0
 	for id, calls := range v8Calls(s) {
-		for _, call := range calls[before[id]:] {
+		for n, call := range calls[before[id]:] {
 			later++
 			text := v8Request(call)
+			// Positive control: the history is rendered at all. The terminal
+			// delivery, each participant's fourth request, carries none.
+			for _, want := range []string{"first-input-marker", "first-approved-answer"} {
+				if n < 3 && !strings.Contains(text, want) {
+					t.Errorf("%s's request of the second turn lacks %q of the first", id, want)
+				}
+			}
 			for _, marker := range []string{"first-proposal-marker-", "first-critique-marker-", "first-disposition"} {
 				if strings.Contains(text, marker) {
 					t.Errorf("%s's request of the second turn carries %q of the first", id, marker)
