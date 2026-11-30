@@ -320,13 +320,21 @@ func (t *table) drawRows(header [][]styledTok, body [][][]styledTok, widths []in
 func (t *table) drawStacked(header [][]styledTok, body [][][]styledTok, width int) [][]styledTok {
 	var rows [][]styledTok
 	if len(body) == 0 {
+		allEmpty := true
 		for _, h := range header {
 			if len(h) > 0 {
-				rows = append(rows, wrapUnits(h, width)...)
+				allEmpty = false
 			}
 		}
-		if len(rows) == 0 {
-			rows = [][]styledTok{nil}
+		if allEmpty {
+			return [][]styledTok{nil}
+		}
+		for _, h := range header {
+			if len(h) == 0 {
+				rows = append(rows, nil)
+				continue
+			}
+			rows = append(rows, wrapUnits(h, width)...)
 		}
 		return rows
 	}

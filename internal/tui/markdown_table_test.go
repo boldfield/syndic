@@ -100,6 +100,13 @@ func TestMarkdownTableHeaderOnly(t *testing.T) {
 	checkRows(t, in, 40, want...)
 	checkRows(t, strings.Repeat("| ", 12)+"|\n"+strings.Repeat("|-", 12)+"|\n"+strings.Repeat("| ", 12)+"|", 40, "  ")
 	checkRows(t, strings.Repeat("| ", 12)+"|\n"+strings.Repeat("|-", 12)+"|", 40, "  ")
+	// mixed header: an empty header cell still draws its (blank) line
+	mixed := "| a |" + strings.Repeat(" |", 11) + "\n" + strings.Repeat("|-", 12) + "|"
+	want = []string{"  " + boldCell("a")}
+	for i := 0; i < 11; i++ {
+		want = append(want, "  ")
+	}
+	checkRows(t, mixed, 40, want...)
 }
 
 func TestMarkdownTableStackedEmptyCells(t *testing.T) {
