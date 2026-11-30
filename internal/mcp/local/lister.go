@@ -43,6 +43,10 @@ type RunConfig struct {
 	// unsupported backend or a failed self-test. Empty means they are. It is
 	// asked before anything is started.
 	Off func() string
+	// TurnSelfTest runs the server self-test before the first local
+	// instance of a turn and returns why local servers are unoffered for
+	// that turn, or empty. Nil runs none.
+	TurnSelfTest func(ctx context.Context) string
 }
 
 // NewConfig assembles Config, the instances' binding, from a run's
@@ -95,6 +99,14 @@ type Lister struct {
 // NewLister returns the lister of a run.
 func NewLister(c RunConfig) *Lister {
 	return &Lister{run: c, instances: New(NewConfig(c)), dirs: &mcp.StateDirs{Root: c.StateRoot}}
+}
+
+// Off returns why local servers are not offered for the run, or empty.
+func (l *Lister) Off() string {
+	if l.run.Off == nil {
+		return ""
+	}
+	return l.run.Off()
 }
 
 // Instances is the lister's instances, for the owner that ends the run.

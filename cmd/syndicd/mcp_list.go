@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -36,6 +37,9 @@ type localDeps struct {
 	// sandbox.RunServersAtStart; they are set by tests.
 	Roster   *config.Roster
 	SelfTest func(ctx context.Context, b sandbox.Backend, cfg sandbox.ServerSelfTestConfig) sandbox.SelfTestResult
+	// TurnSelfTest replaces sandbox.RunServersBeforeTurn, which runs before
+	// the first local instance of each turn; it is set by tests.
+	TurnSelfTest func(ctx context.Context, b sandbox.Backend, cfg sandbox.ServerSelfTestConfig) sandbox.SelfTestResult
 }
 
 // newMCPOptions builds the engine's MCP seam from the secret resolver and the
@@ -61,9 +65,13 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 		Prepare: loc.prepare,
 		Scrub:   scrub,
 		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
-			return mcpCall(ctx, caller, req)
+			return mcpCall(ctx, caller, loc, req)
 		},
-		EndTurn: caller.EndTurn,
+		EndTurn: func(turnID string) {
+			caller.EndTurn(turnID)
+			loc.endTurn(turnID)
+		},
+		Stop: loc.stop,
 		List: func(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
 			var got client.Listed
 			var id string
@@ -105,6 +113,70 @@ type localLister struct {
 
 	mu sync.Mutex
 	l  *local.Lister
+	// c sends the run's calls to local servers; it is built with l.
+	c *local.Caller
+}
+
+// set keeps lister, and the caller of its calls, as the run's; l.mu is held.
+// A caller already holding instances of an earlier lister ends them.
+func (l *localLister) set(lister *local.Lister) {
+	if l.c != nil {
+		_ = l.c.Stop()
+	}
+	l.l, l.c = lister, nil
+	if lister != nil {
+		l.c = local.NewCaller(lister)
+	}
+}
+
+// caller returns the run's caller of local servers, building the lister on
+// first use as a listing does.
+func (l *localLister) caller(ctx context.Context) (*local.Caller, error) {
+	if _, err := l.get(ctx); err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.c, nil
+}
+
+// call sends one call to a local server. A server that is not offered for
+// the run is a call that sends nothing, with the reason.
+func (l *localLister) call(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+	c, err := l.caller(ctx)
+	if err != nil || c == nil {
+		if err == nil {
+			err = engine.ErrMCPNoTransport
+		}
+		return mcp.CallReply{Kind: mcp.CallNotSent, Err: fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, req.Server, err)}
+	}
+	return c.Call(ctx, local.CallRequest{
+		Server: req.Server, Config: req.Config, Tool: req.Tool, Args: req.Args, Revision: req.Revision,
+		TurnID: req.TurnID, Participant: req.Participant, Owner: req.Owner,
+		WorkspaceRoot: req.WorkspaceRoot, Workspace: req.Workspace,
+	})
+}
+
+// endTurn ends the turn's local instances once the turn is terminal.
+func (l *localLister) endTurn(turnID string) {
+	l.mu.Lock()
+	c := l.c
+	l.mu.Unlock()
+	if c != nil {
+		c.EndTurn(turnID)
+	}
+}
+
+// stop ends every local instance at engine stop.
+func (l *localLister) stop(context.Context) {
+	l.mu.Lock()
+	c := l.c
+	l.mu.Unlock()
+	if c != nil {
+		if err := c.Stop(); err != nil {
+			log.Printf("mcp: ending local instances at stop: %v", err)
+		}
+	}
 }
 
 func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
@@ -127,9 +199,9 @@ func (l *localLister) prepare(ctx context.Context, roster *config.Roster) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.l = nil
+	l.set(nil)
 	if built, err := l.build(ctx, roster); err == nil {
-		l.l = built
+		l.set(built)
 	}
 }
 
@@ -167,7 +239,7 @@ func (l *localLister) get(ctx context.Context) (*local.Lister, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.l = built
+	l.set(built)
 	return built, nil
 }
 
@@ -188,20 +260,21 @@ func (l *localLister) build(ctx context.Context, roster *config.Roster) (*local.
 		}
 	}
 	return local.NewRun(ctx, local.RunOptions{
-		Roster:       roster,
-		Backend:      d.Exec.Backend,
-		NewBackend:   d.Exec.NewBackend,
-		Supervisor:   d.Exec.Supervisor,
-		SelfTest:     d.Exec.SelfTest,
-		RunSelfTest:  d.SelfTest,
-		Gate:         d.Gate,
-		Journal:      d.Store,
-		Secrets:      l.secrets,
-		Scrub:        l.scrub,
-		StateDir:     d.StateDir,
-		TempRoot:     d.Exec.TempDir,
-		ProxyNetwork: d.Exec.ProxyNetwork,
-		ProxyAddr:    d.Exec.ProxyAddr,
-		BeforeStart:  d.BeforeStart,
+		Roster:          roster,
+		Backend:         d.Exec.Backend,
+		NewBackend:      d.Exec.NewBackend,
+		Supervisor:      d.Exec.Supervisor,
+		SelfTest:        d.Exec.SelfTest,
+		RunSelfTest:     d.SelfTest,
+		RunTurnSelfTest: d.TurnSelfTest,
+		Gate:            d.Gate,
+		Journal:         d.Store,
+		Secrets:         l.secrets,
+		Scrub:           l.scrub,
+		StateDir:        d.StateDir,
+		TempRoot:        d.Exec.TempDir,
+		ProxyNetwork:    d.Exec.ProxyNetwork,
+		ProxyAddr:       d.Exec.ProxyAddr,
+		BeforeStart:     d.BeforeStart,
 	})
 }

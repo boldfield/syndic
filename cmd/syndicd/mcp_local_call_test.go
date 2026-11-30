@@ -1,0 +1,338 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/local"
+	"github.com/boldfield/syndic/internal/mcp/mcptest"
+	"github.com/boldfield/syndic/internal/sandbox"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+)
+
+// Daemon-level tests of a call to a local server: the daemon's real
+// newMCPOptions under the engine, the fake adapter, the fake sandbox backend
+// and a fixture stdio server.
+
+func localCallRoster(timeoutS int, extra string) string {
+	r := callRoster("http://unused.invalid", "")
+	i := strings.Index(r, "[mcp.docs]")
+	j := strings.Index(r, "[presets.mcpsolo]")
+	r = r[:i] + r[j:]
+	r = strings.ReplaceAll(r, `mcp:docs`, `mcp:docs`)
+	return r + `
+[mcp.docs]
+transport = "stdio"
+command = "srv"
+timeout_s = ` + strconv.Itoa(timeoutS) + `
+` + extra + `
+[mcp.docs.tools]
+alpha = "read"
+`
+}
+
+// startLocal starts an engine whose MCP seam is the daemon's, over deps.
+func startLocal(t *testing.T, srv *mcptest.Server, deps *localDeps, roster string, scripts map[string][]fake.Step, extra ...enginetest.Option) *enginetest.Harness {
+	t.Helper()
+	opts := newMCPOptions(noSecrets{}, nil, deps)
+	options := append([]enginetest.Option{enginetest.WithToolCalls("author", transport.TriYes),
+		enginetest.WithToolCalls("reviewer", transport.TriYes),
+		enginetest.WithModelToolCalls("local", "refmodel", transport.TriYes),
+		enginetest.WithMCP(opts), enginetest.NoStart()}, extra...)
+	h := enginetest.New(t, roster, scripts, options...)
+	deps.Store = h.Store
+	deps.Gate = h.Engine.ExecGate()
+	deps.BeforeStart = func(req mcp.InstanceRequest) error {
+		return h.Engine.MarkMCPWorkspaceStart(req.Server, req.StateKey)
+	}
+	path := filepath.Join(filepath.Dir(h.RosterPath), mcp.PinFileName)
+	snap, _, err := mcp.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := mcp.BuildDefinition(mcptest.NewTool("alpha", "searches"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap, err = snap.Set("docs", def); err != nil {
+		t.Fatal(err)
+	}
+	if err := snap.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Engine.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// localDeps returns deps over the fixture server, with the journal and the
+// gate of the engine set by startLocal.
+func newLocalDeps(t *testing.T, srv *mcptest.Server, caps sandbox.CapSet, selfTest func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult) (*localDeps, *bridgeBackend) {
+	t.Helper()
+	hold := sandbox.FakeScript{Runtime: time.Hour}
+	b := &bridgeBackend{Fake: sandbox.NewFake(caps, hold, hold, hold, hold, hold, hold), srv: srv, t: t}
+	return &localDeps{
+		Exec:         engine.ExecOptions{Backend: b},
+		StateDir:     t.TempDir(),
+		SelfTest:     selfTest,
+		TurnSelfTest: selfTest,
+	}, b
+}
+
+func mcpEventKinds(t *testing.T, h *enginetest.Harness) []string {
+	t.Helper()
+	evs, err := h.Store.EventsSince(0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, e := range evs {
+		if strings.HasPrefix(e.Kind, "mcp_") && e.Kind != "mcp_connection" {
+			kinds = append(kinds, e.Kind)
+		}
+	}
+	return kinds
+}
+
+// listings is how many listing instances a turn's start takes: one for the
+// pin file and one for the turn's offer.
+const listings = 2
+
+func indexOf(kinds []string, kind string, from int) int {
+	for i := from; i < len(kinds); i++ {
+		if kinds[i] == kind {
+			return i
+		}
+	}
+	return -1
+}
+
+func authorCallsAlpha(args string) map[string][]fake.Step {
+	return map[string][]fake.Step{
+		"author": {callStep(toolCall("c1", "mcp_0_alpha", args)), allowStep(), enginetest.Reply(callAuthorText)},
+	}
+}
+
+func localReadServer(rev string) *mcptest.Server {
+	return mcptest.New(mcptest.Config{
+		Revisions: []string{rev},
+		Tools:     []json.RawMessage{mcptest.NewTool("alpha", "searches")},
+		Calls:     map[string][]mcptest.Reply{"alpha": {mcptest.TextResult("found it")}},
+	})
+}
+
+func TestDaemonLocalCallSendsOnceUnderEachRevision(t *testing.T) {
+	for _, rev := range []string{mcptest.Current, mcptest.Legacy} {
+		t.Run(rev, func(t *testing.T) {
+			srv := localReadServer(rev)
+			deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+			h := startLocal(t, srv, deps, localCallRoster(5, protocolLine(rev)), authorCallsAlpha(`{"q":"a"}`))
+			turn := submitPreset(t, h, "mcpsolo")
+			if row := waitTerminal(t, h, turn); row.TerminalState != engine.StateSoloComplete {
+				t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
+			}
+			if n := srv.Count("tools/call"); n != 1 {
+				t.Fatalf("fixture received %d tools/call, want 1", n)
+			}
+			rows := journaledMCPCalls(t, h, turn)
+			if len(rows) != 1 || rows[0].State != journal.MCPStateResult {
+				t.Fatalf("journaled %+v", rows)
+			}
+			if got := resultOf(t, h, rows[0]); !strings.Contains(got, "found it") {
+				t.Fatalf("result %q", got)
+			}
+			// The listing instance, then the turn's: started before the
+			// result, ended after it.
+			deadline := time.Now().Add(5 * time.Second)
+			var kinds []string
+			for time.Now().Before(deadline) {
+				if kinds = mcpEventKinds(t, h); indexOf(kinds, "mcp_instance_ended", indexOf(kinds, "mcp_result", 0)+1) >= 0 {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			call := indexOf(kinds, "mcp_call", 0)
+			started := indexOf(kinds, "mcp_instance_started", call)
+			result := indexOf(kinds, "mcp_result", call)
+			ended := indexOf(kinds, "mcp_instance_ended", result)
+			if call < 0 || started < 0 || result < started || ended < result {
+				t.Fatalf("journal = %v", kinds)
+			}
+			calls := authorCalls(t, h, turn)
+			if len(calls) != 1 || calls[0].Result == nil || calls[0].Result.ErrorCode != "" {
+				t.Fatalf("author's calls %+v", calls)
+			}
+			if len(b.Starts()) != listings+1 {
+				t.Fatalf("backend started %d processes, want the listings' and the turn's", len(b.Starts()))
+			}
+		})
+	}
+}
+
+func TestDaemonLocalInstancesByOwner(t *testing.T) {
+	for _, tc := range []struct {
+		instance  string
+		processes int // beyond the listing instance
+	}{{config.MCPInstanceTurn, 2}, {config.MCPInstanceRun, 1}} {
+		t.Run(tc.instance, func(t *testing.T) {
+			srv := localReadServer(mcptest.Current)
+			deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+			roster := localCallRoster(5, `instance = "`+tc.instance+`"`)
+			h := startLocal(t, srv, deps, roster, map[string][]fake.Step{
+				"author":   {callStep(toolCall("a1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(), enginetest.Reply(callAuthorText), allowStep()},
+				"reviewer": {callStep(toolCall("r1", "mcp_0_alpha", `{"q":"c"}`)), approveVerdict()},
+			})
+			turn := submitPreset(t, h, "mcpreview")
+			if row := waitTerminal(t, h, turn); row.TerminalState != engine.StateApproved {
+				t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
+			}
+			if n := srv.Count("tools/call"); n != 2 {
+				t.Fatalf("fixture received %d tools/call, want 2", n)
+			}
+			if n := len(b.Starts()) - listings; n != tc.processes {
+				t.Fatalf("%d call instances, want %d", n, tc.processes)
+			}
+			waitTerminations := func(want int) {
+				t.Helper()
+				deadline := time.Now().Add(5 * time.Second)
+				for terminatedCalls(b) < want && time.Now().Before(deadline) {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			if tc.instance == config.MCPInstanceTurn {
+				// Both are ended when the turn ends, with no stop.
+				waitTerminations(listings + tc.processes)
+				if got := terminatedCalls(b); got != listings+tc.processes {
+					t.Fatalf("%d instances ended at the turn's end, want %d", got, listings+tc.processes)
+				}
+				return
+			}
+			// The run instance outlives the turn and ends at stop.
+			time.Sleep(50 * time.Millisecond)
+			if got := terminatedCalls(b); got != listings {
+				t.Fatalf("%d instances ended before stop, want only the listings'", got)
+			}
+			if err := h.Engine.Stop(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := terminatedCalls(b); got != listings+1 {
+				t.Fatalf("%d instances ended after stop, want %d", got, listings+1)
+			}
+		})
+	}
+}
+
+// terminatedCalls is how many distinct processes were signalled.
+func terminatedCalls(b *bridgeBackend) int {
+	seen := map[int]bool{}
+	for _, tm := range b.Terminations() {
+		seen[tm.Call] = true
+	}
+	return len(seen)
+}
+
+// failingBackend refuses to start a process once fail is set.
+type failingBackend struct {
+	*bridgeBackend
+	fail atomic.Bool
+}
+
+func (f *failingBackend) Start(ctx context.Context, spec sandbox.Spec) (sandbox.Process, error) {
+	if f.fail.Load() {
+		return nil, errors.New("backend refused to start")
+	}
+	return f.bridgeBackend.Start(ctx, spec)
+}
+
+func TestDaemonLocalCallRefusalsSendNothing(t *testing.T) {
+	failing := func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+		return sandbox.SelfTestResult{Checks: []sandbox.CheckResult{{Check: sandbox.CheckReadState, Ran: true, Detail: "x"}}}
+	}
+	for _, name := range []string{"self-test", "gate", "start"} {
+		t.Run(name, func(t *testing.T) {
+			srv := localReadServer(mcptest.Current)
+			deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+			fb := &failingBackend{bridgeBackend: b}
+			deps.Exec.Backend = fb
+			reason := ""
+			var h *enginetest.Harness
+			var before enginetest.Option
+			switch name {
+			case "self-test":
+				deps.TurnSelfTest = failing
+				reason = local.OffSelfTest
+			case "gate":
+				reason = "containment_unverified"
+				before = enginetest.WithBeforeToolEffect(func(string, string, string) { h.Engine.ExecGate().Close("test") })
+			case "start":
+				reason = "start server"
+				before = enginetest.WithBeforeToolEffect(func(string, string, string) { fb.fail.Store(true) })
+			}
+			var extra []enginetest.Option
+			if before != nil {
+				extra = append(extra, before)
+			}
+			h = startLocal(t, srv, deps, localCallRoster(5, ""), authorCallsAlpha(`{"q":"a"}`), extra...)
+			turn := submitPreset(t, h, "mcpsolo")
+			waitTerminal(t, h, turn)
+			if n := srv.Count("tools/call"); n != 0 {
+				t.Fatalf("fixture received %d tools/call", n)
+			}
+			calls := authorCalls(t, h, turn)
+			if len(calls) != 1 || calls[0].Result == nil || calls[0].Result.ErrorCode != "mcp_not_sent" {
+				t.Fatalf("author's calls %+v", calls)
+			}
+			got, err := h.Store.Content(calls[0].Result.ResultSHA256)
+			if err != nil || !strings.Contains(string(got), reason) {
+				t.Fatalf("the model was given %q, %v; want the reason %q", got, err, reason)
+			}
+			if len(b.Starts()) != listings {
+				t.Fatalf("backend started %d processes, want only the listings'", len(b.Starts()))
+			}
+		})
+	}
+}
+
+// A call that outlives its bound is cancelled, the turn instance is ended and
+// no process outlives the engine's stop.
+func TestDaemonLocalCallOutlivingItsBoundIsCancelled(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{
+		Tools: []json.RawMessage{mcptest.NewTool("alpha", "searches")},
+		Calls: map[string][]mcptest.Reply{"alpha": {{Delay: time.Hour}}},
+	})
+	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+	h := startLocal(t, srv, deps, localCallRoster(1, ""), authorCallsAlpha(`{"q":"a"}`))
+	turn := submitPreset(t, h, "mcpsolo")
+	waitTerminal(t, h, turn)
+	rows := journaledMCPCalls(t, h, turn)
+	if len(rows) != 1 || rows[0].State == journal.MCPStateResult {
+		t.Fatalf("journaled %+v", rows)
+	}
+	calls := authorCalls(t, h, turn)
+	if len(calls) != 1 || calls[0].Result == nil || calls[0].Result.ErrorCode != "mcp_timeout" {
+		t.Fatalf("author's calls %+v", calls)
+	}
+	if n := srv.Count("tools/call"); n != 1 {
+		t.Fatalf("fixture received %d tools/call, want 1", n)
+	}
+	if err := h.Engine.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := terminatedCalls(b); got != len(b.Starts()) {
+		t.Fatalf("%d of %d processes ended at stop", got, len(b.Starts()))
+	}
+}

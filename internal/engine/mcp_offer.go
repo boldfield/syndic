@@ -102,6 +102,12 @@ type MCPOptions struct {
 	// remote session held for the turn ends (v9 delta, section 9). It runs
 	// off the engine's lock and must not block the engine.
 	EndTurn func(turnID string)
+
+	// Stop, when set, is called once when the engine has stopped: every
+	// local server instance still held ends through the termination
+	// sequence, and no process outlives the stop (v9 delta, section 6,
+	// "Termination"). It is bounded by Stop's own context.
+	Stop func(ctx context.Context)
 }
 
 // mcpOffered is one tool that is offered for a turn.
