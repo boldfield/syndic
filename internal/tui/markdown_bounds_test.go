@@ -15,18 +15,18 @@ const (
 	boundsMaxGrowth  = 3.0
 )
 
-// leastRenderTime is the least of boundsRuns renders of in at 80 columns, and
+// leastRenderTime is the least of boundsRuns renders of in at width columns, and
 // the length of what the render drew. The collector is run before each render
 // and held off during it, so a collection is never counted against the input
 // that happened to trigger it.
-func leastRenderTime(in string) (time.Duration, int) {
+func leastRenderTime(in string, width int) (time.Duration, int) {
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	least := time.Duration(math.MaxInt64)
 	drawn := 0
 	for i := 0; i < boundsRuns; i++ {
 		runtime.GC()
 		start := time.Now()
-		out := RenderMarkdown(in, 80, false)
+		out := RenderMarkdown(in, width, false)
 		least = min(least, time.Since(start))
 		drawn = len(out)
 	}
@@ -44,18 +44,29 @@ func leastRenderTime(in string) (time.Duration, int) {
 // of the drawn output, when that grows faster than the input.
 func checkLinearTime(t *testing.T, name string, byOutput bool, gen func(n int) string) {
 	t.Helper()
+	checkLinearTimeAt(t, name, byOutput, func(n int) (string, int) { return gen(n), 80 })
+}
+
+// checkLinearTimeAt is checkLinearTime for a fixture whose terminal width
+// depends on its size: gen returns the input and the width to render it at.
+func checkLinearTimeAt(t *testing.T, name string, byOutput bool, gen func(n int) (string, int)) {
+	t.Helper()
+	least := func(n int) (time.Duration, int) {
+		in, width := gen(n)
+		return leastRenderTime(in, width)
+	}
 	n := 1 << 10
 	var small time.Duration
 	var smallDrawn int
 	for ; n <= 1<<24; n *= 2 {
-		if small, smallDrawn = leastRenderTime(gen(n)); small >= boundsMinElapsed {
+		if small, smallDrawn = least(n); small >= boundsMinElapsed {
 			break
 		}
 	}
 	if small < boundsMinElapsed {
 		t.Fatalf("%s: no input size up to %d bytes takes %v to render", name, n, boundsMinElapsed)
 	}
-	large, largeDrawn := leastRenderTime(gen(2 * n))
+	large, largeDrawn := least(2 * n)
 	limit := boundsMaxGrowth
 	if byOutput && smallDrawn > 0 {
 		limit = boundsMaxGrowth / 2 * max(2, float64(largeDrawn)/float64(smallDrawn))
@@ -86,6 +97,36 @@ func TestMarkdownContainerBounds(t *testing.T) {
 	t.Run("quotes and list items alternately", func(t *testing.T) {
 		checkLinearTime(t, "alternating", false, func(n int) string {
 			return strings.Repeat("> - ", n/4) + "x"
+		})
+	})
+}
+
+func TestMarkdownTableBounds(t *testing.T) {
+	t.Run("10,000 body lines in rows", func(t *testing.T) {
+		checkLinearTime(t, "table in rows", true, func(n int) string {
+			lines := n / 16
+			return "| a | b | c |\n|---|:-:|--:|\n" + strings.Repeat("| x | yy | zzz |\n", lines)
+		})
+		in := "| a | b | c |\n|---|:-:|--:|\n" + strings.Repeat("| x | yy | zzz |\n", 10000)
+		if rows := strings.Count(RenderMarkdown(in, 80, false), "\n") + 1; rows != 10002 {
+			t.Errorf("drew %d rows, want 10002", rows)
+		}
+	})
+	t.Run("stacked, header of m units", func(t *testing.T) {
+		checkLinearTime(t, "stacked", true, func(n int) string {
+			m := n / 8
+			return "|" + strings.Repeat("h", m) + "|b|\n|-|-|\n" + strings.Repeat("|1|2|\n", m)
+		})
+	})
+	t.Run("two columns, first header m units, terminal m plus 6", func(t *testing.T) {
+		checkLinearTimeAt(t, "narrowed first column", true, func(n int) (string, int) {
+			m := n / 8
+			return "|" + strings.Repeat("h", m) + "|b|\n|-|-|\n" + strings.Repeat("|1|2|\n", m), m + 6
+		})
+	})
+	t.Run("one very wide cell among many columns", func(t *testing.T) {
+		checkLinearTime(t, "wide cell", true, func(n int) string {
+			return strings.Repeat("|"+strings.Repeat("w", n/64), 64) + "|\n" + strings.Repeat("|-", 64) + "|\n"
 		})
 	})
 }
