@@ -32,7 +32,13 @@ type RemoteCaller struct {
 	mu       sync.Mutex
 	sessions map[sessionKey]*ownedSession
 	ended    map[string]bool // turns whose owners may open no session
+	// afterSession, when set, runs between opening a session and sending on it.
+	afterSession func()
+	endedLog     []string // order of ended, oldest first, bounded by maxEndedTurns
 }
+
+// maxEndedTurns bounds how many ended turns are remembered.
+const maxEndedTurns = 4096
 
 type sessionKey struct{ server, owner string }
 
@@ -70,8 +76,15 @@ func (c *RemoteCaller) Call(ctx context.Context, name string, cfg config.MCPServ
 		if err != nil {
 			return notSent(err)
 		}
+		if c.afterSession != nil {
+			c.afterSession()
+		}
 		os.mu.Lock()
 		defer os.mu.Unlock()
+		if os.sess == nil {
+			// EndTurn or a drop closed the session after it was opened.
+			return notSent(errTurnEnded)
+		}
 		reply := mcp.Call(ctx, LegacyHTTPCall(os.sess), tool, args, opts)
 		switch reply.Kind {
 		case mcp.CallResult, mcp.CallServerError, mcp.CallProtocolError, mcp.CallInputRequired, mcp.CallTask:
@@ -148,7 +161,14 @@ func (c *RemoteCaller) EndTurn(turnID string) {
 	if c.ended == nil {
 		c.ended = map[string]bool{}
 	}
-	c.ended[turnID] = true
+	if !c.ended[turnID] {
+		c.ended[turnID] = true
+		c.endedLog = append(c.endedLog, turnID)
+		if len(c.endedLog) > maxEndedTurns {
+			delete(c.ended, c.endedLog[0])
+			c.endedLog = c.endedLog[1:]
+		}
+	}
 	var mine []*ownedSession
 	for k, os := range c.sessions {
 		if turnOf(k.owner) == turnID {
