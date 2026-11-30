@@ -1949,8 +1949,6 @@ func TestBuild_RefereeFiguresStayUnknownWithoutSameModelParticipant(t *testing.T
 	roster := refereeFigureRoster("ref", config.Participant{ID: "a", Endpoint: "ep", Model: "m1", ContextTokens: intPtr(8000), BytesPerToken: floatPtr(3.5)})
 	createRefereeFigureRun(t, store, roster, "ep", "ref", nil)
 	createRefereeFigureRun(t, store, roster, "ep", "m1", nil)
-	createRefereeFigureRun(t, store, roster, "ep", "ref", nil)
-	createRefereeFigureRun(t, store, roster, "ep", "m1", nil)
 	ref := buildRefereeFigures(t, store, roster)
 	if ref.ContextBound != nil || ref.BytesPerToken != nil {
 		t.Fatalf("referee %+v, want no figures", ref)
@@ -1965,7 +1963,6 @@ func TestBuild_RefereeKeepsRecordFigures(t *testing.T) {
 	store := journal.NewStore(db)
 
 	roster := refereeFigureRoster("ref", config.Participant{ID: "a", Endpoint: "ep", Model: "ref", ContextTokens: intPtr(8000), BytesPerToken: floatPtr(3.5)})
-	createRefereeFigureRun(t, store, roster, "ep", "ref", intPtr(32000))
 	createRefereeFigureRun(t, store, roster, "ep", "ref", intPtr(32000))
 	ref := buildRefereeFigures(t, store, roster)
 	if ref.ContextBound == nil || *ref.ContextBound != 32000 || ref.ContextSource != "probe" {
