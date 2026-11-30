@@ -61,6 +61,29 @@ func NewConfig(c RunConfig) Config {
 	}
 }
 
+// PolicyHash is the hash of the sandbox policy the local server cfg runs
+// under (v9 delta, section 6, "Policy"), as its identity binds it. It names
+// the per-instance directories by role, so it is the same for every instance
+// of the server.
+func (l *Lister) PolicyHash(cfg config.MCPServer) (string, error) {
+	var ws string
+	if cfg.Workspace == config.MCPWorkspaceScratch {
+		ws = "workspace"
+	}
+	names := make([]string, 0, len(cfg.Env))
+	for n := range cfg.Env {
+		names = append(names, n)
+	}
+	pol, err := sandbox.NewServerPolicy(sandbox.ServerConfig{
+		System: l.run.Launcher.System, StateDir: "state", TempDir: "tmp", WorkspaceDir: ws,
+		NetworkAllow: cfg.NetworkAllow, EnvNames: names,
+	})
+	if err != nil {
+		return "", err
+	}
+	return pol.Hash()
+}
+
 // Lister lists local servers: for each it opens a listing instance, detects
 // the revision, lists the tools and ends the instance.
 type Lister struct {
