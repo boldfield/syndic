@@ -91,3 +91,107 @@ func TestChatPromptInPlainModeHoldsNoStyle(t *testing.T) {
 		}
 	}
 }
+
+// promptViewRows returns the rows of the App's rendered view that belong to the
+// prompt whose first row begins with first, from its mark row until the outcome
+// line, which sits directly under a prompt.
+func promptViewRows(t *testing.T, a *App, first string) []string {
+	t.Helper()
+	lines := strings.Split(a.View(), "\n")
+	i := lineIndex(t, lines, first)
+	var rows []string
+	for _, l := range lines[i:] {
+		if s := ansi.Strip(l); s == "" || strings.HasPrefix(s, "✓") {
+			break
+		}
+		rows = append(rows, l)
+	}
+	return rows
+}
+
+func TestChatPromptStyleInRenderedView(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(termenv.Ascii) })
+	const bold, mark = "\x1b[1m", "›"
+	a := chatApp(t)
+	a.width, a.height = 80, 60
+	addTurn(a, "t1", 1, "approved", "dimmed", "x")
+	addTurn(a, "t2", 2, "approved", "short", "y")
+	three := strings.Repeat("word ", 40)
+	addTurn(a, "t3", 3, "approved", three, "z")
+	ti := a.state.Turns["t2"]
+	ti.ContextFrom = "t2"
+	a.state.Turns["t2"] = ti
+	a.state.ContextFrom = "t2"
+
+	// One row: the accent mark, then the text in bold.
+	one := promptViewRows(t, a, "› short")
+	if len(one) != 1 || !strings.Contains(one[0], bold) || !strings.Contains(one[0], "\x1b[38;") {
+		t.Errorf("one-row prompt is %q, want an accent mark and bold text", one)
+	}
+	if got := ansi.Strip(one[0]); !strings.HasPrefix(got, "› short") {
+		t.Errorf("one-row prompt reads %q", got)
+	}
+
+	// Three rows: bold on every row, the mark on the first only.
+	rows := promptViewRows(t, a, "› word")
+	if len(rows) != 3 {
+		t.Fatalf("prompt drew %d rows, want 3: %q", len(rows), rows)
+	}
+	for i, r := range rows {
+		if !strings.Contains(r, bold) {
+			t.Errorf("row %d is not bold: %q", i, r)
+		}
+		if has := strings.Contains(ansi.Strip(r), mark); has != (i == 0) {
+			t.Errorf("row %d: mark present %t, want %t: %q", i, has, i == 0, r)
+		}
+		if i > 0 && !strings.HasPrefix(r, contentPrefix+bold) {
+			t.Errorf("row %d should begin with two plain spaces then bold text: %q", i, r)
+		}
+	}
+
+	// A dim turn's prompt is not bold.
+	for _, r := range promptViewRows(t, a, "› dimmed") {
+		if strings.Contains(r, bold) {
+			t.Errorf("a dim turn's prompt is bold: %q", r)
+		}
+	}
+
+	// A selected prompt keeps the selection style, not the unselected one.
+	a.openDrawer(1)
+	for i := 0; i < 10; i++ {
+		a.update(drawerFrameMsg{})
+	}
+	if sel := a.reviewsDrawer.selectedTurnID(); sel != "t2" {
+		t.Fatalf("selected %q, want t2", sel)
+	}
+	found := false
+	for _, l := range strings.Split(a.View(), "\n") {
+		if strings.Contains(ansi.Strip(l), "short") {
+			found = true
+			if strings.Contains(l, promptMark.Render(mark)) || strings.Contains(l, promptText.Render("short")) {
+				t.Errorf("selected prompt drawn with the unselected style: %q", l)
+			}
+			break
+		}
+	}
+	if !found {
+		t.Error("the selected prompt is not in the view")
+	}
+}
+
+func TestChatPromptInRenderedPlainViewHoldsNoStyle(t *testing.T) {
+	a := chatApp(t)
+	a.terminalCapabilities.Color = false
+	a.width, a.height = 80, 60
+	addTurn(a, "t1", 1, "approved", strings.Repeat("word ", 40), "x")
+	rows := promptViewRows(t, a, "› word")
+	if len(rows) != 3 {
+		t.Fatalf("prompt drew %d rows, want 3", len(rows))
+	}
+	for _, r := range rows {
+		if strings.Contains(r, "\x1b") {
+			t.Errorf("plain mode wrote an escape sequence: %q", r)
+		}
+	}
+}
