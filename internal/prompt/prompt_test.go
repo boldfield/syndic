@@ -1519,3 +1519,45 @@ func TestRepairRevision(t *testing.T) {
 		t.Error("expected an error for an empty repair attempt id")
 	}
 }
+
+func TestReviewerHistoryNoteLabelsResultsUntrusted(t *testing.T) {
+	if !strings.Contains(reviewerHistoryNote, "untrusted content from a tool server") {
+		t.Error("reviewer history note does not label effect results untrusted")
+	}
+}
+
+func TestReviewerRevisionAndRepairLabelEffectResultsUntrusted(t *testing.T) {
+	doc := history.NewV2()
+	if err := doc.AddTurn(history.Turn{
+		ID: "t1", State: "approved", Input: []byte("q"), Answer: []byte("a"), Label: "reviewed",
+		EffectsState: "stopped",
+		Effects:      []history.Effect{{ID: "e1", Server: "srv", Tool: "tool", Arguments: []byte(`{}`), State: history.EffectDone, Result: []byte("ok")}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	in := ReviewerRevisionInput{
+		HistoryDoc: doc, Request: "r", Candidate: "c", CandidateHash: "h",
+		AttemptID: "a1", Delimiter: "delim", Round: 1,
+	}
+	msgs, err := ReviewerRevision(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msgs[0].Content, reviewerHistoryNote) {
+		t.Error("revision system message lacks the untrusted-result note")
+	}
+	rep, err := RepairRevision(in, "bad", "a2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rep[0].Content, reviewerHistoryNote) {
+		t.Error("repair system message lacks the untrusted-result note")
+	}
+	rv, err := Reviewer(ReviewInput{Request: "r", Candidate: "c", CandidateHash: "h", AttemptID: "a1", Delimiter: "delim", History: doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rv[0].Content, reviewerHistoryNote) {
+		t.Error("reviewer system message lacks the untrusted-result note")
+	}
+}

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -330,10 +331,15 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 
 	author := consts[eff.Preset.Author]
 	authorOut := author.maxOutput(*eff.Budgets.AuthorMaxOutputTokens)
-	if err := fits(author, prompt.AuthorWithHistory(doc, input), defs.author, authorOut); err != nil {
+	authorMsgs, err := prompt.AuthorWithHistory(doc, input, cyclingReader())
+	if err != nil {
+		return budgetRecord{}, err
+	}
+	if err := fits(author, authorMsgs, defs.author, authorOut); err != nil {
 		return budgetRecord{}, err
 	}
 
+	delim := standInDelimiter(doc, input)
 	if eff.Preset.Mode != modeSolo {
 		candidate := author.standIn(authorOut)
 		review := prompt.ReviewInput{
@@ -341,7 +347,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 			Candidate:     candidate,
 			CandidateHash: standInHash,
 			AttemptID:     standInToken,
-			Delimiter:     standInToken,
+			Delimiter:     delim,
 			History:       doc,
 		}
 		delivery := prompt.DeliveryInput{
@@ -389,7 +395,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 	// history. See revisionRoundCost for what a round is assumed to carry.
 	if eff.Preset.Mode != modeSolo {
 		for round := 1; round <= maxRounds; round++ {
-			cost, err := revisionRoundCost(eff, consts, defs, input, doc, round, attBytes)
+			cost, err := revisionRoundCost(eff, consts, defs, input, doc, delim, round, attBytes)
 			if err != nil {
 				return budgetRecord{}, err
 			}
@@ -455,8 +461,9 @@ func longBlockID(rv partBudget, out int, participant string, i int) string {
 // and a block it does not withdraw stays open, so by round N a reviewer may
 // hold N verdicts' worth of open blocks: N blocks, each carrying one output
 // bound of text between its evidence and remedy. Each of those requests also
-// carries the attachment block of attBytes bytes.
-func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs roleTools, input string, doc *history.Document, round, attBytes int) (int, error) {
+// carries the attachment block of attBytes bytes. delim is the stand-in
+// delimiter, one that does not occur in doc or input.
+func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs roleTools, input string, doc *history.Document, delim string, round, attBytes int) (int, error) {
 	if doc == nil {
 		doc = history.New()
 	}
@@ -473,7 +480,7 @@ func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs 
 		Input:             input,
 		PreviousCandidate: candidate,
 		ReviewerFeedback:  feedback,
-		Delimiter:         standInToken,
+		Delimiter:         delim,
 		HistoryDoc:        doc,
 	})
 	if err != nil {
@@ -499,7 +506,7 @@ func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs 
 			CandidateHash: standInHash,
 			OpenBlocks:    open,
 			AttemptID:     standInToken,
-			Delimiter:     standInToken,
+			Delimiter:     delim,
 			Round:         round,
 			HistoryDoc:    doc,
 		}
@@ -676,13 +683,43 @@ func (e *Engine) settleQuarantined(tx *journal.Tx, emit hub.Emit, turnID, attemp
 	return exceeded, e.releaseLateIn(tx, emit, attemptID, res)
 }
 
-// zeroReader supplies the random bytes of a projected prompt's delimiters;
-// only their length matters.
-type zeroReader struct{}
+// fillReader supplies the random bytes of a projected prompt's delimiters;
+// only their length matters. Each read fills with a different byte, so a
+// delimiter redrawn after a collision with the content differs from the last
+// and a result such as a run of zeros cannot fail the projection.
+type fillReader struct{ n *byte }
 
-func (zeroReader) Read(p []byte) (int, error) {
-	clear(p)
+func (z fillReader) Read(p []byte) (int, error) {
+	*z.n++
+	for i := range p {
+		p[i] = *z.n
+	}
 	return len(p), nil
+}
+
+// cyclingReader returns a fillReader whose successive reads differ.
+func cyclingReader() fillReader { return fillReader{n: new(byte)} }
+
+// standInDelimiter is a stand-in delimiter as long as standInToken that occurs
+// in neither the included history nor any of texts, so a projection over a
+// history whose effect results hold, say, a run of zeros cannot fail on a
+// delimiter collision. Only its length matters to the projection.
+func standInDelimiter(doc *history.Document, texts ...string) string {
+	var hist []byte
+	if doc != nil {
+		hist = doc.Bytes()
+	}
+	rnd := cyclingReader()
+	for range 256 {
+		d, err := prompt.NewDelimiter(rnd)
+		if err != nil {
+			break
+		}
+		if !bytes.Contains(hist, []byte(d)) && !slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(s, d) }) {
+			return d
+		}
+	}
+	return standInToken
 }
 
 // projectDeliberate is projectBudget for a deliberate preset. It builds every
@@ -737,7 +774,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		return nil
 	}
 
-	rnd := zeroReader{}
+	rnd := cyclingReader()
 	proposals := make([]string, len(proposers))
 	critiques := make([]string, len(proposers))
 	for i, id := range proposers {
@@ -747,7 +784,11 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 
 	for _, id := range proposers {
 		pb := consts[id]
-		if err := fits(phaseProposal, pb, prompt.Proposal(doc, input), defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
+		pm, err := prompt.Proposal(doc, input, rnd)
+		if err != nil {
+			return budgetRecord{}, err
+		}
+		if err := fits(phaseProposal, pb, pm, defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 	}
@@ -784,7 +825,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		Candidate:     candidate,
 		CandidateHash: standInHash,
 		AttemptID:     standInToken,
-		Delimiter:     standInToken,
+		Delimiter:     standInDelimiter(doc, input),
 		History:       doc,
 	}
 	delivery := prompt.DeliveryInput{
