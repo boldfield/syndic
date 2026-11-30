@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/boldfield/syndic/internal/wire"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // deliberateState is a turn t1 under preset "deliberate" whose roster is
@@ -293,6 +294,82 @@ func TestDeliberateQueuedProposerIsNotAuthor(t *testing.T) {
 		}
 		if got := s.Turns["t1"].Author; got != "integrator" {
 			t.Errorf("early=%v: review author %q, want integrator", early, got)
+		}
+	}
+}
+
+func deliberateDrawer(running bool) (*ReviewsDrawer, *ContentCache) {
+	d := NewReviewsDrawer()
+	d.SetTurns([]string{"t1"})
+	d.SetRoster([]string{"a", "b"})
+	d.SetDeliberate(map[string]bool{"t1": running})
+	d.Open(0, true)
+	cc := NewContentCache()
+	cc.Store("r-pa", "proposal from a", nil)
+	cc.Store("r-cb", "critique from b", nil)
+	cc.Store("r-d1", "old disposition", nil)
+	cc.Store("r-d2", "current disposition", nil)
+	one, two := 1, 2
+	d.UpdateDeliberation("t1", []wire.DeliberationItem{
+		{Phase: "propose", Participant: "a", Content: wire.ContentReference{Ref: "r-pa"}},
+		{Phase: "critique", Participant: "b", Content: wire.ContentReference{Ref: "r-cb"}},
+		{Phase: "integrate", Participant: "a", Round: &one, Content: wire.ContentReference{Ref: "r-d1"}},
+		{Phase: "integrate", Participant: "a", Round: &two, Content: wire.ContentReference{Ref: "r-d2"}},
+	})
+	return d, cc
+}
+
+func TestDrawerDeliberateSections(t *testing.T) {
+	d, cc := deliberateDrawer(true)
+	d.UpdateReviews("t1", []wire.ReviewItem{{Round: 0, Participant: "b", Kind: "approve"}})
+	view := func() string { return ansi.Strip(d.render(80, cc, true)) }
+
+	v := view()
+	for _, want := range []string{"*proposals* critiques disposition 1", "UNREVIEWED PROPOSAL", "  a", "proposal from a"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("proposals: %q missing from %q", want, v)
+		}
+	}
+	d.SelectRoundRight()
+	v = view()
+	if !strings.Contains(v, "UNREVIEWED CRITIQUE") || !strings.Contains(v, "critique from b") || strings.Contains(v, "proposal from a") {
+		t.Errorf("critiques: %q", v)
+	}
+	d.SelectRoundRight()
+	v = view()
+	if !strings.Contains(v, "current disposition") || strings.Contains(v, "old disposition") || strings.Contains(v, "UNREVIEWED") {
+		t.Errorf("disposition: %q", v)
+	}
+	d.SelectRoundRight()
+	if v = view(); !strings.Contains(v, "[proposals critiques disposition *1*]") {
+		t.Errorf("round: %q", v)
+	}
+	d.SelectRoundRight()
+	if d.selectedRound != 3 {
+		t.Errorf("selected %d past the last entry", d.selectedRound)
+	}
+	for range 3 {
+		d.SelectRoundLeft()
+	}
+	if d.selectedRound != 0 {
+		t.Errorf("selected %d, want 0", d.selectedRound)
+	}
+}
+
+func TestDrawerDeliberateReviewedHasNoUnreviewedLine(t *testing.T) {
+	d, cc := deliberateDrawer(false)
+	if v := ansi.Strip(d.render(80, cc, true)); strings.Contains(v, "UNREVIEWED") || !strings.Contains(v, "proposal from a") {
+		t.Errorf("finished turn: %q", v)
+	}
+}
+
+func TestChatShowsNoProposalOrCritique(t *testing.T) {
+	s := deliberateState("running", []string{"a", "b"}, []string{"b"})
+	s.Attempts["c-b"] = AttemptInfo{TurnID: "t1", Phase: "critique", Participant: "b", Status: "complete"}
+	got := renderChat(s, chatInput{content: NewContentCache(), answer: func(string) answerInput { return answerInput{content: NewContentCache()} }})
+	for _, bad := range []string{"UNREVIEWED PROPOSAL", "UNREVIEWED CRITIQUE", "proposal from", "critique from"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("chat shows %q: %q", bad, got)
 		}
 	}
 }
