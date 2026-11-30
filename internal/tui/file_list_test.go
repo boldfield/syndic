@@ -8,16 +8,30 @@ import (
 )
 
 func TestFileListQueryExtraction(t *testing.T) {
-	for line, want := range map[string]string{
-		"@":      "",
-		"@file":  "file",
-		"@fi":    "fi",
-		"@ file": "",
-		"hello":  "",
-		"/file":  "",
-	} {
-		if got := fileListQuery(line); got != want {
-			t.Errorf("fileListQuery(%q) = %q, want %q", line, got, want)
+	tests := []struct {
+		line      string
+		cursorPos int
+		wantQuery string
+		wantStart int
+		wantEnd   int
+	}{
+		{"@", 1, "", -1, -1},
+		{"@file", 5, "file", 0, 5},
+		{"@fi", 3, "fi", 0, 3},
+		{"@fi", 2, "fi", 0, 3},
+		{"@ file", 1, "", -1, -1},
+		{"hello", 5, "", -1, -1},
+		{"/file", 5, "", -1, -1},
+		{"review @mai", 11, "mai", 7, 11},
+		{"review @mai main.go", 11, "mai", 7, 11},
+		{"@a @b", 2, "a", 0, 2},
+		{"@a @b", 5, "b", 3, 5},
+	}
+	for _, tt := range tests {
+		query, start, end := fileListQuery(tt.line, tt.cursorPos)
+		if query != tt.wantQuery || start != tt.wantStart || end != tt.wantEnd {
+			t.Errorf("fileListQuery(%q, %d) = (%q, %d, %d), want (%q, %d, %d)",
+				tt.line, tt.cursorPos, query, start, end, tt.wantQuery, tt.wantStart, tt.wantEnd)
 		}
 	}
 }

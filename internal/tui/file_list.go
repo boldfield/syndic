@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"strings"
+	"slices"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -19,13 +19,38 @@ type fileListState struct {
 	err          error
 }
 
-// fileListQuery extracts the @ prefix and query from the input line.
-// Returns the query string if the input starts with @ and has no space; empty string otherwise.
-func fileListQuery(line string) string {
-	if !strings.HasPrefix(line, "@") || strings.ContainsAny(line, " \t\n") {
-		return ""
+// fileListQuery extracts the @ word at the cursor position and returns the query.
+// The @ word starts with @ and contains no space; it is recognized anywhere in the input,
+// not just at the start. Returns the query string (without the @) and word boundaries if
+// a non-empty @ word is found; empty query and (-1, -1) otherwise.
+// cursorPos is the cursor position in the input line (in runes).
+func fileListQuery(line string, cursorPos int) (query string, wordStart, wordEnd int) {
+	runes := []rune(line)
+	if cursorPos < 0 || cursorPos > len(runes) {
+		return "", -1, -1
 	}
-	return strings.TrimPrefix(line, "@")
+
+	// Find the word boundary around the cursor: scan left for the start of the word,
+	// right for the end. The word is the @ and everything after it until a space.
+	start := cursorPos
+	for start > 0 && runes[start-1] != ' ' && runes[start-1] != '\t' && runes[start-1] != '\n' {
+		start--
+	}
+	if start >= len(runes) || runes[start] != '@' {
+		return "", -1, -1
+	}
+
+	end := cursorPos
+	for end < len(runes) && runes[end] != ' ' && runes[end] != '\t' && runes[end] != '\n' {
+		end++
+	}
+
+	q := string(runes[start+1 : end])
+	// Only return boundaries if the query is non-empty.
+	if q == "" {
+		return "", -1, -1
+	}
+	return q, start, end
 }
 
 // fileListOpen reports whether the file list is showing. It needs room, and the
@@ -38,7 +63,7 @@ func (a *App) fileListOpen() bool {
 	if a.fileList.dismissed && a.fileList.dismissedFor == line {
 		return false
 	}
-	query := fileListQuery(line)
+	query, _, _ := fileListQuery(line, inputOffset(a.input))
 	return query != "" && len(a.fileList.entries) > 0
 }
 
@@ -81,28 +106,72 @@ func (a *App) moveFileListSel(delta int) {
 	a.fileList.sel, a.fileList.selFor = sel, a.input.Value()
 }
 
-// completeFile puts the selected file (the first when none is selected)
-// in the input as a token and clears the selection.
+// completeFile replaces the @ word at the cursor with a token for the selected file.
+// If the attachment hits the cap, the list closes silently with no insertion.
 func (a *App) completeFile() {
 	if len(a.fileList.entries) == 0 {
 		return
 	}
 	sel := max(a.fileListSel(), 0)
 	entry := a.fileList.entries[sel]
-	a.insertAttachment(entry.Path, entry.Size)
+
+	line := a.input.Value()
+	cursorPos := inputOffset(a.input)
+	query, wordStart, wordEnd := fileListQuery(line, cursorPos)
+	if query == "" || wordStart < 0 {
+		return
+	}
+
+	// Check if adding this attachment would exceed the cap.
+	if a.attached.refs(entry.Path) == 0 && len(a.attached.paths()) >= maxAttachments {
+		a.closeFileList()
+		return
+	}
+
+	text := serializeToken(entry.Path)
+	runes := []rune(line)
+
+	// Replace the @word (from wordStart to wordEnd) with the token.
+	runes = append(runes[:wordStart], append([]rune(text), runes[wordEnd:]...)...)
+
+	a.updateInputFn(func() tea.Cmd {
+		setInputOffset(&a.input, runes, wordStart+len([]rune(text)))
+		return nil
+	})
+
+	// Add the attachment to the set.
+	if a.attached.sizes == nil {
+		a.attached.sizes = map[string]int64{}
+	}
+	tokenStart := wordStart
+	tokenEnd := wordStart + len([]rune(text))
+	a.attached.tokens = append(a.attached.tokens, attachmentToken{path: entry.Path, start: tokenStart, end: tokenEnd})
+	slices.SortStableFunc(a.attached.tokens, func(x, y attachmentToken) int { return x.start - y.start })
+	a.attached.sizes[entry.Path] = entry.Size
+
 	a.closeFileList()
 }
 
 // fileListLines is the list as drawn in rows lines: a window of the entries
-// that always holds the selected row, each with the path and size.
+// that always holds the selected row, each with the path and size. If there
+// is an error or the results are truncated, an indicator line is shown first.
 func (a *App) fileListLines(rows int) []string {
 	entries := a.fileList.entries
 	sel := a.fileListSel()
-	first := 0
-	if sel >= rows {
-		first = sel - rows + 1
-	}
+
 	var out []string
+
+	// Show truncation or error indicator first if present.
+	if a.fileList.err != nil {
+		out = append(out, "! error: "+a.fileList.err.Error())
+	} else if a.fileList.truncated {
+		out = append(out, "⟡ results are partial")
+	}
+
+	first := 0
+	if sel >= rows-len(out) {
+		first = sel - (rows - len(out)) + 1
+	}
 	for i := first; i < len(entries) && len(out) < rows; i++ {
 		e := entries[i]
 		marker := "  "
@@ -125,13 +194,14 @@ type updateFileListMsg struct {
 
 // updateFileListBg starts a background fetch of the file list.
 func (a *App) updateFileListBg() tea.Cmd {
-	query := fileListQuery(a.input.Value())
+	query, _, _ := fileListQuery(a.input.Value(), inputOffset(a.input))
 	if query == "" || a.cl == nil {
 		return nil
 	}
 	for_ := a.input.Value()
+	cl, ctx, workDir := a.cl, a.ctx, a.workDir
 	return func() tea.Msg {
-		entries, truncated, err := a.cl.AllFiles(a.ctx, "", query)
+		entries, truncated, err := cl.AllFiles(ctx, workDir, query)
 		return updateFileListMsg{entries: entries, truncated: truncated, err: err, for_: for_}
 	}
 }
