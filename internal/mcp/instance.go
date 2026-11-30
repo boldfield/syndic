@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -220,8 +222,23 @@ func (m *Instances) open(ctx context.Context, req InstanceRequest) (*Instance, e
 			return nil, fmt.Errorf("mcp: mark server %q file-holding: %w", req.Server, err)
 		}
 	}
+	// The supervisor lock exists, empty, before the instance is journaled:
+	// recovery reads an empty one as nothing started, and a journaled
+	// instance with none as one whose start it cannot account for.
+	lock := ""
+	if req.TempDir != "" {
+		lock = InstanceLock(req.TempDir)
+		f, err := os.OpenFile(lock, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("mcp: supervisor lock: %w", err)
+		}
+		_ = f.Close()
+	}
 	id, err := m.Journal.Started(req.InstanceRecord)
 	if err != nil {
+		if lock != "" {
+			_ = os.Remove(lock)
+		}
 		return nil, fmt.Errorf("mcp: journal instance start: %w", err)
 	}
 	inst := &Instance{mgr: m, id: id, server: req.Server, kind: req.Kind, done: make(chan struct{})}
@@ -460,4 +477,11 @@ func (i *Instance) finish() error {
 		return fmt.Errorf("mcp: journal instance end: %w", err)
 	}
 	return nil
+}
+
+// InstanceLock is the supervisor lock file of the instance whose temporary
+// directory is tempDir. It sits beside the directory, outside it, so recovery
+// finds it from the journaled instance alone.
+func InstanceLock(tempDir string) string {
+	return filepath.Clean(tempDir) + ".supervisor.lock"
 }

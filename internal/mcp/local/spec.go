@@ -111,6 +111,9 @@ func (l *Launcher) Launch(req mcp.InstanceRequest) (Launch, error) {
 	out.Spec.Argv = append([]string{cfg.Command}, cfg.Args...)
 	out.Spec.ScratchDir = req.StateDir
 	out.Spec.TempDir = req.TempDir
+	if req.TempDir != "" {
+		out.Spec.Lock = mcp.InstanceLock(req.TempDir)
+	}
 	out.Spec.System = l.System
 	out.Spec.System.ReadOnlyPaths = append(slices.Clone(l.System.ReadOnlyPaths), pol.ReadOnly...)
 	out.Spec.Env = pol.Env(l.Path, proxyURL, source)

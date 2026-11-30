@@ -123,6 +123,7 @@ func (l *Lister) List(ctx context.Context, name string, cfg config.MCPServer, op
 	}
 	_ = state.Release()
 	_ = os.RemoveAll(tmp)
+	_ = os.Remove(mcp.InstanceLock(tmp))
 	return got, l.scrubErr(err)
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/client"
 	"github.com/boldfield/syndic/internal/mcp/mcptest"
+	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -141,6 +142,8 @@ type mcpCallHarness struct {
 	prev *enginetest.Harness
 	// listed, when set, adjusts each listing the seam returns.
 	listed func(engine.MCPListed) engine.MCPListed
+	// listErr, when set, is the error listing the named server fails with.
+	listErr func(server string) error
 }
 
 func okReply(context.Context, engine.MCPCallRequest) mcp.CallReply {
@@ -163,6 +166,11 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	seam := &mcpSeam{}
 	opts := engine.MCPOptions{
 		List: func(ctx context.Context, s string, cfg config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
+			if c.listErr != nil {
+				if err := c.listErr(s); err != nil {
+					return engine.MCPListed{}, err
+				}
+			}
 			l, err := mcpFakeList(c.revision, alpha, mcpFanoutJSON(), mcpLooseJSON)(ctx, s, cfg, o)
 			l.Identity = mcpCallIdentity
 			if c.listed != nil {
@@ -186,7 +194,10 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 			return nil
 		}
 	}
+	// An instance an earlier run left is found by the backend, which here
+	// finds nothing of it, unless a test supplies its own.
 	hopts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes),
+		enginetest.WithExec(engine.ExecOptions{Backend: sandbox.NewFake(allCaps)}),
 		enginetest.WithMCP(opts), enginetest.NoStart())
 	if c.prev != nil {
 		c.prev.Crash()
