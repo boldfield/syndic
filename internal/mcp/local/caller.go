@@ -133,9 +133,6 @@ func (c *Caller) Call(ctx context.Context, req CallRequest) mcp.CallReply {
 	if reason := c.lister.Off(); reason != "" {
 		return notSent(fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason))
 	}
-	if reason := c.selfTest(ctx, req.TurnID); reason != "" {
-		return notSent(fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason))
-	}
 	s, err := c.slot(req)
 	if err != nil {
 		return notSent(err)
@@ -178,6 +175,12 @@ func (c *Caller) Call(ctx context.Context, req CallRequest) mcp.CallReply {
 	if l.inst.Ended() && s.cur == l {
 		s.unresolved = c.retire(l)
 		s.cur = nil
+	}
+	if reply.Sent {
+		view := l.view
+		if req.Workspace != nil {
+			reply.View = &view
+		}
 	}
 	return c.scrub(reply)
 }
@@ -292,8 +295,26 @@ func (c *Caller) serve(ctx context.Context, req CallRequest, s *slot) (*live, er
 		}
 		s.cur = nil
 	}
+	// The self-test runs here, before the first instance of the turn starts,
+	// and never for a turn that has ended or a closed gate.
+	if g := c.lister.run.Gate; g != nil {
+		if err := g.Enter(); err != nil {
+			return nil, err
+		}
+	}
+	if reason := c.selfTest(ctx, req.TurnID); reason != "" {
+		return nil, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason)
+	}
+	if err := c.live(s.turn); err != nil {
+		return nil, err
+	}
 	l, err := c.start(ctx, req)
 	if err != nil {
+		if errors.Is(err, mcp.ErrContainmentUnverified) {
+			// What may still run keeps its directories: nothing more starts
+			// for this owner and server.
+			s.unresolved = err
+		}
 		return nil, err
 	}
 	s.cur = l
@@ -456,8 +477,9 @@ func (c *Caller) Stop() error {
 	return c.lister.instances.EndRun()
 }
 
-// endSlot ends the slot's instance. The end closes the instance's pipes, so
-// a call in flight returns, and it need not be waited for.
+// endSlot ends the slot's instance once the call in flight, if any, has
+// returned: it waits for the slot's semaphore, and a call is bounded by its
+// own context.
 func (c *Caller) endSlot(s *slot) {
 	s.sem <- struct{}{}
 	defer func() { <-s.sem }()

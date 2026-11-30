@@ -106,7 +106,8 @@ type MCPOptions struct {
 	// Stop, when set, is called once when the engine has stopped: every
 	// local server instance still held ends through the termination
 	// sequence, and no process outlives the stop (v9 delta, section 6,
-	// "Termination"). It is bounded by Stop's own context.
+	// "Termination"). Each end is bounded by the termination sequence's own
+	// timeouts; the context is not consulted.
 	Stop func(ctx context.Context)
 }
 

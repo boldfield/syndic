@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,7 +48,16 @@ alpha = "read"
 // startLocal starts an engine whose MCP seam is the daemon's, over deps.
 func startLocal(t *testing.T, srv *mcptest.Server, deps *localDeps, roster string, scripts map[string][]fake.Step, extra ...enginetest.Option) *enginetest.Harness {
 	t.Helper()
+	return startLocalWrapped(t, srv, deps, roster, scripts, nil, extra...)
+}
+
+// startLocalWrapped is startLocal with wrap applied to the seam's options.
+func startLocalWrapped(t *testing.T, srv *mcptest.Server, deps *localDeps, roster string, scripts map[string][]fake.Step, wrap func(*engine.MCPOptions), extra ...enginetest.Option) *enginetest.Harness {
+	t.Helper()
 	opts := newMCPOptions(noSecrets{}, nil, deps)
+	if wrap != nil {
+		wrap(&opts)
+	}
 	options := append([]enginetest.Option{enginetest.WithToolCalls("author", transport.TriYes),
 		enginetest.WithToolCalls("reviewer", transport.TriYes),
 		enginetest.WithModelToolCalls("local", "refmodel", transport.TriYes),
@@ -334,5 +344,107 @@ func TestDaemonLocalCallOutlivingItsBoundIsCancelled(t *testing.T) {
 	}
 	if got := terminatedCalls(b); got != len(b.Starts()) {
 		t.Fatalf("%d of %d processes ended at stop", got, len(b.Starts()))
+	}
+}
+
+func waitTerminated(b *bridgeBackend, want int) {
+	deadline := time.Now().Add(5 * time.Second)
+	for terminatedCalls(b) < want && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Two calls of one turn share its instance, and the legacy initialize is
+// sent once, on the first call.
+func TestDaemonLocalLegacyInitializesOncePerInstance(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{
+		Revisions: []string{mcptest.Legacy},
+		Tools:     []json.RawMessage{mcptest.NewTool("alpha", "searches")},
+		Calls:     map[string][]mcptest.Reply{"alpha": {mcptest.TextResult("one"), mcptest.TextResult("two")}},
+	})
+	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+	h := startLocal(t, srv, deps, localCallRoster(5, protocolLine(mcptest.Legacy)), map[string][]fake.Step{
+		"author": {
+			callStep(toolCall("c1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(),
+			callStep(toolCall("c2", "mcp_0_alpha", `{"q":"b"}`)), allowStep(), enginetest.Reply(callAuthorText),
+		},
+	})
+	turn := submitPreset(t, h, "mcpsolo")
+	waitTerminal(t, h, turn)
+	if n := srv.Count("tools/call"); n != 2 {
+		t.Fatalf("fixture received %d tools/call, want 2", n)
+	}
+	if n := len(b.Starts()) - listings; n != 1 {
+		t.Fatalf("%d call instances, want 1", n)
+	}
+	// The listing instance initializes once too; the call instance once more.
+	if n := srv.Count("initialize"); n != listings+1 {
+		t.Fatalf("fixture received %d initialize, want %d", n, listings+1)
+	}
+}
+
+// A cancelled call ends the turn's instance at once, and the next call of the
+// turn starts another.
+func TestDaemonLocalCancelledCallEndsTheTurnInstance(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{
+		Tools: []json.RawMessage{mcptest.NewTool("alpha", "searches")},
+		Calls: map[string][]mcptest.Reply{"alpha": {{Delay: time.Hour}, mcptest.TextResult("two")}},
+	})
+	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+	h := startLocal(t, srv, deps, localCallRoster(1, ""), map[string][]fake.Step{
+		"author": {
+			callStep(toolCall("c1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(),
+			callStep(toolCall("c2", "mcp_0_alpha", `{"q":"b"}`)), allowStep(), enginetest.Reply(callAuthorText),
+		},
+	})
+	turn := submitPreset(t, h, "mcpsolo")
+	waitTerminal(t, h, turn)
+	if n := srv.Count("tools/call"); n != 2 {
+		t.Fatalf("fixture received %d tools/call, want 2", n)
+	}
+	if n := len(b.Starts()) - listings; n != 2 {
+		t.Fatalf("%d call instances, want 2", n)
+	}
+	waitTerminated(b, listings+2)
+	if got := terminatedCalls(b); got != listings+2 {
+		t.Fatalf("%d instances ended, want %d", got, listings+2)
+	}
+}
+
+// A call that arrives after its turn has ended runs no self-test and starts
+// nothing.
+func TestDaemonLocalCallAfterTurnEndedStartsNothing(t *testing.T) {
+	srv := localReadServer(mcptest.Current)
+	var tests atomic.Int32
+	counting := func(ctx context.Context, bk sandbox.Backend, c sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+		tests.Add(1)
+		return passingSelfTest(ctx, bk, c)
+	}
+	deps, b := newLocalDeps(t, srv, sandbox.Required(false), counting)
+	var mu sync.Mutex
+	var last engine.MCPCallRequest
+	var inner func(context.Context, engine.MCPCallRequest) mcp.CallReply
+	h := startLocalWrapped(t, srv, deps, localCallRoster(5, ""), authorCallsAlpha(`{"q":"a"}`), func(o *engine.MCPOptions) {
+		inner = o.Call
+		o.Call = func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+			mu.Lock()
+			last = req
+			mu.Unlock()
+			return inner(ctx, req)
+		}
+	})
+	turn := submitPreset(t, h, "mcpsolo")
+	waitTerminal(t, h, turn)
+	waitTerminated(b, listings+1)
+	starts, ran := len(b.Starts()), tests.Load()
+	mu.Lock()
+	req := last
+	mu.Unlock()
+	reply := inner(context.Background(), req)
+	if reply.Kind != mcp.CallNotSent || !errors.Is(reply.Err, local.ErrTurnEnded) {
+		t.Fatalf("reply %+v, want not sent: turn ended", reply)
+	}
+	if len(b.Starts()) != starts || tests.Load() != ran || srv.Count("tools/call") != 1 {
+		t.Fatalf("a call after the turn ended started a process, ran a self-test or sent")
 	}
 }

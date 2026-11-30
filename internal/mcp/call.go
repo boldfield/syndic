@@ -139,6 +139,9 @@ type CallReply struct {
 	// CancelErr is the failure of the cancel of a CallCancelled, nil when it
 	// was sent or the means needs nothing sent.
 	CancelErr error
+	// View is the workspace view of the instance that served the call, set
+	// for a server with workspace = "scratch" and a sent call.
+	View *WorkspaceView
 }
 
 // CallParams returns the params of a tools/call request. arguments is a JSON
