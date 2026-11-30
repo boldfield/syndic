@@ -60,7 +60,8 @@ func (s *attachments) clear() { s.tokens, s.sizes = nil, nil }
 func serializeToken(path string) string {
 	simple := path != ""
 	for _, r := range path {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-/", r)) {
+		letter := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+		if !letter && !strings.ContainsRune("._-/", r) {
 			simple = false
 			break
 		}
