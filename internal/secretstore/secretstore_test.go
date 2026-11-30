@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func open(t *testing.T) (*Store, string) {
@@ -197,4 +198,60 @@ func TestErrorsAndPutDoNotLeak(t *testing.T) {
 		t.Fatal("corrupt file accepted")
 	}
 	check("Static error (corrupt)", err.Error())
+}
+
+func TestLockExcludesAnotherHolderOfTheSameCredential(t *testing.T) {
+	s, _ := open(t)
+	unlock, err := s.Lock([]string{"a", "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan struct{})
+	go func() {
+		u, err := s.Lock([]string{"a", "b"})
+		if err == nil {
+			u()
+		}
+		close(got)
+	}()
+	select {
+	case <-got:
+		t.Fatal("second holder got the lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	// Another credential is not held, and the store still works under it.
+	u2, err := s.Lock([]string{"c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2()
+	if _, err := s.Put([]string{"a", "b"}, []byte("x"), false); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	<-got
+}
+
+func TestKeysListsOneKindOfRecord(t *testing.T) {
+	s, _ := open(t)
+	for _, k := range [][]string{{"login", "i", "r", "c"}, {"login", "i2", "r", "c"}, {"registration", "i"}} {
+		if _, err := s.Put(k, []byte("x"), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.Keys("login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Keys(login) = %v, want two keys", got)
+	}
+	for _, k := range got {
+		if k[0] != "login" || len(k) != 4 {
+			t.Errorf("unexpected key %v", k)
+		}
+	}
+	if none, err := s.Keys("other"); err != nil || len(none) != 0 {
+		t.Errorf("Keys(other) = %v, %v", none, err)
+	}
 }

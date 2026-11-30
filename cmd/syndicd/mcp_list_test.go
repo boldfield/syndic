@@ -43,7 +43,7 @@ func TestNewMCPOptionsListsRemoteServer(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	opts := newMCPOptions(noSecrets{}, nil)
+	opts := newMCPOptions(noSecrets{}, nil, nil)
 	cfg := config.MCPServer{Transport: "http", URL: srv.URL, Protocol: mcp.CurrentRevision}
 	got, err := opts.List(context.Background(), "s", cfg, mcp.ListOptions{})
 	if err != nil {
@@ -91,7 +91,7 @@ func TestNewMCPOptionsKeepsDetectedRevisionForRun(t *testing.T) {
 	a := &autoServer{}
 	srv := httptest.NewServer(a)
 	defer srv.Close()
-	opts := newMCPOptions(noSecrets{}, nil)
+	opts := newMCPOptions(noSecrets{}, nil, nil)
 	cfg := config.MCPServer{Transport: "http", URL: srv.URL, Protocol: mcp.ProtocolAuto}
 	list := func() error {
 		got, err := opts.List(context.Background(), "s", cfg, mcp.ListOptions{})
@@ -192,7 +192,7 @@ func TestNewMCPOptionsSendsStaticCredential(t *testing.T) {
 				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(req.ID) + `,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}`))
 			}))
 			defer srv.Close()
-			opts := newMCPOptions(oneSecret(tc.secret), nil)
+			opts := newMCPOptions(oneSecret(tc.secret), nil, nil)
 			cfg := config.MCPServer{Transport: "http", URL: srv.URL, Protocol: mcp.CurrentRevision, Auth: &config.SecretRef{Source: "env", Name: "TOK"}}
 			got, err := opts.List(context.Background(), "s", cfg, mcp.ListOptions{})
 			if err != nil {
@@ -259,7 +259,7 @@ func TestNewMCPOptionsListsLocalServerUnderEachRevision(t *testing.T) {
 		t.Run(rev, func(t *testing.T) {
 			srv := mcptest.New(mcptest.Config{Revisions: []string{rev}, Tools: []json.RawMessage{mcptest.NewTool("echo", "d")}})
 			deps, b, roster := localDepsFor(t, srv, sandbox.Required(false), passingSelfTest)
-			opts := newMCPOptions(noSecrets{}, deps)
+			opts := newMCPOptions(noSecrets{}, nil, deps)
 			got, err := opts.List(t.Context(), "l", roster.MCP.Servers["l"], mcp.ListOptions{})
 			if err != nil {
 				t.Fatal(err)
@@ -309,7 +309,7 @@ func TestNewMCPOptionsLocalServerUnoffered(t *testing.T) {
 			if tc.gate {
 				deps.Gate.Close("test")
 			}
-			opts := newMCPOptions(noSecrets{}, deps)
+			opts := newMCPOptions(noSecrets{}, nil, deps)
 			_, err := opts.List(t.Context(), "l", roster.MCP.Servers["l"], mcp.ListOptions{})
 			if !errors.Is(err, mcp.ErrNotOffered) || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("err = %v", err)
@@ -330,7 +330,7 @@ func TestNewMCPOptionsCancelledFirstListingDoesNotUnofferLaterOnes(t *testing.T)
 		return sandbox.SelfTestResult{}
 	}
 	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), ctxAware)
-	opts := newMCPOptions(noSecrets{}, deps)
+	opts := newMCPOptions(noSecrets{}, nil, deps)
 	dead, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, _ = opts.List(dead, "l", roster.MCP.Servers["l"], mcp.ListOptions{})
@@ -351,7 +351,7 @@ func TestNewMCPOptionsSlowSelfTestDoesNotSpendListingBudget(t *testing.T) {
 		return sandbox.SelfTestResult{}
 	}
 	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), slow)
-	opts := newMCPOptions(noSecrets{}, deps)
+	opts := newMCPOptions(noSecrets{}, nil, deps)
 	opts.Prepare(t.Context(), roster)
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
@@ -376,7 +376,7 @@ func TestNewMCPOptionsScrubsSecretFromListingError(t *testing.T) {
 	cfg := roster.MCP.Servers["l"]
 	cfg.Env = map[string]config.SecretRef{"API_KEY": {Source: "env", Name: "API_KEY"}}
 	roster.MCP.Servers["l"] = cfg
-	opts := newMCPOptions(fixedSecrets{secret}, deps)
+	opts := newMCPOptions(fixedSecrets{secret}, nil, deps)
 	_, err := opts.List(t.Context(), "l", cfg, mcp.ListOptions{})
 	if err == nil || strings.Contains(err.Error(), secret) {
 		t.Fatalf("err = %v", err)
@@ -387,7 +387,7 @@ func TestNewMCPOptionsNoBackendLeavesLocalUnoffered(t *testing.T) {
 	srv := mcptest.New(mcptest.Config{})
 	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), passingSelfTest)
 	deps.Exec.Backend = nil
-	opts := newMCPOptions(noSecrets{}, deps)
+	opts := newMCPOptions(noSecrets{}, nil, deps)
 	_, err := opts.List(t.Context(), "l", roster.MCP.Servers["l"], mcp.ListOptions{})
 	if !errors.Is(err, mcp.ErrNotOffered) || !strings.Contains(err.Error(), local.OffNoBackend) {
 		t.Fatalf("err = %v", err)
@@ -406,7 +406,7 @@ func TestNewMCPOptionsPrepareSkipsSelfTestWithoutLocalServers(t *testing.T) {
 	}
 	deps, b, roster := localDepsFor(t, srv, sandbox.Required(false), counting)
 	roster.MCP.Servers = map[string]config.MCPServer{"h": {Transport: "http", URL: "http://127.0.0.1:9/"}}
-	opts := newMCPOptions(noSecrets{}, deps)
+	opts := newMCPOptions(noSecrets{}, nil, deps)
 	opts.Prepare(t.Context(), roster)
 	if runs != 0 {
 		t.Fatalf("local self-test ran %d times for an HTTP-only roster", runs)
@@ -430,7 +430,7 @@ func TestNewMCPOptionsInterruptedPrepareIsNotKept(t *testing.T) {
 		return sandbox.SelfTestResult{}
 	}
 	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), ctxAware)
-	opts := newMCPOptions(noSecrets{}, deps)
+	opts := newMCPOptions(noSecrets{}, nil, deps)
 	stopped, cancel := context.WithCancel(t.Context())
 	cancel()
 	opts.Prepare(stopped, roster)
@@ -461,7 +461,7 @@ func TestNewMCPOptionsDoneListingDoesNotRebuildAfterInterruptedPrepare(t *testin
 		return sandbox.SelfTestResult{}
 	}
 	deps, b, roster := localDepsFor(t, srv, sandbox.Required(false), ctxAware)
-	opts := newMCPOptions(noSecrets{}, deps)
+	opts := newMCPOptions(noSecrets{}, nil, deps)
 	stopped, cancel := context.WithCancel(t.Context())
 	cancel()
 	opts.Prepare(stopped, roster)
@@ -502,7 +502,7 @@ func TestNewMCPOptionsStopDuringListingBuildInterruptsIt(t *testing.T) {
 		return sandbox.SelfTestResult{}
 	}
 	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), blocking)
-	opts := newMCPOptions(noSecrets{}, deps)
+	opts := newMCPOptions(noSecrets{}, nil, deps)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	time.AfterFunc(50*time.Millisecond, cancel)
@@ -539,7 +539,7 @@ func TestNewMCPOptionsListingDeadlineDoesNotInterruptBuild(t *testing.T) {
 		}
 	}
 	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), slow)
-	opts := newMCPOptions(noSecrets{}, deps)
+	opts := newMCPOptions(noSecrets{}, nil, deps)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	if _, err := opts.List(ctx, "l", roster.MCP.Servers["l"], mcp.ListOptions{}); err == nil || strings.Contains(err.Error(), local.OffSelfTest) {

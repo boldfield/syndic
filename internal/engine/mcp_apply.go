@@ -71,6 +71,10 @@ const (
 	effectRuleToolAbsent   = "tool_not_listed"
 	effectRulePinMismatch  = "definition_pin_mismatch"
 	effectRuleCanaryStored = "canary_set_unreadable"
+	// A remote server's login is unusable, or its token lacks a scope the
+	// listing needs: no usable token exists (v9 delta, section 7).
+	effectRuleLoginUnusable = "login_unusable"
+	effectRuleMissingScope  = "missing_scope"
 )
 
 // parseCanarySet reads the canary set as it is stored with an effect set: a
@@ -137,6 +141,12 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 	listed, err := e.mcp.List(lctx, eff.Server, cfg, mcpListOptions(roster))
 	lcancel()
 	if err != nil || listed.Listing == nil {
+		switch code, _, _ := mcpLoginFailure(err); code {
+		case mcpErrLoginUnusable:
+			return effectRuleLoginUnusable
+		case mcpErrMissingScope:
+			return effectRuleMissingScope
+		}
 		return effectRuleListing
 	}
 	if listed.Identity == "" || listed.Identity != eff.ServerIdentity {
@@ -386,6 +396,15 @@ func (e *Engine) skipEffect(effectID, rule string) error {
 // of credentials, whatever its size: the tools' result bound does not apply.
 func (e *Engine) effectOutcome(reply mcp.CallReply) (string, []byte) {
 	bound := e.mcpMaxMessageBytes()
+	// The apply-time listing has found a usable token; one that becomes
+	// unusable before the send, or a reply that the token lacks a scope, is
+	// known to the engine and is not uncertain. The effect has been
+	// dispatched, so it cannot be skipped: it is failed (section 5: a reply
+	// the server marked an error), and the stored reply names why. Nothing is
+	// sent again and no login is opened.
+	if _, msg, ok := mcpLoginFailure(reply.Err); ok {
+		return journal.EffectFailed, e.mcpScrub([]byte(msg))
+	}
 	switch reply.Kind {
 	case mcp.CallResult, mcp.CallServerError:
 		body := e.mcpScrub([]byte(reply.Rendered.Text))
