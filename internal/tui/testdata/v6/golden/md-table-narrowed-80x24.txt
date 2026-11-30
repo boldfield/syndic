@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation: new (created at the first submit) · workspace /home/agent/.odonian
+
+› q
+✓ approved by alpha against abcdef123456
+  [1mName[0m                                                            [2m │ [0m[1mQty[0m[2m │ [0m[1mPrice[0m
+  [2m─────────────────────────────────────────────────────────────────┼─────┼──────[0m
+  a                                                               [2m │ [0m 1 [2m │ [0m  2.5
+  a name long enough to wrap inside its column at both widths of t[2m │ [0m22 [2m │ [0m   10
+  he terminal, which is why it is so very long                    [2m │ [0m   [2m │ [0m
+  ccc                                                             [2m │ [0m 3 [2m │ [0m  100
+
+
+
+
+
+
+
+
+
+
+
+┃
+review · idle                                ctrl+o: reviews  tab: switch  /help

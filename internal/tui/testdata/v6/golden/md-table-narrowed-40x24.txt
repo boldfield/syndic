@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation: new (created at the first
+
+› q
+✓ approved by alpha against abcdef123456
+  | Name | Qty | Price |
+  |:-----|:---:|------:|
+  | a | 1 | 2.5 |
+  | a name long enough to wrap inside it
+  s column at both widths of the termina
+  l, which is why it is so very long | 2
+  2 | 10 |
+  | ccc | 3 | 100 |
+
+
+
+
+
+
+
+
+
+┃
+review · idle         tab: switch  /help

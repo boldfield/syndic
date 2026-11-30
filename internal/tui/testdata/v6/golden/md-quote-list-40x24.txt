@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation: new (created at the first
+
+› q
+✓ approved by alpha against abcdef123456
+  > A quote of two paragraphs, the first
+   long enough to wrap at forty columns.
+  >
+  > - a bullet in the quote
+  > - another bullet that is long enough
+   to wrap inside the quote
+  >
+  > The second paragraph.
+
+
+
+
+
+
+
+
+
+┃
+review · idle         tab: switch  /help
