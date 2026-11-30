@@ -1853,3 +1853,191 @@ func TestRosterToMap_QuickProfileDeliberateBounds(t *testing.T) {
 		}
 	}
 }
+
+// createRefereeFigureRun stores a probe record for the roster's endpoint
+// profile, as the engine would, with the context bound the record reports (nil
+// for none).
+func createRefereeFigureRun(t *testing.T, store *journal.Store, roster *config.Roster, endpoint, model string, contextBound *int) {
+	t.Helper()
+	profile := *findEndpoint(roster, endpoint)
+	export := evidence.Export{
+		Redacted:                 true,
+		RedactionRule:            "redaction/v1",
+		EndpointName:             endpoint,
+		DeclaredLocation:         "local",
+		DeclaredExecution:        "local",
+		DeclaredBilling:          "none",
+		NetworkDependency:        "none",
+		Model:                    model,
+		AuthMode:                 "api-key",
+		Identity:                 transport.NewUnknownIdentity(),
+		ReportedModel:            "test-model",
+		Streaming:                transport.TriUnknown,
+		CancelObservable:         transport.TriUnknown,
+		UsageAvailable:           transport.TriUnknown,
+		ModelsEndpoint:           transport.TriUnknown,
+		ModelListed:              transport.TriUnknown,
+		SystemRoleHonored:        transport.TriUnknown,
+		EligibleRequiredReviewer: transport.TriUnknown,
+		ContextBound:             contextBound,
+	}
+	m, err := evidence.NewProbeManifest(export, profile, model, "1.0", transport.Calibration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.CreateRun(data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func refereeFigureRoster(refereeModel string, participants ...config.Participant) *config.Roster {
+	return &config.Roster{
+		Participants:  participants,
+		Endpoints:     []config.EndpointProfile{{Name: "ep", BaseURL: "http://test", RefereeModel: refereeModel}, {Name: "other", BaseURL: "http://other"}},
+		DefaultPreset: "default",
+		Presets:       map[string]config.Preset{"default": {Mode: "solo", Author: participants[0].ID}},
+		Pools:         map[string]config.Pool{},
+	}
+}
+
+func buildRefereeFigures(t *testing.T, store *journal.Store, roster *config.Roster) Referee {
+	t.Helper()
+	built, err := Build(Input{
+		Store: store, Roster: roster, RosterPath: "/r.toml", RosterFile: []byte("x"), EngineVersion: "1.0", StartedAt: time.Now(),
+		AdapterVersion: func(p config.Participant) string { return "1.0" },
+	})
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	return built.Referees["ep"]
+}
+
+func intPtr(v int) *int           { return &v }
+func floatPtr(v float64) *float64 { return &v }
+
+// A referee whose record reports no context bound takes it from a same-model
+// participant's roster entry, and the smaller of several figures is used.
+func TestBuild_RefereeTakesFiguresFromSameModelParticipant(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	roster := refereeFigureRoster("ref",
+		config.Participant{ID: "a", Endpoint: "ep", Model: "ref", ContextTokens: intPtr(8000), BytesPerToken: floatPtr(3.5)},
+		config.Participant{ID: "b", Endpoint: "ep", Model: "ref", ContextTokens: intPtr(4000), BytesPerToken: floatPtr(4.0)},
+		config.Participant{ID: "c", Endpoint: "ep", Model: "ref", ContextTokens: intPtr(2000)},
+		config.Participant{ID: "d", Endpoint: "other", Model: "ref", ContextTokens: intPtr(10), BytesPerToken: floatPtr(1)},
+	)
+	createRefereeFigureRun(t, store, roster, "ep", "ref", nil)
+	createRefereeFigureRun(t, store, roster, "ep", "m1", nil)
+	ref := buildRefereeFigures(t, store, roster)
+	if ref.ContextBound == nil || *ref.ContextBound != 2000 || ref.ContextSource != "roster" {
+		t.Fatalf("context %v (%s), want the smallest roster figure 2000", ref.ContextBound, ref.ContextSource)
+	}
+	if ref.BytesPerToken == nil || *ref.BytesPerToken != 3.5 || ref.BytesPerTokenSource != "roster" {
+		t.Fatalf("bytes per token %v (%s), want 3.5 from the roster", ref.BytesPerToken, ref.BytesPerTokenSource)
+	}
+}
+
+func TestBuild_RefereeFiguresStayUnknownWithoutSameModelParticipant(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	roster := refereeFigureRoster("ref", config.Participant{ID: "a", Endpoint: "ep", Model: "m1", ContextTokens: intPtr(8000), BytesPerToken: floatPtr(3.5)})
+	createRefereeFigureRun(t, store, roster, "ep", "ref", nil)
+	createRefereeFigureRun(t, store, roster, "ep", "m1", nil)
+	createRefereeFigureRun(t, store, roster, "ep", "ref", nil)
+	createRefereeFigureRun(t, store, roster, "ep", "m1", nil)
+	ref := buildRefereeFigures(t, store, roster)
+	if ref.ContextBound != nil || ref.BytesPerToken != nil {
+		t.Fatalf("referee %+v, want no figures", ref)
+	}
+}
+
+// Each figure comes from its own source: a figure the record supplies is
+// never replaced.
+func TestBuild_RefereeKeepsRecordFigures(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+
+	roster := refereeFigureRoster("ref", config.Participant{ID: "a", Endpoint: "ep", Model: "ref", ContextTokens: intPtr(8000), BytesPerToken: floatPtr(3.5)})
+	createRefereeFigureRun(t, store, roster, "ep", "ref", intPtr(32000))
+	createRefereeFigureRun(t, store, roster, "ep", "ref", intPtr(32000))
+	ref := buildRefereeFigures(t, store, roster)
+	if ref.ContextBound == nil || *ref.ContextBound != 32000 || ref.ContextSource != "probe" {
+		t.Fatalf("context %v (%s), want the record's 32000", ref.ContextBound, ref.ContextSource)
+	}
+	if ref.BytesPerToken == nil || *ref.BytesPerToken != 3.5 || ref.BytesPerTokenSource != "roster" {
+		t.Fatalf("bytes per token %v (%s), want 3.5 from the roster", ref.BytesPerToken, ref.BytesPerTokenSource)
+	}
+}
+
+// A referee on a referee_endpoint takes the figure from that endpoint's
+// participants, not the caller's.
+func TestBuild_RefereeEndpointFiguresFromThatEndpoint(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+
+	roster := refereeFigureRoster("ref",
+		config.Participant{ID: "a", Endpoint: "ep", Model: "ref", ContextTokens: intPtr(100), BytesPerToken: floatPtr(1)},
+		config.Participant{ID: "b", Endpoint: "other", Model: "ref", ContextTokens: intPtr(9000), BytesPerToken: floatPtr(3)},
+	)
+	roster.Endpoints[0].RefereeEndpoint = "other"
+	createRefereeFigureRun(t, store, roster, "other", "ref", nil)
+	createRefereeFigureRun(t, store, roster, "ep", "x", nil)
+	ref := buildRefereeFigures(t, store, roster)
+	if ref.ContextBound == nil || *ref.ContextBound != 9000 || ref.BytesPerToken == nil || *ref.BytesPerToken != 3 {
+		t.Fatalf("referee %+v, want the figures of the participant on other", ref)
+	}
+}
+
+// A roster that does not hit the fallback builds the same manifest bytes as
+// before; the hash is fixed here.
+func TestBuild_RefereeFallbackLeavesManifestUnchanged(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	hitRoster := refereeFigureRoster("ref", config.Participant{ID: "a", Endpoint: "ep", Model: "ref", ContextTokens: intPtr(8000)})
+	missRoster := refereeFigureRoster("ref", config.Participant{ID: "a", Endpoint: "ep", Model: "m1"})
+	createRefereeFigureRun(t, store, hitRoster, "ep", "ref", nil)
+	createRefereeFigureRun(t, store, missRoster, "ep", "m1", nil)
+	build := func(roster *config.Roster) Built {
+		built, err := Build(Input{
+			Store: store, Roster: roster, RosterPath: "/r.toml", RosterFile: []byte("x"), EngineVersion: "1.0", StartedAt: at,
+			AdapterVersion: func(p config.Participant) string { return "1.0" },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return built
+	}
+	// The fallback changes no manifest byte: the roster figure it uses is
+	// already in the roster section.
+	with := build(hitRoster)
+	if with.Referees["ep"].ContextBound == nil {
+		t.Fatal("fallback not hit")
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(with.JSON, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["referee_figures"]; ok {
+		t.Fatal("manifest gained a key")
+	}
+	const want = "313a3e9adf5153faadfb04294e1297a315c612f1e3cceff640bbf9885645d0a5"
+	got := build(missRoster).RosterHash
+	if got != want {
+		t.Fatalf("roster hash %s, want %s", got, want)
+	}
+	sum := sha256.Sum256(build(missRoster).JSON)
+	const wantManifest = "307005cb1a797273b7bca8482b9a869884ecb6b0e3bc15c9e71e30eaaab58361"
+	if hex.EncodeToString(sum[:]) != wantManifest {
+		t.Fatalf("manifest hash %x, want %s", sum, wantManifest)
+	}
+}
