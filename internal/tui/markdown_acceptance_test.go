@@ -30,6 +30,7 @@ func mdFrame(t *testing.T, md string, w, h int) string {
 	t.Helper()
 	asciiProfile(t)
 	a := chatApp(t)
+	a.workDir = "/ws/alpha"
 	a.Update(tea.WindowSizeMsg{Width: w, Height: h})
 	addTurn(a, "t1", 1, "approved", "q", md)
 	approveBy(a, "t1", "alpha")

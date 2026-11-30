@@ -1,5 +1,5 @@
 [chat]  transcript  participants
-conversation: new (created at the first submit) · workspace /home/agent/.odonian
+conversation: new (created at the first submit) · workspace /ws/alpha
 
 › q
 ✓ approved by alpha against abcdef123456
