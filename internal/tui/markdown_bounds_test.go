@@ -148,7 +148,7 @@ func TestMarkdownInlineBounds(t *testing.T) {
 		checkLinearTime(t, "unclosed $", false, repeated("$a "))
 	})
 	t.Run("unclosed $$", func(t *testing.T) {
-		checkLinearTime(t, "unclosed $$", false, repeated("$$a "))
+		checkLinearTime(t, "unclosed $$", false, repeated("$$a\n"))
 	})
 	t.Run("unclosed backslash-paren", func(t *testing.T) {
 		checkLinearTime(t, "unclosed \\(", false, repeated(`\(a `))

@@ -216,7 +216,7 @@ func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int) {
 			}
 		case "~":
 			if depth < maxInlineDepth && !state.strikeFailed && i+2 < hi && toks[i+1].text == "~" && !isInlineSpace(toks[i+2]) {
-				if j := findStrikeClose(toks, i+3, hi); j >= 0 {
+				if j := findStrikeClose(toks, i+2, hi); j >= 0 {
 					cross := st | styleStrike
 					s.out = append(s.out, plainToks(toks[i:i+2], cross)...)
 					s.scan(i+2, j, cross, depth+1)
@@ -337,14 +337,15 @@ func (s *inlineScanner) matchMath(i, hi int, state *scanState) (end, plain int) 
 	return 0, 0
 }
 
-// findStrikeClose finds the next "~~" in toks[from:hi] that is preceded by a
-// unit that is not a space. Escaped tildes are skipped.
+// findStrikeClose finds the next "~~" in toks[from:hi], after at least one
+// inner unit, that is preceded by a unit that is not a space. The search walks
+// from the first inner unit so escaped tildes are skipped uniformly.
 func findStrikeClose(toks []safeToken, from, hi int) int {
 	for j := from; j+1 < hi; j++ {
 		switch {
 		case toks[j].text == "\\":
 			j++
-		case toks[j].text == "~" && toks[j+1].text == "~" && !isInlineSpace(toks[j-1]):
+		case j > from && toks[j].text == "~" && toks[j+1].text == "~" && !isInlineSpace(toks[j-1]):
 			return j
 		}
 	}

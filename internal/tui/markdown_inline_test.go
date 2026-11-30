@@ -66,10 +66,24 @@ func TestMarkdownMathRules(t *testing.T) {
 }
 
 func TestMarkdownInlineNestingStopsAtEightLevels(t *testing.T) {
-	in := strings.Repeat("~~a ", 9) + "x" + strings.Repeat(" a~~", 9)
-	got := RenderMarkdown(in, 400, false)
-	if n := strings.Count(got, "\x1b[9m"); n == 0 || !strings.Contains(got, "~~") {
-		t.Fatalf("nesting drawn wrongly: %q", got)
+	// eight levels: a link, ***, ___, **, __, *, _ and ~~; the ninth, a link,
+	// is drawn as written
+	in := "[***___**__*_~~[z](u)~~_*__**___***](u)"
+	checkRows(t, in, 80, "  \x1b[1;3;9m~~[z](u)~~\x1b[0m (\x1b[4mu\x1b[0m)")
+}
+
+func TestMarkdownStrikethroughEscapedCloser(t *testing.T) {
+	// the closer search walks from the first inner unit, so escapes pair alike
+	checkRows(t, `~~\~~x~~`, 80, "  \x1b[9m~~~~x~~\x1b[0m")
+	checkRows(t, `~~a\~~b~~`, 80, "  \x1b[9m~~a~~b~~\x1b[0m")
+	checkRows(t, `~~a ~~\~~b~~`, 80, "  \x1b[9m~~a ~~~~b~~\x1b[0m")
+	checkRows(t, `~~a ~~\~~b`, 80, "  ~~a ~~~~b")
+	checkRows(t, `a ~~\~~b`, 80, "  a ~~~~b")
+}
+
+func TestMarkdownDisplayMathSuppressesMarkdown(t *testing.T) {
+	for _, in := range []string{"$$\n*x* ~~y~~\n$$", "\\[\n*x* ~~y~~\n\\]"} {
+		checkRows(t, in, 80, splitIndented(in)...)
 	}
 }
 
