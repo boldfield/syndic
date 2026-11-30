@@ -202,6 +202,8 @@ func (a *App) commandListLines(rows int) []string {
 // shortHelpLine is one line of the keys that apply now.
 func (a *App) shortHelpLine() string {
 	switch {
+	case a.fileListOpen():
+		return "↑ ↓ select · Tab attach · Esc close"
 	case a.commandListOpen():
 		return "↑ ↓ select · Tab complete · Esc close · Enter run"
 	case a.tab == tabChat:

@@ -108,8 +108,9 @@ type App struct {
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
 	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
 
-	list          listState // the command list's selection and dismissal
-	showShortHelp bool      // ? showed the short help line
+	list          listState     // the command list's selection and dismissal
+	fileList      fileListState // the file list's selection and dismissal
+	showShortHelp bool          // ? showed the short help line
 
 	reviewsDrawer       *ReviewsDrawer    // the reviews drawer state
 	reviewCountFinal    map[string]bool   // true once the count was read from a terminal turn
@@ -734,6 +735,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.reviewsDrawer.Step()
 		a.syncDrawerWant()
 		return a, a.animateDrawer()
+	case updateFileListMsg:
+		return a.onFileList(msg)
 	}
 	return a, a.updateInput(msg)
 }
@@ -845,7 +848,22 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.showShortHelp = !a.showShortHelp
 		return a, nil
 	}
-	if a.commandListOpen() {
+	if a.fileListOpen() {
+		switch msg.String() {
+		case "up":
+			a.moveFileListSel(-1)
+			return a, nil
+		case "down":
+			a.moveFileListSel(1)
+			return a, nil
+		case "tab":
+			a.completeFile()
+			return a, nil
+		case "esc":
+			a.closeFileList()
+			return a, nil
+		}
+	} else if a.commandListOpen() {
 		switch msg.String() {
 		case "up":
 			a.moveCommandSel(-1)
@@ -1048,7 +1066,13 @@ func (a *App) updateInputFn(edit func() tea.Cmd) tea.Cmd {
 	if a.input.Value() != "" {
 		a.showShortHelp = false // ? is short help only on an empty input
 	}
-	return cmd
+	a.forgetStaleList()
+	a.forgetStaleFileList()
+	fileListCmd := a.updateFileListBg()
+	if fileListCmd == nil {
+		return cmd
+	}
+	return tea.Batch(cmd, fileListCmd)
 }
 
 // scrollPanel moves a shown panel for a scroll key, and reports whether it did.
@@ -1642,11 +1666,14 @@ func (a *App) layout() heights {
 	})
 }
 
-// regionWant is the want with the command list and short help filled in.
+// regionWant is the want with the command list, file list and short help filled in.
 func (a *App) regionWant() regionWant {
 	w := a.want
-	if a.commandListOpen() {
+	switch {
+	case a.commandListOpen():
 		w.ListLines = len(commandListMatches(a.input.Value()))
+	case a.fileListOpen():
+		w.ListLines = len(a.fileList.entries)
 	}
 	w.Help = a.showShortHelp
 	w.Attached = w.Attached || len(a.attached.tokens) > 0
@@ -1937,7 +1964,12 @@ func (a *App) View() string {
 			output = append(output, "")
 		}
 	}
-	listLines := a.commandListLines(hs.List)
+	var listLines []string
+	if a.fileListOpen() {
+		listLines = a.fileListLines(hs.List)
+	} else {
+		listLines = a.commandListLines(hs.List)
+	}
 	for i := range hs.List {
 		output = append(output, padLine(listLines, i, w))
 	}
