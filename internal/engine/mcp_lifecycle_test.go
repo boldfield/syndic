@@ -130,7 +130,7 @@ func TestStartResolvesUnresolvedInstances(t *testing.T) {
 		be := sandbox.NewFake(allCaps, append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)...)
 		left := be.AddLeftover(state, sandbox.FakeScript{NeverConfirm: tc.never})
 		c := mcpCallHarness{roster: mcpGateRoster + "\n[tools.exec]\nkill_grace_s = 1\ncleanup_deadline_s = 1\n", pin: []string{"docs", "loc"},
-			listErr: func(server string) error { listed = append(listed, server); return nil },
+			listErr: func(_ context.Context, server string) error { listed = append(listed, server); return nil },
 			opts: []enginetest.Option{enginetest.WithExec(engine.ExecOptions{
 				Backend:  be,
 				Shells:   []string{fakeShell(t, "bash")},
@@ -175,7 +175,7 @@ func TestStartResolvesUnresolvedInstances(t *testing.T) {
 // A listing instance that cannot be confirmed gone closes the gate.
 func TestListingContainmentUnverifiedClosesTheGate(t *testing.T) {
 	c := mcpCallHarness{roster: mcpGateRoster, pin: []string{"docs", "loc"},
-		listErr: func(server string) error {
+		listErr: func(_ context.Context, server string) error {
 			if server == "loc" {
 				return fmt.Errorf("list: %w", mcp.ErrContainmentUnverified)
 			}
@@ -196,7 +196,7 @@ func TestListingContainmentUnverifiedClosesTheGate(t *testing.T) {
 func TestGateClosedByCommandStopsServerStarts(t *testing.T) {
 	var listed []string
 	c := mcpCallHarness{roster: mcpGateRoster, pin: []string{"docs", "loc"},
-		listErr: func(server string) error { listed = append(listed, server); return nil }}
+		listErr: func(_ context.Context, server string) error { listed = append(listed, server); return nil }}
 	c.scripts = map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}
 	h, _ := c.start(t)
 	listed = nil

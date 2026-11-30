@@ -60,6 +60,13 @@ type Tokens struct {
 	RefreshToken string    `json:"refresh_token,omitempty"`
 	Scope        string    `json:"scope,omitempty"`
 	Expiry       time.Time `json:"expiry,omitzero"`
+	// Unusable is set when the issuer rejected a refresh: the login is not
+	// used again, and the operator must log in anew, which stores a record
+	// with a new generation and no mark.
+	Unusable bool `json:"unusable,omitempty"`
+	// LoggedIn is when the login completed. A refresh keeps it. Of several
+	// logins stored for one resource, the latest is the one in force.
+	LoggedIn time.Time `json:"logged_in,omitzero"`
 }
 
 // LoginKey is the secret store key of the tokens of one issuer, one resource
@@ -219,6 +226,7 @@ func (d *Discoverer) exchange(ctx context.Context, disc *Discovery, client Clien
 	t := &Tokens{
 		Issuer: disc.Issuer, Resource: disc.Resource, ClientID: client.ID,
 		AccessToken: tr.AccessToken, TokenType: "Bearer", RefreshToken: tr.RefreshToken, Scope: tr.Scope,
+		LoggedIn: now(),
 	}
 	if tr.ExpiresIn > 0 {
 		t.Expiry = now().Add(time.Duration(tr.ExpiresIn) * time.Second)

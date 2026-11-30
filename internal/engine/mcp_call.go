@@ -13,6 +13,7 @@ import (
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/auth"
 	"github.com/boldfield/syndic/internal/mcp/jcs"
 	"github.com/boldfield/syndic/internal/referee"
 	"github.com/boldfield/syndic/internal/tools"
@@ -56,6 +57,8 @@ const (
 	mcpErrTransport       = "mcp_transport_error"
 	mcpErrTimeout         = "mcp_timeout"
 	mcpErrCancelled       = "mcp_cancelled"
+	mcpErrMissingScope    = "mcp_missing_scope"
+	mcpErrLoginUnusable   = "mcp_login_unusable"
 )
 
 // Causes of an abandoned MCP call record.
@@ -512,6 +515,9 @@ func mcpClassify(reply mcp.CallReply, timedOut bool, limit int) mcpOutcome {
 		out.state, out.cause = journal.MCPStateAbandoned, mcpAbandonedNotSent
 		out.code, out.content = mcpErrNotSent, []byte("the call was not sent: "+mcpQuote(fmt.Sprint(reply.Err)))
 	}
+	if code, msg, ok := mcpLoginFailure(reply.Err); ok {
+		out.code, out.content = code, []byte(msg)
+	}
 	if rendered && len(out.content) > limit {
 		out.state, out.code = journal.MCPStateError, mcpErrResultTooLarge
 		out.content = []byte(fmt.Sprintf("the result is %d bytes, over the bound of %d (tools.max_result_bytes); it is not truncated", len(out.content), limit))
@@ -520,6 +526,21 @@ func mcpClassify(reply mcp.CallReply, timedOut bool, limit int) mcpOutcome {
 		out.state = journal.MCPStateResult
 	}
 	return out
+}
+
+// mcpLoginFailure names a failure of a remote server's login (v9 delta,
+// section 7, "Use and refresh"): a reply that the token lacks a scope, naming
+// the scope, or a login that cannot be used. The engine requests no further
+// scope and opens no login by itself; the text says what the operator does.
+func mcpLoginFailure(err error) (code, msg string, ok bool) {
+	var scope *auth.MissingScopeError
+	switch {
+	case errors.As(err, &scope):
+		return mcpErrMissingScope, scope.Error() + "; no further scope is requested: set mcp.<server>.scopes and run syndic mcp login", true
+	case errors.Is(err, auth.ErrLoginUnusable):
+		return mcpErrLoginUnusable, "the server's login cannot be used and the call was not made with it: " + mcpQuote(err.Error()), true
+	}
+	return "", "", false
 }
 
 // mcpFinish journals how a sent call ended, as the MCP call's outcome and as
