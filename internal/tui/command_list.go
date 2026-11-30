@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-runewidth"
 
 	"github.com/boldfield/syndic/internal/wire"
@@ -164,8 +165,10 @@ func (a *App) completeCommand() {
 		return
 	}
 	sel := max(a.commandListSel(), 0)
-	a.input.SetValue("/" + matches[sel].name + " ")
-	_ = a.updateInput(nil)
+	_ = a.updateInputFn(func() tea.Cmd {
+		a.input.SetValue("/" + matches[sel].name + " ")
+		return nil
+	})
 }
 
 // commandListLines is the list as drawn in rows lines: a window of the matches
