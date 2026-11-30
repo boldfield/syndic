@@ -282,6 +282,12 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 		reply.OpenBlocks = append(reply.OpenBlocks, blockRecord)
 	}
 
+	atts, err := store.TurnAttachments(turnID)
+	if err != nil {
+		return nil, fmt.Errorf("turn %s attachments: %w", turnID, err)
+	}
+	reply.Attachments = attachmentRecords(atts)
+
 	cs, err := store.ChangeSetForTurn(turnID)
 	switch {
 	case err == nil:

@@ -672,6 +672,9 @@ type TurnReply struct {
 	Budget                BudgetRecord    `json:"budget"`
 	// InputRef is the content ref of what the user typed, when it is journaled.
 	InputRef *string `json:"input_ref,omitempty"`
+	// Attachments are the turn's admitted attachment records, in ascending
+	// byte order of path; absent for a turn with none.
+	Attachments []AttachmentRecord `json:"attachments,omitempty"`
 	// Round is the revision round of the newest candidate: 0 for the first.
 	Round int `json:"round,omitempty"`
 	// MaxRounds is the round limit the turn was submitted with; absent for a
