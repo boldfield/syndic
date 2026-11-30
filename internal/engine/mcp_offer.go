@@ -659,6 +659,20 @@ func (e *Engine) prepareMCPTurn(t *openTurn) {
 	defer e.mu.Unlock()
 	t.mcp = mt
 	e.mcpOff = mt.off
+	// The participants reply reports the identity and pin states of the last
+	// listing; a server this turn did not list keeps its earlier state.
+	next := make(map[string]mcpServerListing, len(e.mcpListings))
+	for name, l := range e.mcpListings {
+		next[name] = l
+	}
+	for _, name := range servers {
+		r, ok := results[name]
+		if !ok || r.err != nil {
+			continue
+		}
+		next[name] = mcpServerListing{identity: r.listed.Identity, pins: mcpPinStates(t.mcpPins, name, r.listed.Listing)}
+	}
+	e.mcpListings = next
 }
 
 // mcpOffFor is the tools not offered that participant id holds under any
