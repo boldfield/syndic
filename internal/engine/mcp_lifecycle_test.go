@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -233,42 +234,69 @@ func TestStartResolvesUnresolvedInstances(t *testing.T) {
 	}
 }
 
-// A listing instance that cannot be confirmed gone closes the gate.
+// A listing instance that cannot be confirmed gone closes the gate. The
+// start-time listing succeeds; the turn's listing is the one that fails, so
+// the gate is open when the turn is submitted and closed once it has ended.
 func TestListingContainmentUnverifiedClosesTheGate(t *testing.T) {
+	var unconfirmed atomic.Bool
 	c := mcpCallHarness{roster: mcpGateRoster, pin: []string{"docs", "loc"},
 		listErr: func(_ context.Context, server string) error {
-			if server == "loc" {
+			if server == "loc" && unconfirmed.Load() {
 				return fmt.Errorf("list: %w", mcp.ErrContainmentUnverified)
 			}
 			return nil
 		}}
 	c.scripts = map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}
 	h, _ := c.start(t)
-	if _, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t))); err != nil {
+	if reason, closed := h.Engine.ExecGate().Closed(); closed {
+		t.Fatalf("gate closed before the turn: %q", reason)
+	}
+	unconfirmed.Store(true)
+	sub, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
 		t.Fatal(err)
 	}
+	waitEnded(t, h, sub.TurnID)
 	if reason, closed := h.Engine.ExecGate().Closed(); !closed || !strings.Contains(reason, "loc") {
 		t.Fatalf("gate closed %v, reason %q", closed, reason)
 	}
 }
 
 // A gate a command closed stops server starts: a local server is not listed
-// and its tool is not offered, while a remote one is unaffected.
+// and its tool is not offered, while a remote one is unaffected. The turn
+// lists on its own goroutine, so the test waits for it to end and takes the
+// remote server's listing as proof that the turn reached its listing.
 func TestGateClosedByCommandStopsServerStarts(t *testing.T) {
+	var mu sync.Mutex
 	var listed []string
 	c := mcpCallHarness{roster: mcpGateRoster, pin: []string{"docs", "loc"},
-		listErr: func(_ context.Context, server string) error { listed = append(listed, server); return nil }}
+		listErr: func(_ context.Context, server string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			listed = append(listed, server)
+			return nil
+		}}
 	c.scripts = map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}
 	h, _ := c.start(t)
+	mu.Lock()
 	listed = nil
+	mu.Unlock()
 	h.Engine.ExecGate().Close("call c1: containment not confirmed empty")
-	if _, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t))); err != nil {
+	sub, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(listed, "loc") {
-		t.Fatalf("listed %v: the local server was listed with the gate closed", listed)
+	waitEnded(t, h, sub.TurnID)
+	mu.Lock()
+	got := slices.Clone(listed)
+	mu.Unlock()
+	if !slices.Contains(got, "docs") {
+		t.Fatalf("listed %v: the turn did not list the remote server", got)
 	}
-	if got := authorOff(t, h)["loc/alpha"]; !strings.HasPrefix(got, "containment_unverified") {
-		t.Fatalf("participants reply off %q", got)
+	if slices.Contains(got, "loc") {
+		t.Fatalf("listed %v: the local server was listed with the gate closed", got)
+	}
+	if off := authorOff(t, h)["loc/alpha"]; !strings.HasPrefix(off, "containment_unverified") {
+		t.Fatalf("participants reply off %q", off)
 	}
 }
