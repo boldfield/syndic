@@ -145,6 +145,11 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 	listed, err := e.mcp.List(lctx, eff.Server, cfg, mcpListOptions(roster))
 	lcancel()
 	if err != nil || listed.Listing == nil {
+		// A listing instance that was not confirmed gone closes the run's
+		// gate, as a listing made for an offer does.
+		if errors.Is(err, mcp.ErrContainmentUnverified) {
+			e.closeMCPGate(eff.Server, "containment not confirmed empty")
+		}
 		switch code, _, _ := mcpLoginFailure(err); code {
 		case mcpErrLoginUnusable:
 			return effectRuleLoginUnusable

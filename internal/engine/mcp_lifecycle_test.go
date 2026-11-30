@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -101,6 +102,66 @@ func TestApplyContainmentUnverifiedStopsAndTheGateSkipsLaterLocalEffects(t *test
 	}
 	wantStates(t, effectSet(t, h, turn), journal.EffectSetClosed, journal.EffectUncertain, journal.EffectSkipped, journal.EffectDone)
 	if seam.sent() != 2 {
+		t.Fatalf("sent %d, want the remote effect sent", seam.sent())
+	}
+}
+
+// The listing an apply makes just before a local effect is sent runs its own
+// instance. When that instance is not confirmed gone, nothing was sent, so
+// the effect is skipped, but the gate closes all the same: after
+// acknowledgement a later local effect is skipped by the gate and a later
+// remote effect is sent.
+func TestApplyListingContainmentUnverifiedClosesTheGate(t *testing.T) {
+	var applying atomic.Bool
+	c := mcpCallHarness{pin: []string{"docs", "loc"}, roster: mcpGateRoster,
+		listErr: func(_ context.Context, server string) error {
+			if server == "loc" && applying.Load() {
+				// The fake backend never confirms: the listing's end fails.
+				return errors.Join(errors.New("end"), mcp.ErrContainmentUnverified)
+			}
+			return nil
+		}}
+	c.scripts = mcpAuthorCalls(nil, `mcp_1_alpha|{"q":"a"}`, `mcp_1_alpha|{"q":"b"}`, `mcp_0_alpha|{"q":"c"}`)
+	c.scripts["reviewer"] = []fake.Step{approveStep()}
+	h, seam := c.start(t)
+	sub, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := sub.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	if reason := h.Engine.ExecOffReason(); strings.Contains(reason, "containment_unverified") {
+		t.Fatalf("gate closed before the apply: %q", reason)
+	}
+	applying.Store(true)
+	if _, err := h.Engine.Apply(turn); err != nil {
+		t.Fatal(err)
+	}
+	set := effectSet(t, h, turn)
+	wantStates(t, set, journal.EffectSetStopped, journal.EffectSkipped, journal.EffectPending, journal.EffectPending)
+	if set.Effects[0].SkippedRule != "listing_failed" || seam.sent() != 0 {
+		t.Fatalf("skip rule %q, sent %d", set.Effects[0].SkippedRule, seam.sent())
+	}
+	if reason := h.Engine.ExecOffReason(); !strings.Contains(reason, "containment_unverified") || !strings.Contains(reason, "loc") {
+		t.Fatalf("gate reason %q", reason)
+	}
+	if got := authorOff(t, h)["loc/alpha"]; !strings.HasPrefix(got, "containment_unverified") {
+		t.Fatalf("participants reply off %q", got)
+	}
+
+	if _, err := h.Engine.ApplyAfter(turn, set.Effects[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	set = effectSet(t, h, turn)
+	wantStates(t, set, journal.EffectSetStopped, journal.EffectSkipped, journal.EffectSkipped, journal.EffectPending)
+	if set.Effects[1].SkippedRule != "execution_gate_closed" || seam.sent() != 0 {
+		t.Fatalf("skip rule %q, sent %d", set.Effects[1].SkippedRule, seam.sent())
+	}
+	if _, err := h.Engine.ApplyAfter(turn, set.Effects[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetClosed, journal.EffectSkipped, journal.EffectSkipped, journal.EffectDone)
+	if seam.sent() != 1 {
 		t.Fatalf("sent %d, want the remote effect sent", seam.sent())
 	}
 }
