@@ -2,8 +2,11 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // The progress line's marks. Each participant mark is a different glyph, so
@@ -41,6 +44,12 @@ func progressLine(s State, turnID string, now time.Time, plainMode bool) string 
 		parts = []string{spin + " turn in progress: " + ti.State}
 	}
 
+	if ti.Phase != "" {
+		parts = append(parts, "phase "+ti.Phase)
+	}
+	if dp, ok := deliberatePresetOf(s, ti); ok && dp.OneNonAuthorReviewer {
+		parts = append(parts, oneNonAuthorReviewer)
+	}
 	if ti.MaxRounds > 0 {
 		if plainMode {
 			// In plain mode, omit pips but keep round n/m
@@ -51,7 +60,12 @@ func progressLine(s State, turnID string, now time.Time, plainMode bool) string 
 			parts = append(parts, fmt.Sprintf("round %d/%d %s", ti.Round, ti.MaxRounds, pips))
 		}
 	}
-	if ti.Author != "" {
+	if dp, ok := deliberatePresetOf(s, ti); ok && (ti.Phase == "propose" || ti.Phase == "critique") {
+		// Before integration there is no author and no review: the proposers work.
+		for _, id := range deliberateWith(dp, "proposer") {
+			parts = append(parts, proposerMark(s, turnID, id, ti.Phase, spin, plainMode)+" "+id)
+		}
+	} else if ti.Author != "" {
 		parts = append(parts, participantMark(s, turnID, ti.Author, true, spin, plainMode)+" "+ti.Author)
 	}
 	for _, id := range ti.Reviewers {
@@ -132,4 +146,65 @@ func reviewerDone(s State, turnID, id string) bool {
 		}
 	}
 	return false
+}
+
+// oneNonAuthorReviewer is the words every display of a deliberate preset
+// carries when it has exactly one required reviewer, however many proposers.
+const oneNonAuthorReviewer = "one non-author reviewer"
+
+// deliberatePresetOf is the participants reply's account of the deliberate
+// preset a turn runs under.
+func deliberatePresetOf(s State, ti TurnInfo) (wire.DeliberatePreset, bool) {
+	return deliberatePresetNamed(s, ti.Preset)
+}
+
+func deliberatePresetNamed(s State, name string) (wire.DeliberatePreset, bool) {
+	if s.Status == nil {
+		return wire.DeliberatePreset{}, false
+	}
+	for _, dp := range s.Status.Deliberate {
+		if dp.Preset == name {
+			return dp, true
+		}
+	}
+	return wire.DeliberatePreset{}, false
+}
+
+// deliberateWith lists the participants that have the part, in roster order.
+func deliberateWith(dp wire.DeliberatePreset, part string) []string {
+	var ids []string
+	for _, p := range dp.Parts {
+		if slices.Contains(p.Parts, part) {
+			ids = append(ids, p.Participant)
+		}
+	}
+	return ids
+}
+
+// proposerMark is participantMark for a proposer in the propose or critique
+// phase: its state from the participants, done once its attempt of the phase
+// has finished.
+func proposerMark(s State, turnID, id, phase, spin string, plainMode bool) string {
+	attemptPhase := map[string]string{"propose": "proposal", "critique": "critique"}[phase]
+	switch state := s.Participants[id].State; state {
+	case "running", "cancelling", "unknown":
+		if plainMode {
+			return state
+		}
+		return spin
+	case "queued":
+		if plainMode {
+			return "-"
+		}
+		return markQueued
+	}
+	for _, ai := range s.Attempts {
+		if ai.TurnID == turnID && ai.Participant == id && ai.Phase == attemptPhase && attemptDone(ai) {
+			return markDone
+		}
+	}
+	if plainMode {
+		return "-"
+	}
+	return markQueued
 }
