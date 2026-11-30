@@ -166,11 +166,20 @@ func cmdMode(a *App, args []string) tea.Cmd {
 	for _, p := range known {
 		if p == args[0] {
 			a.state.NextPreset = p
-			a.refusal = "next submit uses preset " + p
+			a.refusal = "next submit uses preset " + presetWithReviewer(a.state, p)
 			return nil
 		}
 	}
-	a.refusal = fmt.Sprintf("unknown preset %q; presets: %s", args[0], strings.Join(known, ", "))
+	// The list separates names with commas, so the one-reviewer words go in
+	// parentheses here.
+	shown := make([]string, len(known))
+	for i, p := range known {
+		shown[i] = p
+		if dp, ok := deliberatePresetNamed(a.state, p); ok && dp.OneNonAuthorReviewer {
+			shown[i] = p + " (" + oneNonAuthorReviewer + ")"
+		}
+	}
+	a.refusal = fmt.Sprintf("unknown preset %q; presets: %s", args[0], strings.Join(shown, ", "))
 	return nil
 }
 

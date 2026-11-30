@@ -193,7 +193,14 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		return nil
 	}
 	var items []chatItem
-	add := func(id string, lines ...string) { items = append(items, chatItem{id, lines}) }
+	add := func(id string, lines ...string) {
+		items = append(items, chatItem{id, lines})
+		if id == "outcome" {
+			if line := integratedLine(s, ti); line != "" {
+				items[len(items)-1].lines = append(items[len(items)-1].lines, contentPrefix+safeLine(line))
+			}
+		}
+	}
 	candidate := func() {
 		if refs := answerRefs(s, turnID, in); len(refs) > 0 {
 			add("answer", shownAnswer(bodyRaw(in.content, refs[0]), in.width, in))
@@ -280,6 +287,37 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		add("progress", append([]string{progressLine(s, turnID, in.now, in.plainMode)}, toolProgressLines(s, turnID, in.width)...)...)
 	}
 	return items
+}
+
+// integratedLine is the content line after a deliberate turn's outcome:
+// who integrated, from how many proposals, and the one-reviewer words when
+// the preset has exactly one required reviewer. Review mode has none.
+func integratedLine(s State, ti TurnInfo) string {
+	dp, ok := deliberatePresetOf(s, ti)
+	if !ok || ti.CandidateHash == nil {
+		return ""
+	}
+	integrator := ""
+	if ids := deliberateWith(dp, "integrator"); len(ids) > 0 {
+		integrator = ids[0]
+	}
+	line := fmt.Sprintf("integrated by %s from %d proposals", integrator, proposalsReceived(s, ti.ID))
+	if dp.OneNonAuthorReviewer {
+		line += ", " + oneNonAuthorReviewer
+	}
+	return line
+}
+
+// proposalsReceived counts the participants whose proposal attempt for the turn
+// has finished.
+func proposalsReceived(s State, turnID string) int {
+	seen := map[string]bool{}
+	for _, ai := range s.Attempts {
+		if ai.TurnID == turnID && ai.Phase == "proposal" && attemptDone(ai) {
+			seen[ai.Participant] = true
+		}
+	}
+	return len(seen)
 }
 
 // noApprovedAnswer is the line later turns see in place of the answer of a

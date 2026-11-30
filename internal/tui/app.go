@@ -1243,7 +1243,7 @@ func (a *App) requestApproval(def wire.QuickProfile) {
 		"Project file: " + safeLine(qs.ProjectFilePath),
 		"selects quick profile \"" + safeLine(qs.ProjectProfile) + "\":",
 		"",
-		"  preset:  " + safeLine(def.Preset),
+		"  preset:  " + presetWithReviewer(a.state, def.Preset),
 		fmt.Sprintf("  drafts:  %v", def.Drafts),
 		"  budgets: " + budgets,
 		"",
