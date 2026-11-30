@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -460,4 +461,11 @@ func (i *Instance) finish() error {
 		return fmt.Errorf("mcp: journal instance end: %w", err)
 	}
 	return nil
+}
+
+// InstanceLock is the supervisor lock file of the instance whose temporary
+// directory is tempDir. It sits beside the directory, outside it, so recovery
+// finds it from the journaled instance alone.
+func InstanceLock(tempDir string) string {
+	return filepath.Clean(tempDir) + ".supervisor.lock"
 }

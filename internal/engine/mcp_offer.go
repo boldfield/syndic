@@ -98,12 +98,6 @@ type MCPOptions struct {
 	// engine stops; Prepare bounds its own work within it.
 	Prepare func(ctx context.Context, roster *config.Roster)
 
-	// RecoverInstance, when set, is asked at engine start about each instance
-	// an unclean stop left unresolved: it finds what remains of it, ends that
-	// by v7's sequence and reports whether nothing of the instance remains.
-	// Nil confirms none.
-	RecoverInstance func(ctx context.Context, in journal.MCPInstance) bool
-
 	// EndTurn is called once a turn has become terminal, with its id: any
 	// remote session held for the turn ends (v9 delta, section 9). It runs
 	// off the engine's lock and must not block the engine.
@@ -218,6 +212,9 @@ func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, serv
 		cancel()
 		if err == nil && listed.Listing == nil {
 			err = fmt.Errorf("no listing returned")
+		}
+		if errors.Is(err, mcp.ErrContainmentUnverified) {
+			e.closeMCPGate(name, "containment not confirmed empty")
 		}
 		out[name] = mcpListResult{listed: listed, err: err}
 	}

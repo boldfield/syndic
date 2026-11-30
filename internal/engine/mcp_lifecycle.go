@@ -13,10 +13,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -102,10 +105,13 @@ func (e *Engine) recoverMCPInstances(ctx context.Context) {
 		return
 	}
 	for _, in := range open {
-		if e.mcp.RecoverInstance != nil && e.mcp.RecoverInstance(ctx, in) {
+		if e.establishNoInstance(ctx, in) {
 			if err := e.store.Tx(func(tx *journal.Tx) error { return tx.RecordMCPInstanceEnded(in.ID) }); err != nil {
 				log.Printf("engine: mcp instance %s: end not journaled: %v", in.ID, err)
 				continue
+			}
+			if in.TempDir != "" && filepath.IsAbs(in.TempDir) {
+				_ = os.Remove(mcp.InstanceLock(in.TempDir))
 			}
 			for _, dir := range []string{in.TempDir, in.WorkspaceDir} {
 				if dir == "" || !filepath.IsAbs(dir) {
@@ -124,4 +130,58 @@ func (e *Engine) recoverMCPInstances(ctx context.Context) {
 		}
 		e.closeMCPGate(in.Server, fmt.Sprintf("instance %s of an earlier run not confirmed empty", in.ID))
 	}
+}
+
+// establishNoInstance terminates whatever remains of an earlier run's
+// instance and reports whether its containment is confirmed empty. The
+// backend finds the instance by its state directory and supervisor lock, and
+// v7's sequence, bounded by the cleanup deadline, ends what it finds.
+func (e *Engine) establishNoInstance(ctx context.Context, in journal.MCPInstance) bool {
+	backend, seq := e.mcpRecoveryBackend()
+	if backend == nil {
+		return false
+	}
+	if seq.CleanupDeadline > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, seq.KillGrace+seq.CleanupDeadline)
+		defer cancel()
+	}
+	spec := sandbox.Spec{ScratchDir: in.StateDir, TempDir: in.TempDir}
+	if in.TempDir != "" {
+		spec.Lock = mcp.InstanceLock(in.TempDir)
+	}
+	_, ok := e.establishNoContainment(ctx, backend, seq, spec)
+	return ok
+}
+
+// mcpRecoveryBackend is the backend that started the earlier run's servers
+// and the termination sequence: exec's, when the run chose one, and otherwise
+// chosen as exec chooses it, since a run with servers and no exec still has
+// servers to recover. A nil backend is one that cannot be found.
+func (e *Engine) mcpRecoveryBackend() (sandbox.Backend, sandbox.Sequence) {
+	if e.roster == nil {
+		return nil, sandbox.Sequence{}
+	}
+	ex := e.roster.ExecSettings()
+	seq := sandbox.Sequence{
+		KillGrace:       time.Duration(ex.KillGraceS) * time.Second,
+		CleanupDeadline: time.Duration(ex.CleanupDeadlineS) * time.Second,
+	}
+	if e.execState != nil && e.execState.backend != nil {
+		return e.execState.backend, seq
+	}
+	switch {
+	case ex.Sandbox == config.ExecSandboxNone:
+		return sandbox.NewNone(e.exec.Supervisor), seq
+	case e.exec.Backend != nil:
+		return e.exec.Backend, seq
+	case e.exec.NewBackend != nil:
+		system := sandbox.SystemLocations{
+			Path:          filepath.SplitList(ex.Path),
+			ReadOnlyPaths: slices.Clone(ex.ReadOnlyPaths),
+			Devices:       slices.Clone(sandbox.DeviceNodes),
+		}
+		return e.exec.NewBackend(context.Background(), e.exec.Supervisor, system), seq
+	}
+	return nil, seq
 }

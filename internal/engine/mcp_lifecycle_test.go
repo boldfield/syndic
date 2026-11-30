@@ -3,13 +3,17 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/transport/fake"
 )
 
@@ -100,20 +104,25 @@ func TestApplyContainmentUnverifiedStopsAndTheGateSkipsLaterLocalEffects(t *test
 	}
 }
 
+// The next start resolves an instance an unclean stop left through the
+// backend's recovery and v7's sequence.
 func TestStartResolvesUnresolvedInstances(t *testing.T) {
-	for _, confirm := range []bool{true, false} {
+	for _, never := range []bool{false, true} {
 		var id string
-		dir := t.TempDir()
-		var asked []string
-		c := mcpCallHarness{roster: mcpGateRoster, pin: []string{"docs", "loc"},
+		dir, state := t.TempDir(), t.TempDir()
+		be := sandbox.NewFake(allCaps, append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)...)
+		left := be.AddLeftover(state, sandbox.FakeScript{NeverConfirm: never})
+		c := mcpCallHarness{roster: mcpGateRoster + "\n[tools.exec]\nkill_grace_s = 1\ncleanup_deadline_s = 1\n", pin: []string{"docs", "loc"},
+			opts: []enginetest.Option{enginetest.WithExec(engine.ExecOptions{
+				Backend:  be,
+				Shells:   []string{fakeShell(t, "bash")},
+				SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+				TempDir:  t.TempDir(),
+			})},
 			marks: func(tx *journal.Tx) error {
-				in, err := tx.RecordMCPInstanceStarted(journal.MCPInstanceInput{Server: "loc", Kind: journal.MCPInstanceTurn, Owner: "t/author", TempDir: dir})
+				in, err := tx.RecordMCPInstanceStarted(journal.MCPInstanceInput{Server: "loc", Kind: journal.MCPInstanceTurn, Owner: "t/author", StateDir: state, TempDir: dir})
 				id = in.ID
 				return err
-			},
-			recover: func(_ context.Context, in journal.MCPInstance) bool {
-				asked = append(asked, in.ID)
-				return confirm
 			}}
 		h, _ := c.start(t)
 		var open []journal.MCPInstance
@@ -125,20 +134,57 @@ func TestStartResolvesUnresolvedInstances(t *testing.T) {
 		}
 		_, statErr := os.Stat(dir)
 		reason, closed := h.Engine.ExecGate().Closed()
-		if len(asked) != 1 || asked[0] != id {
-			t.Fatalf("asked %v", asked)
-		}
-		if confirm {
-			if len(open) != 0 || !os.IsNotExist(statErr) || closed {
-				t.Fatalf("confirmed: open %v, dir err %v, gate %q", open, statErr, reason)
+		if !never {
+			if left.Alive() || len(open) != 0 || !os.IsNotExist(statErr) || closed {
+				t.Fatalf("confirmed: alive %v, open %v, dir err %v, gate %q", left.Alive(), open, statErr, reason)
 			}
 			continue
 		}
-		if len(open) != 1 || !open[0].ContainmentUnverified() || statErr != nil || !closed || !strings.Contains(reason, "loc") {
+		if len(open) != 1 || open[0].ID != id || !open[0].ContainmentUnverified() || statErr != nil || !closed || !strings.Contains(reason, "loc") {
 			t.Fatalf("unconfirmed: open %v, dir err %v, gate %q", open, statErr, reason)
 		}
 		if got := authorOff(t, h)["loc/alpha"]; !strings.HasPrefix(got, "containment_unverified") {
 			t.Fatalf("participants reply off %q", got)
 		}
+	}
+}
+
+// A listing instance that cannot be confirmed gone closes the gate.
+func TestListingContainmentUnverifiedClosesTheGate(t *testing.T) {
+	c := mcpCallHarness{roster: mcpGateRoster, pin: []string{"docs", "loc"},
+		listErr: func(server string) error {
+			if server == "loc" {
+				return fmt.Errorf("list: %w", mcp.ErrContainmentUnverified)
+			}
+			return nil
+		}}
+	c.scripts = map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}
+	h, _ := c.start(t)
+	if _, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t))); err != nil {
+		t.Fatal(err)
+	}
+	if reason, closed := h.Engine.ExecGate().Closed(); !closed || !strings.Contains(reason, "loc") {
+		t.Fatalf("gate closed %v, reason %q", closed, reason)
+	}
+}
+
+// A gate a command closed stops server starts: a local server is not listed
+// and its tool is not offered, while a remote one is unaffected.
+func TestGateClosedByCommandStopsServerStarts(t *testing.T) {
+	var listed []string
+	c := mcpCallHarness{roster: mcpGateRoster, pin: []string{"docs", "loc"},
+		listErr: func(server string) error { listed = append(listed, server); return nil }}
+	c.scripts = map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}
+	h, _ := c.start(t)
+	listed = nil
+	h.Engine.ExecGate().Close("call c1: containment not confirmed empty")
+	if _, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t))); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(listed, "loc") {
+		t.Fatalf("listed %v: the local server was listed with the gate closed", listed)
+	}
+	if got := authorOff(t, h)["loc/alpha"]; !strings.HasPrefix(got, "containment_unverified") {
+		t.Fatalf("participants reply off %q", got)
 	}
 }
