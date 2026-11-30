@@ -19,6 +19,7 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/lockfile"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/client"
 	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/server"
 	"github.com/boldfield/syndic/internal/transport"
@@ -174,6 +175,11 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 		return 1
 	}
 	mcpDeps := &localDeps{Exec: execOpts, Store: store, RosterPath: rosterAbs, StateDir: paths.Dir}
+	// The login store is opened on the first listing that finds its file, so
+	// a login completed while the daemon runs is used by the next run; a
+	// store that cannot be read refuses the listing of a server that may
+	// need a login.
+	logins := client.NewLoginStore(absPath(*secretsDir))
 	eng, err := engine.New(engine.Options{
 		Exec:          execOpts,
 		Store:         store,
@@ -181,7 +187,7 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 		RosterPath:    rosterAbs,
 		EngineVersion: version,
 		NewAdapter:    newAdapterFunc,
-		MCP:           newMCPOptions(config.NewEnvFileResolver(absPath(*secretsDir)), mcpDeps),
+		MCP:           newMCPOptions(config.NewEnvFileResolver(absPath(*secretsDir)), logins, mcpDeps),
 
 		ProbeMissing:   *probeMissing,
 		ProbeRawDir:    *probeRawDir,
