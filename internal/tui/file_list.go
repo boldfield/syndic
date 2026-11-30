@@ -17,6 +17,7 @@ type fileListState struct {
 	entries      []wire.FileEntry
 	truncated    bool
 	err          error
+	queryFor     string // the query these entries were fetched for (for stale reply detection)
 }
 
 // fileListQuery extracts the @ word at the cursor position and returns the query.
@@ -54,7 +55,8 @@ func fileListQuery(line string, cursorPos int) (query string, wordStart, wordEnd
 }
 
 // fileListOpen reports whether the file list is showing. It needs room, and the
-// reviews drawer closes it.
+// reviews drawer closes it. The list shows when there's an active query, even if
+// entries are empty (to show errors or truncation).
 func (a *App) fileListOpen() bool {
 	if a.reviewsDrawer.IsOpen() || a.width < regionMinWidth || a.height < regionMinHeight {
 		return false
@@ -64,7 +66,7 @@ func (a *App) fileListOpen() bool {
 		return false
 	}
 	query, _, _ := fileListQuery(line, inputOffset(a.input))
-	return query != "" && len(a.fileList.entries) > 0
+	return query != "" && (len(a.fileList.entries) > 0 || a.fileList.err != nil || a.fileList.truncated)
 }
 
 // forgetStaleFileList drops a dismissal once the input is no longer the one it
@@ -76,6 +78,21 @@ func (a *App) forgetStaleFileList() {
 	if a.fileList.selFor != a.input.Value() {
 		a.fileList.sel, a.fileList.selFor = -1, ""
 	}
+}
+
+// isWordAttachedToken reports whether the @ word at the given boundaries is an
+// existing token (a chooser-inserted attachment).
+func (a *App) isWordAttachedToken(wordStart, wordEnd int) bool {
+	for _, t := range a.attached.tokens {
+		if t.start == wordStart && t.end == wordEnd {
+			return true
+		}
+		// Also check for overlap to prevent corrupting tokens
+		if t.start < wordEnd && t.end > wordStart {
+			return true
+		}
+	}
+	return false
 }
 
 // fileListSel is the selected row, or -1.
@@ -107,12 +124,21 @@ func (a *App) moveFileListSel(delta int) {
 }
 
 // completeFile replaces the @ word at the cursor with a token for the selected file.
-// If the attachment hits the cap, the list closes silently with no insertion.
+// If the @ word is an existing token or the selection is out of range, it does nothing.
+// If the attachment hits the cap, it closes the list and sets a refusal.
 func (a *App) completeFile() {
 	if len(a.fileList.entries) == 0 {
 		return
 	}
-	sel := max(a.fileListSel(), 0)
+	sel := a.fileListSel()
+	// Clamp selection to valid range to avoid panic on stale selection.
+	if sel < 0 || sel >= len(a.fileList.entries) {
+		if len(a.fileList.entries) > 0 {
+			sel = 0
+		} else {
+			return
+		}
+	}
 	entry := a.fileList.entries[sel]
 
 	line := a.input.Value()
@@ -122,8 +148,15 @@ func (a *App) completeFile() {
 		return
 	}
 
+	// Don't complete if the word is an existing token; that would corrupt it.
+	if a.isWordAttachedToken(wordStart, wordEnd) {
+		a.closeFileList()
+		return
+	}
+
 	// Check if adding this attachment would exceed the cap.
 	if a.attached.refs(entry.Path) == 0 && len(a.attached.paths()) >= maxAttachments {
+		a.refusal = "cannot add more than " + string(rune('0'+maxAttachments)) + " attachments"
 		a.closeFileList()
 		return
 	}
@@ -155,6 +188,7 @@ func (a *App) completeFile() {
 // fileListLines is the list as drawn in rows lines: a window of the entries
 // that always holds the selected row, each with the path and size. If there
 // is an error or the results are truncated, an indicator line is shown first.
+// The rows parameter includes space for all lines (indicator + entries).
 func (a *App) fileListLines(rows int) []string {
 	entries := a.fileList.entries
 	sel := a.fileListSel()
@@ -162,15 +196,21 @@ func (a *App) fileListLines(rows int) []string {
 	var out []string
 
 	// Show truncation or error indicator first if present.
+	indicatorLines := 0
 	if a.fileList.err != nil {
 		out = append(out, "! error: "+a.fileList.err.Error())
+		indicatorLines = 1
 	} else if a.fileList.truncated {
 		out = append(out, "⟡ results are partial")
+		indicatorLines = 1
 	}
 
+	// Calculate how many entry rows we can show (rows minus indicator lines).
+	entryRows := rows - indicatorLines
+
 	first := 0
-	if sel >= rows-len(out) {
-		first = sel - (rows - len(out)) + 1
+	if sel >= entryRows {
+		first = sel - entryRows + 1
 	}
 	for i := first; i < len(entries) && len(out) < rows; i++ {
 		e := entries[i]
@@ -198,7 +238,7 @@ func (a *App) updateFileListBg() tea.Cmd {
 	if query == "" || a.cl == nil {
 		return nil
 	}
-	for_ := a.input.Value()
+	for_ := query
 	cl, ctx, workDir := a.cl, a.ctx, a.workDir
 	return func() tea.Msg {
 		entries, truncated, err := cl.AllFiles(ctx, workDir, query)
@@ -206,14 +246,20 @@ func (a *App) updateFileListBg() tea.Cmd {
 	}
 }
 
-// onFileList processes a file list response.
+// onFileList processes a file list response. It drops stale replies by comparing
+// the reply's query to the current query at the cursor.
 func (a *App) onFileList(msg updateFileListMsg) (tea.Model, tea.Cmd) {
-	if msg.for_ != a.input.Value() {
+	// Check if the reply is for the current query at the cursor.
+	line := a.input.Value()
+	query, _, _ := fileListQuery(line, inputOffset(a.input))
+	if msg.for_ != query {
+		// Stale reply; ignore it.
 		return a, nil
 	}
 	a.fileList.entries = msg.entries
 	a.fileList.truncated = msg.truncated
 	a.fileList.err = msg.err
+	a.fileList.queryFor = msg.for_
 	a.forgetStaleFileList()
 	return a, nil
 }

@@ -1673,7 +1673,12 @@ func (a *App) regionWant() regionWant {
 	case a.commandListOpen():
 		w.ListLines = len(commandListMatches(a.input.Value()))
 	case a.fileListOpen():
-		w.ListLines = len(a.fileList.entries)
+		// Account for indicator line (error or truncated) if present.
+		lines := len(a.fileList.entries)
+		if a.fileList.err != nil || a.fileList.truncated {
+			lines++
+		}
+		w.ListLines = lines
 	}
 	w.Help = a.showShortHelp
 	w.Attached = w.Attached || len(a.attached.tokens) > 0
