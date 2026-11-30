@@ -24,11 +24,11 @@ type blockCtx struct {
 	width int
 	depth int
 	probe bool
+	defs  *linkDefs // the answer's reference definitions, shared by every content
 }
 
 // blockStarts is the addendum's order for a line no open block claims, blocks
-// 1 to 8. An entry with a nil try is a named extension point for a later task:
-// reference definition (7). Block 9 (indented
+// 1 to 8. Block 9 (indented
 // code) and block 10 (paragraph) follow and cannot interrupt a paragraph, so
 // they are tried by divideBlocks itself. It is a function because the
 // containers divide their content with divideBlocks.
@@ -40,7 +40,7 @@ func blockStarts() []blockStart {
 		{"thematic break", startThematicBreak},
 		{"heading", startHeading},
 		{"list item", startListItem},
-		{"reference definition", nil},
+		{"reference definition", startDefinition},
 		{"table", startTable},
 	}
 }
@@ -212,9 +212,10 @@ func (thematicBreak) draw(width int) [][]styledTok {
 type heading struct {
 	level int
 	text  []safeToken
+	defs  *linkDefs
 }
 
-func startHeading(content [][]safeToken, i int, _ blockCtx) (mdBlock, int) {
+func startHeading(content [][]safeToken, i int, ctx blockCtx) (mdBlock, int) {
 	line := content[i]
 	ind := countLeadingSpaces(line)
 	if ind > 3 {
@@ -237,7 +238,7 @@ func startHeading(content [][]safeToken, i int, _ blockCtx) (mdBlock, int) {
 	if e < len(body) && (e == 0 || isSpaceTok(body[e-1])) {
 		body = trimTrailingSpaces(body[:e])
 	}
-	return &heading{level: h, text: body}, i + 1
+	return &heading{level: h, text: body, defs: ctx.defs}, i + 1
 }
 
 func (h *heading) draw(width int) [][]styledTok {
@@ -253,7 +254,7 @@ func (h *heading) draw(width int) [][]styledTok {
 	default:
 		st = styleBold | styleItalic
 	}
-	return wrapUnits(renderInline(h.text, st), width)
+	return wrapUnits(renderInline(h.text, st, h.defs), width)
 }
 
 // setextLevel reports the level of a setext underline: three or more of `=`
@@ -313,14 +314,17 @@ func (b *indentedCode) draw(width int) [][]styledTok {
 	return rows
 }
 
-type paragraph struct{ lines [][]safeToken }
+type paragraph struct {
+	lines [][]safeToken
+	defs  *linkDefs
+}
 
 func startParagraph(content [][]safeToken, i int, ctx blockCtx, starts []blockStart) (mdBlock, int) {
 	if i+1 < len(content) {
 		if level := setextLevel(content[i+1]); level > 0 {
 			text := trimTrailingSpaces(content[i])
 			text = text[countLeadingSpaces(text):]
-			return &heading{level: level, text: text}, i + 2
+			return &heading{level: level, text: text, defs: ctx.defs}, i + 2
 		}
 	}
 	probe := ctx
@@ -334,11 +338,11 @@ func startParagraph(content [][]safeToken, i int, ctx blockCtx, starts []blockSt
 			break
 		}
 	}
-	return &paragraph{lines: content[i:j]}, j
+	return &paragraph{lines: content[i:j], defs: ctx.defs}, j
 }
 
 func (b *paragraph) draw(width int) [][]styledTok {
-	return wrapInline(renderInline(joinInlineLines(b.lines), 0), width)
+	return wrapInline(renderInline(joinInlineLines(b.lines), 0, b.defs), width)
 }
 
 // displayMath is a block drawn as written: its delimiter lines too.
