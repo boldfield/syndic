@@ -81,6 +81,10 @@ type InstanceJournal interface {
 type Gate interface {
 	// Enter returns nil while the gate is open.
 	Enter() error
+	// Start runs start while holding the gate open, and returns an error
+	// without calling it on a closed gate: a close cannot return while
+	// start runs.
+	Start(start func() error) error
 }
 
 var (
@@ -107,12 +111,13 @@ type Instances struct {
 	// opened to a process. A start without a copy is no exposure and calls
 	// nothing. An error starts nothing.
 	BeforeStart func(req InstanceRequest) error
-	// Gate is checked immediately before every server process starts and
-	// before every call sent to one; nil is a gate that stays open.
+	// Gate holds every server process start, which runs inside Gate.Start,
+	// and is checked immediately before every call sent to one; nil is a
+	// gate that stays open.
 	Gate Gate
 	// Start starts the process of one instance, under the server policy,
 	// with standard input, output and error as three pipes. It is called
-	// after the instance's start is journaled and the gate entered. When it
+	// after the instance's start is journaled, inside the gate. When it
 	// fails after a process exists it returns that process with the error,
 	// and the process is ended like any instance, its pipes unused.
 	Start func(ctx context.Context, req InstanceRequest) (ServerProcess, error)
@@ -165,6 +170,14 @@ func (m *Instances) enter() error {
 		return nil
 	}
 	return m.Gate.Enter()
+}
+
+// start runs fn inside the gate; nil is a gate that stays open.
+func (m *Instances) start(fn func() error) error {
+	if m.Gate == nil {
+		return fn()
+	}
+	return m.Gate.Start(fn)
 }
 
 // Open starts one instance. The gate is entered immediately before the
@@ -242,14 +255,22 @@ func (m *Instances) open(ctx context.Context, req InstanceRequest) (*Instance, e
 		return nil, fmt.Errorf("mcp: journal instance start: %w", err)
 	}
 	inst := &Instance{mgr: m, id: id, server: req.Server, kind: req.Kind, done: make(chan struct{})}
-	// The gate is entered again immediately before the start: it may have
-	// closed while the start was being recorded.
-	if err := m.enter(); err != nil {
+	// The process starts inside the gate: it may have closed while the
+	// start was being recorded, and a close that returns while the process
+	// is being started would let it begin after the close.
+	req.ID = id
+	var proc ServerProcess
+	started := false
+	err = m.start(func() error {
+		started = true
+		var err error
+		proc, err = m.Start(ctx, req)
+		return err
+	})
+	if !started {
 		_ = inst.finish()
 		return nil, err
 	}
-	req.ID = id
-	proc, err := m.Start(ctx, req)
 	if err != nil {
 		err = fmt.Errorf("mcp: start server %q: %w", req.Server, err)
 		if proc != nil {
