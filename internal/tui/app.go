@@ -85,6 +85,7 @@ type App struct {
 	terminalCapabilities TerminalCapabilities        // terminal color, alt-screen, mouse support
 	want                 regionWant                  // optional regions the layout reserves lines for; none in milestone D
 	inputOverflow        bool                        // the input's text was taller than it shows, so it may be scrolled
+	attached             attachments                 // the pending attachment set: the tokens in the input
 	rawMode              bool                        // /raw on|off; true disables Markdown rendering
 	mouseEnabled         bool                        // /mouse on|off; default false
 
@@ -835,8 +836,10 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.Paste {
 		// A paste is text, whatever it contains: line breaks stay as typed.
-		a.input.InsertString(normalizePaste(msg.Runes))
-		return a, a.updateInput(nil)
+		return a, a.updateInputFn(func() tea.Cmd {
+			a.input.InsertString(normalizePaste(msg.Runes))
+			return nil
+		})
 	}
 	if msg.String() == "?" && a.input.Value() == "" {
 		a.showShortHelp = !a.showShortHelp
@@ -1005,8 +1008,26 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 // fit, it is laid out again from its first line, so no line above the cursor
 // stays scrolled out of sight.
 func (a *App) updateInput(msg tea.Msg) tea.Cmd {
-	var cmd tea.Cmd
-	a.input, cmd = a.input.Update(msg)
+	return a.updateInputFn(func() (cmd tea.Cmd) {
+		a.input, cmd = a.input.Update(msg)
+		return cmd
+	})
+}
+
+// updateInputFn runs an edit of the input, then keeps the attachment tokens
+// atomic: a token the edit touched is deleted whole, the others move with
+// their text, and the cursor never rests inside one.
+func (a *App) updateInputFn(edit func() tea.Cmd) tea.Cmd {
+	old, oldOff := []rune(a.input.Value()), inputOffset(a.input)
+	cmd := edit()
+	if len(a.attached.tokens) > 0 {
+		cur, curOff := []rune(a.input.Value()), inputOffset(a.input)
+		out, off := a.attached.reconcileTokens(old, oldOff, cur, curOff)
+		off = a.attached.keepCursorOut(oldOff, off)
+		if string(out) != string(cur) || off != curOff {
+			setInputOffset(&a.input, out, off)
+		}
+	}
 	n := inputLines(a.input)
 	if a.inputOverflow && n <= maxInputRows {
 		row, li := a.input.Line(), a.input.LineInfo()
@@ -1058,6 +1079,7 @@ func (a *App) setPrompt(p string) { setInputPrompt(&a.input, p, a.width) }
 // clearInput empties the input.
 func (a *App) clearInput() {
 	a.input.Reset()
+	a.attached.clear()
 	a.inputOverflow = false
 }
 
@@ -1107,6 +1129,7 @@ func (a *App) enter() tea.Cmd {
 		conversationID:   conversationID,
 		maxRounds:        maxRounds,
 		contextFromTurn:  contextFrom,
+		attachments:      a.attached.paths(),
 	})
 }
 
@@ -1626,6 +1649,7 @@ func (a *App) regionWant() regionWant {
 		w.ListLines = len(commandListMatches(a.input.Value()))
 	}
 	w.Help = a.showShortHelp
+	w.Attached = w.Attached || len(a.attached.tokens) > 0
 	return w
 }
 
@@ -1918,7 +1942,7 @@ func (a *App) View() string {
 		output = append(output, padLine(listLines, i, w))
 	}
 	for range hs.Attached {
-		output = append(output, "")
+		output = append(output, a.attachedLine(w))
 	}
 	for range hs.Help {
 		output = append(output, ansi.Truncate(a.shortHelpLine(), w, ""))

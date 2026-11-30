@@ -265,9 +265,7 @@ func (tx *Tx) AllApproved(turnID string, required []string) (bool, error) {
 func (s *Store) TurnInputRef(turnID string) (string, error) {
 	var id string
 	err := s.Tx(func(tx *Tx) error {
-		err := tx.tx.QueryRow(`
-			SELECT id FROM messages WHERE turn_id = ? AND sender = 'user' AND phase = 'author' ORDER BY sequence LIMIT 1
-		`, turnID).Scan(&id)
+		err := tx.tx.QueryRow(turnInputMessage("id", "?"), turnID).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

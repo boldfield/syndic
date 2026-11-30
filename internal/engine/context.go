@@ -36,7 +36,7 @@ func renderHistory(tx *journal.Tx, conversationID string, contextFromTurn *strin
 	if err != nil {
 		return nil, nil, err
 	}
-	doc := history.New()
+	doc := history.NewV2()
 	tainted := make(map[string]bool, len(turns))
 	for _, t := range turns {
 		ht := history.Turn{
@@ -47,6 +47,9 @@ func renderHistory(tx *journal.Tx, conversationID string, contextFromTurn *strin
 			Label:  historyLabel(t),
 		}
 		if err := addChanges(tx, &ht); err != nil {
+			return nil, nil, err
+		}
+		if err := addEffects(tx, &ht); err != nil {
 			return nil, nil, err
 		}
 		if err := doc.AddTurn(ht); err != nil {
@@ -88,6 +91,43 @@ func addChanges(tx *journal.Tx, t *history.Turn) error {
 			outcome = history.OutcomeConflict
 		}
 		t.Changes = append(t.Changes, history.Change{Path: p.Path, Outcome: outcome})
+	}
+	return nil
+}
+
+// addEffects annotates a history turn with its effect set's state and each
+// effect as history v2 writes it (v9 delta, section 5). The reply of a done
+// or failed effect is read whole from the journal; the document writer
+// decides whether it is carried or referenced, and nothing is shortened here.
+// A turn with no effect set is left unannotated.
+func addEffects(tx *journal.Tx, t *history.Turn) error {
+	set, err := tx.EffectSet(t.ID)
+	if errors.Is(err, journal.ErrNoEffectSet) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("engine: history turn %s effect set: %w", t.ID, err)
+	}
+	t.EffectsState = set.State()
+	for _, ef := range set.Effects {
+		state, err := history.HistoryEffectState(ef.State)
+		if err != nil {
+			return fmt.Errorf("engine: history turn %s effect %s: %w", t.ID, ef.ID, err)
+		}
+		args, err := tx.Content(ef.ArgsSHA256)
+		if err != nil {
+			return fmt.Errorf("engine: history turn %s effect %s arguments: %w", t.ID, ef.ID, err)
+		}
+		he := history.Effect{ID: ef.ID, Server: ef.Server, Tool: ef.Tool, Arguments: args, State: state}
+		if state == history.EffectDone || state == history.EffectFailed {
+			if he.Result, err = tx.Content(ef.ReplySHA256); err != nil {
+				return fmt.Errorf("engine: history turn %s effect %s reply: %w", t.ID, ef.ID, err)
+			}
+			if he.Result == nil {
+				he.Result = []byte{}
+			}
+		}
+		t.Effects = append(t.Effects, he)
 	}
 	return nil
 }

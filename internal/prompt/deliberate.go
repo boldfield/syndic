@@ -34,10 +34,13 @@ const (
 
 // Proposal returns a proposer's messages: those AuthorWithHistory returns, with
 // ProposalInstruction added to the system message. Nothing from a peer is in it.
-func Proposal(doc *history.Document, input string) []transport.Message {
-	msgs := AuthorWithHistory(doc, input)
+func Proposal(doc *history.Document, input string, rand io.Reader) ([]transport.Message, error) {
+	msgs, err := AuthorWithHistory(doc, input, rand)
+	if err != nil {
+		return nil, err
+	}
 	msgs[0].Content = paragraphs(msgs[0].Content, ProposalInstruction)
-	return msgs
+	return msgs, nil
 }
 
 // label returns the label of the i-th (0-based) text for the recipient own
@@ -83,8 +86,12 @@ func fenceAll(rand io.Reader, kind string, texts []string, own int) ([]string, e
 
 // withUser returns the author messages for doc and input followed by one user
 // message holding the given paragraphs.
-func withUser(doc *history.Document, input string, ps ...string) []transport.Message {
-	return append(AuthorWithHistory(doc, input), transport.Message{Role: "user", Content: paragraphs(ps...)})
+func withUser(doc *history.Document, input string, rand io.Reader, ps ...string) ([]transport.Message, error) {
+	msgs, err := AuthorWithHistory(doc, input, rand)
+	if err != nil {
+		return nil, err
+	}
+	return append(msgs, transport.Message{Role: "user", Content: paragraphs(ps...)}), nil
 }
 
 // Critique returns the messages for the proposer whose proposal is
@@ -99,7 +106,7 @@ func Critique(doc *history.Document, input string, proposals []string, own int, 
 	if err != nil {
 		return nil, err
 	}
-	return withUser(doc, input, append([]string{CritiqueInstruction, deliberateDataNote}, ps...)...), nil
+	return withUser(doc, input, rand, append([]string{CritiqueInstruction, deliberateDataNote}, ps...)...)
 }
 
 // Integration returns the integrator's messages. The integrator is the
@@ -123,7 +130,7 @@ func Integration(doc *history.Document, input string, proposals, critiques []str
 	parts := []string{IntegrationInstruction, IntegrationEnvelope, deliberateDataNote}
 	parts = append(parts, ps...)
 	parts = append(parts, cs...)
-	return withUser(doc, input, parts...), nil
+	return withUser(doc, input, rand, parts...)
 }
 
 // IntegrationRepair returns the original messages unchanged, then the

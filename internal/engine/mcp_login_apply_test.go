@@ -143,8 +143,8 @@ func (e *loginEnv) listed(t *testing.T) func(engine.MCPListed) engine.MCPListed 
 // listing is what a listing does with the login before its first request:
 // the login is checked and refreshed, and one request goes to the server
 // through the token transport.
-func (e *loginEnv) listing(t *testing.T) func(ctx context.Context) error {
-	return func(ctx context.Context) error {
+func (e *loginEnv) listing(t *testing.T) func(context.Context, string) error {
+	return func(ctx context.Context, _ string) error {
 		rt, err := e.source(t).Ready(ctx, http.DefaultTransport)
 		if err != nil {
 			return err

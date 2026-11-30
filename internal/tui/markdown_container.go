@@ -18,7 +18,7 @@ func containerFits(ctx blockCtx, left int) (blockCtx, bool) {
 	if ctx.depth >= maxContainerDepth || ctx.width-left < minContainerContentWidth {
 		return blockCtx{}, false
 	}
-	return blockCtx{width: ctx.width - left, depth: ctx.depth + 1}, true
+	return blockCtx{width: ctx.width - left, depth: ctx.depth + 1, defs: ctx.defs}, true
 }
 
 type blockQuote struct{ children []mdBlock }

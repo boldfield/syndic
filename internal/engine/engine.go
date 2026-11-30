@@ -606,6 +606,9 @@ func (e *Engine) Start() error {
 
 	// The servers are listed with e.mu released: a listing reaches a server.
 	e.mu.Unlock()
+	// An earlier run's instances are resolved first: one that cannot be
+	// confirmed gone closes the gate before any listing starts a server.
+	e.recoverMCPInstances(context.Background(), roster, execSt)
 	mcpCtx, mcpCancel := e.mcpContext()
 	mcpRecord, mcpOff := e.mcpStartRecord(mcpCtx, roster, path)
 	mcpCancel()

@@ -112,22 +112,15 @@ func TestNormalStart(t *testing.T) {
 		)
 	}()
 
-	// Give the daemon time to start and open the socket
-	time.Sleep(500 * time.Millisecond)
-
-	// Get the socket path before it might change
-	// We need to be careful about race conditions when reading output
+	// Wait for the daemon to print its socket path; a loaded host can take
+	// well over a second to start it.
 	var socketPath, runID string
-	for i := 0; i < 10; i++ {
-		output := stdout.String()
-		parts := strings.Fields(output)
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		parts := strings.Fields(stdout.String())
 		if len(parts) >= 3 {
 			socketPath = parts[0]
 			runID = parts[1]
 			break
-		}
-		if i < 9 {
-			time.Sleep(50 * time.Millisecond)
 		}
 	}
 

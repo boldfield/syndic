@@ -2,6 +2,7 @@ package prompt
 
 import (
 	"bytes"
+	"crypto/rand"
 	"strings"
 	"testing"
 
@@ -33,8 +34,8 @@ func joined(msgs []transport.Message) string {
 }
 
 func TestProposalNoPeerText(t *testing.T) {
-	msgs := Proposal(goldenHistory(t), "q")
-	want := AuthorWithHistory(goldenHistory(t), "q")
+	msgs, _ := Proposal(goldenHistory(t), "q", rand.Reader)
+	want, _ := AuthorWithHistory(goldenHistory(t), "q", rand.Reader)
 	if len(msgs) != len(want) {
 		t.Fatalf("len %d want %d", len(msgs), len(want))
 	}
@@ -181,7 +182,7 @@ func TestDeliberateArgErrors(t *testing.T) {
 }
 
 func TestGoldenDeliberate(t *testing.T) {
-	assertGolden(t, "proposal_system.txt", Proposal(goldenHistory(t), "q")[0].Content)
+	assertGolden(t, "proposal_system.txt", proposalSystem(t))
 	c, err := Critique(goldenHistory(t), "q", []string{"first", "second", "third"}, 1, &seqRand{})
 	if err != nil {
 		t.Fatal(err)
@@ -192,4 +193,13 @@ func TestGoldenDeliberate(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertGolden(t, "integration_user.txt", i[len(i)-1].Content)
+}
+
+func proposalSystem(t *testing.T) string {
+	t.Helper()
+	msgs, err := Proposal(goldenHistory(t), "q", rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msgs[0].Content
 }
