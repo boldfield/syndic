@@ -8,8 +8,6 @@ import (
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
-	"os"
-	"testing"
 	"time"
 )
 
@@ -50,14 +48,6 @@ func DisableDelivery() (restore func()) {
 	old := deliveryOff
 	deliveryOff = true
 	return func() { deliveryOff = old }
-}
-
-// TestMain turns terminal delivery off for every test by default: a delivery
-// races the assertions of tests that count calls, attempts or events after a
-// turn ends. Tests of delivery turn it back on with EnableDelivery.
-func TestMain(m *testing.M) {
-	deliveryOff = true
-	os.Exit(m.Run())
 }
 
 // EnableDelivery makes engines built afterwards send terminal deliveries. It

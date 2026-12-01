@@ -318,9 +318,24 @@ var templateJournal struct {
 	err   error
 }
 
+// unsynced records whether UnsyncedJournals was called.
+var unsynced atomic.Bool
+
+// UnsyncedJournals makes OpenJournal open every later journal without a
+// per-commit sync (journal.OpenUnsynced). A test's journal is thrown away,
+// and the fsync of every commit makes tests that advance the fake clock by
+// minutes (one committed tick a second) take tens of seconds on a busy disk.
+// It is opt-in, from a test binary's TestMain, because the saving changes
+// timing: the acceptance suite's socket tests, for one, pace a flood of
+// events by the journal's writes and stay synced.
+func UnsyncedJournals() {
+	unsynced.Store(true)
+}
+
 // OpenJournal writes a migrated, empty journal to path, building the
-// template on first use, and opens it. It stands in for journal.Open on a new
-// path in tests that do not exercise the migrations.
+// template on first use, and opens it (unsynced after UnsyncedJournals). It
+// stands in for journal.Open on a new path in tests that do not exercise the
+// migrations.
 func OpenJournal(path string) (*journal.DB, error) {
 	templateJournal.once.Do(func() {
 		templateJournal.bytes, templateJournal.err = buildTemplateJournal()
@@ -330,6 +345,9 @@ func OpenJournal(path string) (*journal.DB, error) {
 	}
 	if err := os.WriteFile(path, templateJournal.bytes, 0o600); err != nil {
 		return nil, err
+	}
+	if unsynced.Load() {
+		return journal.OpenUnsynced(path)
 	}
 	return journal.Open(path)
 }
