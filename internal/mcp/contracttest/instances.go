@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,9 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/client"
+	"github.com/boldfield/syndic/internal/mcp/local"
 	"github.com/boldfield/syndic/internal/mcp/wire"
 )
 
@@ -144,9 +148,10 @@ func (h *harness) workspaceDirs(grant bool) func(*testing.T) {
 }
 
 // runShared: the run instance uses one directory and one process, shared
-// across participants and workspaces. The participants reply's line saying
-// so is the engine's, and its clause is the engine acceptance suite's.
+// across participants and workspaces, and the participants reply says the
+// state directory is shared across workspaces.
 func (h *harness) runShared(t *testing.T) {
+	h.participantsReplySaysShared(t)
 	instances := h.newInstances(nil)
 	first := h.open(openOpts{kind: mcp.RunInstance, state: mcp.StatePersistent, participant: "author", wsHash: "ws-a", instances: instances})
 	first.mustCall("store", map[string]string{"value": "run-value"}, "ok")
@@ -191,15 +196,13 @@ func (h *harness) runShared(t *testing.T) {
 }
 
 // lockedState: a second instance on a locked persistent directory is not
-// started.
+// started. The second start is attempted through the caller that starts the
+// instances of a run.
 func (h *harness) lockedState(t *testing.T) {
 	counting := &countingBackend{Backend: h.backend}
 	c := newHarness(t, counting)
-	first := c.open(openOpts{state: mcp.StatePersistent})
-	req := mcp.StateRequest{Server: serverName, Kind: mcp.TurnInstance, State: mcp.StatePersistent, Participant: "author", WorkspaceHash: "ws-a"}
-	if _, err := c.dirs.Acquire(req); !errors.Is(err, mcp.ErrStateLocked) {
-		t.Errorf("a second instance of this process took the lock: %v", err)
-	}
+	first := c.open(openOpts{state: mcp.StatePersistent, participant: "author", wsHash: workspaceHash(callRoot)})
+	req := mcp.StateRequest{Server: serverName, Kind: mcp.TurnInstance, State: mcp.StatePersistent, Participant: "author", WorkspaceHash: workspaceHash(callRoot)}
 	// Another holder, as another engine process is, is excluded by the lock
 	// on the directory itself.
 	foreign := &mcp.StateDirs{Root: c.dirs.Root}
@@ -208,6 +211,13 @@ func (h *harness) lockedState(t *testing.T) {
 			_ = d.Release()
 		}
 		t.Errorf("another holder took the lock: %v", err)
+	}
+
+	caller := local.NewCaller(c.lister(nil))
+	defer func() { _ = caller.Stop() }()
+	reply := caller.Call(context.Background(), c.callRequest("fetch", nil, "turn:t2/author", "author", mcp.StatePersistent))
+	if reply.Kind != mcp.CallNotSent || !errors.Is(reply.Err, mcp.ErrStateLocked) {
+		t.Errorf("a second instance on the locked directory: kind %v, error %v; want not sent, state locked", reply.Kind, reply.Err)
 	}
 	if n := counting.starts.Load(); n != 1 {
 		t.Errorf("%d process(es) started, want only the first", n)
@@ -291,31 +301,114 @@ func (h *harness) listingClause(t *testing.T) {
 	}
 }
 
-// applyInstance: an apply instance has no workspace, and ends with the
-// apply. It shares its author's persistent directory.
+// applyInstance: an apply instance is created for an apply under
+// instance = "turn", has no workspace, and ends with the apply. It shares
+// its author's persistent directory. The calls go through the caller the
+// daemon sends them with.
 func (h *harness) applyInstance(t *testing.T) {
-	author := h.open(openOpts{state: mcp.StatePersistent, participant: "author", wsHash: "ws-a"})
-	author.mustCall("store", map[string]string{"value": "staged-by-author"}, "ok")
-	author.mustEnd()
-
+	caller := local.NewCaller(h.lister(nil))
+	defer func() { _ = caller.Stop() }()
 	_, live := h.liveWorkspace("live-apply")
-	apply := h.open(openOpts{kind: mcp.ApplyInstance, state: mcp.StatePersistent, participant: "author", wsHash: "ws-a"})
-	rec, ok := h.unresolvedByID(apply.inst.ID())
-	if !ok {
-		t.Fatal("the running apply instance is not in the journal as started")
+	source := &mcp.WorkspaceSource{
+		Overlay: func() (string, error) { return "overlay", nil },
+		Build: func(d string) (mcp.WorkspaceView, error) {
+			return mcp.WorkspaceView{SnapshotVersion: 1, OverlaySHA256: "overlay"}, os.WriteFile(filepath.Join(d, "staged.txt"), []byte("staged"), 0o644)
+		},
 	}
-	if rec.Kind != mcp.ApplyInstance || rec.WorkspaceDir != "" {
+
+	// The author's turn stages a value; its turn instance ends with the turn.
+	turn := h.callRequest("store", map[string]string{"value": "staged-by-author"}, "turn:t1/author", "author", mcp.StatePersistent)
+	turn.Config.Workspace = config.MCPWorkspaceScratch
+	turn.Workspace = source
+	if reply := caller.Call(context.Background(), turn); reply.Kind != mcp.CallResult {
+		t.Fatalf("the author's call: %v %v", reply.Kind, reply.Err)
+	}
+	caller.EndTurn("t1")
+	if got := h.unresolved(); len(got) != 0 {
+		t.Fatalf("unresolved instances after the turn: %v", got)
+	}
+
+	apply := h.callRequest("fetch", nil, local.ApplyOwner("t1"), "apply", mcp.StatePersistent)
+	apply.TurnID, apply.Author = "t1", "author"
+	apply.Config.Workspace = config.MCPWorkspaceScratch
+	apply.Workspace = source // an apply starts no workspace copy, whatever is given
+	reply := caller.Call(context.Background(), apply)
+	if reply.Kind != mcp.CallResult || reply.Rendered.Text != "ok staged-by-author" {
+		t.Fatalf("the apply's call: %v %v %q", reply.Kind, reply.Err, reply.Rendered.Text)
+	}
+	running := h.unresolved()
+	if len(running) != 1 {
+		t.Fatalf("running instances during the apply: %v, want one", running)
+	}
+	if rec := running[0]; rec.Kind != mcp.ApplyInstance || rec.WorkspaceDir != "" {
 		t.Errorf("apply instance journaled as kind %q with workspace %q", rec.Kind, rec.WorkspaceDir)
 	}
-	wantDenied(t, "read of the live workspace", apply.call("read_path", map[string]string{"path": live}))
-	apply.mustCall("fetch", nil, "ok staged-by-author")
-	apply.mustEnd()
-	if _, open := h.unresolvedByID(apply.inst.ID()); open {
-		t.Error("the apply instance is unresolved after the apply ended")
+	read := h.callRequest("read_path", map[string]string{"path": live}, local.ApplyOwner("t1"), "apply", mcp.StatePersistent)
+	read.TurnID, read.Author = "t1", "author"
+	wantDenied(t, "read of the live workspace", caller.Call(context.Background(), read).Rendered.Text)
+
+	caller.EndApply("t1")
+	if got := h.unresolved(); len(got) != 0 {
+		t.Errorf("instances unresolved after the apply ended: %v", got)
 	}
-	if err := apply.inst.End(); err != nil || !apply.inst.Ended() {
-		t.Errorf("the apply instance did not end: %v", err)
+}
+
+// callRoot is the workspace root the caller's requests are made for.
+const callRoot = "/workspaces/a"
+
+func workspaceHash(root string) string {
+	sum := sha256.Sum256([]byte(root))
+	return hex.EncodeToString(sum[:])
+}
+
+// callRequest is a call of tool to the fixture server with instance = "turn",
+// as the daemon sends it.
+func (h *harness) callRequest(tool string, args map[string]string, owner, participant, state string) local.CallRequest {
+	h.t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		h.t.Fatal(err)
 	}
+	if args == nil {
+		raw = []byte("{}")
+	}
+	cfg := h.server
+	cfg.Instance, cfg.State = config.MCPInstanceTurn, state
+	return local.CallRequest{
+		Server: serverName, Config: cfg, Tool: tool, Args: raw, Revision: client.LegacyRevision,
+		TurnID: local.TurnOf(owner), Participant: participant, Owner: owner,
+		WorkspaceRoot: callRoot,
+	}
+}
+
+// participantsReplySaysShared reads the participants reply of an engine whose
+// roster has the fixture as an instance = "run" server with persistent state.
+func (h *harness) participantsReplySaysShared(t *testing.T) {
+	t.Helper()
+	roster := enginetest.RosterTOML + `
+[mcp.` + serverName + `]
+transport = "stdio"
+command = "` + h.bin + `"
+instance = "run"
+state = "persistent"
+[mcp.` + serverName + `.tools]
+store = "effect"
+`
+	e := enginetest.New(t, roster, nil)
+	st, err := e.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range st.MCPServers {
+		if s.Name != serverName {
+			continue
+		}
+		if !strings.Contains(s.SharedLine, "state directory is shared across workspaces") {
+			t.Errorf("the participants reply's line is %q", s.SharedLine)
+		}
+		return
+	}
+	t.Errorf("the participants reply lists no server %q", serverName)
 }
 
 // overlayRestart: after the author stages a change, the next call to a
