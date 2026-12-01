@@ -204,7 +204,13 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 		c.prev.Crash()
 		hopts = append(hopts, enginetest.OnJournalOf(c.prev))
 	}
-	h := enginetest.New(t, refereeRoster(c.roster), c.scripts, append(hopts, c.opts...)...)
+	roster := refereeRoster(c.roster)
+	if strings.Contains(roster, `mode = "deliberate"`) {
+		// A deliberate preset's proposers are eligible as authors and reviewers.
+		roster = strings.ReplaceAll(roster, `eligible_roles = ["author"]`, `eligible_roles = ["author", "reviewer"]`)
+		roster = strings.ReplaceAll(roster, `eligible_roles = ["reviewer"]`, `eligible_roles = ["author", "reviewer"]`)
+	}
+	h := enginetest.New(t, roster, c.scripts, append(hopts, c.opts...)...)
 	seam.h = h
 	if c.pin == nil {
 		mcpPinFile(t, h.RosterPath, alpha, mcpFanoutJSON(), mcpLooseJSON)
