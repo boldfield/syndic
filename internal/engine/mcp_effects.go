@@ -230,5 +230,15 @@ func (e *Engine) storeEffectSetIn(tx *journal.Tx, t *openTurn, state string) err
 	if _, err := tx.CreateEffectSet(t.id, canary, t.effectInputs()); err != nil {
 		return fmt.Errorf("store effect set: %w", err)
 	}
+	// The pinned definition of each effect is kept under its pin, so a client
+	// reads what was approved after the pin file has changed.
+	for _, f := range t.promptEffects() {
+		if len(f.Definition) == 0 {
+			continue
+		}
+		if _, err := tx.StoreContent(f.Definition); err != nil {
+			return fmt.Errorf("store effect definition: %w", err)
+		}
+	}
 	return nil
 }

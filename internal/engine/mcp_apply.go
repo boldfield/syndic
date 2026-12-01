@@ -198,30 +198,59 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 	return ""
 }
 
-// effectResults is the wire form of a set's effects.
-func effectResults(set journal.EffectSet) []wire.EffectResult {
+// EffectRecords is the wire form of a set's effects: each effect's state, the
+// failed rule of a skipped one, any acknowledgement, and its arguments, its
+// pinned definition and its stored reply as bounded content, a content
+// reference when over wire.MaxInlineBytes (v9 delta, section 10).
+func EffectRecords(tx *journal.Tx, set journal.EffectSet) ([]wire.EffectResult, error) {
 	out := make([]wire.EffectResult, len(set.Effects))
 	for i, f := range set.Effects {
-		out[i] = wire.EffectResult{EffectID: f.ID, Server: f.Server, Tool: f.Tool, State: f.State, Rule: f.SkippedRule}
+		r := wire.EffectResult{
+			EffectID: f.ID, Server: f.Server, ServerIdentity: f.ServerIdentity, Tool: f.Tool, Pin: f.PinSHA256,
+			State: f.State, Rule: f.SkippedRule, Acknowledged: f.AckState,
+		}
+		for _, c := range []struct {
+			sha string
+			dst **wire.BoundedContent
+			opt bool
+		}{{f.ArgsSHA256, &r.Arguments, false}, {f.PinSHA256, &r.Definition, true}, {f.ReplySHA256, &r.Result, false}} {
+			if c.sha == "" {
+				continue
+			}
+			body, err := tx.Content(c.sha)
+			if err != nil {
+				if c.opt && errors.Is(err, journal.ErrNoSuchContent) {
+					continue
+				}
+				return nil, fmt.Errorf("effect %s content %s: %w", f.ID, c.sha, err)
+			}
+			bc := wire.NewBoundedContent(c.sha, body)
+			*c.dst = &bc
+		}
+		out[i] = r
 	}
-	return out
+	return out, nil
 }
 
 // withEffects adds the effect set's present state to a reply, sending nothing.
 func (e *Engine) withEffects(turnID string, reply wire.ApplyReply) (wire.ApplyReply, error) {
 	var set journal.EffectSet
+	var recs []wire.EffectResult
 	if err := e.store.Tx(func(tx *journal.Tx) (err error) {
-		set, err = tx.EffectSet(turnID)
+		if set, err = tx.EffectSet(turnID); err != nil {
+			return err
+		}
+		recs, err = EffectRecords(tx, set)
 		return err
 	}); err != nil {
 		return wire.ApplyReply{}, fmt.Errorf("engine: effect set: %w", err)
 	}
-	return effectsReply(set, reply), nil
+	return effectsReply(set, recs, reply), nil
 }
 
-func effectsReply(set journal.EffectSet, reply wire.ApplyReply) wire.ApplyReply {
+func effectsReply(set journal.EffectSet, recs []wire.EffectResult, reply wire.ApplyReply) wire.ApplyReply {
 	reply.EffectsState = set.State()
-	reply.Effects = effectResults(set)
+	reply.Effects = recs
 	if reply.State == "" {
 		reply.State = reply.EffectsState
 	}
@@ -305,7 +334,7 @@ func (e *Engine) applyEffects(turnID, continueAfter string, reply wire.ApplyRepl
 		}
 		eff, ok := set.Eligible()
 		if !ok {
-			return effectsReply(set, reply), nil
+			return e.withEffects(turnID, reply)
 		}
 		stopped, err := e.applyOneEffect(set, eff)
 		if err != nil {
