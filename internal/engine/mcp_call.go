@@ -107,6 +107,9 @@ type MCPCallRequest struct {
 	// WorkspaceRoot is the conversation's workspace root, which a
 	// persistent state directory is keyed by.
 	WorkspaceRoot string
+	// Author is, for a call at apply, the author whose turn staged the
+	// effect; empty otherwise.
+	Author string
 	// Workspace, set for a local server with workspace = "scratch", builds
 	// the read-only copy of the workspace the instance is given and reports
 	// the caller's present overlay.
