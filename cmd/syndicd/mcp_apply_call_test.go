@@ -66,22 +66,6 @@ func stageAndApprove(t *testing.T, h *enginetest.Harness) (turn, workspace strin
 	return reply.TurnID, workspace
 }
 
-func effectStatesOf(t *testing.T, h *enginetest.Harness, turn string) []string {
-	t.Helper()
-	var set journal.EffectSet
-	if err := h.Store.Tx(func(tx *journal.Tx) (err error) {
-		set, err = tx.EffectSet(turn)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, e := range set.Effects {
-		out = append(out, e.State)
-	}
-	return out
-}
-
 func effectServer(replies ...mcptest.Reply) *mcptest.Server {
 	return mcptest.New(mcptest.Config{
 		Revisions: []string{mcptest.Current},
@@ -222,8 +206,6 @@ func TestDaemonApplyEffectsShareOneApplyInstance(t *testing.T) {
 	waitApplyEnded(t, h, b)
 }
 
-func sameSteps(got, want []string) bool { return strings.Join(got, ",") == strings.Join(want, ",") }
-
 // hasOrder reports whether want is a subsequence of got.
 func hasOrder(got, want []string) bool {
 	i := 0
@@ -237,7 +219,7 @@ func hasOrder(got, want []string) bool {
 
 func TestDaemonApplyUnderInstanceRunUsesTheRunInstance(t *testing.T) {
 	srv := effectServer(mcptest.TextResult("one"), mcptest.TextResult("two"))
-	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+	deps, _ := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
 	h := startLocal(t, srv, deps, effectRoster(localCallRoster(5, `instance = "run"`)), stagedAuthor(`{"q":"a"}`, `{"q":"b"}`))
 	turn, _ := stageAndApprove(t, h)
 	reply, err := h.Engine.Apply(turn)
@@ -333,7 +315,10 @@ func TestDaemonEngineStopDuringApplyEndsTheApplyInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Logf("apply after the stop: %v", err)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the apply did not return after the stop")
 	}
