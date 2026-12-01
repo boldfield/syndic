@@ -245,3 +245,19 @@ func (e *Engine) SetEffectCrashHook(f func(point string) bool) {
 
 // ErrEffectCrash is what an apply stopped by the effect crash hook returns.
 var ErrEffectCrash = errEffectCrash
+
+// PoolHeld reports whether the holds on the pool whose requests are no longer
+// in flight leave it no slot, as a referee dispatch finds it.
+func (e *Engine) PoolHeld(name string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.poolHeld(name)
+}
+
+// AddHold puts an unreleased hold of the attempt on the pools into the
+// engine's memory, whose request is still in flight when calling is set.
+func (e *Engine) AddHold(attemptID string, pools []string, calling bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.holds[attemptID] = &hold{attemptID: attemptID, pool: pools[0], appliedPools: pools, calling: calling}
+}
