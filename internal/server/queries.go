@@ -288,6 +288,7 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 		return nil, fmt.Errorf("turn %s attachments: %w", turnID, err)
 	}
 	reply.Attachments = attachmentRecords(atts)
+	reply.WebFileAllowed = turn.WebFileAllowed
 
 	cs, err := store.ChangeSetForTurn(turnID)
 	switch {
