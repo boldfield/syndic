@@ -28,10 +28,23 @@ func renderAnswerMarkdown(text string, width int, raw bool, noColor bool) string
 	if raw || noColor {
 		return strings.Join(SafeTextWithPrefix(text, width), "\n")
 	}
+	out, _ := renderAnswerRows(text, width, raw, noColor)
+	return strings.Join(out, "\n")
+}
+
+// renderAnswerRows is renderAnswerMarkdown by terminal row, with for each row
+// the number of spaces the word rule left undrawn at its end.
+func renderAnswerRows(text string, width int, raw bool, noColor bool) ([]string, []int) {
+	if width <= 0 {
+		return strings.Split(ToSafeText([]byte(text)), "\n"), nil
+	}
+	if raw || noColor {
+		return SafeTextWithPrefix(text, width), nil
+	}
 	content := splitLines(safeTokens([]byte(text)))
 	avail := max(width, minContentWidth) - len(contentPrefix)
 	rows := drawBlocks(divideBlocks(content, blockCtx{width: avail, defs: &linkDefs{}}), avail)
-	return strings.Join(emitRows(rows), "\n")
+	return emitRowsCounted(rows)
 }
 
 // mdStyle is a set of TUI-owned display styles; untrusted text never
@@ -50,7 +63,11 @@ const (
 // styledTok is a safe token with the style it is displayed in.
 type styledTok struct {
 	safeToken
-	st mdStyle
+	st   mdStyle
+	span bool // a unit of a code or math span: its spaces are not spaces to the word rule
+	// undrawn is how many spaces the word rule left undrawn after this unit, the
+	// last of its row; they count in the row's positions and are never drawn.
+	undrawn int
 }
 
 func (s mdStyle) sgr() string {
@@ -105,12 +122,99 @@ func wrapUnits(line []styledTok, width int) [][]styledTok {
 	return append(rows, cur)
 }
 
-// emitRows writes each row as a terminal line with the content prefix. Style
+// wrapWords lays one styled line out on rows of at most width cells by the word
+// rule (v6 addendum 4, section 2): the unit rule for the line's leading and
+// trailing spaces and for a word wider than a row, a break between words
+// otherwise, and the spaces between two words that do not fit on the row of the
+// word before them left undrawn. An empty line is one empty row. The last unit
+// of a row before such a break records how many spaces were left undrawn.
+func wrapWords(line []styledTok, width int) [][]styledTok {
+	var rows [][]styledTok
+	var cur []styledTok
+	col := 0
+	endRow := func() {
+		rows = append(rows, cur)
+		cur, col = nil, 0
+	}
+	place := func(t styledTok) {
+		if col > 0 && col+t.width > width {
+			endRow()
+		}
+		cur = append(cur, t)
+		col += t.width
+	}
+	isSpace := func(t styledTok) bool { return !t.span && isSpaceTok(t.safeToken) }
+	n := len(line)
+	i := 0
+	for i < n && isSpace(line[i]) {
+		place(line[i])
+		i++
+	}
+	hasWord := false // the current row holds a word, not only leading spaces
+	for i < n {
+		j, w := i, 0
+		for j < n && !isSpace(line[j]) {
+			w += line[j].width
+			j++
+		}
+		switch {
+		case col+w <= width:
+		case w <= width:
+			endRow()
+		case hasWord:
+			endRow()
+		}
+		for _, t := range line[i:j] {
+			place(t)
+		}
+		hasWord = true
+		k := j
+		for k < n && isSpace(line[k]) {
+			k++
+		}
+		if k == n {
+			for _, t := range line[j:k] {
+				place(t)
+			}
+			break
+		}
+		gap := k - j
+		fit := min(gap, max(width-col, 0))
+		for _, t := range line[j : j+fit] {
+			place(t)
+		}
+		if fit < gap {
+			cur[len(cur)-1].undrawn = gap - fit
+			endRow()
+			hasWord = false
+		}
+		i = k
+	}
+	return append(rows, cur)
+}
+
+// spanToks is plainToks for the units of a code span or a math span.
+func spanToks(toks []safeToken, st mdStyle) []styledTok {
+	out := plainToks(toks, st)
+	for i := range out {
+		out[i].span = true
+	}
+	return out
+}
+
+// emitRowsCounted writes each row as a terminal line with the content prefix, and
+// returns for each the spaces left undrawn at its end. Style
 // is closed at the end of every row and reopened on the next, so the prefix
 // and following rows are never styled.
-func emitRows(rows [][]styledTok) []string {
+func emitRowsCounted(rows [][]styledTok) ([]string, []int) {
 	out := make([]string, 0, len(rows))
+	undrawn := make([]int, 0, len(rows))
 	for _, row := range rows {
+		if len(row) > 0 {
+			undrawn = append(undrawn, row[len(row)-1].undrawn)
+		} else {
+			undrawn = append(undrawn, 0)
+		}
 		var cur strings.Builder
 		cur.WriteString(contentPrefix)
 		var applied mdStyle
@@ -131,7 +235,7 @@ func emitRows(rows [][]styledTok) []string {
 		}
 		out = append(out, cur.String())
 	}
-	return out
+	return out, undrawn
 }
 
 func isSpaceTok(t safeToken) bool { return t.text == " " }
@@ -144,7 +248,7 @@ func isWordTok(t safeToken) bool {
 func plainToks(toks []safeToken, st mdStyle) []styledTok {
 	out := make([]styledTok, len(toks))
 	for i, t := range toks {
-		out[i] = styledTok{t, st}
+		out[i] = styledTok{safeToken: t, st: st}
 	}
 	return out
 }

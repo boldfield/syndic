@@ -1,5 +1,5 @@
   ☐ open task
   ☑ done task
-  ☑ a finished task whose text is long e
-    nough to wrap at forty columns
+  ☑ a finished task whose text is long
+    enough to wrap at forty columns
   • plain bullet
