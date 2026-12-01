@@ -29,6 +29,8 @@ func init() {
 	cover(v6AttachmentsPara, "read and unstage overlay against the attachment base, not the live file", "TestV6Attachments_OverlayAgainstBase")
 	cover(v6AttachmentsPara, "attachment records are admitted in ascending byte order of path", "TestV6Attachments_AscendingPathOrder")
 	cover(v6AttachmentsPara, "a solo turn with attachments is admitted and stored the same way", "TestV6Attachments_SoloAttachments")
+	cover(v6AttachmentsPara, "files that are not regular (directories, symlinks) are refused as not_regular", "TestV6Attachments_InvalidTypesAndPaths")
+	cover(v6AttachmentsPara, "attachment content is stored and replayed in every round of a reviewed preset", "TestV6Attachments_ReviewedPresetStoredBases")
 }
 
 // v6aWriteFile writes content to path in ws, creating parent directories as needed.
