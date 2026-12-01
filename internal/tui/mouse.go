@@ -181,6 +181,7 @@ func (a *App) openDrawer(i int) tea.Cmd {
 	}
 	a.updateDrawerTurns()
 	a.closeCommandList()
+	a.closeFileList()
 	a.showShortHelp = false
 	a.reviewsDrawer.Open(i, a.plainMode())
 	a.syncDrawerWant()

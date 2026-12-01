@@ -204,6 +204,8 @@ func (a *App) shortHelpLine() string {
 	switch {
 	case a.commandListOpen():
 		return "↑ ↓ select · Tab complete · Esc close · Enter run"
+	case a.fileListOpen():
+		return "↑ ↓ select · Tab attach · Esc close"
 	case a.tab == tabChat:
 		return "Tab tabs · PgUp PgDn scroll · / commands · Ctrl+O reviews · ? hide"
 	default:
