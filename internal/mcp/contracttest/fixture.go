@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -42,7 +43,7 @@ const (
 const protocolRevision = "2025-11-25"
 
 // toolNames lists the fixture's tools in the order it lists them.
-var toolNames = []string{"echo", "read_path", "write_path", "connect", "print_env", "store", "fetch", "stderr", "detach"}
+var toolNames = []string{"echo", "read_path", "write_path", "connect", "print_env", "store", "fetch", "sleep", "stderr", "detach"}
 
 type rpcRequest struct {
 	ID     json.RawMessage `json:"id"`
@@ -179,6 +180,13 @@ func (f *fixture) runTool(p callParams) string {
 			return denied(err)
 		}
 		return "ok " + string(b)
+	case "sleep":
+		ms, err := strconv.Atoi(a["ms"])
+		if err != nil {
+			return denied(err)
+		}
+		time.Sleep(min(time.Duration(ms)*time.Millisecond, childLimit))
+		return "ok"
 	case "stderr":
 		_, _ = fmt.Fprintln(f.errw, a["text"])
 		return "ok"

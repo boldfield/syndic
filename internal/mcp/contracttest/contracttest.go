@@ -2,7 +2,9 @@
 // sandbox backend (v9 delta, section 6, "Policy"; section 11). It runs a
 // fixture server, the test binary itself re-executed with a hidden flag, whose
 // tools each try one thing the server policy forbids, and checks what the
-// backend let through.
+// backend let through. It also checks, through the run's caller of local
+// servers, which instance serves a call and which state directory it has
+// (section 6, "Instances", "State directories", "The workspace copy").
 //
 // A test binary that runs the suite calls Main from its TestMain.
 package contracttest
@@ -63,6 +65,7 @@ func Run(t *testing.T, backend sandbox.Backend) {
 	t.Run("temp_dir_writable", h.tempDirWritable)
 	t.Run("no_survivor", h.noSurvivor)
 	t.Run("self_test_offers", h.selfTestOffers)
+	h.runInstances(t)
 	SelfTestFailures(t, backend)
 }
 
