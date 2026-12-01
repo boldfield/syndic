@@ -39,7 +39,7 @@ func TestChatShowsAdmittedAttachmentRecord(t *testing.T) {
 	}
 	// The line follows the input and precedes the answer.
 	in, att, ans := strings.Index(chat, "› look at these"), strings.Index(chat, want), strings.Index(chat, "the answer")
-	if !(in >= 0 && in < att && att < ans) {
+	if in < 0 || in >= att || att >= ans {
 		t.Fatalf("order input %d, attachment %d, answer %d:\n%s", in, att, ans, chat)
 	}
 }
