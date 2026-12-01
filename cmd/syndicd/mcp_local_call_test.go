@@ -549,7 +549,21 @@ tools = ["read", "write", "mcp:docs"]
 	waitTerminated(b, listings+2)
 	// After the listings: the first instance starts, serves its call and
 	// ends before the second starts and serves the next.
-	kinds := mcpEventKinds(t, h)
+	var kinds []string
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		kinds = mcpEventKinds(t, h)
+		ended := 0
+		for _, k := range kinds {
+			if k == "mcp_instance_ended" {
+				ended++
+			}
+		}
+		if ended >= listings+2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	at := 0
 	for i := 0; i < listings; i++ {
 		at = indexOf(kinds, "mcp_instance_ended", at) + 1
@@ -578,8 +592,16 @@ tools = ["read", "write", "mcp:docs"]
 		t.Fatalf("workspace copies %v, want two distinct", copies)
 	}
 	for _, d := range copies {
-		if _, err := os.Stat(d); !os.IsNotExist(err) {
-			t.Fatalf("workspace copy %s was not removed: %v", d, err)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, err := os.Stat(d)
+			if os.IsNotExist(err) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("workspace copy %s was not removed: %v", d, err)
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
 	}
 	calls := authorCalls(t, h, turn)
