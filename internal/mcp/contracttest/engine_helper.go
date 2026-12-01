@@ -98,6 +98,17 @@ func runEngineHelper(cfgPath string) int {
 	}); err != nil || len(open) != 1 {
 		return fail(fmt.Errorf("instances: %v, %v", open, err))
 	}
+	// The kill that follows must find the child running: wait for its first
+	// beat, which the server wrote in its working directory, the state one.
+	beat := filepath.Join(open[0].StateDir, "beat")
+	for deadline := time.Now().Add(callLimit); ; time.Sleep(beatEvery) {
+		if _, err := os.Stat(beat); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fail(fmt.Errorf("the detached child wrote no beat"))
+		}
+	}
 	b, _ := json.Marshal(open[0])
 	fmt.Println(string(b))
 	time.Sleep(serverLimit)
