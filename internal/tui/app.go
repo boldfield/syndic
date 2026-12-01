@@ -108,8 +108,9 @@ type App struct {
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
 	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
 
-	list          listState // the command list's selection and dismissal
-	showShortHelp bool      // ? showed the short help line
+	list          listState     // the command list's selection and dismissal
+	files         fileListState // the file list's result, selection and dismissal
+	showShortHelp bool          // ? showed the short help line
 
 	reviewsDrawer       *ReviewsDrawer    // the reviews drawer state
 	reviewCountFinal    map[string]bool   // true once the count was read from a terminal turn
@@ -612,8 +613,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, cmd := a.update(msg)
 	a.refreshApplyForm()
 	a.forgetStaleList()
+	a.forgetStaleFileList()
 	a.clampTab()
-	cmds := []tea.Cmd{cmd, a.syncTranscript(), a.syncDeliberation()}
+	cmds := []tea.Cmd{cmd, a.syncTranscript(), a.syncDeliberation(), a.syncFileList()}
 	switch m := msg.(type) {
 	case tea.KeyMsg:
 		a.tStale = a.tStale || m.String() == "tab" || m.String() == "shift+tab"
@@ -721,6 +723,9 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onContent(msg)
 	case transcriptMsg:
 		return a.onTranscript(msg)
+	case fileListMsg:
+		a.onFileList(msg)
+		return a, nil
 	case reviewsMsg:
 		return a.onReviews(msg)
 	case deliberationMsg:
@@ -858,6 +863,22 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return a, nil
 		case "esc":
 			a.closeCommandList()
+			return a, nil
+		}
+	}
+	if a.fileListOpen() {
+		switch msg.String() {
+		case "up":
+			a.moveFileSel(-1)
+			return a, nil
+		case "down":
+			a.moveFileSel(1)
+			return a, nil
+		case "tab":
+			a.completeFile()
+			return a, nil
+		case "esc":
+			a.closeFileList()
 			return a, nil
 		}
 	}
@@ -1647,6 +1668,8 @@ func (a *App) regionWant() regionWant {
 	w := a.want
 	if a.commandListOpen() {
 		w.ListLines = len(commandListMatches(a.input.Value()))
+	} else if a.fileListOpen() {
+		w.ListLines = a.fileListWant()
 	}
 	w.Help = a.showShortHelp
 	w.Attached = w.Attached || len(a.attached.tokens) > 0
@@ -1938,6 +1961,9 @@ func (a *App) View() string {
 		}
 	}
 	listLines := a.commandListLines(hs.List)
+	if a.fileListOpen() {
+		listLines = a.fileListLines(hs.List)
+	}
 	for i := range hs.List {
 		output = append(output, padLine(listLines, i, w))
 	}
