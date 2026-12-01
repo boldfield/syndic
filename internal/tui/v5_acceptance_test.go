@@ -102,14 +102,14 @@ func TestV5EveryV4BannerStringIsVerbatim(t *testing.T) {
 
 	addTurn(a, "t1", 1, "solo_complete", "solo question", "")
 	a.state.Attempts["a1"] = AttemptInfo{ID: "a1", TurnID: "t1", Phase: "author", Status: "complete"}
-	a.content.Store("attempt:a1", "solo answer", nil)
+	a.content.Store("text:a1", "solo answer", nil)
 	addTurn(a, "t2", 2, "incomplete", "incomplete question", "incomplete draft")
 	addTurn(a, "t3", 3, "overridden", "override question", "override draft")
 	a.overrideReasons["t3"] = "good enough"
 	addTurn(a, "t4", 4, "cancelled", "cancelled question", "cancelled draft")
 	addTurn(a, "t5", 5, "reviewers_dispatched", "running question", "")
 	a.state.Attempts["a5"] = AttemptInfo{ID: "a5", TurnID: "t5", Phase: "author", Status: "complete"}
-	a.content.Store("attempt:a5", "draft text", nil)
+	a.content.Store("text:a5", "draft text", nil)
 	a.SetDraftsEnabled(true)
 
 	view := a.View()

@@ -136,7 +136,7 @@ func TestDraftKeepsItsWordsAndMark(t *testing.T) {
 	s := outcomeState("author_dispatched", 0, false)
 	s.Attempts["a2"] = AttemptInfo{TurnID: "t1", Phase: "author", Status: "complete"}
 	cc := NewContentCache()
-	cc.Store("attempt:a2", "draft text", nil)
+	cc.Store("text:a2", "draft text", nil)
 	for _, plain := range []bool{true, false} {
 		got := renderAnswer(s, "t1", answerInput{width: 80, content: cc, drafts: true, plainMode: plain})
 		want := "UNREVIEWED DRAFT"

@@ -201,7 +201,7 @@ func TestV6UnreviewedDraftBanner(t *testing.T) {
 		a := runningApp(t, caps, 80, 24)
 		a.drafts = ptr(true)
 		a.state.Attempts["au"] = AttemptInfo{ID: "au", TurnID: "t1", Phase: "author", Status: "complete"}
-		a.content.Store("attempt:au", "draft body", nil)
+		a.content.Store("text:au", "draft body", nil)
 		v := a.View()
 		found := false
 		for _, l := range strings.Split(v, "\n") {
@@ -418,11 +418,11 @@ func TestV6OutcomesGoldenFrame(t *testing.T) {
 	}
 	for i, s := range specs {
 		if s.state == "solo_complete" {
-			// A solo answer is the author attempt's output, as the app loads it.
+			// A solo answer is the author attempt's reply text, as the app loads it.
 			addTurn(a, s.id, int64(i+1), s.state, s.input, "")
 			att := "au-" + s.id
 			a.state.Attempts[att] = AttemptInfo{ID: att, TurnID: s.id, Phase: "author", Status: "complete"}
-			a.content.Store("attempt:"+att, s.text, nil)
+			a.content.Store("text:"+att, s.text, nil)
 		} else {
 			addTurn(a, s.id, int64(i+1), s.state, s.input, s.text)
 		}

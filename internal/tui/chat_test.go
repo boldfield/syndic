@@ -79,7 +79,7 @@ func TestChatShowsEachTurnsInputThenOutcome(t *testing.T) {
 	approveBy(a, "t1", "rev")
 	addTurn(a, "t2", 2, "solo_complete", "second question", "")
 	a.state.Attempts["a2"] = AttemptInfo{ID: "a2", TurnID: "t2", Phase: "author", Status: "complete"}
-	a.content.Store("attempt:a2", "second answer", nil)
+	a.content.Store("text:a2", "second answer", nil)
 	addTurn(a, "t3", 3, "overridden", "third question", "third answer")
 	a.overrideReasons["t3"] = "good enough"
 
