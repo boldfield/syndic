@@ -1,0 +1,6 @@
+  • an item with code:
+
+    [go]
+      [36mx := 1[0m
+
+  • the next item
