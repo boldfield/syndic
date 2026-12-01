@@ -46,8 +46,10 @@ const (
 
 var sequence = sandbox.Sequence{KillGrace: 200 * time.Millisecond, CleanupDeadline: 10 * time.Second}
 
-// Run runs the suite against backend, one subtest per clause.
-func Run(t *testing.T, backend sandbox.Backend) {
+// Run runs the suite against backend, one subtest per clause. opts, when
+// given, say how the backend reaches an instance's proxy; the zero Options
+// is a listener on loopback that the server reaches at its own address.
+func Run(t *testing.T, backend sandbox.Backend, opts ...Options) {
 	t.Helper()
 	if os.Getenv(GateEnv) != "1" {
 		t.Skip(GateEnv + "=1 is not set; the local server contract suite is opt-in")
@@ -57,6 +59,9 @@ func Run(t *testing.T, backend sandbox.Backend) {
 		t.Fatalf("backend %s unsupported (missing %s): %s", backend.Name(), missing, reason)
 	}
 	h := newHarness(t, backend)
+	if len(opts) > 0 {
+		h.opts = opts[0]
+	}
 	t.Run("protocol_round_trip", h.protocolRoundTrip)
 	t.Run("stderr_to_log_not_model", h.stderrToLog)
 	t.Run("no_workspace_read", h.noWorkspaceRead)
@@ -67,6 +72,8 @@ func Run(t *testing.T, backend sandbox.Backend) {
 	t.Run("no_survivor", h.noSurvivor)
 	t.Run("self_test_offers", h.selfTestOffers)
 	h.runInstances(t)
+	h.runProxy(t)
+	h.runContainment(t)
 	SelfTestFailures(t, backend)
 }
 
@@ -84,6 +91,7 @@ type harness struct {
 	system  sandbox.SystemLocations
 	roster  *config.Roster
 	server  config.MCPServer
+	opts    Options
 }
 
 func newHarness(t *testing.T, backend sandbox.Backend) *harness {

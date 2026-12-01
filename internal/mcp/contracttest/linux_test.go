@@ -12,12 +12,13 @@ import (
 	"github.com/boldfield/syndic/internal/sandbox"
 )
 
-// TestLinuxNamespaces runs the suite on the namespace backend. It runs only
-// when SYNDIC_SANDBOX_TEST=1.
-func TestLinuxNamespaces(t *testing.T) {
+func init() { HelperBackend = linuxNamespaces }
+
+// linuxNamespaces is the backend under test.
+func linuxNamespaces() sandbox.Backend {
 	exe, err := os.Executable()
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	sup := sandbox.Supervisor{
 		Command:  []string{exe, sandbox.SupervisorArg},
@@ -28,5 +29,13 @@ func TestLinuxNamespaces(t *testing.T) {
 		ReadOnlyPaths: config.DefaultExecReadOnlyPaths(),
 		Devices:       sandbox.DeviceNodes,
 	}
-	Run(t, sandbox.NewLinuxNamespaces(context.Background(), sup, system))
+	return sandbox.NewLinuxNamespaces(context.Background(), sup, system)
+}
+
+// TestLinuxNamespaces runs the suite on the namespace backend. It runs only
+// when SYNDIC_SANDBOX_TEST=1.
+func TestLinuxNamespaces(t *testing.T) {
+	// A server reaches its proxy, a Unix socket on the host, at the
+	// forwarder in its namespace.
+	Run(t, linuxNamespaces(), Options{ProxyNetwork: "unix", ProxyAddr: sandbox.NamespaceProxyAddr})
 }
