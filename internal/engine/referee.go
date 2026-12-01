@@ -330,18 +330,11 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 	return out, err
 }
 
-// poolHeld reports whether an uncertain-capacity hold applies to the pool and
-// its request is no longer in flight. e.mu is held.
+// poolHeld reports whether the uncertain-capacity holds on the pool, whose
+// requests are no longer in flight, leave it no slot. e.mu is held.
 func (e *Engine) poolHeld(name string) bool {
-	for _, h := range e.holds {
-		if h.calling {
-			continue
-		}
-		if slices.Contains(h.appliedPools, name) {
-			return true
-		}
-	}
-	return false
+	concurrency, _ := e.roster.PoolFor(name)
+	return e.settledHolds(name) >= concurrency
 }
 
 // priorWebCalls are the caller's own web_fetch and web_search calls of the

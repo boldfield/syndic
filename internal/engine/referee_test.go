@@ -852,3 +852,28 @@ func TestParticipantsFileWebExposureMCPBesideUnofferedWeb(t *testing.T) {
 	}
 	t.Fatal("author missing from status")
 }
+
+// With a pool of two slots, one hold leaves a slot, so the next decision is
+// dispatched; a second hold fills the pool and the decision after it is
+// refused without a request.
+func TestRefereeRefusedForHeldCapacityOnlyWhenHoldsFillPool(t *testing.T) {
+	timedOut := fake.Step{Kind: fake.StepKindReply, Status: transport.StatusInterrupted, TransportStatus: transport.TransportStatusTimeout}
+	roster := refereeRoster("\n[pools.default]\nconcurrency = 2\n")
+	run := runReferee(t, roster, refereeOpts(), []fake.Step{timedOut, timedOut, allowReply()}, nil, []webCall{
+		{tools.NameWebFetch, "https://example.com/1"},
+		{tools.NameWebFetch, "https://example.com/2"},
+		{tools.NameWebFetch, "https://example.com/3"},
+	})
+	waitFor(t, "three decisions", func() bool { return run.done(3) })
+	// The second decision finds one hold of two and is dispatched; the
+	// third finds two holds of two and is refused.
+	if run.errs[0] != nil || run.outs[0].Cause != journal.RefereeCauseTimeout {
+		t.Fatalf("first outcome %+v, err %v", run.outs[0], run.errs[0])
+	}
+	if run.errs[1] != nil || run.outs[1].Cause != journal.RefereeCauseTimeout {
+		t.Fatalf("second outcome %+v, err %v: one hold of two must not refuse", run.outs[1], run.errs[1])
+	}
+	if run.errs[2] != nil || run.outs[2].Allow || run.outs[2].Cause != "pool_held" || run.outs[2].AttemptID != "" {
+		t.Fatalf("third outcome %+v, err %v: two holds fill a pool of two", run.outs[2], run.errs[2])
+	}
+}
