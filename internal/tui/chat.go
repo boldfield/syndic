@@ -233,6 +233,9 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 			input = append(input, l)
 		}
 		turn = append(turn, chatItem{id: "input", lines: input, undrawn: inputUndrawn})
+		if att := attachmentLines(s.Turns[id], in.width); len(att) > 0 {
+			turn = append(turn, chatItem{id: "attachments", lines: att})
+		}
 		answer := answerItems(s, id, ai)
 		if len(answer) == 0 {
 			// A turn with nothing to show still takes one blank line.

@@ -318,7 +318,7 @@ func (a *App) transcriptIn() transcriptInput {
 
 // fetchTranscriptContent starts the fetches the transcript tab is waiting on.
 func (a *App) fetchTranscriptContent() tea.Cmd {
-	return tea.Batch(fetchRefs(a.ctx, a.cl, a.content, transcriptRefs(a.tItems))...)
+	return tea.Batch(fetchRefs(a.ctx, a.cl, a.content, transcriptRefs(a.state, a.tTurn, a.tItems))...)
 }
 
 // fetchReviewsForTurn starts fetching reviews for a turn, paginating through all results.

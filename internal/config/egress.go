@@ -357,6 +357,13 @@ func (r *Roster) WebWithFileViolation(p Preset, tainted bool) []string {
 	return r.webParticipants(p)
 }
 
+// HasWebParticipants reports whether the preset gives any participant web,
+// counting a web MCP tool as web, which is the engine's own count for the
+// egress refusal.
+func (r *Roster) HasWebParticipants(p Preset) bool {
+	return len(r.webParticipants(r.EffectivePreset(p))) > 0
+}
+
 // FileWebExposed returns the participants exposed to web with file content: the
 // participants given web when the preset allows web with file content and a
 // role of the preset holds read or write; otherwise nil. Roles are counted
