@@ -163,6 +163,7 @@ func TestFileListErrorsShowWhenEntriesEmpty(t *testing.T) {
 	a := &App{fileList: fileListState{}, reviewsDrawer: &ReviewsDrawer{}}
 	a.fileList.entries = nil
 	a.fileList.err = errors.New("test error")
+	a.fileList.queryFor = "test" // Mark that we fetched for this query
 	a.input = newInput()
 	a.input.SetValue("@test")
 	a.width = 100
@@ -203,5 +204,154 @@ func TestFileListStaleReplyIgnored(t *testing.T) {
 	// The old reply should be ignored
 	if len(a.fileList.entries) != 0 {
 		t.Errorf("onFileList should ignore stale reply, got %d entries", len(a.fileList.entries))
+	}
+}
+
+func TestFileListDoesNotOpenOnExistingToken(t *testing.T) {
+	a := &App{
+		fileList:       fileListState{},
+		attached:       attachments{sizes: make(map[string]int64)},
+		reviewsDrawer:  &ReviewsDrawer{},
+	}
+	a.input = newInput()
+	a.input.SetValue("@file.txt")
+	a.width = 100
+	a.height = 24
+	a.fileList.entries = []wire.FileEntry{
+		{Path: "file.txt", Size: 100},
+		{Path: "other.txt", Size: 200},
+	}
+	a.fileList.queryFor = "file.txt"
+	a.attached.tokens = []attachmentToken{{path: "file.txt", start: 0, end: 9}}
+
+	// fileListOpen should return false because the @ word is an existing token
+	if a.fileListOpen() {
+		t.Errorf("fileListOpen should return false when @ word is existing token")
+	}
+}
+
+func TestFileListClampsSelectionOnShrink(t *testing.T) {
+	a := &App{fileList: fileListState{}}
+	a.input = newInput()
+	a.input.SetValue("@query")
+	a.fileList.sel = 10
+	a.fileList.selFor = "@query"
+
+	// Process a reply with fewer entries than the selection index
+	msg := updateFileListMsg{
+		for_: "query",
+		entries: []wire.FileEntry{
+			{Path: "file1.txt", Size: 100},
+			{Path: "file2.txt", Size: 200},
+		},
+		truncated: false,
+		err:       nil,
+	}
+
+	m, _ := a.onFileList(msg)
+	a = m.(*App)
+
+	// Selection should be clamped
+	if a.fileList.sel >= 0 {
+		t.Errorf("onFileList should clamp selection when it's out of bounds, got %d", a.fileList.sel)
+	}
+}
+
+func TestFileListQueryMatchingPreventsStaleShow(t *testing.T) {
+	a := &App{fileList: fileListState{}, reviewsDrawer: &ReviewsDrawer{}}
+	a.input = newInput()
+	a.input.SetValue("@new")
+	a.width = 100
+	a.height = 24
+	a.fileList.entries = []wire.FileEntry{
+		{Path: "oldfile.txt", Size: 100},
+	}
+	a.fileList.queryFor = "old" // Results are from a different query
+
+	// fileListOpen should return false because queryFor doesn't match current query
+	// (queryFor is non-empty and differs)
+	if a.fileListOpen() {
+		t.Errorf("fileListOpen should return false when queryFor doesn't match current query")
+	}
+}
+
+func TestFileListUpdateDoesNotFetchForExistingToken(t *testing.T) {
+	a := &App{fileList: fileListState{}, attached: attachments{}}
+	a.input = newInput()
+	a.input.SetValue("@file.txt")
+	a.attached.tokens = []attachmentToken{{path: "file.txt", start: 0, end: 9}}
+
+	// updateFileListBg should return nil when the word is an existing token
+	cmd := a.updateFileListBg()
+	if cmd != nil {
+		t.Errorf("updateFileListBg should return nil for existing token, got %v", cmd)
+	}
+}
+
+func TestFileListErrorEscaping(t *testing.T) {
+	a := &App{fileList: fileListState{}}
+	a.fileList.entries = nil
+	a.fileList.err = errors.New("error with \x1b escape and\nnewline")
+	a.fileList.sel = -1
+
+	lines := a.fileListLines(10)
+	if len(lines) == 0 {
+		t.Fatalf("fileListLines should show error line")
+	}
+
+	// The error line should be safe (no raw escape sequences or newlines)
+	errorLine := lines[0]
+	if strings.Contains(errorLine, "\x1b") || strings.Contains(errorLine, "\n") {
+		t.Errorf("error line should be escaped: %q", errorLine)
+	}
+}
+
+func TestFileListCompleteReplacesStaleQueryOnMidText(t *testing.T) {
+	a := &App{fileList: fileListState{}, attached: attachments{sizes: make(map[string]int64)}}
+	a.fileList.entries = []wire.FileEntry{
+		{Path: "main.go", Size: 100},
+		{Path: "other.go", Size: 200},
+	}
+	a.input = newInput()
+	a.input.SetValue("review @ma main.go")
+	a.fileList.sel = 0
+	a.fileList.selFor = "review @ma main.go"
+	a.fileList.queryFor = "ma"
+
+	// Position cursor at the end of @ma
+	a.input.SetCursor(10) // After @ma
+
+	a.completeFile()
+
+	result := a.input.Value()
+	if !strings.Contains(result, "@main.go") {
+		t.Errorf("completeFile should insert token, got %q", result)
+	}
+	if strings.Count(result, "@") > 1 {
+		t.Errorf("completeFile should not duplicate @, got %q", result)
+	}
+	if len(a.attached.paths()) != 1 || a.attached.paths()[0] != "main.go" {
+		t.Errorf("completeFile should add exactly one attachment, got %v", a.attached.paths())
+	}
+}
+
+func TestFileListClearsStaleDismissal(t *testing.T) {
+	a := &App{fileList: fileListState{}}
+	a.input = newInput()
+	a.input.SetValue("@query")
+
+	// Dismiss the list
+	a.closeFileList()
+	if !a.fileList.dismissed {
+		t.Errorf("closeFileList should set dismissed")
+	}
+
+	// Change the input
+	a.input.SetValue("@newquery")
+
+	// forgetStaleFileList should clear dismissal for new input
+	a.forgetStaleFileList()
+	if a.fileList.dismissed {
+		t.Errorf("forgetStaleFileList should clear dismissal when input changes")
 	}
 }

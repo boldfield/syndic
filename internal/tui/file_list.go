@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"strconv"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -56,17 +57,31 @@ func fileListQuery(line string, cursorPos int) (query string, wordStart, wordEnd
 
 // fileListOpen reports whether the file list is showing. It needs room, and the
 // reviews drawer closes it. The list shows when there's an active query, even if
-// entries are empty (to show errors or truncation).
+// entries are empty (to show errors or truncation). It does not open on a word
+// that is an existing attachment token. It does not show results from a stale query.
 func (a *App) fileListOpen() bool {
-	if a.reviewsDrawer.IsOpen() || a.width < regionMinWidth || a.height < regionMinHeight {
+	if a.reviewsDrawer != nil && a.reviewsDrawer.IsOpen() || a.width < regionMinWidth || a.height < regionMinHeight {
 		return false
 	}
 	line := a.input.Value()
 	if a.fileList.dismissed && a.fileList.dismissedFor == line {
 		return false
 	}
-	query, _, _ := fileListQuery(line, inputOffset(a.input))
-	return query != "" && (len(a.fileList.entries) > 0 || a.fileList.err != nil || a.fileList.truncated)
+	query, wordStart, wordEnd := fileListQuery(line, inputOffset(a.input))
+	if query == "" || wordStart < 0 {
+		return false
+	}
+	// Don't open on a word that is an existing attachment token.
+	if a.isWordAttachedToken(wordStart, wordEnd) {
+		return false
+	}
+	// Don't show results from a stale query. queryFor is set when we receive results;
+	// if it differs from the current query, the results are stale. queryFor can be empty
+	// on the first fetch (before receiving) or in tests.
+	if a.fileList.queryFor != "" && a.fileList.queryFor != query {
+		return false
+	}
+	return len(a.fileList.entries) > 0 || a.fileList.err != nil || a.fileList.truncated
 }
 
 // forgetStaleFileList drops a dismissal once the input is no longer the one it
@@ -156,7 +171,7 @@ func (a *App) completeFile() {
 
 	// Check if adding this attachment would exceed the cap.
 	if a.attached.refs(entry.Path) == 0 && len(a.attached.paths()) >= maxAttachments {
-		a.refusal = "cannot add more than " + string(rune('0'+maxAttachments)) + " attachments"
+		a.refusal = "cannot add more than " + strconv.Itoa(maxAttachments) + " attachments"
 		a.closeFileList()
 		return
 	}
@@ -198,7 +213,7 @@ func (a *App) fileListLines(rows int) []string {
 	// Show truncation or error indicator first if present.
 	indicatorLines := 0
 	if a.fileList.err != nil {
-		out = append(out, "! error: "+a.fileList.err.Error())
+		out = append(out, "! error: "+safeLine(a.fileList.err.Error()))
 		indicatorLines = 1
 	} else if a.fileList.truncated {
 		out = append(out, "⟡ results are partial")
@@ -232,10 +247,15 @@ type updateFileListMsg struct {
 	for_      string // the input query this was fetched for
 }
 
-// updateFileListBg starts a background fetch of the file list.
+// updateFileListBg starts a background fetch of the file list. It skips fetching
+// for words that are existing attachment tokens.
 func (a *App) updateFileListBg() tea.Cmd {
-	query, _, _ := fileListQuery(a.input.Value(), inputOffset(a.input))
-	if query == "" || a.cl == nil {
+	query, wordStart, wordEnd := fileListQuery(a.input.Value(), inputOffset(a.input))
+	if query == "" || a.cl == nil || wordStart < 0 {
+		return nil
+	}
+	// Don't fetch for a word that is an existing attachment token.
+	if a.isWordAttachedToken(wordStart, wordEnd) {
 		return nil
 	}
 	for_ := query
@@ -247,7 +267,8 @@ func (a *App) updateFileListBg() tea.Cmd {
 }
 
 // onFileList processes a file list response. It drops stale replies by comparing
-// the reply's query to the current query at the cursor.
+// the reply's query to the current query at the cursor. It clamps the selection
+// if the new entries list would invalidate it.
 func (a *App) onFileList(msg updateFileListMsg) (tea.Model, tea.Cmd) {
 	// Check if the reply is for the current query at the cursor.
 	line := a.input.Value()
@@ -260,6 +281,10 @@ func (a *App) onFileList(msg updateFileListMsg) (tea.Model, tea.Cmd) {
 	a.fileList.truncated = msg.truncated
 	a.fileList.err = msg.err
 	a.fileList.queryFor = msg.for_
+	// Clamp the selection if it would be out of bounds with the new entries.
+	if a.fileList.sel >= len(msg.entries) {
+		a.fileList.sel = -1
+	}
 	a.forgetStaleFileList()
 	return a, nil
 }
