@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -202,7 +203,12 @@ func (f *fixture) runTool(p callParams) string {
 			return "denied the fixture starts at most one child"
 		}
 		f.detached = true
-		cmd := exec.Command(os.Args[0], childFlag, a["beat"])
+		beat := a["beat"]
+		if !filepath.IsAbs(beat) {
+			// A relative beat is in the state directory, which HOME names.
+			beat = filepath.Join(os.Getenv("HOME"), beat)
+		}
+		cmd := exec.Command(os.Args[0], childFlag, beat)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err := cmd.Start(); err != nil {
 			return denied(err)
