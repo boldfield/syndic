@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/boldfield/syndic/internal/command"
+	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/execproxy"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/observation"
@@ -51,10 +52,28 @@ type bashArgs struct {
 func (e *Engine) execCallsRemaining(t *openTurn, caller string) int {
 	ex := e.roster.ExecSettings()
 	limit := ex.MaxReviewerCalls
-	if caller == t.author {
+	if t.authorRole(caller) {
 		limit = ex.MaxCalls
 	}
 	return limit - t.execCalls[caller]
+}
+
+// authorRole reports whether caller acts as the author, v7's author, in turn
+// t: the author outside deliberate mode, the integrator in integration and in
+// every revision. The integrator's own proposal and critique are made as a
+// reviewer. e.mu is held.
+func (t *openTurn) authorRole(caller string) bool {
+	if caller != t.author {
+		return false
+	}
+	return t.mode != config.ModeDeliberate || t.integrationAttempt != ""
+}
+
+// reviewerExecPhase reports whether the turn is in a phase in which a
+// reviewer may run commands: once a candidate is frozen, or in the proposal
+// and critique phases of a deliberate turn. e.mu is held.
+func (t *openTurn) reviewerExecPhase() bool {
+	return t.candidateID != "" || t.mode == config.ModeDeliberate
 }
 
 // execGranted reports whether caller may run commands in turn t: the author
@@ -64,10 +83,10 @@ func (e *Engine) execGranted(t *openTurn, caller string, fs *workspace.Confined)
 	if fs == nil {
 		return false
 	}
-	if caller == t.author {
-		return true
+	if t.authorRole(caller) {
+		return slices.Contains(t.eff.Preset.Tools, tools.GroupExec)
 	}
-	return t.candidateID != "" && slices.Contains(t.eff.Preset.ReviewerTools, tools.GroupExec)
+	return t.reviewerExecPhase() && slices.Contains(t.eff.Preset.ReviewerTools, tools.GroupExec)
 }
 
 // execOverlay is the staging map to lay over the record for caller's build:
@@ -77,7 +96,7 @@ func (e *Engine) execGranted(t *openTurn, caller string, fs *workspace.Confined)
 func (e *Engine) execOverlay(t *openTurn, caller string) ([]journal.StagingEntry, error) {
 	var staged []journal.StagingEntry
 	err := e.store.Tx(func(tx *journal.Tx) error {
-		if caller == t.author {
+		if t.authorRole(caller) {
 			var err error
 			staged, err = tx.Staging(t.id)
 			return err

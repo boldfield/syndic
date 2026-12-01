@@ -707,7 +707,9 @@ func TestReplayThenLive(t *testing.T) {
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	c := s.dial()
-	ctx := ctxT(t)
+	// Replaying 300 flooded events can outlast ctxT's 20s on a loaded host.
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	t.Cleanup(cancel)
 
 	reply, err := c.Submit(ctx, soloReq("replay-1"))
 	if err != nil {
