@@ -23,9 +23,23 @@ type DB struct {
 // migrations, and returns a handle. It enables WAL mode and foreign key
 // constraints. The caller must call Close on the returned DB.
 func Open(path string) (*DB, error) {
+	return open(path, "")
+}
+
+// OpenUnsynced is Open without waiting for the disk after each commit
+// (synchronous=OFF). A crash of the operating system or a power loss can lose
+// recent commits or corrupt the file, so it is only for test harnesses whose
+// journals are thrown away: there the fsync of every commit dominates the run
+// time of tests that commit often. No production code calls it.
+func OpenUnsynced(path string) (*DB, error) {
+	return open(path, "&_pragma=synchronous(OFF)")
+}
+
+// open opens the journal at path with extraPragmas appended to the DSN.
+func open(path, extraPragmas string) (*DB, error) {
 	// Use DSN to enable WAL mode and foreign keys on all connections
 	// Escape the path so characters such as # and ? stay part of the file name.
-	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)" + extraPragmas
 	sqlDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)

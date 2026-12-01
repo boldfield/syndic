@@ -16,6 +16,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
@@ -185,7 +186,7 @@ func newProbeEnv(t *testing.T, rosterTOML string, capability transport.Capabilit
 	if err := os.WriteFile(rosterPath, []byte(rosterTOML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db, err := journal.Open(filepath.Join(dir, "journal.db"))
+	db, err := enginetest.OpenJournal(filepath.Join(dir, "journal.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,6 +635,78 @@ func TestStartupProbeCrashLeavesPendingRequestThatRestartHolds(t *testing.T) {
 	}
 	if started := env.lastStarted(); started.RecoveredAttempts != 1 {
 		t.Fatalf("recovered_attempts = %d", started.RecoveredAttempts)
+	}
+}
+
+// A pending probe attempt whose hold was already released is recovered like
+// any other: it becomes unknown, no second hold is opened, and the release
+// stands, so the pool is free and is probed again.
+func TestStartupProbeCrashLeavesPendingRequestWhoseHoldWasReleased(t *testing.T) {
+	env := newProbeEnv(t, probeRoster("flat"), goodCapability(), "")
+	var attemptID string
+	err := env.store.Tx(func(tx *journal.Tx) error {
+		runID, err := tx.AllocateEngineRun()
+		if err != nil {
+			return err
+		}
+		attemptID, err = tx.BeginProbeAttempt(journal.ProbeAttemptParams{
+			RunID: runID, Participant: "author", Endpoint: "ep", Model: "m-author", Pool: "pa", Step: "max_tokens",
+			Group: []journal.GroupMember{{EndpointName: "ep", Model: "m-author"}},
+		})
+		if err != nil {
+			return err
+		}
+		if err := tx.OpenHold(journal.Hold{
+			AttemptID: attemptID, Pool: "pa", EndpointName: "ep", Model: "m-author",
+			Group: []journal.GroupMember{{EndpointName: "ep", Model: "m-author"}}, HeldSince: time.Now(),
+		}); err != nil {
+			return err
+		}
+		return tx.ReleaseHold(attemptID, "operator", "released before the restart")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env.start(nil)
+
+	attempt, err := env.store.GetAttempt(attemptID)
+	if err != nil || attempt.State != "unknown" {
+		t.Fatalf("attempt = %+v, %v; want unknown", attempt, err)
+	}
+	if h, found, err := env.store.GetHold(attemptID); err != nil || !found || h.ReleasedAt == nil || h.ReleasedHow != "operator" {
+		t.Fatalf("hold = %+v found=%v err=%v; want the release to stand", h, found, err)
+	}
+	if holds, err := env.store.UnreleasedHolds(); err != nil || len(holds) != 0 {
+		t.Fatalf("unreleased holds = %+v, %v; want none", holds, err)
+	}
+	if err := env.store.OpenHold(journal.Hold{
+		AttemptID: attemptID, Pool: "pa", EndpointName: "ep", Model: "m-author",
+		Group: []journal.GroupMember{{EndpointName: "ep", Model: "m-author"}}, HeldSince: time.Now(),
+	}); err == nil {
+		t.Fatal("a second hold was opened for the attempt")
+	}
+	var unknown int
+	for _, e := range env.events() {
+		if e.Kind == wire.EventKindAttemptUnknown {
+			var ev wire.EvAttemptUnknown
+			if err := json.Unmarshal(e.Payload, &ev); err != nil {
+				t.Fatal(err)
+			}
+			if ev.AttemptID == attemptID {
+				unknown++
+			}
+		}
+	}
+	if unknown != 1 {
+		t.Fatalf("attempt_unknown events = %d, want 1", unknown)
+	}
+	if started := env.lastStarted(); started.RecoveredAttempts != 1 || len(started.UncertainCapacity) != 0 {
+		t.Fatalf("engine_started = %+v; want one recovered attempt and no uncertain capacity", started)
+	}
+	// The released pool is free, so its participant is probed as usual.
+	if got := env.spies["author"].probed(); len(got) != 1 {
+		t.Fatalf("author probed %v, want its free pool probed once", got)
 	}
 }
 

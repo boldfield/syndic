@@ -2189,3 +2189,39 @@ func TestGetReviewerOpenBlockIDsAcrossRounds(t *testing.T) {
 		t.Errorf("open blocks = %v, want only %q", blockIDs, blockID)
 	}
 }
+
+// TestOpenUnsyncedSkipsOnlyTheSync checks that OpenUnsynced turns off the
+// per-commit sync and keeps the pragmas Open sets, and that Open keeps the
+// sync on.
+func TestOpenUnsyncedSkipsOnlyTheSync(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		open func(string) (*journal.DB, error)
+		sync int
+	}{
+		{"Open", journal.Open, 2},
+		{"OpenUnsynced", journal.OpenUnsynced, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := tc.open(t.TempDir() + "/test.db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			var sync, fk int
+			var mode string
+			if err := db.Conn().QueryRow("PRAGMA synchronous").Scan(&sync); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Conn().QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Conn().QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
+				t.Fatal(err)
+			}
+			if sync != tc.sync || mode != "wal" || fk != 1 {
+				t.Fatalf("synchronous = %d, journal_mode = %q, foreign_keys = %d", sync, mode, fk)
+			}
+		})
+	}
+}

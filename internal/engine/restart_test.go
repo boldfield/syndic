@@ -15,6 +15,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -884,5 +885,70 @@ func TestOverrideAfterPresetRenameDeliversFromRunManifest(t *testing.T) {
 	sort.Strings(recipients)
 	if strings.Join(recipients, ",") != "author,r1,r2" {
 		t.Fatalf("delivery recipients = %v", recipients)
+	}
+}
+
+// releasedHoldRestart cancels a turn while r1's call is held, so the terminal
+// transaction holds r1's attempt, releases that hold the given way while the
+// attempt is still pending, and restarts on the journal before the abandoned
+// call returns.
+func releasedHoldRestart(t *testing.T, how string) (*enginetest.Harness, *second, string) {
+	t.Helper()
+	scripts := map[string][]fake.Step{"author": {enginetest.Reply(authorText)}, "r1": {approveStep()}}
+	opts := []enginetest.Option{enginetest.ClockStart(farFuture)}
+	if how == "operator" {
+		opts = append(opts, enginetest.CancelUnconfirmed())
+	}
+	h := enginetest.New(t, oneReviewer(""), scripts, opts...)
+	release := h.Hold("r1")
+	turnID := submitReview(t, h, "s1")
+	waitCount(t, h, wire.EventKindAttemptBegun, 2)
+	attemptID := attemptsOf(h, turnID, "r1")[0]
+	if err := h.Engine.Cancel(turnID); err != nil {
+		t.Fatal(err)
+	}
+	if how == "operator" {
+		waitHold(t, h, attemptID, false)
+		if _, err := h.Engine.Release(wire.ReleaseRequest{Pool: "p", AttemptID: &attemptID, Reason: "operator release"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantReleased(t, h, attemptID, how)
+	if got := getAttempt(t, h, attemptID).State; got != "pending" {
+		t.Fatalf("attempt state before restart = %q", got)
+	}
+	h.Crash()
+	s := restart(t, h, oneReviewer(""), approvers("r1"))
+	t.Cleanup(release)
+	return h, s, attemptID
+}
+
+func TestRestartRecoversPendingAttemptWithReleasedHold(t *testing.T) {
+	for _, how := range []string{"server_confirmed", "operator"} {
+		t.Run(how, func(t *testing.T) {
+			h, s, attemptID := releasedHoldRestart(t, how)
+			if got := getAttempt(t, h, attemptID).State; got != "unknown" {
+				t.Fatalf("attempt state = %q", got)
+			}
+			hold, found := getHold(t, h, attemptID)
+			if !found || hold.ReleasedAt == nil || hold.ReleasedHow != how {
+				t.Fatalf("hold = %+v, found %v", hold, found)
+			}
+			if holds := s.poolHolds(t, "p"); len(holds) != 0 {
+				t.Fatalf("pool holds = %+v", holds)
+			}
+			var unknown int
+			for _, ev := range h.Events() {
+				if p, ok := ev.Payload.(*wire.EvAttemptUnknown); ok && p.AttemptID == attemptID {
+					unknown++
+				}
+			}
+			if unknown != 1 {
+				t.Fatalf("attempt_unknown events = %d", unknown)
+			}
+			if err := h.Store.OpenHold(journal.Hold{AttemptID: attemptID, Pool: "p", EndpointName: "local", Model: "llama3", HeldSince: h.Clock.Now().UTC()}); err == nil {
+				t.Fatal("a second hold was opened for the attempt")
+			}
+		})
 	}
 }
