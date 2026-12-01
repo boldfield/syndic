@@ -113,6 +113,7 @@ func applyRig(t *testing.T, e *applyEngine) (*App, string) {
 		}
 	}
 	a := chatApp(t)
+	a.terminalCapabilities.Color = false
 	a.height = 60
 	a.workDir = dir
 	a.cl = dialApplyEngine(t, e)
@@ -140,7 +141,7 @@ func runCmd(t *testing.T, a *App, cmd tea.Cmd) {
 		}
 		if m != nil {
 			_, next := a.Update(m)
-			_ = next
+			runCmd(t, a, next)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a command did not finish")
@@ -418,5 +419,203 @@ func TestApplyFormRetryWritesPendingPathsPastAConflict(t *testing.T) {
 				t.Errorf("the retry result is not shown:\n%s", v)
 			}
 		})
+	}
+}
+
+// huhChoiceKeys selects a choice in the colour form: the select starts on Not
+// now, the last of Apply, Discard and Not now, and Enter submits.
+func huhChoiceKeys(choice string) []tea.KeyMsg {
+	up := tea.KeyMsg{Type: tea.KeyUp}
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	switch choice {
+	case applyChoiceApply:
+		return []tea.KeyMsg{up, up, enter}
+	case applyChoiceDiscard:
+		return []tea.KeyMsg{up, enter}
+	}
+	return []tea.KeyMsg{enter}
+}
+
+// colourApplyRig is applyRig on a colour terminal, so /apply opens the Huh
+// select, with its Init command run.
+func colourApplyRig(t *testing.T, e *applyEngine) *App {
+	t.Helper()
+	a, _ := applyRig(t, e)
+	a.terminalCapabilities.Color = true
+	typeRunes(a, "/apply")
+	runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyEnter}))
+	if a.applyForm == nil || a.applyForm.huhForm == nil {
+		t.Fatalf("/apply opened no Huh form; refusal %q", a.refusal)
+	}
+	a.Update(a.checkBase("t1")())
+	return a
+}
+
+// selectChoice sends the keys that pick a choice, one message each, running
+// every command they return.
+func selectChoice(t *testing.T, a *App, choice string) {
+	t.Helper()
+	for _, k := range huhChoiceKeys(choice) {
+		runCmd(t, a, press(a, k))
+	}
+}
+
+func TestApplyHuhFormShowsAllThreeChoicesAndSendsNothingYet(t *testing.T) {
+	e := &applyEngine{}
+	a := colourApplyRig(t, e)
+	v := a.View()
+	for _, want := range []string{"Apply change set cs1 of turn t1?", "Apply", "Discard", "Not now", "a.txt (modify): will be written", "Choose Apply, Discard or Not now below"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("form lacks %q:\n%s", want, v)
+		}
+	}
+	for _, want := range []string{"┃   Apply", "┃   Discard", "┃ > Not now"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("the select lacks %q:\n%s", want, v)
+		}
+	}
+	// The one-line question's keys are not the colour form's: none of them
+	// sends, and a bare Enter is Not now.
+	for _, k := range []string{"a", "d", "n", "y"} {
+		runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}))
+	}
+	if a.applyForm == nil {
+		t.Fatal("a plain-mode key closed the colour form")
+	}
+	if ap, di := e.sent(); len(ap)+len(di) != 0 {
+		t.Fatalf("keys before a selection sent apply %v discard %v", ap, di)
+	}
+	runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyEnter}))
+	if ap, di := e.sent(); len(ap)+len(di) != 0 || a.applyForm != nil {
+		t.Errorf("Enter on the default sent apply %v discard %v, form open %v", ap, di, a.applyForm != nil)
+	}
+}
+
+func TestApplyHuhFormApplyAndDiscardSendExactlyOnce(t *testing.T) {
+	for _, choice := range []string{applyChoiceApply, applyChoiceDiscard} {
+		e := &applyEngine{state: "applied"}
+		a := colourApplyRig(t, e)
+		selectChoice(t, a, choice)
+		// Extra Enters and ticks after the choice must not send again.
+		runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyEnter}))
+		a.Update(tickMsg{})
+		ap, di := e.sent()
+		wantAp, wantDi := 1, 0
+		if choice == applyChoiceDiscard {
+			wantAp, wantDi = 0, 1
+		}
+		if len(ap) != wantAp || len(di) != wantDi {
+			t.Fatalf("%s: apply %v discard %v", choice, ap, di)
+		}
+		if got := append(ap, di...); got[0] != "t1" {
+			t.Errorf("%s sent for turn %v, want t1", choice, got)
+		}
+		if a.applyForm != nil {
+			t.Errorf("%s left the form open", choice)
+		}
+	}
+}
+
+func TestApplyHuhFormNotNowAndEscSendNothing(t *testing.T) {
+	for name, keys := range map[string][]tea.KeyMsg{
+		"not now": {{Type: tea.KeyEnter}},
+		"esc":     {{Type: tea.KeyUp}, {Type: tea.KeyEsc}},
+	} {
+		e := &applyEngine{}
+		a := colourApplyRig(t, e)
+		for _, k := range keys {
+			runCmd(t, a, press(a, k))
+		}
+		a.Update(tickMsg{})
+		if a.applyForm != nil || !strings.Contains(a.refusal, "nothing sent") {
+			t.Errorf("%s: form open %v, refusal %q", name, a.applyForm != nil, a.refusal)
+		}
+		if ap, di := e.sent(); len(ap)+len(di) != 0 {
+			t.Errorf("%s sent apply %v discard %v", name, ap, di)
+		}
+	}
+}
+
+// Apply stays a choice while the base check runs: choosing it is refused with
+// the reason, nothing is sent, and it goes through once the check lands.
+func TestApplyHuhFormApplyRefusedUntilTheBaseCheckLands(t *testing.T) {
+	e := &applyEngine{state: "applied"}
+	a, _ := applyRig(t, e)
+	a.terminalCapabilities.Color = true
+	typeRunes(a, "/apply")
+	_ = press(a, tea.KeyMsg{Type: tea.KeyEnter}) // the base check is not run yet
+	if v := a.View(); !strings.Contains(v, "Apply") || !strings.Contains(v, "Apply is not available: the base check is still running") {
+		t.Errorf("the form before the check:\n%s", v)
+	}
+	selectChoice(t, a, applyChoiceApply)
+	if ap, _ := e.sent(); len(ap) != 0 || a.applyForm == nil || !strings.Contains(a.refusal, "the base check is still running") {
+		t.Fatalf("apply %v, form open %v, refusal %q", ap, a.applyForm != nil, a.refusal)
+	}
+	// A tick or the check landing must not send on its own.
+	a.Update(a.checkBase("t1")())
+	a.Update(tickMsg{})
+	if ap, _ := e.sent(); len(ap) != 0 {
+		t.Fatalf("apply sent without a new selection: %v", ap)
+	}
+	if v := a.View(); !strings.Contains(v, "a.txt (modify): will be written") || strings.Contains(v, "Apply is not available") {
+		t.Errorf("the form after the check:\n%s", v)
+	}
+	selectChoice(t, a, applyChoiceApply)
+	if ap, _ := e.sent(); len(ap) != 1 || ap[0] != "t1" {
+		t.Fatalf("apply = %v, want one for t1", ap)
+	}
+}
+
+func TestApplyHuhFormUnknownChoiceSendsNothing(t *testing.T) {
+	e := &applyEngine{}
+	a := colourApplyRig(t, e)
+	for _, choice := range []string{"", "not_now", "other"} {
+		if cmd := a.applyChoice(choice); cmd != nil {
+			t.Errorf("choice %q returned a command", choice)
+		}
+		a.applyForm = &applyForm{turn: "t1", changeSet: "cs1"}
+	}
+	if ap, di := e.sent(); len(ap)+len(di) != 0 {
+		t.Errorf("sent apply %v discard %v", ap, di)
+	}
+}
+
+func TestApplyPlainQuestionIsOneLineWithAllThreeChoices(t *testing.T) {
+	e := &applyEngine{}
+	a, _ := applyRig(t, e)
+	openApply(t, a)
+	if a.applyForm.huhForm != nil {
+		t.Fatal("a colour-off terminal got the Huh form")
+	}
+	var found string
+	for _, l := range strings.Split(a.View(), "\n") {
+		if strings.Contains(l, "[a]pply") {
+			found = l
+		}
+	}
+	for _, want := range []string{"[a]pply", "[d]iscard", "[n]ot now"} {
+		if !strings.Contains(found, want) {
+			t.Errorf("the question %q lacks %q", found, want)
+		}
+	}
+	if ap, di := e.sent(); len(ap)+len(di) != 0 {
+		t.Errorf("sent apply %v discard %v", ap, di)
+	}
+}
+
+func TestApplyFormPathsAndWorkspaceAreSafeText(t *testing.T) {
+	e := &applyEngine{}
+	a, _ := applyRig(t, e)
+	cs := changeSetFixture(a, "appliable", "pending", "pending", "pending")
+	cs.Paths[0].Path = "evil\x1b[31m\u202e.txt"
+	withChangeSet(a, "t1", cs)
+	a.workDir = "/tmp/w\x1b]0;x\x07"
+	openApply(t, a)
+	v := a.View()
+	if strings.ContainsAny(v, "\x1b\x07") && strings.Contains(v, "evil\x1b") || strings.Contains(v, "\u202e") {
+		t.Errorf("raw control or bidi text reached the form:\n%q", v)
+	}
+	if !strings.Contains(v, "evil") {
+		t.Errorf("the path is not shown:\n%s", v)
 	}
 }
