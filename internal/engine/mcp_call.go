@@ -132,14 +132,15 @@ func (e *Engine) mcpRawArgs(t *openTurn, caller string) map[string]bool {
 }
 
 // mcpCallLimit is the bound on caller's MCP calls and the name of the setting
-// that imposes it: mcp.max_calls for the author per turn,
-// mcp.max_reviewer_calls for anyone else per round. e.mu is held.
+// that imposes it: mcp.max_calls for the author per turn (the integrator in
+// integration and revisions), mcp.max_reviewer_calls for anyone else, and the
+// integrator in its proposal and critique, per phase or round. e.mu is held.
 func (e *Engine) mcpCallLimit(t *openTurn, caller string) (int, string) {
 	var m *config.MCPConfig
 	if e.roster != nil {
 		m = e.roster.MCP
 	}
-	if caller == t.author {
+	if t.authorRole(caller) {
 		if m != nil && m.MaxCalls != nil {
 			return *m.MaxCalls, "mcp.max_calls"
 		}
