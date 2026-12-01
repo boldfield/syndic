@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -275,4 +276,48 @@ func instanceDirs(t *testing.T, root string) []string {
 		}
 	}
 	return dirs
+}
+
+// A Stop that arrives while EndTurn is still ending a turn instance waits for
+// it: the process, which ignores SIGTERM, has been sent SIGKILL and its
+// directories removed before Stop returns.
+func TestCallerStopWaitsForATurnInstanceBeingEnded(t *testing.T) {
+	srv := alphaServer()
+	cfg := stdioServer()
+	l, b, _, _, _ := listerFixtureScripts(t, srv, map[string]config.MCPServer{"srv": cfg}, nil, nil,
+		sandbox.FakeScript{Runtime: time.Hour, IgnoreTerm: true})
+	c := NewCaller(l)
+
+	if r := c.Call(t.Context(), callerRequest(cfg, "turn:t1/alice")); !r.Sent || r.Kind != mcp.CallResult {
+		t.Fatalf("reply = %+v", r)
+	}
+	ended := make(chan struct{})
+	go func() { c.EndTurn("t1"); close(ended) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(b.Terminations()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("EndTurn never signalled the instance")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	killed := false
+	for _, tm := range b.Terminations() {
+		if tm.Call == 0 && tm.Signal == syscall.SIGKILL {
+			killed = true
+		}
+	}
+	if !killed {
+		t.Fatalf("Stop returned before the turn instance was killed; terminations %+v", b.Terminations())
+	}
+	if dirs := instanceDirs(t, l.run.TempRoot); len(dirs) != 0 {
+		t.Fatalf("temporary directories after Stop = %v, want none", dirs)
+	}
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("EndTurn did not return")
+	}
 }

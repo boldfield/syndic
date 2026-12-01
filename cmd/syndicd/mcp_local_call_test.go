@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -607,5 +608,38 @@ tools = ["read", "write", "mcp:docs"]
 	calls := authorCalls(t, h, turn)
 	if len(calls) != 3 {
 		t.Fatalf("author's calls %+v", calls)
+	}
+}
+
+// Stopping the engine during a turn whose instance ignores SIGTERM returns
+// only once that instance has been killed: the turn's end, which the stop
+// itself starts, is waited for.
+func TestDaemonLocalStopDuringATurnKillsItsInstance(t *testing.T) {
+	srv := localReadServer(mcptest.Current)
+	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+	hold := sandbox.FakeScript{Runtime: time.Hour}
+	b.Fake = sandbox.NewFake(sandbox.Required(false), hold, hold, sandbox.FakeScript{Runtime: time.Hour, IgnoreTerm: true})
+	h := startLocal(t, srv, deps, localCallRoster(5, ""), map[string][]fake.Step{
+		"author": {callStep(toolCall("c1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(), {Kind: fake.StepKindHang}},
+	})
+	submitPreset(t, h, "mcpsolo")
+	deadline := time.Now().Add(10 * time.Second)
+	for srv.Count("tools/call") == 0 || len(b.Starts()) != listings+1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the author's call never reached the server")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := h.Engine.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	killed := false
+	for _, tm := range b.Terminations() {
+		if tm.Call == listings && tm.Signal == syscall.SIGKILL {
+			killed = true
+		}
+	}
+	if !killed {
+		t.Fatalf("Engine.Stop returned before the turn instance was killed; terminations %+v", b.Terminations())
 	}
 }

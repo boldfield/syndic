@@ -528,21 +528,29 @@ func (c *Caller) EndTurn(turnID string) {
 		}
 	}
 	delete(c.tests, turnID)
-	var mine []*slot
+	mine := map[slotKey]*slot{}
 	for k, s := range c.slots {
 		if s.turn == turnID {
-			mine = append(mine, s)
-			delete(c.slots, k)
+			mine[k] = s
 		}
 	}
 	c.mu.Unlock()
-	for _, s := range mine {
+	// The slots stay in c.slots until their instances have ended, so that a
+	// Stop arriving meanwhile sees them and waits for the termination in
+	// progress rather than returning while a process is still alive.
+	for k, s := range mine {
 		c.endSlot(s)
+		c.mu.Lock()
+		if c.slots[k] == s {
+			delete(c.slots, k)
+		}
+		c.mu.Unlock()
 	}
 }
 
 // Stop ends every instance of the run: the turns' and the run instance. No
-// call starts one afterwards.
+// call starts one afterwards. A turn instance whose EndTurn is still running
+// is waited for: Stop returns only once its termination sequence has.
 func (c *Caller) Stop() error {
 	c.mu.Lock()
 	c.stopped = true
