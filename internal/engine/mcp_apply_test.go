@@ -728,3 +728,24 @@ func TestApplyReplyCarriesEffectContentInlineOrByReference(t *testing.T) {
 		t.Fatalf("the approved definition is carried under its pin: %+v", e.Definition)
 	}
 }
+
+// The apply instance is keyed by the author whose turn staged the effects,
+// resolved from that turn's own run: an engine restarted on a roster that no
+// longer has the preset still sends the apply call under the staging author.
+func TestApplyKeysTheApplyInstanceByTheStagingAuthorAcrossARosterChange(t *testing.T) {
+	h, _, turn := effectApprovedTurn(t, mcpCallHarness{}, `{"q":"a"}`)
+	renamed := strings.Replace(effectRecoveryRoster, "[presets.mcpreview]", "[presets.mcprenamed]", 1)
+	h2, seam2 := (mcpCallHarness{roster: renamed, prev: h}).start(t)
+	if _, err := h2.Engine.Apply(turn); err != nil {
+		t.Fatal(err)
+	}
+	if seam2.sent() != 1 {
+		t.Fatalf("restarted engine sent %d calls, want 1", seam2.sent())
+	}
+	seam2.mu.Lock()
+	got := seam2.calls[0]
+	seam2.mu.Unlock()
+	if got.Participant != "apply" || got.Author != "author" {
+		t.Fatalf("apply call participant %q author %q, want apply and the staging author", got.Participant, got.Author)
+	}
+}

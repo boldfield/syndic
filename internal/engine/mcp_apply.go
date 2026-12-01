@@ -107,7 +107,7 @@ func parseCanarySet(stored []byte) (tools.CanarySet, error) {
 // arguments must pass the pre-send checks against the canary set stored with
 // the set. A local server's execution gate and a remote server's login are
 // checked by the listing, which a closed gate or a missing token fails.
-func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) string {
+func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) (string, string) {
 	e.mu.Lock()
 	roster := e.roster
 	var cfg config.MCPServer
@@ -117,22 +117,22 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 	}
 	e.mu.Unlock()
 	if !have {
-		return effectRuleNoServer
+		return effectRuleNoServer, ""
 	}
 	if e.mcp.List == nil {
-		return effectRuleNoTransport
+		return effectRuleNoTransport, ""
 	}
 	// A local server's effect meets the run's gate in its turn.
 	if _, closed := e.mcpLocalGate(cfg); closed {
-		return effectRuleGate
+		return effectRuleGate, ""
 	}
 
 	snap, _, err := readMCPPins(roster, e.rosterPath)
 	if err != nil || snap == nil {
-		return effectRulePinFile
+		return effectRulePinFile, ""
 	}
 	if _, pin, ok := snap.Lookup(eff.Server, eff.Tool); !ok || pin != eff.PinSHA256 {
-		return effectRulePinFile
+		return effectRulePinFile, ""
 	}
 
 	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
@@ -152,14 +152,14 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 		}
 		switch code, _, _ := mcpLoginFailure(err); code {
 		case mcpErrLoginUnusable:
-			return effectRuleLoginUnusable
+			return effectRuleLoginUnusable, ""
 		case mcpErrMissingScope:
-			return effectRuleMissingScope
+			return effectRuleMissingScope, ""
 		}
-		return effectRuleListing
+		return effectRuleListing, ""
 	}
 	if listed.Identity == "" || listed.Identity != eff.ServerIdentity {
-		return effectRuleIdentity
+		return effectRuleIdentity, ""
 	}
 	found := false
 	for _, lt := range listed.Listing.Tools {
@@ -167,35 +167,35 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 			continue
 		}
 		if lt.Definition == nil || lt.Definition.Pin != eff.PinSHA256 {
-			return effectRulePinMismatch
+			return effectRulePinMismatch, ""
 		}
 		found = true
 		break
 	}
 	if !found {
-		return effectRuleToolAbsent
+		return effectRuleToolAbsent, ""
 	}
 
 	if !cfg.FileEgress {
 		canary, err := parseCanarySet(set.Canary)
 		if err != nil {
-			return effectRuleCanaryStored
+			return effectRuleCanaryStored, ""
 		}
 		var args []byte
 		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
 			args, err = tx.Content(eff.ArgsSHA256)
 			return err
 		}); err != nil {
-			return effectRuleCanaryStored
+			return effectRuleCanaryStored, ""
 		}
 		e.mu.Lock()
 		maxString := e.mcpMaxStringBytes()
 		e.mu.Unlock()
 		if v := tools.CheckMCPArguments(args, canary, maxString); !v.Allowed {
-			return v.Rule
+			return v.Rule, ""
 		}
 	}
-	return ""
+	return "", listed.Revision
 }
 
 // EffectRecords is the wire form of a set's effects: each effect's state, the
@@ -306,7 +306,30 @@ var errContinueAfter = errors.New("continue_after does not name the stopping eff
 // the set's state after it. A continueAfter is acknowledged first, unless the
 // set is already final. It returns when no effect is eligible or one ends in
 // anything but done.
-func (e *Engine) applyEffects(turnID, continueAfter string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+func (e *Engine) applyEffects(row *journal.TurnRow, workspace, continueAfter string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+	turnID := row.ID
+	// The apply's instances end with the apply, however it ends.
+	if end := e.mcp.EndApply; end != nil {
+		defer end(turnID)
+	}
+	ap := effectApply{workspace: workspace}
+	// The staging author is resolved against the run the turn belongs to, not
+	// the roster this engine started with; a deliberate preset's author is its
+	// integrator.
+	e.mu.Lock()
+	eff, effErr := e.manifestEffective(row)
+	e.mu.Unlock()
+	if effErr == nil {
+		ap.author = eff.Preset.Author
+		if eff.Preset.Mode == config.ModeDeliberate {
+			ap.author = eff.Preset.DeliberateIntegrator()
+		}
+	}
+	if ap.workspace == "" {
+		if conv, err := e.store.GetConversation(row.ConversationID); err == nil && conv.Workspace != nil {
+			ap.workspace = *conv.Workspace
+		}
+	}
 	if continueAfter != "" {
 		var cur journal.EffectSet
 		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
@@ -336,7 +359,7 @@ func (e *Engine) applyEffects(turnID, continueAfter string, reply wire.ApplyRepl
 		if !ok {
 			return e.withEffects(turnID, reply)
 		}
-		stopped, err := e.applyOneEffect(set, eff)
+		stopped, err := e.applyOneEffect(ap, set, eff)
 		if err != nil {
 			return wire.ApplyReply{}, err
 		}
@@ -349,11 +372,19 @@ func (e *Engine) applyEffects(turnID, continueAfter string, reply wire.ApplyRepl
 	}
 }
 
+// effectApply is what an apply's calls carry beyond the effect: the
+// conversation's workspace root and the author whose turn staged the effects,
+// which key an apply instance's state directory.
+type effectApply struct {
+	workspace, author string
+}
+
 // applyOneEffect checks, dispatches and sends the eligible effect and
 // journals its outcome. It reports whether the run stops: true for a skipped
 // effect and for any outcome but done.
-func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool, error) {
-	if rule := e.effectApplyChecks(set, eff); rule != "" {
+func (e *Engine) applyOneEffect(ap effectApply, set journal.EffectSet, eff journal.Effect) (bool, error) {
+	rule, revision := e.effectApplyChecks(set, eff)
+	if rule != "" {
 		return true, e.skipEffect(eff.ID, rule)
 	}
 	e.mu.Lock()
@@ -395,12 +426,17 @@ func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool
 	if cfg.TimeoutS != nil {
 		timeout = time.Duration(*cfg.TimeoutS) * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	// The call is also cancelled when the engine stops, so no effect call
+	// outlives the run.
+	base, stop := e.mcpContext()
+	defer stop()
+	ctx, cancel := context.WithTimeout(base, timeout)
 	// The revision is the one the apply-time listing gives; none is made here.
 	reply := e.mcp.Call(ctx, MCPCallRequest{
-		Server: eff.Server, Config: cfg, Tool: eff.Tool, Args: args,
+		Server: eff.Server, Config: cfg, Tool: eff.Tool, Args: args, Revision: revision,
 		Identity: eff.ServerIdentity, Pin: eff.PinSHA256,
 		TurnID: eff.TurnID, Participant: "apply", Owner: "apply:" + eff.TurnID,
+		WorkspaceRoot: ap.workspace, Author: ap.author,
 	})
 	cancel()
 	e.noteMCPContainment(eff.Server, reply)
