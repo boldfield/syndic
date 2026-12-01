@@ -13,6 +13,7 @@ import (
 	"github.com/boldfield/syndic/internal/wire"
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/google/uuid"
 )
@@ -639,6 +640,30 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Any message can change what the chat draws.
 		a.chatLaidOut = false
 	}()
+
+	if a.applyForm != nil && a.applyForm.useHuh && a.applyForm.huhForm != nil {
+		if keyMsg, isKey := msg.(tea.KeyMsg); isKey {
+			switch keyMsg.String() {
+			case "esc":
+				a.closeApplyForm("apply cancelled; nothing sent")
+				return a, nil
+			case "ctrl+c", "ctrl+d":
+				a.closeApplyForm("")
+				cmd, _ := a.detachKey(keyMsg.String())
+				return a, cmd
+			}
+		}
+		// Huh advances through internal messages; they reach the form
+		// while every application message still takes its normal path.
+		updatedForm, fcmd := a.applyForm.huhForm.Update(msg)
+		a.applyForm.huhForm = updatedForm.(*huh.Form)
+		if a.applyForm.huhForm.State == huh.StateCompleted {
+			// Extract the choice from the form and submit
+			return a, a.submitApplyChoice(a.applyForm.choice)
+		}
+		m, cmd := a.updateApp(msg)
+		return m, tea.Batch(fcmd, cmd)
+	}
 
 	if a.reasonForm != nil && a.reasonForm.useHuh && a.reasonForm.huhForm != nil {
 		if keyMsg, isKey := msg.(tea.KeyMsg); isKey {
@@ -1925,7 +1950,10 @@ func (a *App) View() string {
 
 	// Clip input lines to width
 	var inputLines string
-	if a.reasonForm != nil && a.reasonForm.useHuh && a.reasonForm.huhForm != nil {
+	if a.applyForm != nil && a.applyForm.useHuh && a.applyForm.huhForm != nil {
+		// Render Huh form for colour mode
+		inputLines = a.applyForm.view(w, hs.Input)
+	} else if a.reasonForm != nil && a.reasonForm.useHuh && a.reasonForm.huhForm != nil {
 		// Render Huh form for colour mode
 		inputLines = a.reasonForm.view(w, hs.Input)
 	} else {

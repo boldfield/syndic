@@ -10,6 +10,8 @@ import (
 
 	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/huh"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // applyPrompt is the input prompt while the apply form waits for its choice.
@@ -20,6 +22,9 @@ const applyPrompt = "apply> "
 type applyForm struct {
 	turn      string
 	changeSet string
+	huhForm   *huh.Form // colour-mode form
+	useHuh    bool      // true if using huh form
+	choice    string    // "apply", "discard", "not_now"
 }
 
 // applicable reports whether the change set can still take an apply.
@@ -171,6 +176,53 @@ func changeResultText(verb, turnID, changeSetID string, state string, paths []wi
 	return text
 }
 
+// newApplyHuhForm builds the choice form for colour mode.
+func (f *applyForm) newHuhForm(turnID, changeSetID, workspace string, s State, in changesInput) {
+	ti := s.Turns[turnID]
+	cs := ti.ChangeSet
+	if cs == nil {
+		return
+	}
+
+	// Build panel content with safe text
+	var panelLines []string
+	panelLines = append(panelLines,
+		"Apply change set "+cs.ID+" of turn "+turnID+"?",
+		"workspace "+safeLine(workspace),
+	)
+
+	// Show each path with its operation and consequence
+	for _, p := range cs.Paths {
+		effect := pathEffect(p, in.check, *cs)
+		panelLines = append(panelLines, safeLine(fmt.Sprintf("  %s (%s): %s", p.Path, p.Op, effect)))
+	}
+
+	// Choose between Apply, Discard, Not now
+	choices := []huh.Option[string]{
+		{Key: "Apply", Value: "apply"},
+		{Key: "Discard", Value: "discard"},
+		{Key: "Not now", Value: "not_now"},
+	}
+
+	// Block apply if conditions not met
+	applyBlockReason := applyBlock(ti, in)
+	if applyBlockReason != "" {
+		choices = []huh.Option[string]{
+			{Key: "Discard", Value: "discard"},
+			{Key: "Not now", Value: "not_now"},
+		}
+	}
+
+	f.choice = ""
+	f.huhForm = huh.NewForm(huh.NewGroup(
+		huh.NewSelect[string]().
+			Title(panelLines[0]).
+			Description(strings.Join(panelLines[1:], "\n")).
+			Options(choices...).
+			Value(&f.choice),
+	)).WithShowHelp(false)
+}
+
 // openApplyForm opens the form for the turn on screen, refusing when there
 // is nothing to apply.
 func (a *App) openApplyForm() tea.Cmd {
@@ -193,9 +245,24 @@ func (a *App) openApplyForm() tea.Cmd {
 	a.applyForm = &applyForm{turn: turn, changeSet: ti.ChangeSet.ID}
 	a.refusal = ""
 	a.panelRow = 0
-	a.setPrompt(applyPrompt)
-	a.refreshApplyForm()
-	return tea.Batch(a.fetchEvidenceContent(), a.checkBase(turn))
+
+	if a.plainMode() {
+		// Plain mode: use single-line prompt
+		a.setPrompt(applyPrompt)
+		a.refreshApplyForm()
+		return tea.Batch(a.fetchEvidenceContent(), a.checkBase(turn))
+	}
+
+	// Colour mode: use Huh form
+	a.applyForm.useHuh = true
+	in := changesInput{content: a.content, check: a.baseChecks[turn]}
+	a.applyForm.newHuhForm(turn, ti.ChangeSet.ID, a.workspaceDir(), a.state, in)
+	if a.applyForm.huhForm == nil {
+		a.refusal = "turn " + turn + " has no change set; nothing sent"
+		a.applyForm = nil
+		return nil
+	}
+	return tea.Batch(tea.Batch(a.fetchEvidenceContent(), a.checkBase(turn)), a.applyForm.huhForm.Init())
 }
 
 // workspaceDir is the workspace the engine applies in.
@@ -220,6 +287,15 @@ func (a *App) refreshApplyForm() {
 		a.panel = []string{"The change set this form was opened for is no longer the one on screen.", "[n] Not now (esc); run /apply again."}
 		return
 	}
+
+	if f.useHuh {
+		// For Huh form, panel shows the form context (workspace, paths, diffs)
+		in := changesInput{content: a.content, check: a.baseChecks[f.turn]}
+		a.panel = applyFormLines(a.state, f.turn, a.candidateIDByTurn[f.turn], a.workspaceDir(), in)
+		return
+	}
+
+	// Plain mode: show single-line prompt with [a]/[d]/[n] choices
 	in := changesInput{content: a.content, check: a.baseChecks[f.turn]}
 	a.panel = applyFormLines(a.state, f.turn, a.candidateIDByTurn[f.turn], a.workspaceDir(), in)
 }
@@ -232,10 +308,37 @@ func (a *App) closeApplyForm(why string) {
 	a.refusal = why
 }
 
-// applyFormKey handles a key while the form is open: a applies, d discards,
-// n and esc send nothing.
+// view renders the form into the input region for Huh mode.
+func (f *applyForm) view(width, rows int) string {
+	if f.huhForm == nil {
+		return ""
+	}
+	clip := lipgloss.NewStyle().MaxWidth(max(width, 1))
+	var lines []string
+	for _, l := range strings.Split(f.huhForm.View(), "\n") {
+		if strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+	}
+	rows = max(rows, 1) + 1
+	lines = lines[:min(rows, len(lines))]
+	for len(lines) < rows {
+		lines = append(lines, "")
+	}
+	for i, l := range lines {
+		lines[i] = clip.Render(l)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// applyFormKey handles a key while the form is open in plain mode.
 func (a *App) applyFormKey(k string) tea.Cmd {
 	f := a.applyForm
+	if f == nil {
+		return nil
+	}
+
+	// Plain mode: handle a/d/n/esc
 	if a.scrollPanel(k) {
 		return nil
 	}
@@ -246,33 +349,46 @@ func (a *App) applyFormKey(k string) tea.Cmd {
 		a.closeApplyForm("")
 		cmd, _ := a.detachKey(k)
 		return cmd
-	case "a", "A", "d", "D":
-		discard := k == "d" || k == "D"
-		// The choice binds to the change set now on screen, not the one the
-		// form opened on.
-		ti := a.state.Turns[f.turn]
-		cs := ti.ChangeSet
-		if cs == nil || cs.ID != f.changeSet || a.changesTurn() != f.turn {
-			a.closeApplyForm("change set changed; nothing sent")
-			return nil
-		}
-		if a.cl == nil {
-			a.closeApplyForm("engine: not connected")
-			return nil
-		}
-		if !discard {
-			if why := applyBlock(ti, changesInput{content: a.content, check: a.baseChecks[f.turn]}); why != "" {
-				a.refusal = "apply not sent: " + why
-				return nil
-			}
-		} else if !applicable(cs.State) {
-			a.closeApplyForm("change set " + cs.ID + " is " + cs.State + "; nothing to discard")
-			return nil
-		}
-		a.closeApplyForm("")
-		return a.sendApply(f.turn, cs.ID, discard)
+	case "a", "A":
+		return a.submitApplyChoice("apply")
+	case "d", "D":
+		return a.submitApplyChoice("discard")
 	}
 	return nil
+}
+
+// submitApplyChoice processes the user's choice (apply or discard).
+func (a *App) submitApplyChoice(choice string) tea.Cmd {
+	f := a.applyForm
+	if f == nil {
+		return nil
+	}
+
+	discard := choice == "discard"
+
+	// The choice binds to the change set now on screen, not the one the
+	// form opened on.
+	ti := a.state.Turns[f.turn]
+	cs := ti.ChangeSet
+	if cs == nil || cs.ID != f.changeSet || a.changesTurn() != f.turn {
+		a.closeApplyForm("change set changed; nothing sent")
+		return nil
+	}
+	if a.cl == nil {
+		a.closeApplyForm("engine: not connected")
+		return nil
+	}
+	if !discard {
+		if why := applyBlock(ti, changesInput{content: a.content, check: a.baseChecks[f.turn]}); why != "" {
+			a.refusal = "apply not sent: " + why
+			return nil
+		}
+	} else if !applicable(cs.State) {
+		a.closeApplyForm("change set " + cs.ID + " is " + cs.State + "; nothing to discard")
+		return nil
+	}
+	a.closeApplyForm("")
+	return a.sendApply(f.turn, cs.ID, discard)
 }
 
 // applyDoneMsg is the engine's reply or refusal to an apply or discard this

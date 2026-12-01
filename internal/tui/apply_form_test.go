@@ -420,3 +420,40 @@ func TestApplyFormRetryWritesPendingPathsPastAConflict(t *testing.T) {
 		})
 	}
 }
+
+// TestApplyFormPlainModeShowsSingleLineQuestion tests that plain mode
+// (color off) shows a single-line question with [a]/[d]/[n].
+func TestApplyFormPlainModeShowsSingleLineQuestion(t *testing.T) {
+	e := &applyEngine{state: "applied", paths: []wire.ChangePath{
+		{Path: "a.txt", Outcome: "applied"}, {Path: "b.txt", Outcome: "applied"}, {Path: "c.txt", Outcome: "applied"}}}
+	a, _ := applyRig(t, e)
+	a.terminalCapabilities = TerminalCapabilities{Color: false}
+	openApply(t, a)
+	v := a.View()
+	if !strings.Contains(v, "[a] Apply   [d] Discard   [n] Not now (esc)") {
+		t.Errorf("plain mode does not show [a]/[d]/[n] choices:\n%s", v)
+	}
+	if a.applyForm.useHuh {
+		t.Errorf("plain mode should not use Huh form")
+	}
+}
+
+// TestApplyFormSafeTextEscapesPathNames tests that path names with special
+// characters are properly escaped in the form.
+func TestApplyFormSafeTextEscapesPathNames(t *testing.T) {
+	e := &applyEngine{state: "applied", paths: []wire.ChangePath{
+		{Path: "file\x1b[0m", Outcome: "applied"}}}
+	a, _ := applyRig(t, e)
+	cs := changeSetFixture(a, "appliable", "pending", "pending", "pending")
+	cs.Paths = []wire.ChangeSetPathRecord{{Path: "file\x1b[0m", Op: "create", NewRef: "new", NewSHA256: "hash", NewLen: 4, Outcome: "pending"}}
+	a.content.Store("new", "data", nil)
+	withChangeSet(a, "t1", cs)
+	openApply(t, a)
+	v := a.View()
+	if strings.Contains(v, "\x1b") {
+		t.Errorf("form contains unescaped escape sequence:\n%s", v)
+	}
+	if !strings.Contains(v, "\\x1b") {
+		t.Errorf("form does not show escaped sequence:\n%s", v)
+	}
+}
