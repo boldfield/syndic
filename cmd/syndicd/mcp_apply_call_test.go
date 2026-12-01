@@ -374,23 +374,41 @@ func TestDaemonRemoteLegacySessionAtApplyEndsWithTheApply(t *testing.T) {
 	srv := mcptest.New(mcptest.Config{
 		Revisions: []string{mcptest.Legacy}, SessionID: "sess",
 		Tools: []json.RawMessage{mcptest.NewTool("alpha", "searches")},
-		Calls: map[string][]mcptest.Reply{"alpha": {mcptest.TextResult("one"), mcptest.TextResult("two")}},
+		Calls: map[string][]mcptest.Reply{"alpha": {mcptest.ErrorReply(-32000, "no"), mcptest.TextResult("two")}},
 	})
 	hs := srv.HTTP(t)
 	opts := newMCPOptions(noSecrets{}, nil, nil)
 	roster := effectRoster(callRoster(hs.URL, protocolLine(mcptest.Legacy)))
 	h := startCall(t, srv, roster, opts, stagedAuthor(`{"q":"a"}`, `{"q":"b"}`))
 	turn, _ := stageAndApprove(t, h)
+	// The first apply stops at its first effect.
 	reply, err := h.Engine.Apply(turn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply.EffectsState != journal.EffectSetApplied {
-		t.Fatalf("apply reply %+v", reply)
+	if reply.EffectsState != journal.EffectSetStopped || srv.Count("tools/call") != 1 {
+		t.Fatalf("first apply reply %+v, %d tools/call", reply, srv.Count("tools/call"))
+	}
+	waitSessionsClosed(t, srv)
+	firstHandshakes := countMethod(srv, "initialize")
+	// A second apply operation opens a session of its own: no later apply
+	// resumes the first one.
+	if _, err := h.Engine.ApplyAfter(turn, reply.Effects[0].EffectID); err != nil {
+		t.Fatal(err)
 	}
 	if n := srv.Count("tools/call"); n != 2 {
 		t.Fatalf("fixture received %d tools/call, want 2", n)
 	}
+	if n := countMethod(srv, "initialize"); n <= firstHandshakes {
+		t.Fatalf("%d handshakes after the second apply, %d before: it resumed the first apply's session", n, firstHandshakes)
+	}
+	waitSessionsClosed(t, srv)
+}
+
+// waitSessionsClosed waits until the server has seen a session delete for
+// every handshake.
+func waitSessionsClosed(t *testing.T, srv *mcptest.Server) {
+	t.Helper()
 	handshakes := countMethod(srv, "initialize")
 	deadline := time.Now().Add(5 * time.Second)
 	for deletes(srv) < handshakes && time.Now().Before(deadline) {
