@@ -16,6 +16,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
@@ -185,7 +186,7 @@ func newProbeEnv(t *testing.T, rosterTOML string, capability transport.Capabilit
 	if err := os.WriteFile(rosterPath, []byte(rosterTOML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db, err := journal.Open(filepath.Join(dir, "journal.db"))
+	db, err := enginetest.OpenJournal(filepath.Join(dir, "journal.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
