@@ -197,6 +197,14 @@ func TestDeliberateMCPEffectStagedInIntegration(t *testing.T) {
 	if seam.sent() != 1 {
 		t.Fatalf("%d calls sent after apply, want 1", seam.sent())
 	}
+	// A deliberate preset has no author: the integrator staged the effect,
+	// and it keys the apply instance's state.
+	seam.mu.Lock()
+	got := seam.calls[0]
+	seam.mu.Unlock()
+	if got.Participant != "apply" || got.Author != "author" {
+		t.Fatalf("apply call participant %q author %q, want apply and the integrator", got.Participant, got.Author)
+	}
 	wantStates(t, effectSet(t, h, turn), journal.EffectSetApplied, "done")
 }
 

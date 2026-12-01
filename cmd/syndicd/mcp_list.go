@@ -77,8 +77,11 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 			caller.EndTurn(turnID)
 			loc.endTurn(turnID)
 		},
-		EndApply: loc.endApply,
-		Stop:     loc.stop,
+		EndApply: func(turnID string) {
+			caller.EndApply(turnID)
+			loc.endApply(turnID)
+		},
+		Stop: loc.stop,
 		List: func(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
 			var got client.Listed
 			var id string

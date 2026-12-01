@@ -199,8 +199,11 @@ func TestDaemonApplyEffectsShareOneApplyInstance(t *testing.T) {
 		}
 		return k
 	}
-	want, staged := key(mcp.ApplyInstance, "author"), key(mcp.TurnInstance, "reviewer")
-	if !strings.HasSuffix(in["state_dir"], "/"+want) || want == staged {
+	// The design keys an apply instance by the server, the staging author and
+	// the workspace hash; the kind is not part of the key, so the directory is
+	// the staging author's turn directory, and it is not the reviewer's.
+	want, staged, other := key(mcp.ApplyInstance, "author"), key(mcp.TurnInstance, "author"), key(mcp.TurnInstance, "reviewer")
+	if !strings.HasSuffix(in["state_dir"], "/"+want) || want != staged || want == other {
 		t.Fatalf("state dir %q, want key %s", in["state_dir"], want)
 	}
 	waitApplyEnded(t, h, b)
@@ -362,5 +365,38 @@ func TestDaemonRemoteEffectCallAtApplyCarriesIdentityAndPinAndIsScrubbed(t *test
 	r := reply.Effects[0].Result
 	if r == nil || strings.Contains(r.Text, secret) || !strings.Contains(r.Text, "the token is") {
 		t.Fatalf("stored reply %+v", r)
+	}
+}
+
+// A legacy session opened for an effect at apply belongs to that apply: it is
+// deleted when the apply ends and no later apply resumes it.
+func TestDaemonRemoteLegacySessionAtApplyEndsWithTheApply(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{
+		Revisions: []string{mcptest.Legacy}, SessionID: "sess",
+		Tools: []json.RawMessage{mcptest.NewTool("alpha", "searches")},
+		Calls: map[string][]mcptest.Reply{"alpha": {mcptest.TextResult("one"), mcptest.TextResult("two")}},
+	})
+	hs := srv.HTTP(t)
+	opts := newMCPOptions(noSecrets{}, nil, nil)
+	roster := effectRoster(callRoster(hs.URL, protocolLine(mcptest.Legacy)))
+	h := startCall(t, srv, roster, opts, stagedAuthor(`{"q":"a"}`, `{"q":"b"}`))
+	turn, _ := stageAndApprove(t, h)
+	reply, err := h.Engine.Apply(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.EffectsState != journal.EffectSetApplied {
+		t.Fatalf("apply reply %+v", reply)
+	}
+	if n := srv.Count("tools/call"); n != 2 {
+		t.Fatalf("fixture received %d tools/call, want 2", n)
+	}
+	handshakes := countMethod(srv, "initialize")
+	deadline := time.Now().Add(5 * time.Second)
+	for deletes(srv) < handshakes && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := deletes(srv); n != handshakes {
+		t.Fatalf("server saw %d session deletes for %d handshakes: the apply's session must be closed", n, handshakes)
 	}
 }

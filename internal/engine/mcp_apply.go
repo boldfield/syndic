@@ -313,11 +313,18 @@ func (e *Engine) applyEffects(row *journal.TurnRow, workspace, continueAfter str
 		defer end(turnID)
 	}
 	ap := effectApply{workspace: workspace}
+	// The staging author is resolved against the run the turn belongs to, not
+	// the roster this engine started with; a deliberate preset's author is its
+	// integrator.
 	e.mu.Lock()
-	if e.roster != nil {
-		ap.author = e.roster.Presets[row.Preset].Author
-	}
+	eff, effErr := e.manifestEffective(row)
 	e.mu.Unlock()
+	if effErr == nil {
+		ap.author = eff.Preset.Author
+		if eff.Preset.Mode == config.ModeDeliberate {
+			ap.author = eff.Preset.DeliberateIntegrator()
+		}
+	}
 	if ap.workspace == "" {
 		if conv, err := e.store.GetConversation(row.ConversationID); err == nil && conv.Workspace != nil {
 			ap.workspace = *conv.Workspace
