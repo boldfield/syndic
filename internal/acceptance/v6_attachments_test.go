@@ -31,17 +31,6 @@ func init() {
 	cover(v6AttachmentsPara, "a solo turn with attachments is admitted and stored the same way", "TestV6Attachments_SoloAttachments")
 }
 
-// v6aMkTempWS creates a temporary workspace directory and returns its path.
-func v6aMkTempWS(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "v6a-ws-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 // v6aWriteFile writes content to path in ws, creating parent directories as needed.
 func v6aWriteFile(t *testing.T, ws, path string, content []byte) {
 	t.Helper()
@@ -101,11 +90,8 @@ func v6aSubmitAttachments(t *testing.T, s *suite, c *client.Client, submissionID
 
 func TestV6Attachments_InvalidPathsForms(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		gap(t, "forms already tested at unit level")
-	}
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
+	ws := t.TempDir()
 	v6aWriteFile(t, ws, "a.txt", []byte("content"))
 
 	tests := []struct {
@@ -119,18 +105,25 @@ func TestV6Attachments_InvalidPathsForms(t *testing.T) {
 		{"dotdot", []string{"../a.txt"}, "form"},
 		{"trailing slash", []string{"a/"}, "form"},
 		{"duplicate", []string{"a.txt", "a.txt"}, "duplicate"},
+		{"control char newline", []string{"a\n.txt"}, "form"},
+		{"control char tab", []string{"a\tb.txt"}, "form"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, _, err := v6aSubmitAttachments(t, s, c, "s-"+tt.name, "attach", ws, tt.paths...)
 			if err == nil {
-				// Should have gotten an error
 				t.Fatalf("submit succeeded with paths %v, want error with reason %s", tt.paths, tt.want)
 			}
 			wireErr, ok := err.(*wire.Error)
-			if !ok || wireErr.Code != "attachment" || (wireErr.Reason != nil && *wireErr.Reason != tt.want) {
-				t.Fatalf("got error %v, want attachment error with reason %s", err, tt.want)
+			if !ok || wireErr.Code != "attachment" {
+				t.Fatalf("got error %v, want attachment error", err)
+			}
+			if wireErr.Reason == nil || *wireErr.Reason != tt.want {
+				t.Fatalf("got reason %v, want %s", wireErr.Reason, tt.want)
+			}
+			if wireErr.Path == nil || len(*wireErr.Path) == 0 {
+				t.Fatalf("got path %v, want non-empty path", wireErr.Path)
 			}
 		})
 	}
@@ -139,7 +132,7 @@ func TestV6Attachments_InvalidPathsForms(t *testing.T) {
 func TestV6Attachments_InvalidContent(t *testing.T) {
 	t.Parallel()
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
+	ws := t.TempDir()
 
 	// File with invalid UTF-8
 	v6aWriteFile(t, ws, "bad.txt", []byte{0xFF, 0xFE, 0x00, 0x00})
@@ -148,8 +141,15 @@ func TestV6Attachments_InvalidContent(t *testing.T) {
 	if err == nil {
 		t.Fatal("submit with invalid UTF-8 succeeded, want error")
 	}
-	if wireErr, ok := err.(*wire.Error); !ok || wireErr.Code != "attachment" || (wireErr.Reason != nil && *wireErr.Reason != "not_text") {
-		t.Fatalf("got error %v, want attachment error with reason not_text", err)
+	wireErr, ok := err.(*wire.Error)
+	if !ok || wireErr.Code != "attachment" {
+		t.Fatalf("got error %v, want attachment error", err)
+	}
+	if wireErr.Reason == nil || *wireErr.Reason != "not_text" {
+		t.Fatalf("got reason %v, want not_text", wireErr.Reason)
+	}
+	if wireErr.Path == nil || *wireErr.Path != "bad.txt" {
+		t.Fatalf("got path %v, want bad.txt", wireErr.Path)
 	}
 
 	// File too large (> 256 KiB)
@@ -163,26 +163,33 @@ func TestV6Attachments_InvalidContent(t *testing.T) {
 	if err == nil {
 		t.Fatal("submit with oversized file succeeded, want error")
 	}
-	if wireErr, ok := err.(*wire.Error); !ok || wireErr.Code != "attachment" || (wireErr.Reason != nil && *wireErr.Reason != "too_large") {
-		t.Fatalf("got error %v, want attachment error with reason too_large", err)
+	wireErr, ok = err.(*wire.Error)
+	if !ok || wireErr.Code != "attachment" {
+		t.Fatalf("got error %v, want attachment error", err)
+	}
+	if wireErr.Reason == nil || *wireErr.Reason != "too_large" {
+		t.Fatalf("got reason %v, want too_large", wireErr.Reason)
+	}
+	if wireErr.Path == nil || *wireErr.Path != "large.txt" {
+		t.Fatalf("got path %v, want large.txt", wireErr.Path)
 	}
 }
 
 func TestV6Attachments_TotalSizeLimit(t *testing.T) {
 	t.Parallel()
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
+	ws := t.TempDir()
 
-	// Three files of 400 KiB each = 1.2 MiB, exceeds 1 MiB limit
-	content := make([]byte, 400*1024)
-	for i := range content {
-		content[i] = 'x'
-	}
-	v6aWriteFile(t, ws, "a.txt", content)
-	v6aWriteFile(t, ws, "b.txt", content)
-	v6aWriteFile(t, ws, "c.txt", content)
+	// Four files of 256 KiB each = 1024 KiB exactly 1 MiB, plus one extra file
+	// All files are within the per-file limit but together exceed the 1 MiB total limit
+	perFileSize := 256 * 1024
+	v6aWriteFile(t, ws, "a.txt", bytes.Repeat([]byte("x"), perFileSize))
+	v6aWriteFile(t, ws, "b.txt", bytes.Repeat([]byte("x"), perFileSize))
+	v6aWriteFile(t, ws, "c.txt", bytes.Repeat([]byte("x"), perFileSize))
+	v6aWriteFile(t, ws, "d.txt", bytes.Repeat([]byte("x"), perFileSize))
+	v6aWriteFile(t, ws, "e.txt", bytes.Repeat([]byte("x"), 1)) // Add 1 byte to exceed
 
-	_, _, err := v6aSubmitAttachments(t, s, c, "s1", "attach", ws, "a.txt", "b.txt", "c.txt")
+	_, _, err := v6aSubmitAttachments(t, s, c, "s1", "attach", ws, "a.txt", "b.txt", "c.txt", "d.txt", "e.txt")
 	if err == nil {
 		t.Fatal("submit with total > 1 MiB succeeded, want error")
 	}
@@ -190,33 +197,59 @@ func TestV6Attachments_TotalSizeLimit(t *testing.T) {
 	if !ok || wireErr.Code != "attachment" {
 		t.Fatalf("got error %v, want attachment error", err)
 	}
+	if wireErr.Reason == nil || *wireErr.Reason != "total_too_large" {
+		t.Fatalf("got reason %v, want total_too_large (got %q)", wireErr.Reason, *wireErr.Reason)
+	}
+	if wireErr.Path == nil {
+		t.Fatalf("got path %v, want non-nil path", wireErr.Path)
+	}
 }
 
 func TestV6Attachments_FailedSubmitNoState(t *testing.T) {
 	t.Parallel()
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
-	v6aWriteFile(t, ws, "good.txt", []byte("content"))
+	ws := t.TempDir()
 
-	// First, verify a submit with a missing file fails
+	// Test missing file refusal
 	_, _, err := v6aSubmitAttachments(t, s, c, "s1", "attach", ws, "missing.txt")
 	if err == nil {
 		t.Fatal("submit with missing file succeeded, want error")
 	}
-	if wireErr, ok := err.(*wire.Error); !ok || wireErr.Code != "attachment" {
+	wireErr, ok := err.(*wire.Error)
+	if !ok || wireErr.Code != "attachment" {
 		t.Fatalf("got error %v, want attachment error", err)
+	}
+	if wireErr.Reason == nil || *wireErr.Reason != "not_found" {
+		t.Fatalf("got reason %v, want not_found", wireErr.Reason)
 	}
 
 	// Check that no turn was created
-	if wireErr, ok := err.(*wire.Error); ok && wireErr.TurnID != nil && *wireErr.TurnID != "" {
+	if wireErr.TurnID != nil && *wireErr.TurnID != "" {
 		t.Fatalf("failed submit created turn %s", *wireErr.TurnID)
+	}
+
+	// Test refusal partway through - first file good, second is missing
+	v6aWriteFile(t, ws, "good.txt", []byte("content"))
+	_, _, err = v6aSubmitAttachments(t, s, c, "s2", "attach", ws, "good.txt", "missing.txt")
+	if err == nil {
+		t.Fatal("submit with missing file in list succeeded, want error")
+	}
+	wireErr, ok = err.(*wire.Error)
+	if !ok || wireErr.Code != "attachment" {
+		t.Fatalf("got error %v, want attachment error", err)
+	}
+	if wireErr.Reason == nil || *wireErr.Reason != "not_found" {
+		t.Fatalf("got reason %v, want not_found", wireErr.Reason)
+	}
+	if wireErr.TurnID != nil && *wireErr.TurnID != "" {
+		t.Fatalf("partial read failed submit created turn %s", *wireErr.TurnID)
 	}
 }
 
 func TestV6Attachments_SubmissionIDDeduplication(t *testing.T) {
 	t.Parallel()
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
+	ws := t.TempDir()
 	content := []byte("content v1")
 	v6aWriteFile(t, ws, "a.txt", content)
 
@@ -226,10 +259,12 @@ func TestV6Attachments_SubmissionIDDeduplication(t *testing.T) {
 		t.Fatalf("submit s1: %v", err)
 	}
 
-	// Change the file
-	v6aWriteFile(t, ws, "a.txt", []byte("content v2"))
+	// Delete the file
+	if err := os.Remove(filepath.Join(ws, "a.txt")); err != nil {
+		t.Fatalf("delete file: %v", err)
+	}
 
-	// Resubmit with same submission_id should replay and use original content
+	// Resubmit with same submission_id should replay without reading the file
 	sr2, tr2, err := v6aSubmitAttachments(t, s, c, "s1", "attach", ws, "a.txt")
 	if err != nil {
 		t.Fatalf("resubmit s1: %v", err)
@@ -240,11 +275,11 @@ func TestV6Attachments_SubmissionIDDeduplication(t *testing.T) {
 		t.Fatalf("resubmit returned different turn: %s vs %s", sr2.TurnID, sr1.TurnID)
 	}
 
-	// Attachment content should be the original
-	if len(tr1.Attachments) != 1 || tr1.Attachments[0].SHA256 != v6aSum([]byte("content v1")) {
+	// Attachment content should be the original (from stored content, not from file)
+	if len(tr1.Attachments) != 1 || tr1.Attachments[0].SHA256 != v6aSum(content) {
 		t.Fatalf("original attachment hash doesn't match")
 	}
-	if len(tr2.Attachments) != 1 || tr2.Attachments[0].SHA256 != v6aSum([]byte("content v1")) {
+	if len(tr2.Attachments) != 1 || tr2.Attachments[0].SHA256 != v6aSum(content) {
 		t.Fatalf("replayed attachment hash doesn't match")
 	}
 }
@@ -252,7 +287,7 @@ func TestV6Attachments_SubmissionIDDeduplication(t *testing.T) {
 func TestV6Attachments_DifferingListConflict(t *testing.T) {
 	t.Parallel()
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
+	ws := t.TempDir()
 	v6aWriteFile(t, ws, "a.txt", []byte("a"))
 	v6aWriteFile(t, ws, "b.txt", []byte("b"))
 
@@ -275,7 +310,7 @@ func TestV6Attachments_DifferingListConflict(t *testing.T) {
 func TestV6Attachments_StoredContentReplayed(t *testing.T) {
 	t.Parallel()
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
+	ws := t.TempDir()
 	content1 := []byte("original content")
 	v6aWriteFile(t, ws, "file.txt", content1)
 
@@ -294,7 +329,7 @@ func TestV6Attachments_StoredContentReplayed(t *testing.T) {
 		t.Fatalf("attachment mismatch: path=%s, hash=%s, want file.txt with hash %s", att.Path, att.SHA256, v6aSum(content1))
 	}
 
-	// Now change the file
+	// Change the file after submission
 	v6aWriteFile(t, ws, "file.txt", []byte("modified content"))
 
 	// Fetch the turn again (simulating a later retrieval)
@@ -316,16 +351,67 @@ func TestV6Attachments_StoredContentReplayed(t *testing.T) {
 	}
 }
 
+// TestV6Attachments_ReviewedPresetStoredBases verifies that attachments stored at submit
+// are replayed to every role in every round, even when the live file changes between rounds.
+func TestV6Attachments_ReviewedPresetStoredBases(t *testing.T) {
+	t.Parallel()
+	s := newSuite(t, enginetest.RosterTOML, map[string][]fake.Step{
+		"author":   {enginetest.Reply("first version"), enginetest.Reply("revised version")},
+		"reviewer": {enginetest.Reply("approved")},
+	})
+	c := s.Dial(t)
+	ws := t.TempDir()
+
+	content1 := []byte("attachment v1")
+	v6aWriteFile(t, ws, "data.txt", content1)
+
+	// Submit with attachment under review preset
+	sr, tr, err := v6aSubmitAttachments(t, s, c, "s1", "review", ws, "data.txt")
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+
+	// Verify attachment was stored
+	if len(tr.Attachments) != 1 {
+		t.Fatalf("got %d attachments, want 1", len(tr.Attachments))
+	}
+	storedHash := tr.Attachments[0].SHA256
+
+	// Change the live file
+	v6aWriteFile(t, ws, "data.txt", []byte("attachment v2 - modified"))
+
+	// Fetch the turn to get the revision
+	tr2 := s.Turn(t, c, sr.TurnID)
+
+	// The revision should still have the original attachment hash
+	if len(tr2.Attachments) != 1 || tr2.Attachments[0].SHA256 != storedHash {
+		t.Fatalf("revision used modified file; got hash %s, want %s", tr2.Attachments[0].SHA256, storedHash)
+	}
+
+	// Fetch and verify the attachment content is the original
+	ref := tr2.Attachments[0].Ref
+	page, err := c.Content(s.ctx(), ref)
+	if err != nil {
+		t.Fatalf("fetch content: %v", err)
+	}
+	if !bytes.Equal(page, content1) {
+		t.Fatalf("revision content mismatch: got %v, want %v", page, content1)
+	}
+}
+
+// TestV6Attachments_OverlayAgainstBase tests that the attachment base is returned
+// when the live file changes and stored across retrievals and rounds.
 func TestV6Attachments_OverlayAgainstBase(t *testing.T) {
 	t.Parallel()
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
+	ws := t.TempDir()
 
 	// Write initial attachment content
-	v6aWriteFile(t, ws, "data.txt", []byte("original"))
+	baseContent := []byte("attachment base")
+	v6aWriteFile(t, ws, "data.txt", baseContent)
 
 	// Submit with attachment
-	_, tr, err := v6aSubmitAttachments(t, s, c, "s1", "attach", ws, "data.txt")
+	sr, tr, err := v6aSubmitAttachments(t, s, c, "s1", "attach", ws, "data.txt")
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
@@ -334,25 +420,29 @@ func TestV6Attachments_OverlayAgainstBase(t *testing.T) {
 	}
 	baseHash := tr.Attachments[0].SHA256
 
-	// Retrieve the attachment content (should be the base)
-	content, err := c.Content(s.ctx(), tr.Attachments[0].Ref)
+	// Change the live file
+	v6aWriteFile(t, ws, "data.txt", []byte("modified live content"))
+
+	// Fetch the turn again - attachment should still be the original base
+	tr2 := s.Turn(t, c, sr.TurnID)
+	if len(tr2.Attachments) != 1 || tr2.Attachments[0].SHA256 != baseHash {
+		t.Fatalf("attachment changed after live file modified; hash %s, want %s", tr2.Attachments[0].SHA256, baseHash)
+	}
+
+	// Fetch the attachment content - should be the original base
+	content, err := c.Content(s.ctx(), tr2.Attachments[0].Ref)
 	if err != nil {
 		t.Fatalf("fetch content: %v", err)
 	}
-	if string(content) != "original" {
-		t.Fatalf("got content %q, want %q", string(content), "original")
-	}
-
-	// Verify the base_sha256 matches
-	if baseHash != v6aSum([]byte("original")) {
-		t.Fatalf("base hash mismatch")
+	if !bytes.Equal(content, baseContent) {
+		t.Fatalf("content mismatch: got %v, want %v", content, baseContent)
 	}
 }
 
 func TestV6Attachments_AscendingPathOrder(t *testing.T) {
 	t.Parallel()
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
+	ws := t.TempDir()
 
 	// Create files in non-alphabetical order
 	v6aWriteFile(t, ws, "z.txt", []byte("z"))
@@ -381,7 +471,7 @@ func TestV6Attachments_AscendingPathOrder(t *testing.T) {
 func TestV6Attachments_SoloAttachments(t *testing.T) {
 	t.Parallel()
 	s, c := v6aDialSuite(t)
-	ws := v6aMkTempWS(t)
+	ws := t.TempDir()
 	content := []byte("solo content")
 	v6aWriteFile(t, ws, "solo.txt", content)
 
@@ -403,5 +493,31 @@ func TestV6Attachments_SoloAttachments(t *testing.T) {
 	// Verify turn is solo_complete
 	if tr.State != engine.StateSoloComplete {
 		t.Fatalf("turn state is %s, want solo_complete", tr.State)
+	}
+}
+
+// TestV6Attachments_InvalidTypesAndPaths tests refusal of non-regular files and other invalid cases.
+func TestV6Attachments_InvalidTypesAndPaths(t *testing.T) {
+	t.Parallel()
+	s, c := v6aDialSuite(t)
+	ws := t.TempDir()
+
+	// Directory instead of file
+	if err := os.Mkdir(filepath.Join(ws, "dir"), 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	_, _, err := v6aSubmitAttachments(t, s, c, "s-dir", "attach", ws, "dir")
+	if err == nil {
+		t.Fatal("submit with directory succeeded, want error")
+	}
+	wireErr, ok := err.(*wire.Error)
+	if !ok || wireErr.Code != "attachment" {
+		t.Fatalf("got error %v, want attachment error", err)
+	}
+	if wireErr.Reason == nil || *wireErr.Reason != "not_regular" {
+		t.Fatalf("got reason %v, want not_regular", wireErr.Reason)
+	}
+	if wireErr.Path == nil || *wireErr.Path != "dir" {
+		t.Fatalf("got path %v, want dir", wireErr.Path)
 	}
 }
