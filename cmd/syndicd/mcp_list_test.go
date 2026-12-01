@@ -342,26 +342,35 @@ func TestNewMCPOptionsCancelledFirstListingDoesNotUnofferLaterOnes(t *testing.T)
 }
 
 // The self-test runs at engine start, in Prepare, so a slow one that passes
-// spends none of the first server's listing timeout.
+// spends none of the first server's listing timeout. A self-test run again
+// under the listing outlasts the listing's budget, so the listing fails; the
+// budget is otherwise generous, so a loaded machine does not fail the test.
 func TestNewMCPOptionsSlowSelfTestDoesNotSpendListingBudget(t *testing.T) {
+	const budget = 20 * time.Second
 	srv := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("echo", "d")}})
-	runs := 0
+	var runs atomic.Int32
 	slow := func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
-		runs++
-		time.Sleep(2 * time.Second)
+		if runs.Add(1) == 1 {
+			time.Sleep(2 * time.Second)
+		} else {
+			time.Sleep(budget + 5*time.Second)
+		}
 		return sandbox.SelfTestResult{}
 	}
 	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), slow)
 	opts := newMCPOptions(noSecrets{}, nil, deps)
 	opts.Prepare(t.Context(), roster)
-	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	if n := runs.Load(); n != 1 {
+		t.Fatalf("self-test ran %d times in Prepare", n)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()
 	got, err := opts.List(ctx, "l", roster.MCP.Servers["l"], mcp.ListOptions{})
 	if err != nil || len(got.Listing.Tools) != 1 {
 		t.Fatalf("got %+v, err %v", got, err)
 	}
-	if runs != 1 {
-		t.Fatalf("self-test ran %d times", runs)
+	if n := runs.Load(); n != 1 {
+		t.Fatalf("self-test ran %d times", n)
 	}
 }
 
