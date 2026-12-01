@@ -1634,11 +1634,14 @@ func (a *App) onBaseCheck(msg baseCheckMsg) (tea.Model, tea.Cmd) {
 		bc := msg.check
 		checks[msg.turn] = &bc
 		a.baseChecks = checks
-		// Refresh the apply form if it's open for this turn, so it can rebuild
-		// the Huh form with updated options when the base check completes
-		if a.applyForm != nil && a.applyForm.turn == msg.turn && a.applyForm.useHuh {
-			in := changesInput{content: a.content, check: &bc}
-			a.applyForm.newHuhForm(a.applyForm.turn, a.applyForm.changeSet, a.workspaceDir(), a.state, in)
+		// Refresh the apply form if it's open for this turn
+		if a.applyForm != nil && a.applyForm.turn == msg.turn {
+			if a.applyForm.useHuh {
+				in := changesInput{content: a.content, check: &bc}
+				a.applyForm.newHuhForm(a.applyForm.turn, a.applyForm.changeSet, a.workspaceDir(), a.state, in)
+			}
+			// Update the panel with the new check
+			a.refreshApplyForm()
 		}
 	}
 	return a, nil
@@ -1652,11 +1655,15 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 	a.content.Store(msg.ref, msg.data, msg.err)
 	a.state = fillTargets(a.state, a.content)
 	// Refresh the apply form if it's open, since diff content may have just loaded
-	if a.applyForm != nil && a.applyForm.useHuh && a.applyForm.turn != "" {
+	if a.applyForm != nil && a.applyForm.turn != "" {
 		ti := a.state.Turns[a.applyForm.turn]
 		if ti.ChangeSet != nil && ti.ChangeSet.ID == a.applyForm.changeSet {
-			in := changesInput{content: a.content, check: a.baseChecks[a.applyForm.turn]}
-			a.applyForm.newHuhForm(a.applyForm.turn, a.applyForm.changeSet, a.workspaceDir(), a.state, in)
+			if a.applyForm.useHuh {
+				in := changesInput{content: a.content, check: a.baseChecks[a.applyForm.turn]}
+				a.applyForm.newHuhForm(a.applyForm.turn, a.applyForm.changeSet, a.workspaceDir(), a.state, in)
+			}
+			// Update the panel with the new content
+			a.refreshApplyForm()
 		}
 	}
 	return a, nil

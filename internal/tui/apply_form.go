@@ -254,6 +254,7 @@ func (a *App) openApplyForm() tea.Cmd {
 		a.applyForm = nil
 		return nil
 	}
+	a.refreshApplyForm()
 	return tea.Batch(tea.Batch(a.fetchEvidenceContent(), a.checkBase(turn)), a.applyForm.huhForm.Init())
 }
 
