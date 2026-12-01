@@ -311,7 +311,7 @@ func ReplyFunc(build func(req transport.CompleteRequest) string) fake.Step {
 // templateJournal holds the bytes of a journal with every migration applied.
 // Applying the migrations costs about two seconds per journal under -race,
 // which dominated the run time of the engine tests, so New starts each test
-// from a copy of this file instead; journal.Open then has nothing to apply.
+// from a copy of this file instead; opening it then has nothing to apply.
 var templateJournal struct {
 	once  sync.Once
 	bytes []byte
@@ -319,8 +319,11 @@ var templateJournal struct {
 }
 
 // OpenJournal writes a migrated, empty journal to path, building the
-// template on first use, and opens it. It stands in for journal.Open on a new
-// path in tests that do not exercise the migrations.
+// template on first use, and opens it unsynced: a test's journal is thrown
+// away, and the fsync of every commit made tests that advance the fake clock
+// by minutes (one committed tick a second) take tens of seconds on a busy
+// disk. It stands in for journal.Open on a new path in tests that do not
+// exercise the migrations or durability.
 func OpenJournal(path string) (*journal.DB, error) {
 	templateJournal.once.Do(func() {
 		templateJournal.bytes, templateJournal.err = buildTemplateJournal()
@@ -331,7 +334,7 @@ func OpenJournal(path string) (*journal.DB, error) {
 	if err := os.WriteFile(path, templateJournal.bytes, 0o600); err != nil {
 		return nil, err
 	}
-	return journal.Open(path)
+	return journal.OpenUnsynced(path)
 }
 
 // buildTemplateJournal migrates a journal in a scratch directory and returns
@@ -344,7 +347,7 @@ func buildTemplateJournal() ([]byte, error) {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	path := filepath.Join(dir, "journal.db")
-	db, err := journal.Open(path)
+	db, err := journal.OpenUnsynced(path)
 	if err != nil {
 		return nil, err
 	}
