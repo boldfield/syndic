@@ -111,6 +111,12 @@ type MCPOptions struct {
 	// off the engine's lock and must not block the engine.
 	EndTurn func(turnID string)
 
+	// EndApply, when set, is called when the apply operation of a turn's
+	// effects has ended, however it ended, with the turn's id: the apply
+	// instances of its local servers end (v9 delta, section 6,
+	// "Instances"). It runs before the apply returns.
+	EndApply func(turnID string)
+
 	// Stop, when set, is called once when the engine has stopped: every
 	// local server instance still held ends through the termination
 	// sequence, and no process outlives the stop (v9 delta, section 6,

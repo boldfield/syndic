@@ -62,6 +62,10 @@ type CallRequest struct {
 	Owner string
 	// WorkspaceRoot is the conversation's workspace root.
 	WorkspaceRoot string
+	// Author is, for an apply (an Owner of ApplyOwner(turn)), the author
+	// whose turn staged the effects; the apply instance's state directory is
+	// keyed by it.
+	Author string
 	// Workspace builds the workspace copy of a server with
 	// workspace = "scratch".
 	Workspace *mcp.WorkspaceSource
@@ -69,6 +73,15 @@ type CallRequest struct {
 
 // RunOwner is the owner of the instance every participant shares.
 const RunOwner = "run"
+
+// applyOwnerPrefix begins the owner of an apply instance.
+const applyOwnerPrefix = "apply:"
+
+// applyParticipant is the participant of a call at apply.
+const applyParticipant = "apply"
+
+// ApplyOwner is the owner of the apply instances of the apply of turnID.
+func ApplyOwner(turnID string) string { return applyOwnerPrefix + turnID }
 
 // Caller sends the calls of a run to its local servers.
 type Caller struct {
@@ -199,6 +212,10 @@ func (o *Opened) Release() {
 // the call is. It sends nothing. An error is why the call must not be sent;
 // the caller reports it as the call's refusal.
 func (c *Caller) Open(ctx context.Context, req CallRequest) (*Opened, error) {
+	if req.Config.Instance == config.MCPInstanceRun {
+		// Everything shares the run instance, an apply's calls included.
+		req.Owner = RunOwner
+	}
 	s, l, release, err := c.admit(ctx, req)
 	if err != nil {
 		return nil, c.lister.scrubErr(err)
@@ -345,6 +362,14 @@ func (c *Caller) selfTest(ctx context.Context, turn string) string {
 	return t.reason
 }
 
+// turnSelfTest is selfTest for the turn of req, and nothing for an apply.
+func (c *Caller) turnSelfTest(ctx context.Context, req CallRequest) string {
+	if req.Participant == applyParticipant || strings.HasPrefix(req.Owner, applyOwnerPrefix) {
+		return ""
+	}
+	return c.selfTest(ctx, req.TurnID)
+}
+
 // serve returns the owner's live instance, starting one when it has none or
 // when the workspace copy is out of date. Nothing starts on a closed gate.
 func (c *Caller) serve(ctx context.Context, req CallRequest, s *slot) (*live, error) {
@@ -380,7 +405,9 @@ func (c *Caller) serve(ctx context.Context, req CallRequest, s *slot) (*live, er
 			return nil, err
 		}
 	}
-	if reason := c.selfTest(ctx, req.TurnID); reason != "" {
+	// An apply belongs to no turn that is open, so it runs no turn self-test;
+	// the one of engine start covers it.
+	if reason := c.turnSelfTest(ctx, req); reason != "" {
 		if err := c.live(s.turn); err != nil {
 			return nil, err
 		}
@@ -417,6 +444,13 @@ func (c *Caller) start(ctx context.Context, req CallRequest) (*live, error) {
 		kind, owner = mcp.RunInstance, ""
 		sr.Kind, sr.Participant = kind, ""
 	} else {
+		if strings.HasPrefix(req.Owner, applyOwnerPrefix) {
+			// An apply instance has no workspace; its state directory is
+			// keyed by the staging author.
+			kind, owner = mcp.ApplyInstance, req.Owner
+			sr.Kind, sr.Participant = kind, req.Author
+			req.Workspace = nil
+		}
 		sum := sha256.Sum256([]byte(req.WorkspaceRoot))
 		sr.WorkspaceHash = hex.EncodeToString(sum[:])
 	}
@@ -528,9 +562,24 @@ func (c *Caller) EndTurn(turnID string) {
 		}
 	}
 	delete(c.tests, turnID)
+	c.mu.Unlock()
+	c.endSlots(func(_ slotKey, s *slot) bool { return s.turn == turnID })
+}
+
+// EndApply ends the apply instances of the apply of turnID, removes their
+// directories, and leaves the turn's own instances alone. A later apply of
+// the turn starts new ones.
+func (c *Caller) EndApply(turnID string) {
+	owner := ApplyOwner(turnID)
+	c.endSlots(func(k slotKey, _ *slot) bool { return k.owner == owner })
+}
+
+// endSlots ends the instances of every slot match accepts.
+func (c *Caller) endSlots(match func(slotKey, *slot) bool) {
+	c.mu.Lock()
 	mine := map[slotKey]*slot{}
 	for k, s := range c.slots {
-		if s.turn == turnID {
+		if match(k, s) {
 			mine[k] = s
 		}
 	}
