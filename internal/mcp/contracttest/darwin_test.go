@@ -38,6 +38,6 @@ func macOSSandboxExec() sandbox.Backend {
 func TestMacOSSandboxExec(t *testing.T) {
 	b := macOSSandboxExec()
 	t.Logf("backend %s on %s/%s, configuration %v", b.Name(), runtime.GOOS, runtime.GOARCH, b.Config())
-	// A server reaches its proxy at the loopback address of the listener.
+	// The zero Options are intended here: this backend reaches its proxy over loopback TCP.
 	Run(t, b)
 }
