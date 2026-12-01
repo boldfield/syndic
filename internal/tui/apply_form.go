@@ -197,20 +197,12 @@ func (f *applyForm) newHuhForm(turnID, changeSetID, workspace string, s State, i
 		panelLines = append(panelLines, safeLine(fmt.Sprintf("  %s (%s): %s", p.Path, p.Op, effect)))
 	}
 
-	// Choose between Apply, Discard, Not now
+	// Always show all three choices: Apply, Discard, Not now
+	// If Apply is blocked, the effect and applyBlock reason will be shown in the description
 	choices := []huh.Option[string]{
 		{Key: "Apply", Value: "apply"},
 		{Key: "Discard", Value: "discard"},
 		{Key: "Not now", Value: "not_now"},
-	}
-
-	// Block apply if conditions not met
-	applyBlockReason := applyBlock(ti, in)
-	if applyBlockReason != "" {
-		choices = []huh.Option[string]{
-			{Key: "Discard", Value: "discard"},
-			{Key: "Not now", Value: "not_now"},
-		}
 	}
 
 	f.choice = ""
@@ -314,15 +306,14 @@ func (f *applyForm) view(width, rows int) string {
 		return ""
 	}
 	clip := lipgloss.NewStyle().MaxWidth(max(width, 1))
-	var lines []string
-	for _, l := range strings.Split(f.huhForm.View(), "\n") {
-		if strings.TrimSpace(l) != "" {
-			lines = append(lines, l)
-		}
+	// Show the full Huh form without filtering empty lines to keep the choices visible
+	lines := strings.Split(f.huhForm.View(), "\n")
+	// Ensure we have at least rows available (the form needs space for all choices)
+	availableRows := max(rows, 5) // at least 5 rows for title + options + padding
+	if len(lines) > availableRows {
+		lines = lines[:availableRows]
 	}
-	rows = max(rows, 1) + 1
-	lines = lines[:min(rows, len(lines))]
-	for len(lines) < rows {
+	for len(lines) < availableRows {
 		lines = append(lines, "")
 	}
 	for i, l := range lines {
@@ -357,14 +348,28 @@ func (a *App) applyFormKey(k string) tea.Cmd {
 	return nil
 }
 
-// submitApplyChoice processes the user's choice (apply or discard).
+// submitApplyChoice processes the user's choice (apply, discard, or not_now).
 func (a *App) submitApplyChoice(choice string) tea.Cmd {
 	f := a.applyForm
 	if f == nil {
 		return nil
 	}
 
-	discard := choice == "discard"
+	// Handle explicit outcomes: apply, discard, or not_now (which sends nothing)
+	switch choice {
+	case "not_now", "":
+		// Not now or no choice: close and send nothing
+		a.closeApplyForm("apply cancelled; nothing sent")
+		return nil
+	case "discard":
+		// Discard: check state and send discard
+	case "apply":
+		// Apply: proceed below
+	default:
+		// Unknown choice: close and send nothing
+		a.closeApplyForm("apply cancelled; nothing sent")
+		return nil
+	}
 
 	// The choice binds to the change set now on screen, not the one the
 	// form opened on.
@@ -378,6 +383,8 @@ func (a *App) submitApplyChoice(choice string) tea.Cmd {
 		a.closeApplyForm("engine: not connected")
 		return nil
 	}
+
+	discard := choice == "discard"
 	if !discard {
 		if why := applyBlock(ti, changesInput{content: a.content, check: a.baseChecks[f.turn]}); why != "" {
 			a.refusal = "apply not sent: " + why
