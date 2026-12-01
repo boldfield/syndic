@@ -140,8 +140,9 @@ func TestChatAcceptanceIncompleteAndCancelledOrder(t *testing.T) {
 	if !strings.Contains(strings.Join(rows[at[2]:at[4]], "\n"), "evidence one") {
 		t.Errorf("open block not between the reason and the missing-answer line: %q", rows[at[2]:at[4]])
 	}
-	at = wantOrder(t, "incomplete without candidate", rows, "› without candidate", "! INCOMPLETE, not approved", "  author_failed:truncated", "no approved answer (incomplete)", "")
-	for _, r := range rows[at[0]:at[len(at)-1]] {
+	at = wantOrder(t, "incomplete without candidate", rows, "› without candidate", "! INCOMPLETE, not approved", "  author_failed:truncated", "no approved answer (incomplete)")
+	next := rowIndex(t, rows, at[0], "› cancelled with")
+	for _, r := range rows[at[0]:next] {
 		if strings.Contains(r, "candidate") && !strings.HasPrefix(r, "›") {
 			t.Errorf("a candidate drawn for a turn without one: %q", r)
 		}
@@ -164,6 +165,7 @@ func TestChatAcceptanceRunningTurn(t *testing.T) {
 		a.state.CurrentTurn = "t1"
 		a.state.Attempts["au-t1"] = AttemptInfo{ID: "au-t1", TurnID: "t1", Phase: "author", Status: "complete"}
 		a.content.Store("attempt:au-t1", "draft text", nil)
+		a.state.ToolCalls["c1"] = ToolCallInfo{ID: "c1", TurnID: "t1", AttemptID: "au-t1", Participant: "author", Name: "read_file", Target: "main.go", Status: "ok"}
 		return a
 	}
 	asciiProfile(t)
@@ -176,6 +178,9 @@ func TestChatAcceptanceRunningTurn(t *testing.T) {
 	if at[1] != at[0]+1 {
 		t.Errorf("the progress line does not directly follow the prompt: %q", rows)
 	}
+	if !strings.Contains(rows[at[1]+1], "author read_file main.go ok") {
+		t.Errorf("the tool-call line does not directly follow the progress line: %q", rows)
+	}
 	a = setup(true, true)
 	rows = plainChat(a)
 	at = wantOrder(t, "draft", rows, "› running question", "· UNREVIEWED DRAFT", "  draft text", "⠋ turn in progress")
@@ -184,6 +189,9 @@ func TestChatAcceptanceRunningTurn(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(rows[:at[1]], "\n"), "draft text") {
 		t.Error("draft drawn above its banner")
+	}
+	if !strings.Contains(rows[at[3]+1], "author read_file main.go ok") {
+		t.Errorf("with a draft, the tool-call line does not follow the progress line: %q", rows)
 	}
 	a = setup(true, false)
 	rows = plainChat(a)
@@ -384,5 +392,35 @@ func TestChatAcceptanceLedger(t *testing.T) {
 	}
 	if rows != len(lines) {
 		t.Errorf("the ledger has %d rows, want %d", rows, len(lines))
+	}
+}
+
+func TestChatAcceptanceBlankRowAnchorSurvivesResize(t *testing.T) {
+	a := chatFollowApp(t)
+	addTurn(a, "t1", 1, "approved", "first", numbered("ans line", 20))
+	addTurn(a, "t2", 2, "approved", "q2", numbered("more", 20))
+	_, rows, _, _ := chatRows(a.state, a.chatIn())
+	blank := -1
+	for i, r := range rows {
+		if r.Item == "t2/blank" {
+			blank = i
+		}
+	}
+	if blank < 0 {
+		t.Fatal("no blank row for turn t2")
+	}
+	chatScrollTo(a, blank)
+	want := window(a)
+	if want[0] != "" || want[1] != "› q2" {
+		t.Fatalf("first rows shown are %q, want the blank row then the prompt", want[:2])
+	}
+	for _, w := range []int{100, 80} {
+		a.update(tea.WindowSizeMsg{Width: w, Height: 14})
+		if l := a.layoutChat(); l.first != blank || l.bottom {
+			t.Fatalf("at width %d the first row is %d (bottom %t), want the blank row %d", w, l.first, l.bottom, blank)
+		}
+		if got := window(a)[:2]; got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("at width %d the first rows shown are %q, want %q", w, got, want[:2])
+		}
 	}
 }
