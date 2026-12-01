@@ -369,6 +369,12 @@ func (r *Roster) FileWebExposed(p Preset) []string {
 	return r.webParticipants(p)
 }
 
+// HasWebParticipants returns true if any participant in the preset has web,
+// including MCP web.
+func (r *Roster) HasWebParticipants(p Preset) bool {
+	return len(r.webParticipants(p)) > 0
+}
+
 // deliberateEgressView maps a deliberate preset onto the author-and-reviewers
 // shape the egress rules are written for (v8 section 3): the integrator is
 // the author, and every other participant that takes part, proposer or

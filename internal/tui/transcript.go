@@ -253,8 +253,8 @@ func attachmentContentLines(s State, turnID string, in transcriptInput, width in
 			hashPrefix = hashPrefix[:7]
 		}
 		hashPrefix = safeLine(hashPrefix)
-		header := fmt.Sprintf("  %s (%s, %s)", safeLine(att.Path), formatAttachmentSize(att.ByteLen), hashPrefix)
-		lines = append(lines, header)
+		header := fmt.Sprintf("%s (%s, %s)", safeLine(att.Path), formatAttachmentSize(att.ByteLen), hashPrefix)
+		lines = append(lines, SafeTextWithPrefix(header, width)...)
 		content := in.content.Get(att.Ref)
 		switch {
 		case !content.Ready:

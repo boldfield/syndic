@@ -485,6 +485,9 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		if journalMode == config.ModeDeliberate {
 			journalMode = modeReview
 		}
+		// WebFileAllowed is true when the turn was submitted with both
+		// attachments and web exposure for a participant.
+		webFileAllowed := len(attachments) > 0 && e.roster.HasWebParticipants(eff.Preset)
 		turnID, err = tx.CreateEngineTurn(journal.TurnParams{
 			ConversationID:    convID,
 			ContextHash:       ctxHash,
@@ -502,6 +505,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			BudgetJSON:        budgetJSON,
 			MaxRoundsInEffect: &maxRounds,
 			MaxRoundsCeiling:  &ceiling,
+			WebFileAllowed:    webFileAllowed,
 		})
 		if err != nil {
 			return err
