@@ -311,6 +311,9 @@ type Engine struct {
 
 	// mcpOff is the MCP tools the latest listing did not offer. Owned by mu.
 	mcpOff []wire.MCPOff
+	// mcpListings is each server's identity and pin states as the start
+	// listing read them. Owned by mu.
+	mcpListings map[string]mcpServerListing
 }
 
 // New returns an Engine. It does not read the roster or touch the journal;
@@ -610,10 +613,11 @@ func (e *Engine) Start() error {
 	// confirmed gone closes the gate before any listing starts a server.
 	e.recoverMCPInstances(context.Background(), roster, execSt)
 	mcpCtx, mcpCancel := e.mcpContext()
-	mcpRecord, mcpOff := e.mcpStartRecord(mcpCtx, roster, path)
+	mcpRecord, mcpOff, mcpListings := e.mcpStartRecord(mcpCtx, roster, path)
 	mcpCancel()
 	e.mu.Lock()
 	e.mcpOff = mcpOff
+	e.mcpListings = mcpListings
 
 	startedAt := e.clock.Now().UTC()
 	execSandbox := manifest.NewSandbox(roster, execSt.backend)

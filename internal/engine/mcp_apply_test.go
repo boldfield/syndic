@@ -703,3 +703,28 @@ func TestApplyConcurrentRequestsDispatchEachEffectOnce(t *testing.T) {
 	}
 	wantStates(t, effectSet(t, h, turn), journal.EffectSetApplied, journal.EffectDone, journal.EffectDone)
 }
+
+func TestApplyReplyCarriesEffectContentInlineOrByReference(t *testing.T) {
+	big := strings.Repeat("x", wire.MaxInlineBytes+1)
+	c := mcpCallHarness{reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+		return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: big}}
+	}}
+	h, _, turn := effectApprovedTurn(t, c, `{"q":"a"}`)
+	reply, err := h.Engine.Apply(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Effects) != 1 {
+		t.Fatalf("effects: %+v", reply.Effects)
+	}
+	e := reply.Effects[0]
+	if e.Arguments == nil || e.Arguments.Text != `{"q":"a"}` || e.Arguments.Ref != "" {
+		t.Fatalf("small arguments are inline: %+v", e.Arguments)
+	}
+	if e.Result == nil || e.Result.Text != "" || e.Result.Ref != wire.ContentRef(e.Result.SHA256) || e.Result.ByteLen <= wire.MaxInlineBytes {
+		t.Fatalf("a large result is a reference: %+v", e.Result)
+	}
+	if e.Definition == nil || e.Definition.SHA256 != e.Pin {
+		t.Fatalf("the approved definition is carried under its pin: %+v", e.Definition)
+	}
+}

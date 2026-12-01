@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/verdict"
@@ -294,6 +295,22 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 		reply.ChangeSet = changeSetRecord(cs)
 	case !errors.Is(err, journal.ErrNoChangeSet):
 		return nil, fmt.Errorf("turn %s change set: %w", turnID, err)
+	}
+
+	err = store.Tx(func(tx *journal.Tx) error {
+		set, err := tx.EffectSet(turnID)
+		if errors.Is(err, journal.ErrNoEffectSet) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		reply.EffectsState = set.State()
+		reply.Effects, err = engine.EffectRecords(tx, set)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("turn %s effect set: %w", turnID, err)
 	}
 
 	// Set deadlines if available

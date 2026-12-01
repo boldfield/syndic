@@ -161,7 +161,10 @@ func (tx *Tx) RecordMCPOutcome(callID, state string, body []byte, cause string) 
 	}
 	var shaArg *string
 	var lenArg *int64
-	payload := map[string]any{"call_id": callID}
+	payload := map[string]any{
+		"call_id": callID, "server": call.Server, "tool": call.Tool,
+		"referee_decision": call.RefereeDecision, "state": state,
+	}
 	if state == MCPStateAbandoned {
 		payload["cause"] = cause
 	} else {

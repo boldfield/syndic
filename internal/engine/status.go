@@ -77,6 +77,7 @@ func (e *Engine) Status() (wire.StatusReply, error) {
 	}
 	reply.Deliberate = deliberate
 	reply.Exec = e.execStatus()
+	reply.MCPServers = e.mcpServerStatuses()
 
 	names := make([]string, 0, len(poolNames))
 	for name := range poolNames {
