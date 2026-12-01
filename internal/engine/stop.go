@@ -55,6 +55,9 @@ func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Unlock()
 
 	err := e.doStop(ctx)
+	if e.mcp.Stop != nil {
+		e.mcp.Stop(ctx)
+	}
 
 	e.mu.Lock()
 	r.err = err

@@ -76,6 +76,14 @@ type MCPOptions struct {
 	// shared with or resumed for another owner. A nil Call leaves every call
 	// a tool error that sends nothing.
 	Call func(ctx context.Context, req MCPCallRequest) mcp.CallReply
+	// Open, when set, chooses what the call will be served by, starting it
+	// if need be, after the referee has allowed the call and before it is
+	// journaled, so the instance's start precedes the call's record (v9
+	// delta, section 6, "Instances"). It sends nothing. An error is why the
+	// call is not sent: the call is journaled, and its outcome is a tool
+	// error naming the error, with nothing sent. A serving with no Send
+	// leaves the call to Call.
+	Open func(ctx context.Context, req MCPCallRequest) (MCPServing, error)
 	// Preflight stands in for the pre-send checks (v9 delta, section 4,
 	// step 2), which are another task's. It returns nil to let the call
 	// proceed to the referee, or the refusal. A nil Preflight runs no
@@ -102,6 +110,28 @@ type MCPOptions struct {
 	// remote session held for the turn ends (v9 delta, section 9). It runs
 	// off the engine's lock and must not block the engine.
 	EndTurn func(turnID string)
+
+	// Stop, when set, is called once when the engine has stopped: every
+	// local server instance still held ends through the termination
+	// sequence, and no process outlives the stop (v9 delta, section 6,
+	// "Termination"). Each end is bounded by the termination sequence's own
+	// timeouts; the context is not consulted.
+	Stop func(ctx context.Context)
+}
+
+// MCPServing is what Open chose to serve one call: for a local server, one
+// instance, held for the call alone until Send or Release.
+type MCPServing struct {
+	// View is the workspace view the instance was started on, for a server
+	// with workspace = "scratch"; it is recorded with the call (v9 delta,
+	// section 6, "The workspace copy"). Nil for any other server.
+	View *mcp.WorkspaceView
+	// Send sends the call on the chosen instance, as Call does, compares
+	// nothing again, and releases the instance.
+	Send func(ctx context.Context) mcp.CallReply
+	// Release gives up the instance without sending; after Send it does
+	// nothing.
+	Release func()
 }
 
 // mcpOffered is one tool that is offered for a turn.

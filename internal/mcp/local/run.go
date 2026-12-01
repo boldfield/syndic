@@ -104,6 +104,10 @@ type RunOptions struct {
 	// BeforeStart journals the file-holding marks before a process starts
 	// with a workspace copy (mcp.Instances.BeforeStart).
 	BeforeStart func(req mcp.InstanceRequest) error
+	// RunTurnSelfTest runs the server self-test before the first local
+	// instance of a turn; nil is sandbox.RunServersBeforeTurn. Tests
+	// replace it.
+	RunTurnSelfTest func(ctx context.Context, b sandbox.Backend, cfg sandbox.ServerSelfTestConfig) sandbox.SelfTestResult
 }
 
 // NewRun assembles a run's local servers: it selects the backend, checks
@@ -190,6 +194,26 @@ func NewRun(ctx context.Context, o RunOptions) (*Lister, error) {
 			off = OffSelfTest + ":" + strings.Join(names, ",")
 		}
 	}
+	var turnTest func(ctx context.Context) string
+	if off == "" && !none {
+		cfg := o.SelfTest
+		cfg.Path, cfg.System, cfg.NetworkList, cfg.Sequence, cfg.Gate = ex.Path, system, networkList, seq, o.Gate
+		run := o.RunTurnSelfTest
+		if run == nil {
+			run = sandbox.RunServersBeforeTurn
+		}
+		turnTest = func(ctx context.Context) string {
+			res := run(ctx, backend, sandbox.ServerSelfTestConfig{SelfTestConfig: cfg})
+			if res.Passed() {
+				return ""
+			}
+			var names []string
+			for _, c := range res.Failed() {
+				names = append(names, string(c.Check))
+			}
+			return OffSelfTest + ":" + strings.Join(names, ",")
+		}
+	}
 	stderrLimit := 0
 	if o.Roster.MCP != nil && o.Roster.MCP.MaxStderrBytes != nil {
 		stderrLimit = *o.Roster.MCP.MaxStderrBytes
@@ -207,17 +231,18 @@ func NewRun(ctx context.Context, o RunOptions) (*Lister, error) {
 		notice = func(line string) { log.Print(line) }
 	}
 	return NewLister(RunConfig{
-		Launcher:    launcher,
-		Backend:     backend,
-		Sequence:    seq,
-		Gate:        o.Gate,
-		Journal:     o.Journal,
-		StderrLimit: stderrLimit,
-		Notice:      notice,
-		BeforeStart: o.BeforeStart,
-		StateRoot:   filepath.Join(o.StateDir, StateSubdir),
-		TempRoot:    o.TempRoot,
-		Off:         func() string { return off },
+		Launcher:     launcher,
+		Backend:      backend,
+		Sequence:     seq,
+		Gate:         o.Gate,
+		Journal:      o.Journal,
+		StderrLimit:  stderrLimit,
+		Notice:       notice,
+		BeforeStart:  o.BeforeStart,
+		StateRoot:    filepath.Join(o.StateDir, StateSubdir),
+		TempRoot:     o.TempRoot,
+		Off:          func() string { return off },
+		TurnSelfTest: turnTest,
 	}), nil
 }
 
