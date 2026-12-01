@@ -216,36 +216,79 @@ func TestRefereeRequestSentAfterReleaseOfOneOfTwoHolds(t *testing.T) {
 	}
 }
 
-// Holds whose request is still in flight, or that apply to no pool of the
-// caller, do not count; a hold on several pools counts once in each.
-func TestRefereeHeldCapacityCountsOnlyThePoolsSettledHolds(t *testing.T) {
-	roster := heldPoolRoster() + "\n[pools.other]\nconcurrency = 1\n"
-	h := enginetest.New(t, roster, map[string][]fake.Step{})
-	e := h.Engine
-	held := func(pool string) bool { return e.PoolHeld(pool) }
+// injectedHold is a hold put into the engine's memory before a referee request.
+type injectedHold struct {
+	pools   []string
+	calling bool
+}
 
-	e.AddHold("h-flight-1", []string{"default"}, true)
-	e.AddHold("h-flight-2", []string{"default"}, true)
-	if held("default") {
-		t.Fatal("two holds whose request is in flight must not count")
+// A referee request of a pool of two slots, with holds of other shapes in
+// place: only the holds whose request has returned and that apply to the
+// caller's pool count, a hold of several pools once in each. The request is
+// sent and allowed, or refused for held capacity with nothing sent.
+func TestRefereeHeldCapacityCountsOnlyThePoolsSettledHolds(t *testing.T) {
+	cases := []struct {
+		name  string
+		holds []injectedHold
+		sent  bool
+	}{
+		{"two in flight", []injectedHold{{[]string{"default"}, true}, {[]string{"default"}, true}}, true},
+		{"one in flight and one settled", []injectedHold{{[]string{"default"}, true}, {[]string{"default"}, false}}, true},
+		{"two in flight and two on another pool", []injectedHold{{[]string{"default"}, true}, {[]string{"default"}, true}, {[]string{"other"}, false}, {[]string{"other"}, false}}, true},
+		{"one settled and one on another pool", []injectedHold{{[]string{"default"}, false}, {[]string{"other"}, false}}, true},
+		{"one settled on two pools", []injectedHold{{[]string{"default", "other"}, false}}, true},
+		{"two settled, one on two pools", []injectedHold{{[]string{"default", "other"}, false}, {[]string{"default"}, false}}, false},
+		{"two settled with one in flight", []injectedHold{{[]string{"default"}, false}, {[]string{"default"}, false}, {[]string{"default"}, true}}, false},
 	}
-	e.AddHold("h-other", []string{"other"}, false)
-	if held("default") {
-		t.Fatal("a hold on another pool must not count")
-	}
-	if !held("other") {
-		t.Fatal("the other pool's own hold fills its one slot")
-	}
-	e.AddHold("h-both", []string{"default", "other"}, false)
-	if held("default") {
-		t.Fatal("one settled hold of two must not fill the pool")
-	}
-	e.AddHold("h-second", []string{"default"}, false)
-	if !held("default") {
-		t.Fatal("two settled holds, one of them on two pools, must fill a pool of two")
-	}
-	if !held("other") {
-		t.Fatal("the shared hold counts in the other pool as well")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				h    *enginetest.Harness
+				once sync.Once
+				mu   sync.Mutex
+				out  *engine.RefereeOutcome
+			)
+			hook := func(turnID, attemptID, _ string) {
+				once.Do(func() {
+					for i, k := range tc.holds {
+						h.Engine.AddHold(fmt.Sprintf("injected-%d", i), k.pools, k.calling)
+					}
+					c := webCall{tools.NameWebFetch, "https://example.com/x"}
+					r := &refereeRun{h: h}
+					id := r.journalWeb(t, attemptID, 20, c)
+					o, err := h.Engine.DispatchReferee(turnID, "author", id, c.name, c.target)
+					if err != nil {
+						t.Error(err)
+					}
+					mu.Lock()
+					out = &o
+					mu.Unlock()
+				})
+			}
+			script := []fake.Step{toolStepWith(call("c1", tools.NameReadFile, `{"path":"a.txt"}`)), allowReply(), enginetest.Reply("final answer")}
+			opts := append(refereeOpts(), enginetest.WithBeforeToolEffect(hook))
+			roster := heldPoolRoster() + "\n[pools.other]\nconcurrency = 1\n"
+			h = enginetest.New(t, roster, map[string][]fake.Step{"author": script}, opts...)
+			reply, err := h.Engine.Submit(toolReq("s1", "web", workspaceDir(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the decision", func() bool { mu.Lock(); defer mu.Unlock(); return out != nil })
+			evs := refereeEvents(t, h)
+			if len(evs) != 1 {
+				t.Fatalf("%d decision events, want 1", len(evs))
+			}
+			n := len(refereeAttempts(t, h, reply.TurnID))
+			if tc.sent {
+				if !out.Allow || out.AttemptID == "" || n != 1 || evs[0]["verdict"] != "allow" {
+					t.Fatalf("outcome %+v, %d requests, decision %v: the request must be sent and allowed", *out, n, evs[0])
+				}
+				return
+			}
+			if out.Allow || out.Cause != "pool_held" || out.AttemptID != "" || n != 0 || evs[0]["verdict"] != "deny" || evs[0]["cause"] != "pool_held" {
+				t.Fatalf("outcome %+v, %d requests, decision %v: want a deny for held capacity, nothing sent", *out, n, evs[0])
+			}
+		})
 	}
 }
 
