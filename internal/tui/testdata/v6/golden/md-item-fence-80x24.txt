@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation: new (created at the first submit) · workspace /ws/alpha
+
+› q
+✓ approved by alpha against abcdef123456
+  • an item with code:
+
+    [go]
+      [36mx := 1[0m
+
+  • the next item
+
+
+
+
+
+
+
+
+
+
+
+┃
+review · idle                                ctrl+o: reviews  tab: switch  /help
