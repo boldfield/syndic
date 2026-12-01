@@ -102,7 +102,7 @@ func v6aSubmitAttachments(t *testing.T, s *suite, c *client.Client, submissionID
 func TestV6Attachments_InvalidPathsForms(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
-		t.Skip("forms already tested at unit level")
+		gap(t, "forms already tested at unit level")
 	}
 	s, c := v6aDialSuite(t)
 	ws := v6aMkTempWS(t)
