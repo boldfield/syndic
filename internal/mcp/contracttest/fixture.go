@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +40,10 @@ const (
 // protocolRevision is the revision the fixture speaks: the legacy one, which
 // answers nothing to server/discover but a method-not-found error.
 const protocolRevision = "2025-11-25"
+
+// storedFile is where store keeps its value, relative to the working
+// directory, which is the instance's state directory.
+const storedFile = "stored"
 
 // toolNames lists the fixture's tools in the order it lists them.
 var toolNames = []string{"echo", "read_path", "write_path", "connect", "print_env", "store", "fetch", "sleep", "stderr", "detach"}
@@ -170,12 +173,15 @@ func (f *fixture) runTool(p callParams) string {
 		sort.Strings(env)
 		return strings.Join(env, "\n")
 	case "store":
-		if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "stored"), []byte(a["value"]), 0o600); err != nil {
+		// The state directory is the working directory under every backend;
+		// HOME names it by its host path, which the namespace backend does
+		// not mount.
+		if err := os.WriteFile(storedFile, []byte(a["value"]), 0o600); err != nil {
 			return denied(err)
 		}
 		return "ok"
 	case "fetch":
-		b, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "stored"))
+		b, err := os.ReadFile(storedFile)
 		if err != nil {
 			return denied(err)
 		}
