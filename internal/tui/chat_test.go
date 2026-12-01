@@ -454,3 +454,36 @@ func TestChatRoundSurvivesRecordBetweenReplayedEvents(t *testing.T) {
 		t.Errorf("round after a second revision = %d, want 2", got)
 	}
 }
+
+func TestChatShowsAdmittedAttachments(t *testing.T) {
+	a := chatApp(t)
+	addTurn(a, "t1", 1, "admitted", "test input", "output")
+	a.inputs["t1"] = "test input"
+	a.state = MergeTurn(a.state, "t1", &wire.TurnReply{
+		State:       "admitted",
+		Mode:        "review",
+		Preset:      "review",
+		Attachments: []wire.AttachmentRecord{{Path: "file.txt", SHA256: "abcdef1234567890", ByteLen: 1024}},
+	}, chatNow)
+	v := renderChat(a.state, a.chatIn())
+	if !strings.Contains(v, "attachment file.txt") {
+		t.Errorf("chat does not show attachment:\n%s", v)
+	}
+}
+
+func TestChatShowsWebFileIndicator(t *testing.T) {
+	a := chatApp(t)
+	a.state.Participants["author"] = ParticipantInfo{ID: "author", State: "idle", WebFile: true}
+	addTurn(a, "t1", 1, "admitted", "test input", "output")
+	a.inputs["t1"] = "test input"
+	a.state = MergeTurn(a.state, "t1", &wire.TurnReply{
+		State:       "admitted",
+		Mode:        "review",
+		Preset:      "review",
+		Attachments: []wire.AttachmentRecord{{Path: "file.txt", SHA256: "abcdef1234567890", ByteLen: 1024}},
+	}, chatNow)
+	v := renderChat(a.state, a.chatIn())
+	if !strings.Contains(v, "web + file content") {
+		t.Errorf("chat does not show web + file content indicator:\n%s", v)
+	}
+}

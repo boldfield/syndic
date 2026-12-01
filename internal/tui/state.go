@@ -104,12 +104,14 @@ type TurnInfo struct {
 	TerminalReason  *string
 	CandidateHash   *string
 	PhaseAtCancel   *string
-	Round           int                   // revisions started so far: the larger of eventRounds and recordRound
-	MaxRounds       int                   // the round limit the turn runs with; 0 when not known or the turn has no loop
-	InputRef        string                // content ref of what the user typed, once the record says
-	ContextFrom     string                // first earlier turn the turn's history included, once the record says
-	ChangeSet       *wire.ChangeSetRecord // the turn's frozen change set, once the record says
-	Budget          *wire.BudgetRecord    // the turn record's budget figures, once the record says
+	Round           int                     // revisions started so far: the larger of eventRounds and recordRound
+	MaxRounds       int                     // the round limit the turn runs with; 0 when not known or the turn has no loop
+	InputRef        string                  // content ref of what the user typed, once the record says
+	ContextFrom     string                  // first earlier turn the turn's history included, once the record says
+	ChangeSet       *wire.ChangeSetRecord   // the turn's frozen change set, once the record says
+	Budget          *wire.BudgetRecord      // the turn record's budget figures, once the record says
+	Attachments     []wire.AttachmentRecord // admitted attachment records, in ascending byte order of path
+	WebFileAllowed  bool                    // true when the turn was submitted with both file attachments and web exposure
 
 	// The two round sources each count from the turn's start, so Round takes
 	// the larger rather than adding them: a record fetched between replayed
@@ -934,6 +936,16 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 		if !ti.SubmittedAt.IsZero() {
 			deadline := ti.SubmittedAt.Add(ti.DeadlineDur)
 			ti.TurnDeadline = &deadline
+		}
+	}
+
+	if len(turn.Attachments) > 0 {
+		ti.Attachments = append([]wire.AttachmentRecord(nil), turn.Attachments...)
+		for _, p := range s.Participants {
+			if p.WebFile {
+				ti.WebFileAllowed = true
+				break
+			}
 		}
 	}
 
