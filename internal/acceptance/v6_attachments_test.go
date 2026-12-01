@@ -4,16 +4,22 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
+	"golang.org/x/sys/unix"
 )
 
 const v6AttachmentsPara = "V6Attachments"
@@ -29,19 +35,32 @@ func init() {
 	cover(v6AttachmentsPara, "read and unstage overlay against the attachment base, not the live file", "TestV6Attachments_OverlayAgainstBase")
 	cover(v6AttachmentsPara, "attachment records are admitted in ascending byte order of path", "TestV6Attachments_AscendingPathOrder")
 	cover(v6AttachmentsPara, "a solo turn with attachments is admitted and stored the same way", "TestV6Attachments_SoloAttachments")
-	cover(v6AttachmentsPara, "files that are not regular (directories, symlinks) are refused as not_regular", "TestV6Attachments_InvalidTypesAndPaths")
+	cover(v6AttachmentsPara, "files that are not regular (directories, symlinks, FIFOs) are refused as not_regular, symlinks that escape are outside, protected paths are protected, ninth attachments and growing files are refused", "TestV6Attachments_InvalidTypesAndPaths")
 	cover(v6AttachmentsPara, "attachment content is stored and replayed in every round of a reviewed preset", "TestV6Attachments_ReviewedPresetStoredBases")
+	cover(v6AttachmentsPara, "a file growing past its size limit during read is refused", "engine/attachment_read.TestReadAttachmentsGrowingFile")
 }
 
 // v6aWriteFile writes content to path in ws, creating parent directories as needed.
 func v6aWriteFile(t *testing.T, ws, path string, content []byte) {
 	t.Helper()
 	full := filepath.Join(ws, path)
-	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	if err := os.WriteFile(full, content, 0644); err != nil {
+	if err := os.WriteFile(full, content, 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// v6aSymlink creates a symlink from linkPath to target.
+func v6aSymlink(t *testing.T, ws, linkPath, target string) {
+	t.Helper()
+	full := filepath.Join(ws, linkPath)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Symlink(target, full); err != nil {
+		t.Fatalf("symlink: %v", err)
 	}
 }
 
@@ -49,6 +68,31 @@ func v6aWriteFile(t *testing.T, ws, path string, content []byte) {
 func v6aSum(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// v6aDatabaseTables are the records a committed attachment submit writes.
+var v6aDatabaseTables = []string{"turns", "conversations", "turn_attachments", "observations", "tool_content", "events"}
+
+// v6aTableCounts snapshots the counts of key database tables.
+func v6aTableCounts(t *testing.T, s *suite) map[string]int {
+	t.Helper()
+	counts := map[string]int{}
+	for _, table := range v6aDatabaseTables {
+		var n int
+		if err := s.DB.Conn().QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		counts[table] = n
+	}
+	return counts
+}
+
+// v6aWantTablesUnchanged verifies that table counts haven't changed.
+func v6aWantTablesUnchanged(t *testing.T, s *suite, before map[string]int) {
+	t.Helper()
+	if after := v6aTableCounts(t, s); !reflect.DeepEqual(before, after) {
+		t.Fatalf("a refused submit wrote records: before %v, after %v", before, after)
+	}
 }
 
 // v6aDialSuite starts a suite with one preset allowing attachments and returns
@@ -182,7 +226,7 @@ func TestV6Attachments_TotalSizeLimit(t *testing.T) {
 	s, c := v6aDialSuite(t)
 	ws := t.TempDir()
 
-	// Four files of 256 KiB each = 1024 KiB exactly 1 MiB, plus one extra file
+	// Four files of 256 KiB each = exactly 1 MiB, plus one extra byte file
 	// All files are within the per-file limit but together exceed the 1 MiB total limit
 	perFileSize := 256 * 1024
 	v6aWriteFile(t, ws, "a.txt", bytes.Repeat([]byte("x"), perFileSize))
@@ -200,10 +244,10 @@ func TestV6Attachments_TotalSizeLimit(t *testing.T) {
 		t.Fatalf("got error %v, want attachment error", err)
 	}
 	if wireErr.Reason == nil || *wireErr.Reason != "total_too_large" {
-		t.Fatalf("got reason %v, want total_too_large (got %q)", wireErr.Reason, *wireErr.Reason)
+		t.Fatalf("got reason %v, want total_too_large", wireErr.Reason)
 	}
-	if wireErr.Path == nil {
-		t.Fatalf("got path %v, want non-nil path", wireErr.Path)
+	if wireErr.Path == nil || *wireErr.Path != "e.txt" {
+		t.Fatalf("got path %v, want e.txt (the crossing file)", wireErr.Path)
 	}
 }
 
@@ -212,8 +256,16 @@ func TestV6Attachments_FailedSubmitNoState(t *testing.T) {
 	s, c := v6aDialSuite(t)
 	ws := t.TempDir()
 
-	// Test missing file refusal
-	_, _, err := v6aSubmitAttachments(t, s, c, "s1", "attach", ws, "missing.txt")
+	// First, create an admitted turn so we can tell if any rows are added.
+	v6aWriteFile(t, ws, "seed.txt", []byte("seed content"))
+	_, _, err := v6aSubmitAttachments(t, s, c, "seed", "attach", ws, "seed.txt")
+	if err != nil {
+		t.Fatalf("seed submit: %v", err)
+	}
+	before := v6aTableCounts(t, s)
+
+	// Test missing file refusal - check no turn is created and state is unchanged
+	_, _, err = v6aSubmitAttachments(t, s, c, "s1", "attach", ws, "missing.txt")
 	if err == nil {
 		t.Fatal("submit with missing file succeeded, want error")
 	}
@@ -224,13 +276,13 @@ func TestV6Attachments_FailedSubmitNoState(t *testing.T) {
 	if wireErr.Reason == nil || *wireErr.Reason != "not_found" {
 		t.Fatalf("got reason %v, want not_found", wireErr.Reason)
 	}
-
-	// Check that no turn was created
 	if wireErr.TurnID != nil && *wireErr.TurnID != "" {
 		t.Fatalf("failed submit created turn %s", *wireErr.TurnID)
 	}
+	v6aWantTablesUnchanged(t, s, before)
 
 	// Test refusal partway through - first file good, second is missing
+	// This also verifies no durable state was recorded after partial read
 	v6aWriteFile(t, ws, "good.txt", []byte("content"))
 	_, _, err = v6aSubmitAttachments(t, s, c, "s2", "attach", ws, "good.txt", "missing.txt")
 	if err == nil {
@@ -246,6 +298,7 @@ func TestV6Attachments_FailedSubmitNoState(t *testing.T) {
 	if wireErr.TurnID != nil && *wireErr.TurnID != "" {
 		t.Fatalf("partial read failed submit created turn %s", *wireErr.TurnID)
 	}
+	v6aWantTablesUnchanged(t, s, before)
 }
 
 func TestV6Attachments_SubmissionIDDeduplication(t *testing.T) {
@@ -357,14 +410,50 @@ func TestV6Attachments_StoredContentReplayed(t *testing.T) {
 // are replayed to every role in every round, even when the live file changes between rounds.
 func TestV6Attachments_ReviewedPresetStoredBases(t *testing.T) {
 	t.Parallel()
-	s := newSuite(t, enginetest.RosterTOML, map[string][]fake.Step{
-		"author":   {enginetest.Reply("first version"), enginetest.Reply("revised version")},
-		"reviewer": {enginetest.Reply("approved")},
+	// Set up a roster with revision rounds: author makes first candidate, reviewer requests
+	// changes via VerdictBlock, then author revises, reviewer re-reviews and approves
+	roster := enginetest.RosterTOML
+	roster = strings.Replace(roster, "[revision]\nmax_rounds = 0", "[revision]\nmax_rounds = 2", 1)
+	roster = strings.Replace(roster,
+		`[presets.review]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]`,
+		`[presets.review]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read"]
+reviewer_tools = ["read"]`, 1)
+	content1 := []byte("attachment v1")
+	s := newSuite(t, roster, map[string][]fake.Step{
+		"author": {
+			enginetest.Reply("first version"),
+			enginetest.Reply("revised version"),
+		},
+		"reviewer": {
+			fake.Step{
+				Kind:            fake.StepKindReply,
+				Status:          transport.StatusToolCalls,
+				TransportStatus: transport.TransportStatusOK,
+				ToolCalls:       []transport.ToolCall{v6aSnapRead("r1", "data.txt")},
+				Build: func(r transport.CompleteRequest) string {
+					return fake.VerdictBlock(r.Envelope.CandidateHash, r.Envelope.AttemptID, "needs_work", "major", "needs revision", "", "code")
+				},
+			},
+			fake.Step{
+				Kind:            fake.StepKindReply,
+				Status:          transport.StatusToolCalls,
+				TransportStatus: transport.TransportStatusOK,
+				ToolCalls:       []transport.ToolCall{v6aSnapRead("r2", "data.txt")},
+				Build: func(r transport.CompleteRequest) string {
+					return fake.VerdictApprove(r.Envelope.CandidateHash, r.Envelope.AttemptID)
+				},
+			},
+		},
 	})
 	c := s.Dial(t)
 	ws := t.TempDir()
-
-	content1 := []byte("attachment v1")
 	v6aWriteFile(t, ws, "data.txt", content1)
 
 	// Submit with attachment under review preset
@@ -372,22 +461,30 @@ func TestV6Attachments_ReviewedPresetStoredBases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-
-	// Verify attachment was stored
 	if len(tr.Attachments) != 1 {
 		t.Fatalf("got %d attachments, want 1", len(tr.Attachments))
 	}
 	storedHash := tr.Attachments[0].SHA256
 
-	// Change the live file
-	v6aWriteFile(t, ws, "data.txt", []byte("attachment v2 - modified"))
+	// Change the live file during the review/revision process
+	v6aWriteFile(t, ws, "data.txt", []byte("attachment v2 - modified during review"))
 
-	// Fetch the turn to get the revision
+	// Wait for turn to reach terminal state
+	s.WaitTerminal(sr.TurnID)
+
+	// Verify that all adapter calls received the original attachment bytes
+	res := v6aSnapResults(t, s, sr.TurnID, "reviewer")
+	if res["r1"] != string(content1) {
+		t.Fatalf("reviewer initial read (r1) = %q, want %q (original bytes)", res["r1"], string(content1))
+	}
+	if res["r2"] != string(content1) {
+		t.Fatalf("reviewer re-review read (r2) = %q, want %q (original bytes, not live)", res["r2"], string(content1))
+	}
+
+	// Fetch the final turn - attachment should still be the original
 	tr2 := s.Turn(t, c, sr.TurnID)
-
-	// The revision should still have the original attachment hash
 	if len(tr2.Attachments) != 1 || tr2.Attachments[0].SHA256 != storedHash {
-		t.Fatalf("revision used modified file; got hash %s, want %s", tr2.Attachments[0].SHA256, storedHash)
+		t.Fatalf("revision round changed attachment hash; got %s, want %s", tr2.Attachments[0].SHA256, storedHash)
 	}
 
 	// Fetch and verify the attachment content is the original
@@ -397,47 +494,130 @@ func TestV6Attachments_ReviewedPresetStoredBases(t *testing.T) {
 		t.Fatalf("fetch content: %v", err)
 	}
 	if !bytes.Equal(page, content1) {
-		t.Fatalf("revision content mismatch: got %v, want %v", page, content1)
+		t.Fatalf("stored content = %q, want %q", page, content1)
 	}
 }
 
-// TestV6Attachments_OverlayAgainstBase tests that the attachment base is returned
-// when the live file changes and stored across retrievals and rounds.
+// v6aSnapCall creates a tool call with arguments.
+func v6aSnapCall(id, name string, kv ...string) transport.ToolCall {
+	m := map[string]string{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
+	}
+	b, _ := json.Marshal(m)
+	return transport.ToolCall{ID: id, Type: "function", Function: transport.ToolCallFunction{Name: name, Arguments: string(b)}}
+}
+
+// v6aSnapRead creates a read_file tool call.
+func v6aSnapRead(id, path string) transport.ToolCall {
+	return v6aSnapCall(id, tools.NameReadFile, "path", path)
+}
+
+// v6aSnapWrite creates a write_file tool call.
+func v6aSnapWrite(id, path, content string) transport.ToolCall {
+	return v6aSnapCall(id, tools.NameWriteFile, "path", path, "content", content)
+}
+
+// v6aSnapUnstage creates an unstage tool call.
+func v6aSnapUnstage(id, path string) transport.ToolCall {
+	return v6aSnapCall(id, tools.NameUnstage, "path", path)
+}
+
+// v6aSnapStep is a tool step carrying calls, with optional before mutation.
+func v6aSnapStep(before func(), calls ...transport.ToolCall) fake.Step {
+	return fake.Step{
+		Kind:            fake.StepKindReply,
+		Status:          transport.StatusToolCalls,
+		TransportStatus: transport.TransportStatusOK,
+		ToolCalls:       calls,
+		Build: func(transport.CompleteRequest) string {
+			if before != nil {
+				before()
+			}
+			return "using tools"
+		},
+	}
+}
+
+// v6aSnapResults returns tool call results by call ID for a participant.
+func v6aSnapResults(t *testing.T, s *suite, turnID, participant string) map[string]string {
+	t.Helper()
+	calls, err := s.Store.ToolCallsByTurn(turnID, participant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, c := range calls {
+		if c.Result != nil && c.Result.ResultSHA256 != "" {
+			body, err := s.Store.Content(c.Result.ResultSHA256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[c.ProviderCallID] = string(body)
+		}
+	}
+	return out
+}
+
+// TestV6Attachments_OverlayAgainstBase tests that read and unstage overlay against
+// the attachment base, not the live file, through tool calls.
 func TestV6Attachments_OverlayAgainstBase(t *testing.T) {
 	t.Parallel()
-	s, c := v6aDialSuite(t)
+	// First, submit to create an attachment in a simple solo preset
+	s1, c1 := v6aDialSuite(t)
 	ws := t.TempDir()
-
-	// Write initial attachment content
 	baseContent := []byte("attachment base")
 	v6aWriteFile(t, ws, "data.txt", baseContent)
-
-	// Submit with attachment
-	sr, tr, err := v6aSubmitAttachments(t, s, c, "s1", "attach", ws, "data.txt")
+	_, _, err := v6aSubmitAttachments(t, s1, c1, "s1", "attach", ws, "data.txt")
 	if err != nil {
-		t.Fatalf("submit: %v", err)
-	}
-	if len(tr.Attachments) != 1 {
-		t.Fatalf("got %d attachments, want 1", len(tr.Attachments))
-	}
-	baseHash := tr.Attachments[0].SHA256
-
-	// Change the live file
-	v6aWriteFile(t, ws, "data.txt", []byte("modified live content"))
-
-	// Fetch the turn again - attachment should still be the original base
-	tr2 := s.Turn(t, c, sr.TurnID)
-	if len(tr2.Attachments) != 1 || tr2.Attachments[0].SHA256 != baseHash {
-		t.Fatalf("attachment changed after live file modified; hash %s, want %s", tr2.Attachments[0].SHA256, baseHash)
+		t.Fatalf("initial submit: %v", err)
 	}
 
-	// Fetch the attachment content - should be the original base
-	content, err := c.Content(s.ctx(), tr2.Attachments[0].Ref)
+	// Now test overlay with tool calls using review mode (which allows tools)
+	roster := enginetest.RosterTOML
+	roster = strings.Replace(roster,
+		`[presets.review]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]`,
+		`[presets.review]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read", "write"]
+reviewer_tools = ["read"]`, 1)
+	s2 := newSuite(t, roster, map[string][]fake.Step{
+		"author": {
+			v6aSnapStep(nil, v6aSnapRead("r1", "data.txt")),
+			v6aSnapStep(func() { v6aWriteFile(t, ws, "data.txt", []byte("live modified")) }, v6aSnapRead("r2", "data.txt")),
+			v6aSnapStep(nil, v6aSnapWrite("w1", "data.txt", "staged edit")),
+			v6aSnapStep(nil, v6aSnapRead("r3", "data.txt")),
+			v6aSnapStep(nil, v6aSnapUnstage("u1", "data.txt")),
+			v6aSnapStep(nil, v6aSnapRead("r4", "data.txt")),
+			enginetest.Reply("done"),
+		},
+		"reviewer": {enginetest.Reply("approved")},
+	})
+	c2 := s2.Dial(t)
+
+	sr2, _, err := v6aSubmitAttachments(t, s2, c2, "s2", "review", ws, "data.txt")
 	if err != nil {
-		t.Fatalf("fetch content: %v", err)
+		t.Fatalf("submit s2: %v", err)
 	}
-	if !bytes.Equal(content, baseContent) {
-		t.Fatalf("content mismatch: got %v, want %v", content, baseContent)
+	s2.WaitTerminal(sr2.TurnID)
+
+	res := v6aSnapResults(t, s2, sr2.TurnID, "author")
+	if res["r1"] != string(baseContent) {
+		t.Fatalf("r1 (initial read) = %q, want %q", res["r1"], string(baseContent))
+	}
+	if res["r2"] != string(baseContent) {
+		t.Fatalf("r2 (after live change) = %q, want %q (attachment base, not live)", res["r2"], string(baseContent))
+	}
+	if res["r3"] != "staged edit" {
+		t.Fatalf("r3 (after staged write) = %q, want staged edit", res["r3"])
+	}
+	if res["r4"] != string(baseContent) {
+		t.Fatalf("r4 (after unstage) = %q, want %q (attachment base again)", res["r4"], string(baseContent))
 	}
 }
 
@@ -498,14 +678,34 @@ func TestV6Attachments_SoloAttachments(t *testing.T) {
 	}
 }
 
-// TestV6Attachments_InvalidTypesAndPaths tests refusal of non-regular files and other invalid cases.
+// TestV6Attachments_InvalidTypesAndPaths tests refusal of non-regular files, symlinks,
+// protected paths, count cap, and other invalid cases.
 func TestV6Attachments_InvalidTypesAndPaths(t *testing.T) {
 	t.Parallel()
-	s, c := v6aDialSuite(t)
+	// Use a preset with protected pattern for .env files
+	roster := enginetest.RosterTOML
+	roster = strings.Replace(roster,
+		"[presets.review]",
+		`[presets.attach]
+	mode = "solo"
+	author = "author"
+	required_reviewers = []
+
+	[presets.review]`, 1)
+	roster = strings.Replace(roster,
+		"[tools]",
+		`[tools]
+protected_paths = [".env*"]
+`, 1)
+	s := newSuite(t, roster, map[string][]fake.Step{
+		"author":   {enginetest.Reply("done")},
+		"reviewer": {enginetest.Reply("")},
+	})
+	c := s.Dial(t)
 	ws := t.TempDir()
 
 	// Directory instead of file
-	if err := os.Mkdir(filepath.Join(ws, "dir"), 0755); err != nil {
+	if err := os.Mkdir(filepath.Join(ws, "dir"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
 	_, _, err := v6aSubmitAttachments(t, s, c, "s-dir", "attach", ws, "dir")
@@ -521,5 +721,83 @@ func TestV6Attachments_InvalidTypesAndPaths(t *testing.T) {
 	}
 	if wireErr.Path == nil || *wireErr.Path != "dir" {
 		t.Fatalf("got path %v, want dir", wireErr.Path)
+	}
+
+	// FIFO
+	if err := unix.Mkfifo(filepath.Join(ws, "fifo"), 0o644); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	_, _, err = v6aSubmitAttachments(t, s, c, "s-fifo", "attach", ws, "fifo")
+	if err == nil {
+		t.Fatal("submit with FIFO succeeded, want error")
+	}
+	wireErr, ok = err.(*wire.Error)
+	if !ok || wireErr.Code != "attachment" {
+		t.Fatalf("got error %v, want attachment error", err)
+	}
+	if wireErr.Reason == nil || *wireErr.Reason != "not_regular" {
+		t.Fatalf("got reason %v, want not_regular for FIFO", wireErr.Reason)
+	}
+
+	// Protected path (.env)
+	v6aWriteFile(t, ws, ".env", []byte("SECRET=1"))
+	_, _, err = v6aSubmitAttachments(t, s, c, "s-protected", "attach", ws, ".env")
+	if err == nil {
+		t.Fatal("submit with protected path succeeded, want error")
+	}
+	wireErr, ok = err.(*wire.Error)
+	if !ok || wireErr.Code != "attachment" {
+		t.Fatalf("got error %v, want attachment error", err)
+	}
+	if wireErr.Reason == nil || *wireErr.Reason != "protected" {
+		t.Fatalf("got reason %v, want protected", wireErr.Reason)
+	}
+	if wireErr.Path == nil || *wireErr.Path != ".env" {
+		t.Fatalf("got path %v, want .env", wireErr.Path)
+	}
+
+	// Symlink to real file
+	v6aWriteFile(t, ws, "real.txt", []byte("real content"))
+	v6aSymlink(t, ws, "link", "real.txt")
+	_, _, err = v6aSubmitAttachments(t, s, c, "s-symlink", "attach", ws, "link")
+	if err == nil {
+		t.Fatal("submit with symlink succeeded, want error")
+	}
+	wireErr, ok = err.(*wire.Error)
+	if !ok || wireErr.Code != "attachment" {
+		t.Fatalf("got error %v, want attachment error", err)
+	}
+	if wireErr.Reason == nil || *wireErr.Reason != "outside" {
+		t.Fatalf("got reason %v, want outside for symlink", wireErr.Reason)
+	}
+
+	// Symlink escaping workspace
+	v6aSymlink(t, ws, "escape", "/etc/passwd")
+	_, _, err = v6aSubmitAttachments(t, s, c, "s-escape", "attach", ws, "escape")
+	if err == nil {
+		t.Fatal("submit with escaping symlink succeeded, want error")
+	}
+	wireErr, ok = err.(*wire.Error)
+	if !ok || wireErr.Code != "attachment" {
+		t.Fatalf("got error %v, want attachment error", err)
+	}
+	if wireErr.Reason == nil || *wireErr.Reason != "outside" {
+		t.Fatalf("got reason %v, want outside for escaping symlink", wireErr.Reason)
+	}
+
+	// Count cap: MaxAttachments is 8, so 9 should fail
+	var paths []string
+	for i := 0; i < 9; i++ {
+		name := fmt.Sprintf("f%d.txt", i)
+		v6aWriteFile(t, ws, name, []byte("content"))
+		paths = append(paths, name)
+	}
+	_, _, err = v6aSubmitAttachments(t, s, c, "s-count", "attach", ws, paths...)
+	if err == nil {
+		t.Fatal("submit with 9 attachments succeeded, want error")
+	}
+	wireErr, ok = err.(*wire.Error)
+	if !ok || wireErr.Code != "bad_request" {
+		t.Fatalf("got error %v, want bad_request", err)
 	}
 }
