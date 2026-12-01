@@ -758,6 +758,10 @@ type TurnReply struct {
 	// Attachments are the turn's admitted attachment records, in ascending
 	// byte order of path; absent for a turn with none.
 	Attachments []AttachmentRecord `json:"attachments,omitempty"`
+	// WebFileAllowed is the admission-time fact that web and file content
+	// were combined on the turn: it was admitted with attachments under a
+	// preset that gives a participant web (v6 delta section 4).
+	WebFileAllowed bool `json:"web_file_allowed,omitempty"`
 	// Round is the revision round of the newest candidate: 0 for the first.
 	Round int `json:"round,omitempty"`
 	// MaxRounds is the round limit the turn was submitted with; absent for a

@@ -16,6 +16,7 @@ import (
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -400,5 +401,52 @@ func TestTurnWithoutAttachmentsHasNone(t *testing.T) {
 	}
 	if len(turn.Attachments) != 0 {
 		t.Fatalf("attachments = %+v", turn.Attachments)
+	}
+}
+
+// The turn record states whether web and file content were combined, from the
+// admission: a web-only preset with an attachment records it, a reconnect
+// reads it again, and a later submit without attachments does not.
+func TestTurnRecordStatesWebFileCombination(t *testing.T) {
+	roster := strings.Replace(enginetest.RosterTOML, `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
+referee_model = "refmodel"`, 1) + `
+[presets.webonly]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["web"]
+allow_web_with_read = true
+`
+	h := enginetest.New(t, roster, map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), enginetest.Reply(authorText), enginetest.Reply(authorText)},
+	},
+		enginetest.WithToolCalls("author", transport.TriYes),
+		enginetest.WithModelToolCalls("local", "refmodel", transport.TriYes))
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"a.txt": "hello"})
+	submit := func(id, preset string, atts ...string) string {
+		t.Helper()
+		p := preset
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: id, Input: "what?", Workspace: dir, Attachments: atts, Preset: &p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitTerminal(t, h, reply.TurnID)
+		return reply.TurnID
+	}
+	webTurn := submit("s1", "webonly", "a.txt")
+	plainTurn := submit("s2", "solo", "a.txt")
+	bareTurn := submit("s3", "webonly")
+	for turn, want := range map[string]bool{webTurn: true, plainTurn: false, bareTurn: false} {
+		for range 2 { // and again on a new connection
+			got, err := s.dial().Turn(ctxT(t), turn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.WebFileAllowed != want {
+				t.Fatalf("turn %s web_file_allowed = %v, want %v", turn, got.WebFileAllowed, want)
+			}
+		}
 	}
 }

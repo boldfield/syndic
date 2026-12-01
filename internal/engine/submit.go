@@ -490,6 +490,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			ContextHash:       ctxHash,
 			FileTainted:       tainted,
 			Attachments:       attachments,
+			WebFileAllowed:    len(attachments) > 0 && e.roster.HasWebParticipants(eff.Preset),
 			RunID:             e.runID,
 			Mode:              journalMode,
 			Preset:            eff.PresetName,

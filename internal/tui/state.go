@@ -104,12 +104,14 @@ type TurnInfo struct {
 	TerminalReason  *string
 	CandidateHash   *string
 	PhaseAtCancel   *string
-	Round           int                   // revisions started so far: the larger of eventRounds and recordRound
-	MaxRounds       int                   // the round limit the turn runs with; 0 when not known or the turn has no loop
-	InputRef        string                // content ref of what the user typed, once the record says
-	ContextFrom     string                // first earlier turn the turn's history included, once the record says
-	ChangeSet       *wire.ChangeSetRecord // the turn's frozen change set, once the record says
-	Budget          *wire.BudgetRecord    // the turn record's budget figures, once the record says
+	Round           int                     // revisions started so far: the larger of eventRounds and recordRound
+	MaxRounds       int                     // the round limit the turn runs with; 0 when not known or the turn has no loop
+	InputRef        string                  // content ref of what the user typed, once the record says
+	ContextFrom     string                  // first earlier turn the turn's history included, once the record says
+	ChangeSet       *wire.ChangeSetRecord   // the turn's frozen change set, once the record says
+	Budget          *wire.BudgetRecord      // the turn record's budget figures, once the record says
+	Attachments     []wire.AttachmentRecord // the attachments the engine admitted, once the record says
+	WebFileAllowed  bool                    // the record states web and file content were combined
 
 	// The two round sources each count from the turn's start, so Round takes
 	// the larger rather than adding them: a record fetched between replayed
@@ -908,6 +910,14 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	}
 	if turn.InputRef != nil {
 		ti.InputRef = *turn.InputRef
+	}
+	// Both are fixed at admission, so a record that omits one never takes it
+	// away, and the two are updated independently.
+	if len(turn.Attachments) > 0 {
+		ti.Attachments = turn.Attachments
+	}
+	if turn.WebFileAllowed {
+		ti.WebFileAllowed = true
 	}
 	if turn.ContextFromTurn != nil {
 		ti.ContextFrom = *turn.ContextFromTurn
