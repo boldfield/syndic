@@ -432,15 +432,6 @@ func (e *Engine) Start() error {
 			return fmt.Errorf("recover pending attempts: %w", err)
 		}
 
-		existingHolds, err := tx.UnreleasedHolds()
-		if err != nil {
-			return fmt.Errorf("get existing holds: %w", err)
-		}
-		held := make(map[string]bool, len(existingHolds))
-		for _, h := range existingHolds {
-			held[h.AttemptID] = true
-		}
-
 		for _, attemptID := range pendingAttempts {
 			// A probe request a crash left pending may have been sent: it
 			// becomes unknown and holds its pool, so the restart never
@@ -448,7 +439,13 @@ func (e *Engine) Start() error {
 			if pa, isProbe, err := tx.GetProbeAttempt(attemptID); err != nil {
 				return fmt.Errorf("get probe attempt %s: %w", attemptID, err)
 			} else if isProbe {
-				if !held[attemptID] {
+				// A hold row, released or not, stands: a released hold was
+				// released on purpose and is never reopened.
+				hasHold, err := tx.HasHold(attemptID)
+				if err != nil {
+					return fmt.Errorf("check hold for probe attempt %s: %w", attemptID, err)
+				}
+				if !hasHold {
 					if err := tx.OpenHold(journal.Hold{
 						AttemptID:    attemptID,
 						Pool:         pa.Pool,
@@ -479,7 +476,11 @@ func (e *Engine) Start() error {
 				return fmt.Errorf("get run %s: %w", runID, err)
 			}
 
-			if !held[attemptID] {
+			hasHold, err := tx.HasHold(attemptID)
+			if err != nil {
+				return fmt.Errorf("check hold for attempt %s: %w", attemptID, err)
+			}
+			if !hasHold {
 				// Get the attempt to extract participant ID
 				attempt, err := tx.GetAttempt(attemptID)
 				if err != nil {

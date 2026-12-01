@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -307,7 +308,72 @@ func ReplyFunc(build func(req transport.CompleteRequest) string) fake.Step {
 	return step
 }
 
-// New writes rosterTOML to a temporary file, opens a temporary journal,
+// templateJournal holds the bytes of a journal with every migration applied.
+// Applying the migrations costs about two seconds per journal under -race,
+// which dominated the run time of the engine tests, so New starts each test
+// from a copy of this file instead; journal.Open then has nothing to apply.
+var templateJournal struct {
+	once  sync.Once
+	bytes []byte
+	err   error
+}
+
+// unsynced records whether UnsyncedJournals was called.
+var unsynced atomic.Bool
+
+// UnsyncedJournals makes OpenJournal open every later journal without a
+// per-commit sync (journal.OpenUnsynced). A test's journal is thrown away,
+// and the fsync of every commit makes tests that advance the fake clock by
+// minutes (one committed tick a second) take tens of seconds on a busy disk.
+// It is opt-in, from a test binary's TestMain, because the saving changes
+// timing: the acceptance suite's socket tests, for one, pace a flood of
+// events by the journal's writes and stay synced.
+func UnsyncedJournals() {
+	unsynced.Store(true)
+}
+
+// OpenJournal writes a migrated, empty journal to path, building the
+// template on first use, and opens it (unsynced after UnsyncedJournals). It
+// stands in for journal.Open on a new path in tests that do not exercise the
+// migrations.
+func OpenJournal(path string) (*journal.DB, error) {
+	templateJournal.once.Do(func() {
+		templateJournal.bytes, templateJournal.err = buildTemplateJournal()
+	})
+	if templateJournal.err != nil {
+		return nil, fmt.Errorf("build template journal: %w", templateJournal.err)
+	}
+	if err := os.WriteFile(path, templateJournal.bytes, 0o600); err != nil {
+		return nil, err
+	}
+	if unsynced.Load() {
+		return journal.OpenUnsynced(path)
+	}
+	return journal.Open(path)
+}
+
+// buildTemplateJournal migrates a journal in a scratch directory and returns
+// its file. Closing the journal checkpoints the write-ahead log into the
+// file, so the file alone is complete.
+func buildTemplateJournal() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "enginetest-journal-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "journal.db")
+	db, err := journal.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+
+// New writes rosterTOML to a temporary file, opens a temporary journal
+// (a copy of a migrated template),
 // seeds a usable probe record for every participant (except those passed to
 // SkipProbe), builds one fake adapter per participant from scripts, starts
 // the engine on a fake clock and subscribes to the hub from seq 0. Everything
@@ -346,7 +412,7 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 	if o.prev != nil {
 		db, store, h = o.prev.DB, o.prev.Store, o.prev.Hub
 	} else {
-		db, err = journal.Open(filepath.Join(dir, "journal.db"))
+		db, err = OpenJournal(filepath.Join(dir, "journal.db"))
 		if err != nil {
 			t.Fatalf("open journal: %v", err)
 		}

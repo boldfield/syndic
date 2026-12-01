@@ -203,6 +203,17 @@ func (tx *Tx) OpenHold(h Hold) error {
 	return nil
 }
 
+// HasHold reports whether the attempt has a hold row, released or not.
+func (tx *Tx) HasHold(attemptID string) (bool, error) {
+	var n int
+	if err := tx.tx.QueryRow(`
+		SELECT COUNT(*) FROM capacity_holds WHERE attempt_id = ?
+	`, attemptID).Scan(&n); err != nil {
+		return false, fmt.Errorf("check hold row: %w", err)
+	}
+	return n > 0, nil
+}
+
 // ReleaseHold releases a hold, recording how and reason.
 // It errors if the hold is already released or does not exist.
 // Valid values for how are: server_confirmed, late_result, operator, operator_timeout.
