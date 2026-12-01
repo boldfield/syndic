@@ -466,7 +466,9 @@ func (tx *Tx) transcriptItem(r transcriptRef) (TranscriptItem, error) {
 // ContentRange returns a byte range of content from a message, attempt output, or candidate.
 // ref is "msg:<id>", "attempt:<id>", "candidate:<id>", or a review content ref:
 // "commentary:<attempt id>", "evidence:<block id>", "remedy:<block id>", "record:<verdict id>",
-// or "content:<sha256>" for tool evidence in the content-addressed store.
+// "content:<sha256>" for tool evidence in the content-addressed store,
+// "text:<attempt id>" for the parsed reply text of an attempt (no such content when it has none),
+// or "frozen:<turn id>:<candidate hash>" for the newest candidate of the turn with that hash.
 // offset and limit are in raw bytes. limit is clamped to 262144.
 // total and sha256 describe the whole body, not the returned range.
 func (s *Store) ContentRange(ref string, offset, limit int64) (data []byte, total int64, sha256 string, err error) {
@@ -492,6 +494,7 @@ func (tx *Tx) ContentRange(ref string, offset, limit int64) ([]byte, int64, stri
 
 	kind, id, _ := strings.Cut(ref, ":")
 	var query string
+	args := []any{id}
 	switch kind {
 	case "msg":
 		query = `SELECT content FROM messages WHERE id = ?`
@@ -509,6 +512,15 @@ func (tx *Tx) ContentRange(ref string, offset, limit int64) ([]byte, int64, stri
 		query = `SELECT record FROM review_records WHERE verdict_id = ?`
 	case "content":
 		query = `SELECT body FROM tool_content WHERE sha256 = ?`
+	case "text":
+		query = `SELECT text FROM attempts WHERE id = ? AND text IS NOT NULL`
+	case "frozen":
+		turnID, hash, ok := strings.Cut(id, ":")
+		if !ok || turnID == "" || hash == "" {
+			return nil, 0, "", fmt.Errorf("malformed content ref %q: %w", ref, ErrNoSuchContent)
+		}
+		query = `SELECT content FROM candidates WHERE turn_id = ? AND content_hash = ? ORDER BY rowid DESC LIMIT 1`
+		args = []any{turnID, hash}
 	default:
 		return nil, 0, "", fmt.Errorf("unknown content ref %q: %w", ref, ErrNoSuchContent)
 	}
@@ -524,7 +536,7 @@ func (tx *Tx) ContentRange(ref string, offset, limit int64) ([]byte, int64, stri
 		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		err = tx.tx.QueryRow(query, id).Scan(&content)
+		err = tx.tx.QueryRow(query, args...).Scan(&content)
 	}
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

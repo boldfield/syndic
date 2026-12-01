@@ -1099,3 +1099,27 @@ func TestSocket_ReleaseEmptyReason(t *testing.T) {
 		}
 	}
 }
+
+// A solo turn's reply text is served under its text: ref, and its attempt: ref
+// still serves the raw response body.
+func TestContentTextRefServesReplyNotRawOutput(t *testing.T) {
+	t.Parallel()
+	const reply = "the parsed answer"
+	const body = `{"id":"x","choices":[{"message":{"content":"the parsed answer"}}]}`
+	step := enginetest.Reply(reply)
+	step.RawOutput = body
+	s := newSuite(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {step}})
+	c := s.Dial(t)
+	_, ref := s.soloTurn(t, c, "s1")
+
+	p := s.rawPeer(t, true)
+	data, _, _ := p.content(ref, 0, wire.MaxContentPageBytes)
+	if string(data) != body {
+		t.Fatalf("%s = %q, want the raw body %q", ref, data, body)
+	}
+	textRef := "text:" + strings.TrimPrefix(ref, "attempt:")
+	data, rep, _ := p.content(textRef, 0, wire.MaxContentPageBytes)
+	if string(data) != reply || rep.Total != int64(len(reply)) {
+		t.Fatalf("%s = %q (total %d), want %q", textRef, data, rep.Total, reply)
+	}
+}

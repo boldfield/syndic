@@ -103,7 +103,7 @@ func TestChatAcceptanceApprovedAndSoloOrder(t *testing.T) {
 	approveBy(a, "t2", "alpha")
 	addTurn(a, "t3", 3, "solo_complete", "q3", "")
 	a.state.Attempts["au-t3"] = AttemptInfo{ID: "au-t3", TurnID: "t3", Phase: "author", Status: "complete"}
-	a.content.Store("attempt:au-t3", "answer three", nil)
+	a.content.Store("text:au-t3", "answer three", nil)
 	addTurn(a, "t4", 4, "overridden", "q4", "answer four")
 	withReason(a, "t4", "override")
 	a.overrideReasons["t4"] = "because"
@@ -164,7 +164,7 @@ func TestChatAcceptanceRunningTurn(t *testing.T) {
 		a.state.Turns["t1"] = ti
 		a.state.CurrentTurn = "t1"
 		a.state.Attempts["au-t1"] = AttemptInfo{ID: "au-t1", TurnID: "t1", Phase: "author", Status: "complete"}
-		a.content.Store("attempt:au-t1", "draft text", nil)
+		a.content.Store("text:au-t1", "draft text", nil)
 		a.state.ToolCalls["c1"] = ToolCallInfo{ID: "c1", TurnID: "t1", AttemptID: "au-t1", Participant: "author", Name: "read_file", Target: "main.go", Status: "ok"}
 		return a
 	}
@@ -293,7 +293,7 @@ func chatReferenceApp(t *testing.T, w, h int) *App {
 	a.reviewCounts["t2"] = ptr(1)
 	addTurn(a, "t3", 3, "solo_complete", "which flag enables the race detector?", "")
 	a.state.Attempts["au-t3"] = AttemptInfo{ID: "au-t3", TurnID: "t3", Phase: "author", Status: "complete"}
-	a.content.Store("attempt:au-t3", "Pass `-race` to `go test`.", nil)
+	a.content.Store("text:au-t3", "Pass `-race` to `go test`.", nil)
 	return a
 }
 

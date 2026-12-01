@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -75,12 +76,15 @@ func answerRefs(s State, turnID string, in answerInput) []string {
 		}
 	case "solo_complete":
 		if id := authorAttempt(s, turnID); id != "" {
-			return []string{"attempt:" + id}
+			return []string{"text:" + id}
 		}
 	default:
 		if in.drafts {
+			if ti.CandidateHash != nil {
+				return []string{"frozen:" + turnID + ":" + *ti.CandidateHash}
+			}
 			if id := authorAttempt(s, turnID); id != "" {
-				return []string{"attempt:" + id}
+				return []string{"text:" + id}
 			}
 		}
 	}
@@ -98,6 +102,12 @@ func bodyRaw(cc *ContentCache, ref string) string {
 		return "loading…"
 	}
 	return strings.TrimRight(item.Data, "\n")
+}
+
+// noSuchContent reports whether a fetch failed because the server has no such content.
+func noSuchContent(item ContentItem) bool {
+	var we *wire.Error
+	return errors.As(item.Err, &we) && we.Code == wire.ErrorCodeNotFound
 }
 
 // shownAnswer renders answer text with optional Markdown rendering and returns,
@@ -289,7 +299,9 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 				draftText = "!! UNREVIEWED DRAFT !!"
 			}
 			add("draft", styledOutcomeLines(markSolo, draftText, in, draftBanner)...)
-			addAnswer(bodyRaw(in.content, refs[0]))
+			if !noSuchContent(in.content.Get(refs[0])) {
+				addAnswer(bodyRaw(in.content, refs[0]))
+			}
 		}
 		add("progress", append([]string{progressLine(s, turnID, in.now, in.plainMode)}, toolProgressLines(s, turnID, in.width)...)...)
 	}

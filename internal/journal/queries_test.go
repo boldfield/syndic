@@ -804,3 +804,71 @@ func sha(s string) string {
 func isValidUTF8(s string) bool { return utf8.ValidString(s) }
 
 func sha256Sum(b []byte) [32]byte { return sha256.Sum256(b) }
+
+func TestContentRangeTextRef(t *testing.T) {
+	f := newQFixture(t)
+	_, withText := f.attempt(t)
+	_, noText := f.attempt(t)
+	_, emptyText := f.attempt(t)
+	body := "the parsed reply, longer than a few bytes"
+	if err := f.store.Tx(func(tx *journal.Tx) error {
+		if err := tx.SetAttemptText(withText, body); err != nil {
+			return err
+		}
+		return tx.SetAttemptText(emptyText, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	data, total, sum, err := f.store.ContentRange("text:"+withText, 0, 1000)
+	if err != nil || string(data) != body || total != int64(len(body)) || sum != sha(body) {
+		t.Errorf("text: %q %d %q err %v", data, total, sum, err)
+	}
+	data, total, sum, err = f.store.ContentRange("text:"+withText, 4, 6)
+	if err != nil || string(data) != body[4:10] || total != int64(len(body)) || sum != sha(body) {
+		t.Errorf("text range: %q %d %q err %v", data, total, sum, err)
+	}
+	data, total, sum, err = f.store.ContentRange("text:"+emptyText, 0, 10)
+	if err != nil || len(data) != 0 || total != 0 || sum != sha("") {
+		t.Errorf("empty text: %q %d %q err %v", data, total, sum, err)
+	}
+	for _, ref := range []string{"text:" + noText, "text:missing", "text:"} {
+		if _, _, _, err := f.store.ContentRange(ref, 0, 10); !errors.Is(err, journal.ErrNoSuchContent) {
+			t.Errorf("%q: err = %v, want ErrNoSuchContent", ref, err)
+		}
+	}
+}
+
+func TestContentRangeFrozenRef(t *testing.T) {
+	f := newQFixture(t)
+	if _, err := f.store.CreateCandidate(f.turnID, "first draft", "hash-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.CreateCandidate(f.turnID, "revised draft, longer", "hash-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.CreateCandidate(f.turnID, "same hash, newer", "hash-1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ ref, body string }{
+		{"frozen:turn-1:hash-1", "same hash, newer"},
+		{"frozen:turn-1:hash-2", "revised draft, longer"},
+	} {
+		data, total, sum, err := f.store.ContentRange(c.ref, 0, 1000)
+		if err != nil || string(data) != c.body || total != int64(len(c.body)) || sum != sha(c.body) {
+			t.Errorf("%s: %q %d %q err %v", c.ref, data, total, sum, err)
+		}
+		data, total, sum, err = f.store.ContentRange(c.ref, 5, 4)
+		if err != nil || string(data) != c.body[5:9] || total != int64(len(c.body)) || sum != sha(c.body) {
+			t.Errorf("%s range: %q %d %q err %v", c.ref, data, total, sum, err)
+		}
+	}
+	for _, ref := range []string{
+		"frozen:turn-1:hash-3", "frozen:turn-9:hash-1", "frozen:turn-1", "frozen:turn-1:",
+		"frozen::hash-1", "frozen:", "frozen::", "frozen:hash-1",
+	} {
+		if _, _, _, err := f.store.ContentRange(ref, 0, 10); !errors.Is(err, journal.ErrNoSuchContent) {
+			t.Errorf("%q: err = %v, want ErrNoSuchContent", ref, err)
+		}
+	}
+}
