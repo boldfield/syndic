@@ -64,6 +64,7 @@ func transcriptRows(s State, turnID string, in transcriptInput, width int) ([]st
 		return lines, rows
 	}
 	add("title", "transcript of turn "+turnID, "")
+	add("attachments", attachmentContentLines(s.Turns[turnID], in.content, width)...)
 	if len(in.items) == 0 {
 		add("empty", "(no messages yet)")
 		return lines, rows
@@ -216,8 +217,8 @@ func bodyText(s State, in transcriptInput, it wire.TranscriptItem) string {
 }
 
 // transcriptRefs lists the bodies the tab wants fetched.
-func transcriptRefs(items []wire.TranscriptItem) []string {
-	var refs []string
+func transcriptRefs(s State, turnID string, items []wire.TranscriptItem) []string {
+	refs := attachmentRefs(s.Turns[turnID])
 	for _, it := range items {
 		if it.ByteLen > 0 {
 			refs = append(refs, it.Ref)
