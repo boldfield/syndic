@@ -18,6 +18,7 @@ import (
 	"github.com/boldfield/syndic/internal/referee"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/workspace"
 )
 
 // A participant's call to a read tool (v9 delta, section 4, steps 1 and 4,
@@ -103,6 +104,13 @@ type MCPCallRequest struct {
 	// instance = "run" one instance is shared by everyone and Owner is
 	// "run". The seam keys any session it holds by Owner.
 	Owner string
+	// WorkspaceRoot is the conversation's workspace root, which a
+	// persistent state directory is keyed by.
+	WorkspaceRoot string
+	// Workspace, set for a local server with workspace = "scratch", builds
+	// the read-only copy of the workspace the instance is given and reports
+	// the caller's present overlay.
+	Workspace *mcp.WorkspaceSource
 }
 
 // mcpSessionOwner is the owner of the session or instance a call by caller in
@@ -228,9 +236,9 @@ func (e *Engine) mcpToolError(call journal.ToolCall, code string, format string,
 // the turn, so its effect is the call path. An effect tool is staged, never
 // sent during the turn (v9 delta, section 5): mcpStageEffect. t.mcp is never changed once built,
 // so the class is read without the lock.
-func (e *Engine) mcpEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
+func (e *Engine) mcpEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
 	if t.mcp != nil && t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}].class == config.MCPClassRead {
-		return e.mcpCallEffect(t, caller, attemptID, en, hook)
+		return e.mcpCallEffect(fs, t, caller, attemptID, en, hook)
 	}
 	return e.mcpStageEffect(t, caller, attemptID, en, hook)
 }
@@ -299,7 +307,7 @@ func (e *Engine) mcpDeterministicChecks(t *openTurn, caller string, en mcp.Entry
 
 // mcpCallEffect is the effect of a call by caller to the read tool en. It
 // journals its own outcomes against the accepted call, as the other tools do.
-func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
+func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
 	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
@@ -325,7 +333,11 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 			Server: en.Server, Config: cfg, Tool: en.Tool, Args: canon,
 			Revision: offered.revision, Identity: offered.identity, Pin: offered.pin,
 			TurnID: t.id, Participant: caller,
-			Owner: mcpSessionOwner(cfg, t.id, caller),
+			Owner:         mcpSessionOwner(cfg, t.id, caller),
+			WorkspaceRoot: t.workspace,
+		}
+		if cfg.Transport == config.MCPTransportStdio && cfg.Workspace == config.MCPWorkspaceScratch {
+			req.Workspace = e.mcpWorkspaceSource(fs, t, caller, attemptID)
 		}
 		// The call's context ends with the turn's deadline and with the turn's
 		// reaching any terminal state (section 9).
@@ -386,24 +398,46 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		if err := e.mcpMarkBeforeCall(t, en.Server, req); err != nil {
 			return tools.Result{}, fmt.Errorf("journal file-holding mark: %w", err)
 		}
+		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
+		if cfg.TimeoutS != nil {
+			timeout = time.Duration(*cfg.TimeoutS) * time.Second
+		}
+		sctx, scancel := context.WithTimeout(ctx, timeout)
+		defer scancel()
+		var serving MCPServing
+		var openErr error
+		if e.mcp.Open != nil {
+			serving, openErr = e.mcp.Open(sctx, req)
+		}
+		if serving.Release != nil {
+			defer serving.Release()
+		}
+		// The call's record names the view of the instance that serves it.
+		var view *journal.ExecView
+		if v := serving.View; v != nil && openErr == nil {
+			view = &journal.ExecView{SnapshotVersion: v.SnapshotVersion, OverlaySHA256: v.OverlaySHA256, ModesSHA256: v.ModesSHA256}
+		}
 		var rec journal.MCPCall
 		if err := e.store.Tx(func(tx *journal.Tx) error {
 			var err error
 			rec, err = tx.RecordMCPCall(journal.MCPCallInput{
 				AttemptID: attemptID, Server: en.Server, Tool: en.Tool, Args: canon,
 				RefereeAllowed: true, RefereeReason: out.reason, ServerIdentity: offered.identity,
-				PinSHA256: offered.pin, Revision: offered.revision,
+				PinSHA256: offered.pin, Revision: offered.revision, View: view,
 			})
 			return err
 		}); err != nil {
 			return tools.Result{}, fmt.Errorf("journal mcp call: %w", err)
 		}
-		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
-		if cfg.TimeoutS != nil {
-			timeout = time.Duration(*cfg.TimeoutS) * time.Second
+		var reply mcp.CallReply
+		switch {
+		case openErr != nil:
+			reply = mcp.CallReply{Kind: mcp.CallNotSent, Err: openErr}
+		case serving.Send != nil:
+			reply = serving.Send(sctx)
+		default:
+			reply = e.mcp.Call(sctx, req)
 		}
-		sctx, scancel := context.WithTimeout(ctx, timeout)
-		reply := e.mcp.Call(sctx, req)
 		e.noteMCPContainment(en.Server, reply)
 		timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		scancel()

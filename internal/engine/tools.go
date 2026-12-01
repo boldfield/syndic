@@ -564,7 +564,7 @@ func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemp
 	}
 	for _, grants := range [][]string{t.eff.Preset.Tools, t.eff.Preset.ReviewerTools} {
 		for _, en := range e.mcpEntries(t, grants, caller) {
-			effects[en.Name] = e.mcpEffect(t, caller, attemptID, en, hook)
+			effects[en.Name] = e.mcpEffect(fs, t, caller, attemptID, en, hook)
 		}
 	}
 	e.mu.Lock()
