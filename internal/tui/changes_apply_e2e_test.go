@@ -115,7 +115,9 @@ func TestApplyThroughTheFormShowsAppliedOnTheChangesTab(t *testing.T) {
 	d.until("the apply form with its diff", func(v string) bool {
 		return d.app.applyForm != nil && strings.Contains(flat(v), "+new readme") && strings.Contains(flat(v), "base check: every")
 	})
-	d.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	for _, k := range huhChoiceKeys(applyChoiceApply) {
+		d.send(k)
+	}
 	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "state: applied") })
 	v := changesTab(d)
 	for _, want := range []string{"state: applied · 1 of 1 paths applied", "README.md (modify): applied"} {
@@ -177,7 +179,9 @@ func TestApplyFormAfterAnotherClientAppliedSaysSoAndShowsApplied(t *testing.T) {
 	})
 	openForm(d)
 	applyElsewhere(t, r)
-	d.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	for _, k := range huhChoiceKeys(applyChoiceDiscard) {
+		d.send(k)
+	}
 	want := "is applied; nothing to discard"
 	d.until("the refusal in words", func(v string) bool { return strings.Contains(flat(v), want) })
 	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "state: applied · 1 of 1 paths applied") })
@@ -190,7 +194,9 @@ func TestDiscardThroughTheFormShowsDiscardedOnTheChangesTab(t *testing.T) {
 		return strings.Contains(changesTab(d), "base check: every path is at its base")
 	})
 	openForm(d)
-	d.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	for _, k := range huhChoiceKeys(applyChoiceDiscard) {
+		d.send(k)
+	}
 	d.until("the tab to read discarded", func(string) bool {
 		v := changesTab(d)
 		return strings.Contains(v, "state: discarded · 0 of 1 paths applied") && strings.Contains(v, "README.md (modify): not applied")

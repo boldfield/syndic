@@ -640,6 +640,9 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.chatLaidOut = false
 	}()
 
+	if a.applyForm != nil && a.applyForm.huhForm != nil {
+		return a.updateApplyHuh(msg)
+	}
 	if a.reasonForm != nil && a.reasonForm.useHuh && a.reasonForm.huhForm != nil {
 		if keyMsg, isKey := msg.(tea.KeyMsg); isKey {
 			switch keyMsg.String() {
@@ -1654,11 +1657,16 @@ func (a *App) quit() tea.Cmd {
 
 // layout allocates the screen's lines to its regions; see allocate.
 func (a *App) layout() heights {
+	rows := inputLines(a.input)
+	if a.applyForm != nil && a.applyForm.huhForm != nil {
+		// The select shows its title and all three choices.
+		rows = max(rows, applyFormRows)
+	}
 	return allocate(layoutIn{
 		Height:     a.height,
 		Width:      a.width,
 		Banners:    len(renderBanners(a.state)),
-		InputLines: inputLines(a.input),
+		InputLines: rows,
 		Want:       a.regionWant(),
 	})
 }
@@ -1925,7 +1933,9 @@ func (a *App) View() string {
 
 	// Clip input lines to width
 	var inputLines string
-	if a.reasonForm != nil && a.reasonForm.useHuh && a.reasonForm.huhForm != nil {
+	if a.applyForm != nil && a.applyForm.huhForm != nil {
+		inputLines = a.applyForm.view(w, hs.Input)
+	} else if a.reasonForm != nil && a.reasonForm.useHuh && a.reasonForm.huhForm != nil {
 		// Render Huh form for colour mode
 		inputLines = a.reasonForm.view(w, hs.Input)
 	} else {
