@@ -181,11 +181,12 @@ func (a *App) openDrawer(i int) tea.Cmd {
 	}
 	a.updateDrawerTurns()
 	a.closeCommandList()
+	a.closeFileList()
 	a.showShortHelp = false
 	a.reviewsDrawer.Open(i, a.plainMode())
 	a.syncDrawerWant()
 	a.reviewsDrawer.SetDrawerHeight(a.layout().Drawer)
-	return tea.Batch(a.fetchReviewsForTurn(turns[i]), a.animateDrawer())
+	return tea.Batch(a.fetchReviewsForTurn(turns[i]), a.fetchDeliberationForTurn(turns[i]), a.animateDrawer())
 }
 
 // closeDrawer closes the reviews drawer; its lines stay reserved while it slides out.

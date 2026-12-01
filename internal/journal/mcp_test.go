@@ -84,6 +84,46 @@ func TestMCPAbandonedAndValidation(t *testing.T) {
 	}
 }
 
+// The workspace view of a call served on a workspace copy is recorded with
+// the call and read back with it; a call with no copy has none.
+func TestMCPCallView(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	f := buildToolsTurn(t, store)
+	err := store.Tx(func(tx *journal.Tx) error {
+		bad := mcpInput(f.author)
+		bad.View = &journal.ExecView{SnapshotVersion: 1, ModesSHA256: "m"}
+		if _, err := tx.RecordMCPCall(bad); err == nil {
+			t.Error("call with a partial view accepted")
+		}
+		plain, err := tx.RecordMCPCall(mcpInput(f.author))
+		if err != nil {
+			return err
+		}
+		in := mcpInput(f.author)
+		in.View = &journal.ExecView{SnapshotVersion: 3, OverlaySHA256: "overlay", ModesSHA256: "modes"}
+		viewed, err := tx.RecordMCPCall(in)
+		if err != nil {
+			return err
+		}
+		if viewed.View == nil || *viewed.View != *in.View {
+			t.Errorf("recorded view = %+v", viewed.View)
+		}
+		got, err := tx.GetMCPCall(viewed.ID)
+		if err != nil || got.View == nil || *got.View != *in.View {
+			t.Errorf("get = %+v, %v", got.View, err)
+		}
+		if got, err := tx.GetMCPCall(plain.ID); err != nil || got.View != nil {
+			t.Errorf("call without a copy has view %+v, %v", got.View, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMCPPinFileAndProviderNames(t *testing.T) {
 	db, cleanup := openTestDB(t)
 	defer cleanup()

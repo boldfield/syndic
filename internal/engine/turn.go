@@ -174,6 +174,9 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		// A continuation is a later dispatch of a round already started: it
 		// is checked by reservation alone, never by the round's projection.
 		req, attemptID, err = e.dispatchAuthorWith(t, msgs, defs, request, state, senderEngine, false)
+		if err == nil && t.mode == config.ModeDeliberate && !t.revising {
+			t.integrationAttempt = attemptID
+		}
 	}
 	if err != nil {
 		if r, ok := asRefusal(err); ok {
@@ -229,21 +232,20 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 		// its fenced prompt.
 		state, request = StateRevisionDispatched, msgs[len(msgs)-1].Content
 	} else {
-		var err error
-		msgs, err = prompt.AppendAttachments(prompt.AuthorWithHistory(t.history, t.input), t.input, t.attachments, e.rand)
+		hist, err := prompt.AuthorWithHistory(t.history, t.input, e.rand)
+		if err != nil {
+			return transport.CompleteRequest{}, "", err
+		}
+		msgs, err = prompt.AppendAttachments(hist, t.input, t.attachments, e.rand)
 		if err != nil {
 			return transport.CompleteRequest{}, "", err
 		}
 	}
-	var defs []transport.Tool
-	limited := false
-	// The integrator is offered no tool definitions yet, in integration or in
-	// a revision.
-	if t.mode != config.ModeDeliberate {
-		var err error
-		if defs, limited, err = e.authorToolDefs(t); err != nil {
-			return transport.CompleteRequest{}, "", err
-		}
+	// The integrator's set is the preset's tools, in integration and in every
+	// revision, under one bound per turn.
+	defs, limited, err := e.authorToolDefs(t)
+	if err != nil {
+		return transport.CompleteRequest{}, "", err
 	}
 	if limited {
 		msgs = append(msgs, transport.Message{Role: "user", Content: toolLimitStatement})

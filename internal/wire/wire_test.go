@@ -386,6 +386,14 @@ func TestEventKindsConstant(t *testing.T) {
 		"exec_result",
 		"exec_abandoned",
 		"exec_containment_unverified",
+		"mcp_call", "mcp_result", "mcp_error", "mcp_abandoned",
+		"effect_set_created", "effect_skipped", "effect_dispatch", "effect_outcome",
+		"effect_acknowledged", "effect_set_discarded",
+		"proposals_dispatched",
+		"proposals_complete",
+		"critiques_dispatched",
+		"critiques_complete",
+		"integration_dispatched",
 	}
 
 	// Check exact set match
@@ -1821,5 +1829,16 @@ func TestEvidenceKindsIncludeCommands(t *testing.T) {
 		if !slices.Contains(EvidenceEventKinds, k) {
 			t.Errorf("evidence kinds lack %q", k)
 		}
+	}
+}
+
+func TestNewBoundedContentInlineBound(t *testing.T) {
+	small := NewBoundedContent("aa", make([]byte, MaxInlineBytes))
+	if small.Ref != "" || len(small.Text) != MaxInlineBytes {
+		t.Fatalf("at the bound the content is inline: %+v", small)
+	}
+	big := NewBoundedContent("bb", make([]byte, MaxInlineBytes+1))
+	if big.Text != "" || big.Ref != ContentRef("bb") || big.ByteLen != MaxInlineBytes+1 {
+		t.Fatalf("over the bound the content is a reference: %+v", big)
 	}
 }

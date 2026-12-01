@@ -76,6 +76,14 @@ type MCPOptions struct {
 	// shared with or resumed for another owner. A nil Call leaves every call
 	// a tool error that sends nothing.
 	Call func(ctx context.Context, req MCPCallRequest) mcp.CallReply
+	// Open, when set, chooses what the call will be served by, starting it
+	// if need be, after the referee has allowed the call and before it is
+	// journaled, so the instance's start precedes the call's record (v9
+	// delta, section 6, "Instances"). It sends nothing. An error is why the
+	// call is not sent: the call is journaled, and its outcome is a tool
+	// error naming the error, with nothing sent. A serving with no Send
+	// leaves the call to Call.
+	Open func(ctx context.Context, req MCPCallRequest) (MCPServing, error)
 	// Preflight stands in for the pre-send checks (v9 delta, section 4,
 	// step 2), which are another task's. It returns nil to let the call
 	// proceed to the referee, or the refusal. A nil Preflight runs no
@@ -102,6 +110,34 @@ type MCPOptions struct {
 	// remote session held for the turn ends (v9 delta, section 9). It runs
 	// off the engine's lock and must not block the engine.
 	EndTurn func(turnID string)
+
+	// EndApply, when set, is called when the apply operation of a turn's
+	// effects has ended, however it ended, with the turn's id: the apply
+	// instances of its local servers end (v9 delta, section 6,
+	// "Instances"). It runs before the apply returns.
+	EndApply func(turnID string)
+
+	// Stop, when set, is called once when the engine has stopped: every
+	// local server instance still held ends through the termination
+	// sequence, and no process outlives the stop (v9 delta, section 6,
+	// "Termination"). Each end is bounded by the termination sequence's own
+	// timeouts; the context is not consulted.
+	Stop func(ctx context.Context)
+}
+
+// MCPServing is what Open chose to serve one call: for a local server, one
+// instance, held for the call alone until Send or Release.
+type MCPServing struct {
+	// View is the workspace view the instance was started on, for a server
+	// with workspace = "scratch"; it is recorded with the call (v9 delta,
+	// section 6, "The workspace copy"). Nil for any other server.
+	View *mcp.WorkspaceView
+	// Send sends the call on the chosen instance, as Call does, compares
+	// nothing again, and releases the instance.
+	Send func(ctx context.Context) mcp.CallReply
+	// Release gives up the instance without sending; after Send it does
+	// nothing.
+	Release func()
 }
 
 // mcpOffered is one tool that is offered for a turn.
@@ -199,6 +235,10 @@ func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, serv
 			out[name] = mcpListResult{err: errMCPNoTransport}
 			continue
 		}
+		if reason, closed := e.mcpLocalGate(cfg); closed {
+			out[name] = mcpListResult{err: errMCPGateClosed{reason}}
+			continue
+		}
 		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
 		if cfg.TimeoutS != nil {
 			timeout = time.Duration(*cfg.TimeoutS) * time.Second
@@ -208,6 +248,9 @@ func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, serv
 		cancel()
 		if err == nil && listed.Listing == nil {
 			err = fmt.Errorf("no listing returned")
+		}
+		if errors.Is(err, mcp.ErrContainmentUnverified) {
+			e.closeMCPGate(name, "containment not confirmed empty")
 		}
 		out[name] = mcpListResult{listed: listed, err: err}
 	}
@@ -231,10 +274,10 @@ func mcpServerNames(roster *config.Roster) []string {
 // what the manifest records: the hash of the pin file as read now and the
 // revision in use with each server. It also keeps the tools it could not
 // offer for the participants reply. It holds no lock.
-func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rosterPath string) (*manifest.MCP, []wire.MCPOff) {
+func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rosterPath string) (*manifest.MCP, []wire.MCPOff, map[string]mcpServerListing) {
 	servers := mcpServerNames(roster)
 	if len(servers) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	snap, hash, perr := readMCPPins(roster, rosterPath)
 	if perr != nil {
@@ -245,17 +288,59 @@ func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rost
 	}
 	results := e.listMCPServers(ctx, roster, servers)
 	rec := &manifest.MCP{PinFileSHA256: hash, Servers: map[string]manifest.MCPServer{}}
+	listings := make(map[string]mcpServerListing, len(servers))
 	for _, name := range servers {
 		r := results[name]
 		if r.err != nil {
 			rec.Servers[name] = manifest.MCPServer{Detail: r.err.Error()}
 			continue
 		}
+		listings[name] = mcpServerListing{identity: r.listed.Identity, pins: mcpPinStates(snap, name, r.listed.Listing)}
 		rec.Servers[name] = manifest.MCPServer{Revision: r.listed.Revision}
 	}
 	grants := allMCPTools(roster)
 	t := buildMCPTurn(roster, snap, hash, perr, results, grants, nil)
-	return rec, t.off
+	return rec, t.off, listings
+}
+
+// mcpServerListing is what the last listing of a server gave the participants
+// reply: its identity and the pin state of each tool the listing held.
+type mcpServerListing struct {
+	identity string
+	pins     map[string]string
+}
+
+// Pin states in the participants reply.
+const (
+	mcpPinPinned   = "pinned"
+	mcpPinUnpinned = "unpinned"
+	mcpPinChanged  = "changed"
+)
+
+// mcpPinStates is the pin state of each tool of a listing against the pin
+// file: pinned when the file holds the listed definition's pin, changed when
+// it holds another, unpinned when it holds none.
+func mcpPinStates(snap *mcp.Snapshot, server string, l *mcp.Listing) map[string]string {
+	out := map[string]string{}
+	if l == nil {
+		return out
+	}
+	for _, lt := range l.Tools {
+		if lt.Definition == nil {
+			continue
+		}
+		state := mcpPinUnpinned
+		if snap != nil {
+			if _, pin, ok := snap.Lookup(server, lt.Name); ok {
+				state = mcpPinChanged
+				if pin == lt.Definition.Pin {
+					state = mcpPinPinned
+				}
+			}
+		}
+		out[lt.Name] = state
+	}
+	return out
 }
 
 // allMCPTools is every tool the roster names, for the start listing.
@@ -414,7 +499,11 @@ func buildMCPTurn(roster *config.Roster, snap *mcp.Snapshot, pinHash string, pin
 		switch {
 		case !listed || res.err != nil:
 			reason := mcpOffNoTransport
-			if listed && !errors.Is(res.err, errMCPNoTransport) {
+			var gate errMCPGateClosed
+			switch {
+			case listed && errors.As(res.err, &gate):
+				reason = gate.Error()
+			case listed && !errors.Is(res.err, errMCPNoTransport):
 				reason = mcpOffListing + ":" + res.err.Error()
 			}
 			off(r, reason)
@@ -606,13 +695,27 @@ func (e *Engine) prepareMCPTurn(t *openTurn) {
 	defer e.mu.Unlock()
 	t.mcp = mt
 	e.mcpOff = mt.off
+	// The participants reply reports the identity and pin states of the last
+	// listing; a server this turn did not list keeps its earlier state.
+	next := make(map[string]mcpServerListing, len(e.mcpListings))
+	for name, l := range e.mcpListings {
+		next[name] = l
+	}
+	for _, name := range servers {
+		r, ok := results[name]
+		if !ok || r.err != nil {
+			continue
+		}
+		next[name] = mcpServerListing{identity: r.listed.Identity, pins: mcpPinStates(t.mcpPins, name, r.listed.Listing)}
+	}
+	e.mcpListings = next
 }
 
 // mcpOffFor is the tools not offered that participant id holds under any
 // preset, for the participants reply. e.mu is held.
 func (e *Engine) mcpOffFor(id string) []wire.MCPOff {
 	if len(e.mcpOff) == 0 {
-		return nil
+		return e.mcpGateOffs(id, nil)
 	}
 	var held []config.MCPToolRef
 	for _, p := range e.roster.Presets {
@@ -624,7 +727,7 @@ func (e *Engine) mcpOffFor(id string) []wire.MCPOff {
 			out = append(out, o)
 		}
 	}
-	return out
+	return e.mcpGateOffs(id, out)
 }
 
 // mcpFileEgressFor is the servers with file_egress = true that participant id

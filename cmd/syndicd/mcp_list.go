@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -36,33 +37,79 @@ type localDeps struct {
 	// sandbox.RunServersAtStart; they are set by tests.
 	Roster   *config.Roster
 	SelfTest func(ctx context.Context, b sandbox.Backend, cfg sandbox.ServerSelfTestConfig) sandbox.SelfTestResult
+	// TurnSelfTest replaces sandbox.RunServersBeforeTurn, which runs before
+	// the first local instance of each turn; it is set by tests.
+	TurnSelfTest func(ctx context.Context, b sandbox.Backend, cfg sandbox.ServerSelfTestConfig) sandbox.SelfTestResult
 }
 
-// newMCPOptions builds the engine's MCP seam from the secret resolver. The
+// newMCPOptions builds the engine's MCP seam from the secret resolver and the
+// store of the operator's logins, nil when there is none; a remote server
+// with a stored login is listed with its token. The
 // revision detected for each HTTP server is kept for the run (v9 delta,
 // section 3, "Choosing the revision"). A local server is listed through a
 // listing instance; with no deps, or a roster that cannot be read, it stays
 // unoffered.
-func newMCPOptions(secrets config.SecretResolver, deps *localDeps) engine.MCPOptions {
-	remote := &client.RemoteLister{Secrets: secrets}
-	loc := &localLister{secrets: secrets, deps: deps}
+func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, deps *localDeps) engine.MCPOptions {
+	// One scrub list serves the run: every credential value resolved for any
+	// server, issued tokens and a local server's env included.
+	scrub := mcp.NewScrubList()
+	ids := &identities{secrets: secrets, logins: logins, scrub: scrub}
+	remote := &client.RemoteLister{
+		Secrets: secrets,
+		Tokens:  client.LoginTokens(logins, func(values ...string) { scrub.Add(values...) }),
+		Scrub:   scrub,
+	}
+	caller := &client.RemoteCaller{Lister: remote}
+	loc := &localLister{secrets: secrets, deps: deps, scrub: scrub}
 	return engine.MCPOptions{
 		Prepare: loc.prepare,
+		Scrub:   scrub,
+		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+			return mcpCall(ctx, caller, loc, req)
+		},
+		Open: func(ctx context.Context, req engine.MCPCallRequest) (engine.MCPServing, error) {
+			if req.Config.Transport != "stdio" {
+				return engine.MCPServing{}, nil
+			}
+			return loc.open(ctx, req)
+		},
+		EndTurn: func(turnID string) {
+			caller.EndTurn(turnID)
+			loc.endTurn(turnID)
+		},
+		EndApply: func(turnID string) {
+			caller.EndApply(turnID)
+			loc.endApply(turnID)
+		},
+		Stop: loc.stop,
 		List: func(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
 			var got client.Listed
+			var id string
 			var err error
 			switch cfg.Transport {
 			case "http":
-				got, err = remote.List(ctx, name, cfg, opts)
+				if got, err = remote.List(ctx, name, cfg, opts); err == nil {
+					id, err = ids.remote(cfg)
+					err = identityErr(err)
+				}
 			case "stdio":
-				got, err = loc.list(ctx, name, cfg, opts)
+				var lister *local.Lister
+				if got, err = loc.list(ctx, name, cfg, opts); err == nil {
+					if lister, err = loc.get(ctx); err == nil {
+						var hash string
+						if hash, err = lister.PolicyHash(cfg); err == nil {
+							id, err = ids.local(cfg, hash)
+							err = identityErr(err)
+						}
+					}
+				}
 			default:
 				return engine.MCPListed{}, engine.ErrMCPNoTransport
 			}
 			if err != nil {
 				return engine.MCPListed{}, err
 			}
-			return engine.MCPListed{Listing: got.Listing, Revision: got.Revision}, nil
+			return engine.MCPListed{Listing: got.Listing, Revision: got.Revision, Identity: id}, nil
 		},
 	}
 }
@@ -72,9 +119,115 @@ func newMCPOptions(secrets config.SecretResolver, deps *localDeps) engine.MCPOpt
 type localLister struct {
 	secrets config.SecretResolver
 	deps    *localDeps
+	scrub   *mcp.ScrubList
 
 	mu sync.Mutex
 	l  *local.Lister
+	// c sends the run's calls to local servers; it is built with l.
+	c *local.Caller
+}
+
+// set keeps lister, and the caller of its calls, as the run's; l.mu is held.
+// A caller already holding instances of an earlier lister ends them.
+func (l *localLister) set(lister *local.Lister) {
+	if l.c != nil {
+		_ = l.c.Stop()
+	}
+	l.l, l.c = lister, nil
+	if lister != nil {
+		l.c = local.NewCaller(lister)
+	}
+}
+
+// caller returns the run's caller of local servers, building the lister on
+// first use as a listing does.
+func (l *localLister) caller(ctx context.Context) (*local.Caller, error) {
+	if _, err := l.get(ctx); err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.c, nil
+}
+
+// callRequest is req as the local caller takes it.
+func callRequest(req engine.MCPCallRequest) local.CallRequest {
+	return local.CallRequest{
+		Server: req.Server, Config: req.Config, Tool: req.Tool, Args: req.Args, Revision: req.Revision,
+		TurnID: req.TurnID, Participant: req.Participant, Owner: req.Owner,
+		WorkspaceRoot: req.WorkspaceRoot, Author: req.Author, Workspace: req.Workspace,
+	}
+}
+
+// notOffered is the error of a call to a server that is not offered for the
+// run: the run's local caller could not be built.
+func (l *localLister) notOffered(ctx context.Context, server string) (*local.Caller, error) {
+	c, err := l.caller(ctx)
+	if err != nil || c == nil {
+		if err == nil {
+			err = engine.ErrMCPNoTransport
+		}
+		return nil, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, server, err)
+	}
+	return c, nil
+}
+
+// open chooses, starting it if need be, the instance a call to a local server
+// will be served by, before the call is journaled. It sends nothing; the
+// serving's Send sends the call on that instance.
+func (l *localLister) open(ctx context.Context, req engine.MCPCallRequest) (engine.MCPServing, error) {
+	c, err := l.notOffered(ctx, req.Server)
+	if err != nil {
+		return engine.MCPServing{}, err
+	}
+	o, err := c.Open(ctx, callRequest(req))
+	if err != nil {
+		return engine.MCPServing{}, err
+	}
+	return engine.MCPServing{View: o.View(), Send: o.Call, Release: o.Release}, nil
+}
+
+// call sends one call to a local server. A server that is not offered for
+// the run is a call that sends nothing, with the reason.
+func (l *localLister) call(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+	c, err := l.notOffered(ctx, req.Server)
+	if err != nil {
+		return mcp.CallReply{Kind: mcp.CallNotSent, Err: err}
+	}
+	return c.Call(ctx, callRequest(req))
+}
+
+// endTurn ends the turn's local instances once the turn is terminal.
+func (l *localLister) endTurn(turnID string) {
+	l.mu.Lock()
+	c := l.c
+	l.mu.Unlock()
+	if c != nil {
+		c.EndTurn(turnID)
+	}
+}
+
+// endApply ends the apply instances of turnID's apply once the apply has
+// ended, however it ended.
+func (l *localLister) endApply(turnID string) {
+	l.mu.Lock()
+	c := l.c
+	l.mu.Unlock()
+	if c != nil {
+		c.EndApply(turnID)
+	}
+}
+
+// stop ends every local instance at engine stop.
+func (l *localLister) stop(context.Context) {
+	l.mu.Lock()
+	c := l.c
+	l.mu.Unlock()
+	if c != nil {
+		if err := c.Stop(); err != nil {
+			log.Printf("mcp: ending local instances at stop: %v", err)
+		}
+	}
 }
 
 func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
@@ -97,9 +250,9 @@ func (l *localLister) prepare(ctx context.Context, roster *config.Roster) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.l = nil
+	l.set(nil)
 	if built, err := l.build(ctx, roster); err == nil {
-		l.l = built
+		l.set(built)
 	}
 }
 
@@ -137,7 +290,7 @@ func (l *localLister) get(ctx context.Context) (*local.Lister, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.l = built
+	l.set(built)
 	return built, nil
 }
 
@@ -158,19 +311,21 @@ func (l *localLister) build(ctx context.Context, roster *config.Roster) (*local.
 		}
 	}
 	return local.NewRun(ctx, local.RunOptions{
-		Roster:       roster,
-		Backend:      d.Exec.Backend,
-		NewBackend:   d.Exec.NewBackend,
-		Supervisor:   d.Exec.Supervisor,
-		SelfTest:     d.Exec.SelfTest,
-		RunSelfTest:  d.SelfTest,
-		Gate:         d.Gate,
-		Journal:      d.Store,
-		Secrets:      l.secrets,
-		StateDir:     d.StateDir,
-		TempRoot:     d.Exec.TempDir,
-		ProxyNetwork: d.Exec.ProxyNetwork,
-		ProxyAddr:    d.Exec.ProxyAddr,
-		BeforeStart:  d.BeforeStart,
+		Roster:          roster,
+		Backend:         d.Exec.Backend,
+		NewBackend:      d.Exec.NewBackend,
+		Supervisor:      d.Exec.Supervisor,
+		SelfTest:        d.Exec.SelfTest,
+		RunSelfTest:     d.SelfTest,
+		RunTurnSelfTest: d.TurnSelfTest,
+		Gate:            d.Gate,
+		Journal:         d.Store,
+		Secrets:         l.secrets,
+		Scrub:           l.scrub,
+		StateDir:        d.StateDir,
+		TempRoot:        d.Exec.TempDir,
+		ProxyNetwork:    d.Exec.ProxyNetwork,
+		ProxyAddr:       d.Exec.ProxyAddr,
+		BeforeStart:     d.BeforeStart,
 	})
 }

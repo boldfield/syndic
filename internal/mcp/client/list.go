@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sync"
 	"time"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/auth"
 	"github.com/boldfield/syndic/internal/mcp/remote"
 	"github.com/boldfield/syndic/internal/mcp/wire"
 )
@@ -115,6 +117,17 @@ func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream
 // detected again next time.
 type RemoteLister struct {
 	Secrets config.SecretResolver
+	// Tokens, when set, returns the token source of the stored login of a
+	// server with no static credential, or nil for a server that has none
+	// (LoginTokens). A server with a source sends the login's access token,
+	// refreshed first when it has expired, to its configured origin only. An
+	// error, an unusable login or a missing scope fails the listing with an
+	// error wrapping auth.ErrLoginUnusable or an *auth.MissingScopeError,
+	// before any request of the listing, and opens no login.
+	Tokens func(ctx context.Context, name string, cfg config.MCPServer) (*auth.TokenSource, error)
+	// Scrub, when set, receives every static credential value this lister
+	// resolves, before it is used.
+	Scrub *mcp.ScrubList
 
 	mu   sync.Mutex
 	kept map[string]mcp.Decision
@@ -173,23 +186,51 @@ func (l *RemoteLister) List(ctx context.Context, name string, cfg config.MCPServ
 	return got, err
 }
 
-// listOnce lists cfg's tools under the kept or a freshly detected revision.
-func (l *RemoteLister) listOnce(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (Listed, error) {
-	// The static credential, a bearer token or a header set, goes through
-	// the transport, which attaches it to the configured origin only.
+// connect resolves the credential and builds the transport of the remote
+// server name, as a listing and a call both send over it: the static
+// credential goes through the transport, which attaches it to the configured
+// origin only, and a stored login's token source, when there is one,
+// wraps it. ts is that source, nil when the server has none. Every credential
+// value resolved is added to Scrub before anything is sent with it.
+func (l *RemoteLister) connect(ctx context.Context, name string, cfg config.MCPServer) (tr http.RoundTripper, ts *auth.TokenSource, err error) {
 	var cred *mcp.Credential
 	if cfg.Auth != nil {
 		val, err := l.Secrets.Resolve(*cfg.Auth)
 		if err != nil {
-			return Listed{}, fmt.Errorf("auth secret: %w", err)
+			return nil, nil, fmt.Errorf("auth secret: %w", err)
 		}
 		if cred, err = mcp.ParseStaticCredential(cfg.URL, val); err != nil {
-			return Listed{}, fmt.Errorf("auth secret: %w", err)
+			return nil, nil, fmt.Errorf("auth secret: %w", err)
+		}
+		if l.Scrub != nil {
+			l.Scrub.AddCredential(cred)
 		}
 	}
-	tr, err := remote.NewTransport(remote.Config{URL: cfg.URL, AddressAllow: cfg.AddressAllow, AuthOrigins: cfg.AuthOrigins, Credential: cred})
+	t, err := remote.NewTransport(remote.Config{URL: cfg.URL, AddressAllow: cfg.AddressAllow, AuthOrigins: cfg.AuthOrigins, Credential: cred})
+	if err != nil {
+		return nil, nil, err
+	}
+	if l.Tokens != nil && cfg.Auth == nil {
+		if ts, err = l.Tokens(ctx, name, cfg); err != nil {
+			return nil, nil, err
+		}
+	}
+	return t, ts, nil
+}
+
+// listOnce lists cfg's tools under the kept or a freshly detected revision.
+func (l *RemoteLister) listOnce(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (Listed, error) {
+	tr, ts, err := l.connect(ctx, name, cfg)
 	if err != nil {
 		return Listed{}, err
+	}
+	rt := tr
+	if ts != nil {
+		// The login is checked, and refreshed, before detection sends
+		// anything, so an unusable one fails the listing as itself.
+		if rt, err = ts.Ready(ctx, tr); err != nil {
+			return Listed{}, err
+		}
 	}
 	protocol := cfg.Protocol
 	if protocol == "" {
@@ -198,7 +239,7 @@ func (l *RemoteLister) listOnce(ctx context.Context, name string, cfg config.MCP
 	info := DefaultClientInfo()
 	var n int64
 	next := func() int64 { n++; return n }
-	cur := &CurrentHTTP{URL: cfg.URL, Transport: tr, Info: info}
+	cur := &CurrentHTTP{URL: cfg.URL, Transport: rt, Info: info}
 	d := l.decision(ctx, name, protocol, cur)
 	switch d.Outcome {
 	case mcp.OutcomeCurrent:
@@ -214,7 +255,7 @@ func (l *RemoteLister) listOnce(ctx context.Context, name string, cfg config.MCP
 		}
 		return Listed{Listing: ls, Revision: d.Revision}, nil
 	case mcp.OutcomeLegacy:
-		sess, err := OpenLegacyHTTP(ctx, LegacyHTTPConfig{URL: cfg.URL, Transport: tr, Info: info})
+		sess, err := OpenLegacyHTTP(ctx, LegacyHTTPConfig{URL: cfg.URL, Transport: rt, Info: info})
 		if err != nil {
 			return Listed{}, err
 		}

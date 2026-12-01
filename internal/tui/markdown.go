@@ -29,7 +29,8 @@ func renderAnswerMarkdown(text string, width int, raw bool, noColor bool) string
 		return strings.Join(SafeTextWithPrefix(text, width), "\n")
 	}
 	content := splitLines(safeTokens([]byte(text)))
-	rows := drawBlocks(divideBlocks(content), max(width, minContentWidth)-len(contentPrefix))
+	avail := max(width, minContentWidth) - len(contentPrefix)
+	rows := drawBlocks(divideBlocks(content, blockCtx{width: avail, defs: &linkDefs{}}), avail)
 	return strings.Join(emitRows(rows), "\n")
 }
 
@@ -43,6 +44,7 @@ const (
 	styleCode
 	styleUnderline
 	styleDim
+	styleStrike
 )
 
 // styledTok is a safe token with the style it is displayed in.
@@ -64,6 +66,9 @@ func (s mdStyle) sgr() string {
 	}
 	if s&styleUnderline != 0 {
 		codes = append(codes, "4")
+	}
+	if s&styleStrike != 0 {
+		codes = append(codes, "9")
 	}
 	if s&styleCode != 0 {
 		codes = append(codes, inlineCodeSGR())

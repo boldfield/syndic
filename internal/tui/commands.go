@@ -84,6 +84,9 @@ var keyHelp = []string{
 	"Tab, Shift+Tab            switch tabs",
 	"Tab (command list open)   complete the selected command",
 	"Up, Down (command list)   select a command without editing the input",
+	"@ (typed word)            open a list of matching workspace files",
+	"Tab (file list open)      attach the selected file as a token",
+	"Up, Down (file list)      select a file without editing the input",
 	"?                         on an empty input, show or hide a line of keys",
 	"Ctrl+O                    open or close the reviews drawer on the chat tab",
 	"Up, Down (drawer)         choose the turn; its input line is highlighted",
@@ -166,11 +169,20 @@ func cmdMode(a *App, args []string) tea.Cmd {
 	for _, p := range known {
 		if p == args[0] {
 			a.state.NextPreset = p
-			a.refusal = "next submit uses preset " + p
+			a.refusal = "next submit uses preset " + presetWithReviewer(a.state, p)
 			return nil
 		}
 	}
-	a.refusal = fmt.Sprintf("unknown preset %q; presets: %s", args[0], strings.Join(known, ", "))
+	// The list separates names with commas, so the one-reviewer words go in
+	// parentheses here.
+	shown := make([]string, len(known))
+	for i, p := range known {
+		shown[i] = p
+		if dp, ok := deliberatePresetNamed(a.state, p); ok && dp.OneNonAuthorReviewer {
+			shown[i] = p + " (" + oneNonAuthorReviewer + ")"
+		}
+	}
+	a.refusal = fmt.Sprintf("unknown preset %q; presets: %s", args[0], strings.Join(shown, ", "))
 	return nil
 }
 
@@ -715,6 +727,9 @@ func whyLinesRaw(id string, tr *wire.TurnReply, notice *BudgetNotice) []string {
 			lines = append(lines, line+fmt.Sprintf("limit %d", notice.Limit))
 		} else {
 			lines = append(lines, "budget "+name)
+		}
+		if text := budgetExplanation(id, reason, notice, &tr.Budget); text != "" {
+			lines = append(lines, text)
 		}
 		b := tr.Budget
 		lines = append(lines, fmt.Sprintf("tokens: reserved %s, charged %s, limit %s (projected %s)", figure(b.Reserved), figure(b.Charged), figure(b.Limit), figure(b.Projected)))

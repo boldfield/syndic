@@ -13,10 +13,12 @@ import (
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/auth"
 	"github.com/boldfield/syndic/internal/mcp/jcs"
 	"github.com/boldfield/syndic/internal/referee"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/workspace"
 )
 
 // A participant's call to a read tool (v9 delta, section 4, steps 1 and 4,
@@ -56,6 +58,8 @@ const (
 	mcpErrTransport       = "mcp_transport_error"
 	mcpErrTimeout         = "mcp_timeout"
 	mcpErrCancelled       = "mcp_cancelled"
+	mcpErrMissingScope    = "mcp_missing_scope"
+	mcpErrLoginUnusable   = "mcp_login_unusable"
 )
 
 // Causes of an abandoned MCP call record.
@@ -100,6 +104,16 @@ type MCPCallRequest struct {
 	// instance = "run" one instance is shared by everyone and Owner is
 	// "run". The seam keys any session it holds by Owner.
 	Owner string
+	// WorkspaceRoot is the conversation's workspace root, which a
+	// persistent state directory is keyed by.
+	WorkspaceRoot string
+	// Author is, for a call at apply, the author whose turn staged the
+	// effect; empty otherwise.
+	Author string
+	// Workspace, set for a local server with workspace = "scratch", builds
+	// the read-only copy of the workspace the instance is given and reports
+	// the caller's present overlay.
+	Workspace *mcp.WorkspaceSource
 }
 
 // mcpSessionOwner is the owner of the session or instance a call by caller in
@@ -129,14 +143,15 @@ func (e *Engine) mcpRawArgs(t *openTurn, caller string) map[string]bool {
 }
 
 // mcpCallLimit is the bound on caller's MCP calls and the name of the setting
-// that imposes it: mcp.max_calls for the author per turn,
-// mcp.max_reviewer_calls for anyone else per round. e.mu is held.
+// that imposes it: mcp.max_calls for the author per turn (the integrator in
+// integration and revisions), mcp.max_reviewer_calls for anyone else, and the
+// integrator in its proposal and critique, per phase or round. e.mu is held.
 func (e *Engine) mcpCallLimit(t *openTurn, caller string) (int, string) {
 	var m *config.MCPConfig
 	if e.roster != nil {
 		m = e.roster.MCP
 	}
-	if caller == t.author {
+	if t.authorRole(caller) {
 		if m != nil && m.MaxCalls != nil {
 			return *m.MaxCalls, "mcp.max_calls"
 		}
@@ -225,9 +240,9 @@ func (e *Engine) mcpToolError(call journal.ToolCall, code string, format string,
 // the turn, so its effect is the call path. An effect tool is staged, never
 // sent during the turn (v9 delta, section 5): mcpStageEffect. t.mcp is never changed once built,
 // so the class is read without the lock.
-func (e *Engine) mcpEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
+func (e *Engine) mcpEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
 	if t.mcp != nil && t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}].class == config.MCPClassRead {
-		return e.mcpCallEffect(t, caller, attemptID, en, hook)
+		return e.mcpCallEffect(fs, t, caller, attemptID, en, hook)
 	}
 	return e.mcpStageEffect(t, caller, attemptID, en, hook)
 }
@@ -296,7 +311,7 @@ func (e *Engine) mcpDeterministicChecks(t *openTurn, caller string, en mcp.Entry
 
 // mcpCallEffect is the effect of a call by caller to the read tool en. It
 // journals its own outcomes against the accepted call, as the other tools do.
-func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
+func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
 	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
@@ -322,7 +337,11 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 			Server: en.Server, Config: cfg, Tool: en.Tool, Args: canon,
 			Revision: offered.revision, Identity: offered.identity, Pin: offered.pin,
 			TurnID: t.id, Participant: caller,
-			Owner: mcpSessionOwner(cfg, t.id, caller),
+			Owner:         mcpSessionOwner(cfg, t.id, caller),
+			WorkspaceRoot: t.workspace,
+		}
+		if cfg.Transport == config.MCPTransportStdio && cfg.Workspace == config.MCPWorkspaceScratch {
+			req.Workspace = e.mcpWorkspaceSource(fs, t, caller, attemptID)
 		}
 		// The call's context ends with the turn's deadline and with the turn's
 		// reaching any terminal state (section 9).
@@ -334,6 +353,9 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		// skipped. Preflight runs after them.
 		if v := e.mcpPresendCheck(t, cfg, canon); !v.Allowed {
 			return e.mcpToolError(call, mcpErrRefused, "the call was refused by the %s check: %s", v.Rule, v.Reason)
+		}
+		if reason, closed := e.mcpLocalGate(cfg); closed {
+			return e.mcpToolError(call, mcpErrNotSent, "the call was not sent: %s:%s", execOffGateClosed, reason)
 		}
 		if e.mcp.Preflight != nil {
 			if err := e.mcp.Preflight(ctx, req); err != nil {
@@ -380,24 +402,47 @@ func (e *Engine) mcpCallEffect(t *openTurn, caller, attemptID string, en mcp.Ent
 		if err := e.mcpMarkBeforeCall(t, en.Server, req); err != nil {
 			return tools.Result{}, fmt.Errorf("journal file-holding mark: %w", err)
 		}
+		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
+		if cfg.TimeoutS != nil {
+			timeout = time.Duration(*cfg.TimeoutS) * time.Second
+		}
+		sctx, scancel := context.WithTimeout(ctx, timeout)
+		defer scancel()
+		var serving MCPServing
+		var openErr error
+		if e.mcp.Open != nil {
+			serving, openErr = e.mcp.Open(sctx, req)
+		}
+		if serving.Release != nil {
+			defer serving.Release()
+		}
+		// The call's record names the view of the instance that serves it.
+		var view *journal.ExecView
+		if v := serving.View; v != nil && openErr == nil {
+			view = &journal.ExecView{SnapshotVersion: v.SnapshotVersion, OverlaySHA256: v.OverlaySHA256, ModesSHA256: v.ModesSHA256}
+		}
 		var rec journal.MCPCall
 		if err := e.store.Tx(func(tx *journal.Tx) error {
 			var err error
 			rec, err = tx.RecordMCPCall(journal.MCPCallInput{
 				AttemptID: attemptID, Server: en.Server, Tool: en.Tool, Args: canon,
 				RefereeAllowed: true, RefereeReason: out.reason, ServerIdentity: offered.identity,
-				PinSHA256: offered.pin, Revision: offered.revision,
+				PinSHA256: offered.pin, Revision: offered.revision, View: view,
 			})
 			return err
 		}); err != nil {
 			return tools.Result{}, fmt.Errorf("journal mcp call: %w", err)
 		}
-		timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
-		if cfg.TimeoutS != nil {
-			timeout = time.Duration(*cfg.TimeoutS) * time.Second
+		var reply mcp.CallReply
+		switch {
+		case openErr != nil:
+			reply = mcp.CallReply{Kind: mcp.CallNotSent, Err: openErr}
+		case serving.Send != nil:
+			reply = serving.Send(sctx)
+		default:
+			reply = e.mcp.Call(sctx, req)
 		}
-		sctx, scancel := context.WithTimeout(ctx, timeout)
-		reply := e.mcp.Call(sctx, req)
+		e.noteMCPContainment(en.Server, reply)
 		timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		scancel()
 		return e.mcpFinish(t, ctx, call, en.Server, rec.ID, reply, timedOut, recheck)
@@ -508,6 +553,9 @@ func mcpClassify(reply mcp.CallReply, timedOut bool, limit int) mcpOutcome {
 		out.state, out.cause = journal.MCPStateAbandoned, mcpAbandonedNotSent
 		out.code, out.content = mcpErrNotSent, []byte("the call was not sent: "+mcpQuote(fmt.Sprint(reply.Err)))
 	}
+	if code, msg, ok := mcpLoginFailure(reply.Err); ok {
+		out.code, out.content = code, []byte(msg)
+	}
 	if rendered && len(out.content) > limit {
 		out.state, out.code = journal.MCPStateError, mcpErrResultTooLarge
 		out.content = []byte(fmt.Sprintf("the result is %d bytes, over the bound of %d (tools.max_result_bytes); it is not truncated", len(out.content), limit))
@@ -516,6 +564,21 @@ func mcpClassify(reply mcp.CallReply, timedOut bool, limit int) mcpOutcome {
 		out.state = journal.MCPStateResult
 	}
 	return out
+}
+
+// mcpLoginFailure names a failure of a remote server's login (v9 delta,
+// section 7, "Use and refresh"): a reply that the token lacks a scope, naming
+// the scope, or a login that cannot be used. The engine requests no further
+// scope and opens no login by itself; the text says what the operator does.
+func mcpLoginFailure(err error) (code, msg string, ok bool) {
+	var scope *auth.MissingScopeError
+	switch {
+	case errors.As(err, &scope):
+		return mcpErrMissingScope, scope.Error() + "; no further scope is requested: set mcp.<server>.scopes and run syndic mcp login", true
+	case errors.Is(err, auth.ErrLoginUnusable):
+		return mcpErrLoginUnusable, "the server's login cannot be used and the call was not made with it: " + mcpQuote(err.Error()), true
+	}
+	return "", "", false
 }
 
 // mcpFinish journals how a sent call ended, as the MCP call's outcome and as

@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-runewidth"
 
 	"github.com/boldfield/syndic/internal/wire"
@@ -53,10 +54,10 @@ func (a *App) commandValue(name string) string {
 		}
 	case "mode":
 		if a.state.NextPreset != "" {
-			return a.state.NextPreset
+			return presetWithReviewer(a.state, a.state.NextPreset)
 		}
 		if a.state.Status != nil {
-			return a.state.Status.DefaultPreset
+			return presetWithReviewer(a.state, a.state.Status.DefaultPreset)
 		}
 	case "quick":
 		if qs := a.quickSelection; qs != nil {
@@ -164,8 +165,10 @@ func (a *App) completeCommand() {
 		return
 	}
 	sel := max(a.commandListSel(), 0)
-	a.input.SetValue("/" + matches[sel].name + " ")
-	_ = a.updateInput(nil)
+	_ = a.updateInputFn(func() tea.Cmd {
+		a.input.SetValue("/" + matches[sel].name + " ")
+		return nil
+	})
 }
 
 // commandListLines is the list as drawn in rows lines: a window of the matches
@@ -201,6 +204,8 @@ func (a *App) shortHelpLine() string {
 	switch {
 	case a.commandListOpen():
 		return "↑ ↓ select · Tab complete · Esc close · Enter run"
+	case a.fileListOpen():
+		return "↑ ↓ select · Tab attach · Esc close"
 	case a.tab == tabChat:
 		return "Tab tabs · PgUp PgDn scroll · / commands · Ctrl+O reviews · ? hide"
 	default:

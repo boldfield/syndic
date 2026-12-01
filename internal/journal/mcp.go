@@ -27,7 +27,9 @@ const (
 // MCPCallInput is what is known about an accepted read call before it is
 // sent: the calling attempt, the server and tool, the canonical arguments, the
 // referee's decision, the server identity, the tool's pin and the protocol
-// revision negotiated.
+// revision negotiated. View is the workspace view of the instance that serves
+// the call, for a local server with workspace = "scratch", and nil for any
+// other (v9 delta, section 6, "The workspace copy").
 type MCPCallInput struct {
 	AttemptID      string
 	Server         string
@@ -38,6 +40,7 @@ type MCPCallInput struct {
 	ServerIdentity string
 	PinSHA256      string
 	Revision       string
+	View           *ExecView
 }
 
 // MCPCall is one MCP read call. State is MCPStateSent until an outcome is
@@ -56,6 +59,7 @@ type MCPCall struct {
 	ServerIdentity  string
 	PinSHA256       string
 	Revision        string
+	View            *ExecView
 	RecordedAt      time.Time
 	State           string
 	ResultSHA256    string
@@ -85,6 +89,9 @@ func (tx *Tx) RecordMCPCall(in MCPCallInput) (MCPCall, error) {
 	if in.ServerIdentity == "" || in.PinSHA256 == "" || in.Revision == "" {
 		return MCPCall{}, fmt.Errorf("mcp call needs a server identity, a pin and a revision")
 	}
+	if v := in.View; v != nil && (v.SnapshotVersion < 0 || v.OverlaySHA256 == "" || v.ModesSHA256 == "") {
+		return MCPCall{}, fmt.Errorf("mcp call view needs a snapshot version, an overlay hash and a modes hash")
+	}
 	decision := RefereeDeny
 	if in.RefereeAllowed {
 		decision = RefereeAllow
@@ -102,20 +109,28 @@ func (tx *Tx) RecordMCPCall(in MCPCallInput) (MCPCall, error) {
 		return MCPCall{}, err
 	}
 	at := nowStamp()
-	if _, err := tx.tx.Exec(`
-		INSERT INTO mcp_calls (id, turn_id, participant, attempt_id, server, tool, args_sha256,
-			referee_decision, referee_reason, server_identity, pin_sha256, revision, recorded_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, turnID, participant, in.AttemptID, in.Server, in.Tool, argsSHA,
-		decision, in.RefereeReason, in.ServerIdentity, in.PinSHA256, in.Revision, at); err != nil {
-		return MCPCall{}, fmt.Errorf("insert mcp call: %w", err)
-	}
-	if err := tx.emitTools(turnID, "mcp_call", map[string]any{
+	var snapshot, overlay, modes any
+	payload := map[string]any{
 		"call_id": id, "attempt_id": in.AttemptID, "participant": participant,
 		"server": in.Server, "tool": in.Tool, "args_sha256": argsSHA,
 		"referee_decision": decision, "server_identity": in.ServerIdentity,
 		"pin_sha256": in.PinSHA256, "revision": in.Revision,
-	}); err != nil {
+	}
+	if v := in.View; v != nil {
+		snapshot, overlay, modes = v.SnapshotVersion, v.OverlaySHA256, v.ModesSHA256
+		payload["snapshot_version"], payload["overlay_sha256"], payload["modes_sha256"] = snapshot, overlay, modes
+	}
+	if _, err := tx.tx.Exec(`
+		INSERT INTO mcp_calls (id, turn_id, participant, attempt_id, server, tool, args_sha256,
+			referee_decision, referee_reason, server_identity, pin_sha256, revision,
+			snapshot_version, overlay_sha256, modes_sha256, recorded_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, turnID, participant, in.AttemptID, in.Server, in.Tool, argsSHA,
+		decision, in.RefereeReason, in.ServerIdentity, in.PinSHA256, in.Revision,
+		snapshot, overlay, modes, at); err != nil {
+		return MCPCall{}, fmt.Errorf("insert mcp call: %w", err)
+	}
+	if err := tx.emitTools(turnID, "mcp_call", payload); err != nil {
 		return MCPCall{}, err
 	}
 	out := MCPCall{
@@ -124,6 +139,10 @@ func (tx *Tx) RecordMCPCall(in MCPCallInput) (MCPCall, error) {
 		RefereeDecision: decision, RefereeReason: in.RefereeReason,
 		ServerIdentity: in.ServerIdentity, PinSHA256: in.PinSHA256, Revision: in.Revision,
 		State: MCPStateSent,
+	}
+	if v := in.View; v != nil {
+		view := *v
+		out.View = &view
 	}
 	out.RecordedAt, _ = parseTime(at)
 	return out, nil
@@ -161,7 +180,10 @@ func (tx *Tx) RecordMCPOutcome(callID, state string, body []byte, cause string) 
 	}
 	var shaArg *string
 	var lenArg *int64
-	payload := map[string]any{"call_id": callID}
+	payload := map[string]any{
+		"call_id": callID, "server": call.Server, "tool": call.Tool,
+		"referee_decision": call.RefereeDecision, "state": state,
+	}
 	if state == MCPStateAbandoned {
 		payload["cause"] = cause
 	} else {
@@ -305,6 +327,7 @@ func (tx *Tx) MCPProviderNames(turnID, participant string) ([]MCPProviderName, e
 const mcpCallSelect = `
 	SELECT c.id, c.turn_id, c.participant, c.attempt_id, c.server, c.tool, c.args_sha256,
 		c.referee_decision, c.referee_reason, c.server_identity, c.pin_sha256, c.revision, c.recorded_at,
+		c.snapshot_version, c.overlay_sha256, c.modes_sha256,
 		o.state, o.result_sha256, o.result_byte_len, o.cause, o.recorded_at
 	FROM mcp_calls c LEFT JOIN mcp_outcomes o ON o.call_id = c.id`
 
@@ -312,11 +335,16 @@ func scanMCPCall(sc interface{ Scan(...any) error }) (MCPCall, error) {
 	var c MCPCall
 	var at string
 	var state, sha, cause, outAt sql.NullString
-	var n sql.NullInt64
+	var n, snapshot sql.NullInt64
+	var overlay, modes sql.NullString
 	if err := sc.Scan(&c.ID, &c.TurnID, &c.Participant, &c.AttemptID, &c.Server, &c.Tool, &c.ArgsSHA256,
 		&c.RefereeDecision, &c.RefereeReason, &c.ServerIdentity, &c.PinSHA256, &c.Revision, &at,
+		&snapshot, &overlay, &modes,
 		&state, &sha, &n, &cause, &outAt); err != nil {
 		return MCPCall{}, err
+	}
+	if snapshot.Valid {
+		c.View = &ExecView{SnapshotVersion: int(snapshot.Int64), OverlaySHA256: overlay.String, ModesSHA256: modes.String}
 	}
 	c.RecordedAt, _ = parseTime(at)
 	c.State = MCPStateSent

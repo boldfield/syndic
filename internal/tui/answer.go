@@ -21,7 +21,8 @@ type answerInput struct {
 	rawMode        bool   // true when Markdown rendering is disabled
 	width          int    // terminal width; content is wrapped and indented to it when positive
 	now            time.Time
-	reviewCount    *int // number of accepted verdicts for this turn, from conversation info
+	reviewCount    *int          // number of accepted verdicts for this turn, from conversation info
+	budgetNotice   *BudgetNotice // the last budget event this process saw
 }
 
 // answerTurn picks the turn the answer tab is about: the open turn, else the
@@ -192,7 +193,14 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		return nil
 	}
 	var items []chatItem
-	add := func(id string, lines ...string) { items = append(items, chatItem{id, lines}) }
+	add := func(id string, lines ...string) {
+		items = append(items, chatItem{id, lines})
+		if id == "outcome" {
+			if line := integratedLine(s, ti); line != "" {
+				items[len(items)-1].lines = append(items[len(items)-1].lines, contentPrefix+safeLine(line))
+			}
+		}
+	}
 	candidate := func() {
 		if refs := answerRefs(s, turnID, in); len(refs) > 0 {
 			add("answer", shownAnswer(bodyRaw(in.content, refs[0]), in.width, in))
@@ -203,7 +211,6 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 
 	switch ti.State {
 	case "approved":
-		candidate()
 		if ti.CandidateHash != nil {
 			hash := *ti.CandidateHash
 			hash = hash[:min(12, len(hash))]
@@ -219,6 +226,7 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 				add("lookups", fmt.Sprintf("%schecked with %d lookups", contentPrefix, n))
 			}
 		}
+		candidate()
 
 	case "solo_complete":
 		add("outcome", outcomeLines(markSolo, "UNREVIEWED (solo)", in)...)
@@ -229,14 +237,15 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		}
 
 	case "incomplete":
+		add("outcome", outcomeLines(markIncomplete, "INCOMPLETE, not approved", in)...)
 		if ti.TerminalReason != nil {
 			add("reason", shownPlain(*ti.TerminalReason, in.width))
+			if text := budgetExplanation(turnID, *ti.TerminalReason, in.budgetNotice, ti.Budget); text != "" {
+				add("budget", shownPlain(text, in.width))
+			}
 		}
 		for _, b := range blockItems(in.openBlocks, in.width) {
 			add(b.id, b.lines...)
-		}
-		if ti.CandidateHash != nil {
-			add("outcome", outcomeLines(markIncomplete, "INCOMPLETE, not approved", in)...)
 		}
 		add("no-answer", noApprovedAnswer(ti.State))
 		if ti.CandidateHash != nil {
@@ -276,6 +285,37 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		add("progress", append([]string{progressLine(s, turnID, in.now, in.plainMode)}, toolProgressLines(s, turnID, in.width)...)...)
 	}
 	return items
+}
+
+// integratedLine is the content line after a deliberate turn's outcome:
+// who integrated, from how many proposals, and the one-reviewer words when
+// the preset has exactly one required reviewer. Review mode has none.
+func integratedLine(s State, ti TurnInfo) string {
+	dp, ok := deliberatePresetOf(s, ti)
+	if !ok || ti.CandidateHash == nil {
+		return ""
+	}
+	integrator := ""
+	if ids := deliberateWith(dp, "integrator"); len(ids) > 0 {
+		integrator = ids[0]
+	}
+	line := fmt.Sprintf("integrated by %s from %d proposals", integrator, proposalsReceived(s, ti.ID))
+	if dp.OneNonAuthorReviewer {
+		line += ", " + oneNonAuthorReviewer
+	}
+	return line
+}
+
+// proposalsReceived counts the participants whose proposal attempt for the turn
+// has finished.
+func proposalsReceived(s State, turnID string) int {
+	seen := map[string]bool{}
+	for _, ai := range s.Attempts {
+		if ai.TurnID == turnID && ai.Phase == "proposal" && attemptDone(ai) {
+			seen[ai.Participant] = true
+		}
+	}
+	return len(seen)
 }
 
 // noApprovedAnswer is the line later turns see in place of the answer of a

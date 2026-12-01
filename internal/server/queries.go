@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/verdict"
@@ -122,6 +123,19 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 		}
 		reply.CandidateHash = &candidate.ContentHash
 		reply.CandidateID = &turn.CandidateID
+		if hash, err := candidateDeliberationHash(store, turn.CandidateID); err != nil {
+			return nil, err
+		} else if hash != "" {
+			reply.DeliberationHash = &hash
+		}
+	}
+	if mode, phase, err := turnDeliberationPhase(store, turnID); err != nil {
+		return nil, err
+	} else if phase != "" {
+		reply.Phase = &phase
+		if mode != "" {
+			reply.Mode = mode
+		}
 	}
 
 	if turn.TerminalReason != "" {
@@ -269,12 +283,34 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 		reply.OpenBlocks = append(reply.OpenBlocks, blockRecord)
 	}
 
+	atts, err := store.TurnAttachments(turnID)
+	if err != nil {
+		return nil, fmt.Errorf("turn %s attachments: %w", turnID, err)
+	}
+	reply.Attachments = attachmentRecords(atts)
+
 	cs, err := store.ChangeSetForTurn(turnID)
 	switch {
 	case err == nil:
 		reply.ChangeSet = changeSetRecord(cs)
 	case !errors.Is(err, journal.ErrNoChangeSet):
 		return nil, fmt.Errorf("turn %s change set: %w", turnID, err)
+	}
+
+	err = store.Tx(func(tx *journal.Tx) error {
+		set, err := tx.EffectSet(turnID)
+		if errors.Is(err, journal.ErrNoEffectSet) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		reply.EffectsState = set.State()
+		reply.Effects, err = engine.EffectRecords(tx, set)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("turn %s effect set: %w", turnID, err)
 	}
 
 	// Set deadlines if available
@@ -579,4 +615,22 @@ func getConversation(store *journal.Store, openState func(turnID string) (string
 		return nil, errReplyTooLarge
 	}
 	return reply, nil
+}
+
+func candidateDeliberationHash(store *journal.Store, candidateID string) (hash string, err error) {
+	err = store.Tx(func(tx *journal.Tx) error {
+		var txErr error
+		hash, txErr = tx.CandidateDeliberationHash(candidateID)
+		return txErr
+	})
+	return hash, err
+}
+
+func turnDeliberationPhase(store *journal.Store, turnID string) (mode, phase string, err error) {
+	err = store.Tx(func(tx *journal.Tx) error {
+		var txErr error
+		mode, phase, txErr = tx.DeliberationPhase(turnID)
+		return txErr
+	})
+	return mode, phase, err
 }

@@ -252,6 +252,11 @@ type Engine struct {
 	// further is written. It is set before any request.
 	crashHook func() bool
 
+	// effectCrashHook lets tests stop an apply at a crash point of the effect
+	// phase: when it returns true the apply returns errEffectCrash and
+	// nothing further is written or sent. It is set before any request.
+	effectCrashHook func(point string) bool
+
 	// mu owns everything below.
 	mu           sync.Mutex
 	started      bool
@@ -306,6 +311,9 @@ type Engine struct {
 
 	// mcpOff is the MCP tools the latest listing did not offer. Owned by mu.
 	mcpOff []wire.MCPOff
+	// mcpListings is each server's identity and pin states as the start
+	// listing read them. Owned by mu.
+	mcpListings map[string]mcpServerListing
 }
 
 // New returns an Engine. It does not read the roster or touch the journal;
@@ -539,7 +547,15 @@ func (e *Engine) Start() error {
 		}
 
 		// A command that was running is abandoned and never rerun.
-		return recoverExecCallsIn(tx)
+		if err := recoverExecCallsIn(tx); err != nil {
+			return err
+		}
+		// An effect found dispatching with no outcome is uncertain and its
+		// set stopped; recovery sends nothing.
+		if _, err := tx.RecoverDispatchingEffects(); err != nil {
+			return fmt.Errorf("recover dispatching effects: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("engine: recovery: %w", err)
@@ -592,11 +608,15 @@ func (e *Engine) Start() error {
 
 	// The servers are listed with e.mu released: a listing reaches a server.
 	e.mu.Unlock()
+	// An earlier run's instances are resolved first: one that cannot be
+	// confirmed gone closes the gate before any listing starts a server.
+	e.recoverMCPInstances(context.Background(), roster, execSt)
 	mcpCtx, mcpCancel := e.mcpContext()
-	mcpRecord, mcpOff := e.mcpStartRecord(mcpCtx, roster, path)
+	mcpRecord, mcpOff, mcpListings := e.mcpStartRecord(mcpCtx, roster, path)
 	mcpCancel()
 	e.mu.Lock()
 	e.mcpOff = mcpOff
+	e.mcpListings = mcpListings
 
 	startedAt := e.clock.Now().UTC()
 	execSandbox := manifest.NewSandbox(roster, execSt.backend)
@@ -779,6 +799,11 @@ func (e *Engine) Start() error {
 	// Classify applies a crash left unfinished; this writes no workspace file.
 	if err := e.recoverApplies(); err != nil {
 		return fmt.Errorf("engine: recover applies: %w", err)
+	}
+	// Recovery journals through the store, outside the hub's transaction;
+	// publish its events to clients that attached while the engine probed.
+	if err := e.hub.Flush(); err != nil {
+		return fmt.Errorf("engine: publish recovered applies: %w", err)
 	}
 
 	e.started = true

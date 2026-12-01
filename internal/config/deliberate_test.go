@@ -237,3 +237,77 @@ func TestDeliberateWebWithFile(t *testing.T) {
 		t.Fatalf("WebWithFileViolation() = %v, want the integrator among them", got)
 	}
 }
+
+// refereeLines returns the validation lines that refuse web for want of a
+// referee model or an api route.
+func refereeLines(err error) []string {
+	if err == nil {
+		return nil
+	}
+	var out []string
+	for _, l := range strings.Split(err.Error(), "\n") {
+		if strings.Contains(l, "web tools") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestDeliberateWebRefereeModel(t *testing.T) {
+	// d is a non-proposer on ep2, which names no referee_model.
+	withBareEndpoint := func(r *Roster, ids ...string) {
+		r.Endpoints = append(r.Endpoints, EndpointProfile{Name: "ep2", Dialect: "chat_completions_v1", DeclaredLocation: "local", DeclaredExecution: "local", DeclaredBilling: "none", NetworkDependency: "none"})
+		for i := range r.Participants {
+			if slices.Contains(ids, r.Participants[i].ID) {
+				r.Participants[i].Endpoint = "ep2"
+			}
+		}
+	}
+	tests := []struct {
+		name   string
+		mutate func(*Preset)
+		setup  func(*Roster)
+		want   []string // substrings, one per expected line
+	}{
+		{"integrator tools web, no referee", func(p *Preset) { p.Tools = []string{"web"} },
+			func(r *Roster) { withBareEndpoint(r, "a") }, []string{`endpoint "ep2" used by participant "a"`}},
+		{"proposer reviewer_tools web, no referee", func(p *Preset) { p.ReviewerTools = []string{"web"}; p.Integrator = "a" },
+			func(r *Roster) { withBareEndpoint(r, "b") }, []string{`endpoint "ep2" used by participant "b"`}},
+		{"required reviewer written", func(p *Preset) { p.ReviewerTools = []string{"web"}; p.RequiredReviewers = []string{"d"} },
+			func(r *Roster) { withBareEndpoint(r, "d") }, []string{`endpoint "ep2" used by participant "d"`}},
+		{"both sets, integrator once", func(p *Preset) { p.Tools = []string{"web"}; p.ReviewerTools = []string{"web"} },
+			func(r *Roster) { withBareEndpoint(r, "a") }, []string{`participant "a"`}},
+		{"cli proposer", func(p *Preset) { p.ReviewerTools = []string{"web"} },
+			func(r *Roster) {
+				for i := range r.Participants {
+					if r.Participants[i].ID == "b" {
+						r.Participants[i].Route, r.Participants[i].Endpoint = "cli", ""
+					}
+				}
+			}, []string{`CLI participant "b" cannot have web tools`}},
+		{"all referee models present loads", func(p *Preset) {
+			p.Tools = []string{"web"}
+			p.ReviewerTools = []string{"web"}
+			p.RequiredReviewers = []string{"d"}
+		},
+			nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := deliberateRoster(tt.mutate)
+			r.Endpoints[0].RefereeModel = "referee"
+			if tt.setup != nil {
+				tt.setup(r)
+			}
+			lines := refereeLines(r.Validate())
+			if len(lines) != len(tt.want) {
+				t.Fatalf("web lines = %q, want %d", lines, len(tt.want))
+			}
+			for i, w := range tt.want {
+				if !strings.Contains(lines[i], w) || !strings.Contains(lines[i], `preset "deliberate"`) {
+					t.Errorf("line %d = %q, want %q", i, lines[i], w)
+				}
+			}
+		})
+	}
+}

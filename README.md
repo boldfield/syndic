@@ -1,32 +1,475 @@
 # syndic
 
-A local chat and coding TUI where every turn is reviewed by independent AI participants before it is final. One participant authors, one or more reviewers approve or block the exact candidate by hash, and the human merges.
+A terminal chat and coding assistant in which one model writes the answer and other models must approve it before it counts.
 
-## Documentation
+You configure a set of model participants. For each prompt, one participant authors a candidate answer, every required reviewer approves or blocks that exact candidate, and the author revises until the reviewers agree or the turn ends without approval. File edits are staged during the turn and reach your files only when you apply them.
 
-- `docs/design/`: the approved design, four layered documents with their SHA-256 identities.
-- `docs/evidence/`: redacted endpoint probe exports.
+![The chat tab after a reviewed turn](docs/screenshots/chat-approved.png)
 
-## Design identities
+## How a turn works
 
-| Document | Bytes | SHA-256 |
+syndic is two programs. `syndicd` is a local daemon that talks to the models, runs the review and records it in a SQLite journal. `syndic` is the terminal client. It attaches to the daemon over a Unix socket, and you can close it and reattach without interrupting a running turn.
+
+A turn in review mode:
+
+1. The author answers your prompt. If the preset grants tools, it can read files, run commands, fetch pages and stage edits first.
+2. The daemon freezes the answer, together with any staged changes, as a candidate.
+3. Each required reviewer receives your prompt, the conversation, the candidate and its diff, and returns a verdict: approve, request a revision, or block with a severity, the evidence and a remedy.
+4. If every required reviewer approves that candidate, the turn is approved.
+5. Otherwise the author receives all the feedback and writes a new candidate, which every reviewer reviews from scratch. Approvals of an earlier candidate do not carry over, and a block stays open until the reviewer who raised it withdraws it.
+6. A turn that still lacks approval after the allowed revisions (two by default) ends incomplete. So does a turn whose author returns a revision identical to the candidate it replaces, without another review.
+
+There is no majority vote. A reviewer that fails or times out is never counted as approving and is never dropped from the count. A verdict that cannot be parsed is asked for once more; if it still cannot be parsed, the turn ends incomplete.
+
+Every finished turn in the chat carries its outcome line. Reviewed turns also end the line with the number of reviews when it is known, as in `· 2 reviews`.
+
+| Outcome line | Meaning |
+|---|---|
+| `✓ approved by <reviewers> against <hash>` | Every required reviewer approved this exact candidate. When the author revised, the line gives the number of revisions before `against <hash>`, for example `approved by <reviewers> after 2 revisions against <hash>`. |
+| `· UNREVIEWED (solo)` | A solo preset produced it. No one reviewed it. |
+| `! INCOMPLETE, not approved` | The review did not finish: an open block, a failed reviewer, a deadline or a budget. The reason and any open blocks follow, and the candidate, if there is one, is shown below them. |
+| `! HUMAN OVERRIDE: <reason>` | You accepted an incomplete turn's candidate with `/override`. Your reason is recorded and shown. |
+| `× CANCELLED, not approved` | You cancelled the turn after it had a candidate. |
+| `× cancelled before candidate` | You cancelled the turn before the author finished. |
+
+![An incomplete turn and an overridden turn](docs/screenshots/chat-outcomes.png)
+
+## Requirements
+
+- Linux or macOS. Windows is not supported.
+- Go 1.25 or later to build.
+- A running model server that speaks the OpenAI-compatible Chat Completions API (`/v1/chat/completions`), with the models you want to use already available on it. This is the only kind of participant syndic drives.
+- For the `exec` tool and local MCP servers, an OS sandbox. On Linux: kernel 5.8 or later with unprivileged user namespaces enabled. On macOS: `/usr/bin/sandbox-exec`, and a build with cgo enabled, which is the default when the Xcode command line tools are installed.
+
+## Install
+
+```sh
+go install github.com/boldfield/syndic/cmd/syndic@latest
+go install github.com/boldfield/syndic/cmd/syndicd@latest
+```
+
+The binaries go into `GOBIN` when it is set, otherwise into `$(go env GOPATH)/bin`. That directory must be on your `PATH`.
+
+Or build from a checkout and put its `bin` directory on your `PATH`:
+
+```sh
+git clone https://github.com/boldfield/syndic
+cd syndic
+go build -o bin/ ./cmd/syndic ./cmd/syndicd
+export PATH="$PWD/bin:$PATH"
+```
+
+## Quick start
+
+This example uses a local [Ollama](https://ollama.com) server with two models already pulled. Any OpenAI-compatible server works the same way.
+
+### 1. Write a roster
+
+The roster is a TOML file that names your endpoints, the participants on them, and the presets that say who authors and who reviews. Save this as `~/.config/syndic/syndic.toml`, creating the directory if it does not exist:
+
+```toml
+default_preset = "review"
+
+[[endpoints]]
+name = "ollama"
+base_url = "http://localhost:11434/v1"
+dialect = "chat_completions_v1"
+models = ["qwen2.5-coder:14b", "llama3.1:8b"]
+declared_location = "local"
+declared_execution = "local"
+declared_billing = "none"
+network_dependency = "none"
+tokens_per_byte_max = 1.0
+
+[[participants]]
+id = "coder"
+model = "qwen2.5-coder:14b"
+route = "api"
+endpoint = "ollama"
+eligible_roles = ["author", "reviewer"]
+pool = "default"
+context_tokens = 32768
+bytes_per_token = 4.0
+
+[[participants]]
+id = "critic"
+model = "llama3.1:8b"
+route = "api"
+endpoint = "ollama"
+eligible_roles = ["author", "reviewer"]
+pool = "default"
+context_tokens = 32768
+bytes_per_token = 4.0
+
+[pools.default]
+concurrency = 1
+
+[presets.review]
+mode = "review"
+author = "coder"
+required_reviewers = ["critic"]
+
+[policy]
+local_only = true
+```
+
+What to change for your own setup:
+
+- `models` lists the models the endpoint may be asked for. Each participant's `model` must be one of them, and must exist on the server.
+- `context_tokens` is the context length the server actually gives the model. syndic refuses a request it estimates will not fit, so set it to what the server is configured for, not to the model's advertised maximum.
+- `tokens_per_byte_max` is the conservative bound used for that check: the most tokens a byte of prompt can cost. `bytes_per_token` is used to estimate token use when a probe has not measured the model. The values above are safe starting points.
+- The author and the reviewer must be different participants. They may use the same model, but a model reviewing its own work is a weak check; use different models where you can.
+
+### 2. Start the daemon
+
+```sh
+mkdir -p ~/.local/state
+syndicd
+```
+
+The daemon loads the roster, probes each participant it has no record for, prints the socket it listens on, and waits. It runs in the foreground; stop it with Ctrl+C. Only one daemon runs per user: a second one exits with `an engine with PID <n> is already running`.
+
+A probe learns what a model supports and how it counts tokens. It sends several requests, one of them deliberately longer than `context_tokens`, to see how the server handles an over-long prompt. A participant with no probe record cannot take part in a turn. A model that fails the probe's tool-call check cannot be used in a preset that grants tools. If the probe could not tell whether a server silently truncates over-long prompts, a turn that names that participant as a reviewer is refused until you set `accept_unknown_truncation = true` on it.
+
+### 3. Start the client
+
+In another terminal, from the project directory you want to work in:
+
+```sh
+syndic
+```
+
+Type a prompt and press Enter. The progress line shows the author and then each reviewer working; the answer appears with its outcome line when the turn ends.
+
+![A turn in progress](docs/screenshots/chat-reviewing.png)
+
+The client needs a real terminal. Below 80×24 the reviews drawer and the command list do not open. With `TERM=dumb` or `NO_COLOR` set, answers are shown as plain text and the mouse is unavailable.
+
+### Using a hosted endpoint
+
+To use a hosted API, add an endpoint for it, point participants at it by setting their `endpoint` and `model`, and replace the `[policy]` table:
+
+```toml
+[[endpoints]]
+name = "hosted"
+base_url = "https://api.example.com/v1"
+dialect = "chat_completions_v1"
+models = ["model-a", "model-b"]
+auth = { source = "env", name = "EXAMPLE_API_KEY" }
+declared_location = "cloud"
+declared_execution = "remote"
+declared_billing = "metered"
+spending_control = "external"
+network_dependency = "other"
+tokens_per_byte_max = 1.0
+
+[policy]
+local_only = false
+allowed_destinations = ["hosted"]
+```
+
+- The roster never holds a key, only a reference to one. `source = "env"` reads the variable from the daemon's environment, so export it before starting `syndicd`. `source = "file"` reads a file of that name in the secrets directory.
+- `spending_control = "external"` states that you limit spending somewhere else. syndic bounds the tokens a turn may use but does not cap what you spend, and it will not probe or use a metered endpoint without that setting.
+- The daemon does not probe metered endpoints on its own. Start it once with `syndicd --probe-missing`, or stop the daemon and run `syndic probe --endpoint hosted --model model-a` for each model.
+- With `local_only = true`, only endpoints with `declared_execution = "local"` and a `declared_location` of `local` or `lan` are used. With `local_only = false`, an endpoint whose `declared_location` is `corporate` or `cloud` must be listed in `allowed_destinations`.
+
+## The terminal interface
+
+The client has three tabs, and a fourth when the turn on screen has staged changes. Tab and Shift+Tab move between them.
+
+| Tab | Shows |
+|---|---|
+| chat | The conversation: your prompts, each answer rendered as Markdown, and its outcome line. |
+| transcript | The record behind the current turn: each model call with its recorded messages and output, tool calls and results, verdicts and token counts. |
+| participants | Each participant's model, state, roles and tools, and the detail of the one selected. |
+| changes | The turn's staged change set, file by file, and whether it has been applied. |
+
+On the chat tab, Ctrl+O opens the reviews drawer. It shows each reviewer's verdict for the selected turn, round by round, with the blocks they raised. Up and Down choose the turn; Left and Right choose the round.
+
+![The reviews drawer on a turn that was blocked, revised and approved](docs/screenshots/reviews-drawer.png)
+
+The transcript tab shows what was sent and what came back for each model call of the turn:
+
+![The transcript tab](docs/screenshots/transcript.png)
+
+The participants tab shows who is configured and what each is doing:
+
+![The participants tab](docs/screenshots/participants.png)
+
+### Keys
+
+| Key | Action |
+|---|---|
+| Enter | Submit the prompt, or run the command. |
+| Alt+Enter | Insert a newline. A multi-line paste is kept as typed. |
+| Tab, Shift+Tab | Switch tabs. With the command list open, Tab completes the selected command. |
+| Up, Down, PgUp, PgDn | Scroll the active tab. On the participants tab, Up and Down select a participant. |
+| Home, End | In the transcript, go to the first or last line. |
+| Ctrl+O | Open or close the reviews drawer on the chat tab. |
+| `/` | Start a command; a list of matching commands opens. |
+| `?` | On an empty input, show or hide a line of key hints. |
+| Esc | Close a panel, a list or the drawer. Answers no to a question. |
+| `y`, `n` | Answer a yes or no question. |
+| `a`, `d`, `n` | In the apply prompt: apply, discard, not now. |
+| Ctrl+C | Clear the input. On an empty input, detach. |
+| Ctrl+D | On an empty input, detach. |
+
+Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, and the next `syndic` started in that directory reopens the conversation.
+
+### Commands
+
+| Command | Action |
+|---|---|
+| `/new` | Start a new conversation. |
+| `/conversations` | Choose among this directory's conversations. |
+| `/switch <id>` | Open the conversation with this id or unique prefix. |
+| `/trim <turn>` | Leave the turns before this one out of later history, after a confirmation. |
+| `/mode <preset>` | Use this preset for the next prompt only. |
+| `/quick <name>\|off` | Select or deselect a quick profile for this client. |
+| `/rounds [n]` | Show the revisions allowed per turn, or set them for this client. |
+| `/cancel` | Cancel the running turn. |
+| `/why` | Show why the last turn ended, or the state of the running one. |
+| `/override <reason>` | Accept an incomplete turn's candidate. A reason is required. |
+| `/apply` | Show the staged changes, then apply, discard or leave them. |
+| `/discard` | Discard the staged changes. |
+| `/budget` | Show the tokens reserved and charged for the turn, and its limit. |
+| `/participants` | Go to the participants tab. |
+| `/release <pool> [attempt]` | Release capacity still held by a request that was cancelled without confirmation. |
+| `/drafts on\|off` | Show or hide the author's draft while the review is still running. |
+| `/raw on\|off` | Show answers as plain text instead of rendered Markdown. |
+| `/notify on\|off` | Ring the terminal bell when a turn ends. Off by default. |
+| `/mouse on\|off` | Enable the mouse for tabs and the drawer. Off by default. |
+| `/resume` | Reconnect to the daemon. |
+| `/quit` | Detach. A running turn keeps running. |
+| `/help` | List commands, flags and keys. |
+
+### Conversations
+
+A conversation belongs to the directory the client was started in, and that directory is its workspace: the files the tools can see. `syndic` reopens the most recent conversation for the current directory, `syndic --new` starts an empty one, and `syndic conversations` lists them.
+
+The daemon runs one turn at a time, across all conversations. A prompt submitted while another turn is running is refused as busy.
+
+Every turn sends the conversation so far to the models. When it no longer fits a participant's context the prompt is refused; use `/trim` to leave older turns out, or `/new`.
+
+## Presets and modes
+
+A preset names a mode and the participants in it. `default_preset` is used unless a quick profile or `/mode` selects another, and it must be a review preset.
+
+**Review.** One author and one or more required reviewers, as described above.
+
+**Solo.** One author and no reviewers. The answer is marked `UNREVIEWED (solo)`. A solo preset cannot grant `write`, and cannot grant MCP effect tools. Add it beside the review preset and select it with `/mode solo`:
+
+```toml
+[presets.solo]
+mode = "solo"
+author = "coder"
+```
+
+**Deliberate.** For questions where you want alternatives before an answer. Every proposer writes a proposal without seeing the others. Each proposer then critiques the other proposals. The integrator, who is one of the proposers, writes a single candidate and records how each objection was handled. The required reviewers, by default every proposer except the integrator, then review that candidate as in review mode. The reviews drawer shows the proposals, the critiques and the dispositions.
+
+```toml
+[presets.deliberate]
+mode = "deliberate"
+proposers = ["coder", "critic"]
+integrator = "coder"
+```
+
+A deliberate preset needs at least two proposers. Every proposer must list `reviewer` in `eligible_roles`, and the integrator must list `author` as well.
+
+![The reviews drawer on a deliberate turn](docs/screenshots/deliberate-drawer.png)
+
+**Quick profiles.** A quick profile is a named shortcut for a preset:
+
+```toml
+[quick.fast]
+preset = "solo"
+drafts = false
+```
+
+Select it for the running client with `/quick fast`. To select it for a project, put `profile = "fast"` in `.syndic/quick.toml` in the project directory; the client asks for your approval the first time it sees that file, and again if the file or the profile changes. `/mode` takes precedence over a quick profile, and a quick profile over `default_preset`.
+
+## Tools
+
+A participant has no tools unless its preset grants them. `tools` grants to the author and `reviewer_tools` to the reviewers. In a deliberate preset, `tools` applies to the integrator and `reviewer_tools` to everyone else.
+
+| Grant | Tools | Who may have it |
 |---|---|---|
-| `docs/design/v2-candidate.md` | 13003 | `4eeb705560325a1b7a63f47cfbe2b9afc5127a33ef5a30f0e8043e7b9a513321` |
-| `docs/design/v3-addendum.md` | 13827 | `c5cac3dfff38bc5953ef17264f6be9977d536ecfc1b96bb2042317f6e584114a` |
-| `docs/design/v3-delta-api-alpha.md` | 28049 | `23ab2be67bbad01391852cfe0e14e1f78399ca63170c805d3c952c8bcee12a42` |
-| `docs/design/v4-delta-engine-tui.md` | 93851 | `5881352b88087d1eaaaa26eee0d7d1afbd287a01ca9fee43bd630770acf39ba0` |
+| `read` | `read_file`, `list_dir`, `search_files` | Author and reviewers |
+| `write` | `write_file`, `edit_file`, `unstage` | Author only; not in solo |
+| `exec` | `bash` | Author and reviewers; requires `read` |
+| `web` | `web_fetch` | Author and reviewers |
+| `mcp:<server>` or `mcp:<server>/<tool>` | Tools of an MCP server | Read tools for anyone; effect tools for the author only, and not in solo |
 
-Check with `shasum -a 256 docs/design/*.md`. The design is the hashed text.
+`exec`, `web` and MCP grants each need a referee: a model that checks every command, request or call before it is sent. Name it on the endpoint the participant uses. To try the tools with the quick-start roster, add one line to the `ollama` endpoint and add a preset:
 
-## Development
+```toml
+# in the [[endpoints]] table named "ollama"
+referee_model = "llama3.1:8b"
+```
 
-- `make check` runs formatting checks, build, linting, vet, and tests. The linter (`make lint`) runs golangci-lint at the pinned version via `go run`; the first run downloads and builds the linter.
-- `make lint` runs golangci-lint alone and can be used to check only linting.
+```toml
+[presets.code]
+mode = "review"
+author = "coder"
+required_reviewers = ["critic"]
+tools = ["read", "write", "exec"]
+reviewer_tools = ["read", "exec"]
+```
 
-## Status
+Restart the daemon and select the preset with `/mode code`.
 
-Milestone A (foundations) is complete. See [`docs/evidence/README.md`](docs/evidence/README.md) for redacted endpoint probe exports.
+### Reading files
+
+The read tools work inside the workspace. Paths outside it are refused, and so is any path that passes through a symbolic link. Protected paths are never read. By default these are `.git/`, `.syndic/`, `.env*`, `*.key`, `*.pem`, SSH private key files by their usual names, and `syndic.toml`; a non-empty `tools.protected_paths` replaces the list.
+
+A preset that lets file content reach a participant is refused unless that participant's endpoint is declared `declared_execution = "local"` or is named in `tools.file_egress_destinations`. This covers reviewers too, since they see what the author read.
+
+### Writing files
+
+`write_file` and `edit_file` do not touch your files. They stage changes in a change set that is frozen with the candidate, so the reviewers approve the exact diff. Once the turn is approved, or you have overridden it, `/apply` shows the diff and asks whether to apply it, discard it or leave it for later. Applying is the only way a staged change reaches the workspace.
+
+If a file has changed on disk since the turn read it, the apply is refused and names the file.
+
+![The apply prompt on the changes tab](docs/screenshots/changes-apply.png)
+
+### Running commands
+
+`bash` runs a command in a private copy of the workspace that includes the staged changes, so the author can run the tests against its own edits and the reviewers can run them again. `.git/` is left out of the copy by default, so git commands do not work there.
+
+With the default settings, each command is checked by the referee and then run under the OS sandbox: no network, nothing readable outside the copy and a short list of system directories, a fixed minimal environment, a time limit and an output limit. Whatever the command writes is discarded when it ends. A command cannot change your files or the change set.
+
+The main settings, in `[tools.exec]`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `timeout_s` | `120` | Time limit of a command that asks for none. |
+| `max_timeout_s` | `600` | The longest limit a command may ask for. |
+| `max_output_bytes` | `61440` | How much output is kept. |
+| `max_calls` | `20` | Commands per turn for the author. |
+| `max_reviewer_calls` | `10` | Commands per round for a reviewer. |
+| `network_allow` | `[]` | Hosts a command may reach, through a proxy that allows only these. |
+| `env_passthrough` | `[]` | Environment variables of the daemon that a command receives. |
+| `sandbox` | `"required"` | `"none"` turns the sandbox off. See [What approval does and does not mean](#what-approval-does-and-does-not-mean). |
+
+### Fetching web pages
+
+`web_fetch` gets a public URL. Before a request is sent it is checked against fixed rules, which among other things look for content of files read during the turn inside the URL, and then by the referee. If the referee is unavailable or its reply is unclear, the request is refused. A redirect to another host is reported to the model and not followed.
+
+`tools.web.allowed_hosts` restricts fetches to the hosts you list. Without it, any public host that passes the checks may be fetched.
+
+### MCP servers
+
+syndic can offer tools from Model Context Protocol servers. A local server is a command the daemon starts and talks to over stdio, under the same sandbox setting as `bash`:
+
+```toml
+[mcp.docs]
+transport = "stdio"
+command = "/usr/local/bin/docs-server"
+args = ["--stdio"]
+
+[mcp.docs.tools]
+search = "read"
+"pages.update" = "effect"
+```
+
+A remote server is reached over HTTPS:
+
+```toml
+[mcp.tracker]
+transport = "http"
+url = "https://tracker.example.com/mcp"
+
+[mcp.tracker.tools]
+"issues.list" = "read"
+```
+
+Only the tools you list are available, and you classify each as `read` or `effect`. What a server says about its own tools is not trusted for this.
+
+- A **read** tool is called during the turn, after fixed checks and the referee.
+- An **effect** tool is not called during the turn. The author stages the call with its exact arguments and the reviewers see it as part of the candidate. Staged calls are sent when you apply the turn's change set: `/apply` writes the files and, once they are written, sends the calls in order, stopping at the first one that is skipped, fails or has an uncertain result. The apply prompt lists the file changes and not the staged calls, so read the calls in the transcript before you apply. A turn that staged calls but no file changes cannot be applied from the terminal. syndic cannot undo a call once sent.
+
+A tool is offered only after you have pinned its definition, and only while the server still presents the same definition:
+
+```sh
+syndic mcp inspect docs   # list the server's tools and their definitions
+syndic mcp pin docs       # record the definitions of the tools in the roster
+```
+
+For a remote server that needs a login, run `syndic mcp login tracker` first. Then grant the tools in a preset: `mcp:docs` grants every listed tool of the server, `mcp:docs/search` grants one. Reviewers can be granted read tools only, so name them one by one in `reviewer_tools`. If a server changes a tool's definition, the tool is withheld until you pin again.
+
+These commands read `./syndic.toml` if the current directory has one, and otherwise the roster in `~/.config/syndic`; pass `--roster` to name another.
+
+## The roster
+
+The daemon reads the roster when it starts. To change it, edit the file and restart the daemon; restarting ends a running turn as incomplete. A key the roster does not know is an error at load, so a misspelt key is never silently ignored. Durations are strings such as `"300s"`.
+
+| Table | Holds |
+|---|---|
+| `default_preset` | The preset used when nothing else selects one. Must be a review preset. |
+| `[[endpoints]]` | A model server: `base_url`, `auth`, the `models` it may be asked for, its `referee_model`, and what you declare about it: `declared_location` (`local`, `lan`, `corporate`, `cloud`), `declared_execution` (`local`, `remote`, `unknown`), `declared_billing` (`none`, `flat`, `metered`, `unknown`) and `network_dependency` (`none`, `vpn`, `other`). |
+| `[[participants]]` | A model on an endpoint: `id`, `model`, `route = "api"`, `endpoint`, `eligible_roles`, `pool`, `context_tokens`. |
+| `[presets.<name>]` | A mode, its participants and their tool grants. `[presets.<name>.deadlines]`, `.budgets` and `.revision` override the tables below for that preset. |
+| `[quick.<name>]` | A shortcut for a preset, with `drafts` and an optional `[quick.<name>.budgets]`. |
+| `[policy]` | `local_only`, and `allowed_destinations` for endpoints declared `corporate` or `cloud`. |
+| `[deadlines]` | `attempt`, the limit on one model call (`"300s"`); `turn`, the limit on a whole turn (`"900s"`). |
+| `[budgets]` | Output token limits per role, such as `author_max_output_tokens` and `reviewer_max_output_tokens`, and `turn_max_estimated_tokens`, the tokens one turn may use (2,000,000). |
+| `[revision]` | `max_rounds`, the revisions allowed per turn (2), and `max_rounds_ceiling`, the most `/rounds` may ask for (5). |
+| `[pools.<name>]` | `concurrency`: how many requests run at once against the participants in the pool (1). |
+| `[tools]` | `protected_paths`, `file_egress_destinations`, call and size limits, and the `[tools.web]` and `[tools.exec]` tables. |
+| `[mcp.<server>]` | One MCP server and its `[mcp.<server>.tools]`. |
+
+## Command reference
+
+### `syndicd`
+
+| Flag | Meaning |
+|---|---|
+| `--roster <path>` | The roster file. |
+| `--journal <path>` | The journal database. |
+| `--secrets-dir <path>` | The directory for `source = "file"` secret references. |
+| `--probe-missing` | At start, also probe unprobed participants on endpoints declared `unknown`, and on `metered` endpoints that set `spending_control = "external"`. |
+| `--probe-raw-dir <path>` | Where start-time probes write raw records. |
+| `--probe-export-dir <path>` | Where start-time probes write redacted exports. |
+| `--version` | Print the version and exit. |
+
+### `syndic`
+
+| Command | Does |
+|---|---|
+| `syndic` | Open the terminal interface. Flags: `--new`, `--conversation <id>`, `--rounds <n>`, `--notify`, `--mouse`. |
+| `syndic conversations` | List this directory's conversations. `--all` lists every directory's. |
+| `syndic probe` | Probe one model: `--endpoint <name> --model <name>`. The daemon must be stopped. Also `--roster`, `--journal`, `--secrets-dir`, `--raw-dir`, `--export-dir`, `--context-tokens`, `--skip-overlength`, `--skip-calibration`. |
+| `syndic mcp inspect <server>` | List an MCP server's tools without changing anything. |
+| `syndic mcp pin <server>` | Record the tool definitions you accept. Asks before replacing one that changed. |
+| `syndic mcp login <server>` | Log in to a remote MCP server. |
+
+Flags go before the server name, and each subcommand accepts `--help`.
+
+## Files and locations
+
+| What | Default |
+|---|---|
+| Roster | `./syndic.toml`, else `$XDG_CONFIG_HOME/syndic/syndic.toml` |
+| Secrets directory | `$XDG_CONFIG_HOME/syndic/secrets` |
+| MCP pins | `mcp-pins.json` beside the roster |
+| Journal | `$XDG_DATA_HOME/syndic/journal.sqlite` |
+| Probe records | `$XDG_DATA_HOME/syndic/evidence-raw` (raw) and `$XDG_DATA_HOME/syndic/evidence` (redacted) |
+| Socket and lock | `engine.sock` and `engine.lock` in a `syndic` directory under the first of `$XDG_RUNTIME_DIR`, `$XDG_STATE_HOME` and `~/.local/state` that exists and is writable |
+
+When the XDG variables are unset, `~/.config` and `~/.local/share` are used.
+
+The journal holds every prompt, answer, verdict and tool result. It stays on your machine. syndic removes exact copies of the credentials it resolved itself before writing, and nothing else, so treat the journal as sensitive.
+
+## What approval does and does not mean
+
+- **Approval is agreement, not proof.** An approved answer is one that every required reviewer accepted. Reviewers can share the author's mistake, and two participants on the same model are barely independent.
+- **`local_only` trusts your declarations.** syndic routes by what the roster says about each endpoint. It does not verify where a server sends your prompts.
+- **A model endpoint sees what its participant sees.** That is the conversation, the candidates, and any file content the participant's tools read. The sandbox covers commands and local MCP servers, not model calls.
+- **The web and MCP checks reduce leaks; they do not prevent them.** The fixed rules and the referee catch file content leaving in a request in obvious forms. A model set on moving data out in small, plausible pieces can get past them. Setting `tools.allow_web_with_read = false` refuses any preset that grants `web` together with `read` or `write`, unless the preset sets `allow_web_with_read = true` itself.
+- **`network_allow` is an opening.** A command may send anything to a host you list there.
+- **`sandbox = "none"` removes the sandbox.** Commands and local MCP servers then run as you. A command still starts in the private copy, but it can read and write your real files, use the network, and leave processes running.
+- **Token budgets are not spending limits.** `turn_max_estimated_tokens` bounds the work one turn may request. It is not a price cap and does not span turns.
 
 ## License
 
-Apache-2.0.
+Apache-2.0. See [LICENSE](LICENSE).

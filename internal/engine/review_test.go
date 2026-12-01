@@ -82,7 +82,7 @@ func submitReview(t *testing.T, h *enginetest.Harness, id string) string {
 // waitEnded blocks until the turn is terminal and returns its row.
 func waitEnded(t *testing.T, h *enginetest.Harness, turnID string) *journal.TurnRow {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(enginetest.WaitTimeout)
 	for time.Now().Before(deadline) {
 		row, err := h.Store.GetTurn(turnID)
 		if err != nil {

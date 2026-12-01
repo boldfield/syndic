@@ -3550,3 +3550,174 @@ required_reviewers = ["reviewer"]
 		t.Fatalf("incomplete probe must not create a usable journal record")
 	}
 }
+
+// runDefaultDirProbe runs `syndic probe` against a stub endpoint with the
+// given extra flags and returns its exit code and output. The roster,
+// journal and secrets live in a temporary directory apart from the working
+// directory; the export and raw directories are left to the defaults unless
+// extra names them.
+func runDefaultDirProbe(t *testing.T, extra ...string) (int, string) {
+	t.Helper()
+	tmpDir := t.TempDir()
+	runtimeDir := filepath.Join(tmpDir, "runtime")
+	secretsDir := filepath.Join(tmpDir, "secrets")
+	for _, d := range []string{runtimeDir, secretsDir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatalf("failed to create %s: %v", d, err)
+		}
+	}
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/models"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"object": "list",
+				"data":   []map[string]string{{"id": "test-model", "object": "model"}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"id":      "chatcmpl-123",
+				"object":  "chat.completion",
+				"model":   "test-model",
+				"choices": []map[string]interface{}{{"message": map[string]string{"role": "assistant", "content": "test"}, "finish_reason": "stop"}},
+				"usage":   map[string]int{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	rosterPath := filepath.Join(tmpDir, "roster.toml")
+	rosterContent := fmt.Sprintf(`
+default_preset = "test-preset"
+
+[[endpoints]]
+name = "test-endpoint"
+base_url = "%s"
+dialect = "chat_completions_v1"
+models = ["test-model"]
+declared_location = "local"
+declared_execution = "remote"
+declared_billing = "none"
+network_dependency = "none"
+max_tokens_field = "max_tokens"
+tokens_per_byte_max = 1.0
+
+[[participants]]
+id = "author"
+model = "test-model"
+route = "api"
+endpoint = "test-endpoint"
+eligible_roles = ["author"]
+pool = "default"
+
+[[participants]]
+id = "reviewer"
+model = "test-model"
+route = "api"
+endpoint = "test-endpoint"
+eligible_roles = ["reviewer"]
+pool = "default"
+
+[presets.test-preset]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+`, server.URL)
+	if err := os.WriteFile(rosterPath, []byte(rosterContent), 0600); err != nil {
+		t.Fatalf("failed to write roster: %v", err)
+	}
+
+	oldStdout, oldStderr := os.Stdout, os.Stderr
+	r, w, _ := os.Pipe()
+	os.Stdout, os.Stderr = w, w
+	args := append([]string{
+		"--roster", rosterPath,
+		"--endpoint", "test-endpoint",
+		"--model", "test-model",
+		"--journal", filepath.Join(tmpDir, "journal.sqlite"),
+		"--secrets-dir", secretsDir,
+		"--skip-calibration",
+		"--skip-overlength",
+	}, extra...)
+	exitCode := cmdProbe(flag.NewFlagSet("probe", flag.ContinueOnError), args)
+	_ = w.Close()
+	os.Stdout, os.Stderr = oldStdout, oldStderr
+	output, _ := io.ReadAll(r)
+	return exitCode, string(output)
+}
+
+func requireOneFile(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("want 1 file in %s, got %d", dir, len(entries))
+	}
+}
+
+func requireEmptyDir(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("want %s empty, got %d entries", dir, len(entries))
+	}
+}
+
+func TestProbeDefaultExportDirUnderXDGDataHome(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	xdg := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdg)
+
+	code, out := runDefaultDirProbe(t)
+	if code != 0 {
+		t.Fatalf("exit code %d\n%s", code, out)
+	}
+	requireOneFile(t, filepath.Join(xdg, "syndic", "evidence"))
+	requireOneFile(t, filepath.Join(xdg, "syndic", "evidence-raw"))
+	requireEmptyDir(t, cwd)
+	if !strings.Contains(out, filepath.Join(xdg, "syndic", "evidence")) {
+		t.Fatalf("output does not name the export path\n%s", out)
+	}
+}
+
+func TestProbeDefaultExportDirUnderHome(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	home := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("HOME", home)
+
+	code, out := runDefaultDirProbe(t)
+	if code != 0 {
+		t.Fatalf("exit code %d\n%s", code, out)
+	}
+	requireOneFile(t, filepath.Join(home, ".local", "share", "syndic", "evidence"))
+	requireEmptyDir(t, cwd)
+}
+
+func TestProbeExplicitExportDirIsUsed(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	xdg := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", xdg)
+	explicit := filepath.Join(t.TempDir(), "committed")
+
+	code, out := runDefaultDirProbe(t, "--export-dir", explicit)
+	if code != 0 {
+		t.Fatalf("exit code %d\n%s", code, out)
+	}
+	requireOneFile(t, explicit)
+	if _, err := os.Stat(filepath.Join(xdg, "syndic", "evidence")); !os.IsNotExist(err) {
+		t.Fatalf("default export dir must not be created when the flag is given: %v", err)
+	}
+	requireEmptyDir(t, cwd)
+}

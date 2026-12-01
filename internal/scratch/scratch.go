@@ -125,6 +125,12 @@ func Build(dir string, rec Record, overlay Overlay, cfg Config) (command.View, e
 	return view, nil
 }
 
+// OverlayHash returns the overlay_sha256 Build would report for overlay,
+// without building anything.
+func OverlayHash(rec Record, overlay Overlay) (string, error) {
+	return (&builder{rec: rec}).overlayHash(overlay)
+}
+
 func (b *builder) build(overlay Overlay) (command.View, error) {
 	if err := os.MkdirAll(b.dir, 0o755); err != nil {
 		return command.View{}, fmt.Errorf("create scratch directory: %w", err)

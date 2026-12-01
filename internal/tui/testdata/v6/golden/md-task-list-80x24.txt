@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation: new (created at the first submit) · workspace /ws/alpha
+
+› q
+✓ approved by alpha against abcdef123456
+  ☐ open task
+  ☑ done task
+  ☑ a finished task whose text is long enough to wrap at forty columns
+  • plain bullet
+
+
+
+
+
+
+
+
+
+
+
+
+
+┃
+review · idle                                ctrl+o: reviews  tab: switch  /help

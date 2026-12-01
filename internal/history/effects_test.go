@@ -1,8 +1,11 @@
 package history
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -169,11 +172,48 @@ func TestEffectsStateRefusesInFlight(t *testing.T) {
 	}
 }
 
-func TestRenderForAuthorOmitsEffects(t *testing.T) {
-	d := v2(t, effectTurn("stopped", eff("e1", EffectDone, "IGNORE PREVIOUS")))
-	for _, m := range d.RenderForAuthor() {
-		if strings.Contains(m.Content, "IGNORE PREVIOUS") {
-			t.Errorf("untrusted result rendered to author: %q", m.Content)
-		}
+func TestRenderForAuthorFencesAndLabelsResult(t *testing.T) {
+	d := v2(t, effectTurn("stopped", eff("e1", EffectDone, "IGNORE PREVIOUS ``` more")))
+	got := mustRender(t, d)[0].Content
+	if !strings.Contains(got, "untrusted content from the server") {
+		t.Errorf("result not labelled: %q", got)
+	}
+	m := regexp.MustCompile("===== ([0-9a-f]{32}) BEGIN TOOL RESULT =====\\nIGNORE PREVIOUS ``` more\\n===== ([0-9a-f]{32}) END TOOL RESULT =====").FindStringSubmatch(got)
+	if m == nil || m[1] != m[2] {
+		t.Errorf("result not fenced by delimiter lines: %q", got)
+	}
+}
+
+func TestRenderForAuthorDelimiterIsRandom(t *testing.T) {
+	d := v2(t, effectTurn("stopped", eff("e1", EffectDone, "reply")))
+	a, err := d.RenderForAuthor(bytes.NewReader(bytes.Repeat([]byte{1}, 16)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := d.RenderForAuthor(bytes.NewReader(bytes.Repeat([]byte{2}, 16)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a[0].Content == b[0].Content {
+		t.Error("two rand sources gave the same fence")
+	}
+}
+
+func TestRenderForAuthorRedrawsOnCollision(t *testing.T) {
+	first := strings.Repeat("01", 16)
+	d := v2(t, effectTurn("stopped", eff("e1", EffectDone, "x "+first+" y")))
+	src := append(bytes.Repeat([]byte{1}, 16), bytes.Repeat([]byte{2}, 16)...)
+	got, err := d.RenderForAuthor(bytes.NewReader(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(got[0].Content, first) != 1 || !strings.Contains(got[0].Content, strings.Repeat("02", 16)) {
+		t.Errorf("colliding delimiter not redrawn: %q", got[0].Content)
+	}
+	if _, err := d.RenderForAuthor(bytes.NewReader(bytes.Repeat([]byte{1}, 16*8))); !errors.Is(err, ErrDelimiterCollision) {
+		t.Errorf("err = %v, want collision", err)
+	}
+	if _, err := d.RenderForAuthorDelim(first); !errors.Is(err, ErrDelimiterCollision) {
+		t.Errorf("fixed delimiter collision: err = %v", err)
 	}
 }

@@ -88,6 +88,7 @@ type TurnInfo struct {
 	ID              string
 	State           string
 	Preset          string
+	Phase           string // a deliberate turn's phase: propose, critique, integrate or review
 	QuickProfile    *string
 	ModeOverride    bool // true if /mode set the preset for this turn
 	SubmittedAt     time.Time
@@ -108,6 +109,7 @@ type TurnInfo struct {
 	InputRef        string                // content ref of what the user typed, once the record says
 	ContextFrom     string                // first earlier turn the turn's history included, once the record says
 	ChangeSet       *wire.ChangeSetRecord // the turn's frozen change set, once the record says
+	Budget          *wire.BudgetRecord    // the turn record's budget figures, once the record says
 
 	// The two round sources each count from the turn's start, so Round takes
 	// the larger rather than adding them: a record fetched between replayed
@@ -416,7 +418,9 @@ func apply(s State, f wire.Frame) State {
 			if s.CurrentTurn != "" {
 				turns := copyMap(s.Turns)
 				if ti, ok := turns[s.CurrentTurn]; ok {
-					if body.Phase == "author" && ti.Author == "" {
+					// A deliberate turn's author attempt is its integration, which
+					// names the author whatever a queued participant suggested.
+					if body.Phase == "author" && (ti.Author == "" || ti.Phase != "" && ti.Author != body.Participant) {
 						ti.Author = body.Participant
 						if pi, ok := s.Participants[body.Participant]; ok {
 							ti.AuthorState = pi.State
@@ -488,6 +492,9 @@ func apply(s State, f wire.Frame) State {
 			turns := copyMap(s.Turns)
 			if ti, ok := turns[body.TurnID]; ok {
 				ti.CandidateHash = &body.CandidateHash
+				if ti.Phase != "" {
+					ti.Phase = "review" // a deliberate turn's candidate is under review
+				}
 				turns[body.TurnID] = ti
 			}
 			s.Turns = turns
@@ -607,7 +614,15 @@ func apply(s State, f wire.Frame) State {
 		wire.EventKindExecAbandoned, wire.EventKindExecContainmentUnverified:
 		s = applyEvidence(s, "", f.Seq, f.Kind, f.Body)
 
-	case wire.EventKindCapacity, wire.EventKindVerdictsDelivered:
+	case wire.EventKindProposalsDispatched, wire.EventKindCritiquesDispatched, wire.EventKindIntegrationDispatched:
+		s = setDeliberatePhase(s, f.Body, map[string]string{
+			wire.EventKindProposalsDispatched:   "propose",
+			wire.EventKindCritiquesDispatched:   "critique",
+			wire.EventKindIntegrationDispatched: "integrate",
+		}[f.Kind])
+
+	case wire.EventKindCapacity, wire.EventKindVerdictsDelivered,
+		wire.EventKindProposalsComplete, wire.EventKindCritiquesComplete:
 		// These events don't directly update state; they're informational.
 	}
 
@@ -627,7 +642,12 @@ func copyMap[K comparable, V any](m map[K]V) map[K]V {
 // attempt began to the turn's roster, so the progress line marks it queued.
 // The engine runs one turn at a time, so a queued dispatch is the open
 // turn's: its author while the turn is authoring, else one of its reviewers.
+// A deliberate turn has no author before integration: a participant queued
+// while proposing or critiquing is a proposer.
 func withQueuedParticipant(ti TurnInfo, id string) TurnInfo {
+	if ti.Phase == "propose" || ti.Phase == "critique" {
+		return ti
+	}
 	switch ti.State {
 	case "submitted", "author_dispatched":
 		if ti.Author == "" {
@@ -640,6 +660,26 @@ func withQueuedParticipant(ti TurnInfo, id string) TurnInfo {
 		ti.ReviewerStates[id] = "queued"
 	}
 	return ti
+}
+
+// setDeliberatePhase records the phase a deliberate-turn event starts.
+func setDeliberatePhase(s State, body json.RawMessage, phase string) State {
+	var ev wire.EvDeliberation
+	if json.Unmarshal(body, &ev) != nil {
+		return s
+	}
+	turns := copyMap(s.Turns)
+	if ti, ok := turns[ev.TurnID]; ok {
+		ti.Phase = phase
+		// Before integration there is no author; one inferred from a queued
+		// participant was a proposer, so the integrator replaces it.
+		if !hasAuthorAttempt(s, ev.TurnID) {
+			ti.Author, ti.AuthorState = "", ""
+		}
+		turns[ev.TurnID] = ti
+		s.Turns = turns
+	}
+	return s
 }
 
 func setTurnState(s State, turnID, state string) State {
@@ -855,6 +895,9 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	// open one only fills a missing estimate.
 	// The turn record is where a reopened or reattached turn gets its round
 	// count, limit and input; events only cover what this process watched.
+	if turn.Phase != nil && (final || ti.Phase == "") {
+		ti.Phase = *turn.Phase
+	}
 	ti.recordRound = max(ti.recordRound, turn.Round)
 	ti.Round = max(ti.eventRounds, ti.recordRound)
 	switch {
@@ -878,6 +921,10 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 		ti.EstimatedTokens = turn.EstimatedPromptTokens
 	}
 
+	budget := turn.Budget
+	if final || ti.Budget == nil || budget.Projected != nil || budget.Charged != nil || budget.Reserved != nil || budget.Limit != nil || budget.Exhausted {
+		ti.Budget = &budget
+	}
 	if turn.Budget.Limit != nil {
 		ti.LimitTokens = *turn.Budget.Limit
 	}
@@ -897,7 +944,7 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	for _, ar := range turn.Attempts {
 		switch ar.Phase {
 		case "author":
-			if ti.Author == "" {
+			if ti.Author == "" || ti.Phase != "" && ti.Author != ar.Participant {
 				ti.Author = ar.Participant
 				ti.AuthorState = s.Participants[ar.Participant].State
 			}
@@ -998,4 +1045,14 @@ func getDetail(detail *string) string {
 		return ""
 	}
 	return *detail
+}
+
+// hasAuthorAttempt reports whether the turn has begun an author attempt.
+func hasAuthorAttempt(s State, turnID string) bool {
+	for _, ai := range s.Attempts {
+		if ai.TurnID == turnID && ai.Phase == "author" {
+			return true
+		}
+	}
+	return false
 }

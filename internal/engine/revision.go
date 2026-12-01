@@ -213,12 +213,13 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 	next.round = t.round + 1
 	next.candidateHash = standInHash
 	next.candidate = pb.standIn(authorMaxOut)
+	delim := standInDelimiter(t.history, t.input)
 	for _, id := range t.required {
 		blocks, err := tx.ReviewerOpenBlocks(t.id, id)
 		if err != nil {
 			return 0, err
 		}
-		msgs, err := next.reviewerMessages(standInToken, standInToken, blocks)
+		msgs, err := next.reviewerMessages(standInToken, delim, blocks)
 		if err != nil {
 			return 0, err
 		}
@@ -226,7 +227,7 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 			// A deliberate re-review also carries every proposal, critique
 			// and the new disposition; its repair keeps that user message.
 			next.disposition = standInToken
-			if msgs, err = prompt.DeliberateReReview(next.reviewerRevisionInput(standInToken, standInToken, blocks), next.proposals, next.critiques, next.disposition, slices.Index(next.proposers, id), e.rand); err != nil {
+			if msgs, err = prompt.DeliberateReReview(next.reviewerRevisionInput(standInToken, delim, blocks), next.proposals, next.critiques, next.disposition, slices.Index(next.proposers, id), e.rand); err != nil {
 				return 0, err
 			}
 		}
@@ -235,12 +236,12 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 			return 0, fmt.Errorf("engine: participant %q lacks %s", id, missing)
 		}
 		maxOut := rb.maxOutput(*t.eff.Budgets.ReviewerMaxOutputTokens)
-		defs, _, err := e.roleToolDefs(t, t.eff.Preset.ReviewerTools, id, 1)
+		defs, _, err := e.roleToolDefs(t, t.eff.Preset.ReviewerTools, id, 1, false)
 		if err != nil {
 			return 0, err
 		}
 		total = satAdd(total, satAdd(rb.estimatePlus(msgs, defs, attBytes), maxOut))
-		repair, err := next.repairMessages(standInToken, standInToken, blocks, rb.standIn(maxOut), standInToken)
+		repair, err := next.repairMessages(standInToken, delim, blocks, rb.standIn(maxOut), standInToken)
 		if err != nil {
 			return 0, err
 		}

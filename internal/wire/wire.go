@@ -393,6 +393,74 @@ type StatusReply struct {
 	Revision             Revision       `json:"revision"`
 	// Exec is the state of the exec tool group (v7 delta, sections 3 and 4).
 	Exec *ExecStatus `json:"exec,omitempty"`
+	// Deliberate describes each deliberate preset's roster (v8 delta, section 5).
+	Deliberate []DeliberatePreset `json:"deliberate,omitempty"`
+	// MCPServers lists every configured MCP server, sorted by name (v9
+	// delta, sections 8 and 10).
+	MCPServers []MCPServerStatus `json:"mcp_servers,omitempty"`
+}
+
+// MCPServerStatus is the participants reply's account of one MCP server:
+// where it is, what it is allowed, whether it is file-holding and why, and
+// for a local server its instance, state, workspace and network settings.
+type MCPServerStatus struct {
+	Name      string `json:"name"`
+	Transport string `json:"transport"`
+	// URL is a remote server's; Command and Args a local server's.
+	URL     string   `json:"url,omitempty"`
+	Command string   `json:"command,omitempty"`
+	Args    []string `json:"args,omitempty"`
+	// Classes maps each configured tool to read or effect.
+	Classes    map[string]string `json:"classes,omitempty"`
+	FileEgress bool              `json:"file_egress"`
+	// FileHolding is whether the server can have received workspace
+	// content; FileHoldingWhy is config, destination or directory.
+	FileHolding    bool   `json:"file_holding"`
+	FileHoldingWhy string `json:"file_holding_why,omitempty"`
+	// ServerIdentity is the identity read at the last listing; absent when
+	// there was none.
+	ServerIdentity string `json:"server_identity,omitempty"`
+	// Pins gives each configured tool's pin state: pinned, unpinned or
+	// changed.
+	Pins map[string]string `json:"pins,omitempty"`
+	// Exposed names the participants a preset gives a tool of a server with
+	// file_egress = true: its canary and shape checks are skipped.
+	Exposed      []string `json:"exposed,omitempty"`
+	AddressAllow []string `json:"address_allow,omitempty"`
+	AuthOrigins  []string `json:"auth_origins,omitempty"`
+	// Local settings.
+	Instance     string   `json:"instance,omitempty"`
+	State        string   `json:"state,omitempty"`
+	Workspace    string   `json:"workspace,omitempty"`
+	NetworkAllow []string `json:"network_allow,omitempty"`
+	// WorkspaceLine is set when the server is given the workspace; SharedLine
+	// when its instance is shared by every participant (instance = "run");
+	// NetworkLine when it holds both the workspace and a network list;
+	// UnconfinedLine when it runs unconfined.
+	WorkspaceLine  string `json:"workspace_line,omitempty"`
+	SharedLine     string `json:"shared_line,omitempty"`
+	NetworkLine    string `json:"network_line,omitempty"`
+	UnconfinedLine string `json:"unconfined_line,omitempty"`
+}
+
+// DeliberatePreset is the participants reply's account of one deliberate
+// preset: each participant's part, whether it has exactly one required
+// reviewer (displays then carry `one non-author reviewer`), the proposers
+// that are critics without a vote, and the projection per phase of the open
+// turn that runs under the preset, when there is one.
+type DeliberatePreset struct {
+	Preset               string           `json:"preset"`
+	Parts                []DeliberatePart `json:"parts"`
+	OneNonAuthorReviewer bool             `json:"one_non_author_reviewer"`
+	CriticsWithoutVote   []string         `json:"critics_without_vote"`
+	Phases               []PhaseEstimate  `json:"phases,omitempty"`
+}
+
+// DeliberatePart is one participant's parts in a deliberate preset: any of
+// proposer, integrator and required_reviewer.
+type DeliberatePart struct {
+	Participant string   `json:"participant"`
+	Parts       []string `json:"parts"`
 }
 
 // ExecStatus is the participants reply's account of command execution: whether
@@ -484,6 +552,9 @@ type OverrideReply struct {
 // ApplyRequest asks to apply a turn's change set (v5 delta section 6).
 type ApplyRequest struct {
 	TurnID string `json:"turn_id"`
+	// ContinueAfter names the stopping effect of a stopped effect set that
+	// the human acknowledges before the apply goes on (v9 delta section 5).
+	ContinueAfter string `json:"continue_after,omitempty"`
 }
 
 // ChangePath is one path of a change set with its own outcome: pending,
@@ -504,14 +575,51 @@ type ApplyReply struct {
 	Effects      []EffectResult `json:"effects,omitempty"`
 }
 
-// EffectResult is one effect of an apply: its id, state and, for an effect
-// that was skipped, the rule that failed.
+// MaxInlineBytes is the most bytes of an effect's arguments, a definition or
+// a result a reply or event carries inline; more is a content reference
+// that the content request pages (v9 delta, section 10).
+const MaxInlineBytes = 4096
+
+// BoundedContent is bytes a reply carries inline when they are at most
+// MaxInlineBytes and by content reference otherwise, never both. SHA256 and
+// ByteLen describe the whole.
+type BoundedContent struct {
+	Text    string `json:"text,omitempty"`
+	Ref     string `json:"ref,omitempty"`
+	SHA256  string `json:"sha256"`
+	ByteLen int64  `json:"byte_len"`
+}
+
+// NewBoundedContent is body as a reply carries it: inline when it fits, else
+// the content ref of its SHA-256.
+func NewBoundedContent(sha256 string, body []byte) BoundedContent {
+	c := BoundedContent{SHA256: sha256, ByteLen: int64(len(body))}
+	if len(body) > MaxInlineBytes {
+		c.Ref = ContentRef(sha256)
+	} else {
+		c.Text = string(body)
+	}
+	return c
+}
+
+// EffectResult is one effect of an effect set: its id, server, tool, state
+// and, for an effect that was skipped, the rule that failed. Acknowledged is
+// the state the human acknowledged, absent before. Arguments, Definition and
+// Result are bounded content; Result is absent for an effect with no stored
+// reply. A failed effect's Result is what the server reported, which does
+// not show that nothing happened.
 type EffectResult struct {
-	EffectID string `json:"effect_id"`
-	Server   string `json:"server"`
-	Tool     string `json:"tool"`
-	State    string `json:"state"`
-	Rule     string `json:"rule,omitempty"`
+	EffectID       string          `json:"effect_id"`
+	Server         string          `json:"server"`
+	ServerIdentity string          `json:"server_identity,omitempty"`
+	Tool           string          `json:"tool"`
+	Pin            string          `json:"pin,omitempty"`
+	State          string          `json:"state"`
+	Rule           string          `json:"rule,omitempty"`
+	Acknowledged   string          `json:"acknowledged,omitempty"`
+	Arguments      *BoundedContent `json:"arguments,omitempty"`
+	Definition     *BoundedContent `json:"definition,omitempty"`
+	Result         *BoundedContent `json:"result,omitempty"`
 }
 
 // DiscardRequest asks to discard a turn's change set.
@@ -624,13 +732,19 @@ type BudgetRecord struct {
 }
 
 type TurnReply struct {
-	State                 string          `json:"state"`
-	Mode                  string          `json:"mode"`
-	Preset                string          `json:"preset"`
-	QuickProfile          *string         `json:"quick_profile,omitempty"`
-	Deadlines             TurnDeadlines   `json:"deadlines"`
-	CandidateHash         *string         `json:"candidate_hash,omitempty"`
-	CandidateID           *string         `json:"candidate_id,omitempty"`
+	State         string        `json:"state"`
+	Mode          string        `json:"mode"`
+	Preset        string        `json:"preset"`
+	QuickProfile  *string       `json:"quick_profile,omitempty"`
+	Deadlines     TurnDeadlines `json:"deadlines"`
+	CandidateHash *string       `json:"candidate_hash,omitempty"`
+	CandidateID   *string       `json:"candidate_id,omitempty"`
+	// DeliberationHash is the newest candidate's deliberation hash; absent
+	// outside deliberate mode.
+	DeliberationHash *string `json:"deliberation_hash,omitempty"`
+	// Phase is the current phase of a deliberate turn: propose, critique,
+	// integrate or review; absent outside deliberate mode.
+	Phase                 *string         `json:"phase,omitempty"`
 	Attempts              []AttemptRecord `json:"attempts"`
 	ScrubCount            int             `json:"scrub_count"`
 	EstimatedPromptTokens int64           `json:"estimated_prompt_tokens"`
@@ -641,6 +755,9 @@ type TurnReply struct {
 	Budget                BudgetRecord    `json:"budget"`
 	// InputRef is the content ref of what the user typed, when it is journaled.
 	InputRef *string `json:"input_ref,omitempty"`
+	// Attachments are the turn's admitted attachment records, in ascending
+	// byte order of path; absent for a turn with none.
+	Attachments []AttachmentRecord `json:"attachments,omitempty"`
 	// Round is the revision round of the newest candidate: 0 for the first.
 	Round int `json:"round,omitempty"`
 	// MaxRounds is the round limit the turn was submitted with; absent for a
@@ -652,6 +769,10 @@ type TurnReply struct {
 	ContextFromTurn *string `json:"context_from_turn,omitempty"`
 	// ChangeSet is the turn's frozen change set, absent when it has none.
 	ChangeSet *ChangeSetRecord `json:"change_set,omitempty"`
+	// EffectsState is the turn's effect set's state and Effects its effects
+	// in order; absent when the turn has no effect set (v9 delta, section 10).
+	EffectsState string         `json:"effects_state,omitempty"`
+	Effects      []EffectResult `json:"effects,omitempty"`
 }
 
 // ContentRef is the content ref of stored tool evidence with the given
@@ -858,6 +979,11 @@ type EvMessageAppended struct {
 	ByteLen int64  `json:"byte_len"`
 }
 
+// EvDeliberation is the payload of the five deliberate-turn events.
+type EvDeliberation struct {
+	TurnID string `json:"turn_id"`
+}
+
 type EvCandidateFrozen struct {
 	TurnID        string `json:"turn_id"`
 	CandidateHash string `json:"candidate_hash"`
@@ -946,6 +1072,7 @@ const (
 	RequestApply         = "apply"
 	RequestDiscard       = "discard"
 	RequestEvidence      = "evidence"
+	RequestDeliberation  = "deliberation"
 )
 
 // String constants for error codes
@@ -1034,6 +1161,28 @@ const (
 	EventKindExecResult                = "exec_result"
 	EventKindExecAbandoned             = "exec_abandoned"
 	EventKindExecContainmentUnverified = "exec_containment_unverified"
+
+	// MCP calls and effect sets (v9 delta, sections 4, 5 and 10). A call's
+	// events carry its server, tool, referee decision and outcome; an
+	// effect's events carry the effect id and its state, and name bytes by
+	// SHA-256, never carrying them.
+	EventKindMCPCall            = "mcp_call"
+	EventKindMCPResult          = "mcp_result"
+	EventKindMCPError           = "mcp_error"
+	EventKindMCPAbandoned       = "mcp_abandoned"
+	EventKindEffectSetCreated   = "effect_set_created"
+	EventKindEffectSkipped      = "effect_skipped"
+	EventKindEffectDispatch     = "effect_dispatch"
+	EventKindEffectOutcome      = "effect_outcome"
+	EventKindEffectAcknowledged = "effect_acknowledged"
+	EventKindEffectSetDiscarded = "effect_set_discarded"
+
+	// Deliberate-turn events (v8 delta, section 5).
+	EventKindProposalsDispatched   = "proposals_dispatched"
+	EventKindProposalsComplete     = "proposals_complete"
+	EventKindCritiquesDispatched   = "critiques_dispatched"
+	EventKindCritiquesComplete     = "critiques_complete"
+	EventKindIntegrationDispatched = "integration_dispatched"
 )
 
 // EvidenceEventKinds are the event kinds an evidence request returns.
@@ -1057,6 +1206,16 @@ var EvidenceEventKinds = []string{
 	EventKindExecResult,
 	EventKindExecAbandoned,
 	EventKindExecContainmentUnverified,
+	EventKindMCPCall,
+	EventKindMCPResult,
+	EventKindMCPError,
+	EventKindMCPAbandoned,
+	EventKindEffectSetCreated,
+	EventKindEffectSkipped,
+	EventKindEffectDispatch,
+	EventKindEffectOutcome,
+	EventKindEffectAcknowledged,
+	EventKindEffectSetDiscarded,
 }
 
 var EventKinds = []string{
@@ -1103,4 +1262,19 @@ var EventKinds = []string{
 	EventKindExecResult,
 	EventKindExecAbandoned,
 	EventKindExecContainmentUnverified,
+	EventKindMCPCall,
+	EventKindMCPResult,
+	EventKindMCPError,
+	EventKindMCPAbandoned,
+	EventKindEffectSetCreated,
+	EventKindEffectSkipped,
+	EventKindEffectDispatch,
+	EventKindEffectOutcome,
+	EventKindEffectAcknowledged,
+	EventKindEffectSetDiscarded,
+	EventKindProposalsDispatched,
+	EventKindProposalsComplete,
+	EventKindCritiquesDispatched,
+	EventKindCritiquesComplete,
+	EventKindIntegrationDispatched,
 }

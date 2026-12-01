@@ -321,3 +321,36 @@ func TestModesHashSorting(t *testing.T) {
 		t.Fatal("framing mismatch")
 	}
 }
+
+// OverlayHash reports what Build would, without building, and moves with the
+// overlay.
+func TestOverlayHashMatchesBuildWithoutBuilding(t *testing.T) {
+	f := newFx(t)
+	f.put("p", "p", 0o644)
+	before, err := OverlayHash(f.rec, f.overlay())
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := sha256.Sum256(nil)
+	if before != hex.EncodeToString(empty[:]) {
+		t.Fatalf("empty overlay hash %s", before)
+	}
+	f.stage("n", "new")
+	after, err := OverlayHash(f.rec, f.overlay())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after == before {
+		t.Fatal("a staged write did not change the overlay hash")
+	}
+	if _, err := os.Stat(f.dir); !os.IsNotExist(err) {
+		t.Fatalf("OverlayHash built %s: %v", f.dir, err)
+	}
+	v, err := f.build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.O != after {
+		t.Fatalf("Build reported %s, OverlayHash %s", v.O, after)
+	}
+}

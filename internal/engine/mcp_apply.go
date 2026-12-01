@@ -31,6 +31,27 @@ const (
 	effectRuleNoTransport = "no_transport"
 )
 
+// Crash points of the effect phase, for tests (SetEffectCrashHook).
+const (
+	// EffectCrashAfterDispatch: effect_dispatch is journaled, nothing sent.
+	EffectCrashAfterDispatch = "after_dispatch"
+	// EffectCrashAfterSend: the call has been sent, no outcome is journaled.
+	EffectCrashAfterSend = "after_send"
+	// EffectCrashAfterOutcome: an outcome is journaled, the next effect is
+	// not yet dispatched.
+	EffectCrashAfterOutcome = "after_outcome"
+	// EffectCrashAfterAck: an acknowledgement is journaled, the next effect
+	// is not yet dispatched.
+	EffectCrashAfterAck = "after_ack"
+)
+
+var errEffectCrash = errors.New("engine: stopped at an effect crash point")
+
+// crashAt reports whether a test stopped the engine at the crash point.
+func (e *Engine) crashAt(point string) bool {
+	return e.effectCrashHook != nil && e.effectCrashHook(point)
+}
+
 // mcpMaxMessageBytes is mcp.max_message_bytes. e.mu is not required: the
 // roster is read as a snapshot by the caller's start.
 func (e *Engine) mcpMaxMessageBytes() int {
@@ -50,6 +71,10 @@ const (
 	effectRuleToolAbsent   = "tool_not_listed"
 	effectRulePinMismatch  = "definition_pin_mismatch"
 	effectRuleCanaryStored = "canary_set_unreadable"
+	// A remote server's login is unusable, or its token lacks a scope the
+	// listing needs: no usable token exists (v9 delta, section 7).
+	effectRuleLoginUnusable = "login_unusable"
+	effectRuleMissingScope  = "missing_scope"
 )
 
 // parseCanarySet reads the canary set as it is stored with an effect set: a
@@ -82,7 +107,7 @@ func parseCanarySet(stored []byte) (tools.CanarySet, error) {
 // arguments must pass the pre-send checks against the canary set stored with
 // the set. A local server's execution gate and a remote server's login are
 // checked by the listing, which a closed gate or a missing token fails.
-func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) string {
+func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) (string, string) {
 	e.mu.Lock()
 	roster := e.roster
 	var cfg config.MCPServer
@@ -92,18 +117,22 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 	}
 	e.mu.Unlock()
 	if !have {
-		return effectRuleNoServer
+		return effectRuleNoServer, ""
 	}
 	if e.mcp.List == nil {
-		return effectRuleNoTransport
+		return effectRuleNoTransport, ""
+	}
+	// A local server's effect meets the run's gate in its turn.
+	if _, closed := e.mcpLocalGate(cfg); closed {
+		return effectRuleGate, ""
 	}
 
 	snap, _, err := readMCPPins(roster, e.rosterPath)
 	if err != nil || snap == nil {
-		return effectRulePinFile
+		return effectRulePinFile, ""
 	}
 	if _, pin, ok := snap.Lookup(eff.Server, eff.Tool); !ok || pin != eff.PinSHA256 {
-		return effectRulePinFile
+		return effectRulePinFile, ""
 	}
 
 	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
@@ -116,10 +145,21 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 	listed, err := e.mcp.List(lctx, eff.Server, cfg, mcpListOptions(roster))
 	lcancel()
 	if err != nil || listed.Listing == nil {
-		return effectRuleListing
+		// A listing instance that was not confirmed gone closes the run's
+		// gate, as a listing made for an offer does.
+		if errors.Is(err, mcp.ErrContainmentUnverified) {
+			e.closeMCPGate(eff.Server, "containment not confirmed empty")
+		}
+		switch code, _, _ := mcpLoginFailure(err); code {
+		case mcpErrLoginUnusable:
+			return effectRuleLoginUnusable, ""
+		case mcpErrMissingScope:
+			return effectRuleMissingScope, ""
+		}
+		return effectRuleListing, ""
 	}
 	if listed.Identity == "" || listed.Identity != eff.ServerIdentity {
-		return effectRuleIdentity
+		return effectRuleIdentity, ""
 	}
 	found := false
 	for _, lt := range listed.Listing.Tools {
@@ -127,71 +167,186 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) st
 			continue
 		}
 		if lt.Definition == nil || lt.Definition.Pin != eff.PinSHA256 {
-			return effectRulePinMismatch
+			return effectRulePinMismatch, ""
 		}
 		found = true
 		break
 	}
 	if !found {
-		return effectRuleToolAbsent
+		return effectRuleToolAbsent, ""
 	}
 
 	if !cfg.FileEgress {
 		canary, err := parseCanarySet(set.Canary)
 		if err != nil {
-			return effectRuleCanaryStored
+			return effectRuleCanaryStored, ""
 		}
 		var args []byte
 		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
 			args, err = tx.Content(eff.ArgsSHA256)
 			return err
 		}); err != nil {
-			return effectRuleCanaryStored
+			return effectRuleCanaryStored, ""
 		}
 		e.mu.Lock()
 		maxString := e.mcpMaxStringBytes()
 		e.mu.Unlock()
 		if v := tools.CheckMCPArguments(args, canary, maxString); !v.Allowed {
-			return v.Rule
+			return v.Rule, ""
 		}
 	}
-	return ""
+	return "", listed.Revision
 }
 
-// effectResults is the wire form of a set's effects.
-func effectResults(set journal.EffectSet) []wire.EffectResult {
+// EffectRecords is the wire form of a set's effects: each effect's state, the
+// failed rule of a skipped one, any acknowledgement, and its arguments, its
+// pinned definition and its stored reply as bounded content, a content
+// reference when over wire.MaxInlineBytes (v9 delta, section 10).
+func EffectRecords(tx *journal.Tx, set journal.EffectSet) ([]wire.EffectResult, error) {
 	out := make([]wire.EffectResult, len(set.Effects))
 	for i, f := range set.Effects {
-		out[i] = wire.EffectResult{EffectID: f.ID, Server: f.Server, Tool: f.Tool, State: f.State, Rule: f.SkippedRule}
+		r := wire.EffectResult{
+			EffectID: f.ID, Server: f.Server, ServerIdentity: f.ServerIdentity, Tool: f.Tool, Pin: f.PinSHA256,
+			State: f.State, Rule: f.SkippedRule, Acknowledged: f.AckState,
+		}
+		for _, c := range []struct {
+			sha string
+			dst **wire.BoundedContent
+			opt bool
+		}{{f.ArgsSHA256, &r.Arguments, false}, {f.PinSHA256, &r.Definition, true}, {f.ReplySHA256, &r.Result, false}} {
+			if c.sha == "" {
+				continue
+			}
+			body, err := tx.Content(c.sha)
+			if err != nil {
+				if c.opt && errors.Is(err, journal.ErrNoSuchContent) {
+					continue
+				}
+				return nil, fmt.Errorf("effect %s content %s: %w", f.ID, c.sha, err)
+			}
+			bc := wire.NewBoundedContent(c.sha, body)
+			*c.dst = &bc
+		}
+		out[i] = r
 	}
-	return out
+	return out, nil
 }
 
 // withEffects adds the effect set's present state to a reply, sending nothing.
 func (e *Engine) withEffects(turnID string, reply wire.ApplyReply) (wire.ApplyReply, error) {
 	var set journal.EffectSet
+	var recs []wire.EffectResult
 	if err := e.store.Tx(func(tx *journal.Tx) (err error) {
-		set, err = tx.EffectSet(turnID)
+		if set, err = tx.EffectSet(turnID); err != nil {
+			return err
+		}
+		recs, err = EffectRecords(tx, set)
 		return err
 	}); err != nil {
 		return wire.ApplyReply{}, fmt.Errorf("engine: effect set: %w", err)
 	}
-	return effectsReply(set, reply), nil
+	return effectsReply(set, recs, reply), nil
 }
 
-func effectsReply(set journal.EffectSet, reply wire.ApplyReply) wire.ApplyReply {
+func effectsReply(set journal.EffectSet, recs []wire.EffectResult, reply wire.ApplyReply) wire.ApplyReply {
 	reply.EffectsState = set.State()
-	reply.Effects = effectResults(set)
+	reply.Effects = recs
 	if reply.State == "" {
 		reply.State = reply.EffectsState
 	}
 	return reply
 }
 
+// stoppingEffect returns the set's stopping effect: the effect that is
+// skipped, failed or uncertain and not acknowledged.
+func stoppingEffect(set journal.EffectSet) (journal.Effect, bool) {
+	for _, f := range set.Effects {
+		switch f.State {
+		case journal.EffectSkipped, journal.EffectFailed, journal.EffectUncertain:
+			if !f.Acknowledged() {
+				return f, true
+			}
+		}
+	}
+	return journal.Effect{}, false
+}
+
+// acknowledgeStopping journals the human's acknowledgement of the stopping
+// effect continueAfter names. A set that is no longer stopped at that effect
+// is refused and nothing is journaled.
+func (e *Engine) acknowledgeStopping(turnID, continueAfter string) error {
+	err := e.store.Tx(func(tx *journal.Tx) error {
+		set, err := tx.EffectSet(turnID)
+		if err != nil {
+			return err
+		}
+		if set.State() != journal.EffectSetStopped {
+			return errContinueAfter
+		}
+		stopping, ok := stoppingEffect(set)
+		if !ok || stopping.ID != continueAfter {
+			return errContinueAfter
+		}
+		return tx.AcknowledgeEffect(stopping.ID, stopping.State)
+	})
+	if errors.Is(err, errContinueAfter) {
+		r := notAppliable("continue_after")
+		r.TurnID = strPtr(turnID)
+		return r
+	}
+	if err != nil {
+		return fmt.Errorf("engine: journal effect acknowledgement: %w", err)
+	}
+	return nil
+}
+
+var errContinueAfter = errors.New("continue_after does not name the stopping effect")
+
 // applyEffects runs the effect phase for turnID and returns the reply with
-// the set's state after it. It returns when no effect is eligible or one ends
-// in anything but done.
-func (e *Engine) applyEffects(turnID string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+// the set's state after it. A continueAfter is acknowledged first, unless the
+// set is already final. It returns when no effect is eligible or one ends in
+// anything but done.
+func (e *Engine) applyEffects(row *journal.TurnRow, workspace, continueAfter string, reply wire.ApplyReply) (wire.ApplyReply, error) {
+	turnID := row.ID
+	// The apply's instances end with the apply, however it ends.
+	if end := e.mcp.EndApply; end != nil {
+		defer end(turnID)
+	}
+	ap := effectApply{workspace: workspace}
+	// The staging author is resolved against the run the turn belongs to, not
+	// the roster this engine started with; a deliberate preset's author is its
+	// integrator.
+	e.mu.Lock()
+	eff, effErr := e.manifestEffective(row)
+	e.mu.Unlock()
+	if effErr == nil {
+		ap.author = eff.Preset.Author
+		if eff.Preset.Mode == config.ModeDeliberate {
+			ap.author = eff.Preset.DeliberateIntegrator()
+		}
+	}
+	if ap.workspace == "" {
+		if conv, err := e.store.GetConversation(row.ConversationID); err == nil && conv.Workspace != nil {
+			ap.workspace = *conv.Workspace
+		}
+	}
+	if continueAfter != "" {
+		var cur journal.EffectSet
+		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
+			cur, err = tx.EffectSet(turnID)
+			return err
+		}); err != nil {
+			return wire.ApplyReply{}, fmt.Errorf("engine: effect set: %w", err)
+		}
+		if !journal.EffectSetFinal(cur.State()) {
+			if err := e.acknowledgeStopping(turnID, continueAfter); err != nil {
+				return wire.ApplyReply{}, err
+			}
+			if e.crashAt(EffectCrashAfterAck) {
+				return wire.ApplyReply{}, errEffectCrash
+			}
+		}
+	}
 	for {
 		var set journal.EffectSet
 		if err := e.store.Tx(func(tx *journal.Tx) (err error) {
@@ -202,23 +357,34 @@ func (e *Engine) applyEffects(turnID string, reply wire.ApplyReply) (wire.ApplyR
 		}
 		eff, ok := set.Eligible()
 		if !ok {
-			return effectsReply(set, reply), nil
+			return e.withEffects(turnID, reply)
 		}
-		stopped, err := e.applyOneEffect(set, eff)
+		stopped, err := e.applyOneEffect(ap, set, eff)
 		if err != nil {
 			return wire.ApplyReply{}, err
 		}
 		if stopped {
 			return e.withEffects(turnID, reply)
 		}
+		if e.crashAt(EffectCrashAfterOutcome) {
+			return wire.ApplyReply{}, errEffectCrash
+		}
 	}
+}
+
+// effectApply is what an apply's calls carry beyond the effect: the
+// conversation's workspace root and the author whose turn staged the effects,
+// which key an apply instance's state directory.
+type effectApply struct {
+	workspace, author string
 }
 
 // applyOneEffect checks, dispatches and sends the eligible effect and
 // journals its outcome. It reports whether the run stops: true for a skipped
 // effect and for any outcome but done.
-func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool, error) {
-	if rule := e.effectApplyChecks(set, eff); rule != "" {
+func (e *Engine) applyOneEffect(ap effectApply, set journal.EffectSet, eff journal.Effect) (bool, error) {
+	rule, revision := e.effectApplyChecks(set, eff)
+	if rule != "" {
 		return true, e.skipEffect(eff.ID, rule)
 	}
 	e.mu.Lock()
@@ -252,19 +418,31 @@ func (e *Engine) applyOneEffect(set journal.EffectSet, eff journal.Effect) (bool
 	if err != nil {
 		return false, fmt.Errorf("engine: journal effect dispatch: %w", err)
 	}
+	if e.crashAt(EffectCrashAfterDispatch) {
+		return false, errEffectCrash
+	}
 
 	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
 	if cfg.TimeoutS != nil {
 		timeout = time.Duration(*cfg.TimeoutS) * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	// The call is also cancelled when the engine stops, so no effect call
+	// outlives the run.
+	base, stop := e.mcpContext()
+	defer stop()
+	ctx, cancel := context.WithTimeout(base, timeout)
 	// The revision is the one the apply-time listing gives; none is made here.
 	reply := e.mcp.Call(ctx, MCPCallRequest{
-		Server: eff.Server, Config: cfg, Tool: eff.Tool, Args: args,
+		Server: eff.Server, Config: cfg, Tool: eff.Tool, Args: args, Revision: revision,
 		Identity: eff.ServerIdentity, Pin: eff.PinSHA256,
 		TurnID: eff.TurnID, Participant: "apply", Owner: "apply:" + eff.TurnID,
+		WorkspaceRoot: ap.workspace, Author: ap.author,
 	})
 	cancel()
+	e.noteMCPContainment(eff.Server, reply)
+	if e.crashAt(EffectCrashAfterSend) {
+		return false, errEffectCrash
+	}
 
 	state, body := e.effectOutcome(reply)
 	err = e.store.Tx(func(tx *journal.Tx) error {
@@ -293,6 +471,20 @@ func (e *Engine) skipEffect(effectID, rule string) error {
 // of credentials, whatever its size: the tools' result bound does not apply.
 func (e *Engine) effectOutcome(reply mcp.CallReply) (string, []byte) {
 	bound := e.mcpMaxMessageBytes()
+	// An effect in flight on an instance not confirmed gone is uncertain
+	// whatever the reply was: the server may still be running.
+	if errors.Is(reply.Err, mcp.ErrContainmentUnverified) || errors.Is(reply.CancelErr, mcp.ErrContainmentUnverified) {
+		return journal.EffectUncertain, nil
+	}
+	// The apply-time listing has found a usable token; one that becomes
+	// unusable before the send, or a reply that the token lacks a scope, is
+	// known to the engine and is not uncertain. The effect has been
+	// dispatched, so it cannot be skipped: it is failed (section 5: a reply
+	// the server marked an error), and the stored reply names why. Nothing is
+	// sent again and no login is opened.
+	if _, msg, ok := mcpLoginFailure(reply.Err); ok {
+		return journal.EffectFailed, e.mcpScrub([]byte(msg))
+	}
 	switch reply.Kind {
 	case mcp.CallResult, mcp.CallServerError:
 		body := e.mcpScrub([]byte(reply.Rendered.Text))

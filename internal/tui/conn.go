@@ -103,12 +103,13 @@ type submission struct {
 	conversationID   *string
 	maxRounds        *int
 	contextFromTurn  *string
+	attachments      []string // workspace-relative paths the engine reads at accept
 }
 
 // submitCmd sends the submission, first showing the request to observe if it is set.
 func submitCmd(ctx context.Context, cl *client.Client, sub submission, observe func(wire.SubmitRequest)) tea.Cmd {
 	return func() tea.Msg {
-		req := wire.SubmitRequest{SubmissionID: sub.id, Input: sub.input, QuickProfile: sub.quickProfile, Workspace: sub.workspace, ConversationID: sub.conversationID, MaxRounds: sub.maxRounds, ContextFromTurn: sub.contextFromTurn}
+		req := wire.SubmitRequest{SubmissionID: sub.id, Input: sub.input, QuickProfile: sub.quickProfile, Workspace: sub.workspace, ConversationID: sub.conversationID, MaxRounds: sub.maxRounds, ContextFromTurn: sub.contextFromTurn, Attachments: sub.attachments}
 		if sub.preset != "" {
 			req.Preset = &sub.preset
 		}

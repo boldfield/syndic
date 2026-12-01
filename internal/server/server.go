@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/lockfile"
@@ -45,8 +46,10 @@ type Engine interface {
 	Cancel(turnID string) error
 	Override(turnID, reason string) error
 	Apply(turnID string) (wire.ApplyReply, error)
+	ApplyAfter(turnID, continueAfter string) (wire.ApplyReply, error)
 	Discard(turnID string) (wire.DiscardReply, error)
 	Release(wire.ReleaseRequest) (wire.ReleaseReply, error)
+	EnumerateFiles(req engine.FilesRequest, maxBody int) (engine.FilesPage, error)
 	Stopping() <-chan struct{}
 }
 
@@ -754,7 +757,7 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		if !c.decode(frame, &req, "turn_id") {
 			return
 		}
-		reply, err := c.server.engine.Apply(req.TurnID)
+		reply, err := c.server.engine.ApplyAfter(req.TurnID, req.ContinueAfter)
 		c.respond(frame.ID, "apply", reply, err)
 	case wire.RequestDiscard:
 		var req wire.DiscardRequest
@@ -826,6 +829,20 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		reply, err := buildReviews(c.server.store, frame.ID, req.TurnID, req.Cursor, req.Limit)
 		c.respond(frame.ID, "reviews", reply, err)
+	case wire.RequestFiles:
+		var req wire.FilesRequest
+		if !c.decode(frame, &req, "workspace") {
+			return
+		}
+		reply, err := buildFiles(c.server.engine, frame.ID, req)
+		c.respond(frame.ID, "files", reply, err)
+	case wire.RequestDeliberation:
+		var req wire.DeliberationRequest
+		if !c.decode(frame, &req, "turn_id") {
+			return
+		}
+		reply, err := buildDeliberation(c.server.store, frame.ID, req.TurnID, req.Cursor, req.Limit)
+		c.respond(frame.ID, "deliberation", reply, err)
 	case wire.RequestEvidence:
 		var req wire.EvidenceRequest
 		if !c.decode(frame, &req, "turn_id") {

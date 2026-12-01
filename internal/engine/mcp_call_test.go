@@ -24,6 +24,7 @@ import (
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/client"
 	"github.com/boldfield/syndic/internal/mcp/mcptest"
+	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -141,6 +142,9 @@ type mcpCallHarness struct {
 	prev *enginetest.Harness
 	// listed, when set, adjusts each listing the seam returns.
 	listed func(engine.MCPListed) engine.MCPListed
+	// listErr, when set, runs before each listing of the named server; an
+	// error it returns fails the listing.
+	listErr func(ctx context.Context, server string) error
 }
 
 func okReply(context.Context, engine.MCPCallRequest) mcp.CallReply {
@@ -163,6 +167,11 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	seam := &mcpSeam{}
 	opts := engine.MCPOptions{
 		List: func(ctx context.Context, s string, cfg config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
+			if c.listErr != nil {
+				if err := c.listErr(ctx, s); err != nil {
+					return engine.MCPListed{}, err
+				}
+			}
 			l, err := mcpFakeList(c.revision, alpha, mcpFanoutJSON(), mcpLooseJSON)(ctx, s, cfg, o)
 			l.Identity = mcpCallIdentity
 			if c.listed != nil {
@@ -186,13 +195,22 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 			return nil
 		}
 	}
+	// An instance an earlier run left is found by the backend, which here
+	// finds nothing of it, unless a test supplies its own.
 	hopts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes),
+		enginetest.WithExec(engine.ExecOptions{Backend: sandbox.NewFake(allCaps)}),
 		enginetest.WithMCP(opts), enginetest.NoStart())
 	if c.prev != nil {
 		c.prev.Crash()
 		hopts = append(hopts, enginetest.OnJournalOf(c.prev))
 	}
-	h := enginetest.New(t, refereeRoster(c.roster), c.scripts, append(hopts, c.opts...)...)
+	roster := refereeRoster(c.roster)
+	if strings.Contains(roster, `mode = "deliberate"`) {
+		// A deliberate preset's proposers are eligible as authors and reviewers.
+		roster = strings.ReplaceAll(roster, `eligible_roles = ["author"]`, `eligible_roles = ["author", "reviewer"]`)
+		roster = strings.ReplaceAll(roster, `eligible_roles = ["reviewer"]`, `eligible_roles = ["author", "reviewer"]`)
+	}
+	h := enginetest.New(t, roster, c.scripts, append(hopts, c.opts...)...)
 	seam.h = h
 	if c.pin == nil {
 		mcpPinFile(t, h.RosterPath, alpha, mcpFanoutJSON(), mcpLooseJSON)

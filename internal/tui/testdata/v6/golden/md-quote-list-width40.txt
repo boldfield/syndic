@@ -1,0 +1,9 @@
+  [2m│ [0mA quote of two paragraphs, the first
+  [2m│ [0m long enough to wrap at forty column
+  [2m│ [0ms.
+  [2m│ [0m
+  [2m│ [0m• a bullet in the quote
+  [2m│ [0m• another bullet that is long enough
+  [2m│ [0m   to wrap inside the quote
+  [2m│ [0m
+  [2m│ [0mThe second paragraph.

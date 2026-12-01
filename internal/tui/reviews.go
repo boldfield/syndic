@@ -19,12 +19,14 @@ type ReviewsDrawer struct {
 	selectedRound int      // index in rounds list
 	turns         []string // turn IDs to display, oldest first
 	reviewsByTurn map[string]*drawerReviews
-	follow        Follow   // where the drawer stands: at the bottom, or holding a place by content
-	roster        []string // participant IDs in roster order
-	drawerHeight  int      // allocated height for rendering
-	animating     bool     // a spring is still moving animPos toward its target
-	animPos       float64  // how much of the drawer shows while animating, 0 to 1
-	animVel       float64  // the spring's velocity
+	deliberate    map[string]bool         // deliberate turns, each true while it runs
+	deliberation  map[string]*drawerDelib // a deliberate turn's proposals, critiques and dispositions
+	follow        Follow                  // where the drawer stands: at the bottom, or holding a place by content
+	roster        []string                // participant IDs in roster order
+	drawerHeight  int                     // allocated height for rendering
+	animating     bool                    // a spring is still moving animPos toward its target
+	animPos       float64                 // how much of the drawer shows while animating, 0 to 1
+	animVel       float64                 // the spring's velocity
 
 	rowsFn func() ([]string, []FollowRow) // tests only: stands in for the content's rows
 }
@@ -46,10 +48,26 @@ type drawerReviews struct {
 	err    string            // why the reviews could not be read, if they could not
 }
 
+// drawerDelib holds a deliberate turn's proposals, critiques and dispositions.
+type drawerDelib struct {
+	items []wire.DeliberationItem
+	err   string // why they could not be read, if they could not
+}
+
+// deliberateSections are the header's entries before the review rounds of a
+// deliberate turn, with the phase each shows.
+var deliberateSections = []struct{ label, phase string }{
+	{"proposals", "propose"},
+	{"critiques", "critique"},
+	{"disposition", "integrate"},
+}
+
 // NewReviewsDrawer returns a new closed drawer.
 func NewReviewsDrawer() *ReviewsDrawer {
 	return &ReviewsDrawer{
 		reviewsByTurn: make(map[string]*drawerReviews),
+		deliberate:    make(map[string]bool),
+		deliberation:  make(map[string]*drawerDelib),
 		roster:        []string{},
 	}
 }
@@ -73,6 +91,36 @@ func (d *ReviewsDrawer) SetTurns(turns []string) {
 		d.selectedTurn = max(0, len(d.turns)-1)
 	}
 	d.follow.End()
+}
+
+// SetDeliberate records which turns are deliberate, each mapped to whether it
+// is still running.
+func (d *ReviewsDrawer) SetDeliberate(turns map[string]bool) {
+	d.deliberate = turns
+}
+
+// UpdateDeliberation stores a deliberate turn's proposals, critiques and dispositions.
+func (d *ReviewsDrawer) UpdateDeliberation(turnID string, items []wire.DeliberationItem) {
+	d.deliberation[turnID] = &drawerDelib{items: items}
+}
+
+// SetDeliberationError records that the turn's deliberation could not be read.
+func (d *ReviewsDrawer) SetDeliberationError(turnID string, err error) {
+	d.deliberation[turnID] = &drawerDelib{err: err.Error()}
+}
+
+// sectionOffset is how many header entries come before the review rounds: three
+// for a deliberate turn, none otherwise.
+func (d *ReviewsDrawer) sectionOffset() int {
+	if _, ok := d.deliberate[d.selectedTurnID()]; ok {
+		return len(deliberateSections)
+	}
+	return 0
+}
+
+// sectionCount is how many entries the header offers for the selected turn.
+func (d *ReviewsDrawer) sectionCount() int {
+	return d.sectionOffset() + len(d.getRounds())
 }
 
 // SetRoster sets the participant ordering for the drawer from a list in roster order.
@@ -231,10 +279,6 @@ func (d *ReviewsDrawer) SelectDown() {
 
 // SelectRoundLeft moves to the previous round.
 func (d *ReviewsDrawer) SelectRoundLeft() {
-	rounds := d.getRounds()
-	if len(rounds) == 0 {
-		return
-	}
 	if d.selectedRound > 0 {
 		d.selectedRound--
 		d.follow.End()
@@ -243,11 +287,7 @@ func (d *ReviewsDrawer) SelectRoundLeft() {
 
 // SelectRoundRight moves to the next round.
 func (d *ReviewsDrawer) SelectRoundRight() {
-	rounds := d.getRounds()
-	if len(rounds) == 0 {
-		return
-	}
-	if d.selectedRound < len(rounds)-1 {
+	if d.selectedRound < d.sectionCount()-1 {
 		d.selectedRound++
 		d.follow.End()
 	}
@@ -260,23 +300,48 @@ type span struct{ start, end int }
 // starred, with the cells each number takes within it. It is ASCII, so cells
 // and bytes agree.
 func roundsHeader(rounds []int, selected int) (string, []span) {
-	var b strings.Builder
-	spans := make([]span, len(rounds))
-	b.WriteString("[")
+	labels := make([]string, len(rounds))
 	for i, r := range rounds {
+		labels[i] = fmt.Sprintf("%d", r+1)
+	}
+	return labelsHeader(labels, selected)
+}
+
+// labelsHeader is the bracketed list of labels, the selected one starred, with
+// the cells each takes within it.
+func labelsHeader(labels []string, selected int) (string, []span) {
+	var b strings.Builder
+	spans := make([]span, len(labels))
+	b.WriteString("[")
+	for i, l := range labels {
 		if i > 0 {
 			b.WriteString(" ")
 		}
 		start := b.Len()
 		if i == selected {
-			fmt.Fprintf(&b, "*%d*", r+1)
+			b.WriteString("*" + l + "*")
 		} else {
-			fmt.Fprintf(&b, "%d", r+1)
+			b.WriteString(l)
 		}
 		spans[i] = span{start, b.Len()}
 	}
 	b.WriteString("]")
 	return b.String(), spans
+}
+
+// sectionLabels are the header's entries for the selected turn: for a
+// deliberate turn its three sections, then the round numbers.
+func (d *ReviewsDrawer) sectionLabels() []string {
+	var labels []string
+	if d.sectionOffset() > 0 {
+		for _, sec := range deliberateSections {
+			labels = append(labels, sec.label)
+		}
+	}
+	for _, r := range d.getRounds() {
+		labels = append(labels, fmt.Sprintf("%d", r+1))
+	}
+	return labels
 }
 
 // headerPrefix is the header's text before the round list.
@@ -288,11 +353,10 @@ func (d *ReviewsDrawer) headerPrefix() string {
 // drawer's header line, if the header lists several rounds and a number is
 // there.
 func (d *ReviewsDrawer) RoundAt(x, w int) (int, bool) {
-	rounds := d.getRounds()
-	if len(rounds) <= 1 || x < 0 || x >= w {
+	if d.sectionCount() <= 1 || x < 0 || x >= w {
 		return 0, false
 	}
-	_, spans := roundsHeader(rounds, d.selectedRound)
+	_, spans := labelsHeader(d.sectionLabels(), d.selectedRound)
 	base := ansi.StringWidth(d.headerPrefix())
 	for i, sp := range spans {
 		if x >= base+sp.start && x < base+sp.end {
@@ -304,7 +368,7 @@ func (d *ReviewsDrawer) RoundAt(x, w int) (int, bool) {
 
 // SelectRound selects the round at index i of the turn's rounds.
 func (d *ReviewsDrawer) SelectRound(i int) {
-	if i >= 0 && i < len(d.getRounds()) {
+	if i >= 0 && i < d.sectionCount() {
 		d.selectedRound = i
 		d.follow.End()
 	}
@@ -426,6 +490,15 @@ func (d *ReviewsDrawer) content(w int, cc *ContentCache) (string, []string, []Fo
 		return strings.Repeat("─", w), nil, nil
 	}
 	header := fmt.Sprintf("Reviews · Turn %d", d.selectedTurn+1)
+	off := d.sectionOffset()
+	if off > 0 {
+		list, _ := labelsHeader(d.sectionLabels(), min(d.selectedRound, d.sectionCount()-1))
+		header = d.headerPrefix() + list
+		if d.selectedRound < off {
+			d.deliberationContent(w, cc, turnID, add, addText)
+			return ansi.Truncate(header, w, ""), lines, rows
+		}
+	}
 	rev, fetched := d.reviewsByTurn[turnID]
 	rounds := d.getRounds()
 	switch {
@@ -439,17 +512,19 @@ func (d *ReviewsDrawer) content(w int, cc *ContentCache) (string, []string, []Fo
 		add("note", "  no reviews")
 		return ansi.Truncate(header, w, ""), lines, rows
 	}
-	if d.selectedRound >= len(rounds) {
-		d.selectedRound = 0
+	if d.selectedRound-off >= len(rounds) {
+		d.selectedRound = off
 	}
 
-	selectedRoundNum := rounds[d.selectedRound]
+	selectedRoundNum := rounds[d.selectedRound-off]
 	itemIndices := rev.rounds[selectedRoundNum]
 
-	header += fmt.Sprintf(" · Round %d", selectedRoundNum+1)
-	if len(rounds) > 1 {
-		list, _ := roundsHeader(rounds, d.selectedRound)
-		header = d.headerPrefix() + list
+	if off == 0 {
+		header += fmt.Sprintf(" · Round %d", selectedRoundNum+1)
+		if len(rounds) > 1 {
+			list, _ := roundsHeader(rounds, d.selectedRound)
+			header = d.headerPrefix() + list
+		}
 	}
 	header = ansi.Truncate(header, w, "")
 
@@ -510,4 +585,67 @@ func (d *ReviewsDrawer) content(w int, cc *ContentCache) (string, []string, []Fo
 		content(id+"/commentary", "commentary", item.Commentary, 4)
 	}
 	return header, lines, rows
+}
+
+// deliberationContent adds the rows of the selected section of a deliberate
+// turn: its proposals, its critiques or its current disposition, each under
+// its participant's id. While the turn runs a proposal or a critique stands
+// under the line UNREVIEWED PROPOSAL or UNREVIEWED CRITIQUE.
+func (d *ReviewsDrawer) deliberationContent(w int, cc *ContentCache, turnID string, add func(item, line string), addText func(item, line string, skip int)) {
+	dl, fetched := d.deliberation[turnID]
+	switch {
+	case !fetched:
+		add("note", "  loading…")
+		return
+	case dl.err != "":
+		add("note", "  deliberation unavailable: "+safeLine(dl.err))
+		return
+	}
+	phase := deliberateSections[d.selectedRound].phase
+	var items []wire.DeliberationItem
+	for _, it := range dl.items {
+		if it.Phase == phase {
+			items = append(items, it)
+		}
+	}
+	if phase == "integrate" && len(items) > 1 {
+		// The current candidate's disposition is the latest round's.
+		best := 0
+		for i, it := range items {
+			if it.Round != nil && (items[best].Round == nil || *it.Round >= *items[best].Round) {
+				best = i
+			}
+		}
+		items = items[best : best+1]
+	}
+	if len(items) == 0 {
+		add("note", "  none yet")
+		return
+	}
+	// Roster order first, then the rest as they came.
+	slices.SortStableFunc(items, func(a, b wire.DeliberationItem) int {
+		ia, ib := slices.Index(d.roster, a.Participant), slices.Index(d.roster, b.Participant)
+		if ia < 0 {
+			ia = len(d.roster)
+		}
+		if ib < 0 {
+			ib = len(d.roster)
+		}
+		return ia - ib
+	})
+	unreviewed := map[string]string{"propose": "UNREVIEWED PROPOSAL", "critique": "UNREVIEWED CRITIQUE"}[phase]
+	for i, it := range items {
+		id := fmt.Sprintf("%s:%d:%s", phase, i, it.Participant)
+		if unreviewed != "" && d.deliberate[turnID] {
+			add(id, unreviewed)
+		}
+		add(id, "  "+safeLine(it.Participant))
+		ci := cc.Get(it.Content.Ref)
+		if !ci.Ready || ci.Err != nil {
+			continue
+		}
+		for _, line := range SafeTextWithPrefix(ci.Data, w-2) {
+			addText(id+"/body", line, len(contentPrefix))
+		}
+	}
 }

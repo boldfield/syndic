@@ -1,11 +1,13 @@
 package engine_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -447,6 +449,37 @@ func TestHistoryCarriesChangeSetStateAndPathOutcomes(t *testing.T) {
 	for _, want := range []string{"changes 9\ndiscarded\n", "applied n1.txt\n", "not applied n2.txt\n", "not applied n3.txt\n"} {
 		if !strings.Contains(string(doc), want) {
 			t.Fatalf("history lacks %q:\n%s", want, doc)
+		}
+	}
+}
+
+// A client attached before a restart's recovery is given the recovery's
+// change set events live, not only on a later read.
+func TestRestartPublishesApplyRecoveryToAttachedSubscribers(t *testing.T) {
+	h, dir, reply := stagedTurn(t, approveStep())
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	halfApplied(t, h, dir, reply.TurnID)
+	h.Crash()
+	since, err := h.Store.MaxSeq()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, _, err := h.Hub.Subscribe(since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	_ = restart(t, h, toolRoster("5"), nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		ev, err := sub.Next(ctx)
+		if err != nil {
+			t.Fatalf("no apply_recovered event reached the subscriber: %v", err)
+		}
+		if ev.Kind == "apply_recovered" {
+			return
 		}
 	}
 }

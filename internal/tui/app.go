@@ -85,6 +85,7 @@ type App struct {
 	terminalCapabilities TerminalCapabilities        // terminal color, alt-screen, mouse support
 	want                 regionWant                  // optional regions the layout reserves lines for; none in milestone D
 	inputOverflow        bool                        // the input's text was taller than it shows, so it may be scrolled
+	attached             attachments                 // the pending attachment set: the tokens in the input
 	rawMode              bool                        // /raw on|off; true disables Markdown rendering
 	mouseEnabled         bool                        // /mouse on|off; default false
 
@@ -105,15 +106,19 @@ type App struct {
 	pScroll     int                       // first line shown while pScrolled
 	cScroll     int                       // first line of the changes tab shown
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
+	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
 
-	list          listState // the command list's selection and dismissal
-	showShortHelp bool      // ? showed the short help line
+	list          listState     // the command list's selection and dismissal
+	files         fileListState // the file list's result, selection and dismissal
+	showShortHelp bool          // ? showed the short help line
 
-	reviewsDrawer    *ReviewsDrawer  // the reviews drawer state
-	reviewCountFinal map[string]bool // true once the count was read from a terminal turn
-	reviewCounts     map[string]*int // review_count per turn, from conversation info; a key marks the count as read
-	reviewsLoading   map[string]bool // turns whose reviews are being fetched
-	drawerAnimating  bool            // a drawerFrameMsg is on its way
+	reviewsDrawer       *ReviewsDrawer    // the reviews drawer state
+	reviewCountFinal    map[string]bool   // true once the count was read from a terminal turn
+	reviewCounts        map[string]*int   // review_count per turn, from conversation info; a key marks the count as read
+	reviewsLoading      map[string]bool   // turns whose reviews are being fetched
+	deliberationLoading map[string]bool   // turns whose proposals and critiques are being fetched
+	deliberationSeen    map[string]string // what each turn's deliberation fetch last saw change: see deliberationMark
+	drawerAnimating     bool              // a drawerFrameMsg is on its way
 
 	// Conversation startup options
 	conversationID string   // the open conversation; empty until the first submit creates one
@@ -211,6 +216,8 @@ func NewApp(ctx context.Context, socketPath string, opts ...Option) *App {
 		reviewsDrawer:          NewReviewsDrawer(),
 		reviewCounts:           map[string]*int{},
 		reviewsLoading:         make(map[string]bool),
+		deliberationLoading:    make(map[string]bool),
+		deliberationSeen:       make(map[string]string),
 		missedTerminalEvents:   make(map[string]string),
 		missedTerminalEventsTm: make(map[string]string),
 		isFirstConnect:         true,
@@ -279,6 +286,7 @@ func (a *App) answerIn(turnID string) answerInput {
 		now:            a.now(),
 		width:          a.width,
 		reviewCount:    a.reviewCounts[turnID],
+		budgetNotice:   a.state.LastBudgetNotice,
 	}
 }
 
@@ -389,10 +397,99 @@ func (a *App) fetchReviewsForTurn(turnID string) tea.Cmd {
 	}
 }
 
+// fetchDeliberationForTurn starts fetching a deliberate turn's proposals,
+// critiques and dispositions with their bodies.
+func (a *App) fetchDeliberationForTurn(turnID string) tea.Cmd {
+	if turnID == "" || a.deliberationLoading[turnID] || a.cl == nil {
+		return nil
+	}
+	if _, ok := a.reviewsDrawer.deliberate[turnID]; !ok {
+		return nil
+	}
+	a.deliberationLoading[turnID] = true
+	a.deliberationSeen[turnID] = a.deliberationMark(turnID)
+	return func() tea.Msg {
+		var all []wire.DeliberationItem
+		var cursor *string
+		limit := 50
+		for {
+			reply, err := a.cl.Deliberation(a.ctx, turnID, cursor, &limit)
+			if err != nil {
+				return deliberationMsg{turnID: turnID, err: err}
+			}
+			all = append(all, reply.Items...)
+			if reply.NextCursor == nil {
+				break
+			}
+			cursor = reply.NextCursor
+		}
+		content := make(map[string]string)
+		var failed []string
+		for _, it := range all {
+			data, err := a.cl.FetchReviewContent(a.ctx, &it.Content)
+			if err != nil {
+				failed = append(failed, formatRefusal(err))
+				continue
+			}
+			content[it.Content.Ref] = string(data)
+		}
+		var warn error
+		if len(failed) > 0 {
+			warn = errors.New(strings.Join(failed, "; "))
+		}
+		return deliberationMsg{turnID: turnID, items: all, content: content, warn: warn}
+	}
+}
+
+// syncDeliberation refetches the open drawer's deliberate turn when its items
+// may have changed since it was last fetched.
+func (a *App) syncDeliberation() tea.Cmd {
+	if !a.reviewsDrawer.IsOpen() {
+		return nil
+	}
+	a.updateDrawerTurns()
+	turnID := a.reviewsDrawer.selectedTurnID()
+	if !a.reviewsDrawer.deliberate[turnID] {
+		return nil
+	}
+	if a.deliberationMark(turnID) == a.deliberationSeen[turnID] {
+		return nil
+	}
+	return a.fetchDeliberationForTurn(turnID)
+}
+
+// deliberationMark names what a deliberate turn's items depend on: the
+// proposals and critiques accepted, and the candidate and round a disposition
+// is recorded for, which move without another proposal or critique.
+func (a *App) deliberationMark(turnID string) string {
+	n := 0
+	for _, ai := range a.state.Attempts {
+		if ai.TurnID == turnID && (ai.Phase == "proposal" || ai.Phase == "critique") && attemptDone(ai) {
+			n++
+		}
+	}
+	ti := a.state.Turns[turnID]
+	hash := ""
+	if ti.CandidateHash != nil {
+		hash = *ti.CandidateHash
+	}
+	return fmt.Sprintf("%d/%s/%d", n, hash, ti.Round)
+}
+
 // updateDrawerTurns updates the drawer with the current chat turns and roster order.
 func (a *App) updateDrawerTurns() {
 	turns := chatTurns(a.state)
 	a.reviewsDrawer.SetTurns(turns)
+
+	deliberate := make(map[string]bool)
+	for _, id := range turns {
+		if ti := a.state.Turns[id]; ti.Preset != "" {
+			if _, ok := deliberatePresetOf(a.state, ti); ok {
+				deliberate[id] = !isTerminalState(ti.State)
+			}
+		}
+	}
+	a.reviewsDrawer.SetDeliberate(deliberate)
 
 	var participants []string
 	if a.state.Status != nil {
@@ -516,8 +613,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, cmd := a.update(msg)
 	a.refreshApplyForm()
 	a.forgetStaleList()
+	a.forgetStaleFileList()
 	a.clampTab()
-	cmds := []tea.Cmd{cmd, a.syncTranscript()}
+	cmds := []tea.Cmd{cmd, a.syncTranscript(), a.syncDeliberation(), a.syncFileList()}
 	switch m := msg.(type) {
 	case tea.KeyMsg:
 		a.tStale = a.tStale || m.String() == "tab" || m.String() == "shift+tab"
@@ -613,6 +711,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onBaseCheck(msg)
 	case commandMsg:
 		return a.onCommand(msg)
+	case applyDoneMsg:
+		return a.onApplyDone(msg)
 	case whyMsg:
 		return a.onWhy(msg)
 	case switchMsg:
@@ -623,8 +723,13 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onContent(msg)
 	case transcriptMsg:
 		return a.onTranscript(msg)
+	case fileListMsg:
+		a.onFileList(msg)
+		return a, nil
 	case reviewsMsg:
 		return a.onReviews(msg)
+	case deliberationMsg:
+		return a.onDeliberation(msg)
 	case tickMsg:
 		// The message itself re-renders; keep the one tick chain going while a turn is open.
 		a.tickRunning = false
@@ -694,13 +799,13 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "up":
 			a.reviewsDrawer.SelectUp()
 			if turnID := a.reviewsDrawer.selectedTurnID(); turnID != "" {
-				return a, a.fetchReviewsForTurn(turnID)
+				return a, tea.Batch(a.fetchReviewsForTurn(turnID), a.fetchDeliberationForTurn(turnID))
 			}
 			return a, nil
 		case "down":
 			a.reviewsDrawer.SelectDown()
 			if turnID := a.reviewsDrawer.selectedTurnID(); turnID != "" {
-				return a, a.fetchReviewsForTurn(turnID)
+				return a, tea.Batch(a.fetchReviewsForTurn(turnID), a.fetchDeliberationForTurn(turnID))
 			}
 			return a, nil
 		case "left":
@@ -736,8 +841,10 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.Paste {
 		// A paste is text, whatever it contains: line breaks stay as typed.
-		a.input.InsertString(normalizePaste(msg.Runes))
-		return a, a.updateInput(nil)
+		return a, a.updateInputFn(func() tea.Cmd {
+			a.input.InsertString(normalizePaste(msg.Runes))
+			return nil
+		})
 	}
 	if msg.String() == "?" && a.input.Value() == "" {
 		a.showShortHelp = !a.showShortHelp
@@ -756,6 +863,22 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return a, nil
 		case "esc":
 			a.closeCommandList()
+			return a, nil
+		}
+	}
+	if a.fileListOpen() {
+		switch msg.String() {
+		case "up":
+			a.moveFileSel(-1)
+			return a, nil
+		case "down":
+			a.moveFileSel(1)
+			return a, nil
+		case "tab":
+			a.completeFile()
+			return a, nil
+		case "esc":
+			a.closeFileList()
 			return a, nil
 		}
 	}
@@ -906,8 +1029,26 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 // fit, it is laid out again from its first line, so no line above the cursor
 // stays scrolled out of sight.
 func (a *App) updateInput(msg tea.Msg) tea.Cmd {
-	var cmd tea.Cmd
-	a.input, cmd = a.input.Update(msg)
+	return a.updateInputFn(func() (cmd tea.Cmd) {
+		a.input, cmd = a.input.Update(msg)
+		return cmd
+	})
+}
+
+// updateInputFn runs an edit of the input, then keeps the attachment tokens
+// atomic: a token the edit touched is deleted whole, the others move with
+// their text, and the cursor never rests inside one.
+func (a *App) updateInputFn(edit func() tea.Cmd) tea.Cmd {
+	old, oldOff := []rune(a.input.Value()), inputOffset(a.input)
+	cmd := edit()
+	if len(a.attached.tokens) > 0 {
+		cur, curOff := []rune(a.input.Value()), inputOffset(a.input)
+		out, off := a.attached.reconcileTokens(old, oldOff, cur, curOff)
+		off = a.attached.keepCursorOut(oldOff, off)
+		if string(out) != string(cur) || off != curOff {
+			setInputOffset(&a.input, out, off)
+		}
+	}
 	n := inputLines(a.input)
 	if a.inputOverflow && n <= maxInputRows {
 		row, li := a.input.Line(), a.input.LineInfo()
@@ -959,6 +1100,7 @@ func (a *App) setPrompt(p string) { setInputPrompt(&a.input, p, a.width) }
 // clearInput empties the input.
 func (a *App) clearInput() {
 	a.input.Reset()
+	a.attached.clear()
 	a.inputOverflow = false
 }
 
@@ -1008,6 +1150,7 @@ func (a *App) enter() tea.Cmd {
 		conversationID:   conversationID,
 		maxRounds:        maxRounds,
 		contextFromTurn:  contextFrom,
+		attachments:      a.attached.paths(),
 	})
 }
 
@@ -1239,7 +1382,7 @@ func (a *App) requestApproval(def wire.QuickProfile) {
 		"Project file: " + safeLine(qs.ProjectFilePath),
 		"selects quick profile \"" + safeLine(qs.ProjectProfile) + "\":",
 		"",
-		"  preset:  " + safeLine(def.Preset),
+		"  preset:  " + presetWithReviewer(a.state, def.Preset),
 		fmt.Sprintf("  drafts:  %v", def.Drafts),
 		"  budgets: " + budgets,
 		"",
@@ -1463,7 +1606,7 @@ func (a *App) onEvidence(msg evidenceMsg) (tea.Model, tea.Cmd) {
 
 // onBaseCheck stores a finished base check, unless the change set has moved on.
 func (a *App) onBaseCheck(msg baseCheckMsg) (tea.Model, tea.Cmd) {
-	if cs := a.state.Turns[msg.turn].ChangeSet; cs != nil && cs.ID == msg.check.changeSet {
+	if cs := a.state.Turns[msg.turn].ChangeSet; cs != nil && cs.ID == msg.check.changeSet && msg.seq == a.baseSeq[msg.turn] {
 		checks := copyMap(a.baseChecks)
 		bc := msg.check
 		checks[msg.turn] = &bc
@@ -1525,8 +1668,11 @@ func (a *App) regionWant() regionWant {
 	w := a.want
 	if a.commandListOpen() {
 		w.ListLines = len(commandListMatches(a.input.Value()))
+	} else if a.fileListOpen() {
+		w.ListLines = a.fileListWant()
 	}
 	w.Help = a.showShortHelp
+	w.Attached = w.Attached || len(a.attached.tokens) > 0
 	return w
 }
 
@@ -1657,7 +1803,10 @@ func (a *App) checkBase(turnID string) tea.Cmd {
 	if workspace == "" {
 		workspace, _ = os.Getwd()
 	}
-	return baseCheckCmd(workspace, turnID, *cs)
+	seq := copyMap(a.baseSeq)
+	seq[turnID]++
+	a.baseSeq = seq
+	return baseCheckCmd(workspace, turnID, seq[turnID], *cs)
 }
 
 // tabBar names the tabs, the active one in brackets.
@@ -1812,11 +1961,14 @@ func (a *App) View() string {
 		}
 	}
 	listLines := a.commandListLines(hs.List)
+	if a.fileListOpen() {
+		listLines = a.fileListLines(hs.List)
+	}
 	for i := range hs.List {
 		output = append(output, padLine(listLines, i, w))
 	}
 	for range hs.Attached {
-		output = append(output, "")
+		output = append(output, a.attachedLine(w))
 	}
 	for range hs.Help {
 		output = append(output, ansi.Truncate(a.shortHelpLine(), w, ""))
@@ -1860,6 +2012,34 @@ type reviewsMsg struct {
 	content map[string]string // ref -> fetched content
 	err     error
 	warn    error // content that could not be fetched or verified; the rest is still shown
+}
+
+// deliberationMsg carries the response from a deliberation request.
+type deliberationMsg struct {
+	turnID  string
+	items   []wire.DeliberationItem
+	content map[string]string // ref -> fetched content
+	err     error
+	warn    error
+}
+
+// onDeliberation stores a deliberate turn's proposals, critiques and dispositions.
+func (a *App) onDeliberation(msg deliberationMsg) (tea.Model, tea.Cmd) {
+	a.deliberationLoading[msg.turnID] = false
+	if msg.err != nil {
+		a.reviewsDrawer.SetDeliberationError(msg.turnID, msg.err)
+		a.say("deliberation: " + formatRefusal(msg.err))
+		return a, nil
+	}
+	for ref, data := range msg.content {
+		a.content.Store(ref, data, nil)
+	}
+	a.reviewsDrawer.UpdateDeliberation(msg.turnID, msg.items)
+	if msg.warn != nil {
+		a.say("deliberation: some content is unavailable: " + msg.warn.Error())
+	}
+	// More may have been accepted while this was fetched.
+	return a, a.syncDeliberation()
 }
 
 // onReviews processes a reviews response and stores fetched content.
