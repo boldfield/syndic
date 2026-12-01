@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation: new (created at the first submit) · workspace /ws/alpha
+
+› q
+✓ approved by alpha against abcdef123456
+  [2m│ [0mA quote of two paragraphs, the first long enough to wrap at forty columns.
+  [2m│ [0m
+  [2m│ [0m• a bullet in the quote
+  [2m│ [0m• another bullet that is long enough to wrap inside the quote
+  [2m│ [0m
+  [2m│ [0mThe second paragraph.
+
+
+
+
+
+
+
+
+
+
+
+┃
+review · idle                                ctrl+o: reviews  tab: switch  /help

@@ -167,7 +167,7 @@ func (e *Engine) ApplyAfter(turnID, continueAfter string) (wire.ApplyReply, erro
 	// The effect phase begins only if there is no change set or its state is
 	// now applied; otherwise no effect runs and every effect keeps its state.
 	if a.fx != nil && (a.cs == nil || reply.State == journal.ChangeSetApplied) {
-		return e.applyEffects(turnID, continueAfter, reply)
+		return e.applyEffects(row, workspace, continueAfter, reply)
 	}
 	if a.fx != nil {
 		return e.withEffects(turnID, reply)

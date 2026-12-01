@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation: new (created at the first submit) · workspace /ws/alpha
+
+› q
+✓ approved by alpha against abcdef123456
+  [1mName[0m[2m │ [0m[1mQty[0m[2m │ [0m[1mPrice[0m
+  [2m─────┼─────┼──────[0m
+  a   [2m │ [0m 1 [2m │ [0m  2.5
+  bb  [2m │ [0m22 [2m │ [0m   10
+  ccc [2m │ [0m 3 [2m │ [0m  100
+  d   [2m │ [0m 4 [2m │ [0m    1
+
+
+
+
+
+
+
+
+
+
+
+┃
+review · idle                                ctrl+o: reviews  tab: switch  /help
