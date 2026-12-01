@@ -939,14 +939,9 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 		}
 	}
 
-	if len(turn.Attachments) > 0 {
+	if len(turn.Attachments) > 0 || turn.WebFileAllowed {
 		ti.Attachments = append([]wire.AttachmentRecord(nil), turn.Attachments...)
-		for _, p := range s.Participants {
-			if p.WebFile {
-				ti.WebFileAllowed = true
-				break
-			}
-		}
+		ti.WebFileAllowed = turn.WebFileAllowed
 	}
 
 	// Author and reviewers come from the attempts; what events already

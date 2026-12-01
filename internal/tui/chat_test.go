@@ -473,17 +473,45 @@ func TestChatShowsAdmittedAttachments(t *testing.T) {
 
 func TestChatShowsWebFileIndicator(t *testing.T) {
 	a := chatApp(t)
-	a.state.Participants["author"] = ParticipantInfo{ID: "author", State: "idle", WebFile: true}
 	addTurn(a, "t1", 1, "admitted", "test input", "output")
 	a.inputs["t1"] = "test input"
 	a.state = MergeTurn(a.state, "t1", &wire.TurnReply{
-		State:       "admitted",
-		Mode:        "review",
-		Preset:      "review",
-		Attachments: []wire.AttachmentRecord{{Path: "file.txt", SHA256: "abcdef1234567890", ByteLen: 1024}},
+		State:          "admitted",
+		Mode:           "review",
+		Preset:         "review",
+		Attachments:    []wire.AttachmentRecord{{Path: "file.txt", SHA256: "abcdef1234567890", ByteLen: 1024}},
+		WebFileAllowed: true,
 	}, chatNow)
 	v := renderChat(a.state, a.chatIn())
 	if !strings.Contains(v, "web + file content") {
 		t.Errorf("chat does not show web + file content indicator:\n%s", v)
+	}
+}
+
+func TestChatAttachmentDisplayWithSafeText(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+	}{
+		{"escape sequence in path", "file\x1b[31m.txt"},
+		{"carriage return in path", "file\r.txt"},
+		{"null byte in path", "file\x00.txt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := chatApp(t)
+			addTurn(a, "t1", 1, "admitted", "input", "output")
+			a.inputs["t1"] = "input"
+			a.state = MergeTurn(a.state, "t1", &wire.TurnReply{
+				State:       "admitted",
+				Mode:        "review",
+				Preset:      "review",
+				Attachments: []wire.AttachmentRecord{{Path: tt.path, SHA256: "abcdef1234567890", ByteLen: 100}},
+			}, chatNow)
+			v := renderChat(a.state, a.chatIn())
+			if strings.Contains(v, "\x1b") || strings.Contains(v, "\r") || strings.Contains(v, "\x00") {
+				t.Errorf("unsafe characters not escaped in chat output:\n%s", v)
+			}
+		})
 	}
 }

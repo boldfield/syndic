@@ -66,6 +66,9 @@ func transcriptRows(s State, turnID string, in transcriptInput, width int) ([]st
 	add("title", "transcript of turn "+turnID, "")
 	if len(in.items) == 0 {
 		add("empty", "(no messages yet)")
+		for _, attLine := range attachmentContentLines(s, turnID, in, width) {
+			add("attachment-content", attLine)
+		}
 		return lines, rows
 	}
 
@@ -110,6 +113,9 @@ func transcriptRows(s State, turnID string, in transcriptInput, width int) ([]st
 			}
 		}
 		add(it.Ref, "")
+	}
+	for _, attLine := range attachmentContentLines(s, turnID, in, width) {
+		add("attachment-content", attLine)
 	}
 	return lines, rows
 }
@@ -215,15 +221,51 @@ func bodyText(s State, in transcriptInput, it wire.TranscriptItem) string {
 	return c.Data
 }
 
-// transcriptRefs lists the bodies the tab wants fetched.
-func transcriptRefs(items []wire.TranscriptItem) []string {
+// transcriptRefs lists the bodies the tab wants fetched, including attachment content.
+func transcriptRefs(s State, turnID string, items []wire.TranscriptItem) []string {
 	var refs []string
 	for _, it := range items {
 		if it.ByteLen > 0 {
 			refs = append(refs, it.Ref)
 		}
 	}
+	if turn, ok := s.Turns[turnID]; ok {
+		for _, att := range turn.Attachments {
+			if att.Ref != "" {
+				refs = append(refs, att.Ref)
+			}
+		}
+	}
 	return refs
+}
+
+// attachmentContentLines renders the admitted attachments and their content in the transcript.
+func attachmentContentLines(s State, turnID string, in transcriptInput, width int) []string {
+	turn, ok := s.Turns[turnID]
+	if !ok || len(turn.Attachments) == 0 {
+		return nil
+	}
+	var lines []string
+	lines = append(lines, "", "attachments:")
+	for _, att := range turn.Attachments {
+		hashPrefix := att.SHA256
+		if len(hashPrefix) > 7 {
+			hashPrefix = hashPrefix[:7]
+		}
+		hashPrefix = safeLine(hashPrefix)
+		header := fmt.Sprintf("  %s (%s, %s)", safeLine(att.Path), formatAttachmentSize(att.ByteLen), hashPrefix)
+		lines = append(lines, header)
+		content := in.content.Get(att.Ref)
+		switch {
+		case !content.Ready:
+			lines = append(lines, SafeTextWithPrefix("(loading…)", width)...)
+		case content.Err != nil:
+			lines = append(lines, SafeTextWithPrefix("(could not load: "+content.Err.Error()+")", width)...)
+		default:
+			lines = append(lines, SafeTextWithPrefix(content.Data, width)...)
+		}
+	}
+	return lines
 }
 
 // repairPair draws an attempt beside its repair, or stacked when the width

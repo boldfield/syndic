@@ -8,9 +8,10 @@ import (
 
 // attachmentLines renders the admitted attachments for display in the chat tab,
 // one line per attachment: path, size, and hash prefix. If webFileAllowed is true,
-// an additional line indicates "web + file content".
-func attachmentLines(attachments []wire.AttachmentRecord, webFileAllowed bool) []string {
-	if len(attachments) == 0 {
+// an additional line indicates "web + file content". Output is wrapped to width
+// using SafeTextWithPrefix.
+func attachmentLines(attachments []wire.AttachmentRecord, webFileAllowed bool, width int) []string {
+	if len(attachments) == 0 && !webFileAllowed {
 		return nil
 	}
 	var lines []string
@@ -19,27 +20,12 @@ func attachmentLines(attachments []wire.AttachmentRecord, webFileAllowed bool) [
 		if len(hashPrefix) > 7 {
 			hashPrefix = hashPrefix[:7]
 		}
-		line := fmt.Sprintf("  attachment %s %s %s", safeLine(att.Path), formatFileSize(att.ByteLen), hashPrefix)
-		lines = append(lines, line)
+		hashPrefix = safeLine(hashPrefix)
+		line := fmt.Sprintf("attachment %s %s %s", safeLine(att.Path), formatAttachmentSize(att.ByteLen), hashPrefix)
+		lines = append(lines, SafeTextWithPrefix(line, width)...)
 	}
 	if webFileAllowed {
-		lines = append(lines, "  web + file content")
+		lines = append(lines, SafeTextWithPrefix("web + file content", width)...)
 	}
 	return lines
-}
-
-// formatFileSize returns a human-readable file size in bytes, KB or MB.
-func formatFileSize(n int64) string {
-	const (
-		kb = 1024
-		mb = kb * 1024
-	)
-	switch {
-	case n < kb:
-		return fmt.Sprintf("%dB", n)
-	case n < mb:
-		return fmt.Sprintf("%.1fKB", float64(n)/kb)
-	default:
-		return fmt.Sprintf("%.1fMB", float64(n)/mb)
-	}
 }

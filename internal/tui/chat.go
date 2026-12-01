@@ -218,7 +218,7 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 			input = append(input, l)
 		}
 		turn = append(turn, chatItem{"input", input})
-		attachLines := attachmentLines(s.Turns[id].Attachments, s.Turns[id].WebFileAllowed)
+		attachLines := attachmentLines(s.Turns[id].Attachments, s.Turns[id].WebFileAllowed, in.width)
 		if len(attachLines) > 0 {
 			turn = append(turn, chatItem{"attachments", attachLines})
 		}

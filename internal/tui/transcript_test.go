@@ -746,3 +746,34 @@ func TestTranscriptMouseWheelScrolls(t *testing.T) {
 		t.Fatalf("wheel down did not move the view: %d then %d", up, down)
 	}
 }
+
+func TestTranscriptShowsAttachmentContent(t *testing.T) {
+	s := State{
+		Turns: map[string]TurnInfo{
+			"t1": {
+				ID:    "t1",
+				State: "admitted",
+				Attachments: []wire.AttachmentRecord{
+					{Path: "data.txt", SHA256: "abc123", ByteLen: 12, Ref: "content:abc123"},
+				},
+			},
+		},
+	}
+	cache := NewContentCache()
+	cache.Store("content:abc123", "hello world\n", nil)
+	in := transcriptInput{
+		items:   nil,
+		content: cache,
+	}
+	lines := transcriptLines(s, "t1", in, 80)
+	out := strings.Join(lines, "\n")
+	if !strings.Contains(out, "attachments:") {
+		t.Errorf("transcript missing 'attachments:' header:\n%s", out)
+	}
+	if !strings.Contains(out, "data.txt") {
+		t.Errorf("transcript missing attachment path:\n%s", out)
+	}
+	if !strings.Contains(out, "hello world") {
+		t.Errorf("transcript missing attachment content:\n%s", out)
+	}
+}

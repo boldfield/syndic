@@ -12,12 +12,14 @@ func TestAttachmentLines(t *testing.T) {
 		name           string
 		attachments    []wire.AttachmentRecord
 		webFileAllowed bool
+		width          int
 		want           []string
 	}{
 		{
 			name:           "no attachments",
 			attachments:    nil,
 			webFileAllowed: false,
+			width:          80,
 			want:           nil,
 		},
 		{
@@ -26,8 +28,9 @@ func TestAttachmentLines(t *testing.T) {
 				{Path: "file.txt", SHA256: "abcdef1234567890", ByteLen: 1024},
 			},
 			webFileAllowed: false,
+			width:          80,
 			want: []string{
-				"  attachment file.txt 1.0KB abcdef1",
+				"  attachment file.txt 1.0 KB abcdef1",
 			},
 		},
 		{
@@ -37,9 +40,10 @@ func TestAttachmentLines(t *testing.T) {
 				{Path: "b.go", SHA256: "bbbbbbbbbbbbbbbb", ByteLen: 2048},
 			},
 			webFileAllowed: false,
+			width:          80,
 			want: []string{
-				"  attachment a.txt 512B aaaaaaa",
-				"  attachment b.go 2.0KB bbbbbbb",
+				"  attachment a.txt 512 B aaaaaaa",
+				"  attachment b.go 2.0 KB bbbbbbb",
 			},
 		},
 		{
@@ -48,8 +52,9 @@ func TestAttachmentLines(t *testing.T) {
 				{Path: "data.json", SHA256: "cccccccccccccccc", ByteLen: 4096},
 			},
 			webFileAllowed: true,
+			width:          80,
 			want: []string{
-				"  attachment data.json 4.0KB ccccccc",
+				"  attachment data.json 4.0 KB ccccccc",
 				"  web + file content",
 			},
 		},
@@ -59,8 +64,9 @@ func TestAttachmentLines(t *testing.T) {
 				{Path: "large.bin", SHA256: "dddddddddddddddd", ByteLen: 2500000},
 			},
 			webFileAllowed: false,
+			width:          80,
 			want: []string{
-				"  attachment large.bin 2.4MB ddddddd",
+				"  attachment large.bin 2.4 MB ddddddd",
 			},
 		},
 		{
@@ -69,15 +75,16 @@ func TestAttachmentLines(t *testing.T) {
 				{Path: "file\x1b[32m.txt", SHA256: "eeeeeeeeeeeeeeee", ByteLen: 100},
 			},
 			webFileAllowed: false,
+			width:          80,
 			want: []string{
-				"  attachment file\\x1b[32m.txt 100B eeeeeee",
+				"  attachment file\\x1b[32m.txt 100 B eeeeeee",
 			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := attachmentLines(tt.attachments, tt.webFileAllowed)
+			got := attachmentLines(tt.attachments, tt.webFileAllowed, tt.width)
 			if len(got) != len(tt.want) {
 				t.Fatalf("attachmentLines returned %d lines, want %d", len(got), len(tt.want))
 			}
@@ -90,25 +97,18 @@ func TestAttachmentLines(t *testing.T) {
 	}
 }
 
-func TestFormatFileSize(t *testing.T) {
-	tests := []struct {
-		size int64
-		want string
-	}{
-		{0, "0B"},
-		{512, "512B"},
-		{1024, "1.0KB"},
-		{1536, "1.5KB"},
-		{1048576, "1.0MB"},
-		{2621440, "2.5MB"},
+func TestAttachmentLinesWrapsLongPaths(t *testing.T) {
+	longPath := "this/is/a/very/long/path/that/should/wrap/when/rendered/at/narrow/width/file.txt"
+	att := []wire.AttachmentRecord{
+		{Path: longPath, SHA256: "abcdefghijklmnop", ByteLen: 1024},
 	}
-
-	for _, tt := range tests {
-		t.Run(strings.Join([]string{tt.want}, ""), func(t *testing.T) {
-			got := formatFileSize(tt.size)
-			if got != tt.want {
-				t.Errorf("formatFileSize(%d) = %q, want %q", tt.size, got, tt.want)
-			}
-		})
+	got := attachmentLines(att, false, 40)
+	if len(got) < 2 {
+		t.Fatalf("expected wrapping at 40 columns, got %d lines", len(got))
+	}
+	for i, line := range got {
+		if !strings.HasPrefix(line, "  ") {
+			t.Errorf("line %d should start with prefix: %q", i, line)
+		}
 	}
 }
