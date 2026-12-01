@@ -57,7 +57,9 @@ func TestAnswerDraftShowsReplyTextNotResponseBody(t *testing.T) {
 
 func TestAnswerDraftShowsRevisedText(t *testing.T) {
 	roster := strings.Replace(enginetest.RosterTOML, "max_rounds = 0", "max_rounds = 2\nmax_rounds_ceiling = 5", 1)
+	blocked := make(chan struct{})
 	block := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		close(blocked)
 		return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "wrong", "fix it", "wrong")
 	})
 	approveV2 := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
@@ -76,7 +78,15 @@ func TestAnswerDraftShowsRevisedText(t *testing.T) {
 	r.typeLine("question")
 	untilView(t, r, "UNREVIEWED DRAFT", "first candidate text")
 	release()
-	v := untilView(t, r, "approved by", "revised candidate text")
+	// The first review has begun, so the next reviewer call is the second round.
+	<-blocked
+	releaseSecondRound := h.Hold("reviewer")
+	v := untilView(t, r, "UNREVIEWED DRAFT", "revised candidate text")
+	if strings.Contains(v, "choices") || strings.Contains(v, "first candidate text") || strings.Contains(v, "approved by") {
+		t.Fatalf("running view after the revision:\n%s", v)
+	}
+	releaseSecondRound()
+	v = untilView(t, r, "approved by", "revised candidate text")
 	if strings.Contains(v, "choices") || strings.Contains(v, "first candidate text") {
 		t.Fatalf("view:\n%s", v)
 	}
