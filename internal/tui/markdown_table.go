@@ -255,7 +255,7 @@ func narrowColumns(nat []int, avail int) ([]int, bool) {
 func cellPadding(n int) []styledTok {
 	pad := make([]styledTok, n)
 	for i := range pad {
-		pad[i] = styledTok{safeToken{text: " ", width: 1}, 0}
+		pad[i] = styledTok{safeToken: safeToken{text: " ", width: 1}, st: 0}
 	}
 	return pad
 }
@@ -306,7 +306,7 @@ func (t *table) drawRows(header [][]styledTok, body [][][]styledTok, widths []in
 			rule = append(rule, plainToks(tableRuleCross, styleDim)...)
 		}
 		for i := 0; i < w; i++ {
-			rule = append(rule, styledTok{safeToken{text: "─", width: 1}, styleDim})
+			rule = append(rule, styledTok{safeToken: safeToken{text: "─", width: 1}, st: styleDim})
 		}
 	}
 	rows = append(rows, rule)

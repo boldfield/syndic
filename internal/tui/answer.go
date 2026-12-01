@@ -100,16 +100,18 @@ func bodyRaw(cc *ContentCache, ref string) string {
 	return strings.TrimRight(item.Data, "\n")
 }
 
-// shownAnswer renders answer text with optional Markdown rendering.
+// shownAnswer renders answer text with optional Markdown rendering and returns,
+// for each of its rows, the spaces the word rule left undrawn at the row's end.
 // It respects rawMode to disable Markdown, and plainMode to disable it in plain terminals.
-func shownAnswer(raw string, width int, in answerInput) string {
-	out := renderAnswerMarkdown(raw, width, in.rawMode, in.plainMode)
+func shownAnswer(raw string, width int, in answerInput) (string, []int) {
+	rows, undrawn := renderAnswerRows(raw, width, in.rawMode, in.plainMode)
+	out := strings.Join(rows, "\n")
 	if width <= 0 {
 		// Unwrapped text still gets the content indent, so no answer line
 		// starts in column 0.
 		out = contentPrefix + strings.ReplaceAll(out, "\n", "\n"+contentPrefix)
 	}
-	return out
+	return out, undrawn
 }
 
 // Outcome marks, one per kind of outcome line (v6 section 1, Chat lines).
@@ -184,6 +186,9 @@ func renderAnswer(s State, turnID string, in answerInput) string {
 type chatItem struct {
 	id    string
 	lines []string
+	// undrawn, when set, is for each row of the item's lines the spaces the word
+	// rule left undrawn at its end; they belong to that row's positions.
+	undrawn []int
 }
 
 // answerItems is renderAnswer by item.
@@ -194,16 +199,20 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 	}
 	var items []chatItem
 	add := func(id string, lines ...string) {
-		items = append(items, chatItem{id, lines})
+		items = append(items, chatItem{id: id, lines: lines})
 		if id == "outcome" {
 			if line := integratedLine(s, ti); line != "" {
 				items[len(items)-1].lines = append(items[len(items)-1].lines, contentPrefix+safeLine(line))
 			}
 		}
 	}
+	addAnswer := func(raw string) {
+		out, undrawn := shownAnswer(raw, in.width, in)
+		items = append(items, chatItem{id: "answer", lines: []string{out}, undrawn: undrawn})
+	}
 	candidate := func() {
 		if refs := answerRefs(s, turnID, in); len(refs) > 0 {
-			add("answer", shownAnswer(bodyRaw(in.content, refs[0]), in.width, in))
+			addAnswer(bodyRaw(in.content, refs[0]))
 		} else if ti.CandidateHash != nil {
 			add("answer", "loading…")
 		}
@@ -231,7 +240,7 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 	case "solo_complete":
 		add("outcome", outcomeLines(markSolo, "UNREVIEWED (solo)", in)...)
 		if refs := answerRefs(s, turnID, in); len(refs) > 0 {
-			add("answer", shownAnswer(bodyRaw(in.content, refs[0]), in.width, in))
+			addAnswer(bodyRaw(in.content, refs[0]))
 		} else {
 			add("answer", "loading…")
 		}
@@ -280,7 +289,7 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 				draftText = "!! UNREVIEWED DRAFT !!"
 			}
 			add("draft", styledOutcomeLines(markSolo, draftText, in, draftBanner)...)
-			add("answer", shownAnswer(bodyRaw(in.content, refs[0]), in.width, in))
+			addAnswer(bodyRaw(in.content, refs[0]))
 		}
 		add("progress", append([]string{progressLine(s, turnID, in.now, in.plainMode)}, toolProgressLines(s, turnID, in.width)...)...)
 	}
@@ -352,7 +361,7 @@ func blockItems(blocks []wire.OpenBlock, width int) []chatItem {
 		if b.State != "open" {
 			continue
 		}
-		items = append(items, chatItem{"block:" + b.ID, blockLines([]wire.OpenBlock{b}, width)})
+		items = append(items, chatItem{id: "block:" + b.ID, lines: blockLines([]wire.OpenBlock{b}, width)})
 	}
 	return items
 }
