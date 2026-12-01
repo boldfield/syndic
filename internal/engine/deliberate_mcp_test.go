@@ -151,8 +151,8 @@ func TestDeliberateMCPReviewerToolsByPhase(t *testing.T) {
 }
 
 // An MCP effect staged by the integrator is in the candidate, reaches the
-// required reviewer, and is sent only when the human applies it; with
-// reviewer_tools naming only the effect-free set no proposer is offered it.
+// required reviewer, and is sent only when the human applies it; the roster
+// names no reviewer_tools, so no proposer or reviewer is offered the tool.
 func TestDeliberateMCPEffectStagedInIntegration(t *testing.T) {
 	c := mcpCallHarness{
 		roster: deliberateMCPRoster("effect", false),
@@ -198,4 +198,90 @@ func TestDeliberateMCPEffectStagedInIntegration(t *testing.T) {
 		t.Fatalf("%d calls sent after apply, want 1", seam.sent())
 	}
 	wantStates(t, effectSet(t, h, turn), journal.EffectSetApplied, "done")
+}
+
+// The integrator's proposal and critique are made as a reviewer: its second
+// MCP call in either is refused under mcp.max_reviewer_calls, the bound is
+// taken again in the next phase, and in integration it is under the author's
+// mcp.max_calls, which allows two.
+func TestDeliberateMCPIntegratorReviewerBoundInProposalAndCritique(t *testing.T) {
+	two := func(a, b string) fake.Step {
+		return toolStepWith(call(a, "mcp_0_alpha", `{"q":"a"}`), call(b, "mcp_0_alpha", `{"q":"b"}`))
+	}
+	one := func(a string) fake.Step { return toolStepWith(call(a, "mcp_0_alpha", `{"q":"a"}`)) }
+	c := mcpCallHarness{
+		roster: deliberateMCPRoster("read", true),
+		scripts: map[string][]fake.Step{
+			"author": {
+				two("a1", "a2"), allowReply(), enginetest.Reply("p1"),
+				two("a3", "a4"), allowReply(), enginetest.Reply("c1"),
+				one("a5"), allowReply(), one("a6"), allowReply(), enginetest.Reply(deliberateEnvelope),
+			},
+			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	name := "dmcp"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	calls, err := h.Store.ToolCallsByTurn(reply.TurnID, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCodes(t, calls, "", "mcp_call_limit", "", "mcp_call_limit", "", "")
+	for _, i := range []int{1, 3} {
+		if got := mcpResultText(t, h, calls[i]); !strings.Contains(got, "(mcp.max_reviewer_calls)") {
+			t.Errorf("call %s refused with %q, want it to name mcp.max_reviewer_calls", calls[i].ID, got)
+		}
+	}
+}
+
+// The integrator's MCP read in a revision reaches the re-reviewing reviewer
+// verbatim, and changing it changes the candidate hash.
+func TestDeliberateMCPIntegratorResultInRevisionBindsCandidate(t *testing.T) {
+	run := func(second string) (string, string) {
+		c := mcpCallHarness{
+			roster: deliberateMCPRoster("read", false),
+			reply: func(_ context.Context, req engine.MCPCallRequest) mcp.CallReply {
+				text := "MCP-ONE"
+				if strings.Contains(string(req.Args), `"b"`) {
+					text = second
+				}
+				return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: text}}
+			},
+			scripts: map[string][]fake.Step{
+				"author": {
+					enginetest.Reply("p1"), enginetest.Reply("c1"),
+					toolStepWith(call("a1", "mcp_0_alpha", `{"q":"a"}`)), allowReply(), enginetest.Reply(deliberateEnvelope),
+					toolStepWith(call("a2", "mcp_0_alpha", `{"q":"b"}`)), allowReply(),
+					enginetest.Reply(strings.Replace(deliberateEnvelope, "the answer", "the revised answer", 1)),
+				},
+				"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+			},
+		}
+		h, _ := c.start(t)
+		name := "dmcp"
+		rounds := 2
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t), MaxRounds: &rounds})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		reqs := requestsOf(h, "reviewer")
+		if len(reqs) != 4 {
+			t.Fatalf("%d reviewer requests, want 4", len(reqs))
+		}
+		return reqs[3].Envelope.CandidateHash, requestText(reqs[3])
+	}
+	h1, text1 := run("MCP-TWO")
+	h2, _ := run("MCP-OTHER")
+	if !strings.Contains(text1, "MCP-TWO") {
+		t.Fatalf("the review after the revision lacks the revision's MCP result:\n%s", text1)
+	}
+	if h1 == h2 {
+		t.Fatal("changing the integrator's MCP result in the revision did not change the candidate hash")
+	}
 }
