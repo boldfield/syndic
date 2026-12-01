@@ -53,6 +53,18 @@ var (
 	promptText = lipgloss.NewStyle().Bold(true)
 )
 
+// promptLines is a prompt as echoed, in every mode: each line of the text laid
+// out by the word rule in the content width or proseWidth cells, whichever is
+// less, with the content prefix, and for each row the spaces left undrawn at its end.
+func promptLines(text string, width int) ([]string, []int) {
+	avail := max(width, minContentWidth) - len(contentPrefix)
+	var rows [][]styledTok
+	for _, l := range splitLines(safeTokens([]byte(text))) {
+		rows = append(rows, wrapWords(plainToks(l, 0), min(avail, proseWidth))...)
+	}
+	return emitRowsCounted(rows)
+}
+
 // stylePrompt styles one row of a prompt: the first row's mark in the accent colour,
 // and the text, which follows the mark or the content indent, in bold. The unstyled
 // mark's space and the indent stay outside any style.
@@ -167,17 +179,20 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 		// A turn that is drawn dim keeps its dimming and its prompt is not bold.
 		styled := !ai.plainMode && !isSelected && !trimmed[id]
 		// One blank row, the turn's first, separates it from what is above.
-		turn := []chatItem{{"blank", []string{""}}}
+		turn := []chatItem{{id: "blank", lines: []string{""}}}
 		text, ok := in.inputs[id]
 		if !ok && s.Turns[id].InputRef != "" && in.content != nil {
 			text, ok = bodyRaw(in.content, s.Turns[id].InputRef), true
 		}
 		var input []string
+		var inputUndrawn []int
 		if ok {
 			if in.width > 0 {
 				// The mark takes the place of the first line's indent; the
 				// continuation lines are plain content lines.
-				for i, l := range SafeTextWithPrefix(text, in.width) {
+				var promptRows []string
+				promptRows, inputUndrawn = promptLines(text, in.width)
+				for i, l := range promptRows {
 					if i == 0 {
 						l = userMark + strings.TrimPrefix(l, contentPrefix)
 					}
@@ -217,11 +232,11 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 			}
 			input = append(input, l)
 		}
-		turn = append(turn, chatItem{"input", input})
+		turn = append(turn, chatItem{id: "input", lines: input, undrawn: inputUndrawn})
 		answer := answerItems(s, id, ai)
 		if len(answer) == 0 {
 			// A turn with nothing to show still takes one blank line.
-			answer = []chatItem{{"answer", []string{""}}}
+			answer = []chatItem{{id: "answer", lines: []string{""}}}
 		}
 		turn = append(turn, answer...)
 		// Add reconnect notice if this turn has a missed terminal event
@@ -231,11 +246,11 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 				if !ai.plainMode {
 					noticeLine = dimmed.Render(noticeLine)
 				}
-				turn = append(turn, chatItem{"reconnected", []string{noticeLine}})
+				turn = append(turn, chatItem{id: "reconnected", lines: []string{noticeLine}})
 			}
 		}
 		if trimmed[id] {
-			turn = append(turn, chatItem{"not-in-context", []string{notInContext}})
+			turn = append(turn, chatItem{id: "not-in-context", lines: []string{notInContext}})
 			if !ai.plainMode {
 				for _, it := range turn {
 					if it.id == "blank" {
@@ -255,7 +270,7 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 			}
 			id := id + "/" + name
 			char := 0
-			for _, l := range strings.Split(strings.Join(it.lines, "\n"), "\n") {
+			for r, l := range strings.Split(strings.Join(it.lines, "\n"), "\n") {
 				n := rowChars(l)
 				if n == 0 {
 					// A wrap never makes an empty row, so an empty row is a line break of
@@ -263,6 +278,11 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 					// character, so it has an origin of its own and the next row does not
 					// share it.
 					n = 1
+				}
+				if r < len(it.undrawn) {
+					// The spaces the word rule left undrawn at the row's end are
+					// characters of the item and belong to this row.
+					n += it.undrawn[r]
 				}
 				lines = append(lines, l)
 				rows = append(rows, FollowRow{Item: id, Char: char, End: char + n})

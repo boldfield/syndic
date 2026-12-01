@@ -139,6 +139,9 @@ func startFencedCode(content [][]safeToken, i int, _ blockCtx) (mdBlock, int) {
 	return b, j
 }
 
+// proseWidth is the widest a paragraph, heading, thematic break or prompt is drawn.
+const proseWidth = 100
+
 const (
 	codeIndent = "  "
 	// codeIndentMinWidth is the narrowest available width that draws codeIndent.
@@ -202,9 +205,10 @@ func startThematicBreak(content [][]safeToken, i int, _ blockCtx) (mdBlock, int)
 }
 
 func (thematicBreak) draw(width int) [][]styledTok {
+	width = min(width, proseWidth)
 	row := make([]styledTok, width)
 	for i := range row {
-		row[i] = styledTok{safeToken{text: "─", width: 1}, styleDim}
+		row[i] = styledTok{safeToken: safeToken{text: "─", width: 1}, st: styleDim}
 	}
 	return [][]styledTok{row}
 }
@@ -254,7 +258,7 @@ func (h *heading) draw(width int) [][]styledTok {
 	default:
 		st = styleBold | styleItalic
 	}
-	return wrapUnits(renderInline(h.text, st, h.defs), width)
+	return wrapInline(renderInline(h.text, st, h.defs), min(width, proseWidth))
 }
 
 // setextLevel reports the level of a setext underline: three or more of `=`
@@ -342,7 +346,7 @@ func startParagraph(content [][]safeToken, i int, ctx blockCtx, starts []blockSt
 }
 
 func (b *paragraph) draw(width int) [][]styledTok {
-	return wrapInline(renderInline(joinInlineLines(b.lines), 0, b.defs), width)
+	return wrapInline(renderInline(joinInlineLines(b.lines), 0, b.defs), min(width, proseWidth))
 }
 
 // displayMath is a block drawn as written: its delimiter lines too.

@@ -34,13 +34,13 @@ func joinInlineLines(lines [][]safeToken) []safeToken {
 }
 
 // wrapInline lays rendered inline text out on rows: each line of it is
-// wrapped by the wrap rule, and a line break stays a line break.
+// wrapped by the word rule, and a line break stays a line break.
 func wrapInline(text []styledTok, width int) [][]styledTok {
 	var rows [][]styledTok
 	start := 0
 	for i := 0; i <= len(text); i++ {
 		if i == len(text) || text[i].nl {
-			rows = append(rows, wrapUnits(text[start:i], width)...)
+			rows = append(rows, wrapWords(text[start:i], width)...)
 			start = i + 1
 		}
 	}
@@ -179,7 +179,7 @@ func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int, inLink bool) {
 				if len(code) >= 2 && isSpaceTok(code[0]) && isSpaceTok(code[len(code)-1]) && !allSpaces(code) {
 					code = code[1 : len(code)-1]
 				}
-				s.out = append(s.out, plainToks(code, st|styleCode)...)
+				s.out = append(s.out, spanToks(code, st|styleCode)...)
 				i = j + n
 				continue
 			}
@@ -188,7 +188,7 @@ func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int, inLink bool) {
 			continue
 		case "$", "\\":
 			if end, plain := s.matchMath(i, hi, state); end > 0 {
-				s.out = append(s.out, plainToks(toks[i:end], st)...)
+				s.out = append(s.out, spanToks(toks[i:end], st)...)
 				i = end
 				continue
 			} else if plain > 0 {
@@ -197,7 +197,7 @@ func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int, inLink bool) {
 				continue
 			}
 			if t.text == "\\" && i+1 < hi && isEscapable(toks[i+1]) {
-				s.out = append(s.out, styledTok{toks[i+1], st})
+				s.out = append(s.out, styledTok{safeToken: toks[i+1], st: st})
 				i += 2
 				continue
 			}
@@ -264,7 +264,7 @@ func (s *inlineScanner) scan(lo, hi int, st mdStyle, depth int, inLink bool) {
 			i += n
 			continue
 		}
-		s.out = append(s.out, styledTok{t, st})
+		s.out = append(s.out, styledTok{safeToken: t, st: st})
 		i++
 	}
 }
