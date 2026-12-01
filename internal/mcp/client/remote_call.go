@@ -202,3 +202,27 @@ func (c *RemoteCaller) EndTurn(turnID string) {
 		os.mu.Unlock()
 	}
 }
+
+// EndApply closes every session held for the apply operation of turnID. It
+// does not mark the turn ended: a later apply of the same turn opens its own
+// sessions.
+func (c *RemoteCaller) EndApply(turnID string) {
+	owner := "apply:" + turnID
+	c.mu.Lock()
+	var mine []*ownedSession
+	for k, os := range c.sessions {
+		if k.owner == owner {
+			mine = append(mine, os)
+			delete(c.sessions, k)
+		}
+	}
+	c.mu.Unlock()
+	for _, os := range mine {
+		os.mu.Lock()
+		if os.sess != nil {
+			os.sess.Close(context.Background())
+			os.sess = nil
+		}
+		os.mu.Unlock()
+	}
+}

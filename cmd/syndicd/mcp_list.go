@@ -77,6 +77,10 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 			caller.EndTurn(turnID)
 			loc.endTurn(turnID)
 		},
+		EndApply: func(turnID string) {
+			caller.EndApply(turnID)
+			loc.endApply(turnID)
+		},
 		Stop: loc.stop,
 		List: func(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
 			var got client.Listed
@@ -151,7 +155,7 @@ func callRequest(req engine.MCPCallRequest) local.CallRequest {
 	return local.CallRequest{
 		Server: req.Server, Config: req.Config, Tool: req.Tool, Args: req.Args, Revision: req.Revision,
 		TurnID: req.TurnID, Participant: req.Participant, Owner: req.Owner,
-		WorkspaceRoot: req.WorkspaceRoot, Workspace: req.Workspace,
+		WorkspaceRoot: req.WorkspaceRoot, Author: req.Author, Workspace: req.Workspace,
 	}
 }
 
@@ -200,6 +204,17 @@ func (l *localLister) endTurn(turnID string) {
 	l.mu.Unlock()
 	if c != nil {
 		c.EndTurn(turnID)
+	}
+}
+
+// endApply ends the apply instances of turnID's apply once the apply has
+// ended, however it ended.
+func (l *localLister) endApply(turnID string) {
+	l.mu.Lock()
+	c := l.c
+	l.mu.Unlock()
+	if c != nil {
+		c.EndApply(turnID)
 	}
 }
 
