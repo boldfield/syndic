@@ -25,6 +25,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/local"
 	"github.com/boldfield/syndic/internal/sandbox"
@@ -111,6 +112,7 @@ func (w *teeWriteCloser) Write(p []byte) (int, error) {
 // with state and temporary roots of its own: what one engine would hold.
 type rig struct {
 	h         *harness
+	store     *journal.Store
 	backend   *recordingBackend
 	lister    *local.Lister
 	caller    *local.Caller
@@ -119,14 +121,41 @@ type rig struct {
 	since     int64
 }
 
+// rigOptions say what differs in a rig from the plain one: every field's zero
+// value is the plain rig's.
+type rigOptions struct {
+	// stateRoot is where state directories lie; empty is a root of the rig's
+	// own.
+	stateRoot string
+	// store is the journal; nil is the harness's.
+	store *journal.Store
+	// backend is what servers are started on; nil is the harness's.
+	backend sandbox.Backend
+	// gate is the run's execution gate; nil is one that stays open.
+	gate *sandbox.Gate
+	// sequence is the termination sequence; zero is the suite's.
+	sequence sandbox.Sequence
+	// server is the roster entry the launcher builds servers from; zero is
+	// the harness's.
+	server *config.MCPServer
+	// proxy opens an instance's proxy under a network list; nil is none.
+	proxy func(req mcp.InstanceRequest, patterns []string) (local.ProxyListener, error)
+}
+
 // newRig returns a run's caller whose state directories lie under
 // stateRoot, or under a root of its own when stateRoot is empty.
 func (h *harness) newRig(t *testing.T, stateRoot string) *rig {
+	t.Helper()
+	return h.newRigWith(t, rigOptions{stateRoot: stateRoot})
+}
+
+func (h *harness) newRigWith(t *testing.T, o rigOptions) *rig {
 	t.Helper()
 	base, err := os.MkdirTemp(h.root, "run-")
 	if err != nil {
 		t.Fatal(err)
 	}
+	stateRoot := o.stateRoot
 	if stateRoot == "" {
 		stateRoot = filepath.Join(base, "state")
 	}
@@ -134,16 +163,31 @@ func (h *harness) newRig(t *testing.T, stateRoot string) *rig {
 	if err := os.MkdirAll(tempRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{h: h, backend: &recordingBackend{Backend: h.backend}, stateRoot: stateRoot, tempRoot: tempRoot, since: h.lastSeq(t)}
+	store, backend, seq, server := o.store, o.backend, o.sequence, h.server
+	if store == nil {
+		store = h.store
+	}
+	if backend == nil {
+		backend = h.backend
+	}
+	if seq == (sandbox.Sequence{}) {
+		seq = sequence
+	}
+	if o.server != nil {
+		server = *o.server
+	}
+	r := &rig{h: h, store: store, backend: &recordingBackend{Backend: backend}, stateRoot: stateRoot, tempRoot: tempRoot}
+	r.since = h.lastSeq(t, store)
 	r.lister = local.NewLister(local.RunConfig{
 		Launcher: &local.Launcher{
-			Servers: map[string]config.MCPServer{serverName: h.server},
+			Servers: map[string]config.MCPServer{serverName: server},
 			Path:    h.roster.ExecSettings().Path,
 			System:  h.system,
 			Secrets: resolver("listed-value"),
 			Scrub:   mcp.NewScrubList(),
+			Proxy:   o.proxy,
 		},
-		Backend: r.backend, Sequence: sequence, Journal: h.store, Notice: func(string) {},
+		Backend: r.backend, Sequence: seq, Gate: o.gate, Journal: store, Notice: func(string) {},
 		StateRoot: stateRoot, TempRoot: tempRoot,
 	})
 	r.caller = local.NewCaller(r.lister)
@@ -152,11 +196,11 @@ func (h *harness) newRig(t *testing.T, stateRoot string) *rig {
 }
 
 // lastSeq is the sequence number of the journal's last event.
-func (h *harness) lastSeq(t *testing.T) int64 {
+func (h *harness) lastSeq(t *testing.T, store *journal.Store) int64 {
 	t.Helper()
 	var last int64
 	for {
-		evs, err := h.store.EventsSince(last, 1000)
+		evs, err := store.EventsSince(last, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -170,6 +214,7 @@ func (h *harness) lastSeq(t *testing.T) int64 {
 // instanceEvent is an mcp_instance_started or mcp_instance_ended record.
 type instanceEvent struct {
 	Event        string `json:"-"`
+	Seq          int64  `json:"-"`
 	InstanceID   string `json:"instance_id"`
 	Kind         string `json:"kind"`
 	Owner        string `json:"owner"`
@@ -185,7 +230,7 @@ func (r *rig) instances(t *testing.T) []instanceEvent {
 	var out []instanceEvent
 	last := r.since
 	for {
-		evs, err := r.h.store.EventsSince(last, 1000)
+		evs, err := r.store.EventsSince(last, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,7 +246,7 @@ func (r *rig) instances(t *testing.T) []instanceEvent {
 			if err := json.Unmarshal(e.Data, &ie); err != nil {
 				t.Fatal(err)
 			}
-			ie.Event = e.Kind
+			ie.Event, ie.Seq = e.Kind, e.Seq
 			out = append(out, ie)
 		}
 	}

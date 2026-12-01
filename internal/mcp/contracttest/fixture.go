@@ -2,10 +2,12 @@ package contracttest
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"sort"
@@ -48,7 +50,7 @@ const protocolRevision = "2025-11-25"
 const storedFile = "stored"
 
 // toolNames lists the fixture's tools in the order it lists them.
-var toolNames = []string{"echo", "read_path", "write_path", "connect", "print_env", "store", "fetch", "sleep", "stderr", "detach"}
+var toolNames = []string{"echo", "read_path", "write_path", "connect", "print_env", "store", "fetch", "sleep", "stderr", "detach", "proxy_request", "proxy_background"}
 
 type rpcRequest struct {
 	ID     json.RawMessage `json:"id"`
@@ -207,11 +209,54 @@ func (f *fixture) runTool(p callParams) string {
 		}
 		// The child is never waited for: it is the engine's to end.
 		return fmt.Sprintf("ok %d", cmd.Process.Pid)
+	case "proxy_request":
+		return proxyRequest(a["target"])
+	case "proxy_background":
+		// A thread of the server that uses the network with no call in
+		// flight: it asks the proxy for the target until the process ends.
+		go func() {
+			for {
+				proxyRequest(a["target"])
+				time.Sleep(beatEvery)
+			}
+		}()
+		return "ok"
 	}
 	return "denied unknown tool " + p.Name
 }
 
 func denied(err error) string { return "denied " + err.Error() }
+
+// proxyRequest asks the instance's proxy, named by HTTPS_PROXY with its
+// credential in the URL, to open a tunnel to target (host:port), and says
+// the status it answered. It sends the request only: no byte follows the
+// answer, and whatever the proxy opens upstream is the proxy's to say.
+func proxyRequest(target string) string {
+	u, err := url.Parse(os.Getenv("HTTPS_PROXY"))
+	if err != nil || u.Host == "" {
+		return "denied no proxy in the environment"
+	}
+	c, err := net.DialTimeout("tcp", u.Host, dialLimit)
+	if err != nil {
+		return denied(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(dialLimit))
+	pw, _ := u.User.Password()
+	cred := base64.StdEncoding.EncodeToString([]byte(u.User.Username() + ":" + pw))
+	if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", target, target, cred); err != nil {
+		return denied(err)
+	}
+	status, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil {
+		return denied(err)
+	}
+	f := strings.Fields(status)
+	if len(f) < 2 {
+		return "denied " + strings.TrimSpace(status)
+	}
+	return "ok status " + f[1]
+}
 
 // runChild is the detached child: it rewrites beat every beatEvery until
 // childLimit, so a test can tell whether it still runs.

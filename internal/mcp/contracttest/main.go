@@ -20,6 +20,11 @@ func Main(m *testing.M) int {
 			return sandbox.SelfTestHelper(os.Args[2:], os.Stdout)
 		case fixtureFlag:
 			return runFixtureServer()
+		case engineFlag:
+			if len(os.Args) > 2 {
+				return runEngineHelper(os.Args[2])
+			}
+			return 2
 		case childFlag:
 			if len(os.Args) > 2 {
 				runChild(os.Args[2])
