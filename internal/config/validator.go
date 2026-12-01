@@ -665,53 +665,40 @@ func (r *Roster) Validate() error {
 			}
 		}
 
-		// If preset has web tools, check that each endpoint used by a web participant has referee_model
-		authorHasWeb := slices.Contains(preset.Tools, "web")
-		reviewerHasWeb := slices.Contains(preset.ReviewerTools, "web")
-
-		if authorHasWeb {
-			// Author has web; must have an api endpoint with referee_model
-			for _, p := range r.Participants {
-				if p.ID == preset.Author {
-					switch p.Route {
-					case "cli":
-						errs = append(errs, fmt.Errorf("preset %q: CLI author %q cannot have web tools", name, preset.Author))
-					case "api":
-						if p.Endpoint == "" {
-							errs = append(errs, fmt.Errorf("preset %q: api author %q missing endpoint but has web tools", name, preset.Author))
-						} else {
-							ep := endpointMap[p.Endpoint]
-							if ep.RefereeModel == "" {
-								errs = append(errs, fmt.Errorf("preset %q: endpoint %q used by author has no referee_model but web tools are required", name, p.Endpoint))
-							}
-						}
-					}
-					break
+		// Every participant the preset gives web must be an api participant on
+		// an endpoint with a referee_model. One error per participant.
+		seenWeb := map[string]bool{}
+		for _, id := range preset.WebParticipants() {
+			if seenWeb[id] {
+				continue
+			}
+			seenWeb[id] = true
+			role := "participant"
+			if preset.Mode != ModeDeliberate {
+				role = "reviewer"
+				if id == preset.Author {
+					role = "author"
 				}
 			}
-		}
-
-		if reviewerHasWeb {
-			// Reviewers have web; each must have an api endpoint with referee_model
-			for _, reviewerID := range preset.RequiredReviewers {
-				for _, p := range r.Participants {
-					if p.ID == reviewerID {
-						switch p.Route {
-						case "cli":
-							errs = append(errs, fmt.Errorf("preset %q: CLI reviewer %q cannot have web tools", name, reviewerID))
-						case "api":
-							if p.Endpoint == "" {
-								errs = append(errs, fmt.Errorf("preset %q: api reviewer %q missing endpoint but has web tools", name, reviewerID))
-							} else {
-								ep := endpointMap[p.Endpoint]
-								if ep.RefereeModel == "" {
-									errs = append(errs, fmt.Errorf("preset %q: endpoint %q used by reviewer %q has no referee_model but web tools are required", name, p.Endpoint, reviewerID))
-								}
-							}
+			for _, p := range r.Participants {
+				if p.ID != id {
+					continue
+				}
+				switch p.Route {
+				case "cli":
+					errs = append(errs, fmt.Errorf("preset %q: CLI %s %q cannot have web tools", name, role, id))
+				case "api":
+					if p.Endpoint == "" {
+						errs = append(errs, fmt.Errorf("preset %q: api %s %q missing endpoint but has web tools", name, role, id))
+					} else if endpointMap[p.Endpoint].RefereeModel == "" {
+						if role == "author" {
+							errs = append(errs, fmt.Errorf("preset %q: endpoint %q used by author has no referee_model but web tools are required", name, p.Endpoint))
+						} else {
+							errs = append(errs, fmt.Errorf("preset %q: endpoint %q used by %s %q has no referee_model but web tools are required", name, p.Endpoint, role, id))
 						}
-						break
 					}
 				}
+				break
 			}
 		}
 
