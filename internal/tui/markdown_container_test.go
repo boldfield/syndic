@@ -15,15 +15,15 @@ const (
 func TestMarkdownBlockQuote(t *testing.T) {
 	in := "> one two three four five six seven eight nine ten eleven twelve thirteen fourteen\n>\n> - a bullet\n> > inner quote"
 	checkRows(t, in, 80,
-		"  "+dimBar+"one two three four five six seven eight nine ten eleven twelve thirteen four",
-		"  "+dimBar+"teen",
+		"  "+dimBar+"one two three four five six seven eight nine ten eleven twelve thirteen ",
+		"  "+dimBar+"fourteen",
 		"  "+dimBar,
 		"  "+dimBar+"• a bullet",
 		"  \x1b[2m│ │ \x1b[0minner quote")
 	checkRows(t, in, 40,
-		"  "+dimBar+"one two three four five six seven ei",
-		"  "+dimBar+"ght nine ten eleven twelve thirteen ",
-		"  "+dimBar+"fourteen",
+		"  "+dimBar+"one two three four five six seven ",
+		"  "+dimBar+"eight nine ten eleven twelve ",
+		"  "+dimBar+"thirteen fourteen",
 		"  "+dimBar,
 		"  "+dimBar+"• a bullet",
 		"  \x1b[2m│ │ \x1b[0minner quote")
@@ -34,8 +34,8 @@ func TestMarkdownBlockQuoteTwoParagraphsWithList(t *testing.T) {
 	checkRows(t, in, 40,
 		"  "+dimBar+"first paragraph",
 		"  "+dimBar,
-		"  "+dimBar+"second paragraph which is long enoug",
-		"  "+dimBar+"h to wrap",
+		"  "+dimBar+"second paragraph which is long ",
+		"  "+dimBar+"enough to wrap",
 		"  "+dimBar+"• item one",
 		"  "+dimBar+"• item two long enough to wrap here")
 }
@@ -59,7 +59,7 @@ func TestMarkdownNestedQuoteDepth(t *testing.T) {
 
 func TestMarkdownListItemWrapsAtItsText(t *testing.T) {
 	in := "- a long bullet item that wraps well past the edge"
-	checkRows(t, in, 30, "  • a long bullet item that wr", "    aps well past the edge")
+	checkRows(t, in, 30, "  • a long bullet item that ", "    wraps well past the edge")
 	checkRows(t, "12. ordered item that wraps past the edge", 30,
 		"  12. ordered item that wraps ", "      past the edge")
 	checkRows(t, "  - indented", 40, "    • indented")
@@ -111,11 +111,13 @@ func TestMarkdownContainerTooNarrow(t *testing.T) {
 	checkRows(t, "a\n"+strings.Repeat(" ", 30)+"- x", 40, "  a", "  "+strings.Repeat(" ", 30)+"• x")
 	// one more space leaves five: the line is text of the paragraph
 	checkRows(t, "a\n"+strings.Repeat(" ", 31)+"- x", 40, "  a", "  "+strings.Repeat(" ", 31)+"- x")
-	checkRows(t, "- abcdef", 8, "  - abcd", "  ef")
-	checkRows(t, "- abcdef", 9, "  - abcde", "  f")
+	// not a container, so a paragraph by the word rule: the word wider than the
+	// rest of the row starts a row of its own
+	checkRows(t, "- abcdef", 8, "  - ", "  abcdef")
+	checkRows(t, "- abcdef", 9, "  - ", "  abcdef")
 	checkRows(t, "- abcdef", 10, "  • abcdef")
 	// a quote needs eight columns of content to hold six
-	checkRows(t, "> abcdef", 9, "  > abcde", "  f")
+	checkRows(t, "> abcdef", 9, "  > ", "  abcdef")
 	checkRows(t, "> abcdef", 10, "  "+dimBar+"abcdef")
 }
 
@@ -164,11 +166,13 @@ func TestMarkdownContainerClausesAtEightyAndForty(t *testing.T) {
 		{"quote two paragraphs 80", ">first paragraph\n>\n> second " + long + "\n> - item one\n> - item two " + long, 80, []string{
 			"  " + dimBar + "first paragraph",
 			"  " + dimBar,
-			"  " + dimBar + "second " + long[:69],
-			"  " + dimBar + long[69:],
+			"  " + dimBar + "second ",
+			"  " + dimBar + long[:76],
+			"  " + dimBar + long[76:],
 			"  " + dimBar + "• item one",
-			"  " + dimBar + "• item two " + long[:65],
-			"  " + dimBar + "  " + long[65:],
+			"  " + dimBar + "• item two ",
+			"  " + dimBar + "  " + long[:74],
+			"  " + dimBar + "  " + long[74:],
 		}},
 		{"too narrow 80", "a\n" + strings.Repeat(" ", 70) + "- x", 80, []string{"  a", "  " + strings.Repeat(" ", 70) + "• x"}},
 		{"too narrow 80 text", "a\n" + strings.Repeat(" ", 71) + "- x", 80, []string{"  a", "  " + strings.Repeat(" ", 71) + "- x"}},
