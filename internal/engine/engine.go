@@ -786,6 +786,7 @@ func (e *Engine) Start() error {
 	e.runState = "started"
 	e.manifestHash = manifestHash
 	e.startedAt = startedAt
+	e.logToolLoadWarnings()
 
 	// Load all unreleased holds into memory and arm their timers
 	err = e.loadHoldsIntoMemory()
