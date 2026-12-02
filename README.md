@@ -320,7 +320,7 @@ Restart the daemon and select the preset with `/mode code`.
 
 ### Reading files
 
-The read tools work inside the workspace. Paths outside it are refused, and so is any path that passes through a symbolic link. Protected paths are never read. By default these are `.git/`, `.syndic/`, `.env*`, `*.key`, `*.pem`, SSH private key files by their usual names, and `syndic.toml`; a non-empty `tools.protected_paths` replaces the list.
+The read tools work inside the workspace. Paths outside it are refused, and so is any path that passes through a symbolic link. Protected paths are never read. By default these are `.git/`, `.syndic/`, `.env*`, `**/*.key`, `**/*.pem`, `**/id_rsa`, `**/id_dsa`, `**/id_ecdsa`, `**/id_ed25519`, `**/id_ecdsa_sk`, `**/id_ed25519_sk` and `syndic.toml`. A non-empty `tools.protected_paths` replaces the list. A pattern that does not start with `/` matches at any depth, so `*.pem` and `**/*.pem` protect the same files.
 
 A preset that lets file content reach a participant is refused unless that participant's endpoint is declared `declared_execution = "local"` or is named in `tools.file_egress_destinations`. This covers reviewers too, since they see what the author read.
 
@@ -411,12 +411,29 @@ The daemon reads the roster when it starts. To change it, edit the file and rest
 | `[presets.<name>]` | A mode, its participants and their tool grants. `[presets.<name>.deadlines]`, `.budgets` and `.revision` override the tables below for that preset. |
 | `[quick.<name>]` | A shortcut for a preset, with `drafts` and an optional `[quick.<name>.budgets]`. |
 | `[policy]` | `local_only`, and `allowed_destinations` for endpoints declared `corporate` or `cloud`. |
-| `[deadlines]` | `attempt`, the limit on one model call (`"300s"`); `turn`, the limit on a whole turn (`"900s"`). |
+| `[deadlines]` | `attempt`, the limit on one model call (`"300s"`); `turn`, the limit on a whole turn (`"900s"`); `delivery`, the limit on each final delivery of the outcome to a participant (`"60s"`); `provisional`, see below (`true`). |
 | `[budgets]` | Output token limits per role, such as `author_max_output_tokens` and `reviewer_max_output_tokens`, and `turn_max_estimated_tokens`, the tokens one turn may use (2,000,000). |
 | `[revision]` | `max_rounds`, the revisions allowed per turn (2), and `max_rounds_ceiling`, the most `/rounds` may ask for (5). |
 | `[pools.<name>]` | `concurrency`: how many requests run at once against the participants in the pool (1). |
 | `[tools]` | `protected_paths`, `file_egress_destinations`, call and size limits, and the `[tools.web]` and `[tools.exec]` tables. |
-| `[mcp.<server>]` | One MCP server and its `[mcp.<server>.tools]`. |
+| `[mcp]` | Limits shared by all MCP servers, listed below, and one `[mcp.<server>]` table per server. |
+| `[mcp.<server>]` | One MCP server and its `[mcp.<server>.tools]`. Settings are listed below. |
+
+**Provisional deadlines.** `deadlines.provisional` defaults to `true`, which marks the deadlines as untuned. The daemon starts normally, but it refuses a prompt until the client confirms. The terminal client asks once per process, and the status strip shows `deadlines: provisional`. Set `provisional = false` in `[deadlines]`, or in a preset's `deadlines` table, once you have chosen deadlines that suit your models. Without that, the first prompt of every client session starts with this question.
+
+**MCP server settings.** Every `[mcp.<server>]` table accepts these:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `transport` | none | `"stdio"` for a local server, `"http"` for a remote one. |
+| `tools` | none | The tools you offer, each classified `"read"` or `"effect"`. |
+| `timeout_s` | `60` | Time limit of a call to the server. The most you may set is `300`. |
+| `protocol` | `"auto"` | The MCP protocol revision. To pin one, use `"2026-07-28"` or `"2025-11-25"`. |
+| `file_egress` | `false` | Whether file content may be sent to this server. |
+
+A local (`stdio`) server also accepts `command`, `args`, `env` (secret references), `instance` (`"turn"` by default, or `"run"`), `state` (`"fresh"` by default, or `"persistent"`), `workspace` (`"none"` by default, or `"scratch"`) and `network_allow`. A remote (`http`) server also accepts `url`, `auth`, `address_allow`, `auth_origins`, `scopes` and `client_id`. A setting of one transport on the other is an error at load.
+
+The `[mcp]` table also takes these limits, with their defaults: `max_definition_bytes` (16384), `max_tools` (256), `max_message_bytes` (4194304), `max_stderr_bytes` (1048576), `max_argument_bytes` (16384), `max_calls` (20, per turn for the author), `max_reviewer_calls` (10, per round for a reviewer), `max_effects` (8), `max_string_bytes` (2048) and `max_history_result_bytes` (4096).
 
 ## Command reference
 
@@ -437,11 +454,13 @@ The daemon reads the roster when it starts. To change it, edit the file and rest
 | Command | Does |
 |---|---|
 | `syndic` | Open the terminal interface. Flags: `--new`, `--conversation <id>`, `--rounds <n>`, `--notify`, `--mouse`. |
+| `syndic tui` | The explicit name of the same command, and it takes the same flags. Any other first argument that is not a subcommand and does not start with `-` is an `unknown subcommand` error. |
 | `syndic conversations` | List this directory's conversations. `--all` lists every directory's. |
 | `syndic probe` | Probe one model: `--endpoint <name> --model <name>`. The daemon must be stopped. Also `--roster`, `--journal`, `--secrets-dir`, `--raw-dir`, `--export-dir`, `--context-tokens`, `--skip-overlength`, `--skip-calibration`. |
 | `syndic mcp inspect <server>` | List an MCP server's tools without changing anything. |
 | `syndic mcp pin <server>` | Record the tool definitions you accept. Asks before replacing one that changed. |
 | `syndic mcp login <server>` | Log in to a remote MCP server. |
+| `syndic mcp clear-provenance <server>` | State that the server no longer holds workspace content. Deletes the marked persistent directories of the server, under every roster name that shares its destination, and journals the start and the completion. The daemon must be stopped: with one running, it exits with status 5. It is refused, with status 4, while an instance of the server is unresolved; start the daemon so it can resolve the instance, stop it, and run the command again. If a deletion fails, every mark stays in force; run it again. Also `--roster` and `--journal`. |
 
 Flags go before the server name, and each subcommand accepts `--help`.
 
@@ -470,6 +489,20 @@ The journal holds every prompt, answer, verdict and tool result. It stays on you
 - **`sandbox = "none"` removes the sandbox.** Commands and local MCP servers then run as you. A command still starts in the private copy, but it can read and write your real files, use the network, and leave processes running.
 - **Token budgets are not spending limits.** `turn_max_estimated_tokens` bounds the work one turn may request. It is not a price cap and does not span turns.
 
+## Development
+
+The Makefile has these targets:
+
+| Target | Does |
+|---|---|
+| `make build` | `go build ./...` |
+| `make test` | `go test ./...` with a per-package timeout (`GO_TEST_TIMEOUT`, 30 minutes by default). |
+| `make lint` | Checks formatting with `gofmt`, then runs a pinned `golangci-lint`, which `go run` fetches on first use. |
+| `make check` | Formatting, build, lint, `go vet` and the tests. |
+| `make probe ENDPOINT=<name> MODEL=<name>` | Run `syndic probe` for one model. |
+
+The `docs/` directory holds the design notes (`docs/design/`), the acceptance criteria (`docs/acceptance/`), the OAuth notes (`docs/oauth/`), `docs/roster-exec.md` and the README screenshots.
+
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
