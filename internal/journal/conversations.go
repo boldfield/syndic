@@ -71,9 +71,10 @@ var convColumns = `
 	(SELECT t2.submitted_at FROM turns t2 WHERE t2.conversation_id = c.id ORDER BY t2.rowid DESC LIMIT 1),
 	(SELECT COUNT(*) FROM turns t2 WHERE t2.conversation_id = c.id),
 	EXISTS(SELECT 1 FROM turns t2 WHERE t2.conversation_id = c.id AND t2.terminal_state IS NULL),
-	(` + turnInputMessage("content", `(
+	COALESCE((SELECT t3.input FROM turns t3 WHERE t3.conversation_id = c.id
+		ORDER BY t3.rowid ASC LIMIT 1), (` + turnInputMessage("content", `(
 		SELECT t3.id FROM turns t3 WHERE t3.conversation_id = c.id
-		ORDER BY t3.rowid ASC LIMIT 1)`) + `)`
+		ORDER BY t3.rowid ASC LIMIT 1)`) + `))`
 
 // scanConvRow scans a conversation row from the query result using a Scan function.
 // Expects: id, created_at, workspace, last_submitted_at, turn_count, running, preview
@@ -487,7 +488,7 @@ type HistoryTurn struct {
 func (tx *Tx) ConversationHistory(conversationID string) ([]HistoryTurn, error) {
 	rows, err := tx.tx.Query(`
 		SELECT t.id, t.terminal_state, t.mode, t.file_tainted,
-			COALESCE((`+turnInputMessage("content", "t.id")+`), ''),
+			COALESCE(t.input, (`+turnInputMessage("content", "t.id")+`), ''),
 			COALESCE((SELECT c.content FROM candidates c WHERE c.id = t.candidate_id),
 				(SELECT a.text FROM attempts a
 					WHERE a.turn_id = t.id AND a.phase = 'author' AND a.text IS NOT NULL
