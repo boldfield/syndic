@@ -47,7 +47,7 @@ type probeServer struct {
 	calibrationRequests []*map[string]any // captured request bodies for calibration requests
 	// tool_calls probe control
 	toolCallsRequest map[string]any // body of the last tool_calls probe request
-	toolCallsSupport string         // "yes", "no", or "unknown"; controls tool_calls probe response
+	toolCallsSupport string         // "yes", "yes_stop", "no", "length", or "unknown"; controls tool_calls probe response
 	// toolCallsRequests holds every tool_calls probe request body, in order.
 	toolCallsRequests []map[string]any
 	// forcedRefusal makes the endpoint refuse a forced tool_choice with the
@@ -210,6 +210,10 @@ func (p *probeServer) handler() http.Handler {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"tools not supported"}`))
 			return
+		case isToolCallsProbe && p.toolCallsSupport == "length":
+			// The output limit was spent, as by reasoning, before any call.
+			answer = ""
+			finishReason = "length"
 		case isToolCallsProbe && p.toolCallsSupport == "no":
 			// Return plain stop to indicate no
 			answer = "Cannot use tools"
@@ -434,6 +438,28 @@ func TestProbeToolCallsNo(t *testing.T) {
 	}
 	if rec.ToolCalls != transport.TriNo {
 		t.Errorf("ToolCalls: got %v, want TriNo", rec.ToolCalls)
+	}
+}
+
+// TestProbeToolCallsTruncated verifies that a forced reply cut by the output
+// limit before any call is unknown, not no, and that the forced request
+// carries the limit a reasoning model needs.
+func TestProbeToolCallsTruncated(t *testing.T) {
+	p := &probeServer{toolCallsSupport: "length"}
+	srv, a := newProbeServer(p)
+	defer srv.Close()
+
+	rec, err := a.ProbeWithOptions(context.Background(), "test", "m1", transport.ProbeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.ToolCalls != transport.TriUnknown {
+		t.Errorf("ToolCalls: got %v, want TriUnknown", rec.ToolCalls)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if got := p.toolCallsRequest["max_tokens"]; got != float64(1024) {
+		t.Errorf("forced limit: got %v, want 1024", got)
 	}
 }
 
@@ -1244,7 +1270,7 @@ func TestProbeToolCallsForcedRefusedAutoYes(t *testing.T) {
 	if reqs[1]["max_tokens"] != float64(1024) {
 		t.Errorf("second limit: got %v", reqs[1]["max_tokens"])
 	}
-	if reqs[0]["max_tokens"] != float64(50) {
+	if reqs[0]["max_tokens"] != float64(1024) {
 		t.Errorf("first limit: got %v", reqs[0]["max_tokens"])
 	}
 	if rec.ToolCalls != transport.TriYes {
