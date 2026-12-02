@@ -157,6 +157,38 @@ func TestAuthorAccountUnchangedWhenCallsAreSpent(t *testing.T) {
 	}
 }
 
+// A round whose first author request is sent with no definitions because the
+// calls are spent has the lists of a round with calls remaining.
+func TestAuthorAccountBuiltAtFirstRequestWithCallsSpent(t *testing.T) {
+	roster := strings.Replace(toolRoster("1"), "max_rounds = 0", "max_rounds = 2", 1)
+	scripts := map[string][]fake.Step{
+		"author": {
+			toolStepWith(call("c1", tools.NameReadFile, `{"path":"a.txt"}`)),
+			enginetest.Reply(authorText),
+			enginetest.Reply(revisedText),
+		},
+		"reviewer": {blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+	}
+	h := enginetest.New(t, roster, scripts, refereeOpts()...)
+	reply, err := h.Engine.Submit(toolReq("s1", "readreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	reqs := h.Adapters["author"].Calls()
+	if len(reqs) != 3 || len(reqs[2].Request.Tools) != 0 {
+		t.Fatalf("%d author requests: want the round 1 request sent with no definitions", len(reqs))
+	}
+	first, _ := accountOf(t, h, reply.TurnID, 0)
+	second, ok := accountOf(t, h, reply.TurnID, 1)
+	if !ok {
+		t.Fatal("no account for round 1")
+	}
+	if !slices.Equal(offeredNames(first), offeredNames(second)) || len(second.Withheld) != 0 || len(second.Withdrawn) != 0 {
+		t.Fatalf("round 0 offered %v; round 1 account %+v", offeredNames(first), second)
+	}
+}
+
 // bash offered at the round's first request and withdrawn, with its reason,
 // when the gate closes before a later request of the round. The request
 // carrying unstage_effect is not part of this; the partition and the dispatch

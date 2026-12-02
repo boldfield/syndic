@@ -147,7 +147,7 @@ func TestAuthorAccountOfDeliberateIntegrationAndRevision(t *testing.T) {
 }
 
 // The integration repair carries no definitions and changes no list, and
-// withdraws nothing, even with the gate closed or a self-test failed by then.
+// withdraws nothing.
 func TestAuthorAccountIntegrationRepairChangesNothing(t *testing.T) {
 	h := enginetest.New(t, deliberateAccountRoster(), map[string][]fake.Step{
 		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply("no markers here"), enginetest.Reply(deliberateEnvelope)},
@@ -357,6 +357,8 @@ func TestAuthorAccountLineAfterAPredecessorWithNoAccount(t *testing.T) {
 		wantEnd(t, h, second.TurnID, engine.StateSoloComplete, "solo_ok")
 		// The third turn's context starts after the first: the predecessor of
 		// the third is the second, and the first is trimmed from its history.
+		// The wire cannot exclude the immediate predecessor, so this is as near
+		// as a test can get to telling journal order from history order.
 		third := submit(t, h, "c", "readsolo", &first.ConversationID, &second.TurnID)
 		wantEnd(t, h, third.TurnID, engine.StateSoloComplete, "solo_ok")
 		if got := lineOf(t, h, third.TurnID); got != journal.AuthorToolsLineNone {
