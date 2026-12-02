@@ -7,12 +7,31 @@ import (
 	"github.com/boldfield/syndic/internal/wire"
 )
 
+// turnToolResults is what the UI recorded of a turn's tool results: how many,
+// and the sum of their byte lengths.
+type turnToolResults struct {
+	Count int
+	Bytes int64
+}
+
+// toolResultsOf counts the results the UI has recorded for turnID.
+func toolResultsOf(s State, turnID string) turnToolResults {
+	var t turnToolResults
+	for _, c := range s.ToolCalls {
+		if c.TurnID == turnID && c.Status != "" {
+			t.Count++
+			t.Bytes += c.ByteLen
+		}
+	}
+	return t
+}
+
 // budgetExplanation says which budget refused a dispatch and what raises it,
 // for a turn whose reason begins "budget:". The figures come from the budget
 // event when this process saw it for the turn, else from the turn record; a
 // figure not known is left out of the sentence. The text is raw: the caller
 // draws it as safe text.
-func budgetExplanation(turnID, reason string, notice *BudgetNotice, rec *wire.BudgetRecord) string {
+func budgetExplanation(turnID, reason string, notice *BudgetNotice, rec *wire.BudgetRecord, tools turnToolResults) string {
 	seen := notice != nil && notice.TurnID == turnID
 	positive := func(n *int64) *int64 {
 		if n == nil || *n <= 0 {
@@ -69,7 +88,17 @@ func budgetExplanation(turnID, reason string, notice *BudgetNotice, rec *wire.Bu
 		} else if needed != nil {
 			s += fmt.Sprintf(": it needed %d tokens", *needed)
 		}
-		return s + ". Start a new conversation with /new, or use a participant with a larger context."
+		if tools.Count > 0 {
+			return s + fmt.Sprintf(". The request held %d tool results totalling %s. Ask again with a narrower request (the failed turn's tool results are not carried into later turns), lower max_calls_per_turn or max_result_bytes under [tools] in the roster, or use a participant with a larger context.",
+				tools.Count, formatAttachmentSize(tools.Bytes))
+		}
+		s += ". The conversation's history filled the request. Use /trim <turn> to start the history later, start a new conversation with /new, or use a participant with a larger context."
+		if !seen {
+			// This client attached after the turn ended, so it holds no tool
+			// calls for it and cannot say whether it made any.
+			s += " Tool results, if the turn made any, are not known to this client."
+		}
+		return s
 	}
 	return ""
 }

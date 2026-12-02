@@ -616,7 +616,7 @@ func (a *App) onWhy(msg whyMsg) (tea.Model, tea.Cmd) {
 		a.panel = []string{"turn " + msg.id + " is still running", "state: " + msg.turn.State}
 		return a, nil
 	}
-	a.panel = whyLines(msg.id, msg.turn, a.state.LastBudgetNotice)
+	a.panel = whyLines(msg.id, msg.turn, a.state.LastBudgetNotice, toolResultsOf(a.state, msg.id))
 	return a, nil
 }
 
@@ -636,15 +636,15 @@ func figure(n *int64) string {
 
 // whyLines says why a finished turn ended, from its record: the terminal
 // reason verbatim, and the gate, parser, reviewer or budget detail behind it.
-func whyLines(id string, tr *wire.TurnReply, notice *BudgetNotice) []string {
-	lines := whyLinesRaw(id, tr, notice)
+func whyLines(id string, tr *wire.TurnReply, notice *BudgetNotice, tools turnToolResults) []string {
+	lines := whyLinesRaw(id, tr, notice, tools)
 	for i, l := range lines {
 		lines[i] = safeLine(l)
 	}
 	return lines
 }
 
-func whyLinesRaw(id string, tr *wire.TurnReply, notice *BudgetNotice) []string {
+func whyLinesRaw(id string, tr *wire.TurnReply, notice *BudgetNotice, tools turnToolResults) []string {
 	reason := deref(tr.TerminalReason)
 	lines := []string{fmt.Sprintf("turn %s: %s", id, tr.State), "reason: " + reason}
 
@@ -728,7 +728,7 @@ func whyLinesRaw(id string, tr *wire.TurnReply, notice *BudgetNotice) []string {
 		} else {
 			lines = append(lines, "budget "+name)
 		}
-		if text := budgetExplanation(id, reason, notice, &tr.Budget); text != "" {
+		if text := budgetExplanation(id, reason, notice, &tr.Budget, tools); text != "" {
 			lines = append(lines, text)
 		}
 		b := tr.Budget
