@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -19,6 +21,8 @@ import (
 	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
 )
 
 // ToolCallInfo is one tool call of a turn: who made it, what it was, and how
@@ -742,8 +746,12 @@ func outcomeText(csState, outcome string) string {
 type changesInput struct {
 	content *ContentCache
 	check   *baseCheck
-	// width wraps an effect's arguments and result; 0 leaves each on one line.
+	// width wraps every row of the tab and of the apply form, diffs included;
+	// 0 leaves each line on one row.
 	width int
+	// colour colours the rows of a diff; the apply form and the plain
+	// terminal leave it off.
+	colour bool
 }
 
 // changesRefs are the content refs the tab shows diffs from.
@@ -769,10 +777,17 @@ func changesLines(s State, turnID string, in changesInput) []string {
 	if !ok || turnID == "" {
 		return []string{"no turn yet"}
 	}
+	var out []string
+	plain := func(lines ...string) {
+		for _, l := range lines {
+			out = append(out, wrapSafeRow(l, in.width)...)
+		}
+	}
 	cs := ti.ChangeSet
 	if cs == nil {
-		lines := []string{"changes of turn " + turnID, "", "no change set"}
-		return append(lines, effectsSectionLines(s, ti, in)...)
+		plain("changes of turn "+turnID, "", "no change set")
+		plain(effectsSectionLines(s, ti, in)...)
+		return out
 	}
 	applied := 0
 	for _, p := range cs.Paths {
@@ -780,59 +795,60 @@ func changesLines(s State, turnID string, in changesInput) []string {
 			applied++
 		}
 	}
-	lines := []string{
-		safeLine("changes of turn " + turnID),
+	plain(
+		safeLine("changes of turn "+turnID),
 		"",
 		fmt.Sprintf("state: %s · %d of %d paths applied", cs.State, applied, len(cs.Paths)),
 		baseCheckLine(*cs, in.check),
-		safeLine("changes " + shortHash(cs.ChangesHash) + " · snapshot " + shortHash(cs.SnapshotHash)),
-	}
+		safeLine("changes "+shortHash(cs.ChangesHash)+" · snapshot "+shortHash(cs.SnapshotHash)),
+	)
 	if ti.State == "overridden" && (cs.State == "applied" || applied > 0) {
-		lines = append(lines, "applied under human override")
+		plain("applied under human override")
 	}
 	for _, p := range cs.Paths {
-		lines = append(lines, "", safeLine(fmt.Sprintf("%s (%s): %s", p.Path, p.Op, outcomeText(cs.State, p.Outcome))))
-		lines = append(lines, pathDiffLines(p, in.content)...)
+		plain("", safeLine(fmt.Sprintf("%s (%s): %s", p.Path, p.Op, outcomeText(cs.State, p.Outcome))))
+		out = append(out, pathDiffLines(p, in.content, in)...)
 	}
-	return append(lines, effectsSectionLines(s, ti, in)...)
+	plain(effectsSectionLines(s, ti, in)...)
+	return out
 }
 
 func shortHash(hash string) string { return hash[:min(12, len(hash))] }
 
 // pathDiffLines is the path's staged change as a unified diff from the stored
 // base, or why the diff is not shown yet.
-func pathDiffLines(p wire.ChangeSetPathRecord, cc *ContentCache) []string {
+func pathDiffLines(p wire.ChangeSetPathRecord, cc *ContentCache, in changesInput) []string {
 	if cc == nil {
-		return []string{"(diff not loaded)"}
+		return wrapSafeRow("(diff not loaded)", in.width)
 	}
 	var base string
 	if p.BaseRef != nil {
 		it := cc.Get(*p.BaseRef)
 		if !it.Ready {
-			return []string{"(diff loading…)"}
+			return wrapSafeRow("(diff loading…)", in.width)
 		}
 		if it.Err != nil {
-			return []string{safeLine("(diff unavailable: " + it.Err.Error() + ")")}
+			return wrapSafeRow(safeLine("(diff unavailable: "+it.Err.Error()+")"), in.width)
 		}
 		base = it.Data
 	}
 	it := cc.Get(p.NewRef)
 	if !it.Ready {
-		return []string{"(diff loading…)"}
+		return wrapSafeRow("(diff loading…)", in.width)
 	}
 	if it.Err != nil {
-		return []string{safeLine("(diff unavailable: " + it.Err.Error() + ")")}
+		return wrapSafeRow(safeLine("(diff unavailable: "+it.Err.Error()+")"), in.width)
 	}
 	if !utf8.ValidString(base) || !utf8.ValidString(it.Data) || strings.IndexByte(base+it.Data, 0) >= 0 {
-		return []string{fmt.Sprintf("binary content, not shown: base %s, new %s, %d bytes", shortHash(p.BaseSHA256), shortHash(p.NewSHA256), p.NewLen)}
+		return wrapSafeRow(fmt.Sprintf("binary content, not shown: base %s, new %s, %d bytes", shortHash(p.BaseSHA256), shortHash(p.NewSHA256), p.NewLen), in.width)
 	}
 	from := "a/" + p.Path
 	if p.BaseRef == nil {
 		from = "/dev/null"
 	}
 	var out []string
-	for _, l := range unifiedDiffLines(from, "b/"+p.Path, base, it.Data) {
-		out = append(out, safeLine(l))
+	for _, l := range unifiedDiff(from, "b/"+p.Path, base, it.Data) {
+		out = append(out, diffRows(l, in)...)
 	}
 	return out
 }
@@ -851,7 +867,33 @@ type diffEdit struct {
 
 // unifiedDiffLines is a unified diff of old against new.
 func unifiedDiffLines(from, to, old, new string) []string {
-	out := []string{"--- " + from, "+++ " + to}
+	var out []string
+	for _, l := range unifiedDiff(from, to, old, new) {
+		out = append(out, l.text)
+	}
+	return out
+}
+
+// diffKind says what a diff line is, as the diff's own generator knew it, so
+// a file's text can never pass for a header.
+type diffKind int
+
+const (
+	diffContextKind diffKind = iota
+	diffAddKind
+	diffRemoveKind
+	diffHeaderKind // the two file lines and every hunk header
+	diffNoteKind   // the "\ No newline at end of file" line
+)
+
+type diffLine struct {
+	kind diffKind
+	text string
+}
+
+// unifiedDiff is unifiedDiffLines with each line's kind.
+func unifiedDiff(from, to, old, new string) []diffLine {
+	out := []diffLine{{diffHeaderKind, "--- " + from}, {diffHeaderKind, "+++ " + to}}
 	script := editScript(diffSplit(old), diffSplit(new))
 	n := len(script)
 	// aPos[i] and bPos[i] are the line numbers script[i] has in each file.
@@ -889,12 +931,19 @@ func unifiedDiffLines(from, to, old, new string) []string {
 			}
 			j = k
 		}
-		out = append(out, fmt.Sprintf("@@ -%s +%s @@",
-			hunkRange(aPos[start], aPos[end]-aPos[start]), hunkRange(bPos[start], bPos[end]-bPos[start])))
+		out = append(out, diffLine{diffHeaderKind, fmt.Sprintf("@@ -%s +%s @@",
+			hunkRange(aPos[start], aPos[end]-aPos[start]), hunkRange(bPos[start], bPos[end]-bPos[start]))})
 		for _, e := range script[start:end] {
-			out = append(out, string(e.op)+strings.TrimSuffix(e.text, "\n"))
+			kind := diffContextKind
+			switch e.op {
+			case '+':
+				kind = diffAddKind
+			case '-':
+				kind = diffRemoveKind
+			}
+			out = append(out, diffLine{kind, string(e.op) + strings.TrimSuffix(e.text, "\n")})
 			if !strings.HasSuffix(e.text, "\n") {
-				out = append(out, `\ No newline at end of file`)
+				out = append(out, diffLine{diffNoteKind, `\ No newline at end of file`})
 			}
 		}
 		i = end
@@ -1168,7 +1217,7 @@ func applyFormLines(s State, turnID string, candidateID, workspace string, in ch
 		}
 		for _, p := range cs.Paths {
 			lines = append(lines, "", fmt.Sprintf("%s (%s)", p.Path, p.Op))
-			lines = append(lines, pathDiffLines(p, in.content)...)
+			lines = append(lines, pathDiffLines(p, in.content, in)...)
 		}
 	}
 	return append(lines, effectsFormLines(s, ti, in)...)
@@ -1358,4 +1407,89 @@ func notAppliableLine(err error, changeSet string, discard bool) string {
 		verb = "discard"
 	}
 	return safeLine("change set " + changeSet + " is " + state + "; nothing to " + verb)
+}
+
+// The colours of a diff are the style table's rows "diff add" and "diff
+// remove": the approve and block text colours on their own backgrounds, as
+// light and dark pairs; headers are dim. The + and - stay, so no meaning rests
+// on colour.
+var (
+	diffAddStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.AdaptiveColor{Light: "#116329", Dark: "#7fd88f"}).
+			Background(lipgloss.AdaptiveColor{Light: "#dafbe1", Dark: "#14261a"})
+	diffRemoveStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.AdaptiveColor{Light: "#a40e26", Dark: "#f07178"}).
+			Background(lipgloss.AdaptiveColor{Light: "#ffebe9", Dark: "#2a171b"})
+	diffDimStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.AdaptiveColor{Light: "#59636e", Dark: "#8b93a1"})
+)
+
+// diffRows draws one diff line as rows no wider than the width. A line of
+// added, removed or context text repeats its first character at the start of
+// each continuation row, so such a row cannot read as context. With colour on
+// every row is coloured on its own and closed.
+func diffRows(l diffLine, in changesInput) []string {
+	toks := diffLineTokens(l.text)
+	lead := ""
+	if l.kind == diffContextKind || l.kind == diffAddKind || l.kind == diffRemoveKind {
+		lead, toks = toks[0].text, toks[1:]
+	}
+	rows := wrapTokens(toks, rowRoom(in.width-len(lead)))
+	style := lipgloss.NewStyle()
+	switch l.kind {
+	case diffAddKind:
+		style = diffAddStyle
+	case diffRemoveKind:
+		style = diffRemoveStyle
+	case diffHeaderKind:
+		style = diffDimStyle
+	}
+	for i, r := range rows {
+		rows[i] = lead + r
+		if in.colour && l.kind != diffContextKind && l.kind != diffNoteKind {
+			rows[i] = style.Render(rows[i])
+		}
+	}
+	return rows
+}
+
+// wrapSafeRow wraps one already-safe line to the width, never splitting the
+// visible replacement of an escape.
+func wrapSafeRow(line string, width int) []string {
+	var toks []safeToken
+	for len(line) > 0 {
+		if m := visibleEscape.FindString(line); m != "" {
+			toks = append(toks, safeToken{text: m, width: len(m)})
+			line = line[len(m):]
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(line)
+		toks = append(toks, safeToken{text: line[:size], width: max(runewidth.RuneWidth(r), 0)})
+		line = line[size:]
+	}
+	return wrapTokens(toks, rowRoom(width))
+}
+
+// visibleEscape is how safe text writes an escaped byte or character, at the
+// start of the string.
+var visibleEscape = regexp.MustCompile(`^(\\x[0-9a-f]{2}|\\u[0-9a-f]{4})`)
+
+// diffLineTokens is the line's tokens with a line feed written as its escape.
+func diffLineTokens(text string) []safeToken {
+	toks := safeTokens([]byte(text))
+	for i, t := range toks {
+		if t.nl {
+			toks[i] = safeToken{text: "\\x0a", width: 4}
+		}
+	}
+	return toks
+}
+
+// rowRoom is the cells a row may hold: no limit for width 0, and never less
+// than the widest escape, so a narrow terminal still makes progress.
+func rowRoom(width int) int {
+	if width <= 0 {
+		return math.MaxInt / 2
+	}
+	return max(width, 6)
 }

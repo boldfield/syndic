@@ -1786,7 +1786,7 @@ func (a *App) clampTab() {
 
 // changesIn gathers what the changes tab needs.
 func (a *App) changesIn() changesInput {
-	return changesInput{content: a.content, check: a.baseChecks[a.changesTurn()], width: a.width}
+	return changesInput{content: a.content, check: a.baseChecks[a.changesTurn()], width: a.width, colour: !a.plainMode()}
 }
 
 // scrollChanges moves the changes tab by n lines, within its content.
