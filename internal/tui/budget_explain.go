@@ -12,11 +12,14 @@ import (
 type turnToolResults struct {
 	Count int
 	Bytes int64
+	// Seen is whether this client saw the turn's own submission, so that the
+	// absence of tool calls is knowledge and not a gap from attaching late.
+	Seen bool
 }
 
 // toolResultsOf counts the results the UI has recorded for turnID.
 func toolResultsOf(s State, turnID string) turnToolResults {
-	var t turnToolResults
+	t := turnToolResults{Seen: s.Turns[turnID].SubmitSeq > 0}
 	for _, c := range s.ToolCalls {
 		if c.TurnID == turnID && c.Status != "" {
 			t.Count++
@@ -90,15 +93,23 @@ func budgetExplanation(turnID, reason string, notice *BudgetNotice, rec *wire.Bu
 		}
 		if tools.Count > 0 {
 			return s + fmt.Sprintf(". The request held %d tool results totalling %s. Ask again with a narrower request (the failed turn's tool results are not carried into later turns), lower max_calls_per_turn or max_result_bytes under [tools] in the roster, or use a participant with a larger context.",
-				tools.Count, formatAttachmentSize(tools.Bytes))
+				tools.Count, formatResultSize(tools.Bytes))
 		}
 		s += ". The conversation's history filled the request. Use /trim <turn> to start the history later, start a new conversation with /new, or use a participant with a larger context."
-		if !seen {
-			// This client attached after the turn ended, so it holds no tool
+		if !tools.Seen {
+			// This client attached after the turn began, so it holds no tool
 			// calls for it and cannot say whether it made any.
 			s += " Tool results, if the turn made any, are not known to this client."
 		}
 		return s
 	}
 	return ""
+}
+
+// formatResultSize prints a byte count in KB or MB.
+func formatResultSize(n int64) string {
+	if n < 1<<20 {
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return formatAttachmentSize(n)
 }

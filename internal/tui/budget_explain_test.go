@@ -155,7 +155,7 @@ func TestBudgetContextAfterToolResults(t *testing.T) {
 }
 
 func TestBudgetContextNoToolResults(t *testing.T) {
-	got := budgetExplanation("t1", "budget:context:argon", contextNotice(), nil, turnToolResults{})
+	got := budgetExplanation("t1", "budget:context:argon", contextNotice(), nil, turnToolResults{Seen: true})
 	if !strings.HasPrefix(got, contextFirst) || !strings.Contains(got, "/trim <turn>") || !strings.Contains(got, "/new") {
 		t.Fatalf("got %q", got)
 	}
@@ -189,5 +189,19 @@ func TestBudgetContextAfterToolCallsThroughViews(t *testing.T) {
 	}
 	if w := whyView(a, "budget:context:argon", wire.BudgetRecord{}); !strings.Contains(w, want) || strings.Contains(w, "/new") {
 		t.Fatalf("/why:\n%s", w)
+	}
+}
+
+func TestBudgetContextEarlierRefusedTurnStaysKnown(t *testing.T) {
+	// The notice is for t2, the latest refusal; t1 was seen live and made no
+	// tool calls, so it must not claim ignorance.
+	notice := &BudgetNotice{TurnID: "t2", Kind: "context", Participant: ptr("argon"), Admitted: i64(970604), Limit: 943718}
+	s := State{Turns: map[string]TurnInfo{"t1": {ID: "t1", SubmitSeq: 5}}}
+	got := budgetExplanation("t1", "budget:context:argon", notice, nil, toolResultsOf(s, "t1"))
+	if strings.Contains(got, "not known to this client") || !strings.Contains(got, "/trim <turn>") {
+		t.Fatalf("got %q", got)
+	}
+	if got := budgetExplanation("t0", "budget:context:argon", notice, nil, toolResultsOf(s, "t0")); !strings.Contains(got, "not known to this client") {
+		t.Fatalf("unseen turn lacks caveat: %q", got)
 	}
 }
