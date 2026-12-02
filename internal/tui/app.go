@@ -1769,9 +1769,11 @@ func (a *App) tabCount() tab { return tab(len(a.tabNames())) }
 // changesTurn is the turn the changes tab is about: the one the other tabs show.
 func (a *App) changesTurn() string { return answerTurn(a.state) }
 
-// changesAvailable reports whether the turn on screen has a change set.
+// changesAvailable reports whether the turn on screen has a change set or an
+// effect set.
 func (a *App) changesAvailable() bool {
-	return a.state.Turns[a.changesTurn()].ChangeSet != nil
+	ti := a.state.Turns[a.changesTurn()]
+	return ti.ChangeSet != nil || len(ti.Effects) > 0
 }
 
 // clampTab returns to the chat when the active tab is gone: the turn on
@@ -1784,7 +1786,7 @@ func (a *App) clampTab() {
 
 // changesIn gathers what the changes tab needs.
 func (a *App) changesIn() changesInput {
-	return changesInput{content: a.content, check: a.baseChecks[a.changesTurn()]}
+	return changesInput{content: a.content, check: a.baseChecks[a.changesTurn()], width: a.width}
 }
 
 // scrollChanges moves the changes tab by n lines, within its content.
@@ -1798,6 +1800,7 @@ func (a *App) fetchEvidenceContent() tea.Cmd {
 	turn := a.changesTurn()
 	refs := toolArgRefs(a.state, turn)
 	refs = append(refs, changesRefs(a.state.Turns[turn].ChangeSet)...)
+	refs = append(refs, effectRefs(a.state.Turns[turn])...)
 	return tea.Batch(fetchRefs(a.ctx, a.cl, a.content, refs)...)
 }
 

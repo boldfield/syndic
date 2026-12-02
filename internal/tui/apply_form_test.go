@@ -19,11 +19,12 @@ import (
 // applyEngine is a fake engine on a unix socket that answers hello and
 // records every apply and discard it is sent, answering each with reply.
 type applyEngine struct {
-	mu       sync.Mutex
-	applies  []string
-	discards []string
-	state    string
-	paths    []wire.ChangePath
+	mu        sync.Mutex
+	applies   []string
+	discards  []string
+	continues []string // the continue_after of each apply that named one
+	state     string
+	paths     []wire.ChangePath
 }
 
 func (e *applyEngine) sent() (applies, discards []string) {
@@ -49,6 +50,9 @@ func (e *applyEngine) serve(t *testing.T, conn net.Conn) {
 			_ = json.Unmarshal(f.Body, &req)
 			e.mu.Lock()
 			e.applies = append(e.applies, req.TurnID)
+			if req.ContinueAfter != "" {
+				e.continues = append(e.continues, req.ContinueAfter)
+			}
 			e.mu.Unlock()
 			body = wire.ApplyReply{State: e.state, Paths: e.paths}
 		case wire.RequestDiscard:

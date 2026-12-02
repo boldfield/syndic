@@ -101,6 +101,21 @@ type refereeBody struct {
 	Decision  string `json:"decision"` // referee_decision
 }
 
+// mcpBody is the payload of the four MCP call events; each carries the fields
+// of its own kind (internal/journal/mcp.go).
+type mcpBody struct {
+	CallID      string `json:"call_id"`
+	AttemptID   string `json:"attempt_id"`
+	Participant string `json:"participant"`
+	Server      string `json:"server"`
+	Tool        string `json:"tool"`
+	ArgsSHA     string `json:"args_sha256"`
+	Referee     string `json:"referee_decision"`
+	SHA256      string `json:"sha256"`
+	ByteLen     int64  `json:"byte_len"`
+	Cause       string `json:"cause"`
+}
+
 type verdictEvidenceBody struct {
 	VerdictID   string   `json:"verdict_id"`
 	AttemptID   string   `json:"attempt_id"`
@@ -206,6 +221,37 @@ func applyEvidence(s State, turnID string, seq int64, kind string, body json.Raw
 			c.TurnID = turnOf(c.AttemptID)
 		}
 		calls[b.CallID] = c
+	case wire.EventKindMCPCall, wire.EventKindMCPResult, wire.EventKindMCPError, wire.EventKindMCPAbandoned:
+		var b mcpBody
+		if json.Unmarshal(body, &b) != nil || b.CallID == "" {
+			return s
+		}
+		c := calls[b.CallID]
+		c.ID, c.Class = b.CallID, "mcp"
+		if b.Server != "" || b.Tool != "" {
+			c.Name = b.Server + "." + b.Tool
+		}
+		if b.Referee != "" {
+			c.Referee = b.Referee
+		}
+		switch kind {
+		case wire.EventKindMCPCall:
+			c.AttemptID, c.ArgsSHA256 = b.AttemptID, b.ArgsSHA
+			c.Participant = b.Participant
+			if c.Seq == 0 || seq < c.Seq {
+				c.Seq = seq
+			}
+		case wire.EventKindMCPResult:
+			c.Status, c.ByteLen = "ok", b.ByteLen
+		case wire.EventKindMCPError:
+			c.Status, c.ByteLen = "error", b.ByteLen
+		case wire.EventKindMCPAbandoned:
+			c.Abandoned = "abandoned: " + b.Cause
+		}
+		if c.TurnID == "" {
+			c.TurnID = turnOf(c.AttemptID)
+		}
+		calls[b.CallID] = c
 	case wire.EventKindVerdictEvidence:
 		var b verdictEvidenceBody
 		if json.Unmarshal(body, &b) != nil || b.VerdictID == "" {
@@ -234,7 +280,7 @@ func targetOf(args []byte) string {
 	if json.Unmarshal(args, &m) != nil {
 		return ""
 	}
-	for _, k := range []string{"path", "url", "query", "pattern", "command"} {
+	for _, k := range []string{"path", "url", "query", "pattern", "command", "effect_id"} {
 		var v string
 		if raw, ok := m[k]; ok && json.Unmarshal(raw, &v) == nil && v != "" {
 			return v
@@ -281,7 +327,7 @@ func fillTargets(s State, cc *ContentCache) State {
 func toolArgRefs(s State, turnID string) []string {
 	var refs []string
 	for _, c := range sortedCalls(s, turnID) {
-		if c.Target == "" && c.ArgsSHA256 != "" {
+		if c.Target == "" && c.ArgsSHA256 != "" && c.Class != "mcp" {
 			refs = append(refs, wire.ContentRef(c.ArgsSHA256))
 		}
 		if !c.OutputLoaded && c.OutputSHA256 != "" {
@@ -346,13 +392,19 @@ func toolText(s State, c ToolCallInfo, showAllow bool) string {
 	if c.Target != "" {
 		parts = append(parts, c.Target)
 	}
-	if c.Class == "exec" {
+	switch c.Class {
+	case "exec":
 		parts = append(parts, execOutcome(c, status))
-	} else {
+	case "mcp":
+		if c.Abandoned != "" {
+			status = c.Abandoned
+		}
+		parts = append(parts, status)
+	default:
 		parts = append(parts, status)
 	}
 	line := strings.Join(parts, " ")
-	if c.Referee == "deny" || (showAllow && c.Referee != "") || (c.Class == "exec" && c.Referee != "") {
+	if c.Referee == "deny" || (showAllow && c.Referee != "") || ((c.Class == "exec" || c.Class == "mcp") && c.Referee != "") {
 		line += " · referee: " + c.Referee
 	}
 	return line
@@ -403,12 +455,16 @@ func execOutputLines(c ToolCallInfo, width int) []string {
 // follow a long command stay visible.
 func toolProgressLines(s State, turnID string, width int) []string {
 	var lines []string
+	provider := providerCallLines(s, turnID)
 	for _, c := range sortedCalls(s, turnID) {
-		if width > 0 {
-			lines = append(lines, SafeTextWithPrefix(toolLine(s, c, false), width)...)
-			continue
+		text := toolLine(s, c, false)
+		if line, ok := provider[c.ID]; ok {
+			if line == "" {
+				continue // a read call its mcp_call line shows, or a staging removed again
+			}
+			text = line
 		}
-		lines = append(lines, contentPrefix+toolLine(s, c, false))
+		lines = append(lines, wrapProgress(text, width)...)
 	}
 	return lines
 }
@@ -528,12 +584,14 @@ func foldEvidence(s State, turnID string, items []wire.EvidenceItem) State {
 	return s
 }
 
-// changeSetEvent reports whether the event kind belongs to a change set's
-// lifecycle: freezing, applying, recovering or discarding.
+// changeSetEvent reports whether the event kind belongs to a change set's or an
+// effect set's lifecycle: freezing, applying, recovering or discarding.
 func changeSetEvent(kind string) bool {
 	switch kind {
 	case wire.EventKindChangeSetFrozen, wire.EventKindApplyStarted, wire.EventKindApplyFile,
-		wire.EventKindApplyFinished, wire.EventKindApplyRecovered, wire.EventKindChangeSetDiscarded:
+		wire.EventKindApplyFinished, wire.EventKindApplyRecovered, wire.EventKindChangeSetDiscarded,
+		wire.EventKindEffectSetCreated, wire.EventKindEffectSkipped, wire.EventKindEffectDispatch,
+		wire.EventKindEffectOutcome, wire.EventKindEffectAcknowledged, wire.EventKindEffectSetDiscarded:
 		return true
 	}
 	return false
@@ -684,6 +742,8 @@ func outcomeText(csState, outcome string) string {
 type changesInput struct {
 	content *ContentCache
 	check   *baseCheck
+	// width wraps an effect's arguments and result; 0 leaves each on one line.
+	width int
 }
 
 // changesRefs are the content refs the tab shows diffs from.
@@ -711,7 +771,8 @@ func changesLines(s State, turnID string, in changesInput) []string {
 	}
 	cs := ti.ChangeSet
 	if cs == nil {
-		return []string{"changes of turn " + turnID, "", "no change set"}
+		lines := []string{"changes of turn " + turnID, "", "no change set"}
+		return append(lines, effectsSectionLines(s, ti, in)...)
 	}
 	applied := 0
 	for _, p := range cs.Paths {
@@ -733,7 +794,7 @@ func changesLines(s State, turnID string, in changesInput) []string {
 		lines = append(lines, "", safeLine(fmt.Sprintf("%s (%s): %s", p.Path, p.Op, outcomeText(cs.State, p.Outcome))))
 		lines = append(lines, pathDiffLines(p, in.content)...)
 	}
-	return lines
+	return append(lines, effectsSectionLines(s, ti, in)...)
 }
 
 func shortHash(hash string) string { return hash[:min(12, len(hash))] }
@@ -940,9 +1001,17 @@ func middleEdits(a, b []string) []diffEdit {
 // answered by a, d or n.
 type applyForm struct {
 	turn      string
-	changeSet string
+	changeSet string    // "" for a turn with effects and no change set
 	huhForm   *huh.Form // nil in plain mode
 	choice    string    // the Huh selection, Not now until one is made
+}
+
+// changeSetID is the id of the turn's change set, or "" when it has none.
+func changeSetID(ti TurnInfo) string {
+	if ti.ChangeSet == nil {
+		return ""
+	}
+	return ti.ChangeSet.ID
 }
 
 // applicable reports whether the change set can still take an apply.
@@ -1013,13 +1082,23 @@ func pathDiffShown(p wire.ChangeSetPathRecord, cc *ContentCache) bool {
 // must have finished. A first apply also needs every path at its base, as the
 // engine refuses it with base_changed otherwise; a partial or conflict retry
 // writes its pending paths whatever the others are, so it is not held back.
+//
+// A turn with an effect set and no change set, or one whose change set is
+// already applied, is held back only by the effect set: it must be appliable,
+// resumable or stopped.
 func applyBlock(ti TurnInfo, in changesInput) string {
 	cs := ti.ChangeSet
+	hasEffects := len(ti.Effects) > 0
 	switch {
-	case cs == nil:
+	case cs == nil && !hasEffects:
 		return "no change set"
 	case ti.State != "approved" && ti.State != "overridden":
 		return "turn is " + ti.State + ", not approved or overridden"
+	case hasEffects && (cs == nil || cs.State == "applied"):
+		if !effectSetOpen(ti.EffectsState) {
+			return "effect set is " + ti.EffectsState
+		}
+		return ""
 	case !applicable(cs.State):
 		return "change set is " + cs.State
 	case !diffsReady(*cs, in.content):
@@ -1050,38 +1129,49 @@ func applyBlock(ti TurnInfo, in changesInput) string {
 func applyFormLines(s State, turnID string, candidateID, workspace string, in changesInput, huhForm bool) []string {
 	ti := s.Turns[turnID]
 	cs := ti.ChangeSet
-	if cs == nil {
+	if cs == nil && len(ti.Effects) == 0 {
 		return []string{"apply: turn " + turnID + " has no change set"}
 	}
 	cand := "candidate " + orDash(candidateID)
 	if ti.CandidateHash != nil {
 		cand += " · hash " + shortHash(*ti.CandidateHash)
 	}
-	lines := []string{
-		"Apply change set " + cs.ID + " of turn " + turnID + "?",
-		cand,
-		"change set " + cs.ID + " · changes " + shortHash(cs.ChangesHash) + " · snapshot " + shortHash(cs.SnapshotHash) + " · state " + cs.State,
-		"workspace " + safeLine(workspace),
+	title := "Apply the effects of turn " + turnID + "?"
+	if cs != nil {
+		title = "Apply change set " + cs.ID + " of turn " + turnID + "?"
 	}
+	lines := []string{title, cand}
+	if cs != nil {
+		lines = append(lines, "change set "+cs.ID+" · changes "+shortHash(cs.ChangesHash)+" · snapshot "+shortHash(cs.SnapshotHash)+" · state "+cs.State)
+	}
+	lines = append(lines, "workspace "+safeLine(workspace))
 	choices, noApply := "[a] Apply   [d] Discard   [n] Not now (esc)", "[d] Discard   [n] Not now (esc)"
 	if huhForm {
 		choices = "Choose Apply, Discard or Not now below: ↑/↓ then enter; esc is Not now"
 		noApply = choices
 	}
-	if why := applyBlock(ti, in); why != "" {
+	if _, _, stopped := stoppingEffect(ti); stopped {
+		choices = "[c] Continue with the next   [d] Discard the rest   [n] Not now (esc)"
+		if huhForm {
+			choices = "Choose Continue with the next, Discard the rest or Not now below: ↑/↓ then enter; esc is Not now"
+		}
+		lines = append(lines, choices)
+	} else if why := applyBlock(ti, in); why != "" {
 		lines = append(lines, "Apply is not available: "+why, noApply)
 	} else {
 		lines = append(lines, choices)
 	}
-	lines = append(lines, "", baseCheckLine(*cs, in.check))
-	for _, p := range cs.Paths {
-		lines = append(lines, safeLine(fmt.Sprintf("  %s (%s): ", p.Path, p.Op))+pathEffect(p, in.check, *cs))
+	if cs != nil {
+		lines = append(lines, "", baseCheckLine(*cs, in.check))
+		for _, p := range cs.Paths {
+			lines = append(lines, safeLine(fmt.Sprintf("  %s (%s): ", p.Path, p.Op))+pathEffect(p, in.check, *cs))
+		}
+		for _, p := range cs.Paths {
+			lines = append(lines, "", fmt.Sprintf("%s (%s)", p.Path, p.Op))
+			lines = append(lines, pathDiffLines(p, in.content)...)
+		}
 	}
-	for _, p := range cs.Paths {
-		lines = append(lines, "", fmt.Sprintf("%s (%s)", p.Path, p.Op))
-		lines = append(lines, pathDiffLines(p, in.content)...)
-	}
-	return lines
+	return append(lines, effectsFormLines(s, ti, in)...)
 }
 
 // changeResultText is a change set's state and each path's own outcome after
@@ -1099,6 +1189,21 @@ func changeResultText(verb, turnID, changeSetID string, state string, paths []wi
 	return text
 }
 
+// applyResultText is changeResultText for a turn that may have an effect set too:
+// the change set's line when there is one, then the effect set's.
+func applyResultText(verb, turnID, changeSetID, state string, paths []wire.ChangePath, effectsState string, effects []wire.EffectResult) string {
+	var text string
+	if changeSetID != "" {
+		text = changeResultText(verb, turnID, changeSetID, state, paths)
+	} else {
+		text = fmt.Sprintf("%s the effects of turn %s", verb, turnID)
+	}
+	if fx := effectsResultText(effectsState, effects); fx != "" {
+		text += " · " + fx
+	}
+	return text
+}
+
 // openApplyForm opens the form for the turn on screen, refusing when there
 // is nothing to apply.
 func (a *App) openApplyForm() tea.Cmd {
@@ -1108,24 +1213,32 @@ func (a *App) openApplyForm() tea.Cmd {
 	case !ok || turn == "":
 		a.refusal = "no turn to apply; nothing sent"
 		return nil
-	case ti.ChangeSet == nil:
+	case ti.ChangeSet == nil && len(ti.Effects) == 0:
 		a.refusal = "turn " + turn + " has no change set; nothing sent"
 		return nil
 	case a.cl == nil:
 		a.refusal = "engine: not connected"
 		return nil
-	case !applicable(ti.ChangeSet.State):
+	case ti.ChangeSet != nil && !applicable(ti.ChangeSet.State) && (ti.ChangeSet.State != "applied" || !effectSetOpen(ti.EffectsState)):
 		a.refusal = "change set " + ti.ChangeSet.ID + " is " + ti.ChangeSet.State + "; nothing to apply"
 		return nil
+	case ti.ChangeSet == nil && !effectSetOpen(ti.EffectsState):
+		a.refusal = "effect set is " + ti.EffectsState + "; nothing to apply"
+		return nil
 	}
-	a.applyForm = &applyForm{turn: turn, changeSet: ti.ChangeSet.ID}
+	a.applyForm = &applyForm{turn: turn, changeSet: changeSetID(ti)}
 	a.refusal = ""
 	a.panelRow = 0
 	var start tea.Cmd
 	if a.plainMode() {
-		a.setPrompt(applyPrompt)
+		if _, _, stopped := stoppingEffect(ti); stopped {
+			a.setPrompt(stoppedPrompt)
+		} else {
+			a.setPrompt(applyPrompt)
+		}
 	} else {
-		start = a.applyForm.newHuhForm()
+		_, _, stopped := stoppingEffect(ti)
+		start = a.applyForm.newHuhForm(stopped)
 	}
 	a.refreshApplyForm()
 	return tea.Batch(start, a.fetchEvidenceContent(), a.checkBase(turn))
@@ -1148,12 +1261,11 @@ func (a *App) refreshApplyForm() {
 	if f == nil {
 		return
 	}
-	cs := a.state.Turns[f.turn].ChangeSet
-	if cs == nil || cs.ID != f.changeSet || a.changesTurn() != f.turn {
+	if changeSetID(a.state.Turns[f.turn]) != f.changeSet || a.changesTurn() != f.turn {
 		a.panel = []string{"The change set this form was opened for is no longer the one on screen.", "[n] Not now (esc); run /apply again."}
 		return
 	}
-	in := changesInput{content: a.content, check: a.baseChecks[f.turn]}
+	in := changesInput{content: a.content, check: a.baseChecks[f.turn], width: a.width}
 	a.panel = applyFormLines(a.state, f.turn, a.candidateIDByTurn[f.turn], a.workspaceDir(), in, f.huhForm != nil)
 }
 
@@ -1180,6 +1292,12 @@ type applyDoneMsg struct {
 // sendApply sends apply or discard for the turn and reports the change set's
 // state and each path's outcome.
 func (a *App) sendApply(turn, changeSet string, discard bool) tea.Cmd {
+	return a.sendApplyAfter(turn, changeSet, discard, "")
+}
+
+// sendApplyAfter is sendApply for an apply that acknowledges the stopping
+// effect of a stopped set first: continueAfter names it.
+func (a *App) sendApplyAfter(turn, changeSet string, discard bool, continueAfter string) tea.Cmd {
 	gen, cl := a.gen, a.cl
 	return func() tea.Msg {
 		done := applyDoneMsg{gen: gen, turn: turn, changeSet: changeSet, discard: discard}
@@ -1189,15 +1307,15 @@ func (a *App) sendApply(turn, changeSet string, discard bool) tea.Cmd {
 				done.err = err
 				return done
 			}
-			done.text = changeResultText("discarded", turn, changeSet, r.State, r.Paths)
+			done.text = applyResultText("discarded", turn, changeSet, r.State, r.Paths, r.EffectsState, nil)
 			return done
 		}
-		r, err := cl.Apply(context.Background(), turn)
+		r, err := cl.ApplyAfter(context.Background(), turn, continueAfter)
 		if err != nil {
 			done.err = err
 			return done
 		}
-		done.text = changeResultText("applied", turn, changeSet, r.State, r.Paths)
+		done.text = applyResultText("applied", turn, changeSet, r.State, r.Paths, r.EffectsState, r.Effects)
 		return done
 	}
 }

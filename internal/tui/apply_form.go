@@ -12,32 +12,45 @@ import (
 // on a small screen: all three choices, one key each.
 const applyPrompt = "apply? [a]pply [d]iscard [n]ot now (esc) > "
 
+// stoppedPrompt is the question on a stopped effect set: Continue with the
+// next, Discard the rest or Not now.
+const stoppedPrompt = "stopped: [c]ontinue with the next [d]iscard the rest [n]ot now (esc) > "
+
 // applyFormRows is the input lines the Huh select needs: the title line and
 // one line for each of its three choices, less the refusal row view adds.
 const applyFormRows = 3
 
-// The apply form's choices. Only applyChoiceApply and applyChoiceDiscard ever
-// send; every other value, an empty one included, sends nothing.
+// The apply form's choices. Only applyChoiceApply, applyChoiceContinue and
+// applyChoiceDiscard ever send; every other value, an empty one included,
+// sends nothing.
 const (
-	applyChoiceApply   = "apply"
-	applyChoiceDiscard = "discard"
-	applyChoiceNotNow  = "not_now"
+	applyChoiceApply    = "apply"
+	applyChoiceContinue = "continue"
+	applyChoiceDiscard  = "discard"
+	applyChoiceNotNow   = "not_now"
 )
 
 // newHuhForm builds the three-choice select, with Not now highlighted so that
 // a bare Enter sends nothing. Huh's submit command quits the program, so the
 // caller drops it and answers on completion itself. It returns the command
 // that starts the form.
-func (f *applyForm) newHuhForm() tea.Cmd {
+func (f *applyForm) newHuhForm(stopped bool) tea.Cmd {
 	f.choice = applyChoiceNotNow
+	title := "Apply the effects of turn " + f.turn + "?"
+	if f.changeSet != "" {
+		title = "Apply change set " + f.changeSet + " of turn " + f.turn + "?"
+	}
+	first := huh.NewOption("Apply", applyChoiceApply)
+	discard := huh.NewOption("Discard", applyChoiceDiscard)
+	if stopped {
+		title = "Effect set of turn " + f.turn + " stopped"
+		first = huh.NewOption("Continue with the next", applyChoiceContinue)
+		discard = huh.NewOption("Discard the rest", applyChoiceDiscard)
+	}
 	f.huhForm = huh.NewForm(huh.NewGroup(
 		huh.NewSelect[string]().
-			Title(safeLine("Apply change set "+f.changeSet+" of turn "+f.turn+"?")).
-			Options(
-				huh.NewOption("Apply", applyChoiceApply),
-				huh.NewOption("Discard", applyChoiceDiscard),
-				huh.NewOption("Not now", applyChoiceNotNow),
-			).
+			Title(safeLine(title)).
+			Options(first, discard, huh.NewOption("Not now", applyChoiceNotNow)).
 			Value(&f.choice),
 	)).WithShowHelp(false)
 	return f.huhForm.Init()
@@ -86,6 +99,8 @@ func (a *App) applyFormKey(k string) tea.Cmd {
 		return cmd
 	case "a", "A":
 		return a.applyChoice(applyChoiceApply)
+	case "c", "C":
+		return a.applyChoice(applyChoiceContinue)
 	case "d", "D":
 		return a.applyChoice(applyChoiceDiscard)
 	}
@@ -120,7 +135,8 @@ func (a *App) updateApplyHuh(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd := a.applyChoice(f.choice)
 		if a.applyForm == f {
 			// Refused with the form still open: a fresh select, Not now again.
-			cmd = f.newHuhForm()
+			_, _, stopped := stoppingEffect(a.state.Turns[f.turn])
+			cmd = f.newHuhForm(stopped)
 		}
 		return a, cmd
 	}
@@ -133,15 +149,16 @@ func (a *App) updateApplyHuh(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(fcmd, cmd)
 }
 
-// applyChoice acts on a choice. Apply and Discard send once, for the change
-// set now on screen, and close the form; Not now and anything else close it
-// and send nothing. A refused Apply leaves the form open with the reason.
+// applyChoice acts on a choice. Apply, Continue and Discard send once, for the
+// change set and effect set now on screen, and close the form; Not now and
+// anything else close it and send nothing. A refused Apply leaves the form open
+// with the reason.
 func (a *App) applyChoice(choice string) tea.Cmd {
 	f := a.applyForm
 	if f == nil {
 		return nil
 	}
-	if choice != applyChoiceApply && choice != applyChoiceDiscard {
+	if choice != applyChoiceApply && choice != applyChoiceContinue && choice != applyChoiceDiscard {
 		a.closeApplyForm("apply cancelled; nothing sent")
 		return nil
 	}
@@ -150,7 +167,7 @@ func (a *App) applyChoice(choice string) tea.Cmd {
 	// opened on.
 	ti := a.state.Turns[f.turn]
 	cs := ti.ChangeSet
-	if cs == nil || cs.ID != f.changeSet || a.changesTurn() != f.turn {
+	if changeSetID(ti) != f.changeSet || (cs == nil && len(ti.Effects) == 0) || a.changesTurn() != f.turn {
 		a.closeApplyForm("change set changed; nothing sent")
 		return nil
 	}
@@ -158,15 +175,34 @@ func (a *App) applyChoice(choice string) tea.Cmd {
 		a.closeApplyForm("engine: not connected")
 		return nil
 	}
-	if !discard {
+	continueAfter := ""
+	stopIdx, stopping, stopped := stoppingEffect(ti)
+	switch {
+	case choice == applyChoiceContinue:
+		if !stopped {
+			a.closeApplyForm("no stopped effect to continue after; nothing sent")
+			return nil
+		}
+		continueAfter = stopping.EffectID
+	case stopped && !discard:
+		// A stopped set offers Continue, Discard and Not now; Apply is none of them.
+		a.refusal = "apply not sent: the effect set stopped at " + effectLabel(stopIdx)
+		return nil
+	case !discard:
 		if why := applyBlock(ti, changesInput{content: a.content, check: a.baseChecks[f.turn]}); why != "" {
 			a.refusal = "apply not sent: " + why
 			return nil
 		}
-	} else if !applicable(cs.State) {
-		a.closeApplyForm("change set " + cs.ID + " is " + cs.State + "; nothing to discard")
+	case !discardable(ti):
+		a.closeApplyForm("nothing to discard")
 		return nil
 	}
 	a.closeApplyForm("")
-	return a.sendApply(f.turn, cs.ID, discard)
+	return a.sendApplyAfter(f.turn, f.changeSet, discard, continueAfter)
+}
+
+// discardable reports whether a discard has anything to take: a change set that
+// can still be applied or an effect set that is appliable, resumable or stopped.
+func discardable(ti TurnInfo) bool {
+	return (ti.ChangeSet != nil && applicable(ti.ChangeSet.State)) || effectSetOpen(ti.EffectsState)
 }
