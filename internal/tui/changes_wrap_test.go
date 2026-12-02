@@ -57,59 +57,70 @@ func TestChangesTabWrapsLongDiffLines(t *testing.T) {
 	}
 }
 
+// viewRows is the rows of the rendered App.
+func viewRows(a *App) []string { return strings.Split(a.View(), "\n") }
+
 func TestChangesTabColoursAddedAndRemovedRows(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	t.Cleanup(func() { lipgloss.SetColorProfile(termenv.Ascii) })
 	removed, added := strings.Repeat("r", 250), "++ not a header "+strings.Repeat("a", 250)
 	a := wrapChangeSet(t, 80, 60, "keep\n"+removed+"\n", "keep\n"+added+"\n")
-	in := a.changesIn()
-	if !in.colour {
-		t.Fatal("colour is off")
-	}
+	a.terminalCapabilities.Color = true
 	var nAdd, nRem int
-	for _, l := range changesLines(a.state, "t1", in) {
-		plain := ansi.Strip(l)
+	for _, l := range viewRows(a) {
+		plain := strings.TrimRight(ansi.Strip(l), " ")
 		switch {
 		case plain == "--- a/f.txt" || plain == "+++ b/f.txt" || strings.HasPrefix(plain, "@@"):
-			if l != diffDimStyle.Render(plain) {
+			if !strings.Contains(l, diffDimStyle.Render(plain)) {
 				t.Errorf("header row %q is not dim", l)
 			}
 		case strings.HasPrefix(plain, "+"):
 			nAdd++
-			if !strings.HasPrefix(l, "\x1b[") || !strings.HasSuffix(l, "\x1b[0m") || l != diffAddStyle.Render(plain) {
-				t.Errorf("added row %q is not the diff add style", l)
+			if !strings.Contains(l, diffAddStyle.Render(plain)) || !strings.Contains(l, "\x1b[0m") {
+				t.Errorf("added row %q is not the diff add style, closed", l)
 			}
 		case strings.HasPrefix(plain, "-"):
 			nRem++
-			if l != diffRemoveStyle.Render(plain) {
-				t.Errorf("removed row %q is not the diff remove style", l)
+			if !strings.Contains(l, diffRemoveStyle.Render(plain)) || !strings.Contains(l, "\x1b[0m") {
+				t.Errorf("removed row %q is not the diff remove style, closed", l)
 			}
 		}
 	}
 	if nAdd < 3 || nRem < 3 {
 		t.Errorf("added rows %d, removed rows %d", nAdd, nRem)
 	}
-	if !strings.Contains(ansi.Strip(strings.Join(changesLines(a.state, "t1", in), "\n")), "+++ not a header") {
+	if !strings.Contains(ansi.Strip(a.View()), "+++ not a header") {
 		t.Error("the added line \"++ not a header\" is missing")
 	}
 	// The added line starting "++ " is an added line, never a header.
-	if got := diffRows(diffLine{diffAddKind, "+++ not a header"}, in); got[0] != diffAddStyle.Render("+++ not a header") {
+	if got := diffRows(diffLine{diffAddKind, "+++ not a header"}, a.changesIn()); got[0] != diffAddStyle.Render("+++ not a header") {
 		t.Errorf("added line drawn as %q", got[0])
 	}
+}
 
+func TestChangesTabHasNoEscapeWithColourOffOrTermDumb(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(termenv.Ascii) })
+	removed, added := strings.Repeat("r", 250), strings.Repeat("a", 250)
 	for _, off := range []string{"colour", "dumb"} {
+		a := wrapChangeSet(t, 80, 60, "keep\n"+removed+"\n", "keep\n"+added+"\n")
 		if off == "colour" {
 			a.terminalCapabilities.Color = false
 		} else {
-			a.terminalCapabilities.Color, a.terminalCapabilities.AltScreen = false, false
+			t.Setenv("TERM", "dumb")
+			t.Setenv("NO_COLOR", "")
+			a.terminalCapabilities = DetectTerminalCapabilities()
 		}
-		for _, l := range chatView(a)[:1+a.bodyHeight()] {
-			if strings.Contains(l, "\x1b") {
-				t.Errorf("%s off: escape in %q", off, l)
+		if a.terminalCapabilities.Color {
+			t.Fatalf("%s: colour is still on", off)
+		}
+		for _, l := range viewRows(a) {
+			if strings.Contains(l, "\x1b") && !strings.HasPrefix(l, "┃") {
+				t.Errorf("%s: escape in %q", off, l)
 			}
 		}
-		if !strings.Contains(strings.Join(chatView(a), "\n"), "\n-rrrr") {
-			t.Errorf("%s off: removed rows are gone", off)
+		if !strings.Contains(a.View(), "\n-rrrr") || !strings.Contains(a.View(), "\n+aaaa") {
+			t.Errorf("%s: diff rows are gone:\n%s", off, a.View())
 		}
 	}
 }
@@ -117,10 +128,13 @@ func TestChangesTabColoursAddedAndRemovedRows(t *testing.T) {
 func TestChangesTabWrapsUnsafeBytesWhole(t *testing.T) {
 	asciiProfile(t)
 	body := "x\x1b[31m\ry\u202ez" + strings.Repeat("k", 30) + "\x1b\r\u202e\n"
-	a := wrapChangeSet(t, 80, 60, "x\n", body)
-	in := a.changesIn()
-	in.width = 20
-	rows := changesLines(a.state, "t1", in)
+	a := wrapChangeSet(t, 40, 60, "x\n", body)
+	rows := viewRows(a)
+	if narrow := a.changesIn(); true {
+		// The App draws nothing under 40 columns; the rows are checked at 20.
+		narrow.width = 20
+		rows = append(rows, changesLines(a.state, "t1", narrow)...)
+	}
 	v := strings.Join(rows, "\n")
 	for _, bad := range []string{"\x1b", "\r", "\u202e"} {
 		if strings.Contains(v, bad) {
@@ -132,14 +146,24 @@ func TestChangesTabWrapsUnsafeBytesWhole(t *testing.T) {
 			t.Errorf("view lacks %s:\n%s", rep, v)
 		}
 	}
-	// No replacement is split across rows: the rows joined hold each whole.
-	joined := ""
+	// No replacement is split across rows: no row ends or starts inside one.
 	for _, l := range rows {
-		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
-			joined += l[1:]
+		for _, part := range []string{`\x`, `\u`} {
+			if i := strings.LastIndex(l, part); i >= 0 && len(strings.TrimRight(l[i:], " ")) < 4 {
+				t.Errorf("row %q cuts a replacement", l)
+			}
+		}
+		if strings.HasPrefix(l, "+") && (strings.HasPrefix(l[1:], "202e") || strings.HasPrefix(l[1:], "x1b") || strings.HasPrefix(l[1:], "x0d")) {
+			t.Errorf("row %q begins inside a replacement", l)
 		}
 	}
-	if want := strings.Join([]string{`x\x1b[31m\x0dy\u202ez`}, ""); !strings.HasPrefix(joined, want) {
+	var joined string
+	for _, l := range rows {
+		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
+			joined += strings.TrimRight(l[1:], " ")
+		}
+	}
+	if want := `x\x1b[31m\x0dy\u202ez`; !strings.HasPrefix(joined, want) {
 		t.Errorf("joined rows %q, want prefix %q", joined, want)
 	}
 }
@@ -188,17 +212,23 @@ func TestChangesTabScrollsWrappedRows(t *testing.T) {
 func TestApplyFormWrapsItsDiffs(t *testing.T) {
 	asciiProfile(t)
 	long := strings.Repeat("0123456789", 12)
-	a := wrapChangeSet(t, 40, 60, "a\n", "a\n"+long+"\n")
-	a.panel = applyFormLines(a.state, "t1", "cand", "/w", changesInput{content: a.content, width: 40}, false)
-	lines := a.panelLines()
+	a, _ := applyRig(t, &applyEngine{})
+	a.width = 40
+	base, body := "a\n", "a\n"+long+"\n"
+	p := wire.ChangeSetPathRecord{Path: "a.txt", Op: "modify", NewSHA256: sum(body), NewLen: int64(len(body)),
+		NewRef: wire.ContentRef(sum(body)), BaseSHA256: sum(base), BaseRef: ptr(wire.ContentRef(sum(base))), Outcome: "pending"}
+	a.content.Store(p.NewRef, body, nil)
+	a.content.Store(*p.BaseRef, base, nil)
+	withChangeSet(a, "t1", &wire.ChangeSetRecord{ID: "cs1", State: "appliable", ChangesHash: sum("c"), SnapshotHash: sum("s"), Paths: []wire.ChangeSetPathRecord{p}})
+	openApply(t, a)
 	var joined string
 	n := 0
-	for _, l := range lines {
+	for _, l := range viewRows(a) {
 		if ansi.StringWidth(l) > 40 {
 			t.Errorf("row %q wider than 40", l)
 		}
 		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
-			joined += l[1:]
+			joined += strings.TrimRight(l[1:], " ")
 			n++
 		}
 	}
