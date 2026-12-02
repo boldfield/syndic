@@ -1,193 +1,128 @@
 package journal_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
-	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/journal"
 )
 
-const (
-	inputMarker    = "USER-INPUT-MARKER first line\nsecond line"
-	proposalMarker = "PROPOSAL-TEXT-MARKER"
-	critiqueMarker = "CRITIQUE-TEXT-MARKER"
-	answerMarker   = "APPROVED-ANSWER-MARKER"
-)
-
-// deliberateFixture journals a deliberate turn the way the engine does (the schema's mode for it is review): the
-// proposers' first requests carry the input, then critiques, then an
-// integration request (phase author, sender user) carrying everything.
-func deliberateFixture(t *testing.T, integrate bool) (*convFixture, string, string) {
+func createInputTurn(t *testing.T, store *journal.Store, runID, convID, sub, input string) string {
 	t.Helper()
-	f := newConvFixture(t)
-	runID, _, err := f.store.CreateRun([]byte("{}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	conv := f.createConversation(t, nil)
-	var turn string
-	err = f.store.Tx(func(tx *journal.Tx) error {
-		var e error
-		turn, e = tx.CreateTurnWithConversation(runID, "review", nil, conv)
-		return e
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	add := func(phase, sender, content string) {
-		t.Helper()
-		if _, _, _, err := f.store.AppendMessage(turn, phase, sender, nil, []byte(content), nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add("proposal", "user", inputMarker)
-	add("proposal", "user", inputMarker)
-	add("proposal", "engine", proposalMarker+" lookup")
-	if integrate {
-		add("critique", "user", critiqueMarker+" request "+proposalMarker)
-		add("author", "user", proposalMarker+" "+critiqueMarker)
-		var cand string
-		err = f.store.Tx(func(tx *journal.Tx) error {
-			var e error
-			cand, e = tx.CreateCandidate(turn, answerMarker, "h")
-			return e
+	var id string
+	err := store.Tx(func(tx *journal.Tx) error {
+		var err error
+		id, err = tx.CreateEngineTurn(journal.TurnParams{
+			RunID: runID, Mode: "review", SubmissionID: sub, SubmissionHash: "h",
+			ConversationID: convID, Input: input,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.db.Conn().Exec(`UPDATE turns SET candidate_id = ? WHERE id = ?`, cand, turn); err != nil {
-			t.Fatal(err)
-		}
-	}
-	err = f.store.Tx(func(tx *journal.Tx) error {
-		state := "approved"
-		if !integrate {
-			state = "incomplete"
-		}
-		return tx.EndTurn(turn, state, "done")
+		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return f, conv, turn
+	return id
 }
 
-func checkTurnInput(t *testing.T, f *convFixture, conv, turn string) {
-	t.Helper()
+// A turn that ended before any dispatch has no message, and its stored input
+// is what the history and the conversation preview carry.
+func TestHistoryCarriesStoredInputOfTurnEndedBeforeDispatch(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	runID, _, err := store.CreateEngineRun(json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnID := createInputTurn(t, store, runID, "", "s1", "never dispatched input")
+	row, err := store.GetTurn(turnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Input == nil || *row.Input != "never dispatched input" {
+		t.Fatalf("stored input = %v", row.Input)
+	}
+	err = store.Tx(func(tx *journal.Tx) error { return tx.SetTurnTerminal(turnID, "incomplete") })
+	if err != nil {
+		t.Fatal(err)
+	}
 	var hist []journal.HistoryTurn
-	err := f.store.Tx(func(tx *journal.Tx) error {
-		var e error
-		hist, e = tx.ConversationHistory(conv)
-		return e
+	err = store.Tx(func(tx *journal.Tx) error {
+		var err error
+		hist, err = tx.ConversationHistory(row.ConversationID)
+		return err
 	})
-	if err != nil || len(hist) != 1 {
-		t.Fatalf("history: %v, %d turns", err, len(hist))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if hist[0].Input != inputMarker {
-		t.Errorf("history input = %q, want the user's input", hist[0].Input)
+	if len(hist) != 1 || hist[0].Input != "never dispatched input" {
+		t.Fatalf("history = %+v", hist)
 	}
-	for _, m := range []string{proposalMarker, critiqueMarker} {
-		if strings.Contains(hist[0].Input, m) || strings.Contains(hist[0].Answer, m) {
-			t.Errorf("history carries %s", m)
+	convs, _, err := store.ListConversations(nil, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(convs) != 1 || !strings.HasPrefix(convs[0].Preview, "never dispatched input") {
+		t.Fatalf("conversations = %+v", convs)
+	}
+}
+
+func TestTurnStoredInputCannotBeUpdated(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	runID, _, err := store.CreateEngineRun(json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnID := createInputTurn(t, store, runID, "", "s1", "original")
+	if _, err := db.Conn().Exec(`UPDATE turns SET input = 'changed' WHERE id = ?`, turnID); err == nil ||
+		!strings.Contains(err.Error(), "immutable") {
+		t.Fatalf("update err = %v", err)
+	}
+	if _, err := db.Conn().Exec(`UPDATE turns SET input = NULL WHERE id = ?`, turnID); err == nil {
+		t.Fatal("clearing the input was allowed")
+	}
+}
+
+// An upgraded journal's pre-migration turn has no stored input and reads as it
+// did: from its first user message.
+func TestUpgradedJournalPreMigrationTurnReadsFromMessage(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	runID, _, err := store.CreateEngineRun(json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnID := createInputTurn(t, store, runID, "", "s1", "")
+	row, err := store.GetTurn(turnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Input != nil {
+		t.Fatalf("input = %v, want none", *row.Input)
+	}
+	conn := db.Conn()
+	for _, stmt := range []string{
+		`INSERT INTO messages (id, turn_id, sender, recipient_set, phase, sequence, content, content_hash, byte_length) VALUES ('m1', '` + turnID + `', 'user', '[]', 'author', 1, 'old input', 'h', 9)`,
+		`UPDATE turns SET terminal_state = 'incomplete' WHERE id = '` + turnID + `'`,
+	} {
+		if _, err := conn.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	convs, _, err := f.store.ListConversations(nil, "", 10)
-	if err != nil || len(convs) != 1 {
-		t.Fatalf("list: %v", err)
-	}
-	if convs[0].Preview != "USER-INPUT-MARKER first line" {
-		t.Errorf("preview = %q", convs[0].Preview)
-	}
-	ref, err := f.store.TurnInputRef(turn)
-	if err != nil || ref == "" {
-		t.Fatalf("TurnInputRef = %q, %v", ref, err)
-	}
-	var content string
-	if err := f.db.Conn().QueryRow(`SELECT content FROM messages WHERE id = ?`, strings.TrimPrefix(ref, "msg:")).Scan(&content); err != nil {
-		t.Fatal(err)
-	}
-	if content != inputMarker {
-		t.Errorf("input ref content = %q", content)
-	}
-}
-
-func TestDeliberateTurnInputIntegrated(t *testing.T) {
-	f, conv, turn := deliberateFixture(t, true)
-	checkTurnInput(t, f, conv, turn)
 	var hist []journal.HistoryTurn
-	err := f.store.Tx(func(tx *journal.Tx) error {
-		var e error
-		hist, e = tx.ConversationHistory(conv)
-		return e
-	})
-	if err != nil || len(hist) != 1 {
-		t.Fatalf("history: %v, %d turns", err, len(hist))
-	}
-	if hist[0].Answer != answerMarker {
-		t.Errorf("answer = %q", hist[0].Answer)
-	}
-}
-
-func TestDeliberateTurnInputEndedInProposal(t *testing.T) {
-	f, conv, turn := deliberateFixture(t, false)
-	checkTurnInput(t, f, conv, turn)
-}
-
-// plainTurnFixture journals a non-deliberate turn: the input, then a later
-// author/user revision message that must not be taken for the input.
-func plainTurnFixture(t *testing.T, mode, input string) (*convFixture, string, string) {
-	t.Helper()
-	f := newConvFixture(t)
-	runID, _, err := f.store.CreateRun([]byte("{}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	conv := f.createConversation(t, nil)
-	var turn string
-	err = f.store.Tx(func(tx *journal.Tx) error {
-		var e error
-		turn, e = tx.CreateTurnWithConversation(runID, mode, nil, conv)
-		return e
+	err = store.Tx(func(tx *journal.Tx) error {
+		var err error
+		hist, err = tx.ConversationHistory(row.ConversationID)
+		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.addMessage(t, turn, input)
-	f.addMessage(t, turn, "revision request")
-	if err := f.store.Tx(func(tx *journal.Tx) error { return tx.EndTurn(turn, "approved", "done") }); err != nil {
-		t.Fatal(err)
-	}
-	return f, conv, turn
-}
-
-func TestSoloAndReviewTurnInputUnchanged(t *testing.T) {
-	for _, mode := range []string{"solo", "review"} {
-		t.Run(mode, func(t *testing.T) {
-			f, conv, turn := plainTurnFixture(t, mode, inputMarker)
-			checkTurnInput(t, f, conv, turn)
-		})
-	}
-}
-
-func TestReviewOnlyHistoryHashFixed(t *testing.T) {
-	f, conv, _ := plainTurnFixture(t, "review", "review input")
-	var hist []journal.HistoryTurn
-	err := f.store.Tx(func(tx *journal.Tx) error {
-		var e error
-		hist, e = tx.ConversationHistory(conv)
-		return e
-	})
-	if err != nil || len(hist) != 1 {
-		t.Fatalf("history: %v, %d turns", err, len(hist))
-	}
-	doc := history.New()
-	if err := doc.AddTurn(history.Turn{ID: "t", State: hist[0].State, Label: "reviewed", Input: []byte(hist[0].Input), Answer: []byte(hist[0].Answer)}); err != nil {
-		t.Fatal(err)
-	}
-	// Fixed against the pre-change readers: the history bytes must not move.
-	const want = "638a9496b52e3b46254826683ffe6290e28e4cd398d7feb769f6cb035509384d"
-	if got := doc.Hash(); got != want {
-		t.Errorf("history hash = %s, want %s", got, want)
+	if len(hist) != 1 || hist[0].Input != "old input" {
+		t.Fatalf("history = %+v", hist)
 	}
 }

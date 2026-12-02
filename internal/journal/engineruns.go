@@ -323,6 +323,10 @@ type TurnParams struct {
 	// turn: attachments admitted under a preset that gives a participant web.
 	// It is stored only for a turn with attachments.
 	WebFileAllowed bool
+	// Input is what the user submitted. It is stored with the turn, so history
+	// carries it even when the turn ended before any dispatch. Empty stores
+	// nothing and history falls back to the turn's first user message.
+	Input string
 }
 
 // CreateEngineTurn creates a new engine turn with the given parameters.
@@ -362,10 +366,15 @@ func (tx *Tx) CreateEngineTurn(p TurnParams) (turnID string, err error) {
 		budgetJSONStr = &s
 	}
 
+	var inputOrNull *string
+	if p.Input != "" {
+		inputOrNull = &p.Input
+	}
+
 	if _, err := tx.tx.Exec(`
-		INSERT INTO turns (id, run_id, mode, whole_turn_deadline, submission_id, submission_hash, preset, quick_profile, attempt_deadline_ms, turn_deadline_ms, budget_json, conversation_id, max_rounds_in_effect, max_rounds_ceiling, context_hash, file_tainted, submitted_at, attachments_hash, web_file_allowed)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, turnID, p.RunID, p.Mode, deadlineStr, p.SubmissionID, p.SubmissionHash, p.Preset, p.QuickProfile, p.AttemptDeadlineMS, p.TurnDeadlineMS, budgetJSONStr, convID, p.MaxRoundsInEffect, p.MaxRoundsCeiling, p.ContextHash, p.FileTainted || len(attachments) > 0, time.Now().UTC().Format(time.RFC3339Nano), attachmentsHash, p.WebFileAllowed && len(attachments) > 0); err != nil {
+		INSERT INTO turns (id, run_id, mode, whole_turn_deadline, submission_id, submission_hash, preset, quick_profile, attempt_deadline_ms, turn_deadline_ms, budget_json, conversation_id, max_rounds_in_effect, max_rounds_ceiling, context_hash, file_tainted, submitted_at, attachments_hash, web_file_allowed, input)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, turnID, p.RunID, p.Mode, deadlineStr, p.SubmissionID, p.SubmissionHash, p.Preset, p.QuickProfile, p.AttemptDeadlineMS, p.TurnDeadlineMS, budgetJSONStr, convID, p.MaxRoundsInEffect, p.MaxRoundsCeiling, p.ContextHash, p.FileTainted || len(attachments) > 0, time.Now().UTC().Format(time.RFC3339Nano), attachmentsHash, p.WebFileAllowed && len(attachments) > 0, inputOrNull); err != nil {
 		if isUniqueConstraintError(err, "submission_id") {
 			return "", ErrDuplicateSubmission
 		}
@@ -399,6 +408,9 @@ type TurnRow struct {
 	// WebFileAllowed is the admission-time fact that web and file content
 	// were combined on the turn.
 	WebFileAllowed bool
+	// Input is the input stored when the turn was created, nil for a turn
+	// created before it was stored.
+	Input *string
 }
 
 // ErrTurnNotFound is returned by GetTurn for an unknown turn id.
@@ -448,17 +460,21 @@ func (tx *Tx) getTurnByID(turnID string) (*TurnRow, error) {
 	var conversationID sql.NullString
 	var fileTainted bool
 	var attachmentsHash sql.NullString
+	var input sql.NullString
 
 	if err := tx.tx.QueryRow(`
-		SELECT id, run_id, mode, whole_turn_deadline, terminal_state, terminal_reason, submission_id, submission_hash, epoch, phase_at_cancel, preset, quick_profile, candidate_id, attempt_deadline_ms, turn_deadline_ms, budget_json, conversation_id, max_rounds_in_effect, max_rounds_ceiling, context_hash, file_tainted, attachments_hash, web_file_allowed
+		SELECT id, run_id, mode, whole_turn_deadline, terminal_state, terminal_reason, submission_id, submission_hash, epoch, phase_at_cancel, preset, quick_profile, candidate_id, attempt_deadline_ms, turn_deadline_ms, budget_json, conversation_id, max_rounds_in_effect, max_rounds_ceiling, context_hash, file_tainted, attachments_hash, web_file_allowed, input
 		FROM turns WHERE id = ?
 	`, turnID).Scan(
-		&row.ID, &row.RunID, &row.Mode, &deadlineStr, &terminalState, &terminalReason, &submissionID, &submissionHash, &row.Epoch, &phaseAtCancel, &preset, &quickProfile, &candidateID, &attemptDeadlineMS, &turnDeadlineMS, &budgetJSONStr, &conversationID, &maxRoundsInEffect, &maxRoundsCeiling, &contextHash, &fileTainted, &attachmentsHash, &row.WebFileAllowed,
+		&row.ID, &row.RunID, &row.Mode, &deadlineStr, &terminalState, &terminalReason, &submissionID, &submissionHash, &row.Epoch, &phaseAtCancel, &preset, &quickProfile, &candidateID, &attemptDeadlineMS, &turnDeadlineMS, &budgetJSONStr, &conversationID, &maxRoundsInEffect, &maxRoundsCeiling, &contextHash, &fileTainted, &attachmentsHash, &row.WebFileAllowed, &input,
 	); err != nil {
 		return nil, err
 	}
 
 	row.AttachmentsHash = attachmentsHash.String
+	if input.Valid {
+		row.Input = &input.String
+	}
 
 	if deadlineStr.Valid {
 		t, err := parseTime(deadlineStr.String)
@@ -565,12 +581,13 @@ func (tx *Tx) FindSubmission(submissionID string) (*TurnRow, bool, error) {
 	var contextHash sql.NullString
 	var fileTainted bool
 	var attachmentsHash sql.NullString
+	var input sql.NullString
 
 	if err := tx.tx.QueryRow(`
-		SELECT id, run_id, mode, whole_turn_deadline, terminal_state, terminal_reason, submission_id, submission_hash, epoch, phase_at_cancel, preset, quick_profile, candidate_id, attempt_deadline_ms, turn_deadline_ms, budget_json, conversation_id, max_rounds_in_effect, max_rounds_ceiling, context_hash, file_tainted, attachments_hash, web_file_allowed
+		SELECT id, run_id, mode, whole_turn_deadline, terminal_state, terminal_reason, submission_id, submission_hash, epoch, phase_at_cancel, preset, quick_profile, candidate_id, attempt_deadline_ms, turn_deadline_ms, budget_json, conversation_id, max_rounds_in_effect, max_rounds_ceiling, context_hash, file_tainted, attachments_hash, web_file_allowed, input
 		FROM turns WHERE submission_id = ?
 	`, submissionID).Scan(
-		&row.ID, &row.RunID, &row.Mode, &deadlineStr, &terminalState, &terminalReason, &submissionID_, &submissionHash, &row.Epoch, &phaseAtCancel, &preset, &quickProfile, &candidateID, &attemptDeadlineMS, &turnDeadlineMS, &budgetJSONStr, &row.ConversationID, &maxRoundsInEffect, &maxRoundsCeiling, &contextHash, &fileTainted, &attachmentsHash, &row.WebFileAllowed,
+		&row.ID, &row.RunID, &row.Mode, &deadlineStr, &terminalState, &terminalReason, &submissionID_, &submissionHash, &row.Epoch, &phaseAtCancel, &preset, &quickProfile, &candidateID, &attemptDeadlineMS, &turnDeadlineMS, &budgetJSONStr, &row.ConversationID, &maxRoundsInEffect, &maxRoundsCeiling, &contextHash, &fileTainted, &attachmentsHash, &row.WebFileAllowed, &input,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, nil
@@ -579,6 +596,9 @@ func (tx *Tx) FindSubmission(submissionID string) (*TurnRow, bool, error) {
 	}
 
 	row.AttachmentsHash = attachmentsHash.String
+	if input.Valid {
+		row.Input = &input.String
+	}
 
 	if deadlineStr.Valid {
 		t, err := parseTime(deadlineStr.String)
