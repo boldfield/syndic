@@ -159,6 +159,9 @@ type mcpTurn struct {
 	off      []wire.MCPOff
 	names    map[string]*mcp.Mapping // by participant
 	warnings []string
+	// namesUnrecorded holds the participants whose provider names could not be
+	// recorded, so that the turn offers them no MCP tool.
+	namesUnrecorded map[string]bool
 }
 
 // mcpPinPath is the pin file, beside the roster.
@@ -474,7 +477,7 @@ func mcpAnnotationsDisagree(class string, annotations json.RawMessage) bool {
 // each participant its provider names. The operator's class stands whatever
 // the server's annotations say.
 func buildMCPTurn(roster *config.Roster, snap *mcp.Snapshot, pinHash string, pinErr error, results map[string]mcpListResult, tools []config.MCPToolRef, byParticipant map[string][]config.MCPToolRef) *mcpTurn {
-	t := &mcpTurn{pinHash: pinHash, offered: map[mcp.Tool]mcpOffered{}, names: map[string]*mcp.Mapping{}}
+	t := &mcpTurn{pinHash: pinHash, offered: map[mcp.Tool]mcpOffered{}, names: map[string]*mcp.Mapping{}, namesUnrecorded: map[string]bool{}}
 	off := func(r config.MCPToolRef, reason string) {
 		t.off = append(t.off, wire.MCPOff{Server: r.Server, Tool: r.Tool, Reason: reason})
 	}
@@ -689,6 +692,9 @@ func (e *Engine) prepareMCPTurn(t *openTurn) {
 	})
 	if err != nil {
 		log.Printf("engine: turn %s: record mcp provider names: %v", t.id, err)
+		for _, id := range ids {
+			mt.namesUnrecorded[id] = true
+		}
 		mt.names = map[string]*mcp.Mapping{}
 	}
 	e.mu.Lock()
