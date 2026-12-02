@@ -1114,3 +1114,28 @@ func TestParticipantsShowMCPWebExposureBesideUnofferedWeb(t *testing.T) {
 		t.Errorf("a participant with no built-in web is shown web not offered:\n%s", v)
 	}
 }
+
+func TestParticipantsListMCPServers(t *testing.T) {
+	s := NewState()
+	s.Status = &wire.StatusReply{MCPServers: []wire.MCPServerStatus{{
+		Name: "files\x1b[31m", Transport: "stdio", Command: "srv", Args: []string{"--x"},
+		Classes: map[string]string{"get": "read", "put": "effect"}, Pins: map[string]string{"get": "pinned", "put": "changed"},
+		FileEgress: true, FileHolding: true, FileHoldingWhy: "config", ServerIdentity: "id1",
+		AddressAllow: []string{"a.example"}, AuthOrigins: []string{"https://o"},
+		Instance: "run", State: "running", Workspace: "scratch", NetworkAllow: []string{"h.example"},
+		WorkspaceLine: "ws line", SharedLine: "shared line", UnconfinedLine: "unconfined line",
+		Exposed: []string{"author"},
+	}}}
+	v := renderParticipants(s, 120, 0, "", time.Now())
+	if strings.Contains(v, "\x1b") {
+		t.Errorf("escape leaked:\n%q", v)
+	}
+	for _, want := range []string{"stdio", "command: srv --x", "tool get: pin pinned, read", "tool put: pin changed, effect",
+		"file_egress: true", "file-holding: yes, config", "server_identity: id1", "address_allow: a.example",
+		"auth_origins: https://o", "instance: run", "state: running", "workspace: scratch", "network_allow: h.example",
+		"ws line", "shared line", "unconfined line", "author"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view lacks %q:\n%s", want, v)
+		}
+	}
+}
