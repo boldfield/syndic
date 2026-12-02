@@ -50,6 +50,12 @@ func (e *Engine) refereeMaxReads() int {
 	return defaultRefereeMaxReads
 }
 
+// refereeEarlierInputsMaxBytes is tools.referee.earlier_inputs_max_bytes, 8192
+// when unset.
+func (e *Engine) refereeEarlierInputsMaxBytes() int { //nolint:unused // read by the referee payload in a later task
+	return e.roster.EffectiveEarlierInputsMaxBytes()
+}
+
 // commandCall is one bash call to be refereed. callID is the journal's id of
 // the accepted call.
 type commandCall struct {

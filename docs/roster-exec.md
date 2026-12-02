@@ -125,3 +125,10 @@ env_passthrough = ["DEVELOPER_DIR"]
 `/opt/homebrew` added to them; `path` names the Homebrew `bin` directory
 first. Neither may contain the home directory, the workspace or a syndic area.
 `DEVELOPER_DIR` is passed with the engine's value; no other variable is.
+
+## Referee settings: `earlier_inputs_max_bytes`
+
+`[tools.referee] earlier_inputs_max_bytes` is an integer from 0 to 65,536,
+default 8,192; `0` turns the earlier inputs off, so a referee is shown none.
+A value outside the range is refused at load. The run manifest records the
+effective value once when the roster has a referee.
