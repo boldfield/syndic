@@ -15,6 +15,7 @@ import (
 	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func sum(s string) string {
@@ -892,7 +893,47 @@ func TestPercentageNotShownOnOtherTabs(t *testing.T) {
 	// Participants tab
 	a.Update(tea.KeyMsg{Type: tea.KeyTab})
 	a.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if a.tab != tabParticipants {
+		t.Fatalf("not on participants tab: tab=%d", a.tab)
+	}
 	if bar := chatView(a)[0]; strings.HasSuffix(bar, "%") {
 		t.Errorf("participants tab should not show percentage: %q", bar)
+	}
+}
+
+// TestChangesTabPercentageAtNarrowWidth tests that the tab bar still renders
+// and does not exceed the terminal width even when narrow.
+func TestChangesTabPercentageAtNarrowWidth(t *testing.T) {
+	asciiProfile(t)
+	a := chatApp(t)
+	a.height = 40
+	a.width = 30 // Narrow width to test layout
+	addTurn(a, "t1", 1, "approved", "q", "answer")
+	approveBy(a, "t1", "rev")
+
+	// Create a large change set to allow scrolling
+	cs := &wire.ChangeSetRecord{
+		ID: "cs1", State: "appliable", ChangesHash: sum("changes"), SnapshotHash: sum("snap"),
+	}
+	for i := 0; i < 60; i++ {
+		path := fmt.Sprintf("file%03d.txt", i)
+		body := fmt.Sprintf("line %d\n", i)
+		p := wire.ChangeSetPathRecord{
+			Path: path, Op: "create", NewSHA256: sum(body), NewLen: int64(len(body)),
+			NewRef: wire.ContentRef(sum(body)), Outcome: "pending",
+		}
+		a.content.Store(p.NewRef, body, nil)
+		cs.Paths = append(cs.Paths, p)
+	}
+	withChangeSet(a, "t1", cs)
+	goTab(t, a, tabChanges)
+
+	bar := chatView(a)[0]
+	if bar == "" {
+		t.Error("tab bar should not be empty")
+	}
+	barWidth := ansi.StringWidth(bar)
+	if barWidth > a.width {
+		t.Errorf("tab bar width %d exceeds terminal width %d: %q", barWidth, a.width, bar)
 	}
 }
