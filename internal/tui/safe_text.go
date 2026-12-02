@@ -107,23 +107,46 @@ const minContentWidth = len(contentPrefix) + 6
 // fits max(width, minContentWidth) cells, and prefixes every terminal line
 // with two spaces. Callers pass raw text, never already-escaped text.
 func SafeTextWithPrefix(text string, width int) []string {
+	out, _ := safeTextRows(text, width)
+	return out
+}
+
+// safeTextRows is SafeTextWithPrefix with, for each row, the number of the
+// source line it is first drawn from (from 1), or 0 when an earlier row of the
+// same line was drawn.
+func safeTextRows(text string, width int) ([]string, []int) {
 	width = max(width, minContentWidth) - len(contentPrefix)
-	out := wrapTokens(safeTokens([]byte(text)), width)
+	out, lines := wrapTokensLines(safeTokens([]byte(text)), width)
 	for i, l := range out {
 		out[i] = contentPrefix + l
 	}
-	return out
+	return out, lines
 }
 
 // wrapTokens lays safe tokens out on lines of at most width cells. An escape
 // is never split, so a line holding only one wide token may exceed width.
 // A trailing LF ends the last line rather than opening another.
 func wrapTokens(toks []safeToken, width int) []string {
+	out, _ := wrapTokensLines(toks, width)
+	return out
+}
+
+// wrapTokensLines is wrapTokens with, for each line, the number of the source
+// line it is first drawn from (from 1), or 0 for a later line of the same one.
+func wrapTokensLines(toks []safeToken, width int) ([]string, []int) {
 	var out []string
+	var first []int
 	var cur strings.Builder
 	col := 0
+	source, drawn := 1, false
 	flush := func() {
 		out = append(out, cur.String())
+		if drawn {
+			first = append(first, 0)
+		} else {
+			first = append(first, source)
+			drawn = true
+		}
 		cur.Reset()
 		col = 0
 	}
@@ -132,6 +155,8 @@ func wrapTokens(toks []safeToken, width int) []string {
 		if t.nl {
 			flush()
 			pending = false
+			source++
+			drawn = false
 			continue
 		}
 		if col > 0 && col+t.width > width {
@@ -145,9 +170,9 @@ func wrapTokens(toks []safeToken, width int) []string {
 		flush()
 	}
 	if len(out) == 0 {
-		out = []string{""}
+		out, first = []string{""}, []int{1}
 	}
-	return out
+	return out, first
 }
 
 // safeLine is ToSafeText for a value shown on one line, such as an id, a

@@ -35,8 +35,11 @@ func TestMarkdownTableNarrowsAndWrapsALongCell(t *testing.T) {
 		"  "+boldCell("Name")+"                    "+tableSep+boldCell("Qty")+tableSep+boldCell("Price"),
 		"  \x1b[2m─────────────────────────┼─────┼──────\x1b[0m",
 		"  a                       "+tableSep+" 1 "+tableSep+"  2.5",
+		"  \x1b[2m─────────────────────────┼─────┼──────\x1b[0m",
 		"  bb                      "+tableSep+"22 "+tableSep+"   10",
+		"  \x1b[2m─────────────────────────┼─────┼──────\x1b[0m",
 		"  ccc                     "+tableSep+" 3 "+tableSep+"  100",
+		"  \x1b[2m─────────────────────────┼─────┼──────\x1b[0m",
 		"  a name long enough to wr"+tableSep+" 4 "+tableSep+"    1",
 		"  ap inside its column    "+tableSep+"   "+tableSep+"     ")
 }

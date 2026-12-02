@@ -36,15 +36,24 @@ func joinInlineLines(lines [][]safeToken) []safeToken {
 // wrapInline lays rendered inline text out on rows: each line of it is
 // wrapped by the word rule, and a line break stays a line break.
 func wrapInline(text []styledTok, width int) [][]styledTok {
+	rows, _ := wrapInlineLines(text, width)
+	return rows
+}
+
+// wrapInlineLines is wrapInline with a rowFact for each row: the first row of
+// each line of the text is first drawn from that line of the block.
+func wrapInlineLines(text []styledTok, width int) ([][]styledTok, []rowFact) {
 	var rows [][]styledTok
-	start := 0
+	var facts []rowFact
+	start, line := 0, 1
 	for i := 0; i <= len(text); i++ {
 		if i == len(text) || text[i].nl {
-			rows = append(rows, wrapWords(text[start:i], width)...)
+			rows, facts = appendLineRows(rows, facts, wrapWords(text[start:i], width), line)
 			start = i + 1
+			line++
 		}
 	}
-	return rows
+	return rows, facts
 }
 
 // renderInline renders one inline text, in which a line break is a token with

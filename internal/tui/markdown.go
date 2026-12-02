@@ -35,16 +35,58 @@ func renderAnswerMarkdown(text string, width int, raw bool, noColor bool) string
 // renderAnswerRows is renderAnswerMarkdown by terminal row, with for each row
 // the number of spaces the word rule left undrawn at its end.
 func renderAnswerRows(text string, width int, raw bool, noColor bool) ([]string, []int) {
+	out, undrawn, _ := renderAnswerRowFacts(text, width, raw, noColor)
+	return out, undrawn
+}
+
+// MarkdownRow is one row of a rendered answer with the two facts the chat's
+// scrolling uses (v6 addendum 5, section 3): Rule is true for a rule row
+// between the body rows of a table drawn in rows, and Line is the number, from
+// 1, of the answer's source line the row is first drawn from, or 0 for a row
+// that is not the first its source line draws.
+type MarkdownRow struct {
+	Text string
+	Rule bool
+	Line int
+}
+
+// RenderMarkdownRows is RenderMarkdown by row, with each row's facts. The
+// chat's scrolling uses them to tell the rule rows between body rows from the
+// rule under a header, and to name a boundary by its source line.
+func RenderMarkdownRows(text string, width int, raw bool) []MarkdownRow {
+	out, _, facts := renderAnswerRowFacts(text, width, raw, false)
+	rows := make([]MarkdownRow, len(out))
+	for i, t := range out {
+		rows[i] = MarkdownRow{Text: t, Rule: facts[i].rule, Line: facts[i].line}
+	}
+	return rows
+}
+
+// renderAnswerRowFacts is renderAnswerRows with a rowFact for each row. An
+// answer drawn as written, in raw or plain mode or unwrapped, has no rule rows,
+// and each of its source lines draws its first row from that line.
+func renderAnswerRowFacts(text string, width int, raw bool, noColor bool) ([]string, []int, []rowFact) {
 	if width <= 0 {
-		return strings.Split(ToSafeText([]byte(text)), "\n"), nil
+		out := strings.Split(ToSafeText([]byte(text)), "\n")
+		facts := make([]rowFact, len(out))
+		for i := range facts {
+			facts[i].line = i + 1
+		}
+		return out, nil, facts
 	}
 	if raw || noColor {
-		return SafeTextWithPrefix(text, width), nil
+		out, lines := safeTextRows(text, width)
+		facts := make([]rowFact, len(out))
+		for i, l := range lines {
+			facts[i].line = l
+		}
+		return out, nil, facts
 	}
 	content := splitLines(safeTokens([]byte(text)))
 	avail := max(width, minContentWidth) - len(contentPrefix)
-	rows := drawBlocks(divideBlocks(content, blockCtx{width: avail, defs: &linkDefs{}}), avail)
-	return emitRowsCounted(rows)
+	rows, facts := drawBlocksFacts(divideBlocks(content, blockCtx{width: avail, defs: &linkDefs{}}), avail)
+	out, undrawn := emitRowsCounted(rows)
+	return out, undrawn, facts
 }
 
 // mdStyle is a set of TUI-owned display styles; untrusted text never

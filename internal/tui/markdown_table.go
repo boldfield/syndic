@@ -177,6 +177,14 @@ func toksWidth(toks []styledTok) int {
 }
 
 func (t *table) draw(width int) [][]styledTok {
+	rows, _ := t.drawFacts(width)
+	return rows
+}
+
+// drawFacts draws the table with a rowFact for each row: the header is the
+// table's first line and body line r is its line r+3, the delimiter line
+// drawing nothing.
+func (t *table) drawFacts(width int) ([][]styledTok, []rowFact) {
 	n := len(t.header)
 	header := renderCells(t.header, styleBold, t.defs)
 	body := make([][][]styledTok, len(t.body))
@@ -260,16 +268,20 @@ func cellPadding(n int) []styledTok {
 	return pad
 }
 
-func (t *table) drawRows(header [][]styledTok, body [][][]styledTok, widths []int) [][]styledTok {
+func (t *table) drawRows(header [][]styledTok, body [][][]styledTok, widths []int) ([][]styledTok, []rowFact) {
 	n := len(widths)
 	var rows [][]styledTok
-	drawRow := func(cells [][]styledTok) {
+	var facts []rowFact
+	wrapRow := func(cells [][]styledTok) ([][][]styledTok, int) {
 		wrapped := make([][][]styledTok, n)
 		height := 1
 		for c, cell := range cells {
 			wrapped[c] = wrapUnits(cell, widths[c])
 			height = max(height, len(wrapped[c]))
 		}
+		return wrapped, height
+	}
+	drawRow := func(wrapped [][][]styledTok, height, line int) {
 		for h := 0; h < height; h++ {
 			var row []styledTok
 			for c := 0; c < n; c++ {
@@ -297,9 +309,15 @@ func (t *table) drawRows(header [][]styledTok, body [][][]styledTok, widths []in
 				row = append(row, cellPadding(right)...)
 			}
 			rows = append(rows, row)
+			f := rowFact{}
+			if h == 0 {
+				f.line = line
+			}
+			facts = append(facts, f)
 		}
 	}
-	drawRow(header)
+	headerCells, headerHeight := wrapRow(header)
+	drawRow(headerCells, headerHeight, 1)
 	var rule []styledTok
 	for c, w := range widths {
 		if c > 0 {
@@ -310,16 +328,40 @@ func (t *table) drawRows(header [][]styledTok, body [][][]styledTok, widths []in
 		}
 	}
 	rows = append(rows, rule)
-	for _, cells := range body {
-		drawRow(cells)
+	facts = append(facts, rowFact{})
+	// Each body row is wrapped once; what the wrapping shows, that some row is
+	// more than one line tall, decides whether the rows are ruled apart.
+	wrappedBody := make([][][][]styledTok, len(body))
+	heights := make([]int, len(body))
+	tall := false
+	for r, cells := range body {
+		wrappedBody[r], heights[r] = wrapRow(cells)
+		tall = tall || heights[r] > 1
 	}
-	return rows
+	for r := range body {
+		if tall && r > 0 {
+			rows = append(rows, rule)
+			facts = append(facts, rowFact{rule: true})
+		}
+		drawRow(wrappedBody[r], heights[r], r+3)
+	}
+	return rows, facts
 }
 
 // drawStacked draws a table that does not fit in rows: one line per column
 // for each body line, with the header cell, `:` and the body cell.
-func (t *table) drawStacked(header [][]styledTok, body [][][]styledTok, width int) [][]styledTok {
+func (t *table) drawStacked(header [][]styledTok, body [][][]styledTok, width int) ([][]styledTok, []rowFact) {
 	var rows [][]styledTok
+	var facts []rowFact
+	// group notes that the rows from index first on are one source line's.
+	group := func(first, line int) {
+		for len(facts) < len(rows) {
+			facts = append(facts, rowFact{})
+		}
+		if first < len(facts) {
+			facts[first].line = line
+		}
+	}
 	if len(body) == 0 {
 		allEmpty := true
 		for _, h := range header {
@@ -328,7 +370,7 @@ func (t *table) drawStacked(header [][]styledTok, body [][][]styledTok, width in
 			}
 		}
 		if allEmpty {
-			return [][]styledTok{nil}
+			return [][]styledTok{nil}, []rowFact{{line: 1}}
 		}
 		for _, h := range header {
 			if len(h) == 0 {
@@ -337,12 +379,14 @@ func (t *table) drawStacked(header [][]styledTok, body [][][]styledTok, width in
 			}
 			rows = append(rows, wrapUnits(h, width)...)
 		}
-		return rows
+		group(0, 1)
+		return rows, facts
 	}
 	for r, cells := range body {
 		if r > 0 {
 			rows = append(rows, nil)
 		}
+		first := len(rows)
 		drawn := false
 		for c, cell := range cells {
 			h := header[c]
@@ -365,6 +409,7 @@ func (t *table) drawStacked(header [][]styledTok, body [][][]styledTok, width in
 		if !drawn {
 			rows = append(rows, nil)
 		}
+		group(first, r+3)
 	}
-	return rows
+	return rows, facts
 }
