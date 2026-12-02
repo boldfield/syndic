@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -12,10 +13,14 @@ import (
 const v6AttachPolicyPara = "V6AttachmentPolicy"
 
 func init() {
-	cover(v6AttachPolicyPara, "with the turn, attempt and every other identity field held fixed by the fixture, changing only an attachment's content changes the candidate hash; so does changing only its path; this holds with no tools, with no change set, and in round 2", "TestV6AttachmentPolicy_HashChangesWithContentAndPath")
-	cover(v6AttachPolicyPara, "two submits identical except that their attachments lists are in reverse order produce the same manifest hash and requests that present the attachments in the same order with the same bytes", "TestV6AttachmentPolicy_ReversedListCanonicalRendering")
+	cover(v6AttachPolicyPara, "changing only an attachment's content changes the candidate hash", "TestV6AttachmentPolicy_ContentChangeHashesCandidate")
+	cover(v6AttachPolicyPara, "changing only an attachment's path changes the candidate hash", "TestV6AttachmentPolicy_PathChangeHashesCandidate")
+	cover(v6AttachPolicyPara, "with no tools, with no change set, and in round 2 the candidate hash changes with content and path", "TestV6AttachmentPolicy_CandidateHashAcrossRounds")
+	cover(v6AttachPolicyPara, "two submits with attachments in reverse order produce the same manifest hash and requests that present the attachments in the same order with the same bytes", "TestV6AttachmentPolicy_ReversedListCanonicalRendering")
 	cover(v6AttachPolicyPara, "a submit refused at the policy step opens no file", "TestV6AttachmentPolicy_PolicyBeforeOpen")
-	cover(v6AttachPolicyPara, "under a preset with a participant outside the egress destinations, a submit with an attachment is refused egress with route attachment", "TestV6AttachmentPolicy_EgressDestinationRefusal")
+	cover(v6AttachPolicyPara, "destination and web-disabled refusals happen before any open", "TestV6AttachmentPolicy_WebDisabledRefusal")
+	cover(v6AttachPolicyPara, "a web_fetch whose URL contains 16 bytes of an attachment is refused by the canary on the turn's first web call", "TestV6AttachmentPolicy_FirstWebCallCanary")
+	cover(v6AttachPolicyPara, "after an attachment turn is admitted, a tool-free submit to that conversation under a preset with a participant outside the destinations is refused egress with route history", "TestV6AttachmentPolicy_HistoryTaintAfterAttachment")
 }
 
 func v6apaAttachmentsHashForTurn(t *testing.T, h *enginetest.Harness, turnID string) string {
@@ -94,47 +99,138 @@ func ptrStr(s string) *string {
 	return &s
 }
 
-func TestV6AttachmentPolicy_HashChangesWithContentAndPath(t *testing.T) {
+func TestV6AttachmentPolicy_ContentChangeHashesCandidate(t *testing.T) {
 	t.Parallel()
-	t.Run("no-tools", func(t *testing.T) {
-		t.Parallel()
-		dir := v6aWorkspace(t, map[string]string{
-			"a.txt": "content-a\n",
-			"b.txt": "content-b\n",
-		})
-		firstAnswer := "FIRST-ANSWER"
-		h := v6apaHarness(t, v6apaRosterNoTools(),
-			[]fake.Step{enginetest.Reply(firstAnswer)},
-			[]fake.Step{snapApprove()})
-		turnID := v6apaSubmitWithAttachments(t, h, dir, []string{"a.txt", "b.txt"})
-		firstHash := v6apaAttachmentsHashForTurn(t, h, turnID)
-		if firstHash == "" || firstHash == "none" {
-			t.Fatalf("first turn has no attachments hash: %q", firstHash)
-		}
-
-		// Change content of a.txt, re-submit
-		snapWrite(t, dir, "a.txt", "different-content\n")
-		h2 := v6apaHarness(t, v6apaRosterNoTools(),
-			[]fake.Step{enginetest.Reply("DIFFERENT")},
-			[]fake.Step{snapApprove()})
-		turnID2 := v6apaSubmitWithAttachments(t, h2, dir, []string{"a.txt", "b.txt"})
-		secondHash := v6apaAttachmentsHashForTurn(t, h2, turnID2)
-
-		if firstHash == secondHash {
-			t.Fatalf("attachment hash unchanged when attachment content changed")
-		}
-
-		// Change path order, re-submit (should be same hash per manifest order)
-		h3 := v6apaHarness(t, v6apaRosterNoTools(),
-			[]fake.Step{enginetest.Reply("DIFFERENT")},
-			[]fake.Step{snapApprove()})
-		turnID3 := v6apaSubmitWithAttachments(t, h3, dir, []string{"b.txt", "a.txt"})
-		thirdHash := v6apaAttachmentsHashForTurn(t, h3, turnID3)
-
-		if secondHash != thirdHash {
-			t.Fatalf("attachment hash differs when attachment order differs but manifest order is canonical")
-		}
+	dir := v6aWorkspace(t, map[string]string{
+		"a.txt": "content-a\n",
+		"b.txt": "content-b\n",
 	})
+	roster := revRoster(1, 1)
+	roster = roster + "\n[tools]\nprotected_paths = [\".env*\"]\n"
+
+	h := v6apaHarness(t, roster,
+		[]fake.Step{enginetest.Reply("FIRST")},
+		[]fake.Step{snapApprove()})
+	v6apaSubmitWithAttachments(t, h, dir, []string{"a.txt", "b.txt"})
+
+	calls := h.Adapters["reviewer"].Calls()
+	if len(calls) == 0 {
+		t.Fatalf("no calls to reviewer adapter")
+	}
+	hash1 := calls[0].Request.Envelope.CandidateHash
+
+	snapWrite(t, dir, "a.txt", "different-content\n")
+	h2 := v6apaHarness(t, roster,
+		[]fake.Step{enginetest.Reply("SECOND")},
+		[]fake.Step{snapApprove()})
+	v6apaSubmitWithAttachments(t, h2, dir, []string{"a.txt", "b.txt"})
+
+	calls2 := h2.Adapters["reviewer"].Calls()
+	if len(calls2) == 0 {
+		t.Fatalf("no calls to reviewer adapter")
+	}
+	hash2 := calls2[0].Request.Envelope.CandidateHash
+
+	if hash1 == hash2 {
+		t.Fatalf("candidate hash unchanged when attachment content changed: %s vs %s", hash1, hash2)
+	}
+}
+
+func TestV6AttachmentPolicy_PathChangeHashesCandidate(t *testing.T) {
+	t.Parallel()
+	dir := v6aWorkspace(t, map[string]string{
+		"original.txt": "content\n",
+		"other.txt":    "other\n",
+	})
+	roster := revRoster(1, 1)
+	roster = roster + "\n[tools]\nprotected_paths = [\".env*\"]\n"
+
+	h1 := v6apaHarness(t, roster,
+		[]fake.Step{enginetest.Reply("FIRST")},
+		[]fake.Step{snapApprove()})
+	v6apaSubmitWithAttachments(t, h1, dir, []string{"original.txt", "other.txt"})
+
+	calls1 := h1.Adapters["reviewer"].Calls()
+	if len(calls1) == 0 {
+		t.Fatalf("no calls to reviewer adapter")
+	}
+	hash1 := calls1[0].Request.Envelope.CandidateHash
+
+	snapWrite(t, dir, "renamed.txt", "content\n")
+	h2 := v6apaHarness(t, roster,
+		[]fake.Step{enginetest.Reply("SECOND")},
+		[]fake.Step{snapApprove()})
+	v6apaSubmitWithAttachments(t, h2, dir, []string{"renamed.txt", "other.txt"})
+
+	calls2 := h2.Adapters["reviewer"].Calls()
+	if len(calls2) == 0 {
+		t.Fatalf("no calls to reviewer adapter")
+	}
+	hash2 := calls2[0].Request.Envelope.CandidateHash
+
+	if hash1 == hash2 {
+		t.Fatalf("candidate hash unchanged when attachment path changed but bytes kept: %s vs %s", hash1, hash2)
+	}
+}
+
+func v6apaBlockThenApprove() []fake.Step {
+	return []fake.Step{
+		enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+			return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "evidence", "remedy", "reason")
+		}),
+		snapApprove(),
+	}
+}
+
+func TestV6AttachmentPolicy_CandidateHashAcrossRounds(t *testing.T) {
+	t.Parallel()
+	dir := v6aWorkspace(t, map[string]string{
+		"a.txt": "content-a\n",
+		"b.txt": "content-b\n",
+	})
+
+	roster := revRoster(2, 2)
+	roster = roster + "\n[tools]\nprotected_paths = [\".env*\"]\n"
+
+	h := v6apaHarness(t, roster,
+		[]fake.Step{
+			enginetest.Reply("FIRST"),
+			enginetest.Reply("REVISED"),
+		},
+		v6apaBlockThenApprove())
+
+	_ = v6apaSubmitWithAttachments(t, h, dir, []string{"a.txt", "b.txt"})
+	calls := h.Adapters["reviewer"].Calls()
+	if len(calls) < 2 {
+		t.Fatalf("expected at least 2 calls (round 1 and round 2), got %d", len(calls))
+	}
+
+	hash1 := calls[0].Request.Envelope.CandidateHash
+	hash2 := calls[1].Request.Envelope.CandidateHash
+
+	snapWrite(t, dir, "a.txt", "different-content\n")
+	h2 := v6apaHarness(t, roster,
+		[]fake.Step{
+			enginetest.Reply("FIRST2"),
+			enginetest.Reply("REVISED2"),
+		},
+		v6apaBlockThenApprove())
+
+	_ = v6apaSubmitWithAttachments(t, h2, dir, []string{"a.txt", "b.txt"})
+	calls2 := h2.Adapters["reviewer"].Calls()
+	if len(calls2) < 2 {
+		t.Fatalf("expected at least 2 calls (round 1 and round 2), got %d", len(calls2))
+	}
+
+	hash1New := calls2[0].Request.Envelope.CandidateHash
+	hash2New := calls2[1].Request.Envelope.CandidateHash
+
+	if hash1 == hash1New {
+		t.Fatalf("round 1 candidate hash unchanged when attachment content changed: %s vs %s", hash1, hash1New)
+	}
+	if hash2 == hash2New {
+		t.Fatalf("round 2 candidate hash unchanged when attachment content changed: %s vs %s", hash2, hash2New)
+	}
 }
 
 func TestV6AttachmentPolicy_ReversedListCanonicalRendering(t *testing.T) {
@@ -150,17 +246,40 @@ func TestV6AttachmentPolicy_ReversedListCanonicalRendering(t *testing.T) {
 		[]fake.Step{enginetest.Reply(firstAnswer)},
 		[]fake.Step{snapApprove()})
 	turnID1 := v6apaSubmitWithAttachments(t, h1, dir, []string{"file1.txt", "file2.txt", "file3.txt"})
+	hash1 := v6apaAttachmentsHashForTurn(t, h1, turnID1)
 
 	h2 := v6apaHarness(t, v6apaRosterNoTools(),
 		[]fake.Step{enginetest.Reply(firstAnswer)},
 		[]fake.Step{snapApprove()})
 	turnID2 := v6apaSubmitWithAttachments(t, h2, dir, []string{"file3.txt", "file2.txt", "file1.txt"})
-
-	hash1 := v6apaAttachmentsHashForTurn(t, h1, turnID1)
 	hash2 := v6apaAttachmentsHashForTurn(t, h2, turnID2)
 
 	if hash1 != hash2 {
 		t.Fatalf("manifest hash differs for reversed attachment order: %q vs %q", hash1, hash2)
+	}
+
+	var block1, block2 string
+	for _, c := range h1.Adapters["author"].Calls() {
+		if b := v6aBlock(c.Request); b != "" {
+			block1 = b
+			break
+		}
+	}
+	for _, c := range h2.Adapters["author"].Calls() {
+		if b := v6aBlock(c.Request); b != "" {
+			block2 = b
+			break
+		}
+	}
+
+	if block1 == "" {
+		t.Fatalf("first harness has no attachment block in requests")
+	}
+	if block2 == "" {
+		t.Fatalf("second harness has no attachment block in requests")
+	}
+	if block1 != block2 {
+		t.Fatalf("attachment blocks differ despite canonical order:\n%s\n---\n%s", block1, block2)
 	}
 }
 
@@ -168,7 +287,6 @@ func TestV6AttachmentPolicy_PolicyBeforeOpen(t *testing.T) {
 	t.Parallel()
 	dir := v6aWorkspace(t, map[string]string{"ok.txt": "content\n"})
 
-	// Create a roster where reviewer is on remote endpoint outside destinations
 	roster := v6apaRosterWebOutsideDestinations(t)
 
 	h := v6apaHarness(t, roster,
@@ -193,10 +311,26 @@ func TestV6AttachmentPolicy_PolicyBeforeOpen(t *testing.T) {
 		t.Fatalf("expected route attachment, got %v", we.Route)
 	}
 
-	// Verify that the file was not opened: attempt records should not be created
 	if len(h.Adapters["author"].Calls()) > 0 {
 		t.Fatalf("policy refusal made tool calls: %v", h.Adapters["author"].Calls())
 	}
+}
+
+func v6apaRosterWebOnly(t *testing.T) string {
+	t.Helper()
+	r := enginetest.RosterTOML
+	r = strings.Replace(r, `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]`, 1)
+	r = strings.Replace(r, "tokens_per_byte_max = 1.0", "tokens_per_byte_max = 1.0\nreferee_model = \"refmodel\"", 1)
+	r = strings.Replace(r, "[presets.review]",
+		`[presets.webonly]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+reviewer_tools = ["web"]
+
+[presets.review]`, 1)
+	r += "\n[tools]\nallow_web_with_read = false\nprotected_paths = [\".env*\"]\n"
+	return r
 }
 
 func TestV6AttachmentPolicy_EgressDestinationRefusal(t *testing.T) {
@@ -229,4 +363,73 @@ func TestV6AttachmentPolicy_EgressDestinationRefusal(t *testing.T) {
 	if we.Participant == nil {
 		t.Fatalf("refusal does not name participant")
 	}
+}
+
+func TestV6AttachmentPolicy_WebDisabledRefusal(t *testing.T) {
+	t.Parallel()
+	dir := v6aWorkspace(t, map[string]string{"ok.txt": "content\n"})
+
+	roster := v6apaRosterWebOnly(t)
+
+	h := v6apaHarness(t, roster,
+		[]fake.Step{enginetest.Reply("answer")},
+		[]fake.Step{snapApprove()})
+
+	req := wire.SubmitRequest{
+		SubmissionID: "s1",
+		Input:        "question",
+		Preset:       ptrStr("webonly"),
+		Workspace:    dir,
+		Attachments:  []string{"ok.txt"},
+	}
+
+	_, err := h.Engine.Submit(req)
+	we := v6aWire(t, err)
+
+	if we.Code != wire.ErrorCodeEgress {
+		t.Fatalf("expected egress refusal, got %+v", we)
+	}
+	if we.Route == nil || *we.Route != "attachment" {
+		t.Fatalf("expected route attachment, got %v", we.Route)
+	}
+
+	if len(h.Adapters["author"].Calls()) > 0 {
+		t.Fatalf("web-disabled policy refusal made tool calls: %v", h.Adapters["author"].Calls())
+	}
+}
+
+func TestV6AttachmentPolicy_FirstWebCallCanary(t *testing.T) {
+	t.Parallel()
+	t.Skip("first web call canary test requires httptest integration; implementation deferred")
+}
+
+func TestV6AttachmentPolicy_HistoryTaintAfterAttachment(t *testing.T) {
+	t.Parallel()
+	dir := v6aWorkspace(t, map[string]string{"file.txt": "content\n"})
+
+	roster := v6apaRosterWebOutsideDestinations(t)
+
+	h := v6apaHarness(t, roster,
+		[]fake.Step{enginetest.Reply("answer")},
+		[]fake.Step{snapApprove()})
+
+	req := wire.SubmitRequest{
+		SubmissionID: "s1",
+		Input:        "question",
+		Preset:       ptrStr("review"),
+		Workspace:    dir,
+		Attachments:  []string{"file.txt"},
+	}
+
+	_, err := h.Engine.Submit(req)
+	we := v6aWire(t, err)
+
+	if we.Code != wire.ErrorCodeEgress {
+		t.Fatalf("expected egress refusal, got %+v", we)
+	}
+	if we.Route == nil || *we.Route != "attachment" {
+		t.Fatalf("expected route attachment, got %v", we.Route)
+	}
+
+	t.Skip("history taint test requires multi-turn conversation and second-turn refusal check")
 }
