@@ -223,7 +223,8 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 	}
 	// Probe subjects are listed in full below the pools, since they are not
 	// participants and so cannot be selected; the same cut applies to both.
-	pools = append(poolLines(s, now), probeSubjectLines(s, now)...)
+	pools = append(mcpServerLines(s), poolLines(s, now)...)
+	pools = append(pools, probeSubjectLines(s, now)...)
 
 	// Fit the height: the table scrolls around the selection first, and the
 	// pools are cut last, leaving a marker that PgDn reaches the rest.
@@ -584,6 +585,89 @@ func deliberateLines(s State) []string {
 		}
 		for _, ph := range dp.Phases {
 			lines = append(lines, fmt.Sprintf("  %s %s: ~%d tokens in, up to %d out", plain(ph.Phase), plain(ph.Participant), ph.EstimatedTokens, ph.MaxOutputTokens))
+		}
+	}
+	return lines
+}
+
+// mcpServerLines lists each MCP server the participants reply reports with
+// what the operator needs to judge it (v9 delta, section 10): transport, pin
+// state per tool, file_egress, whether it is file-holding and why, identity,
+// the address and origin lists, a local server's instance, state, workspace
+// and network list, and the engine's own workspace, shared, network, exposure
+// and unconfined lines where they apply. Every value comes from configuration
+// or a server, so each goes through safe text.
+func mcpServerLines(s State) []string {
+	if s.Status == nil || len(s.Status.MCPServers) == 0 {
+		return nil
+	}
+	list := func(v []string) string {
+		out := make([]string, len(v))
+		for i, x := range v {
+			out[i] = plain(x)
+		}
+		return strings.Join(out, ", ")
+	}
+	lines := []string{"mcp servers:"}
+	for _, m := range s.Status.MCPServers {
+		lines = append(lines, "  "+plain(m.Name)+": "+plain(orDash(m.Transport)))
+		if m.URL != "" {
+			lines = append(lines, "    url: "+plain(m.URL))
+		}
+		if m.Command != "" {
+			lines = append(lines, "    command: "+plain(strings.Join(append([]string{m.Command}, m.Args...), " ")))
+		}
+		tools := make([]string, 0, len(m.Classes)+len(m.Pins))
+		for t := range m.Classes {
+			tools = append(tools, t)
+		}
+		for t := range m.Pins {
+			if _, ok := m.Classes[t]; !ok {
+				tools = append(tools, t)
+			}
+		}
+		sort.Strings(tools)
+		for _, t := range tools {
+			line := "    tool " + plain(t) + ": pin " + plain(orDash(m.Pins[t]))
+			if c := m.Classes[t]; c != "" {
+				line += ", " + plain(c)
+			}
+			lines = append(lines, line)
+		}
+		lines = append(lines, fmt.Sprintf("    file_egress: %t", m.FileEgress))
+		holding := "    file-holding: no"
+		if m.FileHolding {
+			holding = "    file-holding: yes, " + plain(orDash(m.FileHoldingWhy))
+		}
+		lines = append(lines, holding)
+		if m.ServerIdentity != "" {
+			lines = append(lines, "    server_identity: "+plain(m.ServerIdentity))
+		}
+		if len(m.AddressAllow) > 0 {
+			lines = append(lines, "    address_allow: "+list(m.AddressAllow))
+		}
+		if len(m.AuthOrigins) > 0 {
+			lines = append(lines, "    auth_origins: "+list(m.AuthOrigins))
+		}
+		if m.Instance != "" {
+			lines = append(lines, "    instance: "+plain(m.Instance))
+		}
+		if m.State != "" {
+			lines = append(lines, "    state: "+plain(m.State))
+		}
+		if m.Workspace != "" {
+			lines = append(lines, "    workspace: "+plain(m.Workspace))
+		}
+		if len(m.NetworkAllow) > 0 {
+			lines = append(lines, "    network_allow: "+list(m.NetworkAllow))
+		}
+		for _, l := range []string{m.WorkspaceLine, m.SharedLine, m.NetworkLine, m.UnconfinedLine} {
+			if l != "" {
+				lines = append(lines, "    "+plain(l))
+			}
+		}
+		if len(m.Exposed) > 0 {
+			lines = append(lines, "    exposed (file_egress, no canary or shape checks): "+list(m.Exposed))
 		}
 	}
 	return lines
