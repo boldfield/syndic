@@ -185,7 +185,7 @@ func TestApplyFormAfterAnotherClientAppliedSaysSoAndShowsApplied(t *testing.T) {
 	for _, k := range huhChoiceKeys(applyChoiceDiscard) {
 		d.send(k)
 	}
-	want := "is applied; nothing to discard"
+	want := "change set " + d.app.state.Turns[r.turn].ChangeSet.ID + " is applied; nothing to discard"
 	d.until("the refusal in words", func(v string) bool { return strings.Contains(flat(v), want) })
 	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "state: applied · 1 of 1 paths applied") })
 }
