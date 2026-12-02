@@ -485,6 +485,64 @@ func TestMCPTaintStopAfterMarkRecoversMark(t *testing.T) {
 	wantEgressRefusal(t, restartRefused(t, first, mcpEditedRoster(t, "docs", server)))
 }
 
+// An engine stopped after a file_egress call's mark is journaled and before
+// the call is sent recovers with the mark, and nothing was sent or recorded
+// as sent: the restarted engine, with file_egress removed, holds the server
+// file-holding.
+func TestMCPTaintStopAfterEgressMarkBeforeSendRecoversMark(t *testing.T) {
+	type snapshot struct {
+		marks journal.MCPMarks
+		calls int
+	}
+	var h *enginetest.Harness
+	at := make(chan snapshot, 1)
+	release := make(chan struct{})
+	c := mcpCallHarness{
+		roster:   mcpTaintRoster("file_egress = true"),
+		stateKey: func(engine.MCPCallRequest) string { return "" },
+		scripts:  mcpAuthorCalls([]fake.Step{allowReply()}, `mcp_0_alpha|{"q":"one"}`),
+	}
+	// The engine is stopped where Open runs: after the mark, before the call
+	// is journaled or sent. What it held then is what the next engine has.
+	c.open = func(_ context.Context, req engine.MCPCallRequest) (engine.MCPServing, error) {
+		var s snapshot
+		if err := h.Store.Tx(func(tx *journal.Tx) error {
+			var err error
+			if s.marks, err = tx.MCPMarksInForce(); err != nil {
+				return err
+			}
+			rows, err := tx.MCPCallsByTurn(req.TurnID)
+			s.calls = len(rows)
+			return err
+		}); err != nil {
+			t.Error(err)
+		}
+		at <- s
+		<-release
+		return engine.MCPServing{}, errors.New("engine stopped")
+	}
+	var seam *mcpSeam
+	h, seam = c.start(t)
+	t.Cleanup(func() { close(release) })
+	if _, err := h.Engine.Submit(toolReq("s1", "mcpsolo", workspaceDir(t))); err != nil {
+		t.Fatal(err)
+	}
+	var s snapshot
+	select {
+	case s = <-at:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call never reached the send")
+	}
+	h.Crash()
+	if len(s.marks.Destinations) != 1 || s.marks.Destinations[0] != mcpTaintDestination || s.calls != 0 || seam.sent() != 0 {
+		t.Fatalf("when the engine stopped: marks %+v, %d call records, %d sent", s.marks, s.calls, seam.sent())
+	}
+	code, taint := mcpCanaryTurn(t, mcpCallHarness{roster: mcpTaintRoster(""), prev: h}, "s2")
+	if code != "mcp_refused" || !taint {
+		t.Fatalf("the recovered mark is not in force: code %q, tainted %v", code, taint)
+	}
+}
+
 // The workspace start journals both marks, and only for a server the roster
 // holds.
 func TestMCPTaintWorkspaceStartMarks(t *testing.T) {

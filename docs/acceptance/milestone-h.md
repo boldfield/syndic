@@ -17,13 +17,18 @@ only the top-level packages of `internal/`. The roster reference for
 ## End-to-end scenarios
 
 These run the real engine, journal and roster load against the fake adapter.
+The first three drive the daemon's real MCP seam (`newMCPOptions`: the real
+remote client and the real local caller) against the fake MCP servers and the
+fake authorization server, in `cmd/syndicd`; the last two run the real engine
+over each real sandbox backend in the gated jobs.
 
 | Scenario | Test |
 |---|---|
-| a `read` call in a review turn: offered, checked, refereed, journaled, sent and its result reaches the reviewers | `engine.TestMCPAuthorResultIsEvidenceBoundByTheCandidate`, `engine.TestMCPCallJournaledBeforeSent` |
-| an effect staged, approved, applied | `engine.TestMCPEffectToolIsStagedNotSent`, `engine.TestApplySendsNothingBeforeApplyThenEffectsRunInOrder` |
-| a stopped set continued | `engine.TestApplyOnAStoppedSetSendsNothingAndContinueAfterNamesTheStoppingEffect` |
-| a local server under each backend through the gated jobs | the contract suite of `internal/mcp/contracttest` (`TestLinuxNamespaces` on Linux, `TestMacOSSandboxExec` on macOS), and `engine.TestApplyContainmentUnverifiedStopsAndTheGateSkipsLaterLocalEffects` |
+| a `read` call in a review turn: offered, checked, refereed, journaled, sent and its result reaches the reviewers | TestAcceptReadCallInAReviewTurnLeavesNoCredential, TestDaemonLegacySessionsAreOwnedAndClosed and TestDaemonRemoteCallSendsOnce in cmd/syndicd (the real client against a fake server of each revision); `engine.TestMCPAuthorResultIsEvidenceBoundByTheCandidate`, `engine.TestMCPEveryReviewerSeesTheAuthorsResultVerbatim`, `engine.TestMCPCallJournaledBeforeSent` |
+| an effect staged, approved, applied | TestAcceptEffectAppliedStoppedAndContinuedLeavesNoCredential, TestDaemonApplyEffectsShareOneApplyInstance and TestDaemonRemoteEffectCallAtApplyCarriesIdentityAndPinAndIsScrubbed in cmd/syndicd; `engine.TestMCPEffectToolIsStagedNotSent`, `engine.TestApplySendsNothingBeforeApplyThenEffectsRunInOrder` |
+| a stopped set continued | TestAcceptEffectAppliedStoppedAndContinuedLeavesNoCredential, TestDaemonRemoteLegacySessionAtApplyEndsWithTheApply and TestDaemonApplyEffectTimeoutEndsTheApplyInstanceAndTheNextStartsAnother in cmd/syndicd; `engine.TestApplyOnAStoppedSetSendsNothingAndContinueAfterNamesTheStoppingEffect` |
+| a local server under each backend through the gated jobs: a read call in a review turn | suite subtest engine_read_call_in_review_turn of the contract suite of `internal/mcp/contracttest`, which runs the real engine over the real backend against the fixture server (`TestLinuxNamespaces` on Linux, `TestMacOSSandboxExec` on macOS) |
+| a local server under each backend through the gated jobs: an effect staged, approved and applied | suite subtest engine_effect_staged_approved_applied of the same suite; `engine.TestApplyContainmentUnverifiedStopsAndTheGateSkipsLaterLocalEffects` |
 
 ## Configuration
 
@@ -41,10 +46,10 @@ Tests of nested packages (`internal/mcp/client`, `internal/mcp/wire`, `internal/
 | a tool with no pin, absent from the listing, or whose listed definition does not hash to its pin is not offered and is named in the participants reply | `engine.TestMCPOfferedOnlyWhenListedDefinitionHashesToPin`, `engine.TestParticipantsReplyListsAnHTTPServer`, `tui.TestParticipantsListMCPServers` |
 | the definition a model receives equals the pinned bytes | `engine.TestMCPOfferedOnlyWhenListedDefinitionHashesToPin` |
 | `pin` over an existing different pin shows the difference and changes nothing without confirmation | `mcp.TestDiff`, and in `cmd/syndic` the test `TestPinDifferentShowsDiffAndChangesNothingWithoutConfirmation` |
-| a pin file changed during a turn does not change that turn | `engine.TestMCPPinFileChangedDuringTurnDoesNotChangeTheTurn`, `mcp.TestPinFileSnapshotIsFixed` |
+| a pin file changed during a turn does not change that turn | `engine.TestMCPPinFileChangedDuringTurnDoesNotChangeTheTurn` (which asserts that the pin file was rewritten during the turn), `mcp.TestPinFileSnapshotIsFixed` |
 | two tools whose names differ only in bytes outside `[A-Za-z0-9_]` receive different provider names, and the recorded mapping returns each call to the right server and tool | `mcp.TestDistinctNamesAndLookup`, `mcp.TestSuffix`, `mcp.TestSerializeRoundTrip`, `journal.TestMCPPinFileAndProviderNames` |
 | changing a server's URL, command, argument, secret reference name or sandbox policy changes its `server_identity` | `mcp.TestServerIdentityChanges`, `mcp.TestServerIdentityRemote` |
-| so does replacing the value of a static credential or an `env` secret, through its new generation | `mcp.TestPresentServerIdentityStatic`, `mcp.TestServerIdentityChanges` |
+| so does replacing the value of a static credential or an `env` secret, through its new generation | `mcp.TestPresentServerIdentityStatic` (an `env` secret), `mcp.TestStaticAuthReplacementChangesIdentityWithoutLeaking` (a static `auth` credential), `mcp.TestEnvSecretReplacementChangesIdentityWithoutLeaking`, `mcp.TestServerIdentityChanges` |
 | refreshing an access token and rotating its refresh token leave `server_identity` unchanged | `mcp.TestServerIdentityAcrossRefreshAndRelogin` |
 
 ## Protocol
@@ -54,10 +59,10 @@ Tests of nested packages (`internal/mcp/client`, `internal/mcp/wire`, `internal/
 | against a fake server of each revision, tools are listed and called | `mcp.TestCallListedAndCalledUnderEachRevision`, `mcp.TestListUnderLegacyRevision` |
 | current-revision requests carry the version, capabilities and client identity and, over HTTP, the required headers | `mcp.TestH60CurrentRequestsCarryMetaAndHeaders`, and in `internal/mcp/client` the test `TestCurrentOverHTTPCarriesMetaAndHeaders` |
 | with `protocol = "auto"`: a server answering discovery with a result naming 2026-07-28 is used under the current revision | `mcp.TestDetectHTTPCurrentFromDiscovery`, `mcp.TestDetectDiscoveryListings`, `mcp.TestDetectStdioCurrentAndVersionErrors` |
-| one answering with the unsupported-version error listing 2025-11-25 is used under the legacy revision, and one listing neither is unoffered with no `initialize` sent | `mcp.TestDetectHTTPVersionErrors`, `mcp.TestDetectStdioCurrentAndVersionErrors` |
+| one answering with the unsupported-version error listing 2025-11-25 is used under the legacy revision, and one listing neither is unoffered with no `initialize` sent | `mcp.TestDetectHTTPVersionErrors`, `mcp.TestDetectStdioCurrentAndVersionErrors`; that the listing sends `initialize` for the first and none for the second: TestAcceptAutoDetectionSendsInitializeOnlyForLegacy in cmd/syndicd |
 | over stdio a server answering discovery with an unknown-method error, and one that does not answer, are each sent `initialize` | `mcp.TestDetectStdioOtherAnswersShowLegacy`, `mcp.TestDiscoverStdioSilentThenInitialize` |
-| over HTTP a `400`, a `404` and a `405` whose body is neither a discovery result nor a current-revision error, an empty body included, each lead to `initialize` | `mcp.TestDetectHTTPStatusAloneShowsLegacy`, `mcp.TestDetectHTTPOtherResultOnLegacyStatus` |
-| a `404` or `405` carrying a current-revision error is treated as the `400` cases that follow | `mcp.TestDetectHTTPVersionErrors`, `mcp.TestDetectHTTPCurrentErrorWithoutList` |
+| over HTTP a `400`, a `404` and a `405` whose body is neither a discovery result nor a current-revision error, an empty body included, each lead to `initialize` | TestAcceptAutoDetectionSendsInitializeOnlyForLegacy in cmd/syndicd (the listing sends `initialize`); `mcp.TestDetectHTTPStatusAloneShowsLegacy`, `mcp.TestDetectHTTPOtherResultOnLegacyStatus` |
+| a `404` or `405` carrying a current-revision error is treated as the `400` cases that follow | `mcp.TestDetectHTTPVersionErrors` (a `404` and a `405` each listing 2025-11-25, and a `404` and a `405` listing neither), `mcp.TestDetectHTTPCurrentErrorWithoutList` |
 | a `400` carrying the unsupported-version error that lists 2025-11-25 leads to `initialize` because of that list, one that lists neither supported revision leads to none, and a `400` carrying a current-revision error with no version list leads to none | `mcp.TestDetectHTTPVersionErrors`, `mcp.TestDetectHTTPCurrentErrorWithoutList` |
 | a `401`, a `500`, a malformed success and a refused connection each leave the server unoffered and cause no legacy attempt | `mcp.TestDetectHTTPFailuresAreNotEvidence`, `mcp.TestDetectMalformedDiscoverySuccess` |
 | with `protocol` naming a revision no discovery is sent | `mcp.TestNamedRevisionDetectsNothing` |
@@ -79,13 +84,13 @@ Tests of nested packages (`internal/mcp/client`, `internal/mcp/wire`, `internal/
 |---|---|
 | arguments with a duplicate member name, invalid against the pinned schema, over the size bound, or past the call bound are refused before the referee | `engine.TestMCPCallRefusedBeforeTheReferee` |
 | arguments exhausting the validation bound are refused before the referee | `engine.TestMCPCallValidationBoundIsRefused` |
-| the referee request matches the template byte for byte and contains no result and no tool description | `referee.TestMCPFirstRequestGolden`, `referee.TestMCPRequestHasNoResultOrDescription`, `engine.TestMCPCallRefereeAllowIsJournaledWithTheCall` |
+| the referee request matches the template byte for byte and contains no result and no tool description | `referee.TestMCPFirstRequestGolden`, `referee.TestMCPPayloadFieldSetPinned`, `engine.TestMCPRefereeRequestsCarryNoResultOrToolDescription`, `engine.TestMCPCallRefereeAllowIsJournaledWithTheCall` |
 | a referee deny, timeout, adapter error and malformed reply each yield a tool error and send nothing | `engine.TestMCPCallRefereeFailureIsAToolErrorAndSendsNothing` |
 | a late referee allow sends nothing | `engine.TestMCPCallLateRefereeAllowSendsNothing` |
 | the call is journaled before it is sent, with its `server_identity`, pin and revision | `engine.TestMCPCallJournaledBeforeSent` |
 | a result over `tools.max_result_bytes` is an error | `engine.TestMCPCallResultOverTheBoundIsAnError` |
 | a reply asking for input, a reply deferring to a task and a malformed reply are each a tool error and nothing further is sent | `engine.TestMCPCallUnusableRepliesSendNothingFurther` |
-| an author's result reaches every reviewer verbatim and changing it changes the candidate hash | `engine.TestMCPAuthorResultIsEvidenceBoundByTheCandidate` |
+| an author's result reaches every reviewer verbatim and changing it changes the candidate hash | `engine.TestMCPAuthorResultIsEvidenceBoundByTheCandidate`, `engine.TestMCPEveryReviewerSeesTheAuthorsResultVerbatim` (two reviewers) |
 | a timed-out call is not sent again | `engine.TestMCPCallTimedOutIsNotSentAgain` |
 
 ## Effects, staging and binding
@@ -95,11 +100,11 @@ Tests of nested packages (`internal/mcp/client`, `internal/mcp/wire`, `internal/
 | an `effect` call sends nothing to the server and returns a staged id | `engine.TestMCPEffectToolIsStagedNotSent` |
 | a ninth is refused (the default `mcp.max_effects` of eight) | `engine.TestMCPDefaultEffectBoundRefusesTheNinth`, `engine.TestMCPEffectToolIsStagedNotSent` |
 | `unstage_effect` removes one | `engine.TestMCPEffectToolIsStagedNotSent` |
-| an `effect` tool on a workspace server is refused at load | `config.TestMCPRules` |
+| an `effect` tool on a workspace server is refused at load | `config.TestMCPTransportSettings` |
 | changing an argument, the order, a tool's pin or a server's identity changes the candidate hash | `mcp.TestEffectsChangeCandidateHash`, `engine.TestMCPStagedEffectsBindCandidateHash` |
 | an effect whose server or tool name contains a line feed cannot exist | `mcp.TestEffectWithLineFeedCannotExist` |
 | the effects document for any list parses back to that list | `mcp.TestEffectsRoundTrip` |
-| each reviewer's request carries every effect with its arguments and pinned definition | `engine.TestMCPReviewerRequestCarriesEffectsAndApprovalStoresSet` |
+| each reviewer's request carries every effect with its arguments and pinned definition | `engine.TestMCPReviewerRequestCarriesEffectsAndApprovalStoresSet`, `engine.TestMCPEveryReviewerSeesEveryEffect` (two reviewers, two effects) |
 
 ## History
 
@@ -134,20 +139,20 @@ Tests of nested packages (`internal/mcp/local`, `internal/mcp/auth`) are named i
 | a server whose URL changed after approval, a tool re-pinned after approval, a listing that no longer contains the tool, and arguments carrying 16 bytes of a file the turn read with `file_egress = false` each mark the effect `skipped` and send nothing; a later `apply` re-checks a `skipped` stopping effect and sends it when the check now passes | `engine.TestApplyChecksSkipTheEffectAndALaterApplyRechecks` |
 | an engine stopped after `effect_dispatch` is journaled and before the call is sent, and one stopped after it is sent, each recover the effect as `uncertain` and send nothing | `engine.TestApplyCrashAroundTheSendRecoversUncertainAndSendsNothing` |
 | two concurrent `apply` requests dispatch each effect at most once | `engine.TestApplyConcurrentRequestsDispatchEachEffectOnce` |
-| discarding a set after one effect is `done` leaves that effect `done` in the changes reply and in history | `engine.TestDiscardOfAStoppedSetKeepsEffectStates`, `engine.TestHistoryIsV2AndBindsEffectState`, `tui.TestApplyFormDiscardKeepsAppliedPathsVisible` |
+| discarding a set after one effect is `done` leaves that effect `done` in the changes reply and in history | `engine.TestDiscardAfterAnEffectIsDoneKeepsItDoneInTheTurnReplyAndInHistory` (the per-effect states in the turn reply served over the socket, and in the history document of the next turn), `engine.TestDiscardOfAStoppedSetKeepsEffectStates`, `engine.TestHistoryIsV2AndBindsEffectState` |
 | after a `skipped` effect is acknowledged and the next effect succeeds, the acknowledged effect is not selected again, is never sent, and the set is `closed` | `engine.TestApplyAcknowledgedSkippedEffectIsNeverSent` |
 | after a `failed` effect is acknowledged and every later effect succeeds, the set is `closed` and not `applied` | `engine.TestApplyOnAStoppedSetSendsNothingAndContinueAfterNamesTheStoppingEffect`, `engine.TestTurnReplyCarriesEffectSetAndContinueAfterAcknowledges` |
 | an acknowledgement journaled before a crash is in force after recovery | `engine.TestApplyAcknowledgementSurvivesACrashAndIsInForce` |
 | with the first effect `done` and the second `pending` the set is `resumable` and the second is dispatched in the same run | `engine.TestApplyResumableSetSendsTheSecondInTheSameRun` |
 | an engine stopped after the first effect's outcome is journaled and before the second is dispatched, and one stopped after an acknowledgement is journaled and before the next dispatch, each recover a `resumable` set, send nothing in recovery, and on the next `apply` send the next effect once and no completed or acknowledged effect again | `engine.TestApplyCrashBetweenEffectsRecoversResumable` |
-| a set of one effect, and a set whose last effect is being sent, are `in flight` and not final from `effect_dispatch` until the outcome is journaled; the stored canary set exists throughout; a `discard` in that window is refused `busy`; the outcome then recorded gives `applied` or `stopped` | `engine.TestApplyAFinalEffectInFlightIsNotFinalAndRecoversStopped`, `engine.TestApplyIsExclusiveDuringTheEffectPhase`, `journal.TestDeriveEffectSetState` |
+| a set of one effect, and a set whose last effect is being sent, are `in flight` and not final from `effect_dispatch` until the outcome is journaled; the stored canary set exists throughout; a `discard` in that window is refused `busy`; the outcome then recorded gives `applied` or `stopped` | `engine.TestApplyAFinalEffectInFlightIsNotFinalAndRecoversStopped`, `engine.TestApplyTheLastOfTwoEffectsInFlightIsNotFinal`, `engine.TestApplyIsExclusiveDuringTheEffectPhase`, `journal.TestDeriveEffectSetState` |
 | an engine stopped in that window recovers the effect as `uncertain` and the set as `stopped` | `engine.TestApplyAFinalEffectCrashedInFlightRecoversUncertain` |
 | when containment of a local server fails during an apply, the effect in flight is `uncertain`, later effects stay `pending`, there is one stopping effect, and after its acknowledgement a later local effect is `skipped` by the gate and a later remote effect is sent | `engine.TestApplyContainmentUnverifiedStopsAndTheGateSkipsLaterLocalEffects`, `engine.TestApplyListingContainmentUnverifiedClosesTheGate` |
 | `apply` and `continue_after` on an `applied`, a `closed` and a `discarded` set each return the state and dispatch nothing | `engine.TestApplyAndContinueAfterOnAFinalSetDispatchNothing` |
-| with two accounts and an otherwise identical configuration, an effect approved under a login to the first is `skipped` after a login to the second, and after a second login to the first | `engine.TestApplyAfterALoginIsSkippedAndAfterARefreshIsSent`, `mcp.TestServerIdentityAcrossRefreshAndRelogin` |
+| with two accounts and an otherwise identical configuration, an effect approved under a login to the first is `skipped` after a login to the second, and after a second login to the first | `engine.TestServerIdentityDistinguishesTwoAccountsOfOneConfiguration` (the fake authorization server knows no account: each completed login is an independent grant, which to the client is an account of its own), `engine.TestApplyAfterALoginIsSkippedAndAfterARefreshIsSent`, `mcp.TestServerIdentityAcrossRefreshAndRelogin` |
 | a token refresh and a refresh-token rotation leave `server_identity` unchanged and the effect is sent | `engine.TestApplyAfterALoginIsSkippedAndAfterARefreshIsSent`, `mcp.TestServerIdentityAcrossRefreshAndRelogin` |
-| replacing a static credential's value changes its generation and `server_identity` | `secretstore.TestStaticGenerationChangesWithValue`, `mcp.TestPresentServerIdentityStatic`, `mcp.TestStaticCredentialReplacementChangesIdentityWithoutLeaking` |
-| neither the credential value nor its digest appears in any journal row | `mcp.TestStaticCredentialReplacementChangesIdentityWithoutLeaking`, `secretstore.TestNoValueOrDigestLeaks`, `mcp.TestCredentialValueNotFormatted` (journal rows of the listing path: `TestListerScrubsListingError` in `internal/mcp/local`) |
+| replacing a static credential's value changes its generation and `server_identity` | `secretstore.TestStaticGenerationChangesWithValue`, `mcp.TestPresentServerIdentityStatic`, `mcp.TestStaticAuthReplacementChangesIdentityWithoutLeaking`, `mcp.TestEnvSecretReplacementChangesIdentityWithoutLeaking` |
+| neither the credential value nor its digest appears in any journal row | TestAcceptReadCallInAReviewTurnLeavesNoCredential and TestAcceptEffectAppliedStoppedAndContinuedLeavesNoCredential in cmd/syndicd (a configured credential run through a review turn and through an apply, then every table of the journal scanned for the value and for its keyed digest), `mcp.TestStaticAuthReplacementChangesIdentityWithoutLeaking`, `mcp.TestEnvSecretReplacementChangesIdentityWithoutLeaking`, `secretstore.TestNoValueOrDigestLeaks`, `mcp.TestCredentialValueNotFormatted` (journal rows of the listing path: `TestListerScrubsListingError` in `internal/mcp/local`) |
 | an override of a turn with staged effects shows that they were not approved | `tui.TestOverrideOfTurnWithStagedEffectsSaysTheyWereNotApproved`, `engine.TestMCPOverriddenTurnHasEffectSet` |
 | a reply larger than the result bound is stored whole with outcome `done` | `engine.TestApplyStoresALargeReplyWholeAsDone` |
 
@@ -171,7 +176,7 @@ Each clause is proved under each supported backend by the contract suite `intern
 | a second instance on a locked persistent directory is not started | suite subtest locked_state_dir_not_started; `mcp.TestStateLockExclusive`; `mcp.TestInstanceLockExistsBeforeTheStartIsJournaled` |
 | a listing instance receives no call and leaves no state | suite subtest listing_instance_no_call_no_state; `mcp.TestStateListingNeverPersistent`; TestListerEndedInstanceLeavesNoLock in internal/mcp/local |
 | an apply instance is created for an apply under `instance = "turn"`, has no workspace, and ends with the apply | suite subtest apply_instance; `engine.TestApplyKeysTheApplyInstanceByTheStagingAuthorAcrossARosterChange`; TestCancelledCallEndsTurnAndApplyInstances in internal/mcp/local |
-| `instance = "run"` with `workspace = "scratch"` is refused at load | `config.TestMCPRules` |
+| `instance = "run"` with `workspace = "scratch"` is refused at load | `config.TestMCPTransportSettings` |
 | after the author stages a change, the next call to a workspace server is served by a new process whose recorded `overlay_sha256` is the new one | suite subtest overlay_change_restarts; `mcp.TestTurnWorkspaceRestartsOnOverlayChange`; TestCallerScratchOverlayChangeRestartsOnFreshCopy in internal/mcp/local |
 | a cancelled call ends a turn instance and leaves the run instance | suite subtests cancelled_call_ends_turn_instance and cancelled_call_leaves_run_instance; `mcp.TestTurnWorkspaceRestartsAfterCancelledCall`; `engine.TestMCPCallInFlightIsAbandonedWhenTheTurnIsCancelled`; TestCancelledCallEndsTurnAndApplyInstances and TestRunInstanceIsSharedAndSurvivesCancel in internal/mcp/local |
 | a proxied connection is journaled before it opens with server, instance and call | suite subtest proxy_connection_journaled_with_server_instance_call; `execproxy.TestConnectAllowedJournaledBeforeOpen`; `execproxy.TestMCPStoreJournalRecordsInstanceAndCall` |
@@ -187,15 +192,15 @@ Each clause is proved under each supported backend by the contract suite `intern
 
 | Clause | Test |
 |---|---|
-| a plain-HTTP URL whose host is not a loopback literal is refused at load | `config.TestMCPRules` |
+| a plain-HTTP URL whose host is not a loopback literal is refused at load | `config.TestMCPTransportSettings` |
 | a redirect is not followed | TestRedirectNotFollowed in internal/mcp/remote; TestCurrentHTTPFollowsNoRedirectAndRetriesNothing in internal/mcp/client |
 | a configured loopback-literal URL is connected on loopback | TestLoopbackLiteralConnectsOnLoopback in internal/mcp/remote |
 | a configured hostname that resolves to loopback is refused whatever `address_allow` holds | TestNameResolvingToLoopbackRefused in internal/mcp/remote |
 | a private address is refused without a matching `address_allow` range | TestPrivateNeedsAddressAllow in internal/mcp/remote |
-| an `address_allow` range outside the private ranges is refused at load | `config.TestMCPRules` |
+| an `address_allow` range outside the private ranges is refused at load | `config.TestMCPTransportSettings` |
 | link-local is refused whatever the settings hold | TestLinkLocalRefusedWhateverSettings in internal/mcp/remote |
 | the credential is sent to the configured server and to no other | `mcp.TestCredentialSentToConfiguredServerOnly`; TestCredentialSentToConfiguredOriginOnly in internal/mcp/remote |
-| the credential appears in no journal row, event, transcript item or model request | `mcp.TestScrubListCoversCredentialsAndEnv`, `mcp.TestCredentialValueNotFormatted`, `mcp.TestHeaderSetBareTokenScrubbed`, `mcp.TestStaticCredentialReplacementChangesIdentityWithoutLeaking` |
+| the credential appears in no journal row, event, transcript item or model request | TestAcceptReadCallInAReviewTurnLeavesNoCredential and TestAcceptEffectAppliedStoppedAndContinuedLeavesNoCredential in cmd/syndicd (the journal rows, the events and every request any participant's adapter received are scanned for the credential); `mcp.TestScrubListCoversCredentialsAndEnv`, `mcp.TestCredentialValueNotFormatted`, `mcp.TestHeaderSetBareTokenScrubbed`, `mcp.TestEnvSecretReplacementChangesIdentityWithoutLeaking` |
 
 ## Authorization, against the fake authorization server
 
@@ -233,7 +238,7 @@ Tests of nested packages (`internal/mcp/auth`, `cmd/syndic`) are named in prose,
 | a result of a server with `file_egress = true` enters the canary, and a preset granting its tool is treated as granting `read` | `engine.TestMCPTaintFileEgressResultEntersTheCanary`, `engine.TestMCPTaintFileEgressGrantTaintsTheTurn`, `config.TestMCPGrantOfFileHoldingServerIsRead`, `config.TestMCPFileHoldingByConfiguration` |
 | after a call under `workspace = "scratch"` or `file_egress = true`, removing that setting leaves the server file-holding, under a new roster name as well, across an engine restart, and in a conversation with another workspace, and its results still enter the canary and its presets still need eligible endpoints | `engine.TestMCPTaintMarkSurvivesRemovalAndRestart`, `config.TestMCPMarksSurviveConfigurationChange` |
 | a local server with `file_egress = true` and persistent state, then given another command and `file_egress = false`, opens the same directory and is file-holding by the directory's mark, and a preset granting its tool still needs eligible endpoints | `engine.TestMCPTaintDirectoryMarkSurvivesAnotherCommand`, `config.TestMCPDirectoryMarkFollowsThePersistentDirectory` |
-| an engine stopped after a mark is journaled and before the server process starts or the call is sent recovers with the mark and nothing sent | `engine.TestMCPTaintStopAfterMarkRecoversMark` |
+| an engine stopped after a mark is journaled and before the server process starts or the call is sent recovers with the mark and nothing sent | `engine.TestMCPTaintStopAfterMarkRecoversMark` (before the process starts), `engine.TestMCPTaintStopAfterEgressMarkBeforeSendRecoversMark` (a `file_egress` call, before it is journaled or sent) |
 | in no run is a workspace copy opened to a server or a file-bearing call sent before its mark is in the journal | `engine.TestMCPTaintMarksPrecedeTheFirstCall`, `engine.TestMCPTaintWorkspaceStartMarks`, `mcp.TestInstancesBeforeStartMarksWorkspaceStarts` |
 | a listing marks nothing | `engine.TestMCPTaintListingMarksNothing`, `engine.TestMCPTaintLookupServerMarksNothing` |
 | a server process started with a workspace copy and a persistent directory has both marks in the journal before it starts, and a later server on that directory without the workspace is file-holding | `engine.TestMCPTaintWorkspaceStartMarksBothBeforeTheProcess`, `engine.TestMCPTaintDirectoryMarkSurvivesAnotherCommand` |
@@ -244,4 +249,3 @@ Tests of nested packages (`internal/mcp/auth`, `cmd/syndic`) are named in prose,
 | when one directory cannot be deleted, and when the command is stopped after the first record and before the second, every mark is still in force at the next engine start, and a second run completes | TestClearProvenanceFailedDeletionKeepsMarksAndRerunCompletes and TestClearProvenanceStoppedAfterFirstRecordLeavesMarks in cmd/syndic |
 | a preset granting a workspace server's tool with a participant on an endpoint v5's egress rule rejects is refused at load, and a turn under such a preset is file-tainted | `config.TestMCPGrantOfFileHoldingServerIsRead`, `engine.TestMCPTaintMarkIsReadBeforePresetsAreChecked`, `engine.TestMCPTaintFileEgressGrantTaintsTheTurn` |
 | with `tools.allow_web_with_read = false`, a preset granting `read` and a remote MCP tool, a preset granting `read` and a tool of a local server with a network list, and a local server with both the workspace and a network list are each refused at load | `config.TestPresetMCPWebWithRead`, `config.TestMCPWebParticipants`, `config.TestMCPFileHoldingWebWithFile` |
-

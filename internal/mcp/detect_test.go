@@ -88,6 +88,8 @@ func TestDetectHTTPVersionErrors(t *testing.T) {
 		{"404 lists legacy", 404, []string{mcptest.Legacy}, mcp.OutcomeLegacy},
 		{"400 lists neither", 400, []string{"2024-11-05"}, mcp.OutcomeUnoffered},
 		{"400 lists nothing", 400, nil, mcp.OutcomeUnoffered},
+		{"404 lists neither", 404, []string{"2024-11-05"}, mcp.OutcomeUnoffered},
+		{"405 lists legacy", 405, []string{mcptest.Legacy}, mcp.OutcomeLegacy},
 		{"405 lists neither", 405, []string{"2024-11-05"}, mcp.OutcomeUnoffered},
 		{"401 lists legacy", 401, []string{mcptest.Legacy}, mcp.OutcomeUnoffered},
 		{"403 lists legacy", 403, []string{mcptest.Legacy}, mcp.OutcomeUnoffered},
