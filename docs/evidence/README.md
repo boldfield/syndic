@@ -30,3 +30,7 @@ Flags:
 - `--secrets-dir PATH`: directory for file secret references
 - `--context-tokens N`: assumed context length for over-length test
 - `--skip-overlength`: do not run the over-length test
+
+## Other records
+
+`forge-gh-2.102.0.md` is a different kind of record: a redacted log of one run of the `gh` program against a real forge, made by hand. It is not produced by `syndic probe`.
