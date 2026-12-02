@@ -1592,10 +1592,10 @@ func truncateUTF8(s string, max int) string {
 // endpoint refused the forced tool choice and the probe asked again without it.
 const forcedToolChoiceUnsupported = "forced_tool_choice_unsupported"
 
-// probeAutoOutputLimit is the output limit of the unforced tool-call probe; a
-// model that reasons before answering can spend a small limit before it emits
-// the call.
-const probeAutoOutputLimit = 1024
+// probeToolOutputLimit is the output limit of the tool-call probe, forced or
+// not; a model that reasons before answering can spend a small limit before it
+// emits the call.
+const probeToolOutputLimit = 1024
 
 // isForcedToolChoiceRefused reports whether a response says the endpoint
 // refused the forced tool choice: status 400 or 422 whose body names
@@ -1730,7 +1730,8 @@ func (a *Adapter) probeToolCalls(ctx context.Context, baseURL *url.URL, record *
 	}
 
 	// firstCall reports whether a 2xx reply carries a probe_tool call; ok is
-	// false when the reply is not usable. It records any finish reason seen.
+	// false when the reply is not usable, or was cut by the output limit
+	// before any call. It records any finish reason seen.
 	firstCall := func(status int, body []byte) (called, ok bool) {
 		if status < 200 || status >= 300 {
 			return false, false
@@ -1750,12 +1751,16 @@ func (a *Adapter) probeToolCalls(ctx context.Context, baseURL *url.URL, record *
 				return true, true
 			}
 		}
+		// A reply cut by the limit shows only that the limit was spent.
+		if mapFinishReason(choice.FinishReason) == transport.StatusTruncated {
+			return false, false
+		}
 		return false, true
 	}
 
-	// The first request forces the call by name, so a reply without the call
-	// is a definitive no.
-	status, body, err := send("tool_calls", map[string]any{"type": "function", "function": map[string]any{"name": "probe_tool"}}, 50)
+	// The first request forces the call by name, so a complete reply without
+	// the call is a definitive no.
+	status, body, err := send("tool_calls", map[string]any{"type": "function", "function": map[string]any{"name": "probe_tool"}}, probeToolOutputLimit)
 	if err != nil {
 		return err
 	}
@@ -1764,7 +1769,7 @@ func (a *Adapter) probeToolCalls(ctx context.Context, baseURL *url.URL, record *
 		// The endpoint refuses a forced choice; ask once more and let the
 		// model choose. Not calling then shows nothing, so it is unknown.
 		record.ToolRestrictions = append(record.ToolRestrictions, forcedToolChoiceUnsupported)
-		status, body, err = send("tool_calls_auto", "auto", probeAutoOutputLimit)
+		status, body, err = send("tool_calls_auto", "auto", probeToolOutputLimit)
 		if err != nil {
 			return err
 		}
