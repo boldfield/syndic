@@ -1952,7 +1952,7 @@ func (a *App) View() string {
 	// reserved here and filled by the tasks that own them.
 	tabBar := a.tabBar()
 	if a.tab == tabTranscript || a.tab == tabChanges {
-		// The transcript shows where its view stands at the tab bar's right.
+		// The transcript and changes tabs show where their view stands at the tab bar's right.
 		tabBar = withScrollInfo(tabBar, w, tInfo)
 	}
 	output := []string{ansi.Truncate(tabBar, w, "")}
