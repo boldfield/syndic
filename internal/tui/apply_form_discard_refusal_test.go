@@ -59,16 +59,20 @@ func TestApplyFormDiscardSentBeforeTheAppliedStateArrivedShowsTheEnginesRefusalI
 	a, _ := applyRig(t, e)
 	openApply(t, a)
 
-	cmd := a.applyChoice(applyChoiceDiscard)
-	if cmd == nil {
+	send, seq := splitSend(t, a.applyChoice(applyChoiceDiscard), a)
+	if send == nil {
 		t.Fatalf("Discard sent nothing; refusal %q", a.refusal)
 	}
-	msg := cmd()
+	msg := send()
 	if _, di := e.sent(); len(di) != 1 {
 		t.Fatalf("discards sent = %v, want one", di)
 	}
+	landRead(a, "t1", seq, recordOf(a, "applied"))
 	a.Update(msg)
-	if got := flat(strings.Join(a.panel, " ") + " " + a.refusal); !strings.Contains(got, "is applied; nothing to discard") {
+	// "Refusals in words": the sentence comes from the record once it settles,
+	// not from the refusal's detail.
+	landRead(a, "t1", a.readSeq, recordOf(a, "applied"))
+	if got := flat(strings.Join(a.panel, " ") + " " + a.refusal); !strings.Contains(got, "change set cs1 is applied; nothing to discard") {
 		t.Errorf("refusal %q, panel %q lacks the state in words", a.refusal, a.panel)
 	}
 }

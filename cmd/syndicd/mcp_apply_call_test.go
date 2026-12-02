@@ -270,14 +270,17 @@ func TestDaemonApplyStoppedAtItsFirstEffectEndsTheApplyInstance(t *testing.T) {
 func TestDaemonApplyEffectTimeoutEndsTheApplyInstanceAndTheNextStartsAnother(t *testing.T) {
 	srv := effectServer(mcptest.Reply{Delay: time.Hour}, mcptest.TextResult("two"))
 	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
-	h := startLocal(t, srv, deps, effectRoster(localCallRoster(1, "")), stagedAuthor(`{"q":"a"}`, `{"q":"b"}`))
+	// The server's timeout also bounds the listing made at apply, which starts
+	// an instance; it is long enough for that under a loaded test run, and only
+	// the call that never answers reaches it.
+	h := startLocal(t, srv, deps, effectRoster(localCallRoster(5, "")), stagedAuthor(`{"q":"a"}`, `{"q":"b"}`))
 	turn, _ := stageAndApprove(t, h)
 	reply, err := h.Engine.Apply(turn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if reply.EffectsState != journal.EffectSetStopped || reply.Effects[0].State != journal.EffectUncertain {
-		t.Fatalf("apply reply %+v", reply)
+		t.Fatalf("apply reply %+v; first effect %q rule %q", reply, reply.Effects[0].State, reply.Effects[0].Rule)
 	}
 	tr := waitApplyEnded(t, h, b)
 	if len(tr.started) != 1 {

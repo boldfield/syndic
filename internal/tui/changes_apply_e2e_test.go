@@ -86,7 +86,74 @@ func startStagedRig(t *testing.T) *stagedRig {
 		turn = id
 	}
 	h.WaitTurnState(turn, engine.StateApproved)
-	return &stagedRig{d: d, h: h, srv: srv, paths: paths, dir: dir, turn: turn}
+	r := &stagedRig{d: d, h: h, srv: srv, paths: paths, dir: dir, turn: turn}
+	r.quiesce()
+	return r
+}
+
+// quiesce waits until the engine has emitted every event of the staged turn,
+// the TUI has processed them all, and the turn's record is settled. Every
+// change-set event, terminal turn state and late result begins a read that
+// leaves the change set unsettled until it lands, and a command sent meanwhile
+// is refused; after this nothing is in flight to invalidate the record under
+// the test's next command.
+func (r *stagedRig) quiesce() {
+	r.d.t.Helper()
+	stable := 0
+	r.d.until("the staged turn's events to be processed and its record settled", func(string) bool {
+		target, err := r.h.Store.MaxSeq()
+		if err != nil {
+			r.d.t.Fatal(err)
+		}
+		if !r.deliveriesEnded() || r.d.app.state.LastSeq < target || !r.d.app.settled(r.turn) {
+			stable = 0
+			return false
+		}
+		// Twice in a row: once more after a message or an idle pause changed nothing.
+		stable++
+		return stable >= 2
+	})
+}
+
+// deliveriesEnded reports whether every terminal delivery of the staged turn
+// has ended. The turn reads approved while they may still be in flight, and
+// each one ending is an attempt the TUI reads the record for.
+func (r *stagedRig) deliveriesEnded() bool {
+	r.d.t.Helper()
+	recipients := -1
+	for _, ev := range r.h.Events() {
+		if vd, ok := ev.Payload.(*wire.EvVerdictsDelivered); ok && vd.TurnID == r.turn {
+			recipients = len(vd.Recipients)
+		}
+	}
+	attempts, err := r.h.Store.ListAttempts(r.turn)
+	if err != nil {
+		r.d.t.Fatal(err)
+	}
+	ended := 0
+	for _, a := range attempts {
+		if a.Phase != "terminal_delivery" {
+			continue
+		}
+		if a.State == "pending" {
+			return false
+		}
+		ended++
+	}
+	return ended == recipients
+}
+
+// chooseOnForm makes a choice on the open apply form once its change set is
+// settled and the form shows the settled state, so the choice is let through
+// and not refused for a record still being read.
+func chooseOnForm(r *stagedRig, choice string) {
+	r.d.t.Helper()
+	r.d.until("the form to show the settled state", func(v string) bool {
+		return r.d.app.applyForm != nil && r.d.app.settled(r.turn) && strings.Contains(flat(v), "· state appliable")
+	})
+	for _, k := range huhChoiceKeys(choice) {
+		r.d.send(k)
+	}
 }
 
 func attachDriver(t *testing.T, paths lockfile.Paths, dir string) *driver {
@@ -112,9 +179,7 @@ func TestApplyThroughTheFormShowsAppliedOnTheChangesTab(t *testing.T) {
 		return strings.Contains(changesTab(d), "base check: every path is at its base")
 	})
 	openForm(d)
-	for _, k := range huhChoiceKeys(applyChoiceApply) {
-		d.send(k)
-	}
+	chooseOnForm(r, applyChoiceApply)
 	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "state: applied") })
 	v := changesTab(d)
 	for _, want := range []string{"state: applied · 1 of 1 paths applied", "README.md (modify): applied"} {
@@ -132,15 +197,22 @@ func TestApplyThroughTheFormShowsAppliedOnTheChangesTab(t *testing.T) {
 
 // openForm types /apply and waits until the form shows the diff and the base check.
 func openForm(d *driver) {
+	// A command on a record that is still being read is refused, so wait
+	// for the opening read to settle first.
+	d.until("the record to settle", func(string) bool {
+		t := d.app.changesTurn()
+		return t != "" && d.app.settled(t)
+	})
 	d.typeLine("/apply")
 	d.until("the apply form with its diff", func(v string) bool {
 		return d.app.applyForm != nil && strings.Contains(flat(v), "+new readme") && strings.Contains(flat(v), "base check: every")
 	})
 	// The form shows the diff and the check before the App lets an Apply
 	// through; a key sent in between is refused and the select starts again.
-	d.until("the apply to be allowed", func(string) bool {
+	d.until("the apply to be allowed", func(v string) bool {
 		f := d.app.applyForm
-		return f != nil && applyBlock(d.app.state.Turns[f.turn], changesInput{content: d.app.content, check: d.app.baseChecks[f.turn]}) == ""
+		return f != nil && applyBlock(d.app.state.Turns[f.turn], changesInput{content: d.app.content, check: d.app.baseChecks[f.turn]}) == "" &&
+			d.app.settled(f.turn) && strings.Contains(flat(v), "· state appliable")
 	})
 }
 
@@ -182,11 +254,19 @@ func TestApplyFormAfterAnotherClientAppliedSaysSoAndShowsApplied(t *testing.T) {
 	})
 	openForm(d)
 	applyElsewhere(t, r)
+	// The keys go at once, racing the other client's event on purpose. Either
+	// the event's read settles the change set first and the form closes saying
+	// nothing is left to apply, or the discard goes out and is refused in
+	// words, or the choice lands while the event's read is pending, is refused
+	// as being refreshed, and the read then closes the form; each ends in the
+	// addendum's sentence.
 	for _, k := range huhChoiceKeys(applyChoiceDiscard) {
 		d.send(k)
 	}
-	want := "change set " + d.app.state.Turns[r.turn].ChangeSet.ID + " is applied; nothing to discard"
-	d.until("the refusal in words", func(v string) bool { return strings.Contains(flat(v), want) })
+	id := d.app.state.Turns[r.turn].ChangeSet.ID
+	d.until("the refusal in words", func(v string) bool {
+		return strings.Contains(flat(v), "change set "+id+" is applied; nothing to discard") || strings.Contains(flat(v), "change set "+id+" is applied; nothing to apply")
+	})
 	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "state: applied · 1 of 1 paths applied") })
 }
 
@@ -197,9 +277,7 @@ func TestDiscardThroughTheFormShowsDiscardedOnTheChangesTab(t *testing.T) {
 		return strings.Contains(changesTab(d), "base check: every path is at its base")
 	})
 	openForm(d)
-	for _, k := range huhChoiceKeys(applyChoiceDiscard) {
-		d.send(k)
-	}
+	chooseOnForm(r, applyChoiceDiscard)
 	d.until("the tab to read discarded", func(string) bool {
 		v := changesTab(d)
 		return strings.Contains(v, "state: discarded · 0 of 1 paths applied") && strings.Contains(v, "README.md (modify): not applied")
@@ -269,30 +347,7 @@ func TestAttachedDuringStartupTabReadsTheRecoveredApply(t *testing.T) {
 	// The turn's terminal deliveries may still be in flight once it reads
 	// approved. The engine stops only after each has ended, so the restart
 	// recovers the apply and nothing else.
-	settled := func() bool {
-		recipients := -1
-		for _, ev := range r.h.Events() {
-			if vd, ok := ev.Payload.(*wire.EvVerdictsDelivered); ok && vd.TurnID == r.turn {
-				recipients = len(vd.Recipients)
-			}
-		}
-		attempts, err := r.h.Store.ListAttempts(r.turn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ended := 0
-		for _, a := range attempts {
-			if a.Phase != "terminal_delivery" {
-				continue
-			}
-			if a.State == "pending" {
-				return false
-			}
-			ended++
-		}
-		return ended == recipients
-	}
-	for deadline := time.Now().Add(10 * time.Second); !settled(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); !r.deliveriesEnded(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the turn's terminal deliveries never ended")
 		}

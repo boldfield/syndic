@@ -307,7 +307,7 @@ func cmdApply(a *App, _ []string) tea.Cmd { return a.openApplyForm() }
 // cmdDiscard discards the change set of the turn on screen. It writes nothing
 // and keeps every path's outcome.
 func cmdDiscard(a *App, _ []string) tea.Cmd {
-	turn := a.changesTurn()
+	turn := a.commandTurn()
 	ti, ok := a.state.Turns[turn]
 	switch {
 	case !ok || turn == "" || (ti.ChangeSet == nil && len(ti.Effects) == 0):
@@ -315,6 +315,12 @@ func cmdDiscard(a *App, _ []string) tea.Cmd {
 		return nil
 	case a.cl == nil:
 		a.refusal = "engine: not connected"
+		return nil
+	case ti.ChangeSet != nil && !a.settled(turn):
+		a.say(notSettledLine(ti.ChangeSet.ID))
+		return a.touchRecord(turn)
+	case ti.ChangeSet != nil && !discardable(ti):
+		a.say(notAdmittedLine(ti.ChangeSet.ID, ti.ChangeSet.State, true))
 		return nil
 	case !discardable(ti):
 		a.refusal = nothingToDiscard(ti)
