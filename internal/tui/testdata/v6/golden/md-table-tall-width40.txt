@@ -1,0 +1,12 @@
+  [1mxxxx[0m[2m │ [0m[1mxxxx[0m                      [2m │ [0m[1mxxxx[0m
+  [2m─────┼────────────────────────────┼─────[0m
+  xxxx[2m │ [0mxxxx                      [2m │ [0mxxxx
+  [2m─────┼────────────────────────────┼─────[0m
+  xxxx[2m │ [0mxxxxxxxxxxxxxxxxxxxxxxxxxx[2m │ [0mxxxx
+      [2m │ [0mxxxxxxxxxxxxxxxxxxxxxxxxxx[2m │ [0m
+      [2m │ [0mxxxxxxxxxxxxxxxxxxxxxxxxxx[2m │ [0m
+      [2m │ [0mxxxxxxxxxxxxxxxxxxxxxxxxxx[2m │ [0m
+  [2m─────┼────────────────────────────┼─────[0m
+  xxxx[2m │ [0mxxxx                      [2m │ [0mxxxx
+  [2m─────┼────────────────────────────┼─────[0m
+  xxxx[2m │ [0mxxxx                      [2m │ [0mxxxx

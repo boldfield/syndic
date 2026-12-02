@@ -172,6 +172,7 @@ var mdLineCases = []struct {
 			"  \x1b[1mName\x1b[0m                    \x1b[2m │ \x1b[0m\x1b[1mQty\x1b[0m\x1b[2m │ \x1b[0m\x1b[1mPrice\x1b[0m",
 			"  \x1b[2m─────────────────────────┼─────┼──────\x1b[0m",
 			"  a                       \x1b[2m │ \x1b[0m 1 \x1b[2m │ \x1b[0m  2.5",
+			"  \x1b[2m─────────────────────────┼─────┼──────\x1b[0m",
 			"  a name long enough to wr\x1b[2m │ \x1b[0m 4 \x1b[2m │ \x1b[0m    1",
 			"  ap inside its column    \x1b[2m │ \x1b[0m   \x1b[2m │ \x1b[0m     ",
 		}},

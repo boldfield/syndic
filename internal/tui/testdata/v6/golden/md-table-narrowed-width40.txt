@@ -1,9 +1,11 @@
   [1mName[0m                    [2m │ [0m[1mQty[0m[2m │ [0m[1mPrice[0m
   [2m─────────────────────────┼─────┼──────[0m
   a                       [2m │ [0m 1 [2m │ [0m  2.5
+  [2m─────────────────────────┼─────┼──────[0m
   a name long enough to wr[2m │ [0m22 [2m │ [0m   10
   ap inside its column at [2m │ [0m   [2m │ [0m
   both widths of the termi[2m │ [0m   [2m │ [0m
   nal, which is why it is [2m │ [0m   [2m │ [0m
   so very long            [2m │ [0m   [2m │ [0m
+  [2m─────────────────────────┼─────┼──────[0m
   ccc                     [2m │ [0m 3 [2m │ [0m  100
