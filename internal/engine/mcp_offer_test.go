@@ -209,6 +209,7 @@ func TestMCPPinFileChangedDuringTurnDoesNotChangeTheTurn(t *testing.T) {
 		return mcpFakeList(client2026, alpha)(ctx, s, c, o)
 	}
 	listAfterSubmit := false
+	rewritten := false
 	var mu sync.Mutex
 	wrapped := func(ctx context.Context, s string, c config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
 		mu.Lock()
@@ -219,6 +220,7 @@ func TestMCPPinFileChangedDuringTurnDoesNotChangeTheTurn(t *testing.T) {
 			if err := os.WriteFile(path, []byte(`{"servers":{}}`), 0o600); err != nil {
 				t.Error(err)
 			}
+			rewritten = true
 		}
 		return list(ctx, s, c, o)
 	}
@@ -230,6 +232,12 @@ func TestMCPPinFileChangedDuringTurnDoesNotChangeTheTurn(t *testing.T) {
 	mu.Unlock()
 	turn := mcpSubmit(t, h, "s1")
 	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	mu.Lock()
+	didRewrite := rewritten
+	mu.Unlock()
+	if _, onDisk, err := mcp.Load(filepath.Join(filepath.Dir(rosterPath), mcp.PinFileName)); !didRewrite || err != nil || onDisk == hash {
+		t.Fatalf("the pin file was not changed during the turn: rewritten %v, hash on disk %q (%v), at submit %q", didRewrite, onDisk, err, hash)
+	}
 	if reqs := requestsOf(h, "author"); len(reqs) != 1 || len(reqs[0].Tools) != 1 || reqs[0].Tools[0].Function.Name != "mcp_0_alpha" {
 		t.Fatalf("the changed pin file changed the turn: %+v", reqs)
 	}

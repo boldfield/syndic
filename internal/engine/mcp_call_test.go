@@ -135,6 +135,9 @@ type mcpCallHarness struct {
 	marks func(tx *journal.Tx) error
 	// stateKey is MCPOptions.StateKey.
 	stateKey func(req engine.MCPCallRequest) string
+	// open is MCPOptions.Open, which runs after a file-holding call's mark
+	// is journaled and before the call is.
+	open func(ctx context.Context, req engine.MCPCallRequest) (engine.MCPServing, error)
 	// pin names the servers whose tools are pinned; nil pins docs.
 	pin []string
 	// prev, when set, is crashed and the engine started on its journal, as
@@ -186,6 +189,7 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 		Scrub:    c.scrub,
 		EndTurn:  c.endTurn,
 		StateKey: c.stateKey,
+		Open:     c.open,
 	}
 	if !c.noPreflight {
 		opts.Preflight = func(context.Context, engine.MCPCallRequest) error {

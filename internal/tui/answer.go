@@ -113,15 +113,15 @@ func noSuchContent(item ContentItem) bool {
 // shownAnswer renders answer text with optional Markdown rendering and returns,
 // for each of its rows, the spaces the word rule left undrawn at the row's end.
 // It respects rawMode to disable Markdown, and plainMode to disable it in plain terminals.
-func shownAnswer(raw string, width int, in answerInput) (string, []int) {
-	rows, undrawn := renderAnswerRows(raw, width, in.rawMode, in.plainMode)
+func shownAnswer(raw string, width int, in answerInput) (string, []int, []rowFact) {
+	rows, undrawn, facts := renderAnswerRowFacts(raw, width, in.rawMode, in.plainMode)
 	out := strings.Join(rows, "\n")
 	if width <= 0 {
 		// Unwrapped text still gets the content indent, so no answer line
 		// starts in column 0.
 		out = contentPrefix + strings.ReplaceAll(out, "\n", "\n"+contentPrefix)
 	}
-	return out, undrawn
+	return out, undrawn, facts
 }
 
 // Outcome marks, one per kind of outcome line (v6 section 1, Chat lines).
@@ -199,6 +199,9 @@ type chatItem struct {
 	// undrawn, when set, is for each row of the item's lines the spaces the word
 	// rule left undrawn at its end; they belong to that row's positions.
 	undrawn []int
+	// facts, when set, is for each row of the item's lines whether it is a rule row
+	// between table body rows and the source line it is first drawn from.
+	facts []rowFact
 }
 
 // answerItems is renderAnswer by item.
@@ -217,8 +220,8 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		}
 	}
 	addAnswer := func(raw string) {
-		out, undrawn := shownAnswer(raw, in.width, in)
-		items = append(items, chatItem{id: "answer", lines: []string{out}, undrawn: undrawn})
+		out, undrawn, facts := shownAnswer(raw, in.width, in)
+		items = append(items, chatItem{id: "answer", lines: []string{out}, undrawn: undrawn, facts: facts})
 	}
 	candidate := func() {
 		if refs := answerRefs(s, turnID, in); len(refs) > 0 {

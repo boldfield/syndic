@@ -555,7 +555,7 @@ func (v *transcriptView) place() {
 func (v *transcriptView) SetRows(rows []followtest.Row) {
 	v.rows = v.rows[:0:0]
 	for _, r := range rows {
-		v.rows = append(v.rows, FollowRow{r.Item, r.Char, r.End})
+		v.rows = append(v.rows, FollowRow{Item: r.Item, Char: r.Char, End: r.End})
 	}
 	v.place()
 }

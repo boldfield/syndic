@@ -274,6 +274,17 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 			id := id + "/" + name
 			char := 0
 			for r, l := range strings.Split(strings.Join(it.lines, "\n"), "\n") {
+				var fact rowFact
+				if r < len(it.facts) {
+					fact = it.facts[r]
+				}
+				if fact.rule {
+					// A rule row between body rows holds no character of the answer: it
+					// begins and ends where the row after it begins.
+					lines = append(lines, l)
+					rows = append(rows, FollowRow{Item: id, Char: char, End: char, Rule: true})
+					continue
+				}
 				n := rowChars(l)
 				if n == 0 {
 					// A wrap never makes an empty row, so an empty row is a line break of
@@ -288,7 +299,7 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 					n += it.undrawn[r]
 				}
 				lines = append(lines, l)
-				rows = append(rows, FollowRow{Item: id, Char: char, End: char + n})
+				rows = append(rows, FollowRow{Item: id, Char: char, End: char + n, Line: fact.line})
 				char += n
 			}
 		}

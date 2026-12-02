@@ -18,7 +18,7 @@ func (v *followView) layout() (int, bool, int) { return v.f.Layout(v.rows, v.hei
 func (v *followView) SetRows(rows []followtest.Row) {
 	v.rows = v.rows[:0:0]
 	for _, r := range rows {
-		v.rows = append(v.rows, FollowRow{r.Item, r.Char, r.End})
+		v.rows = append(v.rows, FollowRow{Item: r.Item, Char: r.Char, End: r.End})
 	}
 	v.layout()
 }
@@ -53,7 +53,7 @@ func TestFollowCases(t *testing.T) {
 func followRows(items ...[]followtest.Row) []FollowRow {
 	var rows []FollowRow
 	for _, r := range followtest.Join(items...) {
-		rows = append(rows, FollowRow{r.Item, r.Char, r.End})
+		rows = append(rows, FollowRow{Item: r.Item, Char: r.Char, End: r.End})
 	}
 	return rows
 }
