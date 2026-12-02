@@ -234,6 +234,10 @@ type State struct {
 	// evidence pages report them. ResultCall maps a result id to its call.
 	ToolCalls  map[string]ToolCallInfo
 	ResultCall map[string]string
+
+	// ProviderNames are the names each participant was offered MCP tools
+	// under, by participant, one mapping per turn in the order they came.
+	ProviderNames map[string][]providerMapping
 }
 
 // withTurnConversation records that the turn belongs to the conversation,
@@ -618,6 +622,9 @@ func apply(s State, f wire.Frame) State {
 		wire.EventKindExecAbandoned, wire.EventKindExecContainmentUnverified,
 		wire.EventKindMCPCall, wire.EventKindMCPResult, wire.EventKindMCPError, wire.EventKindMCPAbandoned:
 		s = applyEvidence(s, "", f.Seq, f.Kind, f.Body)
+
+	case eventKindMCPProviderNames:
+		s = withProviderNames(s, f.Seq, f.Body)
 
 	case wire.EventKindProposalsDispatched, wire.EventKindCritiquesDispatched, wire.EventKindIntegrationDispatched:
 		s = setDeliberatePhase(s, f.Body, map[string]string{

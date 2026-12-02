@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -78,11 +79,102 @@ func safeProviderTool(tool string) string {
 	return string(safe)
 }
 
+// eventKindMCPProviderNames is the event the engine journals when a turn
+// starts, once per participant offered MCP tools: the provider name each tool
+// is offered under, with its server and tool (internal/journal/mcp.go). It is
+// not among the wire's event kinds, but the stream carries it.
+const eventKindMCPProviderNames = "mcp_provider_names"
+
+// mcpTool is one MCP tool: its server and its name there.
+type mcpTool struct{ Server, Tool string }
+
+// providerMapping is one participant's provider names for one turn, with the
+// sequence number of the event that recorded it.
+type providerMapping struct {
+	Seq   int64
+	Names map[string]mcpTool
+}
+
+// withProviderNames folds an mcp_provider_names event into the state.
+func withProviderNames(s State, seq int64, body json.RawMessage) State {
+	var b struct {
+		Participant string `json:"participant"`
+		Names       []struct {
+			Name   string `json:"name"`
+			Server string `json:"server"`
+			Tool   string `json:"tool"`
+		} `json:"names"`
+	}
+	if json.Unmarshal(body, &b) != nil || b.Participant == "" {
+		return s
+	}
+	m := providerMapping{Seq: seq, Names: make(map[string]mcpTool, len(b.Names))}
+	for _, n := range b.Names {
+		m.Names[n.Name] = mcpTool{Server: n.Server, Tool: n.Tool}
+	}
+	all := copyMap(s.ProviderNames)
+	all[b.Participant] = append(append([]providerMapping(nil), all[b.Participant]...), m)
+	s.ProviderNames = all
+	return s
+}
+
+// providerMappingFor is the mapping a participant's call was made under: the
+// last one recorded before it. The engine records a turn's mapping before the
+// turn dispatches anything and runs one turn at a time, so that is the call's
+// turn's. ok is false when none was seen.
+func providerMappingFor(s State, participant string, seq int64) (map[string]mcpTool, bool) {
+	var found map[string]mcpTool
+	for _, m := range s.ProviderNames[participant] {
+		if m.Seq < seq {
+			found = m.Names
+		}
+	}
+	return found, found != nil
+}
+
+// toolClass is the class the participants reply gives a server's tool, or ""
+// when it does not give one.
+func toolClass(s State, server, tool string) string {
+	if s.Status == nil {
+		return ""
+	}
+	for _, m := range s.Status.MCPServers {
+		if m.Name == server {
+			return m.Classes[tool]
+		}
+	}
+	return ""
+}
+
+// providerCallTool is the server.tool an author's call under a provider name
+// stands for, and its class. The engine's recorded mapping places the name
+// exactly; without it the provider name keeps only a safe, bounded form of the
+// tool, so its suffix is matched against the participants reply. ok is false
+// when the name is not a provider name, or the mapping does not hold it.
+func providerCallTool(s State, c ToolCallInfo) (name, class string, ok bool) {
+	suffix, ok := providerToolSuffix(c.Name)
+	if !ok {
+		return "", "", false
+	}
+	who := c.Participant
+	if who == "" {
+		who = s.Attempts[c.AttemptID].Participant
+	}
+	if names, ok := providerMappingFor(s, who, c.Seq); ok {
+		t, ok := names[c.Name]
+		if !ok {
+			return "", "", false
+		}
+		return t.Server + "." + t.Tool, toolClass(s, t.Server, t.Tool), true
+	}
+	name, class = providerTool(s, suffix)
+	return name, class, true
+}
+
 // providerTool is the server.tool a provider-name suffix stands for, and its
-// class. The provider name keeps only a safe, bounded form of the tool, so it is
-// matched against the participants reply: class is "effect" or "read" when
-// every tool the suffix can stand for has that class, and "" when the reply
-// cannot place it. name is server.tool when one tool matches, the suffix
+// class, matched against the participants reply: class is "effect" or "read"
+// when every tool the suffix can stand for has that class, and "" when the
+// reply cannot place it. name is server.tool when one tool matches, the suffix
 // otherwise.
 func providerTool(s State, suffix string) (name, class string) {
 	if s.Status == nil {
@@ -134,8 +226,9 @@ func stagedAs(c ToolCallInfo) string {
 // engine creates the effect set only when the turn ends, so until then these
 // calls are what shows staging. A call to an effect tool is "staged e1
 // server.tool", with the id the engine answered or, until that answer is
-// loaded, the next in order: the engine numbers only successful stagings. A
-// call to a read tool, or a staging the author later removed with
+// loaded, the next in order: the engine numbers only successful stagings. The
+// call is placed through the provider names the engine recorded for the turn.
+// A call to a read tool, or a staging the author later removed with
 // unstage_effect, maps to "" and is not shown: a read call's mcp_call line
 // shows it. A call the participants reply cannot place is left out of the map
 // and keeps its ordinary tool line, unless the engine's answer shows it staged.
@@ -150,11 +243,13 @@ func providerCallLines(s State, turnID string) map[string]string {
 	out := map[string]string{}
 	n := 0
 	for _, c := range calls {
-		suffix, ok := providerToolSuffix(c.Name)
-		if !ok || c.Class == "mcp" || c.Status != journal.ToolCallExecuted || roleOf(s, c) != "author" {
+		if c.Class == "mcp" || c.Status != journal.ToolCallExecuted || roleOf(s, c) != "author" {
 			continue
 		}
-		name, class := providerTool(s, suffix)
+		name, class, ok := providerCallTool(s, c)
+		if !ok {
+			continue
+		}
 		label := stagedAs(c)
 		switch {
 		case class == "read":

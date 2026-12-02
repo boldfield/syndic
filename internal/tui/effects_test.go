@@ -251,6 +251,61 @@ func TestProviderCallWithoutParticipantsReplyKeepsItsToolLineUnlessStaged(t *tes
 	}
 }
 
+// TestStagedEffectsAreNamedThroughTheRecordedProviderNames has two servers that
+// share tool names, so a provider name's suffix cannot place a call; the events
+// are the ones the stream carries, starting with the turn's provider names.
+func TestStagedEffectsAreNamedThroughTheRecordedProviderNames(t *testing.T) {
+	a := progressRig(t)
+	a.state.Status.MCPServers = []wire.MCPServerStatus{
+		{Name: "github", Transport: "http", URL: "https://github.example/mcp", Classes: map[string]string{"create_issue": "effect", "search": "read"}},
+		{Name: "jira", Transport: "http", URL: "https://jira.example/mcp", Classes: map[string]string{"create_issue": "effect", "search": "effect"}},
+	}
+	ev := func(s State, seq int64, kind string, body map[string]any) State {
+		return apply(s, wire.Frame{Type: "event", Seq: seq, Kind: kind, Body: evBody(body)})
+	}
+	call := func(s State, seq int64, id, name string) State {
+		s = ev(s, seq, wire.EventKindToolCallAccepted, map[string]any{
+			"call_id": id, "attempt_id": "at1", "participant": "alice", "name": name, "class": "none"})
+		return ev(s, seq+1, wire.EventKindToolResult, map[string]any{
+			"call_id": id, "result_id": "r" + id, "status": "executed", "byte_len": 9})
+	}
+	s := ev(a.state, 1, eventKindMCPProviderNames, map[string]any{"participant": "alice", "names": []map[string]any{
+		{"index": 0, "name": "mcp_0_create_issue", "server": "github", "tool": "create_issue"},
+		{"index": 1, "name": "mcp_1_search", "server": "github", "tool": "search"},
+		{"index": 2, "name": "mcp_2_create_issue", "server": "jira", "tool": "create_issue"},
+		{"index": 3, "name": "mcp_3_search", "server": "jira", "tool": "search"},
+	}})
+	s = call(s, 2, "tc1", "mcp_0_create_issue")
+	// A read call: its tool call, and the MCP call under an id of its own.
+	s = ev(s, 4, wire.EventKindToolCallAccepted, map[string]any{
+		"call_id": "tc2", "attempt_id": "at1", "participant": "alice", "name": "mcp_1_search", "class": "none"})
+	s = ev(s, 5, wire.EventKindMCPCall, map[string]any{
+		"call_id": "m1", "attempt_id": "at1", "participant": "alice", "server": "github", "tool": "search", "referee_decision": "allow"})
+	s = ev(s, 6, wire.EventKindMCPResult, map[string]any{"call_id": "m1", "state": "result", "byte_len": 9})
+	s = ev(s, 7, wire.EventKindToolResult, map[string]any{"call_id": "tc2", "result_id": "rtc2", "status": "executed", "byte_len": 9})
+	s = call(s, 8, "tc3", "mcp_3_search")
+	s = call(s, 10, "tc4", "mcp_2_create_issue")
+	a.state = s
+	got := strings.Join(toolProgressLines(s, "t1", 0), "\n")
+	order := []string{"staged e1 github.create_issue", "github.search ok · referee: allow", "staged e2 jira.search", "staged e3 jira.create_issue"}
+	at := -1
+	for _, want := range order {
+		i := strings.Index(got, want)
+		if i < 0 || i < at {
+			t.Errorf("progress lacks %q in order:\n%s", want, got)
+		}
+		at = i
+	}
+	for _, bad := range []string{"staged e4", "mcp_", "staged e1 create_issue"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("progress shows %q:\n%s", bad, got)
+		}
+	}
+	if v := flat(a.View()); !strings.Contains(v, "staged e2 jira.search") || !strings.Contains(v, "staged e3 jira.create_issue") {
+		t.Errorf("view lacks the staged lines:\n%s", v)
+	}
+}
+
 func TestOverrideOfTurnWithStagedEffectsSaysTheyWereNotApproved(t *testing.T) {
 	a := effectRig(t, &applyEngine{}, "appliable")
 	ti := a.state.Turns["t1"]
