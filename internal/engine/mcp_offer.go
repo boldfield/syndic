@@ -564,6 +564,7 @@ func buildMCPTurn(roster *config.Roster, snap *mcp.Snapshot, pinHash string, pin
 			// A name configuration allows always maps; this is unreachable
 			// for a validated roster, and the participant is offered none.
 			log.Printf("engine: mcp provider names for %s: %v", id, err)
+			t.namesUnrecorded[id] = true
 		}
 	}
 	return t

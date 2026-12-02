@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -203,6 +205,18 @@ func TestAuthorToolOffersWebWithoutProviderOrWithBothFailing(t *testing.T) {
 	f.e.roster.Tools.Web.Search = nil
 	f.e.adapters = nil
 	checkWithheld(t, f.offers(t), map[string]string{"web_fetch": "referee_no_adapter", "web_search": "referee_no_adapter"})
+
+	for reason, mutate := range map[string]func(r *manifest.Referee){
+		"referee_unprobed":       func(r *manifest.Referee) { r.Usable = false },
+		"referee_budget_unknown": func(r *manifest.Referee) { r.ContextBound = nil },
+	} {
+		f = newOfferFixture("web")
+		f.e.roster.Tools.Web.Search = nil
+		r := f.e.built.Referees["ep"]
+		mutate(&r)
+		f.e.built.Referees["ep"] = r
+		checkWithheld(t, f.offers(t), map[string]string{"web_fetch": reason, "web_search": reason})
+	}
 }
 
 func TestAuthorToolOffersSearchReasons(t *testing.T) {
@@ -257,6 +271,18 @@ func TestAuthorToolOffersBashReasons(t *testing.T) {
 		r.Usable = false
 		f.e.built.Referees["ep"] = r
 		bash(t, f, "referee_unprobed")
+	})
+	t.Run("referee budget unknown", func(t *testing.T) {
+		f := newOfferFixture("exec")
+		r := f.e.built.Referees["ep"]
+		r.ContextBound = nil
+		f.e.built.Referees["ep"] = r
+		bash(t, f, "referee_budget_unknown")
+	})
+	t.Run("referee no adapter", func(t *testing.T) {
+		f := newOfferFixture("exec")
+		f.e.adapters = nil
+		bash(t, f, "referee_no_adapter")
 	})
 	t.Run("referee without tool calls", func(t *testing.T) {
 		f := newOfferFixture("exec")
@@ -397,6 +423,69 @@ func TestAuthorToolOffersNamesUnrecorded(t *testing.T) {
 	if len(got.Offered) != 0 {
 		t.Fatalf("offered = %v, want none", got.Offered)
 	}
+}
+
+// pinnedListing is a listing of one tool of server, with the pin snapshot that
+// holds it, so the tool is offered by buildMCPTurn.
+func pinnedListing(t *testing.T, e *Engine, server, tool string) (*mcp.Snapshot, map[string]mcpListResult) {
+	t.Helper()
+	raw := `{"name":"` + tool + `","inputSchema":{"type":"object"}}`
+	def, err := mcp.BuildDefinition([]byte(raw), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, _, err := mcp.Load(filepath.Join(t.TempDir(), mcp.PinFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap, err = snap.Set(server, def); err != nil {
+		t.Fatal(err)
+	}
+	l, err := mcp.ListTools(func(string) (json.RawMessage, error) {
+		return json.RawMessage(`{"tools":[` + raw + `]}`), nil
+	}, mcpListOptions(e.roster))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap, map[string]mcpListResult{server: {listed: MCPListed{Listing: l}}}
+}
+
+func TestAuthorToolOffersNamesUnrecordedWhenTheRecordingTransactionFails(t *testing.T) {
+	f := newOfferFixture("mcp:remote/c")
+	snap, results := pinnedListing(t, f.e, "remote", "c")
+	f.e.mcp = MCPOptions{List: func(context.Context, string, config.MCPServer, mcp.ListOptions) (MCPListed, error) {
+		return results["remote"].listed, nil
+	}}
+	f.t.mcpPins = snap
+	f.e.closed = true // the journal transaction refuses
+	f.e.prepareMCPTurn(f.t)
+	if !f.t.mcp.namesUnrecorded["author"] {
+		t.Fatal("prepareMCPTurn did not keep that the author's names are unrecorded")
+	}
+	got := f.offers(t)
+	checkWithheld(t, got, map[string]string{"remote/c": "names_unrecorded"})
+	if len(got.Offered) != 0 {
+		t.Fatalf("offered = %v, want none", got.Offered)
+	}
+}
+
+func TestAuthorToolOffersNamesUnrecordedWhenTheMappingFails(t *testing.T) {
+	f := newOfferFixture("mcp:remote/c")
+	snap, results := pinnedListing(t, f.e, "remote", "c")
+	refs := mcpGrantsOf(f.e.roster, [][]string{f.t.eff.Preset.Tools})
+	mt := buildMCPTurn(f.e.roster, snap, "", nil, results, refs, map[string][]config.MCPToolRef{"author": append(refs, refs...)}) // a tool listed twice cannot be mapped
+	if !mt.namesUnrecorded["author"] {
+		t.Fatal("buildMCPTurn did not keep that the author's names are unrecorded")
+	}
+	f.t.mcp = mt
+	checkWithheld(t, f.offers(t), map[string]string{"remote/c": "names_unrecorded"})
+}
+
+func TestAuthorToolOffersDeliberateAuthorIsTheIntegrator(t *testing.T) {
+	f := newOfferFixture("web", "read")
+	f.t.eff.Preset = config.Preset{Mode: config.ModeDeliberate, Integrator: "author", Author: "other", Tools: []string{"web"}}
+	f.e.adapters = nil
+	checkWithheld(t, f.offers(t), map[string]string{"web_fetch": "referee_no_adapter", "web_search": "referee_no_adapter"})
 }
 
 func TestAuthorToolOffersGrantedButUnaccountedIsAnError(t *testing.T) {
