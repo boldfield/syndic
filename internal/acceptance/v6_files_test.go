@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -151,5 +152,65 @@ func TestV6Files_ReportsTruncation(t *testing.T) {
 	small := v6aWorkspace(t, map[string]string{"one.txt": "1"})
 	if p := v6fList(t, h, engine.FilesRequest{Workspace: small}); p.Truncated {
 		t.Fatalf("small tree reported truncated")
+	}
+}
+
+func init() {
+	cover(v6FilesPara, "files reads no file content and records no snapshot observation: a listing leaves every journal table the attachment submit writes unchanged, lists a file that cannot be read, and reports the size of the file as it is on disk", "TestV6Files_ReadsNoContentRecordsNoObservation")
+}
+
+// A listing is names and sizes. It lists a file whose mode forbids reading (a
+// listing that opened it for reading would fail on it when not run as root),
+// reports sizes from the directory, not from content, and writes nothing to the
+// journal: not an observation, a stored content blob, an event or a turn.
+func TestV6Files_ReadsNoContentRecordsNoObservation(t *testing.T) {
+	t.Parallel()
+	h := v6fHarness(t)
+	dir := v6aWorkspace(t, map[string]string{"open.txt": "alpha\n", "sealed.txt": "sealed text\n"})
+	if err := os.Chmod(filepath.Join(dir, "sealed.txt"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "sealed.txt"), 0o600) })
+	big := filepath.Join(dir, "sparse.bin")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(1 << 30); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	before := v6aCounts(t, h)
+	page := v6fList(t, h, engine.FilesRequest{Workspace: dir})
+	sizes := map[string]int64{}
+	for _, e := range page.Entries {
+		sizes[e.Path] = e.Size
+	}
+	want := map[string]int64{"open.txt": int64(len("alpha\n")), "sealed.txt": int64(len("sealed text\n")), "sparse.bin": 1 << 30}
+	if !reflect.DeepEqual(sizes, want) {
+		t.Fatalf("listed sizes = %v, want %v", sizes, want)
+	}
+	v6aWantCounts(t, h, before, "files")
+
+	// An attached turn's observation of a path is untouched by a listing that
+	// runs after the live file changed.
+	r, err := h.Engine.Submit(v6aReq("s1", "solo", dir, nil, "open.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6aWaitEnd(t, h, r.TurnID)
+	obs, err := h.Store.Observations(r.TurnID)
+	if err != nil || len(obs) != 1 {
+		t.Fatalf("observations = %+v, %v; want the one attachment base", obs, err)
+	}
+	snapWrite(t, dir, "open.txt", "changed\n")
+	counts := v6aCounts(t, h)
+	v6fList(t, h, engine.FilesRequest{Workspace: dir})
+	v6aWantCounts(t, h, counts, "files after an attachment turn")
+	if again, err := h.Store.Observations(r.TurnID); err != nil || !reflect.DeepEqual(again, obs) {
+		t.Fatalf("observations after files = %+v, %v; before %+v", again, err, obs)
 	}
 }
