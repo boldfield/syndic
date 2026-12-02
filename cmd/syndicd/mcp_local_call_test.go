@@ -335,7 +335,10 @@ func TestDaemonLocalCallOutlivingItsBoundIsCancelled(t *testing.T) {
 		Calls: map[string][]mcptest.Reply{"alpha": {{Delay: time.Hour}}},
 	})
 	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
-	h := startLocal(t, srv, deps, localCallRoster(1, ""), authorCallsAlpha(`{"q":"a"}`))
+	// The server's timeout also bounds the open of the turn's instance before
+	// the call is sent; it is long enough for that under a loaded test run, so
+	// only the call that never answers reaches it and the result is a timeout.
+	h := startLocal(t, srv, deps, localCallRoster(5, ""), authorCallsAlpha(`{"q":"a"}`))
 	turn := submitPreset(t, h, "mcpsolo")
 	waitTerminal(t, h, turn)
 	rows := journaledMCPCalls(t, h, turn)
@@ -401,7 +404,8 @@ func TestDaemonLocalCancelledCallEndsTheTurnInstance(t *testing.T) {
 		Calls: map[string][]mcptest.Reply{"alpha": {{Delay: time.Hour}, mcptest.TextResult("two")}},
 	})
 	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
-	h := startLocal(t, srv, deps, localCallRoster(1, ""), map[string][]fake.Step{
+	// As above: the bound must outlast the open of each instance under load.
+	h := startLocal(t, srv, deps, localCallRoster(5, ""), map[string][]fake.Step{
 		"author": {
 			callStep(toolCall("c1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(),
 			callStep(toolCall("c2", "mcp_0_alpha", `{"q":"b"}`)), allowStep(), enginetest.Reply(callAuthorText),
