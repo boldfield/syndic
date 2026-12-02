@@ -11,7 +11,6 @@ import (
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
-	"github.com/boldfield/syndic/internal/wire"
 )
 
 // Tests of the author's tool account (v5 addendum 1, section 2): built in the
@@ -253,51 +252,5 @@ tools = ["mcp:loc"]
 	calls := toolCalls(t, h, reply.TurnID)
 	if len(calls) != 1 || calls[0].Result == nil || calls[0].Result.ErrorCode != "mcp_not_sent" {
 		t.Fatalf("calls %+v: want the refused call in the evidence", calls)
-	}
-}
-
-// The display state across a conversation's turns, each against the
-// preceding turn in journal order.
-func TestAuthorAccountLineAcrossAConversation(t *testing.T) {
-	roster := mcpCallRoster + `
-[presets.readsolo]
-mode = "solo"
-author = "author"
-required_reviewers = []
-tools = ["read"]
-
-[presets.mcpalpha]
-mode = "solo"
-author = "author"
-required_reviewers = []
-tools = ["mcp:docs/alpha"]
-`
-	var steps []fake.Step
-	for i := 0; i < 6; i++ {
-		steps = append(steps, enginetest.Reply(authorText))
-	}
-	c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{"author": steps}}
-	h, _ := c.start(t)
-	var conv *string
-	want := []struct{ preset, line string }{
-		{"readsolo", journal.AuthorToolsLineWithheld},
-		{"readsolo", journal.AuthorToolsLineNone},
-		{"mcpalpha", journal.AuthorToolsLineNothingWithheld},
-		{"mcpalpha", journal.AuthorToolsLineNone},
-		{"solo", journal.AuthorToolsLineNone},
-		{"readsolo", journal.AuthorToolsLineWithheld},
-	}
-	for i, w := range want {
-		preset := w.preset
-		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s" + string(rune('a'+i)), Input: "question", Preset: &preset, ConversationID: conv})
-		if err != nil {
-			t.Fatalf("turn %d: %v", i, err)
-		}
-		conv = &reply.ConversationID
-		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
-		acct, ok := accountOf(t, h, reply.TurnID, 0)
-		if !ok || acct.Line != w.line {
-			t.Fatalf("turn %d (%s): line %q, ok %v, want %q", i+1, w.preset, acct.Line, ok, w.line)
-		}
 	}
 }

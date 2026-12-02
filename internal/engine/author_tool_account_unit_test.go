@@ -82,6 +82,32 @@ func (f *offerFixture) record(t *testing.T, defs []transport.Tool) (err error, w
 	return err, written
 }
 
+// recordedAccount records the account for the fixture's turn and reads round
+// 0's row back.
+func (f *offerFixture) recordedAccount(t *testing.T) *journal.AuthorToolAccount {
+	t.Helper()
+	sf := newStepFixture(t)
+	f.t.id = sf.turn
+	f.e.mu.Lock()
+	defer f.e.mu.Unlock()
+	var acct *journal.AuthorToolAccount
+	err := sf.store.Tx(func(tx *journal.Tx) error {
+		defs, _, err := f.e.roleToolDefs(f.t, f.t.eff.Preset.Tools, "author", 1, true)
+		if err != nil {
+			return err
+		}
+		if err := f.e.recordAuthorAccount(tx, f.t, defs, accountBuild); err != nil {
+			return err
+		}
+		acct, _, err = tx.AuthorToolAccount(sf.turn, 0)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return acct
+}
+
 func (f *offerFixture) advertisedDefs(t *testing.T) []transport.Tool {
 	t.Helper()
 	f.e.mu.Lock()
@@ -133,12 +159,11 @@ func TestRecordAuthorAccountRefusesAToolWithNoReason(t *testing.T) {
 func TestRecordAuthorAccountDirectToolCarriesItsProviderName(t *testing.T) {
 	f := newOfferFixture("mcp:remote/c")
 	f.mcpTurn()
-	err, _ := f.record(t, f.advertisedDefs(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	en, ok := f.e.mcpEntryOf(f.t, "remote/c")
 	if !ok || en.Name == "" {
 		t.Fatalf("mapping gives no name for remote/c")
+	}
+	if got := f.recordedAccount(t); len(got.Offered) != 1 || got.Offered[0].Name != "remote/c" || got.Offered[0].ProviderName != en.Name {
+		t.Fatalf("stored offered %+v, want remote/c as %s", got.Offered, en.Name)
 	}
 }

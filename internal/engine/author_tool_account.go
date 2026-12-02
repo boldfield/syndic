@@ -43,6 +43,9 @@ func (e *Engine) recordAuthorAccount(tx *journal.Tx, t *openTurn, defs []transpo
 	if err != nil {
 		return err
 	}
+	if e.accountHook != nil {
+		e.accountHook(&offers)
+	}
 	for _, w := range offers.Withheld {
 		if w.Reason == "" {
 			return fmt.Errorf("granted tool %s is withheld with an empty reason", w.Tool)

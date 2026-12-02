@@ -8,6 +8,7 @@ import (
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
+	"slices"
 	"time"
 )
 
@@ -16,6 +17,25 @@ import (
 // first request.
 func (e *Engine) SetPayloadHook(f func(kind string, payload any) any) {
 	e.payloadHook = f
+}
+
+// BlankAccountReasons makes every withheld tool of the author's tool account
+// carry an empty reason, as a tool with no reason would. Call it before the
+// first request.
+func (e *Engine) BlankAccountReasons() {
+	e.accountHook = func(o *authorToolOffers) {
+		for i := range o.Withheld {
+			o.Withheld[i].Reason = ""
+		}
+	}
+}
+
+// DropAccountTool removes name from the offered tools of the author's tool
+// account, leaving a granted tool in no list. Call it before the first request.
+func (e *Engine) DropAccountTool(name string) {
+	e.accountHook = func(o *authorToolOffers) {
+		o.Offered = slices.DeleteFunc(o.Offered, func(n string) bool { return n == name })
+	}
 }
 
 // SetExecBeforeRunHook installs a hook that runs after a bash call is
