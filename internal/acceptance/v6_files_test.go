@@ -1,0 +1,155 @@
+package acceptance
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+const v6FilesPara = "V6Files"
+
+func init() {
+	cover(v6FilesPara, "files returns no path outside the workspace, none through a symbolic link, none under or matching a protected pattern, none whose name has a control character, and no content", "TestV6Files_ListsOnlySafeRegularFiles")
+	cover(v6FilesPara, "files pages with cursor and every page fits the frame, and the pages together equal the unpaged listing", "TestV6Files_PagesWithCursor")
+	cover(v6FilesPara, "files reports truncated when its scan bound stops it", "TestV6Files_ReportsTruncation")
+}
+
+func v6fHarness(t *testing.T) *enginetest.Harness {
+	t.Helper()
+	return v6aSoloHarness(t, v6aToolFree(), enginetest.Reply("unused"))
+}
+
+func v6fList(t *testing.T, h *enginetest.Harness, req engine.FilesRequest) engine.FilesPage {
+	t.Helper()
+	page, err := h.Engine.EnumerateFiles(req, engine.FilesBodyBudget("r1"))
+	if err != nil {
+		t.Fatalf("files %+v: %v", req, err)
+	}
+	return page
+}
+
+func TestV6Files_ListsOnlySafeRegularFiles(t *testing.T) {
+	t.Parallel()
+	h := v6fHarness(t)
+	outside := v6aWorkspace(t, map[string]string{"secret.txt": "OUTSIDE\n"})
+	dir := v6aWorkspace(t, map[string]string{
+		"a.txt":           "alpha\n",
+		"src/b.go":        "package b\n",
+		".env":            "SECRET=1\n",
+		"sub/.env.local":  "SECRET=2\n",
+		"ctl\x1bname.txt": "escape\n",
+		"nl\nname.txt":    "newline\n",
+		"bad\xffname.txt": "not utf-8\n",
+	})
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(dir, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	page := v6fList(t, h, engine.FilesRequest{Workspace: dir})
+	var got []string
+	for _, e := range page.Entries {
+		got = append(got, e.Path)
+	}
+	sort.Strings(got)
+	if want := "a.txt src/b.go"; strings.Join(got, " ") != want || page.Truncated || page.NextCursor != nil {
+		t.Fatalf("entries %q truncated %v cursor %v, want %q", got, page.Truncated, page.NextCursor, want)
+	}
+	for _, e := range page.Entries {
+		if e.Path == "a.txt" && e.Size != int64(len("alpha\n")) {
+			t.Fatalf("size = %d", e.Size)
+		}
+	}
+	// The query is a case-insensitive substring of the path.
+	if q := v6fList(t, h, engine.FilesRequest{Workspace: dir, Query: "B.GO"}); len(q.Entries) != 1 || q.Entries[0].Path != "src/b.go" {
+		t.Fatalf("query entries = %+v", q.Entries)
+	}
+}
+
+func TestV6Files_PagesWithCursor(t *testing.T) {
+	t.Parallel()
+	h := v6fHarness(t)
+	files := map[string]string{}
+	for i := 0; i < 25; i++ {
+		files[fmt.Sprintf("d%d/f%02d.txt", i%3, i)] = "x"
+	}
+	dir := v6aWorkspace(t, files)
+	all := v6fList(t, h, engine.FilesRequest{Workspace: dir})
+	if len(all.Entries) != 25 || all.NextCursor != nil {
+		t.Fatalf("unpaged: %d entries, cursor %v", len(all.Entries), all.NextCursor)
+	}
+	limit := 4
+	var paged []string
+	var cursor *string
+	for pages := 0; ; pages++ {
+		if pages > 25 {
+			t.Fatal("paging does not end")
+		}
+		page := v6fList(t, h, engine.FilesRequest{Workspace: dir, Cursor: cursor, Limit: &limit})
+		if len(page.Entries) > limit {
+			t.Fatalf("page of %d entries over limit %d", len(page.Entries), limit)
+		}
+		for _, e := range page.Entries {
+			paged = append(paged, e.Path)
+		}
+		if page.NextCursor == nil {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	var want []string
+	for _, e := range all.Entries {
+		want = append(want, e.Path)
+	}
+	if strings.Join(paged, " ") != strings.Join(want, " ") {
+		t.Fatalf("paged %v\nwant  %v", paged, want)
+	}
+	// A cursor the engine did not issue is refused.
+	bad := "forged"
+	_, err := h.Engine.EnumerateFiles(engine.FilesRequest{Workspace: dir, Cursor: &bad}, engine.FilesBodyBudget("r1"))
+	if we := v6aWire(t, err); we.Code != wire.ErrorCodeBadRequest {
+		t.Fatalf("forged cursor: %+v", we)
+	}
+}
+
+func TestV6Files_ReportsTruncation(t *testing.T) {
+	t.Parallel()
+	h := v6fHarness(t)
+	dir := t.TempDir()
+	// The scan bound is a design constant, so the tree is over it by a few
+	// entries at every size, -short included; empty files keep it cheap.
+	for d := 0; d < 10; d++ {
+		sub := filepath.Join(dir, fmt.Sprintf("d%d", d))
+		if err := os.Mkdir(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < engine.MaxFilesScan/10+5; i++ {
+			f, err := os.Create(filepath.Join(sub, fmt.Sprintf("f%d", i)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = f.Close()
+		}
+	}
+	page := v6fList(t, h, engine.FilesRequest{Workspace: dir, Query: "no-such-name"})
+	if !page.Truncated || len(page.Entries) != 0 {
+		t.Fatalf("truncated %v with %d entries, want a partial empty result", page.Truncated, len(page.Entries))
+	}
+	// A bounded tree under the limit is not partial.
+	small := v6aWorkspace(t, map[string]string{"one.txt": "1"})
+	if p := v6fList(t, h, engine.FilesRequest{Workspace: small}); p.Truncated {
+		t.Fatalf("small tree reported truncated")
+	}
+}
