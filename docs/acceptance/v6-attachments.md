@@ -32,22 +32,24 @@ Commands run, in this order, on the tree below:
     make test
     go test -short -count=1 ./internal/acceptance ./internal/server ./internal/engine ./internal/journal ./internal/candidate ./internal/prompt ./internal/client ./internal/tui ./cmd/syndic
 
-Tree: `a0d7d1562e7fc88218e25723a3c747d0f7a1d257` (up to date with `origin/main` 63c8d9a), run 2026-12-02.
-The only commit after it changes this file; the code under test is that tree. Test results were not
-taken from the cache for this change's new tests (`-count=1` for the short suite).
+Tree: `6542d1dc621299596870abe10fae0102e0290485` (this change on top of `origin/main` e07aea9), run 2026-12-02.
+The commit that records these results changes only this file, so the code under test is the code
+submitted. `make check` ran its tests uncached for every package this change touches (internal/tui,
+internal/acceptance); `make test` then reported those packages from the cache of that run, as the code
+was identical. The short suite ran with `-count=1`, so none of it came from the cache.
 
     make check: pass (exit 0)
     make test: pass (exit 0)
     go test -short -count=1 (the packages above): pass (exit 0)
-      ok  internal/acceptance  67.808s
-      ok  internal/server      29.391s
-      ok  internal/engine      73.790s
-      ok  internal/journal     51.705s
-      ok  internal/candidate    0.004s
-      ok  internal/prompt       0.038s
-      ok  internal/client       0.927s
-      ok  internal/tui         61.490s
-      ok  cmd/syndic            4.519s
+      ok  internal/acceptance  52.814s
+      ok  internal/server      30.850s
+      ok  internal/engine      78.197s
+      ok  internal/journal     60.390s
+      ok  internal/candidate    0.005s
+      ok  internal/prompt       0.043s
+      ok  internal/client       0.932s
+      ok  internal/tui         81.356s
+      ok  cmd/syndic           11.160s
 
 `TestTMUX_EndToEnd` needs tmux (`SYNDIC_TMUX_TEST=1`), which this worker does not have; see gap 3.
 No test cited here is skipped; `TestV6AttachmentsLedger` enforces that on every run.
