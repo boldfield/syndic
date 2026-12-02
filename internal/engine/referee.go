@@ -47,7 +47,7 @@ const (
 // Causes of a deny that the referee's reply does not itself give, beside the
 // journal's referee causes.
 const (
-	refereeCausePoolHeld = "pool_held" // an uncertain-capacity hold keeps the pool from a dispatch
+	refereeCausePoolHeld = "pool_held" // uncertain-capacity holds leave the pool no slot for a dispatch
 	refereeCauseLate     = "late"      // the result was late or quarantined, and authorizes nothing
 	refereeCauseGate     = "gate"      // the result failed the identity or completion checks
 )
@@ -245,8 +245,8 @@ type refereeDecisionEvent struct {
 // the pre-send checks, and returns it. It runs inside a tool effect with the
 // caller's pool slot still held and e.mu not held, so the caller's slot is the
 // referee request's: the caller waits for the answer, and the pool's counters
-// are the caller's. A hold on the caller's pool still governs: with one in
-// place nothing is dispatched and the call is denied.
+// are the caller's. Holds on the caller's pool still govern: when they leave
+// it no slot nothing is dispatched and the call is denied.
 //
 // Only an allow from an accepted, identity- and completion-checked result of
 // the current epoch authorizes the call. A reservation that does not fit ends
@@ -330,18 +330,11 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 	return out, err
 }
 
-// poolHeld reports whether an uncertain-capacity hold applies to the pool and
-// its request is no longer in flight. e.mu is held.
+// poolHeld reports whether the uncertain-capacity holds on the pool, whose
+// requests are no longer in flight, leave it no slot. e.mu is held.
 func (e *Engine) poolHeld(name string) bool {
-	for _, h := range e.holds {
-		if h.calling {
-			continue
-		}
-		if slices.Contains(h.appliedPools, name) {
-			return true
-		}
-	}
-	return false
+	concurrency, _ := e.roster.PoolFor(name)
+	return e.settledHolds(name) >= concurrency
 }
 
 // priorWebCalls are the caller's own web_fetch and web_search calls of the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -58,15 +59,17 @@ type terminal struct {
 // occupied is the number of slots of the pool in use: requests in flight plus
 // holds whose request is no longer in flight. e.mu is held.
 func (e *Engine) occupied(name string) int {
-	n := e.poolState(name).running
+	return e.poolState(name).running + e.settledHolds(name)
+}
+
+// settledHolds is the number of holds that apply to the pool and whose request
+// is no longer in flight; each takes one slot of it. A hold that applies to
+// several pools counts once in each. e.mu is held.
+func (e *Engine) settledHolds(name string) int {
+	n := 0
 	for _, h := range e.holds {
-		if !h.calling {
-			for _, pool := range h.appliedPools {
-				if pool == name {
-					n++
-					break
-				}
-			}
+		if !h.calling && slices.Contains(h.appliedPools, name) {
+			n++
 		}
 	}
 	return n
