@@ -72,6 +72,7 @@ func Run(t *testing.T, backend sandbox.Backend, opts ...Options) {
 	t.Run("no_survivor", h.noSurvivor)
 	t.Run("self_test_offers", h.selfTestOffers)
 	h.runInstances(t)
+	h.runEngineScenarios(t)
 	h.runProxy(t)
 	h.runContainment(t)
 	SelfTestFailures(t, backend)
