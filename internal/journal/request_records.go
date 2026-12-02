@@ -79,8 +79,12 @@ func (tx *Tx) WriteRequestRecord(attemptID string, messages []transport.Message,
 // RequestRecord rebuilds the messages and tool definitions written for an
 // attempt. ok is false, with no error, when the attempt has no record, as for
 // every attempt journaled before migration 028. A request with no definitions
-// reads back with nil tools. Definitions are decoded from their canonical
-// JSON, so schema numbers read back as float64 and arrays as []interface{}.
+// reads back with nil tools. Definitions are returned in canonical-decoded
+// form: Go cannot be recovered from JSON, so schema numbers read back as
+// float64 and arrays as []interface{} whatever Go types were written. The
+// contract is equality over the canonical JSON (transport.CanonicalToolsJSON),
+// which is byte-identical to that of the definitions written and so has the
+// same hash.
 func (tx *Tx) RequestRecord(attemptID string) (messages []transport.Message, tools []transport.Tool, ok bool, err error) {
 	var toolsSHA sql.NullString
 	err = tx.tx.QueryRow(`SELECT tools_sha256 FROM request_records WHERE attempt_id = ?`, attemptID).Scan(&toolsSHA)
