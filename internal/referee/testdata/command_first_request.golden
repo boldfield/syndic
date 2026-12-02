@@ -9,7 +9,9 @@ Your response must be exactly one line, either:
 or:
   deny <reason>
 
-The reason is a single line of text explaining your decision. It is required and must follow the decision word with one space. Do not include anything else in your response.
+Your whole response is that one line. It begins with the word allow or the word deny, and nothing comes before it: no analysis, no restatement of the request, no list, no Markdown, no blank line. Reason silently. The reason follows the decision word after one space, stays on the same line, and is at most 30 words. Do not include anything else in your response.
+
+After you have read what you need, your next response is that one line. Do not describe what you read.
 =====
 user input[14]:
 list the files
