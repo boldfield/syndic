@@ -607,20 +607,71 @@ func scrubAndStore(record *transport.CapabilityRecord, rawSteps map[string]any, 
 	return nil
 }
 
+// validateMessages refuses, before anything is sent, the messages no dialect
+// can carry. It is shared by every dialect's Complete.
+func validateMessages(messages []transport.Message) error {
+	for _, msg := range messages {
+		if msg.Role != "system" && msg.Role != "user" && msg.Role != "assistant" && msg.Role != "tool" {
+			return fmt.Errorf("%w: invalid message role: %s", transport.ErrNotSent, msg.Role)
+		}
+		// Tool messages must have a non-empty ToolCallID
+		if msg.Role == "tool" && msg.ToolCallID == "" {
+			return fmt.Errorf("%w: tool message with empty ToolCallID", transport.ErrNotSent)
+		}
+	}
+	return nil
+}
+
+// exchangeReply is what the shared exchange hands back. When Parsable is
+// false the exchange is over: Result is finished (class, wait and no-retry
+// mark set) and Err is the error to return with it. When Parsable is true the
+// response was a 2xx whose body was read whole: the caller parses RawBody,
+// fills Result, and returns through finish with Recv and Header.
+type exchangeReply struct {
+	Result   transport.CompleteResult
+	Err      error
+	Parsable bool
+	RawBody  []byte
+	Recv     transport.ClassifyInput
+	Header   http.Header
+	Secrets  []string
+}
+
 func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (transport.CompleteResult, error) {
 	result := transport.CompleteResult{
 		Envelope: req.Envelope,
 		Identity: transport.NewUnknownIdentity(),
 	}
 
-	for _, msg := range req.Messages {
-		if msg.Role != "system" && msg.Role != "user" && msg.Role != "assistant" && msg.Role != "tool" {
-			return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: invalid message role: %s", transport.ErrNotSent, msg.Role))
-		}
-		// Tool messages must have a non-empty ToolCallID
-		if msg.Role == "tool" && msg.ToolCallID == "" {
-			return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: tool message with empty ToolCallID", transport.ErrNotSent))
-		}
+	if err := validateMessages(req.Messages); err != nil {
+		return a.finish(result, transport.ClassifyInput{}, nil, err)
+	}
+
+	bodyBytes, err := json.Marshal(buildRequestBody(req, &a.profile))
+	if err != nil {
+		return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+	}
+
+	reply := a.exchange(ctx, req, "/chat/completions", bodyBytes)
+	if !reply.Parsable {
+		return reply.Result, reply.Err
+	}
+	return a.parseChatCompletionsBody(reply)
+}
+
+// exchange is the part of a completion that does not depend on the body's
+// shape: credential and header resolution, the URL, the deadline, the
+// registration for Cancel, the redirect rule, BeforeSend, the send, the body
+// read under the size limit, the quota marker, the scrub of the raw output,
+// and the classification of every non-2xx status.
+func (a *Adapter) exchange(ctx context.Context, req transport.CompleteRequest, path string, bodyBytes []byte) exchangeReply {
+	result := transport.CompleteResult{
+		Envelope: req.Envelope,
+		Identity: transport.NewUnknownIdentity(),
+	}
+	fail := func(in transport.ClassifyInput, h http.Header, err error) exchangeReply {
+		r, e := a.finish(result, in, h, err)
+		return exchangeReply{Result: r, Err: e}
 	}
 
 	var resolvedSecrets []string
@@ -629,7 +680,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 	if a.profile.Auth != nil {
 		authVal, err := a.resolver.Resolve(*a.profile.Auth)
 		if err != nil {
-			return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+			return fail(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 		}
 		resolvedSecrets = append(resolvedSecrets, authVal)
 		headers.Set("Authorization", "Bearer "+authVal)
@@ -638,24 +689,18 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 	for headerName, secretRef := range a.profile.ExtraHeaders {
 		headerVal, err := a.resolver.Resolve(secretRef)
 		if err != nil {
-			return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+			return fail(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 		}
 		resolvedSecrets = append(resolvedSecrets, headerVal)
 		headers.Set(headerName, headerVal)
 	}
 
-	reqBody := buildRequestBody(req, &a.profile)
-	bodyBytes, err := json.Marshal(reqBody)
-	if err != nil {
-		return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
-	}
-
 	baseURL, err := url.Parse(a.profile.BaseURL)
 	if err != nil {
-		return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+		return fail(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 	}
 
-	endpoint := baseURL.JoinPath("/chat/completions")
+	endpoint := baseURL.JoinPath(path)
 
 	reqCtx := ctx
 	if !req.Deadline.IsZero() {
@@ -666,7 +711,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 
 	httpReq, err := http.NewRequestWithContext(reqCtx, "POST", endpoint.String(), bytes.NewReader(bodyBytes))
 	if err != nil {
-		return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+		return fail(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 	}
 
 	httpReq.Header = headers
@@ -703,7 +748,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 	if req.BeforeSend != nil {
 		if err := req.BeforeSend(&req); err != nil {
 			result.TransportStatus = "not_sent"
-			return a.finish(result, transport.ClassifyInput{TransportStatus: result.TransportStatus}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+			return fail(transport.ClassifyInput{TransportStatus: result.TransportStatus}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 		}
 	}
 
@@ -730,7 +775,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 			err = nil
 		}
 		in.TransportStatus = result.TransportStatus
-		return a.finish(result, in, nil, err)
+		return fail(in, nil, err)
 	}
 
 	defer func() {
@@ -764,7 +809,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 			goErr = err
 		}
 		recv.TransportStatus = result.TransportStatus
-		return a.finish(result, recv, httpResp.Header, goErr)
+		return fail(recv, httpResp.Header, goErr)
 	}
 
 	if int64(len(rawBody)) > a.maxBodySize {
@@ -774,7 +819,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 		result.Text = ""
 		recv.BodyRead = transport.BodyOverLimit
 		recv.TransportStatus = result.TransportStatus
-		return a.finish(result, recv, httpResp.Header, nil)
+		return fail(recv, httpResp.Header, nil)
 	}
 
 	recv.QuotaMarker = hasQuotaMarker(httpResp.StatusCode, rawBody)
@@ -785,34 +830,47 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 	if httpResp.StatusCode == 401 || httpResp.StatusCode == 403 {
 		result.Status = transport.StatusError
 		result.TransportStatus = transport.TransportStatusUnauthorized
-		return a.finish(result, recv, httpResp.Header, nil)
+		return fail(recv, httpResp.Header, nil)
 	}
 
 	if httpResp.StatusCode == 404 {
 		result.Status = transport.StatusError
 		result.TransportStatus = transport.TransportStatusModelUnavailable
-		return a.finish(result, recv, httpResp.Header, nil)
+		return fail(recv, httpResp.Header, nil)
 	}
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		result.Status = transport.StatusError
 		result.TransportStatus = transport.HTTPStatusString(httpResp.StatusCode)
-		return a.finish(result, recv, httpResp.Header, nil)
+		return fail(recv, httpResp.Header, nil)
 	}
 
+	return exchangeReply{
+		Result:   result,
+		Parsable: true,
+		RawBody:  rawBody,
+		Recv:     recv,
+		Header:   httpResp.Header,
+		Secrets:  resolvedSecrets,
+	}
+}
+
+// parseChatCompletionsBody maps a 2xx Chat Completions body to the result.
+func (a *Adapter) parseChatCompletionsBody(reply exchangeReply) (transport.CompleteResult, error) {
+	result, recv, rawBody, resolvedSecrets := reply.Result, reply.Recv, reply.RawBody, reply.Secrets
 	var respData ResponseBody
 	if err := json.Unmarshal(rawBody, &respData); err != nil {
 		result.Status = transport.StatusError
 		result.TransportStatus = transport.TransportStatusMalformedBody
 		recv.BodyRead = transport.BodyUnparsable
-		return a.finish(result, recv, httpResp.Header, nil)
+		return a.finish(result, recv, reply.Header, nil)
 	}
 
 	if len(respData.Choices) == 0 {
 		result.Status = transport.StatusError
 		result.TransportStatus = transport.TransportStatusMalformedBody
 		recv.BodyRead = transport.BodyUnparsable
-		return a.finish(result, recv, httpResp.Header, nil)
+		return a.finish(result, recv, reply.Header, nil)
 	}
 
 	textContent := respData.Choices[0].Message.Content
@@ -863,7 +921,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 		a.mu.Unlock()
 	}
 
-	return a.finish(result, recv, httpResp.Header, nil)
+	return a.finish(result, recv, reply.Header, nil)
 }
 
 // finish sets the class, the server-stated wait and the no-retry mark on a
