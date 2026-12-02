@@ -51,7 +51,7 @@ func divideBlocks(content [][]safeToken, ctx blockCtx) []mdBlock {
 	starts := blockStarts()
 	for i := 0; i < len(content); {
 		blk, next := startBlock(content, i, ctx, starts)
-		blocks = append(blocks, blk)
+		blocks = append(blocks, located{mdBlock: blk, line: i + 1})
 		i = next
 	}
 	return blocks
@@ -82,13 +82,61 @@ func tryStarts(content [][]safeToken, i int, ctx blockCtx, starts []blockStart) 
 	return nil, i
 }
 
-// drawBlocks is the draw pass: each block is drawn in the available width.
-func drawBlocks(blocks []mdBlock, width int) [][]styledTok {
-	var rows [][]styledTok
-	for _, b := range blocks {
-		rows = append(rows, b.draw(width)...)
+// rowFact is what the chat's scrolling needs to know of a drawn row (v6
+// addendum 5, section 3): whether it is a rule row between the body rows of a
+// table, and the number of the source line it is first drawn from. The number
+// counts from 1 and is 0 for a row that is not the first a source line draws.
+type rowFact struct {
+	rule bool
+	line int
+}
+
+// factBlock is a block that says which source line each row it draws is first
+// drawn from, counting lines from the block's own first line. A block that does
+// not implement it draws its first line's rows from its first row.
+type factBlock interface {
+	drawFacts(width int) ([][]styledTok, []rowFact)
+}
+
+// located is a block with the number, in its content, of its first line.
+type located struct {
+	mdBlock
+	line int
+}
+
+func (l located) drawFacts(width int) ([][]styledTok, []rowFact) {
+	rows, facts := blockFacts(l.mdBlock, width)
+	for i, f := range facts {
+		if f.line > 0 {
+			facts[i].line += l.line - 1
+		}
 	}
-	return rows
+	return rows, facts
+}
+
+func blockFacts(b mdBlock, width int) ([][]styledTok, []rowFact) {
+	if fb, ok := b.(factBlock); ok {
+		return fb.drawFacts(width)
+	}
+	rows := b.draw(width)
+	facts := make([]rowFact, len(rows))
+	if len(facts) > 0 {
+		facts[0].line = 1
+	}
+	return rows, facts
+}
+
+// drawBlocksFacts is the draw pass: each block is drawn in the available width,
+// and each row comes with its rowFact.
+func drawBlocksFacts(blocks []mdBlock, width int) ([][]styledTok, []rowFact) {
+	var rows [][]styledTok
+	var facts []rowFact
+	for _, b := range blocks {
+		r, f := blockFacts(b, width)
+		rows = append(rows, r...)
+		facts = append(facts, f...)
+	}
+	return rows, facts
 }
 
 type blankBlock struct{}
@@ -149,18 +197,36 @@ const (
 )
 
 func (b *fencedCode) draw(width int) [][]styledTok {
+	rows, _ := b.drawFacts(width)
+	return rows
+}
+
+// drawFacts: the opening fence is the block's first line, drawn as the info
+// label when there is one; the closing fence draws nothing.
+func (b *fencedCode) drawFacts(width int) ([][]styledTok, []rowFact) {
 	var rows [][]styledTok
+	var facts []rowFact
+	add := func(r [][]styledTok, line int) {
+		for i := range r {
+			f := rowFact{}
+			if i == 0 {
+				f.line = line
+			}
+			facts = append(facts, f)
+		}
+		rows = append(rows, r...)
+	}
 	if len(b.info) > 0 {
 		label := plainToks(stText("["), 0)
 		label = append(label, plainToks(b.info, 0)...)
 		label = append(label, plainToks(stText("]"), 0)...)
-		rows = append(rows, wrapUnits(label, width)...)
+		add(wrapUnits(label, width), 1)
 	}
-	for _, line := range b.lines {
+	for i, line := range b.lines {
 		line = line[min(countLeadingSpaces(line), b.indent):]
-		rows = append(rows, codeRows(line, width, width >= codeIndentMinWidth)...)
+		add(codeRows(line, width, width >= codeIndentMinWidth), i+2)
 	}
-	return rows
+	return rows, facts
 }
 
 // codeRows wraps one line of code. With indent, every row, wrapped ones
@@ -311,11 +377,30 @@ func startIndentedCode(content [][]safeToken, i int) (mdBlock, int) {
 }
 
 func (b *indentedCode) draw(width int) [][]styledTok {
-	var rows [][]styledTok
-	for _, l := range b.lines {
-		rows = append(rows, wrapUnits(plainToks(l, styleCode), width)...)
-	}
+	rows, _ := b.drawFacts(width)
 	return rows
+}
+
+func (b *indentedCode) drawFacts(width int) ([][]styledTok, []rowFact) {
+	var rows [][]styledTok
+	var facts []rowFact
+	for i, l := range b.lines {
+		rows, facts = appendLineRows(rows, facts, wrapUnits(plainToks(l, styleCode), width), i+1)
+	}
+	return rows, facts
+}
+
+// appendLineRows adds the rows one source line draws, the first of which is
+// first drawn from that line.
+func appendLineRows(rows [][]styledTok, facts []rowFact, add [][]styledTok, line int) ([][]styledTok, []rowFact) {
+	for i := range add {
+		f := rowFact{}
+		if i == 0 {
+			f.line = line
+		}
+		facts = append(facts, f)
+	}
+	return append(rows, add...), facts
 }
 
 type paragraph struct {
@@ -346,7 +431,12 @@ func startParagraph(content [][]safeToken, i int, ctx blockCtx, starts []blockSt
 }
 
 func (b *paragraph) draw(width int) [][]styledTok {
-	return wrapInline(renderInline(joinInlineLines(b.lines), 0, b.defs), min(width, proseWidth))
+	rows, _ := b.drawFacts(width)
+	return rows
+}
+
+func (b *paragraph) drawFacts(width int) ([][]styledTok, []rowFact) {
+	return wrapInlineLines(renderInline(joinInlineLines(b.lines), 0, b.defs), min(width, proseWidth))
 }
 
 // displayMath is a block drawn as written: its delimiter lines too.
@@ -392,9 +482,15 @@ func mathDelimiterLine(line []safeToken) string {
 }
 
 func (b *displayMath) draw(width int) [][]styledTok {
-	var rows [][]styledTok
-	for _, l := range b.lines {
-		rows = append(rows, wrapUnits(plainToks(l, 0), width)...)
-	}
+	rows, _ := b.drawFacts(width)
 	return rows
+}
+
+func (b *displayMath) drawFacts(width int) ([][]styledTok, []rowFact) {
+	var rows [][]styledTok
+	var facts []rowFact
+	for i, l := range b.lines {
+		rows, facts = appendLineRows(rows, facts, wrapUnits(plainToks(l, 0), width), i+1)
+	}
+	return rows, facts
 }

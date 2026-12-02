@@ -59,11 +59,17 @@ func quoteMarkerAt(line []safeToken) int {
 }
 
 func (b *blockQuote) draw(width int) [][]styledTok {
-	rows := drawBlocks(b.children, width-len(quoteBar))
+	rows, _ := b.drawFacts(width)
+	return rows
+}
+
+// drawFacts: a quote's lines are its content's lines, one for one.
+func (b *blockQuote) drawFacts(width int) ([][]styledTok, []rowFact) {
+	rows, facts := drawBlocksFacts(b.children, width-len(quoteBar))
 	for i, r := range rows {
 		rows[i] = append(plainToks(quoteBar, styleDim), r...)
 	}
-	return rows
+	return rows, facts
 }
 
 type listItem struct {
@@ -168,8 +174,14 @@ func startListItem(content [][]safeToken, i int, ctx blockCtx) (mdBlock, int) {
 }
 
 func (b *listItem) draw(width int) [][]styledTok {
+	rows, _ := b.drawFacts(width)
+	return rows
+}
+
+// drawFacts: an item's lines are its content's lines, one for one.
+func (b *listItem) drawFacts(width int) ([][]styledTok, []rowFact) {
 	col := b.indent + len(b.marker) + 1
-	rows := drawBlocks(b.children, width-col)
+	rows, facts := drawBlocksFacts(b.children, width-col)
 	first := plainToks(stText(spaces(b.indent)), 0)
 	first = append(first, plainToks(b.marker, 0)...)
 	first = append(first, plainToks(stText(" "), 0)...)
@@ -180,7 +192,7 @@ func (b *listItem) draw(width int) [][]styledTok {
 		}
 		rows[i] = append(append([]styledTok(nil), pre...), r...)
 	}
-	return rows
+	return rows, facts
 }
 
 func spaces(n int) string {
