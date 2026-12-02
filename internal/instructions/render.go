@@ -3,6 +3,7 @@ package instructions
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -46,7 +47,7 @@ const templateHashHeader = "syndic-instructions-template/v1\n"
 
 // ErrDelimiterCollision is returned by Render when the delimiter occurs in a
 // source's bytes; the caller draws a new delimiter and renders again.
-var ErrDelimiterCollision = fmt.Errorf("delimiter occurs in a source's bytes")
+var ErrDelimiterCollision = errors.New("delimiter occurs in a source's bytes")
 
 func workspaceLabel(name string) string {
 	return "Instructions kept in the workspace, in " + name + ", accepted by the operator:"
@@ -113,6 +114,12 @@ func Render(sources []Source, recipient, delimiter string) ([]byte, error) {
 // four recipients with a delimiter of 32 zeros, each rendering followed by a
 // zero byte.
 func TemplateHash() string {
+	return templateHash(Render)
+}
+
+// templateHash computes the template hash through the given renderer, so a
+// test can show that a change to the rendered text changes the hash.
+func templateHash(render func([]Source, string, string) ([]byte, error)) string {
 	const delimiter = "00000000000000000000000000000000"
 	fixtures := [][]Source{
 		{{Kind: KindUser, Bytes: []byte("u\n")}},
@@ -127,7 +134,7 @@ func TemplateHash() string {
 	h.Write([]byte(templateHashHeader))
 	for _, f := range fixtures {
 		for _, r := range []string{RecipientAuthor, RecipientReviewer, RecipientCritic, RecipientIntegrator} {
-			out, err := Render(f, r, delimiter)
+			out, err := render(f, r, delimiter)
 			if err != nil {
 				panic(err) // the fixtures are fixed; they cannot fail
 			}

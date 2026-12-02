@@ -16,15 +16,24 @@ func TestTemplateHashIsPinned(t *testing.T) {
 }
 
 func TestRenderTrailingLineFeed(t *testing.T) {
-	with, _ := Render([]Source{{Kind: KindUser, Bytes: []byte("a\n")}}, RecipientAuthor, zeros)
-	without, _ := Render([]Source{{Kind: KindUser, Bytes: []byte("a")}}, RecipientAuthor, zeros)
+	with, err := Render([]Source{{Kind: KindUser, Bytes: []byte("a\n")}}, RecipientAuthor, zeros)
+	if err != nil {
+		t.Fatal(err)
+	}
+	without, err := Render([]Source{{Kind: KindUser, Bytes: []byte("a")}}, RecipientAuthor, zeros)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if string(with) != string(without) {
 		t.Fatalf("a file with and without a final line feed differ:\n%q\n%q", with, without)
 	}
 	if !strings.HasSuffix(string(with), "a\n===== "+zeros+" END INSTRUCTIONS =====") {
 		t.Fatalf("unexpected tail: %q", with)
 	}
-	double, _ := Render([]Source{{Kind: KindUser, Bytes: []byte("a\n\n")}}, RecipientAuthor, zeros)
+	double, err := Render([]Source{{Kind: KindUser, Bytes: []byte("a\n\n")}}, RecipientAuthor, zeros)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(string(double), "a\n\n=====") {
 		t.Fatalf("a final blank line must be kept: %q", double)
 	}
@@ -82,5 +91,42 @@ func TestRenderRejectsUnknowns(t *testing.T) {
 	}
 	if _, err := Render([]Source{{Kind: "other"}}, RecipientAuthor, zeros); err == nil {
 		t.Error("unknown kind accepted")
+	}
+}
+
+// The template hash changes when a word of a paragraph, a label, the order of
+// blocks or the framing changes (v15 section 10, "Recording").
+func TestTemplateHashChangesWithTheText(t *testing.T) {
+	pinned := TemplateHash()
+	variant := func(edit func(string) string) func([]Source, string, string) ([]byte, error) {
+		return func(src []Source, r, d string) ([]byte, error) {
+			out, err := Render(src, r, d)
+			return []byte(edit(string(out))), err
+		}
+	}
+	cases := map[string]func(string) string{
+		"opening paragraph word": func(s string) string { return strings.Replace(s, "standing instructions", "standing orders", 1) },
+		"closing paragraph word": func(s string) string { return strings.Replace(s, "same instructions", "same orders", 1) },
+		"user label": func(s string) string {
+			return strings.Replace(s, "Operator's instructions:", "Operator instructions:", 1)
+		},
+		"workspace label": func(s string) string {
+			return strings.Replace(s, "accepted by the operator:", "accepted by operator:", 1)
+		},
+		"order of blocks": func(s string) string {
+			i := strings.Index(s, "\n\n")
+			return s[i+2:] + "\n\n" + s[:i]
+		},
+		"fence":         func(s string) string { return strings.ReplaceAll(s, "===== ", "==== ") },
+		"join":          func(s string) string { return strings.ReplaceAll(s, "\n\n", "\n") },
+		"final newline": func(s string) string { return s + "\n" },
+	}
+	for name, edit := range cases {
+		if got := templateHash(variant(edit)); got == pinned {
+			t.Errorf("%s: the template hash did not change", name)
+		}
+	}
+	if got := templateHash(Render); got != pinned {
+		t.Fatalf("the real renderer's hash is not stable: %s", got)
 	}
 }
