@@ -132,6 +132,12 @@ func TestApplyThroughTheFormShowsAppliedOnTheChangesTab(t *testing.T) {
 
 // openForm types /apply and waits until the form shows the diff and the base check.
 func openForm(d *driver) {
+	// A command on a record that is still being read is refused, so wait
+	// for the opening read to settle first.
+	d.until("the record to settle", func(string) bool {
+		t := d.app.changesTurn()
+		return t != "" && d.app.settled(t)
+	})
 	d.typeLine("/apply")
 	d.until("the apply form with its diff", func(v string) bool {
 		return d.app.applyForm != nil && strings.Contains(flat(v), "+new readme") && strings.Contains(flat(v), "base check: every")
@@ -185,8 +191,12 @@ func TestApplyFormAfterAnotherClientAppliedSaysSoAndShowsApplied(t *testing.T) {
 	for _, k := range huhChoiceKeys(applyChoiceDiscard) {
 		d.send(k)
 	}
-	want := "is applied; nothing to discard"
-	d.until("the refusal in words", func(v string) bool { return strings.Contains(flat(v), want) })
+	// Either the other client's event settles the change set first and the
+	// form closes saying nothing is left to apply, or the discard goes out
+	// and is refused in words; both are the addendum's sentence.
+	d.until("the refusal in words", func(v string) bool {
+		return strings.Contains(flat(v), "is applied; nothing to discard") || strings.Contains(flat(v), "is applied; nothing to apply")
+	})
 	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "state: applied · 1 of 1 paths applied") })
 }
 

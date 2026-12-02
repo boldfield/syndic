@@ -134,9 +134,10 @@ func (a *App) updateApplyHuh(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if f.huhForm.State == huh.StateCompleted {
 		cmd := a.applyChoice(f.choice)
 		if a.applyForm == f {
-			// Refused with the form still open: a fresh select, Not now again.
+			// Refused with the form still open: a fresh select, Not now again,
+			// and any read the refusal began.
 			_, _, stopped := stoppingEffect(a.state.Turns[f.turn])
-			cmd = f.newHuhForm(stopped)
+			cmd = tea.Batch(cmd, f.newHuhForm(stopped))
 		}
 		return a, cmd
 	}
@@ -167,7 +168,7 @@ func (a *App) applyChoice(choice string) tea.Cmd {
 	// opened on.
 	ti := a.state.Turns[f.turn]
 	cs := ti.ChangeSet
-	if changeSetID(ti) != f.changeSet || (cs == nil && len(ti.Effects) == 0) || a.changesTurn() != f.turn {
+	if changeSetID(ti) != f.changeSet || (cs == nil && len(ti.Effects) == 0) {
 		a.closeApplyForm("change set changed; nothing sent")
 		return nil
 	}
@@ -175,6 +176,12 @@ func (a *App) applyChoice(choice string) tea.Cmd {
 		a.closeApplyForm("engine: not connected")
 		return nil
 	}
+	if cs != nil && !a.settled(f.turn) {
+		// Not settled: nothing is sent, the form stays, and a failed read is begun again.
+		f.notice = notSettledLine(cs.ID)
+		return a.touchRecord(f.turn)
+	}
+	f.notice = ""
 	continueAfter := ""
 	stopIdx, stopping, stopped := stoppingEffect(ti)
 	switch {
