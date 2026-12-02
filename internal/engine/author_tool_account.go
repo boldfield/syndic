@@ -1,0 +1,275 @@
+package engine
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+)
+
+// accountStage says what an author request does to the round's tool account.
+type accountStage int
+
+const (
+	// accountBuild is the first author request of a round: the account is
+	// built and written in its transaction.
+	accountBuild accountStage = iota
+	// accountContinue is a later author request of the same round: a tool the
+	// engine no longer offers moves to withdrawn.
+	accountContinue
+)
+
+// accountRound is the round the author request being dispatched belongs to: a
+// revision produces round t.round+1 (v5 addendum 1, section 1).
+func (t *openTurn) accountRound() int {
+	if t.revising {
+		return t.round + 1
+	}
+	return t.round
+}
+
+// recordAuthorAccount builds, or for a later request of the round updates, the
+// author's tool account in the transaction of the request carrying defs. The
+// request advertises defs, or would with calls remaining when the author's
+// calls are spent (t.toolLimited). Any difference from the account, or a tool
+// without a reason, is an error that fails the dispatch and writes no row.
+// e.mu is held.
+func (e *Engine) recordAuthorAccount(tx *journal.Tx, t *openTurn, defs []transport.Tool, stage accountStage) error {
+	offers, err := e.authorToolOffers(t)
+	if err != nil {
+		return err
+	}
+	for _, w := range offers.Withheld {
+		if w.Reason == "" {
+			return fmt.Errorf("granted tool %s is withheld with an empty reason", w.Tool)
+		}
+	}
+	advertised := defs
+	if t.toolLimited {
+		if advertised, _, err = e.roleToolDefs(t, t.eff.Preset.Tools, t.author, 1, true); err != nil {
+			return err
+		}
+	}
+	identities, err := e.advertisedIdentities(t, advertised)
+	if err != nil {
+		return err
+	}
+	round := t.accountRound()
+	if stage == accountBuild {
+		return e.writeAuthorAccount(tx, t, round, offers, identities)
+	}
+	return e.withdrawFromAccount(tx, t, round, offers, identities)
+}
+
+// advertisedIdentities resolves the definitions of a request to tool
+// identities: a built-in tool by its name, a direct MCP tool to
+// <server>/<tool> through the turn's mapping. unstage_effect is an engine
+// helper and is left out.
+func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]string, error) {
+	var out []string
+	for _, d := range defs {
+		name := d.Function.Name
+		if name == tools.NameUnstageEffect {
+			continue
+		}
+		if _, _, ok := tools.Lookup(name); ok {
+			out = append(out, name)
+			continue
+		}
+		en, ok := e.mcpEntryByName(t, name)
+		if !ok {
+			return nil, fmt.Errorf("request advertises %q, which is no tool of the turn", name)
+		}
+		out = append(out, en.Server+"/"+en.Tool)
+	}
+	return out, nil
+}
+
+func (e *Engine) writeAuthorAccount(tx *journal.Tx, t *openTurn, round int, offers authorToolOffers, identities []string) error {
+	if err := checkOfferedAdvertised(offers.Offered, identities); err != nil {
+		return err
+	}
+	offered := make([]journal.AuthorToolOffered, 0, len(offers.Offered))
+	for _, name := range offers.Offered {
+		o := journal.AuthorToolOffered{Name: name}
+		if en, ok := e.mcpEntryOf(t, name); ok {
+			o.ProviderName = en.Name
+		}
+		offered = append(offered, o)
+	}
+	withheld := make([]journal.AuthorToolReason, 0, len(offers.Withheld))
+	for _, w := range offers.Withheld {
+		withheld = append(withheld, journal.AuthorToolReason{Name: w.Tool, Reason: w.Reason})
+	}
+	if err := checkPartition(offers.Granted, offers.Offered, nil, offers.Withheld); err != nil {
+		return err
+	}
+	line, err := e.accountLine(tx, t, offers)
+	if err != nil {
+		return err
+	}
+	return tx.WriteAuthorToolAccount(journal.AuthorToolAccountInput{
+		TurnID:      t.id,
+		Round:       round,
+		Participant: t.author,
+		Line:        line,
+		Offered:     offered,
+		Withheld:    withheld,
+	})
+}
+
+// withdrawFromAccount moves each tool of the round's account that the engine's
+// rules no longer offer to withdrawn, with its reason. As built that is bash
+// alone; an MCP tool never moves.
+func (e *Engine) withdrawFromAccount(tx *journal.Tx, t *openTurn, round int, offers authorToolOffers, identities []string) error {
+	acct, ok, err := tx.AuthorToolAccount(t.id, round)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("turn %s round %d has no author tool account", t.id, round)
+	}
+	for _, o := range acct.Offered {
+		if strings.Contains(o.Name, "/") || slices.Contains(offers.Offered, o.Name) {
+			continue
+		}
+		i := slices.IndexFunc(offers.Withheld, func(w withheldTool) bool { return w.Tool == o.Name })
+		if i < 0 {
+			return fmt.Errorf("tool %s left the offer and is not withheld", o.Name)
+		}
+		if err := tx.AddAuthorToolWithdrawal(t.id, round, o.Name, offers.Withheld[i].Reason); err != nil {
+			return err
+		}
+	}
+	if acct, _, err = tx.AuthorToolAccount(t.id, round); err != nil {
+		return err
+	}
+	var offered []string
+	for _, o := range acct.Offered {
+		offered = append(offered, o.Name)
+	}
+	var withdrawn []string
+	for _, w := range acct.Withdrawn {
+		withdrawn = append(withdrawn, w.Name)
+	}
+	var withheld []withheldTool
+	for _, w := range acct.Withheld {
+		withheld = append(withheld, withheldTool{Tool: w.Name, Reason: w.Reason})
+	}
+	if err := checkPartition(offers.Granted, offered, withdrawn, withheld); err != nil {
+		return err
+	}
+	return checkOfferedAdvertised(offered, identities)
+}
+
+// checkPartition checks that every granted tool is in exactly one of the
+// three lists and that the lists hold nothing else.
+func checkPartition(granted, offered, withdrawn []string, withheld []withheldTool) error {
+	count := map[string]int{}
+	for _, n := range offered {
+		count[n]++
+	}
+	for _, n := range withdrawn {
+		count[n]++
+	}
+	for _, w := range withheld {
+		count[w.Tool]++
+	}
+	for _, g := range granted {
+		if count[g] != 1 {
+			return fmt.Errorf("granted tool %s is in %d of the offered, withdrawn and withheld lists", g, count[g])
+		}
+		delete(count, g)
+	}
+	for n := range count {
+		return fmt.Errorf("tool %s is listed and not granted", n)
+	}
+	return nil
+}
+
+// checkOfferedAdvertised checks that offered names exactly the tools a request
+// advertises.
+func checkOfferedAdvertised(offered, advertised []string) error {
+	a, o := slices.Clone(advertised), slices.Clone(offered)
+	slices.Sort(a)
+	slices.Sort(o)
+	if !slices.Equal(a, o) {
+		return fmt.Errorf("the account offers %v and the request advertises %v", o, a)
+	}
+	return nil
+}
+
+// accountLine decides the display state against the preceding turn of the
+// conversation in journal order (v5 addendum 1, section 5).
+func (e *Engine) accountLine(tx *journal.Tx, t *openTurn, offers authorToolOffers) (string, error) {
+	prev, ok, err := tx.PrecedingTurnAuthorToolAccount(t.id)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		prev = nil
+	}
+	return decideAccountLine(t.author, offers, prev), nil
+}
+
+// decideAccountLine is the display state of a round whose author is author,
+// against its predecessor's account, nil when the predecessor has none.
+func decideAccountLine(author string, offers authorToolOffers, prev *journal.AuthorToolAccount) string {
+	if len(offers.Granted) == 0 {
+		return journal.AuthorToolsLineNone
+	}
+	if len(offers.Withheld) == 0 {
+		if prev != nil && len(prev.Withheld) > 0 {
+			return journal.AuthorToolsLineNothingWithheld
+		}
+		return journal.AuthorToolsLineNone
+	}
+	if prev == nil || prev.Participant != author || !sameWithheldPairs(prev.Withheld, offers.Withheld) {
+		return journal.AuthorToolsLineWithheld
+	}
+	return journal.AuthorToolsLineNone
+}
+
+func sameWithheldPairs(prev []journal.AuthorToolReason, cur []withheldTool) bool {
+	if len(prev) != len(cur) {
+		return false
+	}
+	for _, c := range cur {
+		if !slices.Contains(prev, journal.AuthorToolReason{Name: c.Tool, Reason: c.Reason}) {
+			return false
+		}
+	}
+	return true
+}
+
+// authorMapping is the provider-name mapping recorded for the turn's author.
+func (t *openTurn) authorMapping() []mcp.Entry {
+	if t.mcp == nil || t.mcp.names[t.author] == nil {
+		return nil
+	}
+	return t.mcp.names[t.author].Entries
+}
+
+// mcpEntryByName is the entry whose provider name is name.
+func (e *Engine) mcpEntryByName(t *openTurn, name string) (mcp.Entry, bool) {
+	for _, en := range t.authorMapping() {
+		if en.Name == name {
+			return en, true
+		}
+	}
+	return mcp.Entry{}, false
+}
+
+// mcpEntryOf is the entry of the tool written <server>/<tool>.
+func (e *Engine) mcpEntryOf(t *openTurn, identity string) (mcp.Entry, bool) {
+	for _, en := range t.authorMapping() {
+		if en.Server+"/"+en.Tool == identity {
+			return en, true
+		}
+	}
+	return mcp.Entry{}, false
+}
