@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -77,9 +78,9 @@ func TestBudgetTurnExplainedLiveAndAfterRestart(t *testing.T) {
 }
 
 func TestBudgetContextExplained(t *testing.T) {
-	a := budgetApp("budget:context:reviewer", nil, 200)
+	a := budgetApp("budget:context:reviewer", nil, 400)
 	budgetFrame(t, a, wire.EvBudget{TurnID: "t1", Budget: "context", Participant: ptr("reviewer"), Admission: i64(5000), Limit: 4096})
-	want := "the request to reviewer did not fit its context: 5000 of 4096 tokens. Start a new conversation with /new, or use a participant with a larger context."
+	want := "the request to reviewer did not fit its context: 5000 of 4096 tokens. The conversation's history filled the request. Use /trim <turn> to start the history later, start a new conversation with /new, or use a participant with a larger context."
 	if v := a.View(); !strings.Contains(v, want) {
 		t.Fatalf("chat lacks the explanation:\n%s", v)
 	}
@@ -89,12 +90,12 @@ func TestBudgetContextExplained(t *testing.T) {
 }
 
 func TestBudgetExplanationWithoutFigures(t *testing.T) {
-	got := budgetExplanation("t1", "budget:turn", nil, &wire.BudgetRecord{Limit: i64(0), Reserved: i64(0)})
+	got := budgetExplanation("t1", "budget:turn", nil, &wire.BudgetRecord{Limit: i64(0), Reserved: i64(0)}, turnToolResults{})
 	want := "the turn's token budget was reached. Raise turn_max_estimated_tokens under [budgets] in the roster and restart syndicd."
 	if got != want {
 		t.Fatalf("got %q", got)
 	}
-	got = budgetExplanation("t1", "budget:context:p", nil, nil)
+	got = budgetExplanation("t1", "budget:context:p", nil, nil, turnToolResults{})
 	if strings.Contains(got, "0") || strings.Contains(got, ": ") || !strings.HasPrefix(got, "the request to p did not fit its context. ") {
 		t.Fatalf("got %q", got)
 	}
@@ -123,8 +124,84 @@ func TestBudgetExplanationWrapsAt40(t *testing.T) {
 
 func TestBudgetContextFromRecordHasNoFigures(t *testing.T) {
 	rec := &wire.BudgetRecord{Projected: i64(12000), Charged: i64(900), Limit: i64(1000)}
-	got := budgetExplanation("t1", "budget:context:reviewer", nil, rec)
+	got := budgetExplanation("t1", "budget:context:reviewer", nil, rec, turnToolResults{})
 	if strings.ContainsAny(got, "0123456789") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+const contextFirst = "the request to argon did not fit its context: 970604 of 943718 tokens."
+
+func contextNotice() *BudgetNotice {
+	return &BudgetNotice{TurnID: "t1", Kind: "context", Participant: ptr("argon"), Admitted: i64(970604), Limit: 943718}
+}
+
+func TestBudgetContextAfterToolResults(t *testing.T) {
+	got := budgetExplanation("t1", "budget:context:argon", contextNotice(), nil, turnToolResults{Count: 20, Bytes: 20 * 65536})
+	if !strings.HasPrefix(got, contextFirst) {
+		t.Fatalf("first sentence changed: %q", got)
+	}
+	for _, want := range []string{"20 tool results", "1.2 MB", "narrower request", "max_calls_per_turn", "max_result_bytes", "larger context"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("lacks %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "/new") || strings.Contains(got, "/trim") {
+		t.Fatalf("advice does not help here: %q", got)
+	}
+	if strings.Index(got, "narrower") > strings.Index(got, "max_calls_per_turn") || strings.Index(got, "max_result_bytes") > strings.Index(got, "larger context") {
+		t.Fatalf("advice out of order: %q", got)
+	}
+}
+
+func TestBudgetContextNoToolResults(t *testing.T) {
+	got := budgetExplanation("t1", "budget:context:argon", contextNotice(), nil, turnToolResults{Seen: true})
+	if !strings.HasPrefix(got, contextFirst) || !strings.Contains(got, "/trim <turn>") || !strings.Contains(got, "/new") {
+		t.Fatalf("got %q", got)
+	}
+	if strings.Contains(got, "not known to this client") {
+		t.Fatalf("a client that saw the turn claims ignorance: %q", got)
+	}
+}
+
+func TestBudgetContextClientWithNoRecord(t *testing.T) {
+	got := budgetExplanation("t1", "budget:context:argon", nil, nil, turnToolResults{})
+	if !strings.Contains(got, "/trim <turn>") || !strings.Contains(got, "/new") || !strings.Contains(got, "not known to this client") {
+		t.Fatalf("got %q", got)
+	}
+	if strings.Contains(got, "tool results totalling") {
+		t.Fatalf("states a count it does not have: %q", got)
+	}
+}
+
+func TestBudgetContextAfterToolCallsThroughViews(t *testing.T) {
+	a := budgetApp("budget:context:argon", nil, 300)
+	a.state.ToolCalls = map[string]ToolCallInfo{}
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("c%d", i)
+		a.state.ToolCalls[id] = ToolCallInfo{ID: id, TurnID: "t1", Participant: "argon", Status: "ok", ByteLen: 65536}
+	}
+	a.state.ToolCalls["other"] = ToolCallInfo{ID: "other", TurnID: "t0", Status: "ok", ByteLen: 999999}
+	budgetFrame(t, a, wire.EvBudget{TurnID: "t1", Budget: "context", Participant: ptr("argon"), Admission: i64(970604), Limit: 943718})
+	want := "3 tool results totalling 192.0 KB"
+	if v := a.View(); !strings.Contains(v, want) || strings.Contains(v, "/new") {
+		t.Fatalf("chat:\n%s", v)
+	}
+	if w := whyView(a, "budget:context:argon", wire.BudgetRecord{}); !strings.Contains(w, want) || strings.Contains(w, "/new") {
+		t.Fatalf("/why:\n%s", w)
+	}
+}
+
+func TestBudgetContextEarlierRefusedTurnStaysKnown(t *testing.T) {
+	// The notice is for t2, the latest refusal; t1 was seen live and made no
+	// tool calls, so it must not claim ignorance.
+	notice := &BudgetNotice{TurnID: "t2", Kind: "context", Participant: ptr("argon"), Admitted: i64(970604), Limit: 943718}
+	s := State{Turns: map[string]TurnInfo{"t1": {ID: "t1", SubmitSeq: 5}}}
+	got := budgetExplanation("t1", "budget:context:argon", notice, nil, toolResultsOf(s, "t1"))
+	if strings.Contains(got, "not known to this client") || !strings.Contains(got, "/trim <turn>") {
+		t.Fatalf("got %q", got)
+	}
+	if got := budgetExplanation("t0", "budget:context:argon", notice, nil, toolResultsOf(s, "t0")); !strings.Contains(got, "not known to this client") {
+		t.Fatalf("unseen turn lacks caveat: %q", got)
 	}
 }
