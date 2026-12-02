@@ -77,8 +77,8 @@ func TestCheckText(t *testing.T) {
 }
 
 func TestEscaped(t *testing.T) {
-	got := Escaped([]byte("a\tb\r\nc\x1b\xe2\x80\xaeé\x7f~"))
-	want := `a\x09b\x0d` + "\n" + `c\x1b\xe2\x80\xae\xc3\xa9\x7f~`
+	got := Escaped([]byte("a\tb\r\nc\x1b\xe2\x80\xaeé\x7f~\\"))
+	want := `a\x09b\x0d` + "\n" + `c\x1b\xe2\x80\xae\xc3\xa9\x7f~\x5c`
 	if got != want {
 		t.Errorf("got %q want %q", got, want)
 	}
@@ -161,11 +161,27 @@ func TestReadFileUnreadable(t *testing.T) {
 	}
 }
 
-// A file that grows past the limit after any size was reported is read for at
-// most max_bytes+1 bytes. The file is larger than the limit by far; the read
-// stops one byte past it.
+// A file that grows past max_bytes after its size was first seen is too_large,
+// and no more than max_bytes+1 bytes are read. The file is under the limit when
+// its size is observed on the descriptor, then grows through a second handle
+// before ReadFile runs.
 func TestReadFileBoundedOnGrowth(t *testing.T) {
-	f := writeTemp(t, []byte(strings.Repeat("a", 1<<20)))
+	f := writeTemp(t, []byte("small"))
+	st, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() != 5 {
+		t.Fatalf("size %d, want 5", st.Size())
+	}
+	g, err := os.OpenFile(f.Name(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = g.Close() }()
+	if _, err := g.Write([]byte(strings.Repeat("a", 1<<20))); err != nil {
+		t.Fatal(err)
+	}
 	r := ReadFile(f, 100)
 	if r.Reason != ReasonTooLarge {
 		t.Fatalf("%+v", r)

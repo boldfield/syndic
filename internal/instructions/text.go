@@ -36,12 +36,13 @@ func CheckText(data []byte) string {
 }
 
 // Escaped renders data for `show --escaped`: every byte outside printable
-// ASCII (0x20 to 0x7e) becomes a \xNN escape; line feeds are kept.
+// ASCII (0x20 to 0x7e) becomes a \xNN escape, as does the backslash so an
+// escape can never be mistaken for literal text; line feeds are kept.
 func Escaped(data []byte) string {
 	const hex = "0123456789abcdef"
 	out := make([]byte, 0, len(data))
 	for _, b := range data {
-		if b == '\n' || (b >= 0x20 && b <= 0x7e) {
+		if b == '\n' || (b >= 0x20 && b <= 0x7e && b != '\\') {
 			out = append(out, b)
 			continue
 		}

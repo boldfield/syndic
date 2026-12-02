@@ -29,7 +29,9 @@ type ReadResult struct {
 // ReadFile reads an already opened file: it checks on the descriptor that the
 // file is regular, then reads at most maxBytes+1 bytes, trusting no size
 // reported beforehand. A file that yields more than maxBytes is too_large,
-// however it grew. It does not apply the text tests; see CheckText.
+// however it grew. A maxBytes outside the valid range is a caller error the
+// roster check refuses earlier; it is reported as unreadable here only so the
+// function never reads unbounded. It does not apply the text tests; see CheckText.
 func ReadFile(f *os.File, maxBytes int64) ReadResult {
 	if !ValidMaxBytes(maxBytes) {
 		return ReadResult{Reason: ReasonUnreadable}
