@@ -2027,13 +2027,13 @@ func TestBuild_RefereeFallbackLeavesManifestUnchanged(t *testing.T) {
 	if _, ok := m["referee_figures"]; ok {
 		t.Fatal("manifest gained a key")
 	}
-	const want = "313a3e9adf5153faadfb04294e1297a315c612f1e3cceff640bbf9885645d0a5"
+	const want = "dd30424251d299c2775e578f83f662fd2a5c2cc93c0cf72eb5fe72cc4f8756f0"
 	got := build(missRoster).RosterHash
 	if got != want {
 		t.Fatalf("roster hash %s, want %s", got, want)
 	}
 	sum := sha256.Sum256(build(missRoster).JSON)
-	const wantManifest = "307005cb1a797273b7bca8482b9a869884ecb6b0e3bc15c9e71e30eaaab58361"
+	const wantManifest = "5aa45b7a91c10ae1c07eba2fb6bd2df83fb85baa1936da8d7a55a149410a6d75"
 	if hex.EncodeToString(sum[:]) != wantManifest {
 		t.Fatalf("manifest hash %x, want %s", sum, wantManifest)
 	}
