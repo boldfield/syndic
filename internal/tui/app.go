@@ -107,6 +107,10 @@ type App struct {
 	cScroll     int                       // first line of the changes tab shown
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
 	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
+	recSync     map[string]recordSync     // the record reads of each turn: only the one begun last counts
+	readSeq     int                       // the sequence of the last record read begun
+	commandsOut map[string]int            // apply and discard sent and not completed, by turn and change set
+	refused     []refusedCommand          // refused commands waiting for their record to settle
 
 	list          listState     // the command list's selection and dismissal
 	files         fileListState // the file list's result, selection and dismissal
@@ -1261,17 +1265,18 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 			break
 		}
 	}
+	// What was outstanding on the old connection never completes, and its reads
+	// are fenced off: every record of the scope is read again.
+	a.commandsOut = nil
 	// The chat shows every turn of the conversation, so each turn's record is read.
-	for _, id := range a.openTurns {
-		if _, ok := a.state.Turns[id]; !ok && id != open {
-			cmds = append(cmds, turnCmd(a.ctx, a.gen, a.cl, id))
-		}
-	}
+	cmds = append(cmds, a.beginScopeReads()...)
 	if open != "" {
 		a.state.CurrentTurn = open
 		a.ensureTurnInfo()
 		// The limit and deadline of a turn that is already open come from its record.
-		cmds = append(cmds, turnCmd(a.ctx, a.gen, a.cl, a.state.CurrentTurn))
+		if a.recSync[open].status == readIdle {
+			cmds = append(cmds, a.beginRead(open))
+		}
 	}
 	cmds = append(cmds, a.ensureTick(), a.syncTranscript(), a.reloadTranscript())
 	return a, tea.Batch(cmds...)
@@ -1437,8 +1442,8 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 	if changeSetEvent(msg.frame.Kind) {
 		// An apply or a discard changed the change set: the record says how,
 		// and the open changes tab shows it again.
-		if id := changeSetTurn(a.state, msg.frame.Body); id != "" {
-			cmds = append(cmds, turnCmd(a.ctx, a.gen, a.cl, id))
+		for _, id := range a.eventTurns(msg.frame.Body) {
+			cmds = append(cmds, a.beginRead(id))
 		}
 	}
 	switch msg.frame.Kind {
@@ -1448,12 +1453,12 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		var body wire.EvTurnSubmitted
 		if json.Unmarshal(msg.frame.Body, &body) == nil {
 			// The record carries the configured turn deadline and token limit.
-			cmds = append(cmds, turnCmd(a.ctx, a.gen, a.cl, body.TurnID))
+			cmds = append(cmds, a.beginRead(body.TurnID))
 		}
 	case wire.EventKindTurnState:
 		var body wire.EvTurnState
 		if json.Unmarshal(msg.frame.Body, &body) == nil && isTerminalState(body.State) {
-			cmds = append(cmds, turnCmd(a.ctx, a.gen, a.cl, body.TurnID))
+			cmds = append(cmds, a.beginRead(body.TurnID))
 		}
 	case wire.EventKindMessageAppended:
 		var body wire.EvMessageAppended
@@ -1474,7 +1479,7 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 			if msg.frame.Kind == wire.EventKindAttemptCompleted && a.state.Attempts[body.AttemptID].TurnID != "" && isTerminalState(a.state.TurnState[turnID]) {
 				// An attempt of the turn that completes after the turn ended is a late result,
 				// and only the turn record says it was quarantined.
-				cmds = append(cmds, turnCmd(a.ctx, a.gen, a.cl, turnID))
+				cmds = append(cmds, a.beginRead(turnID))
 			}
 		}
 	}
@@ -1500,7 +1505,7 @@ func (a *App) onLateResult(f wire.Frame) tea.Cmd {
 	if turnID == "" {
 		return nil
 	}
-	return tea.Batch(a.transcriptTrigger(turnID), turnCmd(a.ctx, a.gen, a.cl, turnID))
+	return tea.Batch(a.transcriptTrigger(turnID), a.beginRead(turnID))
 }
 
 // requestStatus asks for a fresh status, coalescing a burst: while one request
@@ -1538,6 +1543,9 @@ func (a *App) onStatusRefresh(msg statusMsg) (tea.Model, tea.Cmd) {
 // onTurn merges a turn reply. It never re-arms the event read.
 func (a *App) onTurn(msg turnMsg) (tea.Model, tea.Cmd) {
 	if msg.gen != a.gen {
+		return a, nil
+	}
+	if !a.readLands(msg.id, msg.seq, msg.err != nil) {
 		return a, nil
 	}
 	if msg.err != nil {
@@ -1582,6 +1590,7 @@ func (a *App) onTurn(msg turnMsg) (tea.Model, tea.Cmd) {
 	if len(msg.turn.OpenBlocks) > 0 || len(a.openBlocksByTurn[msg.id]) == 0 {
 		a.openBlocksByTurn[msg.id] = msg.turn.OpenBlocks
 	}
+	a.settleRefused(msg.id)
 	cmds := []tea.Cmd{a.syncTranscript(), refresh}
 	if msg.id == a.changesTurn() {
 		// Progress and the change set are rebuilt from what the journal stored;
@@ -1769,6 +1778,10 @@ func (a *App) tabCount() tab { return tab(len(a.tabNames())) }
 // changesTurn is the turn the changes tab is about: the one the other tabs show.
 func (a *App) changesTurn() string { return answerTurn(a.state) }
 
+// commandTurn is the turn /apply and /discard name: for now the one the
+// changes tab is about.
+func (a *App) commandTurn() string { return a.changesTurn() }
+
 // changesAvailable reports whether the turn on screen has a change set or an
 // effect set.
 func (a *App) changesAvailable() bool {
@@ -1786,7 +1799,8 @@ func (a *App) clampTab() {
 
 // changesIn gathers what the changes tab needs.
 func (a *App) changesIn() changesInput {
-	return changesInput{content: a.content, check: a.baseChecks[a.changesTurn()], width: a.width, colour: !a.plainMode()}
+	turn := a.changesTurn()
+	return changesInput{content: a.content, check: a.baseChecks[turn], width: a.width, colour: !a.plainMode(), unsettled: a.changeSetWord(turn)}
 }
 
 // scrollChanges moves the changes tab by n lines, within its content.

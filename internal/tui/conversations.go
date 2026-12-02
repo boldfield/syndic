@@ -164,11 +164,9 @@ func (a *App) onSwitch(msg switchMsg) (tea.Model, tea.Cmd) {
 	// The chat shows every turn of the conversation, so each turn's record is read.
 	var cmds []tea.Cmd
 	a.applyReviewCounts(msg.conv)
-	for _, t := range msg.conv.Turns {
-		if _, ok := a.state.Turns[t.ID]; !ok {
-			cmds = append(cmds, turnCmd(a.ctx, a.gen, a.cl, t.ID))
-		}
-	}
+	// Every record of the scope is read at each opening, whether or not it was
+	// merged before: a change set merged earlier is unsettled until this read lands.
+	cmds = append(cmds, a.beginScopeReads()...)
 	a.say(fmt.Sprintf("switched to conversation %s, %d turns", shortID(msg.conv.ID), len(ids)) + a.runningElsewhere())
 	return a, tea.Batch(cmds...)
 }

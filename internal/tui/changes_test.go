@@ -251,8 +251,8 @@ func TestChangesTabFollowsTheChangeSetAsItIsApplied(t *testing.T) {
 	if changeSetEvent(wire.EventKindToolResult) {
 		t.Error("tool_result is a change-set event")
 	}
-	if id := changeSetTurn(a.state, json.RawMessage(`{"change_set_id":"cs1"}`)); id != "t1" {
-		t.Errorf("change_set_id cs1 names turn %q", id)
+	if ids := a.eventTurns(json.RawMessage(`{"change_set_id":"cs1"}`)); len(ids) != 1 || ids[0] != "t1" {
+		t.Errorf("change_set_id cs1 names turns %v", ids)
 	}
 
 	// The refreshed record replaces what the tab shows.
