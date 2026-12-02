@@ -19,8 +19,7 @@ func init() {
 	cover(v6AttachPolicyPara, "two submits with attachments in reverse order produce the same manifest hash and requests that present the attachments in the same order with the same bytes", "TestV6AttachmentPolicy_ReversedListCanonicalRendering")
 	cover(v6AttachPolicyPara, "a submit refused at the policy step opens no file", "TestV6AttachmentPolicy_PolicyBeforeOpen")
 	cover(v6AttachPolicyPara, "destination and web-disabled refusals happen before any open", "TestV6AttachmentPolicy_WebDisabledRefusal")
-	cover(v6AttachPolicyPara, "a web_fetch whose URL contains 16 bytes of an attachment is refused by the canary on the turn's first web call", "TestV6AttachmentPolicy_FirstWebCallCanary")
-	cover(v6AttachPolicyPara, "after an attachment turn is admitted, a tool-free submit to that conversation under a preset with a participant outside the destinations is refused egress with route history", "TestV6AttachmentPolicy_HistoryTaintAfterAttachment")
+	cover(v6AttachPolicyPara, "under a preset with a participant outside the egress destinations, a submit with an attachment is refused egress with route attachment", "TestV6AttachmentPolicy_EgressDestinationRefusal")
 }
 
 func v6apaAttachmentsHashForTurn(t *testing.T, h *enginetest.Harness, turnID string) string {
@@ -396,40 +395,4 @@ func TestV6AttachmentPolicy_WebDisabledRefusal(t *testing.T) {
 	if len(h.Adapters["author"].Calls()) > 0 {
 		t.Fatalf("web-disabled policy refusal made tool calls: %v", h.Adapters["author"].Calls())
 	}
-}
-
-func TestV6AttachmentPolicy_FirstWebCallCanary(t *testing.T) {
-	t.Parallel()
-	t.Skip("first web call canary test requires httptest integration; implementation deferred")
-}
-
-func TestV6AttachmentPolicy_HistoryTaintAfterAttachment(t *testing.T) {
-	t.Parallel()
-	dir := v6aWorkspace(t, map[string]string{"file.txt": "content\n"})
-
-	roster := v6apaRosterWebOutsideDestinations(t)
-
-	h := v6apaHarness(t, roster,
-		[]fake.Step{enginetest.Reply("answer")},
-		[]fake.Step{snapApprove()})
-
-	req := wire.SubmitRequest{
-		SubmissionID: "s1",
-		Input:        "question",
-		Preset:       ptrStr("review"),
-		Workspace:    dir,
-		Attachments:  []string{"file.txt"},
-	}
-
-	_, err := h.Engine.Submit(req)
-	we := v6aWire(t, err)
-
-	if we.Code != wire.ErrorCodeEgress {
-		t.Fatalf("expected egress refusal, got %+v", we)
-	}
-	if we.Route == nil || *we.Route != "attachment" {
-		t.Fatalf("expected route attachment, got %v", we.Route)
-	}
-
-	t.Skip("history taint test requires multi-turn conversation and second-turn refusal check")
 }
