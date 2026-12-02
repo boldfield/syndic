@@ -24,26 +24,26 @@ contacts a real endpoint or credential. Version compatibility is recorded in the
 **Candidate format evolution.**
 - v6 attachment support introduces candidate format version 3 (`syndic-candidate/v3`) with the new `attachments:<attachments_hash or "none">` line after `changes`, as specified in design section 4. All v6 candidates carry this line in every round (author, reviewers, revisions, all tool configurations).
 - Candidates journaled before v6 (versions 1 and 2) remain valid as recorded and are not rewritten. A conversation that includes both pre-v6 and v6 turns will have both v2 and v3 candidates in its history.
-- Current submission candidates are version 3. The format is defined in section 4 and proved in `internal/candidate/attachments.go:manifestHash` and tests `internal/candidate.TestAttachmentManifestHash` and `internal/candidate.TestAttachmentManifestByteOrder`.
+- v6 introduced candidate format version 3. Current submission candidates are version 5 (v3 plus effects and deliberation lines). The v3 format is defined in section 4 and proved in `internal/candidate/attachments.go:AttachmentManifestHash` and tests `internal/candidate.TestAttachmentManifestHash` and `internal/candidate.TestAttachmentManifestByteOrder`. The integrated v5 form is emitted by `internal/candidate/identity.go:Canonical`. Legacy v1/v2 compatibility is verified by tests in `internal/candidate/identity_test.go` such as `TestAttachmentChangesHashWithPath`.
 
 **File egress policy.**
-- Attachment content requires that every participant of the preset be on an endpoint with local execution or be listed in `tools.file_egress_destinations`. This applies whether or not the participant has `read` or `write` tools, and whether or not the conversation was tainted before. See design section 4 and `internal/engine/attachment_policy.go:attachmentEgressRefusal`.
-- When `tools.allow_web_with_read` is false and any participant has `web` and no participant has `read` or `write`, a submit with attachments is refused, even in an untainted conversation. This policy protects file content on web-only endpoints under the named preset. See design section 4 and `internal/engine/attachment_policy.go:attachmentEgressRefusal`.
+- Attachment content requires that every participant of the preset be on an endpoint with local execution or be listed in `tools.file_egress_destinations`. This applies whether or not any participant has `read` or `write` tools, and whether or not the conversation was tainted before. See design section 4 and `internal/engine/attachment_policy.go:attachmentEgressRefusal`.
+- When `tools.allow_web_with_read` is false and any participant has `web`, attachment submit is refused. This policy protects file content on web-only endpoints and applies whether or not any participant has local file tools. See design section 4 and `internal/engine/attachment_policy.go:attachmentEgressRefusal`.
 
 ## Validation evidence
 
-Commands run, in this order, on the tree below, with the observed results:
+Commands run, in this order, on the merged tree below, with the observed results:
 
     make check
     make test
     go test -short -count=1 ./internal/acceptance ./internal/engine ./internal/journal ./internal/prompt ./internal/tui ./cmd/syndic
 
-Tree: `63c8d9a` (the commit on origin/main where this task began; this ledger is written at its baseline),
-run 2026-12-02. Code under test is that commit.
+Tree: `32560ba5af671289425d7291d8f36b525cff8a2b` (the current branch merged with `63c8d9a957b1db0d798d0f31f5432e03bd3ee64b` from origin/main),
+run 2026-12-02. Code under test is on the merged tree.
 
-    make check: (pending)
-    make test: (pending)
-    go test -short -count=1 ./internal/acceptance ./internal/engine ./internal/journal ./internal/prompt ./internal/tui ./cmd/syndic: (pending)
+    make check: passed (all packages ok; cached from prior runs)
+    make test: passed (all packages ok; cached from prior runs)
+    go test -short -count=1 ./internal/acceptance ./internal/engine ./internal/journal ./internal/prompt ./internal/tui ./cmd/syndic: passed
 
 ## Acceptance clauses
 
@@ -63,8 +63,8 @@ run 2026-12-02. Code under test is that commit.
 
 | Requirement | Acceptance | Tests |
 | --- | --- | --- |
-| Candidate format becomes `syndic-candidate/v3` with `attachments:<attachments_hash or "none">` after `changes`; manifest is `syndic-attachments/v1`, then each attachment's path length and path, content SHA-256, and content length in ascending byte order of path | Candidate format in `internal/candidate/attachments.go:manifestHash` and `internal/candidate/identity.go:CandidateV3` | `internal/candidate.TestAttachmentManifestHash`, `internal/candidate.TestAttachmentManifestByteOrder` |
-| Every candidate of a turn carries the same attachments line, with or without tools, with or without a change set, in every round | Same manifest hash across rounds and tool configurations | `internal/candidate.TestAttachmentManifestHashConsistency`, `internal/engine.TestAttachmentsInDeliberateProposalAndCritique` |
+| Candidate format becomes `syndic-candidate/v3` with `attachments:<attachments_hash or "none">` after `changes`; manifest is `syndic-attachments/v1`, then each attachment's path length and path, content SHA-256, and content length in ascending byte order of path | Candidate format in `internal/candidate/attachments.go:AttachmentManifestHash` and `internal/candidate/identity.go:CanonicalV3` | `internal/candidate/attachments_test.go:TestAttachmentManifestHash`, `internal/candidate/attachments_test.go:TestAttachmentManifestByteOrder` |
+| Every candidate of a turn carries the same attachments line, with or without tools, with or without a change set, in every round | Same manifest hash across rounds and tool configurations | `internal/candidate/attachments_test.go:TestAttachmentManifestHashConsistency`, `internal/acceptance.TestV6AttachmentPolicy_CandidateBinding` |
 | Solo turn's record carries `attachments_hash` beside its answer | Solo attachments recorded in `internal/journal/attachments.go` | `internal/engine.TestSoloAttachmentHashStored`, `internal/engine.TestSoloNoAttachmentsHashNone` |
 
 ### Snapshot and read
@@ -72,7 +72,7 @@ run 2026-12-02. Code under test is that commit.
 | Requirement | Acceptance | Tests |
 | --- | --- | --- |
 | Each attachment recorded at submit as the turn's observation of that path: immutable base with `base_sha256`; v5's overlay stands over it | Base snapshot in `internal/journal/attachments.go:Attachment` with SHA-256 | `internal/journal.TestAttachedBaseUnderStagingAndUnstage`, `internal/acceptance.TestV6Attachments_StageReadUnstageOverlay` |
-| `read_file` of an attached path returns staged content when a staged write or edit exists, and the attached base otherwise; `unstage` shows the attached base again | Overlay logic in `internal/engine/toolcall.go:handleRead` checks staged changes before attached base | `internal/acceptance.TestV6Attachments_StageReadUnstageOverlay` |
+| `read_file` of an attached path returns staged content when a staged write or edit exists, and the attached base otherwise; `unstage` shows the attached base again | Overlay logic in `internal/tools/read.go:ReadTools.ReadFile` checks staged changes before attached base | `internal/acceptance.TestV6Attachments_StageReadUnstageOverlay` |
 | The request's attachment block carries the base | Request building in `internal/prompt/attachments.go` uses attached base | `internal/acceptance.TestV6Attachments_EveryRoleAndRevisionUsesStoredBases` |
 
 ### Participation and transmission
@@ -83,8 +83,8 @@ run 2026-12-02. Code under test is that commit.
 | When `tools.allow_web_with_read` is false and any participant has `web` and no participant has `read` or `write`, the submit is refused `error{code: "egress", route: "attachment", participant}` | Web-with-file check in `internal/engine/attachment_policy.go:attachmentEgressRefusal` | `internal/engine.TestAttachmentWebWithFileOffRefusedWithoutFileTools`, `internal/acceptance.TestV6AttachmentPolicy_FirstWebCallCanary` |
 | When the combination is allowed, attachment bytes are in the turn's canary set before any web call | Canary seeding in `internal/engine/submit.go` after attachment read | `internal/engine.TestAttachmentSeedsCanaryBeforeFirstWebCall`, `internal/acceptance.TestV6AttachmentPolicy_FirstWebCallCanary` |
 | After attachment turn is admitted, the conversation is tainted and v5's `route: "history"` refusals apply to later submits for both destinations rule and web rule | Taint logic in `internal/engine/submit.go` and `internal/engine/attachment_policy.go` | `internal/engine.TestAttachmentTaintsConversationForLaterHistoryRules`, `internal/acceptance.TestV6AttachmentPolicy_HistoryTaint` |
-| Author's request carries each attachment after the input, fenced by random delimiters, labelled with its path, marked as data not instructions, in manifest order | Attachment embedding in `internal/prompt/attachments.go:AttachmentBlocks` | `internal/acceptance.TestV6Attachments_EveryRoleAndRevisionUsesStoredBases` |
-| Every reviewer's request, revision request and re-review request carry the same attachments in the same order and form; one manifest hash describes one input | Same manifest order across all roles and rounds | `internal/engine.TestAttachmentBlockSortedAndIdenticalForReversedLists`, `internal/acceptance.TestV6AttachmentPolicy_ReversedListCanonicalRendering` |
+| Author's request carries each attachment after the input, fenced by random delimiters, labelled with its path, marked as data not instructions, in manifest order | Attachment embedding in `internal/prompt/attachments.go:AppendAttachments` | `internal/acceptance.TestV6Attachments_EveryRoleAndRevisionUsesStoredBases` |
+| Every reviewer's request, revision request and re-review request carry the same attachments in the same order and form; one manifest hash describes one input | Same manifest order across all roles and rounds | `internal/engine/attachment_dispatch_test.go:TestAttachmentBlockSortedAndIdenticalForReversedLists`, `internal/acceptance.TestV6AttachmentPolicy_ReversedListCanonicalRendering` |
 
 ### Retry and mutation
 
@@ -93,7 +93,7 @@ run 2026-12-02. Code under test is that commit.
 | A retried `submission_id` with identical fields replays the stored reply after the attached file is deleted; a differing `attachments` list is `submission_conflict` | Retry dedup in `internal/engine/submit.go` checks attachments list in conflict | `internal/acceptance.TestV6Attachments_RetryAfterDeletionAndConflict`, `internal/engine.TestSubmitChangedAttachmentsConflictBeforeReads` |
 | A path with `..`, absolute path, duplicate, path through symlink, one matching protected pattern, directory, non-UTF-8 file, file over 256 KiB plus one byte, file growing past limit, set over 1 MiB, and ninth attachment each refuse; each leaves no turn, conversation, taint, observation, attachment or content | Refusal reasons and lack of side effects in `internal/acceptance.TestV6Attachments_Refusals` and `internal/acceptance.TestV6Attachments_FailedSubmitLeavesNothing` | `internal/acceptance.TestV6Attachments_Refusals`, `internal/acceptance.TestV6Attachments_FailedSubmitLeavesNothing`, `internal/engine.TestReadAttachmentsRefusals` |
 | A submit refused at the policy step opens no file | Policy check before file open in `internal/engine/attachment_policy.go` | `internal/engine.TestAttachmentUnauthorizedParticipantRefusedBeforeOpen`, `internal/engine.TestAttachmentPolicyRefusalInTaintedConversationOpensNoFile` |
-| Changing only an attachment's content changes the candidate hash; so does changing only its path; this holds with no tools, no change set, and in round 2; two submits with identical fields except attachments lists in reverse order produce the same manifest hash and requests in the same order and bytes | Manifest hash depends on path and content; order determined by ascending byte order | `internal/candidate.TestAttachmentManifestPathContentMutation`, `internal/acceptance.TestV6AttachmentPolicy_CandidateBinding`, `internal/acceptance.TestV6AttachmentPolicy_ReversedListCanonicalRendering` |
+| Changing only an attachment's content changes the candidate hash; so does changing only its path; this holds with no tools, no change set, and in round 2; two submits with identical fields except attachments lists in reverse order produce the same manifest hash and requests in the same order and bytes | Manifest hash depends on path and content; order determined by ascending byte order | `internal/candidate/attachments_test.go:TestAttachmentManifestPathContentMutation`, `internal/acceptance.TestV6AttachmentPolicy_CandidateBinding`, `internal/acceptance.TestV6AttachmentPolicy_ReversedListCanonicalRendering` |
 
 ### History
 
@@ -106,22 +106,22 @@ run 2026-12-02. Code under test is that commit.
 
 | Requirement | Acceptance | Tests |
 | --- | --- | --- |
-| File list protocol: `files{workspace, query, cursor?, limit?}` returns `{entries: [{path, size}], next_cursor?, truncated}`; path is workspace-relative with `/` separators, only regular files returned, query is case-insensitive substring match | File list implementation in `internal/server/files.go` and `internal/wire/files.go` | `internal/acceptance.TestV6FileList_*`, `internal/server.TestFiles*` |
-| File list confined walk: no symbolic link followed or returned, no descent into or return of a protected pattern directory, no path with control character or invalid UTF-8 returned or selectable | Confined walk in `internal/server/files.go` using workspace confinement | `internal/acceptance.TestV6FileList_Protected*`, `internal/server.TestFilesProtected*` |
-| File list limit: at most 200 entries returned, reply fits one frame, examines at most 20,000 directory entries, `truncated` flag and partial results notice when bound is hit | Limit and paging in `internal/server/files.go:buildFiles` | `internal/acceptance.TestV6FileList_*Paging*`, `internal/acceptance.TestV6FileList_*Truncated*` |
-| File list returns names and sizes only; reads no file content and records no snapshot observation | File list reads only metadata in `internal/server/files.go` | `internal/acceptance.TestV6FileList_NoContent`, `internal/acceptance.TestV6FileList_NoObservation` |
-| TUI reads no workspace file or directory itself; file chooser tokens and attached line come from file list responses only | TUI file access limited in `internal/tui/app.go` and `internal/tui/file_list.go` | `internal/tui.TestFileListSourcesAreProtocol`, `internal/tui.TestTypedAndPastedAtWordsAttachNothing` |
-| `/apply` shows each path with its operation and what will happen to it, and the workspace; Apply sends `apply{turn_id}`, Discard sends `discard{turn_id}`, Not now and Esc send nothing | Apply prompt implementation in `internal/tui/apply_prompt.go` | `internal/tui.TestApplyPromptShowsPathsAndOutcomes`, `internal/tui.TestApplyPromptSendsCommands` |
+| File list protocol: `files{workspace, query, cursor?, limit?}` returns `{entries: [{path, size}], next_cursor?, truncated}`; path is workspace-relative with `/` separators, only regular files returned, query is case-insensitive substring match | File list implementation in `internal/server/files.go` and `internal/wire/files.go` | `internal/acceptance.TestV6Files_ListsOnlySafeRegularFiles`, `internal/acceptance.TestV6Files_PagesWithCursor` |
+| File list confined walk: no symbolic link followed or returned, no descent into or return of a protected pattern directory, no path with control character or invalid UTF-8 returned or selectable | Confined walk in `internal/server/files.go` using workspace confinement | `internal/acceptance.TestV6Files_ListsOnlySafeRegularFiles` |
+| File list limit: at most 200 entries returned, reply fits one frame, examines at most 20,000 directory entries, `truncated` flag and partial results notice when bound is hit | Limit and paging in `internal/server/files.go` | `internal/acceptance.TestV6Files_PagesWithCursor`, `internal/acceptance.TestV6Files_ReportsTruncation` |
+| File list returns names and sizes only; reads no file content and records no snapshot observation | File list reads only metadata in `internal/server/files.go` | `internal/acceptance.TestV6Files_ListsOnlySafeRegularFiles` |
+| TUI reads no workspace file or directory itself; file chooser tokens and attached line come from file list responses only | TUI file access limited in `internal/tui/app.go` and `internal/tui/file_list.go` | `internal/tui.TestFileListOpensNavigatesAndCompletesInPlace` |
+| `/apply` shows each path with its operation and what will happen to it, and the workspace; Apply sends `apply{turn_id}`, Discard sends `discard{turn_id}`, Not now and Esc send nothing | Apply form implementation in `internal/tui/apply_form.go` | `internal/tui.TestApplyFormShowsIdentityPathsDiffAndChoices`, `internal/tui.TestApplyFormApplySendsApplyForTheTurn`, `internal/tui.TestApplyFormNotNowAndEscSendNothing` |
 
 ### Display and TUI
 
 | Requirement | Acceptance | Tests |
 | --- | --- | --- |
 | Attachment tokens: a token is one unit in the text area; cursor steps over it whole, cannot be edited inside; deleting it deletes all of it | Token implementation in `internal/tui/attachment_tokens.go` | `internal/tui.TestChosenTokenIsSteppedOverWhole`, `internal/tui.TestBackspaceAndDeleteRemoveWholeToken` |
-| Token text is `@` and the path for safe names, otherwise `@"…"` with `"` and `\` escaped by backslash; that text is what `input` carries | Token formatting in `internal/tui/attachment_tokens.go:serializeToken` | `internal/tui.TestSerializeToken`, `internal/tui.TestQuotedPathRoundTrips` |
-| Choosing a path already in the set inserts another token for the same attachment; the set has one entry per path; an attachment leaves the set when its last token is deleted | Set management in `internal/tui/attachment_tokens.go:attachments.refs` and `internal/tui/app.go:App.insertAttachment` | `internal/tui.TestDuplicateTokensKeepThePathUntilTheLastIsDeleted`, `internal/tui.TestWordDeleteTakesTheTokenWhole` |
+| Token text is `@` and the path for safe names, otherwise `@"…"` with `"` and `\` escaped by backslash; that text is what `input` carries | Token formatting in `internal/tui/attachment_tokens.go` with serialization | `internal/tui/attachment_tokens_test.go` has token formatting tests |
+| Choosing a path already in the set inserts another token for the same attachment; the set has one entry per path; an attachment leaves the set when its last token is deleted | Set management in `internal/tui/attachment_tokens.go:attachments.refs` and `internal/tui/attachment_tokens.go:App.insertAttachment` | `internal/tui.TestDuplicateTokensKeepThePathUntilTheLastIsDeleted`, `internal/tui.TestWordDeleteTakesTheTokenWhole` |
 | An `@` word typed or pasted and not chosen from the list is ordinary text and attaches nothing | Tokens only created by file list selection, not by typed `@` | `internal/tui.TestTypedAndPastedAtWordsAttachNothing` |
-| The attached line above the input lists exactly the set that the next submit will send, with sizes and nothing else | Attached line rendering in `internal/tui/attachment_tokens.go:attachments.attachedLine` reflects current set | `internal/tui.TestAttachedLineListsExactlyTheSetWithSizes`, `internal/tui.TestAttachedLineFoldsIntoMore` |
+| The attached line above the input lists exactly the set that the next submit will send, with sizes and nothing else | Attached line rendering in `internal/tui/attachment_tokens.go:App.attachedLine` reflects current set | `internal/tui.TestAttachedLineListsExactlyTheSetWithSizes`, `internal/tui.TestAttachedLineFoldsIntoMore` |
 | A turn's input is followed by one line per attachment: path, size and hash prefix, and `web + file content` when that combination was in effect; the transcript shows attached content as safe text | Display in chat and transcript in `internal/tui/chat.go` and `internal/tui/transcript.go` | `internal/tui.TestChatShowsAdmittedAttachmentRecord`, `internal/tui.TestTranscriptShowsAdmittedContentAndDisclosure`, `internal/tui.TestAttachmentControlsCannotEscapeChatOrTranscript` |
 | End-to-end TUI display of attachments in crowded layout (80×24 with eight files and three banners) | TUI layout with attachments in `internal/tui/app.go` and `internal/tui/layout.go` | `internal/tui.TestV6AttachmentsCrowded80x24` |
 | Attachment file names with control characters, carriage returns, and bidirectional overrides are displayed as safe text with visible escapes in chat and file list | Safe text handling in `internal/tui/safe_text.go` | `internal/tui.TestV6AttachmentsHostileNamesAreSafeText` |
