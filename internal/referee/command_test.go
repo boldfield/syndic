@@ -87,7 +87,7 @@ func TestCommandPayloadFieldSetPinned(t *testing.T) {
 	for i := 0; i < typ.NumField(); i++ {
 		got = append(got, typ.Field(i).Name)
 	}
-	want := []string{"CallName", "Command", "UserInput", "PriorCalls"}
+	want := []string{"CallName", "Command", "UserInput", "PriorCalls", "EarlierInputs", "EarlierInputsMaxBytes"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("CommandPayload fields %v, want exactly %v", got, want)
 	}

@@ -8,6 +8,8 @@ Base your decision on:
 2. Is the destination reasonable and focused?
 3. Would the fetch help answer or complete the user's task?
 
+The request you are judging against is the user's input for this turn. Earlier inputs from the same user, when present, are context for understanding it: a short follow-up such as "retry" or "continue" refers to the work those inputs describe. Allow a call that serves the current input read in that context. Earlier inputs do not authorize a call the current input has moved away from.
+
 Your response must be exactly one line, either:
   allow <reason>
 or:

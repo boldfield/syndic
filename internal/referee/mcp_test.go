@@ -74,7 +74,7 @@ func TestMCPPayloadFieldSetPinned(t *testing.T) {
 		}
 		return got
 	}
-	if got, want := fields(MCPPayload{}), []string{"UserInput", "Call", "PriorCalls"}; !reflect.DeepEqual(got, want) {
+	if got, want := fields(MCPPayload{}), []string{"UserInput", "Call", "PriorCalls", "EarlierInputs", "EarlierInputsMaxBytes"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("MCPPayload fields %v, want %v", got, want)
 	}
 	if got, want := fields(MCPCall{}), []string{"Server", "Tool", "Arguments"}; !reflect.DeepEqual(got, want) {
