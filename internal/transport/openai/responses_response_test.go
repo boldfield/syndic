@@ -39,6 +39,7 @@ func TestParseResponsesBodyRules(t *testing.T) {
 		calls  int
 	}{
 		{"rule1", map[string]any{"status": "incomplete", "incomplete_details": map[string]any{"reason": "max_output_tokens"}, "output": []any{msgItem(textPart("part")), callItem()}}, transport.StatusTruncated, "incomplete:max_output_tokens", "part", 0},
+		{"rule1 malformed message beside well-formed", map[string]any{"status": "incomplete", "incomplete_details": map[string]any{"reason": "max_output_tokens"}, "output": []any{map[string]any{"type": "message", "status": "in_progress", "content": []any{textPart("bad")}}, msgItem(textPart("good"))}}, transport.StatusTruncated, "incomplete:max_output_tokens", "good", 0},
 		{"rule2", map[string]any{"status": "incomplete", "incomplete_details": map[string]any{"reason": "content_filter"}, "output": []any{callItem()}}, transport.StatusRefused, "incomplete:content_filter", "", 0},
 		{"rule3 failed", map[string]any{"status": "failed", "output": []any{}}, transport.StatusError, `other:["failed",null]`, "", 0},
 		{"rule3 other reason", map[string]any{"status": "incomplete", "incomplete_details": map[string]any{"reason": "max_messages"}, "output": []any{callItem()}}, transport.StatusError, `other:["incomplete","max_messages"]`, "", 0},
