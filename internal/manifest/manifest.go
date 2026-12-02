@@ -509,6 +509,15 @@ func buildManifestJSON(in Input, participants map[string]Participant, probeManif
 	if len(refereeProbeRecords) > 0 {
 		manifest["referee_probe_records"] = refereeProbeRecords
 	}
+	// The effective bound on the earlier inputs a referee is shown, recorded
+	// once for all referees (v5 addendum 2, section 5); a roster with no
+	// referee records nothing.
+	for _, ep := range in.Roster.Endpoints {
+		if ep.RefereeModel != "" {
+			manifest["referee_earlier_inputs_max_bytes"] = in.Roster.EffectiveEarlierInputsMaxBytes()
+			break
+		}
+	}
 	if in.Sandbox != nil {
 		sb, err := sandboxToMap(in.Sandbox)
 		if err != nil {

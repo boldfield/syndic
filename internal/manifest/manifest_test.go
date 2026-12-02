@@ -2033,8 +2033,69 @@ func TestBuild_RefereeFallbackLeavesManifestUnchanged(t *testing.T) {
 		t.Fatalf("roster hash %s, want %s", got, want)
 	}
 	sum := sha256.Sum256(build(missRoster).JSON)
-	const wantManifest = "07369f2e61aa3800b92a6307053521f0e3c9f3a9aa535d4c7a065996be8660a6"
+	// The pinned manifest hash includes referee_earlier_inputs_max_bytes (v5
+	// addendum 2, section 5), which a roster with a referee now records.
+	const wantManifest = "5c22224196951aca35d4e74b7aac622250279bc41ced1fd414aada7a89fddce9"
 	if hex.EncodeToString(sum[:]) != wantManifest {
 		t.Fatalf("manifest hash %x, want %s", sum, wantManifest)
+	}
+}
+
+// The manifest records the effective earlier_inputs_max_bytes once; a roster
+// with no referee records nothing.
+func TestBuild_RefereeEarlierInputsMaxBytes(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+
+	build := func(refereeModel string, bytes *int) Built {
+		roster := &config.Roster{
+			Participants:  []config.Participant{{ID: "p1", Endpoint: "e", Model: "m1"}},
+			Endpoints:     []config.EndpointProfile{{Name: "e", BaseURL: "http://e", RefereeModel: refereeModel}},
+			DefaultPreset: "default",
+			Presets:       map[string]config.Preset{"default": {Mode: "solo", Author: "p1"}},
+			Pools:         map[string]config.Pool{},
+		}
+		if bytes != nil {
+			roster.Tools = &config.ToolsConfig{Referee: &config.RefereeConfig{EarlierInputsMaxBytes: bytes}}
+		}
+		built, err := Build(Input{
+			Store: store, Roster: roster, RosterPath: "/r.toml", RosterFile: []byte("x"), EngineVersion: "1.0", StartedAt: time.Unix(0, 0),
+			AdapterVersion: func(p config.Participant) string { return "1.0" },
+		})
+		if err != nil {
+			t.Fatalf("Build failed: %v", err)
+		}
+		return built
+	}
+	value := func(b Built) (int, bool) {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(b.JSON, &m); err != nil {
+			t.Fatal(err)
+		}
+		raw, ok := m["referee_earlier_inputs_max_bytes"]
+		var n int
+		if ok {
+			if err := json.Unmarshal(raw, &n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return n, ok
+	}
+
+	four := 4096
+	def := build("ref", nil)
+	small := build("ref", &four)
+	if n, ok := value(def); !ok || n != 8192 {
+		t.Errorf("default = %d, %v; want 8192 recorded", n, ok)
+	}
+	if n, ok := value(small); !ok || n != 4096 {
+		t.Errorf("4096 = %d, %v; want 4096 recorded", n, ok)
+	}
+	if string(def.JSON) == string(small.JSON) {
+		t.Error("manifests of 8192 and 4096 are equal")
+	}
+	if _, ok := value(build("", &four)); ok {
+		t.Error("a roster with no referee records earlier_inputs_max_bytes")
 	}
 }
