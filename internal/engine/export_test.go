@@ -245,3 +245,16 @@ func (e *Engine) SetEffectCrashHook(f func(point string) bool) {
 
 // ErrEffectCrash is what an apply stopped by the effect crash hook returns.
 var ErrEffectCrash = errEffectCrash
+
+// ToolLoadForTest is the exported view of a worst-case tool load.
+type ToolLoadForTest struct {
+	Bytes, Tokens, Bound int
+	Exceeds              bool
+}
+
+// WorstCaseToolLoadForTest runs worstCaseToolLoad for a participant with the
+// given conversion rate, context bound and margin.
+func WorstCaseToolLoadForTest(calls, resultBytes int, tokensPerByteMax float64, contextBound int, margin float64) ToolLoadForTest {
+	l := worstCaseToolLoad(partBudget{tokensPerByteMax: tokensPerByteMax, contextBound: contextBound, margin: margin}, calls, resultBytes)
+	return ToolLoadForTest{Bytes: l.bytes, Tokens: l.tokens, Bound: l.bound, Exceeds: l.exceeds()}
+}
