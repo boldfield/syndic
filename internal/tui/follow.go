@@ -9,6 +9,12 @@ type FollowRow struct {
 	Item string
 	Char int
 	End  int
+	// Rule is true for a rule row between the body rows of a table: it holds no
+	// character, so Char equals End, the character at which the row after it begins.
+	Rule bool
+	// Line is the number of the item's source line this row is first drawn from, or 0
+	// for a row that is not the first its source line draws (v6 addendum 5, section 3).
+	Line int
 }
 
 // followPos is a place in the content: an item and a character of it.
@@ -27,6 +33,13 @@ type Follow struct {
 	anchor   followPos
 	seen     followPos
 	seenNone bool // the mark is before the first row, so every row counts as new
+
+	// anchorLine, when positive, makes the anchor a boundary: the place before source
+	// line anchorLine of the anchor's item, taken when the first shown row was a rule row
+	// between body rows. seenLine, when positive, makes the mark a boundary noted as past
+	// the rule row before that line. The char of a boundary is not used.
+	anchorLine int
+	seenLine   int
 
 	// The rows and height of the last layout. Movement is applied to them, and the order
 	// of their items finds the neighbours of an item that has gone.
@@ -87,22 +100,47 @@ func (f *Follow) move(target func(first int) int) {
 		// Leaving the bottom: the last shown row was the content's last row.
 		f.away = true
 		end := rows[len(rows)-1]
-		f.seen, f.seenNone = followPos{end.Item, end.End}, false
+		f.seen, f.seenNone, f.seenLine = followPos{end.Item, end.End}, false, 0
 	case to > first:
 		// Scrolling down moves the mark forward to the end of the last row shown, never back.
 		seen := f.resolveSeen(rows, followSpans(rows))
 		shown := to + height - 1
 		r := rows[shown]
-		if shown > seen || (shown == seen && !f.seenNone && r.Item == f.seen.item && r.End > f.seen.char) {
-			f.seen, f.seenNone = followPos{r.Item, r.End}, false
+		if shown > seen || (shown == seen && !f.seenNone && f.seenLine == 0 && !r.Rule && r.Item == f.seen.item && r.End > f.seen.char) {
+			if line := boundaryLine(rows, shown); line > 0 {
+				f.seen, f.seenNone, f.seenLine = followPos{r.Item, 0}, false, line
+			} else {
+				f.seen, f.seenNone, f.seenLine = followPos{r.Item, r.End}, false, 0
+			}
 		}
 	}
-	f.anchor = followPos{rows[to].Item, rows[to].Char}
+	f.anchor, f.anchorLine = followPos{rows[to].Item, rows[to].Char}, boundaryLine(rows, to)
+}
+
+// boundaryLine is the source line the rule row at index i precedes, or 0 when row i is
+// not a rule row between body rows, or no row after it says which line it begins.
+func boundaryLine(rows []FollowRow, i int) int {
+	if !rows[i].Rule || i+1 >= len(rows) || rows[i+1].Item != rows[i].Item {
+		return 0
+	}
+	return rows[i+1].Line
+}
+
+// lineRow returns the index of the first row of the span that is first drawn from source
+// line line, and whether there is one.
+func lineRow(rows []FollowRow, sp [2]int, line int) (int, bool) {
+	for i := sp[0]; i <= sp[1]; i++ {
+		if rows[i].Line == line {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 func (f *Follow) toBottom() {
 	f.away = false
 	f.anchor, f.seen, f.seenNone = followPos{}, followPos{}, false
+	f.anchorLine, f.seenLine = 0, 0
 }
 
 // resolveAnchor returns the row that now contains the anchor. If the anchor's item is
@@ -111,6 +149,18 @@ func (f *Follow) toBottom() {
 // one. It reports false when no such item remains.
 func (f *Follow) resolveAnchor(rows []FollowRow, spans map[string][2]int) (int, bool) {
 	if sp, ok := spans[f.anchor.item]; ok {
+		if f.anchorLine > 0 {
+			r, ok := lineRow(rows, sp, f.anchorLine)
+			if ok {
+				if r > sp[0] && rows[r-1].Rule {
+					r--
+				}
+				return r, true
+			}
+			// The item no longer draws the line: as for an anchor past the item's end.
+			f.anchor, f.anchorLine = followPos{f.anchor.item, rows[sp[1]].Char}, 0
+			return sp[1], true
+		}
 		if rows[sp[1]].End <= f.anchor.char {
 			f.anchor.char = rows[sp[1]].Char
 			return sp[1], true
@@ -124,7 +174,7 @@ func (f *Follow) resolveAnchor(rows []FollowRow, spans map[string][2]int) (int, 
 	for _, after := range []bool{true, false} {
 		if id, ok := f.neighbour(f.anchor.item, spans, after); ok {
 			r := spans[id][0]
-			f.anchor = followPos{id, rows[r].Char}
+			f.anchor, f.anchorLine = followPos{id, rows[r].Char}, 0
 			return r, true
 		}
 	}
@@ -143,18 +193,26 @@ func (f *Follow) resolveSeen(rows []FollowRow, spans map[string][2]int) int {
 	if !ok {
 		id, ok := f.neighbour(f.seen.item, spans, false)
 		if !ok {
-			f.seen, f.seenNone = followPos{}, true
+			f.seen, f.seenNone, f.seenLine = followPos{}, true, 0
 			return -1
 		}
 		sp = spans[id]
-		f.seen = followPos{id, rows[sp[1]].End}
+		f.seen, f.seenLine = followPos{id, rows[sp[1]].End}, 0
+	}
+	if f.seenLine > 0 {
+		// A mark past a rule is directly before its line's row, after the rule row
+		// drawn before it.
+		if r, ok := lineRow(rows, sp, f.seenLine); ok {
+			return r - 1
+		}
+		f.seen, f.seenLine = followPos{f.seen.item, rows[sp[1]].End}, 0
 	}
 	if end := rows[sp[1]].End; end < f.seen.char {
 		f.seen.char = end
 	}
 	r := sp[0] - 1
 	for i := sp[0]; i <= sp[1]; i++ {
-		if rows[i].Char < f.seen.char || rows[i].End <= f.seen.char {
+		if !rows[i].Rule && (rows[i].Char < f.seen.char || rows[i].End <= f.seen.char) {
 			r = i
 		}
 	}
