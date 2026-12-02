@@ -3103,3 +3103,31 @@ func TestApplyDefaultsKeepsRosterTurnBudget(t *testing.T) {
 		t.Errorf("unset default = %d, want 2000000", *unset.Budgets.TurnMaxEstimatedTokens)
 	}
 }
+
+func TestRefereeEarlierInputsMaxBytes(t *testing.T) {
+	r := makeBaseRoster()
+	r.ApplyDefaults()
+	if got := r.EffectiveEarlierInputsMaxBytes(); got != 8192 {
+		t.Errorf("absent key = %d, want 8192", got)
+	}
+	for _, v := range []int{0, 1, 65536} {
+		r := makeBaseRoster()
+		r.Tools = &ToolsConfig{Referee: &RefereeConfig{EarlierInputsMaxBytes: &v}}
+		r.ApplyDefaults()
+		if err := r.Validate(); err != nil {
+			t.Errorf("earlier_inputs_max_bytes = %d: Validate() = %v, want nil", v, err)
+		}
+		if got := r.EffectiveEarlierInputsMaxBytes(); got != v {
+			t.Errorf("effective = %d, want %d", got, v)
+		}
+	}
+	for _, v := range []int{-1, 65537} {
+		r := makeBaseRoster()
+		r.Tools = &ToolsConfig{Referee: &RefereeConfig{EarlierInputsMaxBytes: &v}}
+		r.ApplyDefaults()
+		err := r.Validate()
+		if err == nil || !strings.Contains(err.Error(), "tools.referee.earlier_inputs_max_bytes") || !strings.Contains(err.Error(), "65536") {
+			t.Errorf("earlier_inputs_max_bytes = %d: Validate() = %v, want refusal naming the key and bound", v, err)
+		}
+	}
+}

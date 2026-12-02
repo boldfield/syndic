@@ -759,6 +759,11 @@ func (r *Roster) Validate() error {
 		if r.Tools.Referee != nil && r.Tools.Referee.MaxReads != nil && *r.Tools.Referee.MaxReads < 1 {
 			errs = append(errs, fmt.Errorf("tools.referee.max_reads must be at least 1"))
 		}
+		if r.Tools.Referee != nil && r.Tools.Referee.EarlierInputsMaxBytes != nil {
+			if v := *r.Tools.Referee.EarlierInputsMaxBytes; v < 0 || v > MaxRefereeEarlierInputsMaxBytes {
+				errs = append(errs, fmt.Errorf("tools.referee.earlier_inputs_max_bytes must be between 0 and %d", MaxRefereeEarlierInputsMaxBytes))
+			}
+		}
 
 		// Validate file_egress_destinations reference valid endpoints
 		for _, dest := range r.Tools.FileEgressDestinations {

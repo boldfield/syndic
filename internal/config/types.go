@@ -302,6 +302,25 @@ type RefereeConfig struct {
 	MaxOutputTokens     *int `toml:"max_output_tokens"`      // default 64
 	ExecMaxOutputTokens *int `toml:"exec_max_output_tokens"` // default 256
 	MaxReads            *int `toml:"max_reads"`              // default 6, per command decision
+
+	// EarlierInputsMaxBytes bounds the earlier inputs a referee is shown
+	// (v5 addendum 2, section 2). Default 8192; 0 means off.
+	EarlierInputsMaxBytes *int `toml:"earlier_inputs_max_bytes"`
+}
+
+// Bounds of tools.referee.earlier_inputs_max_bytes.
+const (
+	DefaultRefereeEarlierInputsMaxBytes = 8192
+	MaxRefereeEarlierInputsMaxBytes     = 65536
+)
+
+// EffectiveEarlierInputsMaxBytes is tools.referee.earlier_inputs_max_bytes,
+// 8192 when unset. It is safe on a nil roster-tools chain.
+func (r *Roster) EffectiveEarlierInputsMaxBytes() int {
+	if r != nil && r.Tools != nil && r.Tools.Referee != nil && r.Tools.Referee.EarlierInputsMaxBytes != nil {
+		return *r.Tools.Referee.EarlierInputsMaxBytes
+	}
+	return DefaultRefereeEarlierInputsMaxBytes
 }
 
 // Exec sandbox modes (v7 section 3).

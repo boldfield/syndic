@@ -2038,3 +2038,62 @@ func TestBuild_RefereeFallbackLeavesManifestUnchanged(t *testing.T) {
 		t.Fatalf("manifest hash %x, want %s", sum, wantManifest)
 	}
 }
+
+// The manifest records the effective earlier_inputs_max_bytes once; a roster
+// with no referee records nothing.
+func TestBuild_RefereeEarlierInputsMaxBytes(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+
+	build := func(refereeModel string, bytes *int) Built {
+		roster := &config.Roster{
+			Participants:  []config.Participant{{ID: "p1", Endpoint: "e", Model: "m1"}},
+			Endpoints:     []config.EndpointProfile{{Name: "e", BaseURL: "http://e", RefereeModel: refereeModel}},
+			DefaultPreset: "default",
+			Presets:       map[string]config.Preset{"default": {Mode: "solo", Author: "p1"}},
+			Pools:         map[string]config.Pool{},
+		}
+		if bytes != nil {
+			roster.Tools = &config.ToolsConfig{Referee: &config.RefereeConfig{EarlierInputsMaxBytes: bytes}}
+		}
+		built, err := Build(Input{
+			Store: store, Roster: roster, RosterPath: "/r.toml", RosterFile: []byte("x"), EngineVersion: "1.0", StartedAt: time.Unix(0, 0),
+			AdapterVersion: func(p config.Participant) string { return "1.0" },
+		})
+		if err != nil {
+			t.Fatalf("Build failed: %v", err)
+		}
+		return built
+	}
+	value := func(b Built) (int, bool) {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(b.JSON, &m); err != nil {
+			t.Fatal(err)
+		}
+		raw, ok := m["referee_earlier_inputs_max_bytes"]
+		var n int
+		if ok {
+			if err := json.Unmarshal(raw, &n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return n, ok
+	}
+
+	four := 4096
+	def := build("ref", nil)
+	small := build("ref", &four)
+	if n, ok := value(def); !ok || n != 8192 {
+		t.Errorf("default = %d, %v; want 8192 recorded", n, ok)
+	}
+	if n, ok := value(small); !ok || n != 4096 {
+		t.Errorf("4096 = %d, %v; want 4096 recorded", n, ok)
+	}
+	if string(def.JSON) == string(small.JSON) {
+		t.Error("manifests of 8192 and 4096 are equal")
+	}
+	if _, ok := value(build("", &four)); ok {
+		t.Error("a roster with no referee records earlier_inputs_max_bytes")
+	}
+}
