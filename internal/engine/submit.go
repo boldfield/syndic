@@ -487,6 +487,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		}
 		turnID, err = tx.CreateEngineTurn(journal.TurnParams{
 			ConversationID:    convID,
+			Input:             req.Input,
 			ContextHash:       ctxHash,
 			FileTainted:       tainted,
 			Attachments:       attachments,

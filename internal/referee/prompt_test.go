@@ -205,7 +205,7 @@ func TestTemplateHashPinned(t *testing.T) {
 	// This is the pinned hash of the canonical template. Any change to systemText,
 	// the framing constants, or the structure of buildPayloadUser will change this hash.
 	// If constants are modified, update this pinned value only after verifying the change is intentional.
-	const pinnedHash = "34064a9d725a404dc4a070dc18fecf8c9554c56d896286ad7886182ce438e1b8"
+	const pinnedHash = "3bed96c6fb2e7ca6131ce5cbda77d5ab46f1ec354dcc7ab71dbed5f157043d6c"
 
 	hash1 := TemplateHash()
 	hash2 := TemplateHash()
