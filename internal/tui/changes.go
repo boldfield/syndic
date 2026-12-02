@@ -458,12 +458,12 @@ func toolProgressLines(s State, turnID string, width int) []string {
 	staged := stagingCalls(s, turnID)
 	for _, c := range sortedCalls(s, turnID) {
 		text := toolLine(s, c, false)
-		if _, ok := providerToolSuffix(c.Name); ok && c.Class != "mcp" && c.Status == "executed" {
-			line, isStaged := staged[c.ID]
-			if !isStaged {
-				continue // staged, then removed again
+		if _, ok := providerToolSuffix(c.Name); ok && c.Class != "mcp" && c.Status == "executed" && roleOf(s, c) == "author" {
+			if line, isStaged := staged[c.ID]; isStaged {
+				text = line
+			} else {
+				continue // staged then removed again, or a read call its mcp_call line shows
 			}
-			text = line
 		}
 		lines = append(lines, wrapProgress(text, width)...)
 	}

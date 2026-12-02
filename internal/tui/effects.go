@@ -63,38 +63,50 @@ func providerToolSuffix(name string) (string, bool) {
 	return rest[i+1:], rest[i+1:] != ""
 }
 
-// stagedName is the server.tool a staging call named. The provider name keeps
-// only a safe, bounded form of the tool, so it is matched against the effect
-// tools the participants reply lists; when that does not name one tool the
-// tool part alone is shown.
-func stagedName(s State, suffix string) string {
-	var found []string
-	if s.Status == nil {
-		return suffix
+// safeProviderTool is the bounded, safe form of a tool name that the provider
+// name keeps (internal/mcp/names.go).
+func safeProviderTool(tool string) string {
+	safe := []byte(tool)
+	if len(safe) > 40 {
+		safe = safe[:40]
 	}
-	for _, m := range s.Status.MCPServers {
-		for tool, class := range m.Classes {
-			if class != "effect" {
-				continue
-			}
-			safe := []byte(tool)
-			if len(safe) > 40 {
-				safe = safe[:40]
-			}
-			for i, b := range safe {
-				if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') && b != '_' {
-					safe[i] = '_'
-				}
-			}
-			if string(safe) == suffix {
-				found = append(found, m.Name+"."+tool)
-			}
+	for i, b := range safe {
+		if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') && b != '_' {
+			safe[i] = '_'
 		}
 	}
-	if len(found) == 1 {
-		return found[0]
+	return string(safe)
+}
+
+// stagedName is the server.tool a call named by its provider-name suffix, and
+// whether that call stages an effect. The provider name keeps only a safe,
+// bounded form of the tool, so it is matched against the participants reply:
+// the call stages only when it names an effect tool and no read tool. A read
+// call, or one the reply cannot place, is not a staging. When several effect
+// tools share the suffix the tool part alone is shown.
+func stagedName(s State, suffix string) (string, bool) {
+	if s.Status == nil {
+		return "", false
 	}
-	return suffix
+	var found []string
+	for _, m := range s.Status.MCPServers {
+		for tool, class := range m.Classes {
+			if safeProviderTool(tool) != suffix {
+				continue
+			}
+			if class != "effect" {
+				return "", false
+			}
+			found = append(found, m.Name+"."+tool)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return "", false
+	case 1:
+		return found[0], true
+	}
+	return suffix, true
 }
 
 // stagingCalls are the turn's calls that staged an effect while it runs: the
@@ -117,12 +129,16 @@ func stagingCalls(s State, turnID string) map[string]string {
 		if !ok || c.Class == "mcp" || c.Status != journal.ToolCallExecuted || roleOf(s, c) != "author" {
 			continue
 		}
+		name, staging := stagedName(s, suffix)
+		if !staging {
+			continue
+		}
 		n++
 		label := fmt.Sprintf("e%d", n)
 		if removed[label] {
 			continue
 		}
-		out[c.ID] = safeLine("staged " + label + " " + stagedName(s, suffix))
+		out[c.ID] = safeLine("staged " + label + " " + name)
 	}
 	return out
 }

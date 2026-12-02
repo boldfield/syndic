@@ -158,6 +158,10 @@ func TestMCPCallShownUnderTheProgressLineAndStagedEffects(t *testing.T) {
 		t.Errorf("call in flight:\n%s", got)
 	}
 	s = applyEvidence(s, "t1", 2, wire.EventKindMCPResult, body(map[string]any{"call_id": "c1", "state": "result", "byte_len": 9}))
+	// The read call's ordinary tool-call pair is journaled too, beside its mcp_call pair.
+	s = applyEvidence(s, "t1", 21, wire.EventKindToolCallAccepted, body(map[string]any{
+		"call_id": "c0", "attempt_id": "at1", "participant": "alice", "name": "mcp_1_search", "class": "none"}))
+	s = applyEvidence(s, "t1", 22, wire.EventKindToolResult, body(map[string]any{"call_id": "c0", "result_id": "r0", "status": "executed", "byte_len": 9}))
 	// The author stages an effect: only the ordinary tool events are journaled.
 	s = applyEvidence(s, "t1", 3, wire.EventKindToolCallAccepted, body(map[string]any{
 		"call_id": "c2", "attempt_id": "at1", "participant": "alice", "name": "mcp_1_create_issue", "class": "none"}))
@@ -167,6 +171,9 @@ func TestMCPCallShownUnderTheProgressLineAndStagedEffects(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("progress lacks %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "staged e1 search") || strings.Contains(got, "staged e2") || strings.Contains(got, "mcp_1_search") {
+		t.Errorf("read call shown as a staging:\n%s", got)
 	}
 	if strings.Contains(got, "mcp_1_create_issue") {
 		t.Errorf("staging call shown as a generic tool line:\n%s", got)
