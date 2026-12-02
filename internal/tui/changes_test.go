@@ -902,12 +902,12 @@ func TestPercentageNotShownOnOtherTabs(t *testing.T) {
 }
 
 // TestChangesTabPercentageAtNarrowWidth tests that the tab bar still renders
-// and does not exceed the terminal width even when narrow.
+// and does not exceed the terminal width even when too narrow to fit the percentage.
 func TestChangesTabPercentageAtNarrowWidth(t *testing.T) {
 	asciiProfile(t)
 	a := chatApp(t)
 	a.height = 40
-	a.width = 30 // Narrow width to test layout
+	a.width = 42 // Narrow width (too narrow for percentage but wide enough for tab bar)
 	addTurn(a, "t1", 1, "approved", "q", "answer")
 	approveBy(a, "t1", "rev")
 
@@ -931,6 +931,10 @@ func TestChangesTabPercentageAtNarrowWidth(t *testing.T) {
 	bar := chatView(a)[0]
 	if bar == "" {
 		t.Error("tab bar should not be empty")
+	}
+	// Assert the tab bar contains expected content
+	if !strings.Contains(bar, "chat") || !strings.Contains(bar, "[changes") {
+		t.Errorf("tab bar missing expected content: %q", bar)
 	}
 	barWidth := ansi.StringWidth(bar)
 	if barWidth > a.width {
