@@ -149,17 +149,7 @@ type turnMsg struct {
 	turn *wire.TurnReply
 	id   string
 	err  error
-}
-
-// turnCmd requests the full turn record from the engine.
-func turnCmd(ctx context.Context, gen int, cl *client.Client, turnID string) tea.Cmd {
-	return func() tea.Msg {
-		turn, err := cl.Turn(ctx, turnID)
-		if err != nil {
-			return turnMsg{gen: gen, id: turnID, err: err}
-		}
-		return turnMsg{gen: gen, turn: &turn, id: turnID}
-	}
+	seq  int // the read's place in the order reads of the turn began; 0 for one not tracked
 }
 
 // tickCmd sends a tick message every second.

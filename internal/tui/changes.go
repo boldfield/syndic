@@ -601,22 +601,6 @@ func changeSetEvent(kind string) bool {
 	return false
 }
 
-// changeSetTurn is the turn whose change set the event names, or the turn on
-// screen when the event is the freeze that creates one.
-func changeSetTurn(s State, body json.RawMessage) string {
-	var b struct {
-		ChangeSetID string `json:"change_set_id"`
-	}
-	if json.Unmarshal(body, &b) == nil && b.ChangeSetID != "" {
-		for id, ti := range s.Turns {
-			if ti.ChangeSet != nil && ti.ChangeSet.ID == b.ChangeSetID {
-				return id
-			}
-		}
-	}
-	return answerTurn(s)
-}
-
 // baseCheck is the live classification of a change set's paths against the
 // workspace: pending (at its base), done (at its new content) or conflict.
 type baseCheck struct {
@@ -752,6 +736,9 @@ type changesInput struct {
 	// colour colours the rows of a diff; the apply form and the plain
 	// terminal leave it off.
 	colour bool
+	// unsettled stands in for the change set's state while its record is not
+	// settled: "refreshing…" or "state unknown"; empty once it is.
+	unsettled string
 }
 
 // changesRefs are the content refs the tab shows diffs from.
@@ -795,10 +782,14 @@ func changesLines(s State, turnID string, in changesInput) []string {
 			applied++
 		}
 	}
+	stateLine := fmt.Sprintf("state: %s · %d of %d paths applied", cs.State, applied, len(cs.Paths))
+	if in.unsettled != "" {
+		stateLine = "state: " + in.unsettled
+	}
 	plain(
 		safeLine("changes of turn "+turnID),
 		"",
-		fmt.Sprintf("state: %s · %d of %d paths applied", cs.State, applied, len(cs.Paths)),
+		stateLine,
 		baseCheckLine(*cs, in.check),
 		safeLine("changes "+shortHash(cs.ChangesHash)+" · snapshot "+shortHash(cs.SnapshotHash)),
 	)
@@ -1053,6 +1044,7 @@ type applyForm struct {
 	changeSet string    // "" for a turn with effects and no change set
 	huhForm   *huh.Form // nil in plain mode
 	choice    string    // the Huh selection, Not now until one is made
+	notice    string    // what the last refused choice said, kept on the form
 }
 
 // changeSetID is the id of the turn's change set, or "" when it has none.
@@ -1191,7 +1183,11 @@ func applyFormLines(s State, turnID string, candidateID, workspace string, in ch
 	}
 	lines := []string{title, cand}
 	if cs != nil {
-		lines = append(lines, "change set "+cs.ID+" · changes "+shortHash(cs.ChangesHash)+" · snapshot "+shortHash(cs.SnapshotHash)+" · state "+cs.State)
+		state := cs.State
+		if in.unsettled != "" {
+			state = in.unsettled
+		}
+		lines = append(lines, "change set "+cs.ID+" · changes "+shortHash(cs.ChangesHash)+" · snapshot "+shortHash(cs.SnapshotHash)+" · state "+state)
 	}
 	lines = append(lines, "workspace "+safeLine(workspace))
 	choices, noApply := "[a] Apply   [d] Discard   [n] Not now (esc)", "[d] Discard   [n] Not now (esc)"
@@ -1256,7 +1252,7 @@ func applyResultText(verb, turnID, changeSetID, state string, paths []wire.Chang
 // openApplyForm opens the form for the turn on screen, refusing when there
 // is nothing to apply.
 func (a *App) openApplyForm() tea.Cmd {
-	turn := a.changesTurn()
+	turn := a.commandTurn()
 	ti, ok := a.state.Turns[turn]
 	switch {
 	case !ok || turn == "":
@@ -1268,8 +1264,11 @@ func (a *App) openApplyForm() tea.Cmd {
 	case a.cl == nil:
 		a.refusal = "engine: not connected"
 		return nil
-	case ti.ChangeSet != nil && !applicable(ti.ChangeSet.State) && (ti.ChangeSet.State != "applied" || !effectSetOpen(ti.EffectsState)):
-		a.refusal = "change set " + ti.ChangeSet.ID + " is " + ti.ChangeSet.State + "; nothing to apply"
+	case ti.ChangeSet != nil && !a.settled(turn):
+		a.say(notSettledLine(ti.ChangeSet.ID))
+		return a.touchRecord(turn)
+	case ti.ChangeSet != nil && !admitsCommand(ti, false):
+		a.say(notAdmittedLine(ti.ChangeSet.ID, ti.ChangeSet.State, false))
 		return nil
 	case ti.ChangeSet == nil && !effectSetOpen(ti.EffectsState):
 		a.refusal = "effect set is " + ti.EffectsState + "; nothing to apply"
@@ -1310,12 +1309,22 @@ func (a *App) refreshApplyForm() {
 	if f == nil {
 		return
 	}
-	if changeSetID(a.state.Turns[f.turn]) != f.changeSet || a.changesTurn() != f.turn {
-		a.panel = []string{"The change set this form was opened for is no longer the one on screen.", "[n] Not now (esc); run /apply again."}
+	ti := a.state.Turns[f.turn]
+	if changeSetID(ti) != f.changeSet {
+		a.panel = []string{"The change set this form was opened for is no longer the turn's.", "[n] Not now (esc); run /apply again."}
 		return
 	}
-	in := changesInput{content: a.content, check: a.baseChecks[f.turn], width: a.width}
+	// The form is the turn's and change set's it was opened for, whichever turn
+	// is on screen. When its change set settles where apply is not admitted, it closes.
+	if ti.ChangeSet != nil && a.settled(f.turn) && !admitsCommand(ti, false) {
+		a.closeApplyForm(notAdmittedLine(ti.ChangeSet.ID, ti.ChangeSet.State, false))
+		return
+	}
+	in := changesInput{content: a.content, check: a.baseChecks[f.turn], width: a.width, unsettled: a.changeSetWord(f.turn)}
 	a.panel = applyFormLines(a.state, f.turn, a.candidateIDByTurn[f.turn], a.workspaceDir(), in, f.huhForm != nil)
+	if f.notice != "" {
+		a.panel = append(wrapSafeRow(f.notice, a.width), a.panel...)
+	}
 }
 
 // closeApplyForm takes the form down without sending anything.
@@ -1323,7 +1332,10 @@ func (a *App) closeApplyForm(why string) {
 	a.applyForm = nil
 	a.panel, a.panelRow = nil, 0
 	a.setPrompt(defaultPrompt)
-	a.refusal = why
+	a.refusal = ""
+	if why != "" {
+		a.say(why)
+	}
 }
 
 // applyDoneMsg is the engine's reply or refusal to an apply or discard this
@@ -1348,7 +1360,10 @@ func (a *App) sendApply(turn, changeSet string, discard bool) tea.Cmd {
 // effect of a stopped set first: continueAfter names it.
 func (a *App) sendApplyAfter(turn, changeSet string, discard bool, continueAfter string) tea.Cmd {
 	gen, cl := a.gen, a.cl
-	return func() tea.Msg {
+	// Sending is a moment of the change set: it is unsettled from now until the
+	// command completes and the read that follows lands.
+	a.commandStarted(turn, changeSet)
+	send := func() tea.Msg {
 		done := applyDoneMsg{gen: gen, turn: turn, changeSet: changeSet, discard: discard}
 		if discard {
 			r, err := cl.Discard(context.Background(), turn)
@@ -1367,46 +1382,31 @@ func (a *App) sendApplyAfter(turn, changeSet string, discard bool, continueAfter
 		done.text = applyResultText("applied", turn, changeSet, r.State, r.Paths, r.EffectsState, r.Effects)
 		return done
 	}
+	return tea.Batch(send, a.beginRead(turn))
 }
 
 // onApplyDone shows what the engine answered and reads the turn's record
 // again, so the changes tab and the apply form show the engine's state and not
-// the copy held from before.
+// the copy held from before. A refusal is shown as the engine gave it; if the
+// state the record then settles in does not admit the command, the sentence
+// for that state is shown in its place.
 func (a *App) onApplyDone(msg applyDoneMsg) (tea.Model, tea.Cmd) {
 	if msg.gen != a.gen {
 		return a, nil
 	}
+	a.commandFinished(msg.turn, msg.changeSet)
 	line := msg.text
 	if msg.err != nil {
-		line = notAppliableLine(msg.err, msg.changeSet, msg.discard)
-		if line == "" {
-			line = formatRefusal(msg.err)
+		line = formatRefusal(msg.err)
+		if msg.changeSet != "" {
+			a.refused = append(a.refused, refusedCommand{turn: msg.turn, changeSet: msg.changeSet, discard: msg.discard})
 		}
 	}
 	a.say(line)
 	if a.cl == nil {
 		return a, nil
 	}
-	return a, turnCmd(a.ctx, a.gen, a.cl, msg.turn)
-}
-
-// notAppliableLine is the refusal of an apply or discard the engine refused
-// with not_appliable, in the wording of the local check: the state the engine
-// gave. It is empty for any other refusal, and for one that names no state.
-func notAppliableLine(err error, changeSet string, discard bool) string {
-	var we *wire.Error
-	if !errors.As(err, &we) || we.Code != wire.ErrorCodeNotAppliable || we.Detail == nil {
-		return ""
-	}
-	state := *we.Detail
-	if state == "" || state == "state" || state == "no_change_set" {
-		return ""
-	}
-	verb := "apply"
-	if discard {
-		verb = "discard"
-	}
-	return safeLine("change set " + changeSet + " is " + state + "; nothing to " + verb)
+	return a, a.beginRead(msg.turn)
 }
 
 // The colours of a diff are the style table's rows "diff add" and "diff

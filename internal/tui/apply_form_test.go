@@ -320,7 +320,7 @@ func TestApplyFormIgnoresAChangedChangeSet(t *testing.T) {
 	cs.ID = "cs2"
 	withChangeSet(a, "t1", cs)
 	a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
-	if v := a.View(); !strings.Contains(v, "no longer the one on screen") {
+	if v := a.View(); !strings.Contains(v, "no longer the turn's") {
 		t.Errorf("a stale form is not marked:\n%s", v)
 	}
 	runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")}))
