@@ -244,7 +244,7 @@ func TestAReadFinishedBeforeItsCommandLeavesTheEntryRefreshing(t *testing.T) {
 	}
 }
 
-func TestAFailedReadShowsStateUnknownAndSelectingReadsAgain(t *testing.T) {
+func TestAFailedReadShowsStateUnknownAndNamingItReadsAgain(t *testing.T) {
 	for _, sz := range syncSizes {
 		a := syncRig(t, &applyEngine{}, sz.w, sz.h)
 		csEvent(a, "t1")
@@ -283,15 +283,20 @@ func TestTheApplyFormDuringARefreshAndAFailedRead(t *testing.T) {
 			t.Fatalf("sent apply %v discard %v", ap, di)
 		}
 		// Scrolling and Not now work as built.
-		if !a.scrollPanel("pgdown") && a.panelRow != 0 {
-			t.Error("the form did not scroll")
+		if a.maxPanelRow() == 0 {
+			t.Fatalf("the form fits the view at %d×%d; nothing to scroll", sz.w, sz.h)
+		}
+		before := a.View()
+		press(a, tea.KeyMsg{Type: tea.KeyPgDown})
+		if a.panelRow == 0 || a.View() == before {
+			t.Error("the form did not scroll during a refresh")
 		}
 		a.panelRow = 0
 		failRead(a, "t1", a.readSeq)
 		wantView(t, a, "state state unknown")
-		before := a.readSeq
+		seq := a.readSeq
 		a.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
-		if a.readSeq != before+1 {
+		if a.readSeq != seq+1 {
 			t.Fatal("pressing a choice on a failed read began no read")
 		}
 		// The read lands applied: the form closes with the sentence.
@@ -369,5 +374,49 @@ func TestAnEventForAnotherConversationChangesNothing(t *testing.T) {
 			t.Fatal("an event of a turn outside the scope began a read")
 		}
 		wantNotView(t, a, "refreshing…")
+	}
+}
+
+func TestAFailedReadIsReadAgainWhenTheChangesTabIsSelected(t *testing.T) {
+	for _, sz := range syncSizes {
+		a := syncRig(t, &applyEngine{}, sz.w, sz.h)
+		csEvent(a, "t1")
+		failRead(a, "t1", a.readSeq)
+		wantView(t, a, "state: state unknown")
+		goTab(t, a, tabChat)
+		before := a.readSeq
+		goTab(t, a, tabChanges)
+		if a.readSeq != before+1 {
+			t.Fatalf("selecting the changes tab began no read: %d, %d", before, a.readSeq)
+		}
+		wantView(t, a, "state: refreshing…")
+		landRead(a, "t1", a.readSeq, recordOf(a, "appliable"))
+		wantView(t, a, "state: appliable")
+	}
+}
+
+func TestTheApplyFormStaysOpenWhenAnotherTurnBecomesCurrent(t *testing.T) {
+	for _, sz := range syncSizes {
+		e := &applyEngine{}
+		a := syncRig(t, e, sz.w, sz.h)
+		openApply(t, a)
+		landRead(a, "t1", a.readSeq, recordOf(a, "appliable"))
+		a.Update(eventMsg{gen: a.gen, frame: chatFrame(t, 1, wire.EventKindTurnSubmitted, wire.EvTurnSubmitted{TurnID: "t2", SubmissionID: "s2", Preset: "review"})})
+		if a.state.CurrentTurn != "t2" {
+			t.Fatalf("the turn on screen is %q, want t2", a.state.CurrentTurn)
+		}
+		if a.applyForm == nil || a.applyForm.turn != "t1" {
+			t.Fatal("the form did not stay open on its own turn")
+		}
+		wantView(t, a, "Apply change set cs1 of turn t1?")
+		a.Update(a.checkBase("t1")())
+		send, _ := splitSend(t, press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")}), a)
+		if send == nil {
+			t.Fatalf("Apply sent nothing: %q", a.refusal)
+		}
+		a.Update(send())
+		if ap, _ := e.sent(); len(ap) != 1 || ap[0] != "t1" {
+			t.Fatalf("Apply sent %v, want t1", ap)
+		}
 	}
 }
