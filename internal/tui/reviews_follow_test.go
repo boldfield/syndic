@@ -32,7 +32,7 @@ func newDrawerView() *drawerView {
 func (v *drawerView) SetRows(rows []followtest.Row) {
 	v.rows = v.rows[:0:0]
 	for _, r := range rows {
-		v.rows = append(v.rows, FollowRow{r.Item, r.Char, r.End})
+		v.rows = append(v.rows, FollowRow{Item: r.Item, Char: r.Char, End: r.End})
 	}
 	v.d.layout(80, v.cc)
 }
