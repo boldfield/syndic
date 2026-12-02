@@ -2033,7 +2033,9 @@ func TestBuild_RefereeFallbackLeavesManifestUnchanged(t *testing.T) {
 		t.Fatalf("roster hash %s, want %s", got, want)
 	}
 	sum := sha256.Sum256(build(missRoster).JSON)
-	const wantManifest = "5aa45b7a91c10ae1c07eba2fb6bd2df83fb85baa1936da8d7a55a149410a6d75"
+	// The pinned manifest hash includes referee_earlier_inputs_max_bytes (v5
+	// addendum 2, section 5), which a roster with a referee now records.
+	const wantManifest = "a3bd6f330e67467d2545f563a2db84f6fecd06360091cfb4849e9f97e5793222"
 	if hex.EncodeToString(sum[:]) != wantManifest {
 		t.Fatalf("manifest hash %x, want %s", sum, wantManifest)
 	}
