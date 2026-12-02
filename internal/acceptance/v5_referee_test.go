@@ -951,6 +951,12 @@ func TestReferee_ManifestCarriesRefereeModelAndTemplateHash(t *testing.T) {
 		if ep["referee_model"] != "refmodel" || ep["referee_template_hash"] != referee.TemplateHash() {
 			t.Fatalf("endpoint entry %+v, want referee_model refmodel and template hash %s", ep, referee.TemplateHash())
 		}
+		if ep["referee_command_template_hash"] != referee.CommandTemplateHash() {
+			t.Fatalf("endpoint entry %+v, want command template hash %s", ep, referee.CommandTemplateHash())
+		}
+		if ep["referee_mcp_template_hash"] != referee.MCPTemplateHash() {
+			t.Fatalf("endpoint entry %+v, want MCP template hash %s", ep, referee.MCPTemplateHash())
+		}
 	}
 	if !found {
 		t.Fatalf("no endpoint local in the manifest: %+v", m.Roster.Endpoints)
