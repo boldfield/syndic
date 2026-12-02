@@ -24,10 +24,14 @@ func TestV6AttachmentsCrowded80x24(t *testing.T) {
 	a.state.CurrentTurn = ""
 	a.reviewsDrawer.SetTurns([]string{"t1"})
 	a.reviewsDrawer.SetRoster([]string{"alpha"})
-	openDrawerSettled(t, a)
+	press(a, tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
 	for _, p := range []string{"internal/engine/submit.go", "internal/tui/app.go", "docs/design/v6.md", "README.md", "Makefile", "go.mod", "go.sum", "cmd/syndic/main.go"} {
 		a.insertAttachment(p, 2048)
-		typeRunes(a, " ")
+		press(a, tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
+	}
+	openDrawerSettled(t, a)
+	if in := a.input.Value(); strings.Contains(in, ".go@") || strings.Contains(in, "md@") || strings.Contains(in, "i8@") {
+		t.Fatalf("attachment tokens are not space-separated: %q", in)
 	}
 	if n := len(a.attached.paths()); n != 8 {
 		t.Fatalf("attached set has %d paths, want 8", n)

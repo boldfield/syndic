@@ -19,6 +19,6 @@ attached: Makefile (2.0 KB), README.md (2.0 KB), +6 more
   i5
   i6
   i7
-  i8@internal/engine/submit.go@internal/tui/app.go@docs/design/v6.md@README.md@M
-  akefile@go.mod@go.sum@cmd/syndic/main.go
+  i8 @internal/engine/submit.go @internal/tui/app.go @docs/design/v6.md
+  @README.md @Makefile @go.mod @go.sum @cmd/syndic/main.go
 review · idle                                ctrl+o: reviews  tab: switch  /help
