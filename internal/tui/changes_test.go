@@ -15,6 +15,7 @@ import (
 	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func sum(s string) string {
@@ -794,5 +795,149 @@ func TestDiffsReadyRequiresLoadedTextContent(t *testing.T) {
 	cc.Store(ref, "new\n", nil)
 	if !diffsReady(cs, cc) {
 		t.Fatal("not ready with loaded text content")
+	}
+}
+
+// TestChangesTabShowsAPercentage tests that the changes tab shows scroll position
+// as a percentage on the tab bar, matching the transcript tab pattern.
+func TestChangesTabShowsAPercentage(t *testing.T) {
+	asciiProfile(t)
+	a := chatApp(t)
+	a.height = 40
+	addTurn(a, "t1", 1, "approved", "q", "answer")
+	approveBy(a, "t1", "rev")
+
+	// Create a large change set to allow scrolling
+	cs := &wire.ChangeSetRecord{
+		ID: "cs1", State: "appliable", ChangesHash: sum("changes"), SnapshotHash: sum("snap"),
+	}
+	for i := 0; i < 60; i++ {
+		path := fmt.Sprintf("file%03d.txt", i)
+		body := fmt.Sprintf("line %d\n", i)
+		p := wire.ChangeSetPathRecord{
+			Path: path, Op: "create", NewSHA256: sum(body), NewLen: int64(len(body)),
+			NewRef: wire.ContentRef(sum(body)), Outcome: "pending",
+		}
+		a.content.Store(p.NewRef, body, nil)
+		cs.Paths = append(cs.Paths, p)
+	}
+	withChangeSet(a, "t1", cs)
+	goTab(t, a, tabChanges)
+
+	// At the top, should show 0%
+	a.Update(tea.KeyMsg{Type: tea.KeyHome})
+	if bar := chatView(a)[0]; !strings.HasSuffix(bar, " 0%") {
+		t.Errorf("at the top: tab bar %q, want 0%%", bar)
+	}
+
+	// At the end, should show 100%
+	a.Update(tea.KeyMsg{Type: tea.KeyEnd})
+	if bar := chatView(a)[0]; !strings.HasSuffix(bar, " 100%") {
+		t.Errorf("at the end: tab bar %q, want 100%%", bar)
+	}
+
+	// Part way, should show a percentage strictly between 0 and 100
+	a.Update(tea.KeyMsg{Type: tea.KeyHome})
+	a.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	bar := chatView(a)[0]
+	var pct int
+	if _, err := fmt.Sscanf(bar[strings.LastIndex(bar, " ")+1:], "%d%%", &pct); err != nil || pct <= 0 || pct >= 100 {
+		t.Errorf("part way: tab bar %q, want percentage between 0 and 100", bar)
+	}
+}
+
+// TestChangesTabPercentageAtDifferentSizes tests that the percentage shows correctly
+// when the content is shorter than the visible area.
+func TestChangesTabPercentageAtDifferentSizes(t *testing.T) {
+	asciiProfile(t)
+	a := chatApp(t)
+	addTurn(a, "t1", 1, "approved", "q", "answer")
+	approveBy(a, "t1", "rev")
+
+	// Small change set that fits entirely in the view
+	cs := &wire.ChangeSetRecord{
+		ID: "cs1", State: "appliable", ChangesHash: sum("changes"), SnapshotHash: sum("snap"),
+	}
+	for i := 0; i < 2; i++ {
+		path := fmt.Sprintf("file%d.txt", i)
+		body := "short\n"
+		p := wire.ChangeSetPathRecord{
+			Path: path, Op: "create", NewSHA256: sum(body), NewLen: int64(len(body)),
+			NewRef: wire.ContentRef(sum(body)), Outcome: "pending",
+		}
+		a.content.Store(p.NewRef, body, nil)
+		cs.Paths = append(cs.Paths, p)
+	}
+	withChangeSet(a, "t1", cs)
+	goTab(t, a, tabChanges)
+
+	// Content shorter than region should show 100%
+	if bar := chatView(a)[0]; !strings.HasSuffix(bar, " 100%") {
+		t.Errorf("short content: tab bar %q, want 100%%", bar)
+	}
+}
+
+// TestPercentageNotShownOnOtherTabs tests that the percentage is not shown
+// on the chat and participants tabs.
+func TestPercentageNotShownOnOtherTabs(t *testing.T) {
+	asciiProfile(t)
+	a := chatApp(t)
+	addTurn(a, "t1", 1, "approved", "q", "answer")
+	approveBy(a, "t1", "rev")
+
+	// Chat tab: should not have percentage at the right
+	if bar := chatView(a)[0]; strings.HasSuffix(bar, "%") {
+		t.Errorf("chat tab should not show percentage: %q", bar)
+	}
+
+	// Participants tab
+	a.Update(tea.KeyMsg{Type: tea.KeyTab})
+	a.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if a.tab != tabParticipants {
+		t.Fatalf("not on participants tab: tab=%d", a.tab)
+	}
+	if bar := chatView(a)[0]; strings.HasSuffix(bar, "%") {
+		t.Errorf("participants tab should not show percentage: %q", bar)
+	}
+}
+
+// TestChangesTabPercentageAtNarrowWidth tests that the tab bar still renders
+// and does not exceed the terminal width even when too narrow to fit the percentage.
+func TestChangesTabPercentageAtNarrowWidth(t *testing.T) {
+	asciiProfile(t)
+	a := chatApp(t)
+	a.height = 40
+	a.width = 42 // Narrow width (too narrow for percentage but wide enough for tab bar)
+	addTurn(a, "t1", 1, "approved", "q", "answer")
+	approveBy(a, "t1", "rev")
+
+	// Create a large change set to allow scrolling
+	cs := &wire.ChangeSetRecord{
+		ID: "cs1", State: "appliable", ChangesHash: sum("changes"), SnapshotHash: sum("snap"),
+	}
+	for i := 0; i < 60; i++ {
+		path := fmt.Sprintf("file%03d.txt", i)
+		body := fmt.Sprintf("line %d\n", i)
+		p := wire.ChangeSetPathRecord{
+			Path: path, Op: "create", NewSHA256: sum(body), NewLen: int64(len(body)),
+			NewRef: wire.ContentRef(sum(body)), Outcome: "pending",
+		}
+		a.content.Store(p.NewRef, body, nil)
+		cs.Paths = append(cs.Paths, p)
+	}
+	withChangeSet(a, "t1", cs)
+	goTab(t, a, tabChanges)
+
+	bar := chatView(a)[0]
+	if bar == "" {
+		t.Error("tab bar should not be empty")
+	}
+	// Assert the tab bar contains expected content
+	if !strings.Contains(bar, "chat") || !strings.Contains(bar, "[changes") {
+		t.Errorf("tab bar missing expected content: %q", bar)
+	}
+	barWidth := ansi.StringWidth(bar)
+	if barWidth > a.width {
+		t.Errorf("tab bar width %d exceeds terminal width %d: %q", barWidth, a.width, bar)
 	}
 }
