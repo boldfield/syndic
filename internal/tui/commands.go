@@ -322,8 +322,8 @@ func cmdDiscard(a *App, _ []string) tea.Cmd {
 	case ti.ChangeSet != nil && !discardable(ti):
 		a.say(notAdmittedLine(ti.ChangeSet.ID, ti.ChangeSet.State, true))
 		return nil
-	case ti.ChangeSet == nil && !discardable(ti):
-		a.refusal = "effect set is " + ti.EffectsState + "; nothing to discard"
+	case !discardable(ti):
+		a.refusal = nothingToDiscard(ti)
 		return nil
 	}
 	return a.sendApply(turn, changeSetID(ti), true)

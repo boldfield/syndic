@@ -194,8 +194,9 @@ func TestApplyFormAfterAnotherClientAppliedSaysSoAndShowsApplied(t *testing.T) {
 	// Either the other client's event settles the change set first and the
 	// form closes saying nothing is left to apply, or the discard goes out
 	// and is refused in words; both are the addendum's sentence.
+	id := d.app.state.Turns[r.turn].ChangeSet.ID
 	d.until("the refusal in words", func(v string) bool {
-		return strings.Contains(flat(v), "is applied; nothing to discard") || strings.Contains(flat(v), "is applied; nothing to apply")
+		return strings.Contains(flat(v), "change set "+id+" is applied; nothing to discard") || strings.Contains(flat(v), "change set "+id+" is applied; nothing to apply")
 	})
 	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "state: applied · 1 of 1 paths applied") })
 }
