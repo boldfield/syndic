@@ -32,10 +32,29 @@ Commands run, in this order, on the tree below:
     make test
     go test -short -count=1 ./internal/acceptance ./internal/server ./internal/engine ./internal/journal ./internal/candidate ./internal/prompt ./internal/client ./internal/tui ./cmd/syndic
 
-Tree: `0000000000000000000000000000000000000000`
+Tree: `a0d7d1562e7fc88218e25723a3c747d0f7a1d257` (up to date with `origin/main` 63c8d9a), run 2026-12-02.
+The only commit after it changes this file; the code under test is that tree. Test results were not
+taken from the cache for this change's new tests (`-count=1` for the short suite).
 
-make check: pass
-make test: pass
+    make check: pass (exit 0)
+    make test: pass (exit 0)
+    go test -short -count=1 (the packages above): pass (exit 0)
+      ok  internal/acceptance  67.808s
+      ok  internal/server      29.391s
+      ok  internal/engine      73.790s
+      ok  internal/journal     51.705s
+      ok  internal/candidate    0.004s
+      ok  internal/prompt       0.038s
+      ok  internal/client       0.927s
+      ok  internal/tui         61.490s
+      ok  cmd/syndic            4.519s
+
+`TestTMUX_EndToEnd` needs tmux (`SYNDIC_TMUX_TEST=1`), which this worker does not have; see gap 3.
+No test cited here is skipped; `TestV6AttachmentsLedger` enforces that on every run.
+
+This change adds `TestV6Files_ReadsNoContentRecordsNoObservation` (internal/acceptance),
+`TestFileListSourcesReadNoWorkspaceFile`, `TestV6AttachmentsEngineToTUIEndToEnd` and
+`TestV6AttachmentsLedger` (internal/tui); no production code changes.
 
 ## Section 3: file list, tokens, prompts
 
