@@ -415,22 +415,39 @@ func TestTableRowsRendererKeepsTheStringResult(t *testing.T) {
 // /raw on, F is drawn as written and no rule row appears.
 func TestTableRowsFAsWrittenInPlainModes(t *testing.T) {
 	src := rowsTable(rowsF...)
-	check := func(what, v string) {
+	// check asserts the answer's rows in sequence: each source line of F drawn
+	// as written after the answer's indent, the long line wrapped onto as many
+	// rows as the width needs, and nothing else between the approval line and
+	// the blank row after the answer.
+	check := func(what, v string, w int) {
 		t.Helper()
 		if strings.Contains(v, "─") || strings.Contains(v, "┼") {
 			t.Errorf("%s: a rule row in the frame:\n%s", what, v)
 		}
-		// every source line appears whole; the long one is rejoined from the
-		// rows it wraps onto
-		var rows []string
-		for _, r := range strings.Split(v, "\n") {
-			rows = append(rows, strings.TrimSpace(r))
-		}
-		joined := strings.Join(rows, "\n")
+		var want []string
 		for _, line := range strings.Split(src, "\n") {
-			if !strings.Contains(joined, line) && !strings.Contains(strings.ReplaceAll(joined, "\n", ""), line) {
-				t.Errorf("%s: %q is not drawn as written:\n%s", what, line, v)
+			for len(line) > w-2 {
+				want = append(want, "  "+line[:w-2])
+				line = line[w-2:]
 			}
+			want = append(want, "  "+line)
+		}
+		var got []string
+		in := false
+		for _, r := range strings.Split(v, "\n") {
+			r = strings.TrimRight(r, " ")
+			if !in {
+				in = strings.HasPrefix(r, "✓ approved")
+				continue
+			}
+			if r == "" {
+				break
+			}
+			got = append(got, r)
+		}
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%s: F is not drawn as written; rows:\n%s\nwant:\n%s\nframe:\n%s",
+				what, strings.Join(got, "\n"), strings.Join(want, "\n"), v)
 		}
 	}
 	frame := func(a *App, w, h int) string {
@@ -442,16 +459,16 @@ func TestTableRowsFAsWrittenInPlainModes(t *testing.T) {
 	asciiProfile(t)
 	off := chatApp(t)
 	off.terminalCapabilities = TerminalCapabilities{}
-	check("colour off", frame(off, 80, 24))
+	check("colour off", frame(off, 80, 24), 80)
 
 	t.Setenv("TERM", "dumb")
 	dumb := chatApp(t)
 	dumb.terminalCapabilities = DetectTerminalCapabilities()
-	check("dumb", frame(dumb, 80, 24))
+	check("dumb", frame(dumb, 80, 24), 80)
 	t.Setenv("TERM", "xterm")
 
-	check("narrow", frame(chatApp(t), 79, 24))
-	check("short", frame(chatApp(t), 80, 23))
+	check("narrow", frame(chatApp(t), 79, 24), 79)
+	check("short", frame(chatApp(t), 80, 23), 80)
 
 	raw := chatApp(t)
 	raw.input.SetValue("/raw on")
@@ -459,7 +476,7 @@ func TestTableRowsFAsWrittenInPlainModes(t *testing.T) {
 	if !raw.rawMode {
 		t.Fatal("/raw on did not turn raw mode on")
 	}
-	check("raw on", frame(raw, 80, 24))
+	check("raw on", frame(raw, 80, 24), 80)
 }
 
 // The reference frames of F: the whole frame at 80x24 and the renderer's output
