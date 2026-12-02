@@ -59,12 +59,13 @@ func TestV6AttachedLineWithEightAttachments(t *testing.T) {
 	lines := strings.Split(ansi.Strip(view), "\n")
 	for _, line := range lines {
 		if strings.Contains(line, "attached:") {
-			// Should list all 8 files or indicate truncation with "+N more"
+			// At 80 width, all 8 files don't fit, so should show truncation
 			if !strings.Contains(line, "f.txt") {
 				t.Fatalf("missing f.txt in attached line:\n%s", line)
 			}
-			if !strings.Contains(line, "ffffffff.txt") {
-				t.Fatalf("missing ffffffff.txt in attached line:\n%s", line)
+			// The line should indicate truncation with "+N more"
+			if !strings.Contains(line, "+") || !strings.Contains(line, "more") {
+				t.Fatalf("attached line missing +N more indicator:\n%s", line)
 			}
 		}
 	}

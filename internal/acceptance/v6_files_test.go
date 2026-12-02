@@ -574,6 +574,12 @@ func TestV6AttachmentCandidateHash(t *testing.T) {
 		t.Fatalf("First Submit failed: %v", err)
 	}
 
+	// Wait for first turn to complete before submitting the second
+	end1 := s.WaitTerminal(reply1.TurnID)
+	if end1.State != engine.StateApproved {
+		t.Errorf("First turn did not reach approved state: %q", end1.State)
+	}
+
 	reply2, err := s.Engine.Submit(wire.SubmitRequest{
 		SubmissionID: "s2",
 		Input:        "test",
