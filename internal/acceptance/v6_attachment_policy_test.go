@@ -282,11 +282,15 @@ func TestV6AttachmentPolicy_ReversedListCanonicalRendering(t *testing.T) {
 	if block1 != block2 {
 		t.Fatalf("attachment blocks differ despite canonical order:\n%s\n---\n%s", block1, block2)
 	}
+
+	if !strings.Contains(block1, "first") || !strings.Contains(block1, "second") || !strings.Contains(block1, "third") {
+		t.Fatalf("attachment block missing expected content: %q", block1)
+	}
 }
 
 func TestV6AttachmentPolicy_PolicyBeforeOpen(t *testing.T) {
 	t.Parallel()
-	dir := v6aWorkspace(t, map[string]string{"ok.txt": "content\n"})
+	dir := v6aWorkspace(t, map[string]string{})
 
 	roster := v6apaRosterWebOutsideDestinations(t)
 
@@ -299,14 +303,14 @@ func TestV6AttachmentPolicy_PolicyBeforeOpen(t *testing.T) {
 		Input:        "question",
 		Preset:       ptrStr("review"),
 		Workspace:    dir,
-		Attachments:  []string{"ok.txt"},
+		Attachments:  []string{"missing.txt"},
 	}
 
 	_, err := h.Engine.Submit(req)
 	we := v6aWire(t, err)
 
 	if we.Code != wire.ErrorCodeEgress {
-		t.Fatalf("expected egress refusal, got %+v", we)
+		t.Fatalf("policy refusal expected before file open, got code %q; error %+v", we.Code, we)
 	}
 	if we.Route == nil || *we.Route != "attachment" {
 		t.Fatalf("expected route attachment, got %v", we.Route)
@@ -401,10 +405,10 @@ func TestV6AttachmentPolicy_WebDisabledRefusal(t *testing.T) {
 
 func TestV6AttachmentPolicy_FirstWebCallCanary(t *testing.T) {
 	t.Parallel()
-	gap(t, "first web call canary test with httptest integration requires further implementation")
+	gap(t, "web_fetch canary test requires web tool integration with httptest and canary checking")
 }
 
 func TestV6AttachmentPolicy_HistoryTaintAfterAttachment(t *testing.T) {
 	t.Parallel()
-	gap(t, "history taint test requires multi-turn conversation with taint tracking")
+	gap(t, "history taint test requires multi-engine journal sharing and probe seeding")
 }
