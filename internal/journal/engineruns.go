@@ -324,8 +324,9 @@ type TurnParams struct {
 	// It is stored only for a turn with attachments.
 	WebFileAllowed bool
 	// Input is what the user submitted. It is stored with the turn, so history
-	// carries it even when the turn ended before any dispatch. Empty stores
-	// nothing and history falls back to the turn's first user message.
+	// carries it even when the turn ended before any dispatch. An empty input
+	// is stored as the empty string; NULL is reserved for turns created before
+	// the input was stored.
 	Input string
 }
 
@@ -366,15 +367,10 @@ func (tx *Tx) CreateEngineTurn(p TurnParams) (turnID string, err error) {
 		budgetJSONStr = &s
 	}
 
-	var inputOrNull *string
-	if p.Input != "" {
-		inputOrNull = &p.Input
-	}
-
 	if _, err := tx.tx.Exec(`
 		INSERT INTO turns (id, run_id, mode, whole_turn_deadline, submission_id, submission_hash, preset, quick_profile, attempt_deadline_ms, turn_deadline_ms, budget_json, conversation_id, max_rounds_in_effect, max_rounds_ceiling, context_hash, file_tainted, submitted_at, attachments_hash, web_file_allowed, input)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, turnID, p.RunID, p.Mode, deadlineStr, p.SubmissionID, p.SubmissionHash, p.Preset, p.QuickProfile, p.AttemptDeadlineMS, p.TurnDeadlineMS, budgetJSONStr, convID, p.MaxRoundsInEffect, p.MaxRoundsCeiling, p.ContextHash, p.FileTainted || len(attachments) > 0, time.Now().UTC().Format(time.RFC3339Nano), attachmentsHash, p.WebFileAllowed && len(attachments) > 0, inputOrNull); err != nil {
+	`, turnID, p.RunID, p.Mode, deadlineStr, p.SubmissionID, p.SubmissionHash, p.Preset, p.QuickProfile, p.AttemptDeadlineMS, p.TurnDeadlineMS, budgetJSONStr, convID, p.MaxRoundsInEffect, p.MaxRoundsCeiling, p.ContextHash, p.FileTainted || len(attachments) > 0, time.Now().UTC().Format(time.RFC3339Nano), attachmentsHash, p.WebFileAllowed && len(attachments) > 0, p.Input); err != nil {
 		if isUniqueConstraintError(err, "submission_id") {
 			return "", ErrDuplicateSubmission
 		}

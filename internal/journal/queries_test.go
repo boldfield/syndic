@@ -629,7 +629,7 @@ func TestContentRangeLimitClamp(t *testing.T) {
 	ref := f.msg(t, strings.Repeat("x", 300000))
 	data, total, _, err := f.store.ContentRange(ref, 0, 1000000)
 	if err != nil || len(data) != 262144 || total != 300000 {
-		t.Errorf("len %d total %d err %v; want 272144 / 300000", len(data), total, err)
+		t.Errorf("len %d total %d err %v; want 262144 / 300000", len(data), total, err)
 	}
 	if _, _, _, err := f.store.ContentRange(ref, 0, 0); err == nil {
 		t.Error("limit 0 accepted")
