@@ -194,11 +194,24 @@ func (a *App) applyChoice(choice string) tea.Cmd {
 			return nil
 		}
 	case !discardable(ti):
-		a.closeApplyForm("nothing to discard")
+		a.closeApplyForm(nothingToDiscard(ti))
 		return nil
 	}
 	a.closeApplyForm("")
 	return a.sendApplyAfter(f.turn, f.changeSet, discard, continueAfter)
+}
+
+// nothingToDiscard is the refusal for a turn whose change set or effect set can
+// no longer be discarded, naming the state it is in. /discard and the apply
+// form's Discard both show it.
+func nothingToDiscard(ti TurnInfo) string {
+	if ti.ChangeSet != nil {
+		return "change set " + ti.ChangeSet.ID + " is " + ti.ChangeSet.State + "; nothing to discard"
+	}
+	if len(ti.Effects) > 0 {
+		return "effect set is " + ti.EffectsState + "; nothing to discard"
+	}
+	return "nothing to discard"
 }
 
 // discardable reports whether a discard has anything to take: a change set that

@@ -24,7 +24,10 @@ type applyEngine struct {
 	discards  []string
 	continues []string // the continue_after of each apply that named one
 	state     string
-	paths     []wire.ChangePath
+	// refuseDiscard, when set, answers a discard with not_appliable naming it
+	// as the change set's state.
+	refuseDiscard string
+	paths         []wire.ChangePath
 }
 
 func (e *applyEngine) sent() (applies, discards []string) {
@@ -61,6 +64,18 @@ func (e *applyEngine) serve(t *testing.T, conn net.Conn) {
 			e.mu.Lock()
 			e.discards = append(e.discards, req.TurnID)
 			e.mu.Unlock()
+			if e.refuseDiscard != "" {
+				detail := e.refuseDiscard
+				out, err := wire.NewError(f.ID, &wire.Error{Code: wire.ErrorCodeNotAppliable, Detail: &detail})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if err := w.Write(out); err != nil {
+					return
+				}
+				continue
+			}
 			body = wire.DiscardReply{State: e.state, Paths: e.paths}
 		}
 		out, err := wire.NewReply(f.ID, body)
