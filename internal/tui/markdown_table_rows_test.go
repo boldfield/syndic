@@ -420,8 +420,15 @@ func TestTableRowsFAsWrittenInPlainModes(t *testing.T) {
 		if strings.Contains(v, "─") || strings.Contains(v, "┼") {
 			t.Errorf("%s: a rule row in the frame:\n%s", what, v)
 		}
-		for _, line := range strings.Split(src, "\n")[:3] {
-			if !strings.Contains(v, strings.TrimRight(line, " ")) {
+		// every source line appears whole; the long one is rejoined from the
+		// rows it wraps onto
+		var rows []string
+		for _, r := range strings.Split(v, "\n") {
+			rows = append(rows, strings.TrimSpace(r))
+		}
+		joined := strings.Join(rows, "\n")
+		for _, line := range strings.Split(src, "\n") {
+			if !strings.Contains(joined, line) && !strings.Contains(strings.ReplaceAll(joined, "\n", ""), line) {
 				t.Errorf("%s: %q is not drawn as written:\n%s", what, line, v)
 			}
 		}
@@ -499,13 +506,19 @@ func TestTableRowsTranscriptRowsUnchanged(t *testing.T) {
 			t.Errorf("a drawn rule in the transcript: %q", l)
 		}
 	}
-	for _, want := range strings.Split(src, "\n") {
-		found := false
-		for _, l := range lines {
-			found = found || strings.Contains(l, want)
-		}
-		if !found && len(want) < 70 {
-			t.Errorf("the transcript does not hold %q:\n%s", want, strings.Join(lines, "\n"))
-		}
+	long := "| xxxx | " + rowsLong100 + " | xxxx |"
+	want := []string{
+		"transcript of turn t1", "", "message m1",
+		"  | xxxx | xxxx | xxxx |",
+		"  | --- | --- | --- |",
+		"  | xxxx | xxxx | xxxx |",
+		"  " + long[:78],
+		"  " + long[78:],
+		"  | xxxx | xxxx | xxxx |",
+		"  | xxxx | xxxx | xxxx |",
+		"",
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("transcript rows:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
