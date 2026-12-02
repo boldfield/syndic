@@ -23,17 +23,18 @@ const (
 //
 // MinimumVersion is the oldest git with both abilities the delta cannot do without:
 //   - ref transactions that verify and update a symbolic ref (the symref-verify and symref-update
-//     commands of `git update-ref --stdin`), introduced in the Git 2.51.0 release notes; and
+//     commands of `git update-ref --stdin`), introduced in the Git 2.46.0 release notes ("git update-ref --stdin" learned to handle
+//     transactional updates of symbolic-refs); and
 //   - the global switch `--no-lazy-fetch`, which forbids fetching a missing object from a promisor
 //     remote, introduced in the Git 2.45.0 release notes.
 //
-// The later of the two, 2.51.0, is the minimum.
+// The later of the two, 2.46.0, is the minimum.
 //
 // NewestCheckedVersion is the newest git against which section 8's table of configuration keys was
 // checked (Git 2.52.0 release notes). A newer git is refused unless allow_unverified_git is true,
 // because a later git can add a way to run a program that the table does not know of.
 const (
-	MinimumVersion       = "2.51.0"
+	MinimumVersion       = "2.46.0"
 	NewestCheckedVersion = "2.52.0"
 )
 

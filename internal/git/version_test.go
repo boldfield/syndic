@@ -36,10 +36,12 @@ func TestDecideWithFakeVersions(t *testing.T) {
 		allow    bool
 		wantCode string
 	}{
-		{"2.50.9", false, CodeUnsupported},
-		{"2.50.9", true, CodeUnsupported}, // older than the minimum: the override never helps
+		{"2.45.9", false, CodeUnsupported},
+		{"2.45.9", true, CodeUnsupported}, // older than the minimum: the override never helps
 		{"1.8.0", true, CodeUnsupported},
 		{MinimumVersion, false, ""},
+		{"2.46.0", false, ""},
+		{"2.50.9", false, ""},
 		{NewestCheckedVersion, false, ""},
 		{"2.52.1", false, CodeUnsupported},
 		{"2.52.1", true, ""},
@@ -100,7 +102,11 @@ func TestLocateRealBinary(t *testing.T) {
 	if err != nil {
 		t.Skip("no git on PATH")
 	}
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	b, err := Locate(context.Background(), filepath.Dir(real))
 	if err != nil {
 		t.Fatal(err)
