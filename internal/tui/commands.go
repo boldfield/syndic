@@ -310,17 +310,20 @@ func cmdDiscard(a *App, _ []string) tea.Cmd {
 	turn := a.changesTurn()
 	ti, ok := a.state.Turns[turn]
 	switch {
-	case !ok || turn == "" || ti.ChangeSet == nil:
+	case !ok || turn == "" || (ti.ChangeSet == nil && len(ti.Effects) == 0):
 		a.refusal = "no change set to discard; nothing sent"
 		return nil
 	case a.cl == nil:
 		a.refusal = "engine: not connected"
 		return nil
-	case !applicable(ti.ChangeSet.State):
+	case ti.ChangeSet != nil && !discardable(ti):
 		a.refusal = "change set " + ti.ChangeSet.ID + " is " + ti.ChangeSet.State + "; nothing to discard"
 		return nil
+	case ti.ChangeSet == nil && !discardable(ti):
+		a.refusal = "effect set is " + ti.EffectsState + "; nothing to discard"
+		return nil
 	}
-	return a.sendApply(turn, ti.ChangeSet.ID, true)
+	return a.sendApply(turn, changeSetID(ti), true)
 }
 
 func cmdCancel(a *App, _ []string) tea.Cmd {

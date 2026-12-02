@@ -1,0 +1,366 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// The effect set's states and an effect's states, as the engine reports them
+// (internal/journal/effects.go).
+const (
+	effectSetAppliable = "appliable"
+	effectSetResumable = "resumable"
+	effectSetStopped   = "stopped"
+)
+
+// effectLabel is how an effect is named on screen: e1, e2, in order.
+func effectLabel(i int) string { return fmt.Sprintf("e%d", i+1) }
+
+// effectSetOpen reports whether the effect set can still take an apply or a
+// discard: it is appliable, resumable or stopped.
+func effectSetOpen(state string) bool {
+	return state == effectSetAppliable || state == effectSetResumable || state == effectSetStopped
+}
+
+// stoppingEffect is the effect a stopped set stopped on: the first that is
+// skipped, failed or uncertain and not acknowledged.
+func stoppingEffect(ti TurnInfo) (int, wire.EffectResult, bool) {
+	if ti.EffectsState != effectSetStopped {
+		return 0, wire.EffectResult{}, false
+	}
+	for i, e := range ti.Effects {
+		switch e.State {
+		case "skipped", "failed", "uncertain":
+			if e.Acknowledged == "" {
+				return i, e, true
+			}
+		}
+	}
+	return 0, wire.EffectResult{}, false
+}
+
+// providerToolSuffix is the tool part of a provider name mcp_<n>_<tool>, the
+// name an MCP tool is offered under (internal/mcp/names.go); ok is false for
+// any other name.
+func providerToolSuffix(name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, "mcp_")
+	if !ok {
+		return "", false
+	}
+	i := strings.IndexByte(rest, '_')
+	if i < 1 {
+		return "", false
+	}
+	for _, r := range rest[:i] {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	return rest[i+1:], rest[i+1:] != ""
+}
+
+// safeProviderTool is the bounded, safe form of a tool name that the provider
+// name keeps (internal/mcp/names.go).
+func safeProviderTool(tool string) string {
+	safe := []byte(tool)
+	if len(safe) > 40 {
+		safe = safe[:40]
+	}
+	for i, b := range safe {
+		if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') && b != '_' {
+			safe[i] = '_'
+		}
+	}
+	return string(safe)
+}
+
+// providerTool is the server.tool a provider-name suffix stands for, and its
+// class. The provider name keeps only a safe, bounded form of the tool, so it is
+// matched against the participants reply: class is "effect" or "read" when
+// every tool the suffix can stand for has that class, and "" when the reply
+// cannot place it. name is server.tool when one tool matches, the suffix
+// otherwise.
+func providerTool(s State, suffix string) (name, class string) {
+	if s.Status == nil {
+		return suffix, ""
+	}
+	var found []string
+	for _, m := range s.Status.MCPServers {
+		for tool, cls := range m.Classes {
+			if safeProviderTool(tool) != suffix {
+				continue
+			}
+			if class != "" && class != cls {
+				return suffix, ""
+			}
+			class = cls
+			found = append(found, m.Name+"."+tool)
+		}
+	}
+	if len(found) == 1 {
+		return found[0], class
+	}
+	return suffix, class
+}
+
+// stagedAs is the effect id the engine's answer to a staging call names
+// ("Staged as e1. ..."), or "" when the answer is not loaded or is not that.
+func stagedAs(c ToolCallInfo) string {
+	if !c.OutputLoaded {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(c.Output, "Staged as e")
+	if !ok {
+		return ""
+	}
+	i := strings.IndexByte(rest, '.')
+	if i < 1 {
+		return ""
+	}
+	for _, r := range rest[:i] {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return "e" + rest[:i]
+}
+
+// providerCallLines are what the progress block shows for the author's
+// executed calls under a provider name, by call id, while the turn runs. The
+// engine creates the effect set only when the turn ends, so until then these
+// calls are what shows staging. A call to an effect tool is "staged e1
+// server.tool", with the id the engine answered or, until that answer is
+// loaded, the next in order: the engine numbers only successful stagings. A
+// call to a read tool, or a staging the author later removed with
+// unstage_effect, maps to "" and is not shown: a read call's mcp_call line
+// shows it. A call the participants reply cannot place is left out of the map
+// and keeps its ordinary tool line, unless the engine's answer shows it staged.
+func providerCallLines(s State, turnID string) map[string]string {
+	calls := sortedCalls(s, turnID)
+	removed := map[string]bool{}
+	for _, c := range calls {
+		if c.Name == tools.NameUnstageEffect && c.Status == journal.ToolCallExecuted && c.Target != "" {
+			removed[c.Target] = true
+		}
+	}
+	out := map[string]string{}
+	n := 0
+	for _, c := range calls {
+		suffix, ok := providerToolSuffix(c.Name)
+		if !ok || c.Class == "mcp" || c.Status != journal.ToolCallExecuted || roleOf(s, c) != "author" {
+			continue
+		}
+		name, class := providerTool(s, suffix)
+		label := stagedAs(c)
+		switch {
+		case class == "read":
+			out[c.ID] = ""
+			continue
+		case class != "effect" && label == "":
+			continue
+		}
+		n++
+		if label == "" {
+			label = fmt.Sprintf("e%d", n)
+		}
+		if removed[label] {
+			out[c.ID] = ""
+			continue
+		}
+		out[c.ID] = safeLine("staged " + label + " " + name)
+	}
+	return out
+}
+
+// wrapProgress is one progress line, wrapped to width when it is positive.
+func wrapProgress(text string, width int) []string {
+	if width > 0 {
+		return SafeTextWithPrefix(text, width)
+	}
+	return []string{contentPrefix + text}
+}
+
+// effectsNotApprovedLine is what an override of a turn with staged effects
+// says: the reviewers did not approve them. It is empty when there are none.
+func effectsNotApprovedLine(ti TurnInfo) string {
+	if len(ti.Effects) == 0 {
+		return ""
+	}
+	names := make([]string, len(ti.Effects))
+	for i, e := range ti.Effects {
+		names[i] = effectLabel(i) + " " + e.Server + "." + e.Tool
+	}
+	return "staged effects were not approved: " + strings.Join(names, ", ") + "; the human override is what lets /apply run them"
+}
+
+// effectContent is the text of bounded content: inline, or read through the
+// content ref once it is in the cache. ok is false while it is not shown.
+func effectContent(bc *wire.BoundedContent, cc *ContentCache) (text, note string, ok bool) {
+	if bc == nil {
+		return "", "", false
+	}
+	if bc.Ref == "" {
+		return bc.Text, "", true
+	}
+	if cc == nil {
+		return "", "(loading…)", false
+	}
+	it := cc.Get(bc.Ref)
+	switch {
+	case !it.Ready:
+		return "", "(loading…)", false
+	case it.Err != nil:
+		return "", "(unavailable: " + it.Err.Error() + ")", false
+	}
+	return it.Data, "", true
+}
+
+// effectRefs are the content refs the effect set's arguments and results are
+// read from.
+func effectRefs(ti TurnInfo) []string {
+	var refs []string
+	for _, e := range ti.Effects {
+		for _, bc := range []*wire.BoundedContent{e.Arguments, e.Result} {
+			if bc != nil && bc.Ref != "" {
+				refs = append(refs, bc.Ref)
+			}
+		}
+	}
+	return refs
+}
+
+// serverWhere is where a server is: its URL, or its command with arguments.
+// The participants reply names it; without it the server is only its name.
+func serverWhere(s State, name string) string {
+	if s.Status == nil {
+		return "(not in the participants reply)"
+	}
+	for _, m := range s.Status.MCPServers {
+		if m.Name != name {
+			continue
+		}
+		switch {
+		case m.URL != "":
+			return m.URL
+		case m.Command != "":
+			return strings.Join(append([]string{m.Command}, m.Args...), " ")
+		}
+		return "(no URL or command)"
+	}
+	return "(not in the participants reply)"
+}
+
+// effectBlockLines are the lines under an effect's heading: server and where
+// it is, tool, arguments in full, and, when asked for, state and result. Every
+// byte that came from a server or a model goes through safe text.
+func effectBlockLines(s State, e wire.EffectResult, in changesInput, withOutcome bool) []string {
+	const indent = "  "
+	text := func(raw string) []string {
+		if in.width <= 0 {
+			return []string{indent + indent + safeLine(raw)}
+		}
+		lines := SafeTextWithPrefix(raw, in.width-len(indent))
+		for i := range lines {
+			lines[i] = indent + lines[i]
+		}
+		return lines
+	}
+	lines := []string{
+		indent + safeLine("server: "+e.Server+" · "+serverWhere(s, e.Server)),
+		indent + safeLine("tool: "+e.Tool),
+		indent + "arguments:",
+	}
+	if args, note, ok := effectContent(e.Arguments, in.content); ok {
+		lines = append(lines, text(args)...)
+	} else if note != "" {
+		lines = append(lines, indent+indent+note)
+	} else {
+		lines = append(lines, indent+indent+"(not carried)")
+	}
+	if !withOutcome {
+		return lines
+	}
+	lines = append(lines, indent+"state: "+safeLine(e.State))
+	if e.Rule != "" {
+		lines = append(lines, indent+safeLine("rule that failed: "+e.Rule))
+	}
+	if e.Acknowledged != "" {
+		lines = append(lines, indent+safeLine("acknowledged as "+e.Acknowledged))
+	}
+	switch e.State {
+	case "failed":
+		lines = append(lines, indent+"a reported failure does not show that nothing happened")
+	case "uncertain":
+		lines = append(lines, indent+"it is not known whether the call ran; reconcile it by hand")
+	}
+	if e.Result != nil {
+		lines = append(lines, indent+"result:")
+		if res, note, ok := effectContent(e.Result, in.content); ok {
+			lines = append(lines, text(res)...)
+		} else {
+			lines = append(lines, indent+indent+note)
+		}
+	}
+	return lines
+}
+
+// effectsSectionLines is the effect set as the changes tab shows it: the
+// set's state, then each effect with its server, URL or command, arguments,
+// state and result.
+func effectsSectionLines(s State, ti TurnInfo, in changesInput) []string {
+	if len(ti.Effects) == 0 {
+		return nil
+	}
+	lines := []string{"", safeLine("effects: " + ti.EffectsState)}
+	if note := effectsNotApprovedLine(ti); note != "" && ti.State == "overridden" {
+		lines = append(lines, safeLine(note))
+	}
+	for i, e := range ti.Effects {
+		lines = append(lines, "", safeLine(effectLabel(i)+" "+e.Server+"."+e.Tool+": "+e.State))
+		lines = append(lines, effectBlockLines(s, e, in, true)...)
+	}
+	return lines
+}
+
+// effectsFormLines are the effects the apply form shows before the choice is
+// made: each one's server with its URL or command, the tool and the arguments
+// in full. A stopped set also shows the effect it stopped on, with its state.
+func effectsFormLines(s State, ti TurnInfo, in changesInput) []string {
+	if len(ti.Effects) == 0 {
+		return nil
+	}
+	lines := []string{"", safeLine(fmt.Sprintf("effects: %d, set %s", len(ti.Effects), ti.EffectsState))}
+	if note := effectsNotApprovedLine(ti); note != "" && ti.State == "overridden" {
+		lines = append(lines, safeLine(note))
+	}
+	if i, e, ok := stoppingEffect(ti); ok {
+		lines = append(lines, safeLine("stopped at "+effectLabel(i)+" "+e.Server+"."+e.Tool+": "+e.State))
+		lines = append(lines, effectBlockLines(s, e, in, true)...)
+	}
+	for i, e := range ti.Effects {
+		lines = append(lines, "", safeLine(effectLabel(i)+" "+e.Server+"."+e.Tool+": "+e.State))
+		lines = append(lines, effectBlockLines(s, e, in, false)...)
+	}
+	return lines
+}
+
+// effectsResultText is the effect set's state and each effect's state after an
+// apply, for the line the TUI says once the engine answers.
+func effectsResultText(state string, effects []wire.EffectResult) string {
+	if state == "" {
+		return ""
+	}
+	parts := make([]string, len(effects))
+	for i, e := range effects {
+		parts[i] = effectLabel(i) + " " + e.State
+	}
+	text := "effects " + state
+	if len(parts) > 0 {
+		text += " (" + strings.Join(parts, "; ") + ")"
+	}
+	return text
+}

@@ -111,10 +111,7 @@ func TestApplyThroughTheFormShowsAppliedOnTheChangesTab(t *testing.T) {
 	d.until("the changes tab loaded", func(string) bool {
 		return strings.Contains(changesTab(d), "base check: every path is at its base")
 	})
-	d.typeLine("/apply")
-	d.until("the apply form with its diff", func(v string) bool {
-		return d.app.applyForm != nil && strings.Contains(flat(v), "+new readme") && strings.Contains(flat(v), "base check: every")
-	})
+	openForm(d)
 	for _, k := range huhChoiceKeys(applyChoiceApply) {
 		d.send(k)
 	}
@@ -138,6 +135,12 @@ func openForm(d *driver) {
 	d.typeLine("/apply")
 	d.until("the apply form with its diff", func(v string) bool {
 		return d.app.applyForm != nil && strings.Contains(flat(v), "+new readme") && strings.Contains(flat(v), "base check: every")
+	})
+	// The form shows the diff and the check before the App lets an Apply
+	// through; a key sent in between is refused and the select starts again.
+	d.until("the apply to be allowed", func(string) bool {
+		f := d.app.applyForm
+		return f != nil && applyBlock(d.app.state.Turns[f.turn], changesInput{content: d.app.content, check: d.app.baseChecks[f.turn]}) == ""
 	})
 }
 

@@ -109,6 +109,8 @@ type TurnInfo struct {
 	InputRef        string                  // content ref of what the user typed, once the record says
 	ContextFrom     string                  // first earlier turn the turn's history included, once the record says
 	ChangeSet       *wire.ChangeSetRecord   // the turn's frozen change set, once the record says
+	EffectsState    string                  // the turn's effect set's state, once the record says
+	Effects         []wire.EffectResult     // the turn's staged effects in order, once the record says
 	Budget          *wire.BudgetRecord      // the turn record's budget figures, once the record says
 	Attachments     []wire.AttachmentRecord // the attachments the engine admitted, once the record says
 	WebFileAllowed  bool                    // the record states web and file content were combined
@@ -613,7 +615,8 @@ func apply(s State, f wire.Frame) State {
 
 	case wire.EventKindToolCallAccepted, wire.EventKindToolResult, wire.EventKindWebRefereeDecision,
 		wire.EventKindRefereeDecision, wire.EventKindVerdictEvidence, wire.EventKindExecResult,
-		wire.EventKindExecAbandoned, wire.EventKindExecContainmentUnverified:
+		wire.EventKindExecAbandoned, wire.EventKindExecContainmentUnverified,
+		wire.EventKindMCPCall, wire.EventKindMCPResult, wire.EventKindMCPError, wire.EventKindMCPAbandoned:
 		s = applyEvidence(s, "", f.Seq, f.Kind, f.Body)
 
 	case wire.EventKindProposalsDispatched, wire.EventKindCritiquesDispatched, wire.EventKindIntegrationDispatched:
@@ -926,6 +929,10 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	// it, so only a terminal record takes the change set away.
 	if turn.ChangeSet != nil || final {
 		ti.ChangeSet = turn.ChangeSet
+	}
+	// The effect set follows the change set's rule.
+	if len(turn.Effects) > 0 || final {
+		ti.EffectsState, ti.Effects = turn.EffectsState, turn.Effects
 	}
 	if turn.EstimatedPromptTokens > 0 && (final || ti.EstimatedTokens == 0) {
 		ti.EstimatedTokens = turn.EstimatedPromptTokens

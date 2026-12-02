@@ -277,6 +277,9 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 			reason = *ti.TerminalReason
 		}
 		add("outcome", outcomeLines(markIncomplete, "HUMAN OVERRIDE: "+reason, in)...)
+		if note := effectsNotApprovedLine(ti); note != "" {
+			add("effects", shownPlain(note, in.width))
+		}
 		candidate()
 
 	case "cancelled":
