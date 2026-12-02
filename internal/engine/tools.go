@@ -484,21 +484,30 @@ func (e *Engine) groupOffered(group, caller string) bool {
 // authorCallsRemaining is how many calls the author has left under
 // tools.max_calls_per_turn. e.mu is held.
 func (e *Engine) authorCallsRemaining(t *openTurn) int {
-	limit := 20
+	return e.maxCallsPerTurn() - t.toolCallsUsed
+}
+
+// maxCallsPerTurn is tools.max_calls_per_turn, 20 when the roster sets none.
+func (e *Engine) maxCallsPerTurn() int {
 	if e.roster != nil && e.roster.Tools != nil && e.roster.Tools.MaxCallsPerTurn != nil {
-		limit = *e.roster.Tools.MaxCallsPerTurn
+		return *e.roster.Tools.MaxCallsPerTurn
 	}
-	return limit - t.toolCallsUsed
+	return 20
 }
 
 // reviewerCallsRemaining is how many calls reviewer id has left in the
 // current round under tools.max_reviewer_calls. e.mu is held.
 func (e *Engine) reviewerCallsRemaining(t *openTurn, id string) int {
-	limit := config.DefaultMaxReviewerCalls
+	return e.maxReviewerCalls() - t.reviewerCalls[id]
+}
+
+// maxReviewerCalls is tools.max_reviewer_calls, its default when the roster
+// sets none.
+func (e *Engine) maxReviewerCalls() int {
 	if e.roster != nil && e.roster.Tools != nil && e.roster.Tools.MaxReviewerCalls != nil {
-		limit = *e.roster.Tools.MaxReviewerCalls
+		return *e.roster.Tools.MaxReviewerCalls
 	}
-	return limit - t.reviewerCalls[id]
+	return config.DefaultMaxReviewerCalls
 }
 
 // maxResultBytes is tools.max_result_bytes, zero for the tools' default.

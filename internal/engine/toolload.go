@@ -9,13 +9,8 @@ import (
 
 	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/tools"
 )
-
-// defaultMaxResultBytes is tools.max_result_bytes when the roster sets none.
-const defaultMaxResultBytes = 65536
-
-// defaultMaxCallsPerTurn is tools.max_calls_per_turn when the roster sets none.
-const defaultMaxCallsPerTurn = 20
 
 // toolLoad is the worst-case tool-result load one tool loop can put in a
 // participant's request, against the bound admission holds it to.
@@ -48,30 +43,16 @@ func worstCaseToolLoad(pb partBudget, calls, resultBytes int) toolLoad {
 	return toolLoad{calls: calls, resultBytes: resultBytes, bytes: total, tokens: tokens, bound: pb.usable()}
 }
 
-// toolLimits are the call bounds and result size the roster sets, with the
-// defaults of the tools settings for any it leaves out.
-func (e *Engine) toolLimits() (authorCalls, reviewerCalls, resultBytes int) {
-	authorCalls, reviewerCalls, resultBytes = defaultMaxCallsPerTurn, config.DefaultMaxReviewerCalls, defaultMaxResultBytes
-	if t := e.roster.Tools; t != nil {
-		if t.MaxCallsPerTurn != nil {
-			authorCalls = *t.MaxCallsPerTurn
-		}
-		if t.MaxReviewerCalls != nil {
-			reviewerCalls = *t.MaxReviewerCalls
-		}
-		if t.MaxResultBytes != nil {
-			resultBytes = *t.MaxResultBytes
-		}
-	}
-	return authorCalls, reviewerCalls, resultBytes
-}
-
 // toolLoadWarnings lists, for each preset and each participant it can offer
 // tools in some role, the worst-case load when it exceeds the participant's
 // bound. A participant not yet probed is skipped. It refuses nothing. e.mu is
 // held, with e.roster and e.built set.
 func (e *Engine) toolLoadWarnings() []string {
-	authorCalls, reviewerCalls, resultBytes := e.toolLimits()
+	authorCalls, reviewerCalls := e.maxCallsPerTurn(), e.maxReviewerCalls()
+	resultBytes := e.maxResultBytes()
+	if resultBytes == 0 {
+		resultBytes = tools.DefaultMaxResultBytes
+	}
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(e.roster.Presets)) {
 		preset := e.roster.Presets[name]
