@@ -280,7 +280,7 @@ func targetOf(args []byte) string {
 	if json.Unmarshal(args, &m) != nil {
 		return ""
 	}
-	for _, k := range []string{"path", "url", "query", "pattern", "command"} {
+	for _, k := range []string{"path", "url", "query", "pattern", "command", "effect_id"} {
 		var v string
 		if raw, ok := m[k]; ok && json.Unmarshal(raw, &v) == nil && v != "" {
 			return v
@@ -455,14 +455,19 @@ func execOutputLines(c ToolCallInfo, width int) []string {
 // follow a long command stay visible.
 func toolProgressLines(s State, turnID string, width int) []string {
 	var lines []string
+	staged := stagingCalls(s, turnID)
 	for _, c := range sortedCalls(s, turnID) {
-		if width > 0 {
-			lines = append(lines, SafeTextWithPrefix(toolLine(s, c, false), width)...)
-			continue
+		text := toolLine(s, c, false)
+		if _, ok := providerToolSuffix(c.Name); ok && c.Class != "mcp" && c.Status == "executed" {
+			line, isStaged := staged[c.ID]
+			if !isStaged {
+				continue // staged, then removed again
+			}
+			text = line
 		}
-		lines = append(lines, contentPrefix+toolLine(s, c, false))
+		lines = append(lines, wrapProgress(text, width)...)
 	}
-	return append(lines, stagedEffectLines(s.Turns[turnID], width)...)
+	return lines
 }
 
 // verdictCalls are the calls whose results a verdict received, in the order

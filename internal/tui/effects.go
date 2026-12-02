@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -13,7 +15,6 @@ const (
 	effectSetAppliable = "appliable"
 	effectSetResumable = "resumable"
 	effectSetStopped   = "stopped"
-	effectSetInFlight  = "in flight"
 )
 
 // effectLabel is how an effect is named on screen: e1, e2, in order.
@@ -42,19 +43,96 @@ func stoppingEffect(ti TurnInfo) (int, wire.EffectResult, bool) {
 	return 0, wire.EffectResult{}, false
 }
 
-// stagedEffectLines are the lines the progress line is followed by for the
-// turn's staged effects, as a fetch is shown: staged e1 <server>.<tool>.
-func stagedEffectLines(ti TurnInfo, width int) []string {
-	var lines []string
-	for i, e := range ti.Effects {
-		text := safeLine("staged " + effectLabel(i) + " " + e.Server + "." + e.Tool)
-		if width > 0 {
-			lines = append(lines, SafeTextWithPrefix(text, width)...)
+// providerToolSuffix is the tool part of a provider name mcp_<n>_<tool>, the
+// name an MCP tool is offered under (internal/mcp/names.go); ok is false for
+// any other name.
+func providerToolSuffix(name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, "mcp_")
+	if !ok {
+		return "", false
+	}
+	i := strings.IndexByte(rest, '_')
+	if i < 1 {
+		return "", false
+	}
+	for _, r := range rest[:i] {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	return rest[i+1:], rest[i+1:] != ""
+}
+
+// stagedName is the server.tool a staging call named. The provider name keeps
+// only a safe, bounded form of the tool, so it is matched against the effect
+// tools the participants reply lists; when that does not name one tool the
+// tool part alone is shown.
+func stagedName(s State, suffix string) string {
+	var found []string
+	if s.Status == nil {
+		return suffix
+	}
+	for _, m := range s.Status.MCPServers {
+		for tool, class := range m.Classes {
+			if class != "effect" {
+				continue
+			}
+			safe := []byte(tool)
+			if len(safe) > 40 {
+				safe = safe[:40]
+			}
+			for i, b := range safe {
+				if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') && b != '_' {
+					safe[i] = '_'
+				}
+			}
+			if string(safe) == suffix {
+				found = append(found, m.Name+"."+tool)
+			}
+		}
+	}
+	if len(found) == 1 {
+		return found[0]
+	}
+	return suffix
+}
+
+// stagingCalls are the turn's calls that staged an effect while it runs: the
+// author's calls to an effect tool that the engine answered as staged. The
+// engine creates the effect set only when the turn ends, so until then the
+// calls are what shows staging. Each is labelled e1, e2, ... in the order
+// staged; one the author later removed with unstage_effect is left out.
+func stagingCalls(s State, turnID string) map[string]string {
+	calls := sortedCalls(s, turnID)
+	removed := map[string]bool{}
+	for _, c := range calls {
+		if c.Name == tools.NameUnstageEffect && c.Status == journal.ToolCallExecuted && c.Target != "" {
+			removed[c.Target] = true
+		}
+	}
+	out := map[string]string{}
+	n := 0
+	for _, c := range calls {
+		suffix, ok := providerToolSuffix(c.Name)
+		if !ok || c.Class == "mcp" || c.Status != journal.ToolCallExecuted || roleOf(s, c) != "author" {
 			continue
 		}
-		lines = append(lines, contentPrefix+text)
+		n++
+		label := fmt.Sprintf("e%d", n)
+		if removed[label] {
+			continue
+		}
+		out[c.ID] = safeLine("staged " + label + " " + stagedName(s, suffix))
 	}
-	return lines
+	return out
+}
+
+// wrapProgress is one progress line, wrapped to width when it is positive.
+func wrapProgress(text string, width int) []string {
+	if width > 0 {
+		return SafeTextWithPrefix(text, width)
+	}
+	return []string{contentPrefix + text}
 }
 
 // effectsNotApprovedLine is what an override of a turn with staged effects

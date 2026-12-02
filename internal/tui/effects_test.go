@@ -147,8 +147,10 @@ func TestMCPCallShownUnderTheProgressLineAndStagedEffects(t *testing.T) {
 	a := effectRig(t, &applyEngine{}, "appliable")
 	ti := a.state.Turns["t1"]
 	ti.State = "reviewers_dispatched"
+	ti.Effects = nil // the engine creates the effect set only when the turn ends
 	a.state.Turns["t1"] = ti
 	a.state.Attempts["at1"] = AttemptInfo{ID: "at1", TurnID: "t1", Participant: "alice", Phase: "author"}
+	a.state.Status.MCPServers[0].Classes = map[string]string{"create_issue": "effect", "search": "read"}
 	body := func(v map[string]any) json.RawMessage { b, _ := json.Marshal(v); return b }
 	s := applyEvidence(a.state, "t1", 1, wire.EventKindMCPCall, body(map[string]any{
 		"call_id": "c1", "attempt_id": "at1", "participant": "alice", "server": "tracker", "tool": "search", "referee_decision": "allow"}))
@@ -156,13 +158,20 @@ func TestMCPCallShownUnderTheProgressLineAndStagedEffects(t *testing.T) {
 		t.Errorf("call in flight:\n%s", got)
 	}
 	s = applyEvidence(s, "t1", 2, wire.EventKindMCPResult, body(map[string]any{"call_id": "c1", "state": "result", "byte_len": 9}))
+	// The author stages an effect: only the ordinary tool events are journaled.
+	s = applyEvidence(s, "t1", 3, wire.EventKindToolCallAccepted, body(map[string]any{
+		"call_id": "c2", "attempt_id": "at1", "participant": "alice", "name": "mcp_1_create_issue", "class": "none"}))
+	s = applyEvidence(s, "t1", 4, wire.EventKindToolResult, body(map[string]any{"call_id": "c2", "result_id": "r2", "status": "executed", "byte_len": 20}))
 	got := strings.Join(toolProgressLines(s, "t1", 0), "\n")
-	for _, want := range []string{"tracker.search ok · referee: allow", "staged e1 tracker.create_issue", "staged e2 tracker.close_issue"} {
+	for _, want := range []string{"tracker.search ok · referee: allow", "staged e1 tracker.create_issue"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("progress lacks %q:\n%s", want, got)
 		}
 	}
-	s = applyEvidence(s, "t1", 3, wire.EventKindMCPAbandoned, body(map[string]any{"call_id": "c1", "cause": "timeout"}))
+	if strings.Contains(got, "mcp_1_create_issue") {
+		t.Errorf("staging call shown as a generic tool line:\n%s", got)
+	}
+	s = applyEvidence(s, "t1", 5, wire.EventKindMCPAbandoned, body(map[string]any{"call_id": "c1", "cause": "timeout"}))
 	if got := strings.Join(toolProgressLines(s, "t1", 0), "\n"); !strings.Contains(got, "abandoned: timeout") {
 		t.Errorf("abandoned call:\n%s", got)
 	}
