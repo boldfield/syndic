@@ -255,19 +255,27 @@ func TestChangesExpansionSurvivesTabsAndConversationsSelectionResets(t *testing.
 	a := keysApp(t, 80, 24, 3)
 	keyPress(a, tea.KeyDown)
 	keyPress(a, tea.KeyEnter)
+	expanded := func(when string) {
+		t.Helper()
+		rows := bodyRows(a)
+		i := firstRowWith(rows, "change 2")
+		if i < 0 || !strings.HasPrefix(rows[i], "→▾ ") {
+			t.Errorf("%s: the change 2 row reads %q, want it expanded and selected", when, rows)
+		}
+	}
+	expanded("before")
 	goTab(t, a, tabChat)
 	goTab(t, a, tabChanges)
-	if !a.entryExpanded(listTurnID(2)) {
-		t.Error("the entry was collapsed by switching tabs")
-	}
+	expanded("after switching tabs")
 	ids := []string{listTurnID(1), listTurnID(2), listTurnID(3)}
 	a.openConversation("conv-b", nil)
 	a.openConversation("conv-a", ids)
-	if !a.entryExpanded(listTurnID(2)) {
-		t.Error("the entry was collapsed by opening another conversation")
+	rows := bodyRows(a)
+	if i := firstRowWith(rows, "change 2"); i < 0 || !strings.HasPrefix(rows[i], " ▾ ") {
+		t.Errorf("after returning the change 2 row reads %q, want it expanded and not selected", rows)
 	}
-	if got := a.selectedEntry(); got != listTurnID(3) {
-		t.Errorf("returning selected %s, want the newest", got)
+	if got := selectedTitle(t, a); got != "change 3" {
+		t.Errorf("returning selected %q, want the newest", got)
 	}
 }
 
@@ -360,9 +368,32 @@ func TestChangesCommandListKeepsUpAndDownAt80x24AndDoesNotOpenAt40x24(t *testing
 	if !a.commandListOpen() {
 		t.Fatal("the command list did not open at 80x24")
 	}
+	marked := func() string {
+		var found []string
+		for _, r := range viewRows(a) {
+			if strings.Contains(r, "› ") {
+				found = append(found, r)
+			}
+		}
+		if len(found) != 1 {
+			t.Fatalf("%d marked command rows: %q", len(found), found)
+		}
+		return found[0]
+	}
+	title := selectedTitle(t, a)
 	keyPress(a, tea.KeyDown)
-	if a.cChosen != "" {
-		t.Errorf("down with the command list open chose an entry")
+	first := marked()
+	keyPress(a, tea.KeyDown)
+	second := marked()
+	if first == second {
+		t.Errorf("down did not move the marked command: %q", first)
+	}
+	keyPress(a, tea.KeyUp)
+	if got := marked(); got != first {
+		t.Errorf("up marked %q, want %q", got, first)
+	}
+	if a.cChosen != "" || selectedTitle(t, a) != title {
+		t.Errorf("up and down with the command list open moved the selected title off %q", title)
 	}
 	a = keysApp(t, 40, 24, 3)
 	typeText(a, "/")
