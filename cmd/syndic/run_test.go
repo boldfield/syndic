@@ -123,8 +123,9 @@ func TestRunSoloIsUnreviewed(t *testing.T) {
 	if code != 0 || stdout != runAnswer+"\n" {
 		t.Fatalf("status %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	if !strings.HasSuffix(stderr, "unreviewed (solo)\n") {
-		t.Errorf("stderr = %q", stderr)
+	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "turn ") || !strings.HasPrefix(lines[1], "solo_complete") || !strings.HasSuffix(lines[1], "unreviewed (solo)") {
+		t.Errorf("stderr = %q, want two lines ending in unreviewed (solo)", stderr)
 	}
 }
 

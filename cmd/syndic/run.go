@@ -225,6 +225,9 @@ func runTurn(ctx context.Context, opts runOptions, stdin io.Reader, stdout, stde
 	if reason != "" {
 		end += "  " + reason
 	}
+	if state == "solo_complete" {
+		end += "  unreviewed (solo)"
+	}
 	_, _ = fmt.Fprintln(stderr, end)
 
 	switch state {
@@ -233,9 +236,6 @@ func runTurn(ctx context.Context, opts runOptions, stdin io.Reader, stdout, stde
 		if ref == "" {
 			_, _ = fmt.Fprintf(stderr, "error: turn %s has no answer to print\n", turnID)
 			return runExitFailed
-		}
-		if state == "solo_complete" {
-			_, _ = fmt.Fprintln(stderr, "unreviewed (solo)")
 		}
 		if err := printContent(fetchCtx, cl, ref, stdout); err != nil {
 			_, _ = fmt.Fprintf(stderr, "error: failed to fetch the answer of turn %s: %v\n", turnID, err)
