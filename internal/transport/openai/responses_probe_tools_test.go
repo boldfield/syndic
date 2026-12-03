@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/evidence"
 	"github.com/boldfield/syndic/internal/transport"
 )
 
@@ -248,9 +250,25 @@ func TestResponsesProbeFinishVocabularyHoldsThreeSteps(t *testing.T) {
 			t.Errorf("%s: %v", k, record.FinishReasons)
 		}
 	}
-	exported, _ := json.Marshal(record.FinishReasons)
-	var export map[string]string
-	if err := json.Unmarshal(exported, &export); err != nil || len(export) != 3 {
-		t.Errorf("export %s", exported)
+	record.Endpoint = "ep"
+	export, err := evidence.Redact(record, config.EndpointProfile{Name: "ep", BaseURL: "http://localhost:8000", DeclaredLocation: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported, err := json.Marshal(export)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var round evidence.Export
+	if err := json.Unmarshal(exported, &round); err != nil {
+		t.Fatal(err)
+	}
+	if len(export.FinishReasons) != 3 || len(round.FinishReasons) != 3 {
+		t.Fatalf("export finish reasons %v, round trip %v", export.FinishReasons, round.FinishReasons)
+	}
+	for k, v := range want {
+		if export.FinishReasons[k] != v || round.FinishReasons[k] != v {
+			t.Errorf("%s: export %v, round trip %v", k, export.FinishReasons, round.FinishReasons)
+		}
 	}
 }
