@@ -139,6 +139,10 @@ var commands = map[string]bool{
 	"update-ref": true, "version": true, "write-tree": true,
 }
 
+// transferCommands are given their repository and refspecs as operands, always (the table of keys,
+// "the runner gives every fetch and push its repository and its refspecs").
+var transferCommands = map[string]bool{"fetch": true, "push": true}
+
 // shortFlags are the short options the engine writes itself, for the commands whose output or
 // input has no long form: NUL-terminated output (-z) and the cat-file modes (-p -t -s -e).
 var shortFlags = map[string]bool{"-z": true, "-p": true, "-t": true, "-s": true, "-e": true}
@@ -201,6 +205,13 @@ func (c Command) args() ([]string, error) {
 			return nil, fmt.Errorf("%w: option name %q", ErrArgument, o.Name)
 		}
 		out = append(out, o.Name+"="+o.Value)
+	}
+	// The options of the table of keys come after the engine's, so that none of the engine's can
+	// undo one.
+	out = append(out, commandFlags(c.Name)...)
+	if transferCommands[c.Name] && len(c.Operands) < 2 {
+		// Without them git would choose a remote, and refspecs, from the configuration.
+		return nil, fmt.Errorf("%w: %s needs a repository and at least one refspec", ErrArgument, c.Name)
 	}
 	for _, v := range c.Revisions {
 		if !validRevision(v) {
@@ -296,13 +307,15 @@ func (r *Runner) environment() []string {
 	if r.operationFile != "" {
 		env["GIT_CONFIG_GLOBAL"] = r.operationFile
 	}
-	if r.captured != nil && r.captured.attributesPath != "" {
-		// The repository's own core.attributesFile outranks the operation file, and a ~/ in it
-		// would expand against the runner's empty home; the resolved path outranks it.
-		n, _ := strconv.Atoi(env["GIT_CONFIG_COUNT"])
-		env["GIT_CONFIG_KEY_"+strconv.Itoa(n)] = "core.attributesFile"
-		env["GIT_CONFIG_VALUE_"+strconv.Itoa(n)] = r.captured.attributesPath
-		env["GIT_CONFIG_COUNT"] = strconv.Itoa(n + 1)
+	if c := r.captured; c != nil {
+		// The table's keys with a subsection, for each subsection the capture holds.
+		overrides := explicitOverrides(r.hooks, c)
+		if c.attributesPath != "" {
+			// The repository's own core.attributesFile outranks the operation file, and a ~/ in
+			// it would expand against the runner's empty home; the resolved path outranks it.
+			overrides = append(overrides, [2]string{"core.attributesFile", c.attributesPath})
+		}
+		setOverrides(env, overrides)
 	}
 	r.mu.Unlock()
 	return flattenEnvironment(env)
@@ -337,22 +350,27 @@ func (r *Runner) baseEnvironment() map[string]string {
 	for k, v := range r.agents {
 		env[k] = v
 	}
-	// Explicit configuration that outranks the repository's own file.
-	overrides := [][2]string{
-		{"core.hooksPath", r.hooks},
-		{"core.fsmonitor", "false"},
-		{"core.askPass", ""},
-		{"gc.auto", "0"},
-		{"maintenance.auto", "false"},
-		{"fetch.writeCommitGraph", "false"},
-		{"log.showSignature", "false"},
+	// The variables and the explicit configuration of the table of keys, which outrank the
+	// repository's own file.
+	for k, v := range tableEnvironment() {
+		env[k] = v
+	}
+	setOverrides(env, explicitOverrides(r.hooks, nil))
+	return env
+}
+
+// setOverrides writes explicit configuration into env, replacing any.
+func setOverrides(env map[string]string, overrides [][2]string) {
+	for k := range env {
+		if strings.HasPrefix(k, "GIT_CONFIG_KEY_") || strings.HasPrefix(k, "GIT_CONFIG_VALUE_") {
+			delete(env, k)
+		}
 	}
 	env["GIT_CONFIG_COUNT"] = strconv.Itoa(len(overrides))
 	for i, kv := range overrides {
 		env["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = kv[0]
 		env["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = kv[1]
 	}
-	return env
 }
 
 func flattenEnvironment(env map[string]string) []string {

@@ -66,6 +66,9 @@ type Captured struct {
 	// operation's file names, or "" when there is none; operatorHome expands "~/" in copied values.
 	attributesPath string
 	operatorHome   string
+	// gitDir, commonDir and topLevel are the repository's directory, its common directory and the
+	// top of its work tree, absolute.
+	gitDir, commonDir, topLevel string
 }
 
 // Capture reads the effective configuration of the repository once, with the file each value came
@@ -97,15 +100,15 @@ func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured,
 	if err != nil {
 		return nil, err
 	}
-	dirs, err := read(Command{Name: "rev-parse", Flags: []string{"--absolute-git-dir", "--git-common-dir"}})
+	dirs, err := read(Command{Name: "rev-parse", Flags: []string{"--absolute-git-dir", "--git-common-dir", "--show-toplevel"}})
 	if err != nil {
 		return nil, err
 	}
 	lines := strings.Split(strings.TrimSpace(string(dirs)), "\n")
-	if len(lines) != 2 {
+	if len(lines) != 3 {
 		return nil, fmt.Errorf("git: unexpected rev-parse output %q", dirs)
 	}
-	gitDir, commonDir := lines[0], lines[1]
+	gitDir, commonDir, topLevel := lines[0], lines[1], lines[2]
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(r.workTree, commonDir)
 	}
@@ -113,7 +116,10 @@ func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured,
 	if err != nil {
 		return nil, err
 	}
-	c := &Captured{Entries: entries, hashes: map[string]string{}, operatorHome: r.operatorHome}
+	c := &Captured{
+		Entries: entries, hashes: map[string]string{}, operatorHome: r.operatorHome,
+		gitDir: gitDir, commonDir: commonDir, topLevel: topLevel,
+	}
 
 	files := map[string]bool{
 		filepath.Join(commonDir, "config"):       true,
@@ -254,9 +260,16 @@ func (c *Captured) CheckResolvedURL(url string, push bool) error {
 }
 
 // Adopt makes every later process of the runner run under the captured configuration: the
-// operation's file replaces the system and user files, and the hashes are compared immediately
-// before each process. Adopt(nil) returns the runner to its plain state.
+// operation's file replaces the system and user files, the table's keys with a subsection are
+// overridden for each subsection the capture holds, and the hashes are compared immediately before
+// each process. Configuration the engine refuses (CheckConfiguration) is refused here, and the
+// runner is left as it was. Adopt(nil) returns the runner to its plain state.
 func (r *Runner) Adopt(c *Captured) error {
+	if c != nil {
+		if err := r.CheckConfiguration(c); err != nil {
+			return err
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if c == nil {
