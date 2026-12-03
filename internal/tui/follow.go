@@ -45,6 +45,8 @@ type Follow struct {
 	// of their items finds the neighbours of an item that has gone.
 	rows   []FollowRow
 	height int
+	// spans are followSpans(rows), kept for as long as rows is the same slice.
+	spans map[string][2]int
 }
 
 // NewFollow returns a model at the bottom.
@@ -58,14 +60,38 @@ func (f *Follow) AtBottom() bool { return !f.away }
 // is resolved to a row, the position is clamped to the content, and then the test for being
 // at the bottom is applied, in that order.
 func (f *Follow) Layout(rows []FollowRow, height int) (first int, bottom bool, count int) {
+	return f.layout(slices.Clone(rows), height)
+}
+
+// LayoutShared is Layout for a caller that never changes rows afterwards: the model keeps
+// the slice itself, and while the same slice is laid out again it keeps what it worked out
+// from it, so a layout of unchanged rows costs nothing in their number.
+func (f *Follow) LayoutShared(rows []FollowRow, height int) (first int, bottom bool, count int) {
+	return f.layout(rows, height)
+}
+
+// isSameFollowRows reports whether a and b are the same slice.
+func isSameFollowRows(a, b []FollowRow) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
+// layout is Layout on rows the model may keep.
+func (f *Follow) layout(rows []FollowRow, height int) (first int, bottom bool, count int) {
 	height = max(height, 1)
-	defer func() { f.rows, f.height = slices.Clone(rows), height }()
+	same := isSameFollowRows(rows, f.rows)
+	spans := f.spans
+	if !same {
+		spans = nil
+	}
+	defer func() { f.rows, f.height, f.spans = rows, height, spans }()
 
 	last := max(len(rows)-height, 0)
 	if !f.away {
 		return last, true, 0
 	}
-	spans := followSpans(rows)
+	if spans == nil {
+		spans = followSpans(rows)
+	}
 	first, ok := f.resolveAnchor(rows, spans)
 	if !ok || first >= last {
 		f.toBottom()
@@ -88,7 +114,7 @@ func (f *Follow) End() { f.toBottom() }
 // It leaves the bottom only if the last row is then not shown.
 func (f *Follow) move(target func(first int) int) {
 	rows, height := f.rows, f.height
-	first, _, _ := f.Layout(rows, height)
+	first, _, _ := f.layout(rows, height)
 	last := max(len(rows)-height, 0)
 	to := min(max(target(first), 0), last)
 	if to >= last {
@@ -103,7 +129,7 @@ func (f *Follow) move(target func(first int) int) {
 		f.seen, f.seenNone, f.seenLine = followPos{end.Item, end.End}, false, 0
 	case to > first:
 		// Scrolling down moves the mark forward to the end of the last row shown, never back.
-		seen := f.resolveSeen(rows, followSpans(rows))
+		seen := f.resolveSeen(rows, f.spans)
 		shown := to + height - 1
 		r := rows[shown]
 		if shown > seen || (shown == seen && !f.seenNone && f.seenLine == 0 && !r.Rule && r.Item == f.seen.item && r.End > f.seen.char) {

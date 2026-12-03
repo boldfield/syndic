@@ -38,6 +38,7 @@ func addTurn(a *App, id string, seq int64, state, input, candidate string) {
 		a.content.Store("candidate:cand-"+id, candidate, nil)
 	}
 	a.state.Turns[id] = ti
+	a.chatLaidOut, a.chatKeptValid = false, false // the state changed without a message
 	a.state.TurnState[id] = state
 	if input != "" {
 		a.inputs[id] = input

@@ -82,6 +82,11 @@ type App struct {
 	chatHeight           int                                   // tests only: when positive, the rows the chat shows
 	chatFollow           *Follow                               // where the chat tab stands: at the bottom, or holding a place by content
 	chatLaidOut          bool                                  // the chat follow holds the chat's rows as they are now: no message was handled since layoutChat
+	chatKept             chatKeptRows                          // the rows of the last layout, valid while chatLaidOut holds
+	chatKeptValid        bool                                  // the last message only scrolled the chat, so chatKept is still the rows it draws
+	chatScrolled         bool                                  // the message being handled moved the chat and nothing else
+	noChatReuse          bool                                  // tests only: lay the chat out again for every message
+	chatRowsCalls        int                                   // tests only: how many times chatRows ran
 	candidateIDByTurn    map[string]string
 	inputs               map[string]string           // what the user typed for each turn submitted by this process
 	openBlocksByTurn     map[string][]wire.OpenBlock // open blocks from turn replies
@@ -650,8 +655,17 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	w := a.input.Width()
 	defer func() {
 		fitInput(&a.input, a.inputRows(), a.input.Width() != w)
-		// Any message can change what the chat draws.
-		a.chatLaidOut = false
+		// Any message can change what the chat draws, except one that only
+		// scrolls it: the wheel and the keys pgup, pgdown, home, end, up and
+		// down, once they reached the chat's own move. They change the first
+		// visible row, not the rows. A message not listed here, and the window
+		// size message, always drops the rows.
+		keep := a.chatScrolled && scrollsChatOnly(msg) && !a.noChatReuse && a.chatRowsFn == nil
+		a.chatScrolled = false
+		a.chatKeptValid = keep
+		if !keep {
+			a.chatLaidOut = false
+		}
 	}()
 
 	if a.applyForm != nil && a.applyForm.huhForm != nil {
@@ -972,7 +986,7 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if msg.String() == "home" {
 				a.moveChat((*Follow).Home)
 			} else {
-				a.chatFollow.End()
+				a.moveChat((*Follow).End)
 			}
 			return a, nil
 		}
@@ -1804,18 +1818,52 @@ type chatLayout struct {
 	count  int
 }
 
+// chatKeptRows are the rows of a chat layout, kept for the messages that only scroll.
+type chatKeptRows struct {
+	lines  []string
+	rows   []FollowRow
+	starts []int
+}
+
+// scrollsChatOnly reports whether msg is one of the messages that only scroll the chat.
+func scrollsChatOnly(msg tea.Msg) bool {
+	switch m := msg.(type) {
+	case tea.MouseMsg:
+		return m.Action == tea.MouseActionPress &&
+			(m.Button == tea.MouseButtonWheelUp || m.Button == tea.MouseButtonWheelDown)
+	case tea.KeyMsg:
+		switch m.String() {
+		case "up", "down", "pgup", "pgdown", "home", "end":
+			return true
+		}
+	}
+	return false
+}
+
 // layoutChat lays the chat out and places the view on it. Everything that reads or moves
 // the chat's position goes through it, so that all of them see the same rows.
 func (a *App) layoutChat() chatLayout {
 	var lines []string
 	var rows []FollowRow
 	var starts []int
-	if a.chatRowsFn != nil {
+	switch {
+	case a.chatRowsFn != nil:
 		lines, rows, starts = a.chatRowsFn()
-	} else {
+	case a.chatKeptValid && !a.noChatReuse:
+		lines, rows, starts = a.chatKept.lines, a.chatKept.rows, a.chatKept.starts
+	default:
+		a.chatRowsCalls++
 		lines, rows, _, starts = chatRows(a.state, a.chatIn())
+		a.chatKept = chatKeptRows{lines, rows, starts}
 	}
-	first, bottom, count := a.chatFollow.Layout(rows, a.answerHeight())
+	var first, count int
+	var bottom bool
+	if a.chatRowsFn != nil {
+		first, bottom, count = a.chatFollow.Layout(rows, a.answerHeight())
+	} else {
+		// The kept rows are never changed, so the follow may keep them too.
+		first, bottom, count = a.chatFollow.LayoutShared(rows, a.answerHeight())
+	}
 	a.chatLaidOut = true
 	return chatLayout{lines, starts, first, bottom, count}
 }
@@ -1828,6 +1876,7 @@ func (a *App) moveChat(m func(*Follow)) {
 		a.layoutChat()
 	}
 	m(a.chatFollow)
+	a.chatScrolled = true
 }
 
 // scrollAnswer moves the chat tab by delta lines, staying within the text.
@@ -2063,7 +2112,6 @@ func (a *App) View() string {
 	switch a.tab {
 	case tabChat:
 		chat = a.layoutChat()
-		tabView = strings.Join(chat.lines, "\n")
 
 	case tabTranscript:
 		first, bottom, count := a.layoutTranscript()
@@ -2104,8 +2152,12 @@ func (a *App) View() string {
 	if a.tab == tabChat && len(a.panel) == 0 && a.conv == nil {
 		answerHeight := max(bodyHeight-1, 0)
 		start := chat.first
-		total := len(lines)
-		lines = lines[start:]
+		// The window is copied: the rows are kept, and the clipping below writes to its lines.
+		total := max(len(chat.lines), 1)
+		lines = make([]string, 0, answerHeight)
+		if start < len(chat.lines) {
+			lines = append(lines, chat.lines[start:min(start+answerHeight, len(chat.lines))]...)
+		}
 		for len(lines) < answerHeight {
 			lines = append(lines, "")
 		}
