@@ -246,6 +246,9 @@ type Engine struct {
 	// that cannot be marshalled) to make a transaction fail after its row
 	// writes. It is set before any request and never changed afterwards.
 	payloadHook func(kind string, payload any) any
+	// accountHook lets tests alter the offers the author's tool account is
+	// built from, so a test can force a tool with no reason.
+	accountHook func(*authorToolOffers)
 
 	// crashHook lets tests stop the engine between the terminal Tx and the
 	// Adapter.Cancel calls: when it returns true no call is made and nothing
