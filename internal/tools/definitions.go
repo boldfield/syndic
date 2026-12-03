@@ -12,7 +12,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"sync"
 
@@ -254,26 +253,14 @@ func initCanonical() {
 	})
 }
 
-// encodeCanonical renders defs in the encoding documented on CanonicalJSON.
+// encodeCanonical renders defs in the encoding documented on CanonicalJSON,
+// which is transport.CanonicalToolsJSON.
 func encodeCanonical(defs []definition) ([]byte, error) {
-	arr := make([]map[string]interface{}, 0, len(defs))
+	tools := make([]transport.Tool, 0, len(defs))
 	for _, d := range defs {
-		arr = append(arr, map[string]interface{}{
-			"type": d.tool.Type,
-			"function": map[string]interface{}{
-				"name":        d.tool.Function.Name,
-				"description": d.tool.Function.Description,
-				"parameters":  d.tool.Function.Parameters,
-			},
-		})
+		tools = append(tools, d.tool)
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(arr); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+	return transport.CanonicalToolsJSON(tools)
 }
 
 // cloneTool deep-copies a definition, including its schema, so a caller
