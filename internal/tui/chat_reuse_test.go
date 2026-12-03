@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -124,7 +125,9 @@ func TestChatReuseDrawsWhatLayingOutEveryTimeDraws(t *testing.T) {
 	runes := func(s string) tea.Msg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
 	var msgs []tea.Msg
 	msgs = append(msgs, wheelUp, wheelUp, wheelDown, key(tea.KeyPgUp), key(tea.KeyPgUp), key(tea.KeyUp), key(tea.KeyDown),
-		key(tea.KeyHome), wheelDown, key(tea.KeyPgDown), runes("hello"), key(tea.KeyHome), key(tea.KeyEnd), key(tea.KeyEnter))
+		key(tea.KeyHome), wheelDown, key(tea.KeyPgDown), runes("hello"), key(tea.KeyHome), key(tea.KeyEnd), key(tea.KeyEnter),
+		submitMsg{sub: submission{id: "s1", input: "hello"}, turnID: "sent", conversationID: "c1"}, wheelUp, key(tea.KeyPgUp),
+		submitMsg{sub: submission{id: "s2", input: "again"}, err: errors.New("refused")}, wheelDown)
 	for _, f := range toolFrames(t) {
 		msgs = append(msgs, eventMsg{frame: f}, wheelUp)
 	}
