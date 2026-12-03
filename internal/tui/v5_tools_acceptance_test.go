@@ -85,12 +85,13 @@ func TestV5ChangesTabShowsDiffBaseCheckAndAppliedState(t *testing.T) {
 func TestV5ProgressLinesNameRoleToolTargetAndStatus(t *testing.T) {
 	asciiProfile(t)
 	a := toolApp(t, "reviewing")
+	a.width = 120 // wide enough that the longest call line does not wrap
 	feed(a, toolFrames(t)...)
 	loadArgs(a)
 	lines := chatView(a)
 	want := map[string]string{
 		"author read_file main.go":                      "author read_file main.go ok",
-		"reviewer 1 web_fetch https://example.test/doc": "reviewer 1 web_fetch https://example.test/doc error · referee: deny",
+		"reviewer 1 web_fetch https://example.test/doc": "reviewer 1 web_fetch https://example.test/doc error referee_denied · referee: deny",
 		"reviewer 2 search_files TODO":                  "reviewer 2 search_files TODO ok",
 		"reviewer 2 read_file x.go":                     "reviewer 2 read_file x.go ok",
 	}
