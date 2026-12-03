@@ -162,8 +162,8 @@ func TestMigration005OverV004ProbeRows(t *testing.T) {
 	conn := db.Conn()
 
 	var v int
-	if err := conn.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v); err != nil || v != 28 {
-		t.Fatalf("version = %d, err %v; want 28", v, err)
+	if err := conn.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v); err != nil || v != 29 {
+		t.Fatalf("version = %d, err %v; want 29", v, err)
 	}
 
 	var kind, manifest, mh string
