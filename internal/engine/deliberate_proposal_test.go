@@ -135,7 +135,7 @@ func TestDeliberateLateProposalEndsTurn(t *testing.T) {
 	h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
 		"author":   {enginetest.Reply("fine")},
 		"reviewer": {{Kind: fake.StepKindHang}},
-	})
+	}, enginetest.ClockStart(farFuture))
 	turnID := submitDeliberate(t, h)
 	for deadline := time.Now().Add(10 * time.Second); len(h.Adapters["reviewer"].Calls()) == 0; {
 		if time.Now().After(deadline) {
