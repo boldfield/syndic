@@ -21,13 +21,16 @@ import (
 )
 
 // TestProbeResponsesEndpointUsesResolvedEffort probes a responses_v1 endpoint
-// for a model a participant names at `low` and for one the roster names no
-// participant and no referee for, which is probed at `high`.
+// for a model a participant names at `low`, for the endpoint's referee model,
+// which no participant names, at the endpoint's referee effort, and for one
+// the roster names no participant and no referee for, which is probed at
+// `high`.
 func TestProbeResponsesEndpointUsesResolvedEffort(t *testing.T) {
 	for _, tc := range []struct {
 		name, model, wantEffort string
 	}{
 		{"named model uses the roster's effort", "named-model", "low"},
+		{"referee-only model uses the referee effort", "referee-model", "minimal"},
 		{"unnamed model uses high", "unnamed-model", "high"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,7 +58,7 @@ func TestProbeResponsesEndpointUsesResolvedEffort(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/models"):
-					_, _ = io.WriteString(w, `{"data":[{"id":"named-model"},{"id":"unnamed-model"}]}`)
+					_, _ = io.WriteString(w, `{"data":[{"id":"named-model"},{"id":"referee-model"},{"id":"unnamed-model"}]}`)
 				case strings.HasSuffix(r.URL.Path, "/responses"):
 					raw, _ := io.ReadAll(r.Body)
 					var req map[string]any
@@ -113,7 +116,9 @@ reasoning_effort = "low"
 name = "test-endpoint"
 base_url = %q
 dialect = "responses_v1"
-models = ["named-model", "unnamed-model"]
+models = ["named-model", "referee-model", "unnamed-model"]
+referee_model = "referee-model"
+referee_reasoning_effort = "minimal"
 declared_location = "local"
 declared_execution = "remote"
 declared_billing = "none"

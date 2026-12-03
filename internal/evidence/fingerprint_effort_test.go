@@ -83,3 +83,22 @@ func TestConfigFingerprint_RefereeEffortNotInProfile(t *testing.T) {
 		t.Errorf("referee_reasoning_effort changed the fingerprint: %s != %s", got, base)
 	}
 }
+
+// A record taken under one dialect does not match a profile changed to the
+// other, in either direction, at the same adapter version: the fingerprint
+// covers the dialect.
+func TestConfigFingerprint_ChangingTheDialectChangesIt(t *testing.T) {
+	chat := fixedChatProfile()
+	responses := chat
+	responses.Dialect = config.DialectResponsesV1
+	asChat := fingerprintOrFail(t, chat, "m1")
+	asResponses := fingerprintOrFail(t, responses, "m1")
+	if asChat == asResponses {
+		t.Fatal("a profile changed from chat_completions_v1 to responses_v1 keeps its fingerprint")
+	}
+	back := responses
+	back.Dialect = config.DialectChatCompletionsV1
+	if got := fingerprintOrFail(t, back, "m1"); got != asChat {
+		t.Errorf("a profile changed back to chat_completions_v1 has fingerprint %s, want %s", got, asChat)
+	}
+}

@@ -169,142 +169,142 @@ func chatLinesWithStarts(s State, in chatInput) (lines []string, lastTurn int, s
 // break between rows are not counted, so a character keeps its offset at every width. An
 // empty row counts as one character, the line break it stands for.
 func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn int, starts []int) {
-	ids := chatTurns(s)
-	trimmed := trimmedTurns(s, ids)
-	for _, id := range ids {
-		lastTurn = len(lines)
-		starts = append(starts, lastTurn)
-		ai := in.answer(id)
-		isSelected := id == in.selectedDrawerTurnID
-		// A turn that is drawn dim keeps its dimming and its prompt is not bold.
-		styled := !ai.plainMode && !isSelected && !trimmed[id]
-		// One blank row, the turn's first, separates it from what is above.
-		turn := []chatItem{{id: "blank", lines: []string{""}}}
-		text, ok := in.inputs[id]
-		if !ok && s.Turns[id].InputRef != "" && in.content != nil {
-			text, ok = bodyRaw(in.content, s.Turns[id].InputRef), true
-		}
-		var input []string
-		var inputUndrawn []int
-		if ok {
-			if in.width > 0 {
-				// The mark takes the place of the first line's indent; the
-				// continuation lines are plain content lines.
-				var promptRows []string
-				promptRows, inputUndrawn = promptLines(text, in.width)
-				for i, l := range promptRows {
-					if i == 0 {
-						l = userMark + strings.TrimPrefix(l, contentPrefix)
-					}
-					if isSelected && i == 0 {
-						l = markSelected(l, ai.plainMode)
-					} else if isSelected && !ai.plainMode {
-						l = selectedInput.Render(l)
-					} else if styled {
-						l = stylePrompt(l, i == 0)
-					}
-					input = append(input, l)
+	return (*chatTurnCache)(nil).rows(s, in)
+}
+
+// turnRows is the rows of one turn: its lines, and for each line the item it belongs to.
+// The characters of an item are counted from its own start, so the rows of a turn do not
+// depend on the turns above it.
+func turnRows(s State, in chatInput, id string, isTrimmed bool, ai answerInput) (lines []string, rows []FollowRow) {
+	isSelected := id == in.selectedDrawerTurnID
+	// A turn that is drawn dim keeps its dimming and its prompt is not bold.
+	styled := !ai.plainMode && !isSelected && !isTrimmed
+	// One blank row, the turn's first, separates it from what is above.
+	turn := []chatItem{{id: "blank", lines: []string{""}}}
+	text, ok := in.inputs[id]
+	if !ok && s.Turns[id].InputRef != "" && in.content != nil {
+		text, ok = bodyRaw(in.content, s.Turns[id].InputRef), true
+	}
+	var input []string
+	var inputUndrawn []int
+	if ok {
+		if in.width > 0 {
+			// The mark takes the place of the first line's indent; the
+			// continuation lines are plain content lines.
+			var promptRows []string
+			promptRows, inputUndrawn = promptLines(text, in.width)
+			for i, l := range promptRows {
+				if i == 0 {
+					l = userMark + strings.TrimPrefix(l, contentPrefix)
 				}
-			} else {
-				lines := strings.Split(ToSafeText([]byte(text)), "\n")
-				lines[0] = userMark + lines[0]
-				if isSelected {
-					lines[0] = markSelected(lines[0], ai.plainMode)
-					input = append(input, strings.Join(lines, "\n"+contentPrefix))
+				if isSelected && i == 0 {
+					l = markSelected(l, ai.plainMode)
+				} else if isSelected && !ai.plainMode {
+					l = selectedInput.Render(l)
 				} else if styled {
-					for i := range lines {
-						if i > 0 {
-							lines[i] = contentPrefix + lines[i]
-						}
-						lines[i] = stylePrompt(lines[i], i == 0)
-					}
-					input = append(input, strings.Join(lines, "\n"))
-				} else {
-					input = append(input, strings.Join(lines, "\n"+contentPrefix))
+					l = stylePrompt(l, i == 0)
 				}
+				input = append(input, l)
 			}
 		} else {
-			l := userMark + "(input not loaded)"
+			lines := strings.Split(ToSafeText([]byte(text)), "\n")
+			lines[0] = userMark + lines[0]
 			if isSelected {
-				l = markSelected(l, ai.plainMode)
+				lines[0] = markSelected(lines[0], ai.plainMode)
+				input = append(input, strings.Join(lines, "\n"+contentPrefix))
 			} else if styled {
-				l = stylePrompt(l, true)
-			}
-			input = append(input, l)
-		}
-		turn = append(turn, chatItem{id: "input", lines: input, undrawn: inputUndrawn})
-		if att := attachmentLines(s.Turns[id], in.width); len(att) > 0 {
-			turn = append(turn, chatItem{id: "attachments", lines: att})
-		}
-		answer := answerItems(s, id, ai)
-		if len(answer) == 0 {
-			// A turn with nothing to show still takes one blank line.
-			answer = []chatItem{{id: "answer", lines: []string{""}}}
-		}
-		turn = append(turn, answer...)
-		// Add reconnect notice if this turn has a missed terminal event
-		if outcome, ok := in.missedTerminalEvents[id]; ok {
-			if at, okTime := in.missedTerminalTimes[id]; okTime {
-				noticeLine := fmt.Sprintf("reconnected: turn ended while detached: %s at %s", outcome, at)
-				if !ai.plainMode {
-					noticeLine = dimmed.Render(noticeLine)
+				for i := range lines {
+					if i > 0 {
+						lines[i] = contentPrefix + lines[i]
+					}
+					lines[i] = stylePrompt(lines[i], i == 0)
 				}
-				turn = append(turn, chatItem{id: "reconnected", lines: []string{noticeLine}})
+				input = append(input, strings.Join(lines, "\n"))
+			} else {
+				input = append(input, strings.Join(lines, "\n"+contentPrefix))
 			}
 		}
-		if trimmed[id] {
-			turn = append(turn, chatItem{id: "not-in-context", lines: []string{notInContext}})
+	} else {
+		l := userMark + "(input not loaded)"
+		if isSelected {
+			l = markSelected(l, ai.plainMode)
+		} else if styled {
+			l = stylePrompt(l, true)
+		}
+		input = append(input, l)
+	}
+	turn = append(turn, chatItem{id: "input", lines: input, undrawn: inputUndrawn})
+	if att := attachmentLines(s.Turns[id], in.width); len(att) > 0 {
+		turn = append(turn, chatItem{id: "attachments", lines: att})
+	}
+	answer := answerItems(s, id, ai)
+	if len(answer) == 0 {
+		// A turn with nothing to show still takes one blank line.
+		answer = []chatItem{{id: "answer", lines: []string{""}}}
+	}
+	turn = append(turn, answer...)
+	// Add reconnect notice if this turn has a missed terminal event
+	if outcome, ok := in.missedTerminalEvents[id]; ok {
+		if at, okTime := in.missedTerminalTimes[id]; okTime {
+			noticeLine := fmt.Sprintf("reconnected: turn ended while detached: %s at %s", outcome, at)
 			if !ai.plainMode {
-				for _, it := range turn {
-					if it.id == "blank" {
-						continue
-					}
-					for i, l := range it.lines {
-						it.lines[i] = dimmed.Render(l)
-					}
-				}
+				noticeLine = dimmed.Render(noticeLine)
 			}
+			turn = append(turn, chatItem{id: "reconnected", lines: []string{noticeLine}})
 		}
-		seen := map[string]int{}
-		for _, it := range turn {
-			name := it.id
-			if seen[name]++; seen[name] > 1 {
-				name = fmt.Sprintf("%s#%d", name, seen[name])
-			}
-			id := id + "/" + name
-			char := 0
-			for r, l := range strings.Split(strings.Join(it.lines, "\n"), "\n") {
-				var fact rowFact
-				if r < len(it.facts) {
-					fact = it.facts[r]
-				}
-				if fact.rule {
-					// A rule row between body rows holds no character of the answer: it
-					// begins and ends where the row after it begins.
-					lines = append(lines, l)
-					rows = append(rows, FollowRow{Item: id, Char: char, End: char, Rule: true})
+	}
+	if isTrimmed {
+		turn = append(turn, chatItem{id: "not-in-context", lines: []string{notInContext}})
+		if !ai.plainMode {
+			for _, it := range turn {
+				if it.id == "blank" {
 					continue
 				}
-				n := rowChars(l)
-				if n == 0 {
-					// A wrap never makes an empty row, so an empty row is a line break of
-					// the item's own text at every width. It holds that break as its one
-					// character, so it has an origin of its own and the next row does not
-					// share it.
-					n = 1
+				for i, l := range it.lines {
+					it.lines[i] = dimmed.Render(l)
 				}
-				if r < len(it.undrawn) {
-					// The spaces the word rule left undrawn at the row's end are
-					// characters of the item and belong to this row.
-					n += it.undrawn[r]
-				}
-				lines = append(lines, l)
-				rows = append(rows, FollowRow{Item: id, Char: char, End: char + n, Line: fact.line})
-				char += n
 			}
 		}
 	}
-	return lines, rows, lastTurn, starts
+	seen := map[string]int{}
+	for _, it := range turn {
+		name := it.id
+		if seen[name]++; seen[name] > 1 {
+			name = fmt.Sprintf("%s#%d", name, seen[name])
+		}
+		id := id + "/" + name
+		char := 0
+		for r, l := range strings.Split(strings.Join(it.lines, "\n"), "\n") {
+			var fact rowFact
+			if r < len(it.facts) {
+				fact = it.facts[r]
+			}
+			if fact.rule {
+				// A rule row between body rows holds no character of the answer: it
+				// begins and ends where the row after it begins.
+				lines = append(lines, l)
+				rows = append(rows, FollowRow{Item: id, Char: char, End: char, Rule: true})
+				continue
+			}
+			n := rowChars(l)
+			if n == 0 {
+				// A wrap never makes an empty row, so an empty row is a line break of
+				// the item's own text at every width. It holds that break as its one
+				// character, so it has an origin of its own and the next row does not
+				// share it.
+				n = 1
+			}
+			if r < len(it.undrawn) {
+				// The spaces the word rule left undrawn at the row's end are
+				// characters of the item and belong to this row.
+				n += it.undrawn[r]
+			}
+			lines = append(lines, l)
+			rows = append(rows, FollowRow{Item: id, Char: char, End: char + n, Line: fact.line})
+			char += n
+		}
+	}
+	return lines, rows
 }
 
 // rowChars counts the runes of text a drawn row holds, without its indent or mark.

@@ -47,7 +47,9 @@ type runOptions struct {
 	workspace    string
 	conversation string
 	unapproved   bool
-	quiet        bool
+	// rounds is --rounds; unset when the flag was not given.
+	rounds roundsFlag
+	quiet  bool
 	// patch is the file --patch writes the change set to, or "".
 	patch string
 	// json prints one JSON object in place of the answer text.
@@ -65,6 +67,7 @@ func cmdRun(fs *flag.FlagSet, args []string) int {
 	fs.StringVar(&o.quick, "quick", "", "a quick profile, by name")
 	fs.StringVar(&o.workspace, "workspace", "", "the turn's workspace; without it the turn has none")
 	fs.StringVar(&o.conversation, "conversation", "", "continue a conversation, by id or unambiguous prefix")
+	fs.Var(&o.rounds, "rounds", "revisions allowed for this turn, 0 to 5; without it, the roster's limit")
 	fs.BoolVar(&o.unapproved, "unapproved", false, "print the candidate when the turn ended without approval")
 	fs.BoolVar(&o.quiet, "quiet", false, "print no progress; errors and the reason a turn gave no answer are still printed")
 	fs.StringVar(&o.patch, "patch", "", "write the turn's change set to this file as a unified diff, without applying it")
@@ -154,6 +157,10 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 	}
 	if o.quick != "" {
 		req.QuickProfile = &o.quick
+	}
+	if o.rounds.set {
+		n := o.rounds.value
+		req.MaxRounds = &n
 	}
 	var reply wire.SubmitReply
 	if o.conversation != "" {
