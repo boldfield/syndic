@@ -86,10 +86,10 @@ func (e *Engine) mcpEffectDefs(t *openTurn, caller string) []transport.Tool {
 }
 
 // mcpStageResult journals an executed result against the accepted call.
-func (e *Engine) mcpStageResult(call journal.ToolCall, msg string) (tools.Result, error) {
+func (e *Engine) mcpStageResult(call journal.ToolCall, lim tools.CallLimit, msg string) (tools.Result, error) {
 	body := []byte(msg)
 	if err := e.store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.RecordToolResult(call.ID, journal.ToolCallExecuted, body, "")
+		_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallExecuted, body, "", lim.Members())
 		return err
 	}); err != nil {
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
@@ -99,7 +99,7 @@ func (e *Engine) mcpStageResult(call journal.ToolCall, msg string) (tools.Result
 
 // mcpStageEffect is the effect of a call by the author to the effect tool en.
 func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, _ tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
 			if err := recheck(); err != nil {
@@ -107,17 +107,17 @@ func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.En
 			}
 		}
 		if caller != t.author {
-			return e.mcpToolError(call, mcpErrNotOffered, "tool %s of server %s is not offered to you in this turn", en.Tool, en.Server)
+			return e.mcpToolError(call, lim, mcpErrNotOffered, "tool %s of server %s is not offered to you in this turn", en.Tool, en.Server)
 		}
 		chk, refusal := e.mcpDeterministicChecks(t, caller, en, args)
 		if refusal != nil {
-			return e.mcpToolError(call, refusal.code, "%s", refusal.msg)
+			return e.mcpToolError(call, lim, refusal.code, "%s", refusal.msg)
 		}
 		if chk.offered.identity == "" {
-			return e.mcpToolError(call, mcpErrNoIdentity, "server %s has no recorded identity for this turn", en.Server)
+			return e.mcpToolError(call, lim, mcpErrNoIdentity, "server %s has no recorded identity for this turn", en.Server)
 		}
 		if v := e.mcpPresendCheck(t, chk.cfg, chk.canon); !v.Allowed {
-			return e.mcpToolError(call, mcpErrRefused, "the call was refused by the %s check: %s", v.Rule, v.Reason)
+			return e.mcpToolError(call, lim, mcpErrRefused, "the call was refused by the %s check: %s", v.Rule, v.Reason)
 		}
 		if err := recheck(); err != nil {
 			return tools.Result{}, err
@@ -127,7 +127,7 @@ func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.En
 		limit := e.mcpMaxEffects()
 		if len(t.effects) >= limit {
 			e.mu.Unlock()
-			return e.mcpToolError(call, mcpErrEffectLimit, "no more effects may be staged: the bound of %d has been reached (mcp.max_effects)", limit)
+			return e.mcpToolError(call, lim, mcpErrEffectLimit, "no more effects may be staged: the bound of %d has been reached (mcp.max_effects)", limit)
 		}
 		t.effectSeq++
 		id := fmt.Sprintf("e%d", t.effectSeq)
@@ -136,14 +136,14 @@ func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.En
 			Pin: chk.offered.pin, Arguments: chk.canon, ArgumentsSHA256: hex.EncodeToString(sum[:]),
 		})
 		e.mu.Unlock()
-		return e.mcpStageResult(call, fmt.Sprintf("Staged as %s. Nothing was sent: the call will run only if the candidate is approved and the human applies it. To remove it, call %s with effect_id %q.", id, tools.NameUnstageEffect, id))
+		return e.mcpStageResult(call, lim, fmt.Sprintf("Staged as %s. Nothing was sent: the call will run only if the candidate is approved and the human applies it. To remove it, call %s with effect_id %q.", id, tools.NameUnstageEffect, id))
 	}
 }
 
 // mcpUnstageEffect is the effect of unstage_effect: it removes the staged
 // effect with the given id so that it will not run. Ids are not reused.
 func (e *Engine) mcpUnstageEffect(t *openTurn, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, _ tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
 			if err := recheck(); err != nil {
@@ -154,7 +154,7 @@ func (e *Engine) mcpUnstageEffect(t *openTurn, attemptID string, hook func(turnI
 			EffectID string `json:"effect_id"`
 		}
 		if err := json.Unmarshal(args, &in); err != nil {
-			return e.mcpToolError(call, tools.ErrCodeBadArguments, "invalid arguments: %v", err)
+			return e.mcpToolError(call, lim, tools.ErrCodeBadArguments, "invalid arguments: %v", err)
 		}
 		e.mu.Lock()
 		found := false
@@ -167,9 +167,9 @@ func (e *Engine) mcpUnstageEffect(t *openTurn, attemptID string, hook func(turnI
 		}
 		e.mu.Unlock()
 		if !found {
-			return e.mcpToolError(call, mcpErrNoSuchEffect, "no effect %q is staged", in.EffectID)
+			return e.mcpToolError(call, lim, mcpErrNoSuchEffect, "no effect %q is staged", in.EffectID)
 		}
-		return e.mcpStageResult(call, fmt.Sprintf("Effect %s is removed and will not run.", in.EffectID))
+		return e.mcpStageResult(call, lim, fmt.Sprintf("Effect %s is removed and will not run.", in.EffectID))
 	}
 }
 
