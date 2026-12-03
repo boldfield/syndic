@@ -380,6 +380,17 @@ func TestHomeRelativeAttributesFileStillAppliesAfterAdopt(t *testing.T) {
 	}
 }
 
+func TestRepositoryLocalHomeRelativeAttributesFileStillAppliesAfterAdopt(t *testing.T) {
+	f := newConfigFixture(t, "")
+	if err := os.WriteFile(filepath.Join(f.home, "attrs"), []byte("*.txt foo=bar\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.appendRepoConfig(t, "[core]\n\tattributesFile = ~/attrs\n")
+	if got := attributesAfterAdopt(t, f); !strings.Contains(got, "foo: bar") {
+		t.Errorf("check-attr = %q, want foo: bar", got)
+	}
+}
+
 func TestDefaultAttributesFileStillAppliesAfterAdopt(t *testing.T) {
 	f := newConfigFixture(t, "")
 	dir := filepath.Join(f.home, ".config", "git")

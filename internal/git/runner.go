@@ -296,6 +296,14 @@ func (r *Runner) environment() []string {
 	if r.operationFile != "" {
 		env["GIT_CONFIG_GLOBAL"] = r.operationFile
 	}
+	if r.captured != nil && r.captured.attributesPath != "" {
+		// The repository's own core.attributesFile outranks the operation file, and a ~/ in it
+		// would expand against the runner's empty home; the resolved path outranks it.
+		n, _ := strconv.Atoi(env["GIT_CONFIG_COUNT"])
+		env["GIT_CONFIG_KEY_"+strconv.Itoa(n)] = "core.attributesFile"
+		env["GIT_CONFIG_VALUE_"+strconv.Itoa(n)] = r.captured.attributesPath
+		env["GIT_CONFIG_COUNT"] = strconv.Itoa(n + 1)
+	}
 	r.mu.Unlock()
 	return flattenEnvironment(env)
 }
