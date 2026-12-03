@@ -3,6 +3,7 @@ package journal_test
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -160,10 +161,33 @@ func TestMigration029UpgradeLeavesOldRowsAbsent(t *testing.T) {
 			t.Errorf("case %d (%v %v %v): err = %v, want ok = %v", i, tc.entered, tc.limit, tc.source, err, tc.ok)
 		}
 	}
-	if _, err := c.Exec(`INSERT INTO exec_calls (tool_call_id, command_sha256, timeout_s_effective, shell, snapshot_version,
-			overlay_sha256, modes_sha256, referee_decision_id, sandbox_backend, policy_hash, recorded_at, max_output_bytes_effective)
-		VALUES ('tc1', '` + sum + `', 1, 's', 0, 'o', 'm', 'rd1', 'b', 'p', 'now', 0)`); err == nil {
-		t.Error("max_output_bytes_effective of 0 accepted")
+	for i, tc := range []struct {
+		maxOutput any
+		ok        bool
+	}{
+		{nil, true},
+		{1, true},
+		{65536, true},
+		{0, false},
+		{-1, false},
+	} {
+		id := fmt.Sprintf("x%d", i)
+		for _, stmt := range []string{
+			`INSERT INTO tool_calls (id, attempt_id, turn_id, participant, call_index, provider_call_id, name, class, args_sha256, recorded_at)
+				VALUES ('` + id + `', 'a1', 't1', 'author', ` + fmt.Sprint(30+i) + `, 'p` + id + `', 'bash', 'exec', '` + sum + `', 'now')`,
+			`INSERT INTO referee_decisions (id, tool_call_id, decision, reason, recorded_at)
+				VALUES ('rd` + id + `', '` + id + `', 'allow', 'ok', 'now')`,
+		} {
+			if _, err := c.Exec(stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+		_, err := c.Exec(`INSERT INTO exec_calls (tool_call_id, command_sha256, timeout_s_effective, shell, snapshot_version,
+				overlay_sha256, modes_sha256, referee_decision_id, sandbox_backend, policy_hash, recorded_at, max_output_bytes_effective)
+			VALUES (?, '`+sum+`', 1, 's', 0, 'o', 'm', ?, 'b', 'p', 'now', ?)`, id, "rd"+id, tc.maxOutput)
+		if (err == nil) != tc.ok {
+			t.Errorf("max_output_bytes_effective %v: err = %v, want ok = %v", tc.maxOutput, err, tc.ok)
+		}
 	}
 }
 
