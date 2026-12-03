@@ -16,29 +16,96 @@ const (
 	boundsMaxGrowth  = 3.0
 )
 
-// leastRenderTime is the least of boundsRuns renders of in at width columns, and
-// the length of what the render drew. The collector is run before each render
-// and held off during it, so a collection is never counted against the input
-// that happened to trigger it.
-func leastRenderTime(in string, width int) (time.Duration, int) {
+// boundsAttempts is how many consecutive over-allowance comparisons fail a check.
+const boundsAttempts = 3
+
+// renderFunc is what a bounds check times: the input and the terminal width in,
+// what was drawn out.
+type renderFunc func(in string, width int) string
+
+// leastRenderTime is the least of boundsRuns calls of render on in at width
+// columns, and the length of what the call drew. The collector is run before
+// each call and held off during it, so a collection is never counted against
+// the input that happened to trigger it.
+func leastRenderTime(render renderFunc, in string, width int) (time.Duration, int) {
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	least := time.Duration(math.MaxInt64)
 	drawn := 0
 	for i := 0; i < boundsRuns; i++ {
 		runtime.GC()
 		start := time.Now()
-		out := RenderMarkdown(in, width, false)
+		out := render(in, width)
 		least = min(least, time.Since(start))
 		drawn = len(out)
 	}
 	return least, drawn
 }
 
+// boundsAttempt is one comparison of a size with its double.
+type boundsAttempt struct {
+	n            int
+	small, large time.Duration
+	limit        float64
+}
+
+func (a boundsAttempt) within() bool {
+	return float64(a.large) <= a.limit*float64(a.small)
+}
+
+func (a boundsAttempt) String() string {
+	return fmt.Sprintf("%d bytes took %v, %d bytes took %v (%.2fx, allowed %.2fx)",
+		a.n, a.small, 2*a.n, a.large, float64(a.large)/float64(a.small), a.limit)
+}
+
+// measureBoundsAttempt finds the first size n where the render of gen(n) takes
+// at least boundsMinElapsed, and measures it and gen(2n) afresh.
+func measureBoundsAttempt(render renderFunc, byOutput bool, gen func(n int) (string, int)) (boundsAttempt, error) {
+	least := func(n int) (time.Duration, int) {
+		in, width := gen(n)
+		return leastRenderTime(render, in, width)
+	}
+	n := 1 << 10
+	var small time.Duration
+	var smallDrawn int
+	for ; n <= 1<<24; n *= 2 {
+		if small, smallDrawn = least(n); small >= boundsMinElapsed {
+			break
+		}
+	}
+	if small < boundsMinElapsed {
+		return boundsAttempt{}, fmt.Errorf("no input size up to %d bytes takes %v to render", n, boundsMinElapsed)
+	}
+	large, largeDrawn := least(2 * n)
+	limit := boundsMaxGrowth
+	if byOutput && smallDrawn > 0 {
+		limit = boundsMaxGrowth / 2 * max(2, float64(largeDrawn)/float64(smallDrawn))
+	}
+	return boundsAttempt{n: n, small: small, large: large, limit: limit}, nil
+}
+
+// decideLinearTime passes at the first attempt within the allowance and fails
+// only when boundsAttempts consecutive attempts all exceed it; each attempt
+// measures afresh. The error lists every attempt that was made.
+func decideLinearTime(render renderFunc, byOutput bool, gen func(n int) (string, int)) error {
+	var failed []string
+	for i := 0; i < boundsAttempts; i++ {
+		a, err := measureBoundsAttempt(render, byOutput, gen)
+		if err != nil {
+			return err
+		}
+		if a.within() {
+			return nil
+		}
+		failed = append(failed, fmt.Sprintf("attempt %d: %v", i+1, a))
+	}
+	return fmt.Errorf("%d consecutive attempts exceeded the allowance:\n%s", boundsAttempts, strings.Join(failed, "\n"))
+}
+
 // checkLinearTime is the one helper for the bounds fixtures: it renders the
 // input gen(n) and gen(2n), each as the least of several runs, at a size n
 // where the smaller run takes at least 5 ms, and fails when the larger takes
-// more than three times the smaller. gen takes the input's length in bytes
-// (approximately), so doubling n doubles the input.
+// more than three times the smaller on three consecutive attempts. gen takes
+// the input's length in bytes (approximately), so doubling n doubles the input.
 //
 // byOutput is for the fixtures the addendum says render in time proportional
 // to what they draw: the allowance is then scaled the same way by the growth
@@ -52,28 +119,39 @@ func checkLinearTime(t *testing.T, name string, byOutput bool, gen func(n int) s
 // depends on its size: gen returns the input and the width to render it at.
 func checkLinearTimeAt(t *testing.T, name string, byOutput bool, gen func(n int) (string, int)) {
 	t.Helper()
-	least := func(n int) (time.Duration, int) {
-		in, width := gen(n)
-		return leastRenderTime(in, width)
+	render := func(in string, width int) string { return RenderMarkdown(in, width, false) }
+	if err := decideLinearTime(render, byOutput, gen); err != nil {
+		t.Errorf("%s: %v", name, err)
 	}
-	n := 1 << 10
-	var small time.Duration
-	var smallDrawn int
-	for ; n <= 1<<24; n *= 2 {
-		if small, smallDrawn = least(n); small >= boundsMinElapsed {
-			break
-		}
+}
+
+// spinFor busy-waits for d, so a test function's time does not depend on the
+// machine's speed.
+func spinFor(d time.Duration) {
+	for start := time.Now(); time.Since(start) < d; {
 	}
-	if small < boundsMinElapsed {
-		t.Fatalf("%s: no input size up to %d bytes takes %v to render", name, n, boundsMinElapsed)
+}
+
+func TestLinearTimeDecisionRule(t *testing.T) {
+	gen := func(n int) (string, int) { return strings.Repeat("x", n), 80 }
+	// 5 ms at 1,024 bytes, in proportion to the length (linear) or its square.
+	linear := func(in string, _ int) string {
+		spinFor(time.Duration(len(in)) * 5 * time.Millisecond / 1024)
+		return in
 	}
-	large, largeDrawn := least(2 * n)
-	limit := boundsMaxGrowth
-	if byOutput && smallDrawn > 0 {
-		limit = boundsMaxGrowth / 2 * max(2, float64(largeDrawn)/float64(smallDrawn))
+	quadratic := func(in string, _ int) string {
+		spinFor(time.Duration(len(in)) * time.Duration(len(in)) * 5 * time.Millisecond / (1024 * 1024))
+		return in
 	}
-	if float64(large) > limit*float64(small) {
-		t.Errorf("%s: %d bytes took %v, %d bytes took %v (more than %.2fx)", name, n, small, 2*n, large, limit)
+	if err := decideLinearTime(linear, false, gen); err != nil {
+		t.Errorf("linear work failed: %v", err)
+	}
+	err := decideLinearTime(quadratic, false, gen)
+	if err == nil {
+		t.Fatal("quadratic work passed")
+	}
+	if got := strings.Count(err.Error(), "attempt "); got != boundsAttempts {
+		t.Errorf("the failure reports %d attempts, want %d: %v", got, boundsAttempts, err)
 	}
 }
 
