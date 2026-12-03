@@ -565,10 +565,38 @@ func TestSearchFilesUsesTheLimitOfEachCall(t *testing.T) {
 	}
 	f.lim = CallLimit{Bytes: 100, FromAllowance: true}
 	res, tc := f.search(map[string]any{"pattern": "hit"})
-	if res.ErrorCode != ErrCodeTooLarge {
-		t.Fatalf("at 100: got %q, want too_large", res.ErrorCode)
+	if res.ErrorCode != ErrCodeContextLimit || !strings.HasPrefix(string(res.Content), "the result is at least ") || !strings.HasSuffix(string(res.Content), " bytes and the allowance is 100 bytes") {
+		t.Fatalf("at 100: got %q %s, want context_limit", res.ErrorCode, res.Content)
 	}
 	checkLimitMembers(t, tc, 100, journal.LimitSourceAllowance)
+}
+
+// Under an allowance a tool's own too_large error is replaced by
+// context_limit with the size the tool can state.
+func TestAllowanceOversizeStatesTheSizeEachToolCanState(t *testing.T) {
+	f := newReadFixture(t, map[string]string{"a.txt": strings.Repeat("x", 300), "d/f.txt": "x"}, 0)
+	f.lim = CallLimit{Bytes: 100, FromAllowance: true}
+	res, _ := f.read(map[string]any{"path": "a.txt"})
+	if res.ErrorCode != ErrCodeContextLimit || string(res.Content) != "the result is 300 bytes and the allowance is 100 bytes" {
+		t.Fatalf("read: %q %s", res.ErrorCode, res.Content)
+	}
+	f.lim = CallLimit{Bytes: 3, FromAllowance: true}
+	res, _ = f.list(".")
+	if res.ErrorCode != ErrCodeContextLimit || !strings.HasPrefix(string(res.Content), "the result is ") || !strings.HasSuffix(string(res.Content), " bytes and the allowance is 3 bytes") {
+		t.Fatalf("list: %q %s", res.ErrorCode, res.Content)
+	}
+	// The forms of the web tools: the error a tool made carries its size.
+	for _, size := range []string{"more than 100 bytes", "12 bytes"} {
+		got := FitResult(CallLimit{Bytes: 100, FromAllowance: true}, Result{Content: []byte("result too large"), ErrorCode: ErrCodeTooLarge, Oversize: size}, "")
+		if got.ErrorCode != ErrCodeContextLimit || string(got.Content) != "the result is "+size+" and the allowance is 100 bytes" {
+			t.Fatalf("%s: %q %s", size, got.ErrorCode, got.Content)
+		}
+	}
+	// A configured limit keeps the tool's own error.
+	got := FitResult(CallLimit{Bytes: 100}, Result{Content: []byte("result too large"), ErrorCode: ErrCodeTooLarge, Oversize: "more than 100 bytes"}, "")
+	if got.ErrorCode != ErrCodeTooLarge || string(got.Content) != "result too large" {
+		t.Fatalf("configured: %q %s", got.ErrorCode, got.Content)
+	}
 }
 
 func checkLimitMembers(t *testing.T, tc journal.ToolCall, limit int64, source string) {

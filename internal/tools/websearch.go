@@ -348,7 +348,7 @@ func (t *WebSearchTools) Search(ctx context.Context, callID string, lim CallLimi
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		return t.finish(callID, lim, nil, toolErrorf(ErrCodeHTTPStatus, "HTTP status %d from the search provider", resp.StatusCode))
 	case len(body) > lim.Effective():
-		return t.finish(callID, lim, nil, toolErrorf(ErrCodeTooLarge, "result too large: more than %d bytes", lim.Effective()))
+		return t.finish(callID, lim, nil, oversizeErrorf(fmt.Sprintf("more than %d bytes", lim.Effective()), "result too large: more than %d bytes", lim.Effective()))
 	}
 	return t.finish(callID, lim, body, nil)
 }

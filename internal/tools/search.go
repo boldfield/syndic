@@ -62,7 +62,7 @@ func (t *ReadTools) searchFiles(lim CallLimit, raw json.RawMessage) ([]byte, err
 		return []byte("no matches"), nil
 	}
 	if s.out.Len() > lim.Effective() {
-		return nil, toolErrorf(ErrCodeTooLarge, "the matches are %d bytes, over the result limit of %d bytes; narrow the pattern or the path", s.out.Len(), lim.Effective())
+		return nil, oversizeErrorf(fmt.Sprintf("at least %d bytes", s.out.Len()), "the matches are %d bytes, over the result limit of %d bytes; narrow the pattern or the path", s.out.Len(), lim.Effective())
 	}
 	return s.out.Bytes(), nil
 }

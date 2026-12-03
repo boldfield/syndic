@@ -77,7 +77,7 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&a); err != nil || dec.More() || strings.TrimSpace(a.URL) == "" {
 			res = tools.Result{Content: []byte("invalid arguments: url must be a non-empty string"), ErrorCode: tools.ErrCodeBadArguments}
-			return res, e.journalWebResult(call.ID, lim, res)
+			return e.journalWebResult(call.ID, lim, res)
 		}
 		ref := callReferee{e: e, c: refereeCall{turnID: t.id, caller: caller, callID: call.ID, name: tools.NameWebFetch}}
 		var resolver tools.Resolver = net.DefaultResolver
@@ -103,18 +103,20 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		if err != nil {
 			return tools.Result{}, err
 		}
-		return res, e.journalWebResult(call.ID, lim, res)
+		return e.journalWebResult(call.ID, lim, res)
 	}
 }
 
 // journalWebResult journals the outcome of the accepted call against it.
-func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.Result) error {
+// It returns the outcome fitted to the call's limit: the one result that is
+// recorded and delivered.
+func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.Result) (tools.Result, error) {
 	status := journal.ToolCallExecuted
 	if res.ErrorCode != "" {
 		status = journal.ToolCallError
 	}
 	// A web result is read no further than one byte past the limit.
-	res, status = tools.FitStatus(lim, res, status, fmt.Sprintf("more than %d bytes", lim.Effective()))
+	res, status = tools.FitStatus(lim, res, status, "")
 	content := res.Content
 	if content == nil {
 		content = []byte{}
@@ -123,7 +125,7 @@ func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.
 		_, err := tx.RecordToolResultWith(callID, status, content, res.ErrorCode, lim.Members())
 		return err
 	}); err != nil {
-		return fmt.Errorf("journal result of call %s: %w", callID, err)
+		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", callID, err)
 	}
-	return nil
+	return res, nil
 }

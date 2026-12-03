@@ -505,6 +505,8 @@ type mcpOutcome struct {
 	code    string // the tool error code, empty for a result
 	content []byte
 	cause   string // set for an abandoned record only
+	// oversize is tools.Result.Oversize of a result over the limit.
+	oversize string
 }
 
 // mcpQuoteMax bounds the detail of a reply's failure quoted in a tool error:
@@ -566,6 +568,7 @@ func mcpClassify(reply mcp.CallReply, timedOut bool, limit int) mcpOutcome {
 		out.code, out.content = code, []byte(msg)
 	}
 	if rendered && len(out.content) > limit {
+		out.oversize = fmt.Sprintf("%d bytes", len(out.content))
 		out.state, out.code = journal.MCPStateError, mcpErrResultTooLarge
 		out.content = []byte(fmt.Sprintf("the result is %d bytes, over the bound of %d (tools.max_result_bytes); it is not truncated", len(out.content), limit))
 	}
@@ -632,7 +635,7 @@ func (e *Engine) mcpFinish(t *openTurn, ctx context.Context, call journal.ToolCa
 	if out.code != "" {
 		status = journal.ToolCallError
 	}
-	res, status := tools.FitStatus(lim, tools.Result{Content: out.content, ErrorCode: out.code}, status, "")
+	res, status := tools.FitStatus(lim, tools.Result{Content: out.content, ErrorCode: out.code, Oversize: out.oversize}, status, "")
 	if err := e.store.Tx(func(tx *journal.Tx) error {
 		_, err := tx.RecordToolResultWith(call.ID, status, res.Content, res.ErrorCode, lim.Members())
 		return err

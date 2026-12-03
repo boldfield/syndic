@@ -30,14 +30,21 @@ func ContextLimitText(size string, limit int) string {
 // is recorded. An outcome within the limit is returned unchanged. One over it
 // is replaced by a fixed text of at most MaxFixedTextBytes: context_limit
 // where the allowance set the limit, and otherwise too_large. size states the
-// outcome's size for the context_limit text; empty means its length in bytes.
-// The replacement is not itself compared with the limit.
+// outcome's size for the context_limit text; empty means the size the tool
+// stated in res.Oversize, and failing that the outcome's length in bytes. A
+// tool's own too_large error carries Oversize, so under an allowance it is
+// replaced by context_limit although the error itself is short. The
+// replacement is not itself compared with the limit.
 func FitResult(lim CallLimit, res Result, size string) Result {
 	limit := lim.Effective()
-	if len(res.Content) <= limit {
+	over := len(res.Content) > limit
+	if !over && (!lim.FromAllowance || res.Oversize == "") {
 		return res
 	}
 	if lim.FromAllowance {
+		if size == "" {
+			size = res.Oversize
+		}
 		if size == "" {
 			size = fmt.Sprintf("%d bytes", len(res.Content))
 		}
