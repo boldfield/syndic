@@ -481,7 +481,9 @@ func assertRefusalDelivered(t *testing.T, run *bashRun, held bool) {
 }
 
 // A referee attempt whose real deadline passes while it hangs is a timeout
-// deny: the caller gets the tool error and nothing starts.
+// deny: the caller gets the tool error and nothing starts. The hang ends at
+// once because the default clock start is in the past, and the test relies on
+// it: it asserts nothing before the timeout.
 func TestBashRefereeAttemptDeadlinePassingDenies(t *testing.T) {
 	step := fake.Step{Kind: fake.StepKindHang}
 	run := startBashScripts(t, []string{"echo hi"}, []sandbox.FakeScript{{}}, "\n[presets.exec.deadlines]\nattempt = \"1s\"\n", nil, &step)
