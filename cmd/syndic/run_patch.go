@@ -34,6 +34,7 @@ func writeRunPatch(ctx context.Context, cr contentReader, turn wire.TurnReply, f
 		return false, nil
 	}
 	var patch bytes.Buffer
+	text := false
 	for _, p := range turn.ChangeSet.Paths {
 		var base []byte
 		if p.BaseRef != nil {
@@ -51,9 +52,10 @@ func writeRunPatch(ctx context.Context, cr contentReader, turn wire.TurnReply, f
 			_, _ = fmt.Fprintf(stderr, "not in patch (binary): %s\n", p.Path)
 			continue
 		}
+		text = true
 		patch.WriteString(filePatch(p.Path, p.Op == "create" || p.BaseRef == nil, string(base), string(next)))
 	}
-	if patch.Len() == 0 {
+	if !text {
 		_, _ = fmt.Fprintln(stderr, "no changes")
 		return false, nil
 	}

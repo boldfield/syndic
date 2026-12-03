@@ -372,3 +372,30 @@ func TestRunPatchSpecialCharacterPaths(t *testing.T) {
 	noApplyOrDiscard(t, h)
 	gitApplies(t, patch, nil, staged)
 }
+
+// A staged write whose bytes equal the base is still a path of the change
+// set: the patch file is written, and it holds no section for it.
+func TestRunPatchIdenticalContentIsWritten(t *testing.T) {
+	ws := writeWorkspace(t, map[string]string{"same.txt": "same\n"})
+	h, socket := stageRun(t, []string{"same.txt"}, map[string]string{"same.txt": "same\n"}, runApprove())
+	patch := filepath.Join(t.TempDir(), "out.patch")
+	if err := os.WriteFile(patch, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := runWith(t, socket, runOptions{preset: "stage", workspace: ws, patch: patch, args: []string{"q"}}, "")
+	if r.code != 0 {
+		t.Fatalf("status %d; stderr:\n%s", r.code, r.stderr)
+	}
+	if strings.Contains(r.stderr, "no changes") {
+		t.Fatalf("stderr says no changes:\n%s", r.stderr)
+	}
+	got, err := os.ReadFile(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("patch not replaced by an empty file: %q", got)
+	}
+	noApplyOrDiscard(t, h)
+}
