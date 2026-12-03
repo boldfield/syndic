@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"github.com/mattn/go-runewidth"
 	"strings"
 	"testing"
 
@@ -414,10 +415,56 @@ func TestKillBufferYank(t *testing.T) {
 
 func TestShortHelpNamesKillKeys(t *testing.T) {
 	a := offlineApp(t)
-	a.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	a.tab = tabTranscript
 	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
-	if v := a.View(); !strings.Contains(v, "Ctrl+K kill") || !strings.Contains(v, "Ctrl+Y yank") {
-		t.Errorf("short help lacks the kill keys:\n%s", v)
+	help := a.shortHelpLine()
+	if w := runewidth.StringWidth(help); w > 80 {
+		t.Errorf("short help is %d columns, over 80: %q", w, help)
+	}
+	if v := a.View(); !strings.Contains(v, help) || !strings.Contains(help, "Ctrl+K kill") || !strings.Contains(help, "Ctrl+Y yank") {
+		t.Errorf("short help lacks the kill keys at 80 columns:\n%s", v)
+	}
+}
+
+func TestCtrlKRemovesTheTextAfterTheCursorInTheApp(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "hello world")
+	pressN(a, tea.KeyLeft, 5)
+	press(a, ctrl(tea.KeyCtrlK))
+	if got := a.input.Value(); got != "hello " || a.killBuf != "world" {
+		t.Fatalf("value = %q killBuf = %q, want %q and %q", got, a.killBuf, "hello ", "world")
+	}
+	if !strings.Contains(a.View(), "hello") || strings.Contains(a.View(), "world") {
+		t.Fatalf("view does not show the shortened input:\n%s", a.View())
+	}
+}
+
+func TestCtrlKAtALineEndKillsTheLineFeed(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "ab")
+	press(a, altEnter)
+	typeRunes(a, "cd")
+	press(a, ctrl(tea.KeyCtrlP))
+	press(a, ctrl(tea.KeyCtrlE))
+	press(a, ctrl(tea.KeyCtrlK))
+	if got := a.input.Value(); got != "abcd" || a.killBuf != "\n" {
+		t.Fatalf("value = %q killBuf = %q, want %q and a line feed", got, a.killBuf, "abcd")
+	}
+}
+
+func TestKillOfPartOfAQuotedTokenKeepsItWhole(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "x ")
+	a.insertAttachment("my file.txt", 12)
+	press(a, ctrl(tea.KeyCtrlW)) // the textarea would take only file.txt"
+	token := serializeToken("my file.txt")
+	if got := a.input.Value(); got != "x " || a.killBuf != token || len(a.attached.paths()) != 0 {
+		t.Fatalf("value = %q killBuf = %q paths = %v, want %q and %q", got, a.killBuf, a.attached.paths(), "x ", token)
+	}
+	press(a, ctrl(tea.KeyCtrlY))
+	if got := a.input.Value(); got != "x "+token || len(a.attached.tokens) != 0 || len(a.attached.paths()) != 0 {
+		t.Fatalf("value = %q tokens = %+v, want plain text %q", got, a.attached.tokens, "x "+token)
 	}
 }
 

@@ -1066,13 +1066,14 @@ var killKeys = map[string]bool{
 // buffer: after a kill, a forward one appends and a backward one prepends;
 // otherwise the buffer is replaced. A kill that removes nothing leaves it be.
 func (a *App) kill(msg tea.Msg, forward bool) tea.Cmd {
-	var removed string
+	before := []rune(a.input.Value())
 	cmd := a.updateInputFn(func() (cmd tea.Cmd) {
-		before := []rune(a.input.Value())
 		a.input, cmd = a.input.Update(msg)
-		removed = removedText(before, []rune(a.input.Value()), inputOffset(a.input))
 		return cmd
 	})
+	// Taken once the tokens are reconciled, so a token the kill touched is
+	// in the buffer whole.
+	removed := removedText(before, []rune(a.input.Value()), inputOffset(a.input))
 	a.killRun = true
 	switch {
 	case removed == "":
@@ -1088,10 +1089,12 @@ func (a *App) kill(msg tea.Msg, forward bool) tea.Cmd {
 
 // removedText is what a deletion took out of before to leave after. Every kill
 // removes one run that starts at the cursor, which is at off once it is done,
-// so the run is found by position, not by comparing the texts.
+// so the run is found by position, not by comparing the texts. A run that
+// does not fit before and after yields nothing.
 func removedText(before, after []rune, off int) string {
 	n := len(before) - len(after)
-	if n <= 0 || off < 0 || off+n > len(before) {
+	if n <= 0 || off < 0 || off+n > len(before) ||
+		string(before[:off])+string(before[off+n:]) != string(after) {
 		return ""
 	}
 	return string(before[off : off+n])
