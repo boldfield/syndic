@@ -161,13 +161,11 @@ func (s *v16Server) requestsFor(model string) []v16Request {
 type v16Call struct{ id, name, args string }
 
 // reply is the body of a successful reply of the server's dialect carrying
-// the text and the calls. Under the Responses dialect, withReasoning puts a
+// the text and the calls, reporting the model the manifest holds whatever model
+// was asked for. Under the Responses dialect, withReasoning puts a
 // reasoning item before the rest, as a server that reasons does.
-func (s *v16Server) reply(model, text string, withReasoning bool, calls ...v16Call) any {
+func (s *v16Server) reply(_, text string, withReasoning bool, calls ...v16Call) any {
 	reported := enginetest.DefaultReportedModel
-	if model == "" {
-		model = reported
-	}
 	if s.dialect == config.DialectChatCompletionsV1 {
 		msg := map[string]any{"role": "assistant", "content": text}
 		finish := "stop"
