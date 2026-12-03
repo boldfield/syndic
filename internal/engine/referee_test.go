@@ -24,7 +24,12 @@ import (
 // referee, run on that endpoint itself, and a solo preset giving the author
 // the web tools.
 func refereeRoster(extra string) string {
-	r := strings.Replace(enginetest.RosterTOML, `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
+	return refereeRosterOver(enginetest.RosterTOML, extra)
+}
+
+// refereeRosterOver is refereeRoster over a roster other than the harness's.
+func refereeRosterOver(base, extra string) string {
+	r := strings.Replace(base, `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
 referee_model = "refmodel"`, 1)
 	return r + `
 [presets.web]
