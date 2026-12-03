@@ -381,8 +381,8 @@ func webTarget(name string, args []byte) string {
 }
 
 // beginRefereeWith reserves a referee request of msgs and the tool definitions
-// defs, bounded to maxOutput tokens, and records its attempt, in one
-// transaction. e.mu is held.
+// defs, bounded to maxOutput tokens, and records its attempt and its complete
+// request, in one transaction. e.mu is held.
 func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Referee, run config.EndpointProfile, msgs []transport.Message, defs []transport.Tool, maxOutput int) (transport.CompleteRequest, string, error) {
 	pb, missing := budgetConstants(t.eff, manifest.RefereeLabel(ref.RunEndpoint, ref.Model), ref.Participant, run)
 	if missing != "" {
@@ -412,6 +412,11 @@ func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Refer
 			EstimatedPromptTokens: estimated,
 		})
 		if err != nil {
+			return err
+		}
+		// The request as placed, stored with the attempt: a failed write
+		// leaves no attempt and nothing is sent.
+		if err := tx.WriteRefereeRequest(attemptID, msgs, defs); err != nil {
 			return err
 		}
 		if err := emit(t.id, wire.EventKindAttemptBegun, wire.EvAttemptBegun{
