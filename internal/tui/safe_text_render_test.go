@@ -163,7 +163,7 @@ func TestPanelsAndBannersEscapeHostileText(t *testing.T) {
 		TerminalReason: &reason,
 		OpenBlocks:     []wire.OpenBlock{{ID: hostile, Severity: hostile, Evidence: hostile, Remedy: hostile}},
 	}
-	assertSafeRunes(t, "why", strings.Join(whyLines("t1", tr, nil), "\n"))
+	assertSafeRunes(t, "why", strings.Join(whyLines("t1", tr, nil, turnToolResults{}), "\n"))
 
 	prof := hostile
 	s := State{UnapprovedProfile: &prof, QuickInvalid: "quick: invalid /w/" + hostile}
@@ -337,7 +337,7 @@ func TestOneLineFieldsEscapeLineFeeds(t *testing.T) {
 
 	reason := "gate: " + inj
 	tr := &wire.TurnReply{State: "incomplete", TerminalReason: &reason, OpenBlocks: []wire.OpenBlock{{ID: inj, Severity: inj, State: "open", Evidence: inj}}}
-	assertNoInjectedRow(t, "why", strings.Split(renderPanel(whyLines("t1", tr, nil), 80), "\n"))
+	assertNoInjectedRow(t, "why", strings.Split(renderPanel(whyLines("t1", tr, nil, turnToolResults{}), 80), "\n"))
 	assertNoInjectedRow(t, "panel", strings.Split(renderPanel([]string{"detail: " + inj}, 80), "\n"))
 
 	detail := inj
