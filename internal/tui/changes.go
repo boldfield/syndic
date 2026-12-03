@@ -424,15 +424,26 @@ func withErrorCode(c ToolCallInfo, status string) string {
 	if c.ErrorCode == "" || c.Abandoned != "" {
 		return status
 	}
-	code := c.ErrorCode
-	if len(code) > maxErrorCodeBytes {
-		cut := maxErrorCodeBytes
-		for cut > 0 && !utf8.RuneStart(code[cut]) {
-			cut--
-		}
-		code = code[:cut]
+	code := boundedErrorCode(c.ErrorCode)
+	if code == "" {
+		return status
 	}
 	return status + " " + code
+}
+
+// boundedErrorCode is code cut to maxErrorCodeBytes on a character boundary.
+func boundedErrorCode(code string) string {
+	if len(code) <= maxErrorCodeBytes {
+		return code
+	}
+	cut := maxErrorCodeBytes
+	for cut > 0 && !utf8.RuneStart(code[cut]) {
+		cut--
+	}
+	if cut == 0 {
+		cut = maxErrorCodeBytes
+	}
+	return code[:cut]
 }
 
 // execOutcome is how a bash call ended: the exit status, a signal, timed_out,
@@ -458,7 +469,7 @@ func execOutcome(c ToolCallInfo, status string) string {
 	case c.Abandoned != "":
 		return c.Abandoned
 	case c.ErrorCode != "":
-		return status + " " + c.ErrorCode
+		return status + " " + boundedErrorCode(c.ErrorCode)
 	case c.Referee == "deny" && c.Status == "":
 		return "denied"
 	}

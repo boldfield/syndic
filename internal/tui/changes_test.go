@@ -964,6 +964,7 @@ func TestToolTextShowsTheErrorCodeAfterTheStatus(t *testing.T) {
 		{"running", ToolCallInfo{Name: "read_file", Class: "read", Target: "a.go"}, "tool read_file a.go running"},
 		{"abandoned mcp", ToolCallInfo{Name: "srv.tool", Class: "mcp", Abandoned: "exec_abandoned", ErrorCode: "x"}, "tool srv.tool exec_abandoned"},
 		{"abandoned exec", ToolCallInfo{Name: "bash", Class: "exec", Target: "ls", Abandoned: "exec_abandoned"}, "tool bash ls exec_abandoned"},
+		{"long exec code", ToolCallInfo{Name: "bash", Class: "exec", Target: "ls", Status: "error", ErrorCode: long}, "tool bash ls error " + long[:40]},
 		{"long code", ToolCallInfo{Name: "read_file", Class: "read", Target: "a.go", Status: "error", ErrorCode: long}, "tool read_file a.go error " + long[:40]},
 	}
 	for _, tc := range cases {
