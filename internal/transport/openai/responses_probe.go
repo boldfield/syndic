@@ -74,10 +74,16 @@ type responsesProbeStep struct {
 // send posts one request to /responses, built by the request builder with the
 // resolved effort, and records it as step in the raw record.
 func (p *responsesProbeStep) send(ctx context.Context, step string, messages []transport.Message, limit int, readLimit int64) (responsesProbeReply, error) {
+	return p.sendRequest(ctx, step, transport.CompleteRequest{Model: p.model, Messages: messages, MaxOutputTokens: limit}, nil, readLimit)
+}
+
+// sendRequest is send for a request that carries tools and, for the probe's
+// tool-call step, a tool_choice.
+func (p *responsesProbeStep) sendRequest(ctx context.Context, step string, req transport.CompleteRequest, toolChoice any, readLimit int64) (responsesProbeReply, error) {
 	stepErr := func(err error) error {
 		return &transport.ProbeStepError{Step: step, Err: err}
 	}
-	body, err := buildResponsesRequestBody(transport.CompleteRequest{Model: p.model, Messages: messages, MaxOutputTokens: limit}, p.effort, nil)
+	body, err := buildResponsesRequestBody(req, p.effort, toolChoice)
 	if err != nil {
 		return responsesProbeReply{}, stepErr(err)
 	}
@@ -230,8 +236,9 @@ func (a *ResponsesAdapter) Probe(ctx context.Context, endpoint, model string, op
 		return fail(err, "system_role")
 	}
 
-	// tool_calls stays unknown here: its step, two requests, is added after the
-	// system role and before calibration, as in the other dialect.
+	if err := step.probeToolCalls(probeCtx, &record, finishReasons); err != nil {
+		return fail(err, "tool_calls", "tool_calls_auto", "tool_calls_result")
+	}
 
 	if !opts.DisableCalibration {
 		if err := step.probeCalibration(probeCtx, &record); err != nil {
@@ -467,6 +474,97 @@ func (p *responsesProbeStep) probeOverLength(ctx context.Context, record *transp
 		record.OverLength = "errored"
 	default:
 		record.OverLength = "markers_missing"
+	}
+	return nil
+}
+
+// probeToolName is the harmless tool the tool-call step offers.
+const probeToolName = "probe_tool"
+
+// probeToolResult is the fixed result given for every call of the first
+// response.
+const probeToolResult = `{"echo":"PROBE"}`
+
+// responsesProbeTool is the one tool the step offers.
+func responsesProbeTool() []transport.Tool {
+	return []transport.Tool{{
+		Type: "function",
+		Function: transport.ToolFunction{
+			Name:        probeToolName,
+			Description: "A harmless probe tool for testing tool_calls support",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"message": map[string]any{"type": "string", "description": "A message to echo"},
+				},
+			},
+		},
+	}}
+}
+
+// probeToolCalls runs the tool-call step (v16 delta section 6): a first
+// request that forces the tool, one retry with "auto" when the server refuses a
+// forced choice, and a continuation built as an attempt's next request.
+func (p *responsesProbeStep) probeToolCalls(ctx context.Context, record *transport.CapabilityRecord, finishReasons map[string]transport.CompletionStatus) error {
+	limit := probeToolOutputLimit + responsesReasoningRoom(p.effort)
+	messages := []transport.Message{{Role: "user", Content: "Call the probe tool with the message PROBE."}}
+	tools := responsesProbeTool()
+	first := transport.CompleteRequest{Model: p.model, Messages: messages, Tools: tools, MaxOutputTokens: limit}
+
+	forced := true
+	reply, err := p.sendRequest(ctx, "tool_calls", first, map[string]any{"type": "function", "name": probeToolName}, 1*1024*1024)
+	if err != nil {
+		return err
+	}
+	if isForcedToolChoiceRefused(reply.status, reply.body) {
+		record.ToolRestrictions = append(record.ToolRestrictions, forcedToolChoiceUnsupported)
+		forced = false
+		reply, err = p.sendRequest(ctx, "tool_calls_auto", first, "auto", 1*1024*1024)
+		if err != nil {
+			return err
+		}
+	}
+
+	record.ToolCalls = transport.TriUnknown
+	if !reply.usable {
+		return nil
+	}
+	noteFinish(finishReasons, reply)
+	// A response that does not report the expected model shows nothing.
+	if reply.parsed.Model != p.model {
+		return nil
+	}
+
+	var calls []transport.ToolCall
+	for _, call := range reply.parsed.ToolCalls {
+		if call.Function.Name == probeToolName {
+			calls = append(calls, call)
+		}
+	}
+	if reply.parsed.Status == transport.StatusComplete && forced {
+		record.ToolCalls = transport.TriNo
+		return nil
+	}
+	if reply.parsed.Status != transport.StatusToolCalls || len(calls) == 0 {
+		return nil
+	}
+
+	// Every call the first response returned is answered, in order.
+	next := append([]transport.Message(nil), messages...)
+	next = append(next, transport.Message{Role: "assistant", Content: reply.parsed.Text, ToolCalls: reply.parsed.ToolCalls})
+	for _, call := range reply.parsed.ToolCalls {
+		next = append(next, transport.Message{Role: "tool", ToolCallID: call.ID, Content: probeToolResult})
+	}
+	second, err := p.sendRequest(ctx, "tool_calls_result", transport.CompleteRequest{Model: p.model, Messages: next, Tools: tools, MaxOutputTokens: limit}, nil, 1*1024*1024)
+	if err != nil {
+		return err
+	}
+	if !second.usable {
+		return nil
+	}
+	noteFinish(finishReasons, second)
+	if second.parsed.Status == transport.StatusComplete && second.parsed.Model == p.model {
+		record.ToolCalls = transport.TriYes
 	}
 	return nil
 }
