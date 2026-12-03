@@ -70,6 +70,7 @@ type turnKey struct {
 	dark    bool
 
 	trimmed, selected bool
+	first, dumb       bool
 	missed            string
 	missedAt          string
 	hasMissed         bool
@@ -134,7 +135,7 @@ func gatherTurnRecords(s State) turnRecords {
 
 // chatTurnKey is the values the rows of the turn are built from, or false when they cannot be
 // compared and the turn's rows are not to be kept.
-func chatTurnKey(s State, in chatInput, rec turnRecords, id string, trimmed bool, ai answerInput) (turnKey, bool) {
+func chatTurnKey(s State, in chatInput, rec turnRecords, id string, first, trimmed bool, ai answerInput) (turnKey, bool) {
 	ti := s.Turns[id]
 	if !endedTurn(ti.State) {
 		return turnKey{}, false
@@ -162,6 +163,8 @@ func chatTurnKey(s State, in chatInput, rec turnRecords, id string, trimmed bool
 		cand:    ai.candidateID,
 		reason:  ai.overrideReason,
 		trimmed: trimmed,
+		first:   first,
+		dumb:    ai.dumb,
 		profile: lipgloss.ColorProfile(),
 		dark:    lipgloss.HasDarkBackground(),
 	}
@@ -200,21 +203,21 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 	if c != nil {
 		c.live = false
 	}
-	for _, id := range ids {
+	for i, id := range ids {
 		lastTurn = len(lines)
 		starts = append(starts, lastTurn)
 		var tl []string
 		var tr []FollowRow
 		if c == nil {
-			tl, tr = turnRows(s, in, id, trimmed[id], in.answer(id))
+			tl, tr = turnRows(s, in, id, i == 0, trimmed[id], in.answer(id))
 		} else {
 			ai := in.answer(id)
-			key, ok := chatTurnKey(s, in, rec, id, trimmed[id], ai)
+			key, ok := chatTurnKey(s, in, rec, id, i == 0, trimmed[id], ai)
 			if old, found := c.turns[id]; ok && found && old.key == key {
 				tl, tr = old.lines, old.rows
 			} else {
 				c.builds++
-				tl, tr = turnRows(s, in, id, trimmed[id], ai)
+				tl, tr = turnRows(s, in, id, i == 0, trimmed[id], ai)
 			}
 			if ok {
 				kept[id] = keptTurn{key, tl, tr}

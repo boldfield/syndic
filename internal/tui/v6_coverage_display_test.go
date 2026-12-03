@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -243,7 +244,10 @@ func TestV6ColourOffDegradesLikeDumb(t *testing.T) {
 			t.Errorf("%s: prompt view:\n%q", name, pv)
 		}
 	}
-	if views["dumb"] != views["NO_COLOR"] {
+	// The rule between turns is - under TERM=dumb and ─ otherwise: the one difference.
+	dumbView := views["dumb"]
+	dumbView[0] = regexp.MustCompile(`(?m)^-{20,}$`).ReplaceAllStringFunc(dumbView[0], func(m string) string { return strings.Repeat("─", len(m)) })
+	if dumbView != views["NO_COLOR"] {
 		t.Errorf("NO_COLOR view differs from the TERM=dumb view:\n--- dumb ---\n%s\n--- NO_COLOR ---\n%s", views["dumb"][0], views["NO_COLOR"][0])
 	}
 }

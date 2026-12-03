@@ -32,10 +32,14 @@ func TestChatDrawsOneBlankRowBeforeEveryPrompt(t *testing.T) {
 	lines, rows, _, starts := chatRows(a.state, a.chatIn())
 	for i, q := range []string{"› first", "› second", "› third"} {
 		p := lineIndex(t, lines, q)
-		if lines[p-1] != "" || starts[i] != p-1 || rows[p-1].Item != "t"+string('1'+rune(i))+"/blank" {
+		wantRow := ""
+		if i > 0 {
+			wantRow = strings.Repeat("─", 80)
+		}
+		if ansi.Strip(lines[p-1]) != wantRow || starts[i] != p-1 || rows[p-1].Item != "t"+string('1'+rune(i))+"/blank" {
 			t.Errorf("%s: row above is %q, turn starts at %d, want the turn's blank row at %d", q, lines[p-1], starts[i], p-1)
 		}
-		if i > 0 && lines[p-2] == "" {
+		if i > 0 && ansi.Strip(lines[p-2]) == "" {
 			t.Errorf("%s: more than one blank row above the prompt", q)
 		}
 		if !strings.HasPrefix(ansi.Strip(lines[p+1]), "✓ approved by") {

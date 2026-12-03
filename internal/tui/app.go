@@ -302,6 +302,7 @@ func (a *App) answerIn(turnID string) answerInput {
 		openBlocks:     a.openBlocksByTurn[turnID],
 		overrideReason: a.overrideReasons[turnID],
 		plainMode:      plainMode,
+		dumb:           a.terminalCapabilities.Dumb,
 		rawMode:        a.rawMode,
 		now:            a.now(),
 		width:          a.width,

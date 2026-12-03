@@ -175,12 +175,16 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 // turnRows is the rows of one turn: its lines, and for each line the item it belongs to.
 // The characters of an item are counted from its own start, so the rows of a turn do not
 // depend on the turns above it.
-func turnRows(s State, in chatInput, id string, isTrimmed bool, ai answerInput) (lines []string, rows []FollowRow) {
+func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answerInput) (lines []string, rows []FollowRow) {
 	isSelected := id == in.selectedDrawerTurnID
 	// A turn that is drawn dim keeps its dimming and its prompt is not bold.
 	styled := !ai.plainMode && !isSelected && !isTrimmed
-	// One blank row, the turn's first, separates it from what is above.
+	// One row, the turn's first, separates it from what is above: blank before the
+	// first turn, a rule before every other when the width is known.
 	turn := []chatItem{{id: "blank", lines: []string{""}}}
+	if !first && in.width > 0 {
+		turn[0].lines[0] = ruleRow(in.width, ai.plainMode, ai.dumb)
+	}
 	text, ok := in.inputs[id]
 	if !ok && s.Turns[id].InputRef != "" && in.content != nil {
 		text, ok = bodyRaw(in.content, s.Turns[id].InputRef), true

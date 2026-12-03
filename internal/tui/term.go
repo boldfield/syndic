@@ -13,6 +13,7 @@ import (
 type TerminalCapabilities struct {
 	Color     bool // support for ANSI color sequences
 	AltScreen bool // support for alternate screen buffer
+	Dumb      bool // TERM=dumb or unset
 }
 
 // DetectTerminalCapabilities checks the terminal environment and returns the appropriate capabilities.
@@ -26,6 +27,7 @@ func DetectTerminalCapabilities() TerminalCapabilities {
 		return TerminalCapabilities{
 			Color:     false,
 			AltScreen: false,
+			Dumb:      true,
 		}
 	}
 
