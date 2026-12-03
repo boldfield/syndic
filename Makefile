@@ -11,7 +11,7 @@ GO_TEST_P ?=
 GO_TEST_P_FLAG = $(if $(GO_TEST_P),-p $(GO_TEST_P) )
 
 build:
-	go build ./...
+	go build -o bin/ ./cmd/...
 
 fmt-check:
 	@if [ -n "$$(gofmt -l .)" ]; then echo "Formatting issues found:"; gofmt -l .; exit 1; fi
