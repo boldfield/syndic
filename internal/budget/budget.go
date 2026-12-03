@@ -407,3 +407,14 @@ func StandInBytes(maxOutputTokens int, bytesPerToken float64) int {
 
 	return ceilMul(maxOutputTokens, bytesPerToken)
 }
+
+// TokensForBytes is the admission bound of n bytes, ceil(n × tokensPerByteMax),
+// the part of RequestAdmissionTokens one message's bytes contribute before its
+// per-message overhead. A result beyond the int range saturates at math.MaxInt.
+// Panics if tokensPerByteMax is not greater than zero (including NaN).
+func TokensForBytes(n int, tokensPerByteMax float64) int {
+	if !(tokensPerByteMax > 0) {
+		panic("tokensPerByteMax must be greater than zero")
+	}
+	return ceilMul(n, tokensPerByteMax)
+}

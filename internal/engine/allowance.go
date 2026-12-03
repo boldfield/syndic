@@ -1,0 +1,213 @@
+package engine
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/boldfield/syndic/internal/budget"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+)
+
+// Names of the carriers of a tool result (v18 delta, section 2).
+const (
+	carrierNext         = "next"
+	carrierRepair       = "repair"
+	carrierReview       = "review"
+	carrierReviewRepair = "review_repair"
+)
+
+const (
+	// resultReservation is the content bytes a call to run is priced at when
+	// its slot is not yet filled: the bound on every fixed text.
+	resultReservation = 256
+	// allowanceLineBytes is what the allowance line of a caller's next
+	// request is priced at, as a message of its own.
+	allowanceLineBytes = 96
+	// hypotheticalNameBytes is the length of the name and the provider call id
+	// of the residual's hypothetical call.
+	hypotheticalNameBytes = 64
+)
+
+// allowanceCarrier is a request a tool result will be added to. render builds
+// it, with the builder that will build the real one, from the outcome that
+// occupies each call's slot of the step in order and, for the residual, the
+// outcome of one hypothetical further call.
+type allowanceCarrier struct {
+	participant string
+	name        string
+	pb          partBudget
+	maxOut      int
+	render      func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error)
+}
+
+// passes builds the request with the given slots and tests it as any request
+// is: the admission of its messages and definitions, with its output bound,
+// within the usable bound.
+func (c allowanceCarrier) passes(slots []toolCallOutcome) bool {
+	msgs, defs, err := c.render(slots, nil)
+	if err != nil {
+		return false
+	}
+	return budget.Fits(c.pb.admission(msgs, defs), c.maxOut, c.pb.usable())
+}
+
+// reservedOutcome is the outcome that occupies the slot of a call not yet
+// answered, with n bytes of content: of the statuses that can be delivered,
+// the one whose framing renders longer.
+func reservedOutcome(call journal.ToolCall, n int) toolCallOutcome {
+	executed := toolCallOutcome{call: call, status: journal.ToolCallExecuted}
+	refused := toolCallOutcome{call: call, status: journal.ToolCallError, errorCode: tools.ErrCodeContextLimit}
+	o := executed
+	if len(refused.status)+len(refused.errorCode) > len(executed.status) {
+		o = refused
+	}
+	o.content = []byte(strings.Repeat("x", n))
+	return o
+}
+
+// stepSlots are the slots of a step's calls: the first len(delivered) as
+// delivered, the rest at their reservations.
+func stepSlots(calls []journal.ToolCall, delivered []toolCallOutcome) []toolCallOutcome {
+	slots := make([]toolCallOutcome, len(calls))
+	for i, call := range calls {
+		if i < len(delivered) {
+			slots[i] = delivered[i]
+		} else {
+			slots[i] = reservedOutcome(call, resultReservation)
+		}
+	}
+	return slots
+}
+
+// slotReach is the largest content length of the call at index in this
+// carrier, with the earlier calls as delivered and the later ones at their
+// reservations. index == len(calls) is the hypothetical call.
+func (c allowanceCarrier) slotReach(slots []toolCallOutcome, hypothetical *toolCallOutcome, index int) (int, bool) {
+	msgs, defs, err := c.render(slots, hypothetical)
+	if err != nil {
+		return 0, false
+	}
+	base := c.pb.admission(msgs, defs)
+	if !budget.Fits(base, c.maxOut, c.pb.usable()) {
+		return 0, false
+	}
+	// The probed slot's message is the hypothetical one, which is last, or
+	// the one len(slots)-1-index tool messages before the last.
+	back := 0
+	if hypothetical == nil {
+		back = len(slots) - 1 - index
+	}
+	at := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role != "tool" {
+			continue
+		}
+		if back == 0 {
+			at = i
+			break
+		}
+		back--
+	}
+	if at < 0 {
+		return 0, false
+	}
+	msg := msgs[at]
+	rate := c.pb.tokensPerByteMax
+	size := len(msg.Content) + len(msg.ToolCallID)
+	without := base - budget.TokensForBytes(size, rate)
+	usable := c.pb.usable()
+	fitsAt := func(n int) bool {
+		grown := satAdd(without, budget.TokensForBytes(satAdd(size, n-resultReservation), rate))
+		return budget.Fits(grown, c.maxOut, usable)
+	}
+	lo, hi := resultReservation, math.MaxInt-size+resultReservation
+	if fitsAt(hi) {
+		return hi, true
+	}
+	for lo+1 < hi {
+		mid := lo + (hi-lo)/2
+		if fitsAt(mid) {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return lo, true
+}
+
+// allowance is the largest number of bytes L of result content, at most
+// maxResultBytes, that the call at index may have with every carrier passing:
+// its slot holds max(L, resultReservation) bytes, the calls before it are as
+// delivered and the calls after it are at their reservations. The second
+// result is whether the reservation itself fits every carrier.
+func allowance(carriers []allowanceCarrier, calls []journal.ToolCall, delivered []toolCallOutcome, index, maxResultBytes int) (int, bool) {
+	if index < 0 || index >= len(calls) || index > len(delivered) {
+		panic(fmt.Sprintf("allowance: call %d of %d with %d delivered", index, len(calls), len(delivered)))
+	}
+	slots := stepSlots(calls, delivered[:index])
+	limit := maxResultBytes
+	for _, c := range carriers {
+		reach, fits := c.slotReach(slots, nil, index)
+		if !fits {
+			return 0, false
+		}
+		limit = min(limit, reach)
+	}
+	return max(limit, 0), true
+}
+
+// hypotheticalCall is the call of the residual's hypothetical further
+// exchange: a name and a provider call id of 64 letters x and arguments {}.
+func hypotheticalCall() transport.ToolCall {
+	name := strings.Repeat("x", hypotheticalNameBytes)
+	return transport.ToolCall{ID: name, Type: "function", Function: transport.ToolCallFunction{Name: name, Arguments: "{}"}}
+}
+
+// residual is the largest content a hypothetical further exchange could hold
+// with every carrier passing, after all the step's results as delivered. It
+// is not held to tools.max_result_bytes, and is 0 when the reservation does
+// not fit.
+func residual(carriers []allowanceCarrier, delivered []toolCallOutcome) int {
+	hc := hypotheticalCall()
+	hypo := reservedOutcome(journal.ToolCall{Name: hc.Function.Name, ProviderCallID: hc.ID}, resultReservation)
+	limit := math.MaxInt
+	for _, c := range carriers {
+		reach, fits := c.slotReach(delivered, &hypo, len(delivered))
+		if !fits {
+			return 0
+		}
+		limit = min(limit, reach)
+	}
+	return limit
+}
+
+// authorNextCarrier is the author's own next request: the request the step
+// answered, the step's assistant message and one tool message per slot, the
+// limit statement counted as present, and the allowance line as a user
+// message of its own, with the author's definitions and output bound.
+func (e *Engine) authorNextCarrier(pb partBudget, participant string, req transport.CompleteRequest, res transport.CompleteResult, defs []transport.Tool, maxOut int) allowanceCarrier {
+	return allowanceCarrier{
+		participant: participant,
+		name:        carrierNext,
+		pb:          pb,
+		maxOut:      maxOut,
+		render: func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {
+			msgs, _, err := e.toolStepMessages(req, res, toolStepOutcome{results: slots}, hypothetical == nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			if hypothetical != nil {
+				// The statement follows the last exchange only.
+				msgs, _, err = e.toolStepMessages(transport.CompleteRequest{Messages: msgs}, transport.CompleteResult{ToolCalls: []transport.ToolCall{hypotheticalCall()}}, toolStepOutcome{results: []toolCallOutcome{*hypothetical}}, true)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			msgs = append(msgs, transport.Message{Role: "user", Content: strings.Repeat("x", allowanceLineBytes)})
+			return msgs, defs, nil
+		},
+	}
+}

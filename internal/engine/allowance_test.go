@@ -1,0 +1,228 @@
+package engine
+
+import (
+	"crypto/rand"
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/budget"
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport"
+)
+
+type allowanceFixture struct {
+	e       *Engine
+	pb      partBudget
+	carrier allowanceCarrier
+	calls   []journal.ToolCall
+	maxOut  int
+}
+
+// newAllowanceFixture builds the author's next-request carrier for a step of
+// n calls, with room tokens above the step at its reservations.
+func newAllowanceFixture(t *testing.T, rate float64, overhead, n, room int, longIDs bool) *allowanceFixture {
+	t.Helper()
+	pb := partBudget{
+		tokensPerByteMax: rate, bytesPerToken: 1, dialect: config.DialectChatCompletionsV1,
+		overheads: budget.Overheads{MessageTokens: overhead, RequestTokens: 3},
+	}
+	e := &Engine{rand: rand.Reader}
+	pad := ""
+	if longIDs {
+		pad = strings.Repeat("a", 300)
+	}
+	var calls []journal.ToolCall
+	var tcs []transport.ToolCall
+	for i := 0; i < n; i++ {
+		id := pad + string(rune('a'+i))
+		calls = append(calls, journal.ToolCall{Name: "read_file", ProviderCallID: id})
+		args := `{"path":"` + pad + `"}`
+		tcs = append(tcs, transport.ToolCall{ID: id, Type: "function", Function: transport.ToolCallFunction{Name: "read_file", Arguments: args}})
+	}
+	req := transport.CompleteRequest{Messages: []transport.Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "do it"}}}
+	defs := []transport.Tool{{Type: "function", Function: transport.ToolFunction{Name: "read_file", Description: "reads", Parameters: map[string]any{"type": "object"}}}}
+	f := &allowanceFixture{e: e, pb: pb, calls: calls, maxOut: 11}
+	f.carrier = e.authorNextCarrier(pb, "a", req, transport.CompleteResult{Text: "hi", ToolCalls: tcs}, defs, f.maxOut)
+	msgs, d, err := f.carrier.render(stepSlots(calls, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.pb.contextBound = pb.admission(msgs, d) + f.maxOut + room
+	f.carrier.pb = f.pb
+	return f
+}
+
+// built builds the real request with the call at index holding l bytes and
+// reports whether it passes admission.
+func (f *allowanceFixture) built(delivered []toolCallOutcome, index, l int) bool {
+	slots := stepSlots(f.calls, delivered)
+	slots[index] = reservedOutcome(f.calls[index], max(l, resultReservation))
+	return f.carrier.passes(slots)
+}
+
+func TestAllowanceMatchesBuildingAndTesting(t *testing.T) {
+	for _, rate := range []float64{1, 0.25, 0.3, 1.5, 0.37, 2} {
+		for _, overhead := range []int{0, 9} {
+			for _, longIDs := range []bool{false, true} {
+				for _, room := range []int{0, 1, 2, 3, 100, 777, 5000} {
+					f := newAllowanceFixture(t, rate, overhead, 1, room, longIDs)
+					const maxResult = 1 << 20
+					got, fits := allowance([]allowanceCarrier{f.carrier}, f.calls, nil, 0, maxResult)
+					if !fits {
+						t.Fatalf("rate %v room %d: reservation does not fit", rate, room)
+					}
+					if got >= maxResult {
+						t.Fatalf("rate %v room %d: allowance %d is the setting", rate, room, got)
+					}
+					if !f.built(nil, 0, got) {
+						t.Errorf("rate %v overhead %d ids %v room %d: %d bytes built does not pass", rate, overhead, longIDs, room, got)
+					}
+					if f.built(nil, 0, got+1) {
+						t.Errorf("rate %v overhead %d ids %v room %d: %d bytes built passes", rate, overhead, longIDs, room, got+1)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestAllowanceIsTheSettingWhenLesser(t *testing.T) {
+	f := newAllowanceFixture(t, 1, 0, 1, 100000, false)
+	for _, setting := range []int{0, 1, 100, 255, 256, 257, 4000} {
+		got, fits := allowance([]allowanceCarrier{f.carrier}, f.calls, nil, 0, setting)
+		if !fits || got != setting {
+			t.Errorf("setting %d: got %d, %v", setting, got, fits)
+		}
+	}
+}
+
+func TestAllowanceReservationDoesNotFit(t *testing.T) {
+	f := newAllowanceFixture(t, 1, 0, 1, 0, false)
+	f.pb.contextBound--
+	f.carrier.pb = f.pb
+	got, fits := allowance([]allowanceCarrier{f.carrier}, f.calls, nil, 0, 1000)
+	if fits || got != 0 {
+		t.Fatalf("got %d, %v", got, fits)
+	}
+	if r := residual([]allowanceCarrier{f.carrier}, nil); r != 0 {
+		t.Fatalf("residual %d", r)
+	}
+}
+
+func TestAllowanceNearIntegerLimit(t *testing.T) {
+	f := newAllowanceFixture(t, 1, 0, 1, 0, false)
+	f.pb.contextBound = math.MaxInt
+	f.carrier.pb = f.pb
+	got, fits := allowance([]allowanceCarrier{f.carrier}, f.calls, nil, 0, 5000)
+	if !fits || got != 5000 {
+		t.Fatalf("got %d, %v", got, fits)
+	}
+	if r := residual([]allowanceCarrier{f.carrier}, nil); r <= 5000 {
+		t.Fatalf("residual %d", r)
+	}
+	// A bound a little under the limit, with the admission of a result near it.
+	f.pb.contextBound = math.MaxInt - 10
+	f.pb.tokensPerByteMax = 0.5
+	f.carrier.pb = f.pb
+	if got, _ := allowance([]allowanceCarrier{f.carrier}, f.calls, nil, 0, 5000); got != 5000 {
+		t.Fatalf("got %d", got)
+	}
+	// Saturated arithmetic: a result over the whole int range never fits.
+	f.pb.contextBound = 1 << 40
+	f.carrier.pb = f.pb
+	r := residual([]allowanceCarrier{f.carrier}, nil)
+	if r <= 0 || r >= math.MaxInt/2 {
+		t.Fatalf("residual %d", r)
+	}
+}
+
+func TestAllowanceThreeCalls(t *testing.T) {
+	for _, room := range []int{300, 1000, 9000} {
+		f := newAllowanceFixture(t, 1, 2, 3, room, false)
+		cs := []allowanceCarrier{f.carrier}
+		first, _ := allowance(cs, f.calls, nil, 0, 1<<20)
+		// The first call delivers 700 bytes (or its limit): the second's
+		// allowance accounts for it as delivered and the third at 256.
+		take := min(first, 700)
+		delivered := []toolCallOutcome{reservedOutcome(f.calls[0], take)}
+		if take < resultReservation {
+			delivered[0].content = delivered[0].content[:take]
+		}
+		second, fits := allowance(cs, f.calls, delivered, 1, 1<<20)
+		if !fits {
+			t.Fatalf("room %d: reservation does not fit", room)
+		}
+		if !f.built(delivered, 1, second) || f.built(delivered, 1, second+1) {
+			t.Errorf("room %d: allowance %d is not the boundary of the built request", room, second)
+		}
+		// A reservation replaced by a result is not counted twice: the
+		// allowance with the first call's 256 bytes delivered is the boundary
+		// of the request built with them in place once.
+		same := []toolCallOutcome{reservedOutcome(f.calls[0], resultReservation)}
+		b, _ := allowance(cs, f.calls, same, 1, 1<<20)
+		if !f.built(same, 1, b) || f.built(same, 1, b+1) {
+			t.Errorf("room %d: allowance %d with the reservation's bytes delivered is not the boundary", room, b)
+		}
+		// A smaller delivered result leaves more room.
+		if take > 100 {
+			small := []toolCallOutcome{reservedOutcome(f.calls[0], take)}
+			small[0].content = small[0].content[:take-100]
+			if more, _ := allowance(cs, f.calls, small, 1, 1<<20); more < second+100 && second+100 < 1<<20 {
+				t.Errorf("room %d: %d with 100 bytes less delivered, was %d", room, more, second)
+			}
+		}
+	}
+}
+
+func TestAllowanceIgnoresDelimiter(t *testing.T) {
+	figures := func(seed byte) (int, int) {
+		f := newAllowanceFixture(t, 1, 2, 2, 800, false)
+		f.e.rand = strings.NewReader(strings.Repeat(string([]byte{seed, seed + 1, seed + 2, 7}), 64))
+		cs := []allowanceCarrier{f.carrier}
+		a, _ := allowance(cs, f.calls, nil, 0, 1<<20)
+		return a, residual(cs, []toolCallOutcome{reservedOutcome(f.calls[0], 10), reservedOutcome(f.calls[1], 10)})
+	}
+	a1, r1 := figures(1)
+	a2, r2 := figures(200)
+	if a1 != a2 || r1 != r2 {
+		t.Fatalf("allowance %d and %d, residual %d and %d", a1, a2, r1, r2)
+	}
+}
+
+func TestResidual(t *testing.T) {
+	big := newAllowanceFixture(t, 1, 2, 1, 1<<20, false)
+	delivered := []toolCallOutcome{reservedOutcome(big.calls[0], 50)}
+	r := residual([]allowanceCarrier{big.carrier}, delivered)
+	if r <= 1<<16 {
+		t.Fatalf("residual %d with room for many results", r)
+	}
+	// It is the boundary of the built hypothetical request.
+	small := newAllowanceFixture(t, 0.37, 3, 1, 5000, false)
+	delivered = []toolCallOutcome{reservedOutcome(small.calls[0], 50)}
+	r = residual([]allowanceCarrier{small.carrier}, delivered)
+	hc := hypotheticalCall()
+	call := journal.ToolCall{Name: hc.Function.Name, ProviderCallID: hc.ID}
+	for _, tc := range []struct {
+		n    int
+		want bool
+	}{{r, true}, {r + 1, false}} {
+		msgs, defs, err := small.carrier.render(delivered, ptr(reservedOutcome(call, max(tc.n, resultReservation))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := budget.Fits(small.pb.admission(msgs, defs), small.maxOut, small.pb.usable()); got != tc.want {
+			t.Errorf("hypothetical result of %d bytes passes: %v", tc.n, got)
+		}
+	}
+	// No room for the reservation.
+	none := newAllowanceFixture(t, 1, 0, 1, 0, false)
+	none.pb.contextBound -= 400
+	none.carrier.pb = none.pb
+	if r := residual([]allowanceCarrier{none.carrier}, nil); r != 0 {
+		t.Fatalf("residual %d", r)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
