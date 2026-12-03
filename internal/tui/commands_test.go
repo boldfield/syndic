@@ -421,6 +421,9 @@ func holdRig(t *testing.T, roster string, held []string, pool string, n int) *ri
 	})
 	r.typeLine("/cancel")
 	turnIn(t, r, "cancelled")
+	// The cancel reply's line must land before the caller's commands, or it
+	// can overwrite the line a later command shows.
+	untilView(t, r, "cancel sent for turn ")
 	r.until(t, "the holds", func(a *App) (string, bool) { return "", len(holdsOn(a, pool)) == n })
 	return r
 }
