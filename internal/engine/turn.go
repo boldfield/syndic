@@ -142,12 +142,13 @@ func (e *Engine) performToolStep(t *openTurn, caller string, req transport.Compl
 	}
 	effects := e.toolEffects(fs, t, caller, attemptID, hook)
 	return runToolStep(e.store, toolStep{
-		attemptID: attemptID,
-		calls:     res.ToolCalls,
-		granted:   req.Tools,
-		effects:   effects,
-		remaining: remaining,
-		rawArgs:   e.mcpRawArgs(t, caller),
+		attemptID:   attemptID,
+		calls:       res.ToolCalls,
+		granted:     req.Tools,
+		effects:     effects,
+		remaining:   remaining,
+		rawArgs:     e.mcpRawArgs(t, caller),
+		resultBytes: e.configuredResultBytes(),
 	})
 }
 

@@ -34,8 +34,8 @@ func TestWebFetchThreeRedirectsFollowedExactlyOnceEach(t *testing.T) {
 	var hits atomic.Int32
 	ts := redirectServer(t, 3, &hits, "final")
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
-	wf := NewWebFetchTools(g.f, 0)
-	res, err := wf.Fetch(context.Background(), "http://ok.test/0")
+	wf := NewWebFetchTools(g.f)
+	res, err := wf.Fetch(context.Background(), CallLimit{}, "http://ok.test/0")
 	if err != nil || res.ErrorCode != "" || string(res.Content) != "final" {
 		t.Fatalf("res %+v err %v", res, err)
 	}
@@ -53,7 +53,7 @@ func TestWebFetchFourthRedirectRefused(t *testing.T) {
 	var hits atomic.Int32
 	ts := redirectServer(t, 10, &hits, "never")
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
-	res, err := NewWebFetchTools(g.f, 0).Fetch(context.Background(), "http://ok.test/0")
+	res, err := NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 0}, "http://ok.test/0")
 	if err != nil || res.ErrorCode != ErrCodeRedirectLimit {
 		t.Fatalf("res %+v err %v", res, err)
 	}
@@ -68,7 +68,7 @@ func TestWebFetchCrossHostRedirectReturnedAsData(t *testing.T) {
 	}))
 	defer ts.Close()
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
-	res, err := NewWebFetchTools(g.f, 0).Fetch(context.Background(), "http://ok.test/")
+	res, err := NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 0}, "http://ok.test/")
 	if err != nil || res.ErrorCode != "" || !strings.Contains(string(res.Content), "different host") || !strings.Contains(string(res.Content), "http://other.test/x") {
 		t.Fatalf("res %q %q err %v", res.Content, res.ErrorCode, err)
 	}
@@ -83,7 +83,7 @@ func TestWebFetchCrossHostTargetOverLimitIsError(t *testing.T) {
 	}))
 	defer ts.Close()
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
-	res, _ := NewWebFetchTools(g.f, 50).Fetch(context.Background(), "http://ok.test/")
+	res, _ := NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 50}, "http://ok.test/")
 	if res.ErrorCode != ErrCodeTooLarge || !strings.Contains(string(res.Content), "more than 50 bytes") {
 		t.Fatalf("res %q %q", res.Content, res.ErrorCode)
 	}
@@ -95,12 +95,12 @@ func TestWebFetchOversizeBodyIsErrorWithSize(t *testing.T) {
 	}))
 	defer ts.Close()
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
-	res, _ := NewWebFetchTools(g.f, 100).Fetch(context.Background(), "http://ok.test/")
+	res, _ := NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 100}, "http://ok.test/")
 	if res.ErrorCode != ErrCodeTooLarge || string(res.Content) != "result too large: more than 100 bytes" {
 		t.Fatalf("res %q %q", res.Content, res.ErrorCode)
 	}
 	// A body exactly at the limit passes.
-	res, _ = NewWebFetchTools(g.f, 500).Fetch(context.Background(), "http://ok.test/")
+	res, _ = NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 500}, "http://ok.test/")
 	if res.ErrorCode != "" || len(res.Content) != 500 {
 		t.Fatalf("at-limit res %q %q", res.Content, res.ErrorCode)
 	}
@@ -112,7 +112,7 @@ func TestWebFetchNon2xxIsError(t *testing.T) {
 	}))
 	defer ts.Close()
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
-	res, _ := NewWebFetchTools(g.f, 0).Fetch(context.Background(), "http://ok.test/")
+	res, _ := NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 0}, "http://ok.test/")
 	if res.ErrorCode != ErrCodeHTTPStatus || !strings.Contains(string(res.Content), "404") {
 		t.Fatalf("res %q %q", res.Content, res.ErrorCode)
 	}
@@ -128,7 +128,7 @@ func TestWebFetchSameHostHopShapeRefusedBeforeReferee(t *testing.T) {
 	}))
 	defer ts.Close()
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
-	res, _ := NewWebFetchTools(g.f, 0).Fetch(context.Background(), "http://ok.test/")
+	res, _ := NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 0}, "http://ok.test/")
 	if res.ErrorCode != ErrCodeRefused || !strings.Contains(string(res.Content), RuleShape) {
 		t.Fatalf("res %q %q", res.Content, res.ErrorCode)
 	}
@@ -151,7 +151,7 @@ func TestWebFetchSameHostHopRefereeDeniedBeforeResolve(t *testing.T) {
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
 	ref := &denySecond{}
 	g.f.referee = ref
-	res, _ := NewWebFetchTools(g.f, 0).Fetch(context.Background(), "http://ok.test/0")
+	res, _ := NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 0}, "http://ok.test/0")
 	if res.ErrorCode != ErrCodeRefused || !strings.Contains(string(res.Content), RuleReferee) {
 		t.Fatalf("res %q %q", res.Content, res.ErrorCode)
 	}
@@ -182,7 +182,7 @@ func TestWebFetchSameHostHopAddressRefusedWithoutDial(t *testing.T) {
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
 	fr := &flipResolver{}
 	g.f.resolver = fr
-	res, _ := NewWebFetchTools(g.f, 0).Fetch(context.Background(), "http://ok.test/0")
+	res, _ := NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 0}, "http://ok.test/0")
 	if res.ErrorCode != ErrCodeRefused || !strings.Contains(string(res.Content), RuleAddress) {
 		t.Fatalf("res %q %q", res.Content, res.ErrorCode)
 	}
@@ -200,12 +200,28 @@ func TestWebFetchNon2xxExactLimitIsTooLarge(t *testing.T) {
 	}))
 	defer ts.Close()
 	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
-	res, _ := NewWebFetchTools(g.f, 100).Fetch(context.Background(), "http://ok.test/")
+	res, _ := NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 100}, "http://ok.test/")
 	if res.ErrorCode != ErrCodeTooLarge || string(res.Content) != "result too large: more than 100 bytes" {
 		t.Fatalf("res %q %q", res.Content, res.ErrorCode)
 	}
-	res, _ = NewWebFetchTools(g.f, 200).Fetch(context.Background(), "http://ok.test/")
+	res, _ = NewWebFetchTools(g.f).Fetch(context.Background(), CallLimit{Bytes: 200}, "http://ok.test/")
 	if res.ErrorCode != ErrCodeHTTPStatus || len(res.Content) > 200 {
 		t.Fatalf("under-limit res %q %q", res.Content, res.ErrorCode)
+	}
+}
+
+// The same fetch tool serves two calls with different limits.
+func TestWebFetchUsesTheLimitOfEachCall(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("y", 300)))
+	}))
+	defer ts.Close()
+	g := newPinRig(t, ts.Listener.Addr().String(), okAddrs)
+	wf := NewWebFetchTools(g.f)
+	if res, _ := wf.Fetch(context.Background(), CallLimit{Bytes: 1000}, "http://ok.test/"); res.ErrorCode != "" {
+		t.Fatalf("at 1000: %s", res.ErrorCode)
+	}
+	if res, _ := wf.Fetch(context.Background(), CallLimit{Bytes: 100}, "http://ok.test/"); res.ErrorCode != ErrCodeTooLarge {
+		t.Fatalf("at 100: got %q, want too_large", res.ErrorCode)
 	}
 }

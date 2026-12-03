@@ -19,6 +19,35 @@ import (
 // DefaultMaxResultBytes is tools.max_result_bytes' default (v5 delta section 6).
 const DefaultMaxResultBytes = 65536
 
+// CallLimit is the result limit in force for one call: it is passed to the tool
+// with the call, belongs to that call alone and is recorded with its result.
+// FromAllowance says the limit was set by the allowance rather than by
+// tools.max_result_bytes.
+type CallLimit struct {
+	Bytes         int
+	FromAllowance bool
+}
+
+// Effective is the limit in bytes; a Bytes <= 0 selects DefaultMaxResultBytes.
+func (l CallLimit) Effective() int {
+	if l.Bytes <= 0 {
+		return DefaultMaxResultBytes
+	}
+	return l.Bytes
+}
+
+// Members is the record of a call that entered its tool: entered, the limit
+// in force and its source.
+func (l CallLimit) Members() journal.ToolResultMembers {
+	entered := true
+	limit := int64(l.Effective())
+	source := journal.LimitSourceConfigured
+	if l.FromAllowance {
+		source = journal.LimitSourceAllowance
+	}
+	return journal.ToolResultMembers{Entered: &entered, ResultLimit: &limit, LimitSource: &source}
+}
+
 // Tool error codes journaled with an error result.
 const (
 	ErrCodeBadArguments     = "bad_arguments"
@@ -65,12 +94,11 @@ func (e *liveError) Unwrap() error { return e.err }
 // turn's staged changes as an overlay, and journals the exact bytes it returns
 // against the accepted call it answers.
 type ReadTools struct {
-	j              *journal.Store
-	obs            *observation.Store
-	fs             *workspace.Confined
-	turnID         string
-	attemptID      string
-	maxResultBytes int
+	j         *journal.Store
+	obs       *observation.Store
+	fs        *workspace.Confined
+	turnID    string
+	attemptID string
 	// recordOnly serves reads from what the record already holds: a path it
 	// does not hold reads as absent, and nothing is observed or journaled.
 	recordOnly bool
@@ -87,24 +115,22 @@ type frozenView struct {
 }
 
 // NewReadTools returns the read tools for attemptID of turnID over the
-// confined workspace. maxResultBytes <= 0 selects DefaultMaxResultBytes.
-func NewReadTools(j *journal.Store, fs *workspace.Confined, turnID, attemptID string, maxResultBytes int) *ReadTools {
-	if maxResultBytes <= 0 {
-		maxResultBytes = DefaultMaxResultBytes
-	}
-	return &ReadTools{j: j, obs: observation.NewStore(j), fs: fs, turnID: turnID, attemptID: attemptID, maxResultBytes: maxResultBytes}
+// confined workspace. The result limit belongs to each call: it is passed to
+// the tool with the call and nothing the tools share holds it.
+func NewReadTools(j *journal.Store, fs *workspace.Confined, turnID, attemptID string) *ReadTools {
+	return &ReadTools{j: j, obs: observation.NewStore(j), fs: fs, turnID: turnID, attemptID: attemptID}
 }
 
 // finish journals the outcome of the accepted call callID. A *toolError
 // becomes an error result carrying its text; any other error is a failure of
 // the engine itself, journals nothing and is returned.
-func (t *ReadTools) finish(callID string, content []byte, err error) (Result, error) {
+func (t *ReadTools) finish(callID string, lim CallLimit, content []byte, err error) (Result, error) {
 	res, status, err := outcome(content, err)
 	if err != nil {
 		return Result{}, err
 	}
 	if jerr := t.j.Tx(func(tx *journal.Tx) error {
-		_, e := tx.RecordToolResult(callID, status, res.Content, res.ErrorCode)
+		_, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members())
 		return e
 	}); jerr != nil {
 		return Result{}, fmt.Errorf("journal result of call %s: %w", callID, jerr)
@@ -340,12 +366,12 @@ type readFileArgs struct {
 
 // ReadFile executes read_file for the accepted call callID and journals the
 // exact bytes returned, or the error text.
-func (t *ReadTools) ReadFile(callID string, raw json.RawMessage) (Result, error) {
-	content, err := t.readFile(raw)
-	return t.finish(callID, content, err)
+func (t *ReadTools) ReadFile(callID string, lim CallLimit, raw json.RawMessage) (Result, error) {
+	content, err := t.readFile(lim, raw)
+	return t.finish(callID, lim, content, err)
 }
 
-func (t *ReadTools) readFile(raw json.RawMessage) ([]byte, error) {
+func (t *ReadTools) readFile(lim CallLimit, raw json.RawMessage) ([]byte, error) {
 	var args readFileArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -395,11 +421,11 @@ func (t *ReadTools) readFile(raw json.RawMessage) ([]byte, error) {
 		}
 		body = v.content[off : off+n]
 	}
-	if len(body) > t.maxResultBytes {
+	if len(body) > lim.Effective() {
 		if ranged {
-			return nil, toolErrorf(ErrCodeTooLarge, "the requested range of %q is %d bytes, over the result limit of %d bytes; ask for a smaller limit", path, len(body), t.maxResultBytes)
+			return nil, toolErrorf(ErrCodeTooLarge, "the requested range of %q is %d bytes, over the result limit of %d bytes; ask for a smaller limit", path, len(body), lim.Effective())
 		}
-		return nil, toolErrorf(ErrCodeTooLarge, "%q is %d bytes, over the result limit of %d bytes; call again with offset and limit to read part of it", path, size, t.maxResultBytes)
+		return nil, toolErrorf(ErrCodeTooLarge, "%q is %d bytes, over the result limit of %d bytes; call again with offset and limit to read part of it", path, size, lim.Effective())
 	}
 	return body, nil
 }
@@ -412,12 +438,12 @@ type listDirArgs struct {
 // exact bytes returned, or the error text. The result is one name per line,
 // directories with a trailing "/" and symbolic links (which every tool
 // refuses) with a trailing "@", in byte order.
-func (t *ReadTools) ListDir(callID string, raw json.RawMessage) (Result, error) {
-	content, err := t.listDir(raw)
-	return t.finish(callID, content, err)
+func (t *ReadTools) ListDir(callID string, lim CallLimit, raw json.RawMessage) (Result, error) {
+	content, err := t.listDir(lim, raw)
+	return t.finish(callID, lim, content, err)
 }
 
-func (t *ReadTools) listDir(raw json.RawMessage) ([]byte, error) {
+func (t *ReadTools) listDir(lim CallLimit, raw json.RawMessage) ([]byte, error) {
 	var args listDirArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -458,8 +484,8 @@ func (t *ReadTools) listDir(raw json.RawMessage) ([]byte, error) {
 		}
 		out.WriteByte('\n')
 	}
-	if out.Len() > t.maxResultBytes {
-		return nil, toolErrorf(ErrCodeTooLarge, "the listing of %q is %d bytes, over the result limit of %d bytes", path, out.Len(), t.maxResultBytes)
+	if out.Len() > lim.Effective() {
+		return nil, toolErrorf(ErrCodeTooLarge, "the listing of %q is %d bytes, over the result limit of %d bytes", path, out.Len(), lim.Effective())
 	}
 	return []byte(out.String()), nil
 }

@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"strconv"
 
+	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/transport"
 )
 
@@ -101,20 +102,38 @@ func ceilDiv(n int, rate float64) int {
 // overheads. A part that cannot be encoded, which the adapter could not send
 // either, counts as math.MaxInt. The sum saturates at math.MaxInt.
 func PromptBytes(msgs []transport.Message, tools []transport.Tool) int {
-	sum := toolsBytes(tools)
+	return PromptBytesFor(config.DialectChatCompletionsV1, msgs, tools)
+}
+
+// PromptBytesFor is PromptBytes for an endpoint of the given dialect. For
+// config.DialectResponsesV1 (v16 delta, section 7) the count is the sum of
+//
+//  1. each message's content, len(Content), for every role;
+//  2. for each "assistant" message, for each call, the length of the JSON
+//     encoding of its function_call item as that adapter sends it,
+//     {"type", "call_id", "name", "arguments"}; zero with no calls;
+//  3. for each "tool" message, len(ToolCallID);
+//  4. the length of the JSON encoding of the whole tools array as that
+//     adapter sends it, an array of {"type", "name", "description",
+//     "parameters", "strict"}; zero with no definitions.
+//
+// Any other dialect is counted as Chat Completions; configuration validation
+// admits only the two dialects, so none reaches here.
+func PromptBytesFor(dialect string, msgs []transport.Message, tools []transport.Tool) int {
+	sum := toolsBytes(dialect, tools)
 	for _, msg := range msgs {
-		sum = addSat(sum, messageBytes(msg))
+		sum = addSat(sum, messageBytes(dialect, msg))
 	}
 	return sum
 }
 
 // messageBytes is the counted bytes of one message: items 1 to 3 of
 // PromptBytes.
-func messageBytes(msg transport.Message) int {
+func messageBytes(dialect string, msg transport.Message) int {
 	n := len(msg.Content)
 	switch msg.Role {
 	case "assistant":
-		n = addSat(n, toolCallsBytes(msg.ToolCalls))
+		n = addSat(n, toolCallsBytes(dialect, msg.ToolCalls))
 	case "tool":
 		n = addSat(n, len(msg.ToolCallID))
 	}
@@ -122,9 +141,21 @@ func messageBytes(msg transport.Message) int {
 }
 
 // toolCallsBytes is item 2 of PromptBytes.
-func toolCallsBytes(calls []transport.ToolCall) int {
+func toolCallsBytes(dialect string, calls []transport.ToolCall) int {
 	if len(calls) == 0 {
 		return 0
+	}
+	if dialect == config.DialectResponsesV1 {
+		n := 0
+		for _, call := range calls {
+			n = addSat(n, encodedLen(map[string]any{
+				"type":      "function_call",
+				"call_id":   call.ID,
+				"name":      call.Function.Name,
+				"arguments": call.Function.Arguments,
+			}))
+		}
+		return n
 	}
 	shaped := make([]map[string]any, len(calls))
 	for i, call := range calls {
@@ -141,9 +172,22 @@ func toolCallsBytes(calls []transport.ToolCall) int {
 }
 
 // toolsBytes is item 4 of PromptBytes.
-func toolsBytes(tools []transport.Tool) int {
+func toolsBytes(dialect string, tools []transport.Tool) int {
 	if len(tools) == 0 {
 		return 0
+	}
+	if dialect == config.DialectResponsesV1 {
+		shaped := make([]map[string]any, len(tools))
+		for i, tool := range tools {
+			shaped[i] = map[string]any{
+				"type":        "function",
+				"name":        tool.Function.Name,
+				"description": tool.Function.Description,
+				"parameters":  tool.Function.Parameters,
+				"strict":      false,
+			}
+		}
+		return encodedLen(shaped)
 	}
 	shaped := make([]map[string]any, len(tools))
 	for i, tool := range tools {
@@ -191,12 +235,24 @@ func RequestAdmissionTokens(msgs []transport.Message, tools []transport.Tool, to
 	return RequestAdmissionTokensPlus(msgs, tools, 0, tokensPerByteMax, o)
 }
 
+// RequestAdmissionTokensFor is RequestAdmissionTokens counted in the given dialect;
+// see PromptBytesFor.
+func RequestAdmissionTokensFor(dialect string, msgs []transport.Message, tools []transport.Tool, tokensPerByteMax float64, o Overheads) int {
+	return RequestAdmissionTokensPlusFor(dialect, msgs, tools, 0, tokensPerByteMax, o)
+}
+
 // RequestAdmissionTokensPlus is RequestAdmissionTokens for a request whose
 // first "user" message also carries extraBytes bytes of content, such as an
 // attachment block, that are not in msgs. With no user message the extra
 // bytes form a message of their own. It adds the bytes arithmetically; the
 // content is never built.
 func RequestAdmissionTokensPlus(msgs []transport.Message, tools []transport.Tool, extraBytes int, tokensPerByteMax float64, o Overheads) int {
+	return RequestAdmissionTokensPlusFor(config.DialectChatCompletionsV1, msgs, tools, extraBytes, tokensPerByteMax, o)
+}
+
+// RequestAdmissionTokensPlusFor is RequestAdmissionTokensPlus counted in the given
+// dialect; see PromptBytesFor.
+func RequestAdmissionTokensPlusFor(dialect string, msgs []transport.Message, tools []transport.Tool, extraBytes int, tokensPerByteMax float64, o Overheads) int {
 	if !(tokensPerByteMax > 0) {
 		panic("tokensPerByteMax must be greater than zero")
 	}
@@ -207,12 +263,12 @@ func RequestAdmissionTokensPlus(msgs []transport.Message, tools []transport.Tool
 		if i == extraIndex(msgs) {
 			extra = extraBytes
 		}
-		sum = addSat(sum, addSat(ceilMul(addSat(messageBytes(msg), extra), tokensPerByteMax), o.MessageTokens))
+		sum = addSat(sum, addSat(ceilMul(addSat(messageBytes(dialect, msg), extra), tokensPerByteMax), o.MessageTokens))
 	}
 	if extraIndex(msgs) < 0 && extraBytes > 0 {
 		sum = addSat(sum, addSat(ceilMul(extraBytes, tokensPerByteMax), o.MessageTokens))
 	}
-	sum = addSat(sum, ceilMul(toolsBytes(tools), tokensPerByteMax))
+	sum = addSat(sum, ceilMul(toolsBytes(dialect, tools), tokensPerByteMax))
 	return addSat(sum, o.RequestTokens)
 }
 
@@ -248,10 +304,22 @@ func RequestEstimateTokens(msgs []transport.Message, tools []transport.Tool, byt
 	return RequestEstimateTokensPlus(msgs, tools, 0, bytesPerToken, o)
 }
 
+// RequestEstimateTokensFor is RequestEstimateTokens counted in the given dialect;
+// see PromptBytesFor.
+func RequestEstimateTokensFor(dialect string, msgs []transport.Message, tools []transport.Tool, bytesPerToken float64, o Overheads) int {
+	return RequestEstimateTokensPlusFor(dialect, msgs, tools, 0, bytesPerToken, o)
+}
+
 // RequestEstimateTokensPlus is RequestEstimateTokens for a request carrying
 // extraBytes more content in its first "user" message, as
 // RequestAdmissionTokensPlus defines.
 func RequestEstimateTokensPlus(msgs []transport.Message, tools []transport.Tool, extraBytes int, bytesPerToken float64, o Overheads) int {
+	return RequestEstimateTokensPlusFor(config.DialectChatCompletionsV1, msgs, tools, extraBytes, bytesPerToken, o)
+}
+
+// RequestEstimateTokensPlusFor is RequestEstimateTokensPlus counted in the given
+// dialect; see PromptBytesFor.
+func RequestEstimateTokensPlusFor(dialect string, msgs []transport.Message, tools []transport.Tool, extraBytes int, bytesPerToken float64, o Overheads) int {
 	if !(bytesPerToken > 0) {
 		panic("bytesPerToken must be greater than zero")
 	}
@@ -262,12 +330,12 @@ func RequestEstimateTokensPlus(msgs []transport.Message, tools []transport.Tool,
 		if i == extraIndex(msgs) {
 			extra = extraBytes
 		}
-		sum = addSat(sum, addSat(ceilDiv(addSat(messageBytes(msg), extra), bytesPerToken), o.MessageTokens))
+		sum = addSat(sum, addSat(ceilDiv(addSat(messageBytes(dialect, msg), extra), bytesPerToken), o.MessageTokens))
 	}
 	if extraIndex(msgs) < 0 && extraBytes > 0 {
 		sum = addSat(sum, addSat(ceilDiv(extraBytes, bytesPerToken), o.MessageTokens))
 	}
-	sum = addSat(sum, ceilDiv(toolsBytes(tools), bytesPerToken))
+	sum = addSat(sum, ceilDiv(toolsBytes(dialect, tools), bytesPerToken))
 	return addSat(sum, o.RequestTokens)
 }
 

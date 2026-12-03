@@ -47,7 +47,9 @@ var errToolStepIDs = errors.New("tool step calls lack distinct ids")
 // the step; an effect must call it after every wait (a referee decision, a
 // network round trip) and, when it fails, return the error at once, with no
 // effect and nothing journaled.
-type toolEffect func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error)
+// lim is the result limit in force for this call alone; an effect that does not
+// apply it ignores it.
+type toolEffect func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error)
 
 // toolStep is one accepted tool step to execute.
 type toolStep struct {
@@ -64,6 +66,9 @@ type toolStep struct {
 	// is not the subset the generic check reads. Their effect receives the
 	// arguments as the model wrote them.
 	rawArgs map[string]bool
+	// resultBytes is the result limit each call of the step runs under, passed
+	// to its effect with the call; zero selects the tools' default.
+	resultBytes int
 }
 
 // toolCallOutcome is what one call of the step was answered with.
@@ -156,6 +161,18 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 	abandon := func(call journal.ToolCall) error {
 		return answer(call, journal.ToolCallAbandoned, nil, "")
 	}
+	// abandonEntered answers a call whose effect was invoked and then ended by
+	// the step, recording that it entered with the limit it ran under.
+	abandonEntered := func(call journal.ToolCall, lim tools.CallLimit) error {
+		if err := store.Tx(func(tx *journal.Tx) error {
+			_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallAbandoned, nil, "", lim.Members())
+			return err
+		}); err != nil {
+			return fmt.Errorf("journal result of call %s: %w", call.ID, err)
+		}
+		out.results = append(out.results, toolCallOutcome{call: call, status: journal.ToolCallAbandoned})
+		return nil
+	}
 
 	for i, call := range recorded {
 		if out.ended != "" {
@@ -207,10 +224,11 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 			}
 			continue
 		}
-		res, err := step.effects[call.Name](call, args, recheck)
+		lim := tools.CallLimit{Bytes: step.resultBytes}
+		res, err := step.effects[call.Name](call, lim, args, recheck)
 		switch {
 		case errors.Is(err, errToolAbandoned):
-			if err := abandon(call); err != nil {
+			if err := abandonEntered(call, lim); err != nil {
 				return out, err
 			}
 		case err != nil:
@@ -510,6 +528,16 @@ func (e *Engine) maxReviewerCalls() int {
 	return config.DefaultMaxReviewerCalls
 }
 
+// configuredResultBytes is tools.max_result_bytes, or the tools' default when
+// the roster sets none: the limit a call runs under until the allowance sets
+// one.
+func (e *Engine) configuredResultBytes() int {
+	if n := e.maxResultBytes(); n > 0 {
+		return n
+	}
+	return tools.DefaultMaxResultBytes
+}
+
 // maxResultBytes is tools.max_result_bytes, zero for the tools' default.
 func (e *Engine) maxResultBytes() int {
 	if e.roster != nil && e.roster.Tools != nil && e.roster.Tools.MaxResultBytes != nil {
@@ -547,17 +575,17 @@ func (e *Engine) toolStepRefusal(t *openTurn, req transport.CompleteRequest) str
 func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemptID string, hook func(turnID, attemptID, name string)) map[string]toolEffect {
 	effects := map[string]toolEffect{}
 	if fs != nil {
-		read := tools.NewReadTools(e.store, fs, t.id, attemptID, e.maxResultBytes())
-		write := tools.NewWriteTools(e.store, fs, t.id, attemptID, e.maxResultBytes())
-		wrap := func(run func(callID string, args json.RawMessage) (tools.Result, error)) toolEffect {
-			return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+		read := tools.NewReadTools(e.store, fs, t.id, attemptID)
+		write := tools.NewWriteTools(e.store, fs, t.id, attemptID)
+		wrap := func(run func(callID string, lim tools.CallLimit, args json.RawMessage) (tools.Result, error)) toolEffect {
+			return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 				if hook != nil {
 					hook(t.id, attemptID, call.Name)
 					if err := recheck(); err != nil {
 						return tools.Result{}, err
 					}
 				}
-				res, err := run(call.ID, args)
+				res, err := run(call.ID, lim, args)
 				if err == nil {
 					err = e.exposeFileBytes(t, call.Name, args, res)
 				}

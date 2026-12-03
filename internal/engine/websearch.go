@@ -269,7 +269,7 @@ func (r callReferee) Allow(_ context.Context, target string) (bool, string, erro
 // clock, and runs the tool, which journals the result. The hook stands in
 // for a wait inside the effect, as for the file tools.
 func (e *Engine) webSearchEffect(t *openTurn, caller, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
 			if err := recheck(); err != nil {
@@ -290,7 +290,7 @@ func (e *Engine) webSearchEffect(t *openTurn, caller, attemptID string, hook fun
 		}
 		ctx, cancel := e.turnContext(t)
 		defer cancel()
-		return tools.NewWebSearchTools(e.store, searcher, e.maxResultBytes()).Search(ctx, call.ID, args, recheck)
+		return tools.NewWebSearchTools(e.store, searcher).Search(ctx, call.ID, lim, args, recheck)
 	}
 }
 
