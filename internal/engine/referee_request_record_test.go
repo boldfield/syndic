@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"reflect"
@@ -15,11 +16,15 @@ import (
 	"github.com/boldfield/syndic/internal/transport/fake"
 )
 
-// reopenedStore closes the harness's journal and opens its file again, as a
-// restart does, so what is read back was written to disk.
+// reopenedStore stops the engine, checkpoints and closes the harness's journal, then opens its
+// file again, as a restart does, so what is read back was written to disk and
+// not read through the original connection.
 func reopenedStore(t *testing.T, h *enginetest.Harness) *journal.Store {
 	t.Helper()
 	h.Crash()
+	if err := h.Engine.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	var path string
 	var seq int
 	var name string
@@ -30,6 +35,9 @@ func reopenedStore(t *testing.T, h *enginetest.Harness) *journal.Store {
 		t.Fatal("journal has no file")
 	}
 	if _, err := h.DB.Conn().Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.DB.Close(); err != nil {
 		t.Fatal(err)
 	}
 	db, err := journal.Open(filepath.Clean(path))
@@ -69,6 +77,8 @@ func wantStoredRequests(t *testing.T, h *enginetest.Harness, turn string) int {
 		if !reflect.DeepEqual(msgs, req.Messages) {
 			t.Errorf("attempt %s messages\n%+v\nwant\n%+v", a.ID, msgs, req.Messages)
 		}
+		// A nil and an empty tool list are the same request: only the
+		// definitions, not the slice's nilness, are compared.
 		if len(defs) != len(req.Tools) || (len(defs) > 0 && !reflect.DeepEqual(defs, req.Tools)) {
 			t.Errorf("attempt %s tools\n%+v\nwant\n%+v", a.ID, defs, req.Tools)
 		}
