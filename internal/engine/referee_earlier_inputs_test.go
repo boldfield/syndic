@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -704,4 +705,236 @@ func TestCommandRefereeLaterRequestExceedsRefereeContext(t *testing.T) {
 	// The failing request fits once the item is off.
 	ok := commandRunWith(t, conversation{roster: contextRoster(itemOff), earlier: earlier, last: "retry", opts: []enginetest.Option{enginetest.WithContextBound("", second-1)}}, read, enginetest.Reply(commandAllow))
 	wantEnd(t, ok.h, ok.turn, engine.StateSoloComplete, "solo_ok")
+}
+
+// mcpAfter runs prepare's earlier turns in the MCP roster, then a mcpsolo turn
+// whose author makes one MCP call that the referee judges. The author's steps
+// are the earlier turns' steps, then the call's.
+func mcpAfter(t *testing.T, roster string, earlier []fake.Step, reviewer []fake.Step, prepare func(t *testing.T, h *enginetest.Harness, dir string) *string) (*enginetest.Harness, wire.SubmitReply) {
+	t.Helper()
+	author := append(earlier, mcpAuthorCalls([]fake.Step{allowReply()}, `mcp_0_alpha|{"q":"first"}`)["author"]...)
+	scripts := map[string][]fake.Step{"author": author}
+	if reviewer != nil {
+		scripts["reviewer"] = reviewer
+	}
+	h, _ := mcpCallHarness{roster: roster, scripts: scripts}.start(t)
+	dir := workspaceDir(t)
+	conv := prepare(t, h, dir)
+	preset := "mcpsolo"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "mlast", Input: "retry", Preset: &preset, Workspace: dir, ConversationID: conv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	return h, reply
+}
+
+const stagePreset = `
+[presets.stage]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read", "write"]
+`
+
+// The MCP referee carries nothing of a first turn but its input: not its
+// answer, label, change lines, effect lines or results.
+func TestMCPRefereeCarriesNoMoreThanInputOfEarlierTurn(t *testing.T) {
+	const input = "stage a file about etcd"
+	prepare := func(t *testing.T, h *enginetest.Harness, dir string) *string {
+		preset := "stage"
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s0", Input: input, Preset: &preset, Workspace: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		stageEffect(t, h, reply.TurnID, `{"n":"EFFECT-ARGS-MARK"}`, journal.EffectDone, "EFFECT-RESULT-MARK")
+		conv := reply.ConversationID
+		return &conv
+	}
+	earlier := []fake.Step{toolStepWith(writeCall("w1", "CHANGE-PATH-MARK.txt", "CHANGE-BODY-MARK\n")), enginetest.Reply("ANSWER-MARK")}
+	h, last := mcpAfter(t, mcpCallRoster+stagePreset, earlier, []fake.Step{approveStep()}, prepare)
+	doc, err := h.Store.HistoryDocument(last.ContextHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mark := range []string{"ANSWER-MARK", "CHANGE-PATH-MARK", "EFFECT-ARGS-MARK", "EFFECT-RESULT-MARK"} {
+		if !strings.Contains(string(doc), mark) {
+			t.Fatalf("the history document lacks %s, so the test proves nothing:\n%s", mark, doc)
+		}
+	}
+	p := firstPayload(t, h, last.TurnID)
+	wantCarried(t, p, 1, "retry", map[int]string{1: input})
+	for _, mark := range []string{"ANSWER-MARK", "CHANGE-PATH-MARK", "CHANGE-BODY-MARK", "EFFECT-ARGS-MARK", "EFFECT-RESULT-MARK", "not applied", "label ", "reviewed"} {
+		if strings.Contains(p, mark) {
+			t.Fatalf("MCP payload carries %q of the earlier turn:\n%s", mark, p)
+		}
+	}
+}
+
+// A turn's attachment content appears in no MCP referee request.
+func TestMCPRefereeRequestsCarryNoAttachmentContent(t *testing.T) {
+	const content = "ATTACHMENT-CONTENT-MARK"
+	prepare := func(t *testing.T, h *enginetest.Harness, dir string) *string {
+		if err := os.WriteFile(filepath.Join(dir, "data.txt"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		preset := "mcpsolo"
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "e0", Input: "first input", Preset: &preset, Workspace: dir, Attachments: []string{"data.txt"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+		if atts := attachmentsOf(t, h, reply.TurnID); len(atts) != 1 || string(atts[0].Content) != content {
+			t.Fatalf("attachment records = %+v", atts)
+		}
+		conv := reply.ConversationID
+		return &conv
+	}
+	h, last := mcpAfter(t, mcpCallRoster, []fake.Step{enginetest.Reply("earlier answer")}, nil, prepare)
+	reqs := refereeMessageContents(t, h, last.TurnID)
+	if len(reqs) == 0 {
+		t.Fatal("no referee request reached the adapter")
+	}
+	for _, msgs := range reqs {
+		for _, m := range msgs {
+			if strings.Contains(m, content) {
+				t.Fatalf("MCP referee request carries attachment content:\n%s", m)
+			}
+		}
+	}
+	wantCarried(t, firstPayload(t, h, last.TurnID), 1, "retry", map[int]string{1: "first input"})
+}
+
+// A command decision's later request is the first request's messages, whole,
+// followed by exactly the referee's read and its result.
+func TestCommandRefereeLaterRequestIsFirstRequestPlusRead(t *testing.T) {
+	const first = "the first input"
+	readCall := call("r1", tools.NameReadFile, `{"path":"a.txt"}`)
+	run := commandRunOf(t, refereeRoster(""), []string{first}, "retry", readStep(readCall), enginetest.Reply(commandAllow))
+	wantEnd(t, run.h, run.turn, engine.StateSoloComplete, "solo_ok")
+	reqs := refereeRequests(t, run.h, run.turn)
+	if len(reqs) != 2 {
+		t.Fatalf("%d referee requests, want 2", len(reqs))
+	}
+	a, b := reqs[0].Messages, reqs[1].Messages
+	if len(b) != len(a)+2 {
+		t.Fatalf("later request has %d messages, first has %d; want two more", len(b), len(a))
+	}
+	if !reflect.DeepEqual(b[:len(a)], a) {
+		t.Fatalf("later request changed the first request's messages:\n%+v\n%+v", b[:len(a)], a)
+	}
+	if !reflect.DeepEqual(reqs[1].Tools, reqs[0].Tools) {
+		t.Fatalf("later request changed the tools:\n%+v\n%+v", reqs[1].Tools, reqs[0].Tools)
+	}
+	asked, result := b[len(a)], b[len(a)+1]
+	if asked.Role != "assistant" || len(asked.ToolCalls) != 1 || !reflect.DeepEqual(asked.ToolCalls[0], readCall) {
+		t.Fatalf("first added message is not the referee's read: %+v", asked)
+	}
+	if result.Role != "tool" || result.ToolCallID != readCall.ID || !strings.Contains(result.Content, "hello from a") || len(result.ToolCalls) != 0 {
+		t.Fatalf("second added message is not the read's result: %+v", result)
+	}
+}
+
+// heldEarlierRun runs the kind's preset twice in one conversation, the first
+// turn with a large input, then a second whose author makes one call of the
+// kind. replies follow the step in the author's script: the referee's. extra
+// is roster TOML after the held roster; bound, when above 0, is every model's
+// context.
+func heldEarlierRun(t *testing.T, k heldKind, extra string, bound int, replies ...fake.Step) (*heldHarness, string) {
+	t.Helper()
+	script := append([]fake.Step{enginetest.Reply("earlier answer"), toolStepWith(k.call(0))}, replies...)
+	script = append(script, enginetest.Reply("final answer"))
+	var opts []enginetest.Option
+	if bound > 0 {
+		opts = append(opts, enginetest.WithContextBound("", bound))
+	}
+	hh := startHeld(t, heldSetup{pools: "\n[budgets]\ncontext_margin = 0.0\n" + extra, scripts: map[string][]fake.Step{"author": script}, opts: opts})
+	dir := workspaceDir(t)
+	req := toolReq("h0", k.preset, dir)
+	req.Input = strings.Repeat("e", bigInput)
+	first, err := hh.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, hh.Harness, first.TurnID, engine.StateSoloComplete, "solo_ok")
+	conv := first.ConversationID
+	req = toolReq("h1", k.preset, dir)
+	req.Input, req.ConversationID = "retry", &conv
+	second, err := hh.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hh, second.TurnID
+}
+
+// A referee request that fits without the item and exceeds the referee
+// model's context with it ends the turn budget:context:<referee identity>
+// through the tool step: no referee request reaches the adapter and the call
+// does not go out, for each kind of call that needs the referee.
+func TestRefereeContextAdmissionStopsTheCall(t *testing.T) {
+	for _, k := range heldKinds() {
+		t.Run(k.name, func(t *testing.T) {
+			probe, turn := heldEarlierRun(t, k, itemOff, 0, allowFor(k))
+			wantEnd(t, probe.Harness, turn, engine.StateSoloComplete, "solo_ok")
+			without := refereeRequests(t, probe.Harness, turn)[0]
+			bound := admissionOf(without) + *refereeAttempts(t, probe.Harness, turn)[0].MaxOutputTokens
+
+			run, turn := heldEarlierRun(t, k, "", bound)
+			wantEnd(t, run.Harness, turn, engine.StateIncomplete, reasonContext(refereeName))
+			if n := len(refereeAttempts(t, run.Harness, turn)); n != 0 {
+				t.Fatalf("%d referee attempts begun for a request that did not fit", n)
+			}
+			if n := run.sent(k); n != 0 {
+				t.Fatalf("%d calls went out after the referee request was refused", n)
+			}
+			for _, c := range toolCalls(t, run.Harness, turn) {
+				if c.Status == journal.ToolCallExecuted {
+					t.Fatalf("call %s executed", c.ID)
+				}
+			}
+
+			// The same bound admits the request, and the call goes out, once the
+			// item is off.
+			ok, turn := heldEarlierRun(t, k, itemOff, bound, allowFor(k))
+			wantEnd(t, ok.Harness, turn, engine.StateSoloComplete, "solo_ok")
+			if n := ok.sent(k); n != 1 {
+				t.Fatalf("%d calls went out with the item off, want 1", n)
+			}
+		})
+	}
+}
+
+// A command decision's later request that exceeds the referee model's context
+// is not dispatched, and the command does not run.
+func TestCommandRefereeLaterRequestContextAdmissionStopsTheCommand(t *testing.T) {
+	var k heldKind
+	for _, c := range heldKinds() {
+		if c.name == "bash" {
+			k = c
+		}
+	}
+	read := readStep(call("r1", tools.NameReadFile, `{"path":"a.txt"}`))
+	probe, turn := heldEarlierRun(t, k, "", 0, read, enginetest.Reply(commandAllow))
+	wantEnd(t, probe.Harness, turn, engine.StateSoloComplete, "solo_ok")
+	reqs, attempts := refereeRequests(t, probe.Harness, turn), refereeAttempts(t, probe.Harness, turn)
+	if len(reqs) != 2 {
+		t.Fatalf("%d referee requests, want 2", len(reqs))
+	}
+	first, second := admissionOf(reqs[0])+*attempts[0].MaxOutputTokens, admissionOf(reqs[1])+*attempts[1].MaxOutputTokens
+	if second <= first {
+		t.Fatalf("the later request does not exceed the first: %d, %d", second, first)
+	}
+
+	run, turn := heldEarlierRun(t, k, "", second-1, read, enginetest.Reply(commandAllow))
+	wantEnd(t, run.Harness, turn, engine.StateIncomplete, reasonContext(refereeName))
+	if n := len(refereeAttempts(t, run.Harness, turn)); n != 1 {
+		t.Fatalf("%d referee attempts begun, want the first only", n)
+	}
+	if got := refereeMessageContents(t, run.Harness, turn); len(got) != 1 {
+		t.Fatalf("%d referee requests reached the adapter, want 1", len(got))
+	}
+	if n := run.sent(k); n != 0 {
+		t.Fatalf("%d commands started after the later request was refused", n)
+	}
 }
