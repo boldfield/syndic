@@ -24,6 +24,8 @@ func wrapChangeSet(t *testing.T, width, height int, base, body string) *App {
 	a.content.Store(*p.BaseRef, base, nil)
 	cs := &wire.ChangeSetRecord{ID: "cs1", State: "appliable", ChangesHash: sum("c"), SnapshotHash: sum("s"), Paths: []wire.ChangeSetPathRecord{p}}
 	withChangeSet(a, "t1", cs)
+	a.openConversation("conv-1", []string{"t1"})
+	a.setEntryExpanded("t1", true)
 	goTab(t, a, tabChanges)
 	return a
 }
@@ -45,7 +47,9 @@ func TestChangesTabWrapsLongDiffLines(t *testing.T) {
 			var got strings.Builder
 			n := 0
 			for _, r := range rows {
-				if strings.HasPrefix(r, c.lead) && !strings.HasPrefix(r, c.lead+c.lead) {
+				// A diff row is indented by four, as every row of an entry is.
+				r, ok := strings.CutPrefix(r, entryIndent)
+				if ok && strings.HasPrefix(r, c.lead) && !strings.HasPrefix(r, c.lead+c.lead) {
 					got.WriteString(r[1:])
 					n++
 				}
@@ -68,7 +72,7 @@ func TestChangesTabColoursAddedAndRemovedRows(t *testing.T) {
 	a.terminalCapabilities.Color = true
 	var nAdd, nRem int
 	for _, l := range viewRows(a) {
-		plain := strings.TrimRight(ansi.Strip(l), " ")
+		plain := strings.TrimPrefix(strings.TrimRight(ansi.Strip(l), " "), entryIndent)
 		switch {
 		case plain == "--- a/f.txt" || plain == "+++ b/f.txt" || strings.HasPrefix(plain, "@@"):
 			if !strings.Contains(l, diffDimStyle.Render(plain)) {
@@ -93,7 +97,7 @@ func TestChangesTabColoursAddedAndRemovedRows(t *testing.T) {
 		t.Error("the added line \"++ not a header\" is missing")
 	}
 	// The added line starting "++ " is an added line, never a header.
-	if got := diffRows(diffLine{diffAddKind, "+++ not a header"}, a.changesIn()); got[0] != diffAddStyle.Render("+++ not a header") {
+	if got := diffRows(diffLine{diffAddKind, "+++ not a header"}, a.changesIn("t1")); got[0] != diffAddStyle.Render("+++ not a header") {
 		t.Errorf("added line drawn as %q", got[0])
 	}
 }
@@ -119,7 +123,7 @@ func TestChangesTabHasNoEscapeWithColourOffOrTermDumb(t *testing.T) {
 				t.Errorf("%s: escape in %q", off, l)
 			}
 		}
-		if !strings.Contains(a.View(), "\n-rrrr") || !strings.Contains(a.View(), "\n+aaaa") {
+		if !strings.Contains(a.View(), "\n    -rrrr") || !strings.Contains(a.View(), "\n    +aaaa") {
 			t.Errorf("%s: diff rows are gone:\n%s", off, a.View())
 		}
 	}
@@ -130,10 +134,13 @@ func TestChangesTabWrapsUnsafeBytesWhole(t *testing.T) {
 	body := "x\x1b[31m\ry\u202ez" + strings.Repeat("k", 30) + "\x1b\r\u202e\n"
 	a := wrapChangeSet(t, 40, 60, "x\n", body)
 	rows := viewRows(a)
-	if narrow := a.changesIn(); true {
+	if narrow := a.changesIn("t1"); true {
 		// The App draws nothing under 40 columns; the rows are checked at 20.
 		narrow.width = 20
-		rows = append(rows, changesLines(a.state, "t1", narrow)...)
+		rows = append(rows, changesListLines(a.state, []changeEntry{{turn: "t1", expanded: true, in: narrow}})...)
+	}
+	for i, l := range rows {
+		rows[i] = strings.TrimPrefix(l, entryIndent)
 	}
 	v := strings.Join(rows, "\n")
 	for _, bad := range []string{"\x1b", "\r", "\u202e"} {
@@ -172,7 +179,7 @@ func TestChangesTabScrollsWrappedRows(t *testing.T) {
 	asciiProfile(t)
 	long := strings.Repeat("0123456789", 20)
 	a := wrapChangeSet(t, 80, 24, "a\n", "a\n"+strings.Repeat(long+"\n", 12))
-	total := len(changesLines(a.state, "t1", a.changesIn()))
+	total := len(a.changesRows())
 	if total <= a.bodyHeight() {
 		t.Fatal("content does not exceed the tab")
 	}
@@ -187,7 +194,7 @@ func TestChangesTabScrollsWrappedRows(t *testing.T) {
 		}
 		a.Update(tea.KeyMsg{Type: tea.KeyDown})
 	}
-	for _, r := range changesLines(a.state, "t1", a.changesIn()) {
+	for _, r := range a.changesRows() {
 		if r != "" && !seen[r] {
 			t.Errorf("row %q was never on screen", r)
 		}
@@ -203,7 +210,7 @@ func TestChangesTabScrollsWrappedRows(t *testing.T) {
 			t.Errorf("width %d: view left the content:\n%s", w, v)
 		}
 		a.scrollChanges(0)
-		if max := max(len(changesLines(a.state, "t1", a.changesIn()))-a.bodyHeight(), 0); a.cScroll > max {
+		if max := max(len(a.changesRows())-a.bodyHeight(), 0); a.cScroll > max {
 			t.Errorf("width %d: scroll %d beyond %d", w, a.cScroll, max)
 		}
 	}
