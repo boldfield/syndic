@@ -51,6 +51,14 @@ func TestChatRuleRowsBeforeEveryTurnAfterTheFirst(t *testing.T) {
 			t.Errorf("%s: a row lies between prompt and outcome", q)
 		}
 	}
+	// Nothing sits between an outcome and its answer.
+	for _, n := range []string{"one", "two", "three"} {
+		p := rowIndex(t, rows, 0, "› q "+n)
+		at := wantOrder(t, n, rows[p:], "› q "+n, "✓ approved by", "  answer "+n)
+		if at[2]-at[1] != 1 {
+			t.Errorf("turn %s: %d rows between outcome and answer", n, at[2]-at[1]-1)
+		}
+	}
 	// Scrolled so the second turn is first on screen, its first row is a rule.
 	_, frows, _, starts := chatRows(a.state, a.chatIn())
 	if !strings.HasSuffix(frows[starts[1]].Item, "/blank") {
@@ -108,20 +116,37 @@ func TestChatRuleRowWidthColourAndMode(t *testing.T) {
 }
 
 func TestChatRuleRowsBeginAtColumnZeroAnswersDoNot(t *testing.T) {
-	a := chatApp(t)
-	a.width, a.height = 80, 80
-	hostile := "text\n\n---\n\n" + strings.Repeat("─", 40) + "\n\n```\n" + strings.Repeat("─", 90) + "\n```\n\n| a |\n|---|\n| x |\n| y |\n| z |\n"
-	addTurn(a, "t1", 1, "approved", "first", hostile)
-	addTurn(a, "t2", 2, "approved", "second", hostile)
-	lines, rows, _, starts := chatRows(a.state, a.chatIn())
-	for i, l := range lines {
-		p := ansi.Strip(l)
-		isFirst := i == starts[1]
-		if strings.HasPrefix(p, "─") != isFirst {
-			t.Errorf("row %d %q: begins in column 0 with a rule = %t, turn's first row = %t", i, p, !isFirst, isFirst)
+	table := "| a |\n|---|\n" + strings.Repeat("| x |\n", 12)
+	hostile := "text\n\n---\n\n" + strings.Repeat("─", 40) + "\n\n```\n" + strings.Repeat("─", 90) + "\n```\n\n" + table
+	// 40 columns is a width where the fenced block's own indentation is removed.
+	for _, width := range []int{80, 40} {
+		a := chatApp(t)
+		a.width, a.height = width, 120
+		addTurn(a, "t1", 1, "approved", "first", hostile)
+		addTurn(a, "t2", 2, "approved", "second", hostile)
+		lines, rows, _, starts := chatRows(a.state, a.chatIn())
+		answer := 0
+		for i, l := range lines {
+			p := ansi.Strip(l)
+			if i == starts[0] || i == starts[1] {
+				if (i == starts[1]) != (p == ruleOf(width)) || (i == starts[0] && p != "") {
+					t.Errorf("width %d: turn's first row %d is %q", width, i, p)
+				}
+				if !strings.HasSuffix(rows[i].Item, "/blank") {
+					t.Errorf("width %d: row %d is %q", width, i, rows[i].Item)
+				}
+				continue
+			}
+			if strings.HasPrefix(p, "›") || strings.HasPrefix(p, "✓") || strings.TrimSpace(p) == "" {
+				continue
+			}
+			answer++
+			if !strings.HasPrefix(p, "  ") {
+				t.Errorf("width %d: answer row %d %q does not begin at column 2 or later", width, i, p)
+			}
 		}
-		if isFirst && !strings.HasSuffix(rows[i].Item, "/blank") {
-			t.Errorf("row %d is %q", i, rows[i].Item)
+		if answer < 2*12 {
+			t.Fatalf("width %d: only %d answer rows drawn", width, answer)
 		}
 	}
 }
@@ -166,12 +191,19 @@ func TestChatRuleAnchorAndSeenMarkSurviveResize(t *testing.T) {
 		}
 		chatScrollTo(a, at)
 		want := window(a)[:2]
+		// The seen mark sits on the row: the last row shown is that row.
+		markSeen := func(a *App) {
+			_, rows, _, _ := chatRows(a.state, a.chatIn())
+			a.chatFollow.seen, a.chatFollow.seenNone, a.chatFollow.seenLine = followPos{rows[at].Item, rows[at].End}, false, 0
+		}
 		count := func(a *App) int {
 			addTurn(a, "t9", 9, "approved", "late", "late")
 			return a.layoutChat().count
 		}
+		markSeen(a)
 		resized := build()
 		chatScrollTo(resized, at)
+		markSeen(resized)
 		for _, step := range []tea.WindowSizeMsg{{Width: 100, Height: 14}, {Width: 80, Height: 14}, {Width: 80, Height: 17}, {Width: 80, Height: 14}} {
 			resized.update(step)
 			if l := resized.layoutChat(); l.first != at || l.bottom {
@@ -180,6 +212,9 @@ func TestChatRuleAnchorAndSeenMarkSurviveResize(t *testing.T) {
 		}
 		if got := window(resized)[:2]; got[0] != want[0] || got[1] != want[1] {
 			t.Fatalf("%s: first rows %q, want %q", turn, got, want)
+		}
+		if l := resized.layoutChat(); l.count != len(l.lines)-1-at {
+			t.Fatalf("%s: count %d, want %d", turn, l.count, len(l.lines)-1-at)
 		}
 		if c1, c2 := count(a), count(resized); c1 != c2 || c1 == 0 {
 			t.Fatalf("%s: new-line counts differ: %d vs %d", turn, c1, c2)
