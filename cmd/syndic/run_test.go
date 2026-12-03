@@ -486,6 +486,10 @@ func TestRunInterruptCancelsTurn(t *testing.T) {
 	if stdout.String() != "" {
 		t.Fatalf("stdout %q, want nothing", stdout.String())
 	}
+	lines := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+	if len(lines) != 2 || lines[1] != "cancelled  cancelled" {
+		t.Fatalf("stderr lines %q, want the accepted line and %q", lines, "cancelled  cancelled")
+	}
 }
 
 func TestRunWithoutEngine(t *testing.T) {

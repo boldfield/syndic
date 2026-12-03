@@ -167,12 +167,16 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 	}
 	_, _ = fmt.Fprintf(stderr, "turn %s  conversation %s  preset %s\n", reply.TurnID, reply.ConversationID, reply.Preset)
 
+	interrupted := false
 	if err := awaitTerminal(ctx, cl, reply.TurnID); err != nil {
 		if ctx.Err() == nil {
 			_, _ = fmt.Fprintf(stderr, "error: lost the connection to the engine: %v; turn %s goes on in the engine\n", err, reply.TurnID)
 			return runExitFailed
 		}
-		return interruptTurn(cl, reply.TurnID, stderr)
+		if !interruptTurn(cl, reply.TurnID, stderr) {
+			return runExitInterrupted
+		}
+		interrupted = true
 	}
 
 	// The turn has ended, so an interrupt from here on has nothing to cancel.
@@ -181,6 +185,9 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 	turn, err := cl.Turn(fetchCtx, reply.TurnID)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: read turn %s: %v\n", reply.TurnID, err)
+		if interrupted {
+			return runExitInterrupted
+		}
 		return runExitFailed
 	}
 	_, _ = fmt.Fprintln(stderr, outcomeLine(turn))
@@ -199,6 +206,9 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 		code, show = runExitAnswer, true
 	case "incomplete", "cancelled":
 		show = o.unapproved && turn.CandidateID != nil
+	}
+	if interrupted {
+		code = runExitInterrupted
 	}
 	if !show {
 		return code
@@ -295,20 +305,20 @@ func awaitTerminal(ctx context.Context, cl *client.Client, turnID string) error 
 }
 
 // interruptTurn cancels the turn after an interrupt and waits a short while
-// for it to end.
-func interruptTurn(cl *client.Client, turnID string, stderr io.Writer) int {
+// for it to end. It reports whether the turn reached its terminal state, so
+// that the caller reports the outcome as for any other ended turn.
+func interruptTurn(cl *client.Client, turnID string, stderr io.Writer) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), runCancelWait)
 	defer cancel()
 	if err := cl.Cancel(ctx, turnID); err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: cancel turn %s: %v\n", turnID, err)
-		return runExitInterrupted
+		return false
 	}
 	if err := awaitTerminal(ctx, cl, turnID); err != nil {
 		_, _ = fmt.Fprintf(stderr, "interrupted; turn %s was asked to cancel and has not yet ended\n", turnID)
-		return runExitInterrupted
+		return false
 	}
-	_, _ = fmt.Fprintln(stderr, "interrupted; turn cancelled")
-	return runExitInterrupted
+	return true
 }
 
 // outcomeLine is the last progress line: the state, the terminal reason where
