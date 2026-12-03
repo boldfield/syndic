@@ -173,7 +173,7 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		t.toolLimited = limited
 		// A continuation is a later dispatch of a round already started: it
 		// is checked by reservation alone, never by the round's projection.
-		req, attemptID, err = e.dispatchAuthorWith(t, msgs, defs, request, state, senderEngine, false)
+		req, attemptID, err = e.dispatchAuthorWith(t, msgs, defs, request, state, senderEngine, false, accountContinue)
 		if err == nil && t.mode == config.ModeDeliberate && !t.revising {
 			t.integrationAttempt = attemptID
 		}
@@ -251,7 +251,7 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 		msgs = append(msgs, transport.Message{Role: "user", Content: toolLimitStatement})
 	}
 	t.toolLimited = limited
-	return e.dispatchAuthorWith(t, msgs, defs, request, state, senderUser, t.revising)
+	return e.dispatchAuthorWith(t, msgs, defs, request, state, senderUser, t.revising, accountBuild)
 }
 
 // dispatchAuthorWith records the request message, from sender to the author,
@@ -259,7 +259,7 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 // budget and emits the turn state, all in one transaction. roundStart marks
 // the first author attempt of a revision round, which also requires the
 // round's projection to fit what is left of the turn budget. e.mu is held.
-func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs []transport.Tool, request, state, sender string, roundStart bool) (transport.CompleteRequest, string, error) {
+func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs []transport.Tool, request, state, sender string, roundStart bool, stage accountStage) (transport.CompleteRequest, string, error) {
 	var p config.Participant
 	for _, candidate := range e.roster.Participants {
 		if candidate.ID == t.author {
@@ -285,6 +285,9 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 			if err := e.checkRoundFits(tx, t, msgs, defs, maxOut); err != nil {
 				return err
 			}
+		}
+		if err := e.recordAuthorAccount(tx, t, defs, stage); err != nil {
+			return err
 		}
 		estimated, err := e.reserve(tx, t, t.author, msgs, defs, maxOut)
 		if err != nil {
