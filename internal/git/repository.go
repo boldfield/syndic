@@ -66,7 +66,7 @@ func CodeOf(err error) Code {
 // out runs c and returns its standard output. A process that did not exit zero is returned as
 // ok == false with its messages, not as an error.
 func (r *Runner) out(ctx context.Context, c Command, timeout time.Duration) (stdout string, ok bool, stderr string, err error) {
-	o, err := r.Run(ctx, c, timeout)
+	o, err := r.Read(ctx, c, timeout)
 	if err != nil {
 		return "", false, "", err
 	}
