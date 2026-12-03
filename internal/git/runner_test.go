@@ -64,7 +64,7 @@ func TestEnvironmentInheritsNothing(t *testing.T) {
 	if env["LC_ALL"] != "C" || env["GIT_TERMINAL_PROMPT"] != "0" || env["GIT_PAGER"] != "cat" || env["GIT_EDITOR"] != ":" {
 		t.Errorf("fixed values missing: %v", env)
 	}
-	if env["GIT_CONFIG_GLOBAL"] != os.DevNull || env["GIT_NO_REPLACE_OBJECTS"] != "1" || env["GIT_OPTIONAL_LOCKS"] != "0" {
+	if env["GIT_CONFIG_GLOBAL"] != os.DevNull || env["GIT_NO_REPLACE_OBJECTS"] != "1" || env["GIT_GRAFT_FILE"] != os.DevNull || env["GIT_OPTIONAL_LOCKS"] != "0" {
 		t.Errorf("configuration/object variables wrong: %v", env)
 	}
 	if env["GIT_CONFIG_KEY_0"] != "core.hooksPath" || env["GIT_CONFIG_VALUE_0"] != r.HooksDir() {
