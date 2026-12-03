@@ -371,9 +371,11 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 					return nil, err
 				}
 				return referee.MCPPromptMessages(referee.MCPPayload{
-					UserInput:  ot.input,
-					Call:       referee.MCPCall{Server: en.Server, Tool: en.Tool, Arguments: string(canon)},
-					PriorCalls: prior,
+					UserInput:             ot.input,
+					EarlierInputs:         ot.earlierInputs(),
+					EarlierInputsMaxBytes: e.refereeEarlierInputsMaxBytes(),
+					Call:                  referee.MCPCall{Server: en.Server, Tool: en.Tool, Arguments: string(canon)},
+					PriorCalls:            prior,
 				}), nil
 			}, e.recordRefereeDecision)
 		if err != nil {
