@@ -625,7 +625,7 @@ func TestDaemonLocalStopDuringATurnKillsItsInstance(t *testing.T) {
 	b.Fake = sandbox.NewFake(sandbox.Required(false), hold, hold, sandbox.FakeScript{Runtime: time.Hour, IgnoreTerm: true})
 	h := startLocal(t, srv, deps, localCallRoster(5, ""), map[string][]fake.Step{
 		"author": {callStep(toolCall("c1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(), {Kind: fake.StepKindHang}},
-	})
+	}, enginetest.ClockStart(time.Date(2099, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	submitPreset(t, h, "mcpsolo")
 	deadline := time.Now().Add(10 * time.Second)
 	for srv.Count("tools/call") == 0 || len(b.Starts()) != listings+1 {

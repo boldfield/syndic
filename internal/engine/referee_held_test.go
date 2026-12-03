@@ -485,13 +485,13 @@ func TestRefereeHeldCapacityCountsHoldRecoveredThroughGroup(t *testing.T) {
 			first := startHeld(t, heldSetup{reviewerPool: "p1", pools: twoSlots + "\n[pools.p1]\nconcurrency = 1\n", scripts: map[string][]fake.Step{
 				"author":   {enginetest.Reply(authorText)},
 				"reviewer": {{Kind: fake.StepKindHang}},
-			}})
+			}, opts: []enginetest.Option{enginetest.ClockStart(farFuture)}})
 			review := submitReview(t, first.Harness, "s0")
 			waitCount(t, first.Harness, wire.EventKindAttemptBegun, 2)
 			reviewer := attemptsOf(first.Harness, review, "reviewer")[0]
 
 			want := []heldCall{callAllowed, callTimedOut, callHeld}
-			hh := startHeld(t, heldSetup{pools: twoSlots, prev: first.Harness, scripts: map[string][]fake.Step{"author": stepScript(k, want)}})
+			hh := startHeld(t, heldSetup{pools: twoSlots, prev: first.Harness, opts: []enginetest.Option{enginetest.ClockStart(farFuture)}, scripts: map[string][]fake.Step{"author": stepScript(k, want)}})
 			holds := poolHolds(t, hh.Harness, "default")
 			if len(holds) != 1 || holds[0].AttemptID != reviewer {
 				t.Fatalf("pool default shows holds %+v, want the reviewer's recovered hold", holds)
