@@ -1,0 +1,227 @@
+package tui
+
+import (
+	"encoding/json"
+	"sort"
+
+	"github.com/boldfield/syndic/internal/wire"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
+)
+
+// chatTurnCache keeps the rows of each ended turn with the values they were built from, so
+// that a message that changed one turn rebuilds that turn and not the conversation. A nil
+// cache builds every turn.
+type chatTurnCache struct {
+	turns  map[string]keptTurn
+	sized  [2]int // lines and rows of the last result, to size the next
+	builds int    // tests only: how many turns were built, not reused
+}
+
+// keptTurn is the rows a turn was drawn as, and the values they were drawn from.
+type keptTurn struct {
+	key   turnKey
+	lines []string
+	rows  []FollowRow
+}
+
+// bodyKey is a ref's body as the chat reads it: the text, the first line of the error, and
+// whether the fetch completed. The text is kept as the cache holds it, so equal bodies
+// compare by their storage first.
+type bodyKey struct {
+	data  string
+	err   string
+	hasEr bool
+	ready bool
+}
+
+func bodyKeyOf(cc *ContentCache, ref string) bodyKey {
+	if cc == nil {
+		return bodyKey{}
+	}
+	item := cc.Get(ref)
+	k := bodyKey{data: item.Data, ready: item.Ready}
+	if item.Err != nil {
+		k.hasEr, k.err = true, firstLine(item.Err.Error())
+	}
+	return k
+}
+
+// turnKey is every value the rows of one ended turn are built from. The records (the turn,
+// its attempts, its verdicts, the preset it ran under, the open blocks, the budget notice
+// when it names the turn) are held as their JSON encoding, which is exact for the fields
+// they have.
+type turnKey struct {
+	records string
+	input   string // what the user typed, when this process submitted the turn
+	typed   bool
+	inBody  bodyKey // the body behind the turn's input ref, when nothing was typed
+	ansBody bodyKey // the body behind the turn's answer ref, when it has one
+	width   int
+	plain   bool
+	raw     bool
+	drafts  bool
+	cand    string
+	reason  string
+	review  int
+	hasRev  bool
+	profile termenv.Profile // the colours styles render with, which are process-wide
+	dark    bool
+
+	trimmed, selected bool
+	missed            string
+	missedAt          string
+	hasMissed         bool
+	hasMissedAt       bool
+}
+
+// endedTurn reports whether the rows of a turn in this state read no clock: only the
+// progress line of a turn that has not ended does (see answerItems).
+func endedTurn(state string) bool {
+	switch state {
+	case "approved", "solo_complete", "incomplete", "overridden", "cancelled":
+		return true
+	}
+	return false
+}
+
+// attemptKey is what the chat reads of an attempt.
+type attemptKey struct {
+	ID, Participant, Phase, Status string
+	Epoch                          int64
+}
+
+// verdictKey is what the chat reads of a verdict.
+type verdictKey struct {
+	ID, Attempt, Class string
+	ResultIDs          []string
+}
+
+// turnRecords gathers, for every turn, the attempts, the verdicts and the tool results the
+// chat reads of it, so that finding them for each turn does not scan them all again.
+type turnRecords struct {
+	attempts map[string][]attemptKey
+	verdicts map[string][]verdictKey
+	tools    map[string]turnToolResults
+}
+
+func gatherTurnRecords(s State) turnRecords {
+	r := turnRecords{attempts: map[string][]attemptKey{}, verdicts: map[string][]verdictKey{}, tools: map[string]turnToolResults{}}
+	for id, ai := range s.Attempts {
+		r.attempts[ai.TurnID] = append(r.attempts[ai.TurnID], attemptKey{id, ai.Participant, ai.Phase, ai.Status, ai.Epoch})
+	}
+	for id, v := range s.Verdicts {
+		turn := s.Attempts[v.AttemptID].TurnID
+		r.verdicts[turn] = append(r.verdicts[turn], verdictKey{id, v.AttemptID, v.Class, v.ResultIDs})
+	}
+	for _, c := range s.ToolCalls {
+		if c.Status != "" {
+			t := r.tools[c.TurnID]
+			t.Count++
+			t.Bytes += c.ByteLen
+			r.tools[c.TurnID] = t
+		}
+	}
+	for _, l := range r.attempts {
+		sort.Slice(l, func(i, j int) bool { return l[i].ID < l[j].ID })
+	}
+	for _, l := range r.verdicts {
+		sort.Slice(l, func(i, j int) bool { return l[i].ID < l[j].ID })
+	}
+	return r
+}
+
+// chatTurnKey is the values the rows of the turn are built from, or false when they cannot be
+// compared and the turn's rows are not to be kept.
+func chatTurnKey(s State, in chatInput, rec turnRecords, id string, trimmed bool, ai answerInput) (turnKey, bool) {
+	ti := s.Turns[id]
+	if !endedTurn(ti.State) {
+		return turnKey{}, false
+	}
+	var preset *wire.DeliberatePreset
+	if dp, ok := deliberatePresetOf(s, ti); ok {
+		preset = &dp
+	}
+	var notice *BudgetNotice
+	if ai.budgetNotice != nil && ai.budgetNotice.TurnID == id {
+		notice = ai.budgetNotice
+	}
+	tools := rec.tools[id]
+	tools.Seen = ti.SubmitSeq > 0
+	records, err := json.Marshal([]any{ti, rec.attempts[id], rec.verdicts[id], preset, ai.openBlocks, notice, tools})
+	if err != nil {
+		return turnKey{}, false
+	}
+	k := turnKey{
+		records: string(records),
+		width:   in.width,
+		plain:   ai.plainMode,
+		raw:     ai.rawMode,
+		drafts:  ai.drafts,
+		cand:    ai.candidateID,
+		reason:  ai.overrideReason,
+		trimmed: trimmed,
+		profile: lipgloss.ColorProfile(),
+		dark:    lipgloss.HasDarkBackground(),
+	}
+	if ai.reviewCount != nil {
+		k.hasRev, k.review = true, *ai.reviewCount
+	}
+	k.selected = id == in.selectedDrawerTurnID
+	if text, ok := in.inputs[id]; ok {
+		k.input, k.typed = text, true
+	} else if ti.InputRef != "" {
+		k.inBody = bodyKeyOf(in.content, ti.InputRef)
+	}
+	if refs := answerRefs(s, id, ai); len(refs) > 0 {
+		k.ansBody = bodyKeyOf(ai.content, refs[0])
+	}
+	k.missed, k.hasMissed = in.missedTerminalEvents[id]
+	k.missedAt, k.hasMissedAt = in.missedTerminalTimes[id]
+	return k, true
+}
+
+// rows is chatRows, reusing the rows of the turns whose values did not change.
+func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn int, starts []int) {
+	ids := chatTurns(s)
+	trimmed := trimmedTurns(s, ids)
+	var rec turnRecords
+	if c != nil {
+		rec = gatherTurnRecords(s)
+	}
+	var kept map[string]keptTurn
+	if c != nil {
+		kept = make(map[string]keptTurn, len(ids))
+	}
+	if c != nil && c.sized[0] > 0 {
+		lines, rows = make([]string, 0, c.sized[0]), make([]FollowRow, 0, c.sized[1])
+	}
+	for _, id := range ids {
+		lastTurn = len(lines)
+		starts = append(starts, lastTurn)
+		var tl []string
+		var tr []FollowRow
+		if c == nil {
+			tl, tr = turnRows(s, in, id, trimmed[id], in.answer(id))
+		} else {
+			ai := in.answer(id)
+			key, ok := chatTurnKey(s, in, rec, id, trimmed[id], ai)
+			if old, found := c.turns[id]; ok && found && old.key == key {
+				tl, tr = old.lines, old.rows
+			} else {
+				c.builds++
+				tl, tr = turnRows(s, in, id, trimmed[id], ai)
+			}
+			if ok {
+				kept[id] = keptTurn{key, tl, tr}
+			}
+		}
+		lines = append(lines, tl...)
+		rows = append(rows, tr...)
+	}
+	if c != nil {
+		c.sized = [2]int{len(lines), len(rows)}
+		c.turns = kept // the turns that left the scope are dropped with it
+	}
+	return lines, rows, lastTurn, starts
+}

@@ -85,6 +85,7 @@ type App struct {
 	chatKept             chatKeptRows                          // the rows of the last layout, valid while chatLaidOut holds
 	chatKeptValid        bool                                  // the last message only scrolled the chat, so chatKept is still the rows it draws
 	chatScrolled         bool                                  // the message being handled moved the chat and nothing else
+	chatTurnRows         chatTurnCache                         // the rows of each ended turn, for the messages that changed other turns
 	noChatReuse          bool                                  // tests only: lay the chat out again for every message
 	chatRowsCalls        int                                   // tests only: how many times chatRows ran
 	candidateIDByTurn    map[string]string
@@ -1853,7 +1854,11 @@ func (a *App) layoutChat() chatLayout {
 		lines, rows, starts = a.chatKept.lines, a.chatKept.rows, a.chatKept.starts
 	default:
 		a.chatRowsCalls++
-		lines, rows, _, starts = chatRows(a.state, a.chatIn())
+		if a.noChatReuse {
+			lines, rows, _, starts = chatRows(a.state, a.chatIn())
+		} else {
+			lines, rows, _, starts = a.chatTurnRows.rows(a.state, a.chatIn())
+		}
 		a.chatKept = chatKeptRows{lines, rows, starts}
 	}
 	var first, count int
