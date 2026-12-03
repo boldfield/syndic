@@ -117,7 +117,8 @@ func PromptBytes(msgs []transport.Message, tools []transport.Tool) int {
 //     adapter sends it, an array of {"type", "name", "description",
 //     "parameters", "strict"}; zero with no definitions.
 //
-// Any other dialect is counted as Chat Completions.
+// Any other dialect is counted as Chat Completions; configuration validation
+// admits only the two dialects, so none reaches here.
 func PromptBytesFor(dialect string, msgs []transport.Message, tools []transport.Tool) int {
 	sum := toolsBytes(dialect, tools)
 	for _, msg := range msgs {

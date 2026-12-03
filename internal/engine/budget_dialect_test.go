@@ -5,6 +5,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/manifest"
 	"github.com/boldfield/syndic/internal/transport"
 )
 
@@ -80,5 +81,37 @@ func TestResponsesAdmissionBoundary(t *testing.T) {
 	}
 	if at(pb, n+2*len(tools)) {
 		t.Fatal("responses count admitted a request the chat count's boundary would")
+	}
+}
+
+// budgetConstants takes the dialect from the profile it is given, which for a
+// referee is the profile of the endpoint it runs on, whatever the dialect of
+// the caller's endpoint.
+func TestBudgetConstantsTakeDialectFromProfile(t *testing.T) {
+	zero := 0
+	zeroF := 0.0
+	one := 1.0
+	ctx := 1000
+	eff := config.Effective{}
+	eff.Budgets.MessageOverheadTokens = &zero
+	eff.Budgets.RequestOverheadTokens = &zero
+	eff.Budgets.ContextMargin = &zeroF
+	mp := manifest.Participant{ContextBound: &ctx, BytesPerToken: &one}
+	msgs := []transport.Message{{Role: "user", Content: "hello"}}
+	tools := dialectTools(3)
+
+	for _, dialect := range []string{config.DialectChatCompletionsV1, config.DialectResponsesV1} {
+		ep := config.EndpointProfile{Dialect: dialect, TokensPerByteMax: &one}
+		pb, missing := budgetConstants(eff, "x", mp, ep)
+		if missing != "" {
+			t.Fatalf("%s: lacks %s", dialect, missing)
+		}
+		if pb.dialect != dialect {
+			t.Fatalf("dialect %q, want %q", pb.dialect, dialect)
+		}
+		want := budget.PromptBytesFor(dialect, msgs, tools)
+		if got := pb.admission(msgs, tools); got != want {
+			t.Fatalf("%s admission %d, want %d", dialect, got, want)
+		}
 	}
 }
