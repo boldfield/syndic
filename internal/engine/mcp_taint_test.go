@@ -39,6 +39,8 @@ func mcpTaintRoster(settings string) string {
 // command, and the presets granting its tool.
 func mcpTaintRosterAs(name, command, settings string) string {
 	presets := mcpCallRoster[strings.Index(mcpCallRoster, "[presets.mcpsolo]"):]
+	// The engine's own error texts are over a limit of 100 and would be replaced.
+	presets = strings.Replace(presets, "max_result_bytes = 100\n", "max_result_bytes = 1000\n", 1)
 	return `
 [mcp.` + name + `]
 transport = "stdio"

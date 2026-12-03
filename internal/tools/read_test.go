@@ -222,27 +222,27 @@ func TestReadFileDotDotInsideNameIsAllowed(t *testing.T) {
 }
 
 func TestReadFileOversizeIsSizeErrorNotTruncation(t *testing.T) {
-	f := newReadFixture(t, map[string]string{"big.txt": "0123456789", "ok.txt": "0123"}, 8)
+	f := newReadFixture(t, map[string]string{"big.txt": strings.Repeat("0123456789", 30), "ok.txt": "0123"}, 200)
 	res, tc := f.read(map[string]any{"path": "big.txt"})
-	if res.ErrorCode != ErrCodeTooLarge || !strings.Contains(string(res.Content), "10 bytes") || strings.Contains(string(res.Content), "0123456789") {
+	if res.ErrorCode != ErrCodeTooLarge || !strings.Contains(string(res.Content), "300 bytes") || strings.Contains(string(res.Content), "0123456789") {
 		t.Fatalf("got %q (%s)", res.Content, res.ErrorCode)
 	}
 	f.journaled(res, tc)
 
 	// The model may then ask for a range.
-	res, tc = f.read(map[string]any{"path": "big.txt", "offset": 2, "limit": 8})
-	if res.ErrorCode != "" || string(res.Content) != "23456789" {
+	res, tc = f.read(map[string]any{"path": "big.txt", "offset": 2, "limit": 200})
+	if res.ErrorCode != "" || len(res.Content) != 200 {
 		t.Fatalf("range: got %q (%s)", res.Content, res.ErrorCode)
 	}
 	f.journaled(res, tc)
 
 	// An explicit range is a range even when its limit equals the cap or is
 	// larger than the file; a range over the cap is an error, not a cut.
-	res, _ = f.read(map[string]any{"path": "ok.txt", "limit": 8})
+	res, _ = f.read(map[string]any{"path": "ok.txt", "limit": 200})
 	if string(res.Content) != "0123" {
 		t.Fatalf("got %q (%s)", res.Content, res.ErrorCode)
 	}
-	res, _ = f.read(map[string]any{"path": "big.txt", "limit": 9})
+	res, _ = f.read(map[string]any{"path": "big.txt", "limit": 201})
 	if res.ErrorCode != ErrCodeTooLarge {
 		t.Fatalf("over-cap range: got %q (%s)", res.Content, res.ErrorCode)
 	}

@@ -207,24 +207,24 @@ func TestMCPSchemaRefusalTakesACallAndNoMCPCall(t *testing.T) {
 // force when it finishes, and one call's limit does not change another's
 // running at the same time in another participant's loop. The first
 // reviewer's call is waiting on the server when the configured limit drops
-// from 100 to 50; the second reviewer's step begins after that, and its call
-// is sent while the first is still waiting. Each reply is 80 bytes: the first
-// is within the 100 it was given, the second over its 50.
+// from 1000 to 500; the second reviewer's step begins after that, and its call
+// is sent while the first is still waiting. Each reply is 800 bytes: the first
+// is within the 1000 it was given, the second over its 500.
 func TestMCPCallKeepsItsOwnLimitWhileAnotherRuns(t *testing.T) {
-	roster := twoReviewers(strings.Replace(mcpCallRoster, "timeout_s = 1", "timeout_s = 60", 1)) + "reviewer_tools = [\"mcp:docs\"]\n\n[pools.default]\nconcurrency = 2\n"
+	roster := twoReviewers(strings.Replace(strings.Replace(mcpCallRoster, "timeout_s = 1", "timeout_s = 60", 1), "max_result_bytes = 100\n", "max_result_bytes = 1000\n", 1)) + "reviewer_tools = [\"mcp:docs\"]\n\n[pools.default]\nconcurrency = 2\n"
 	changed := make(chan struct{})
 	secondSent := make(chan struct{})
 	var h *enginetest.Harness
 	reply := func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
 		switch req.Participant {
 		case "reviewer":
-			h.Engine.SetMaxResultBytes(50)
+			h.Engine.SetMaxResultBytes(500)
 			close(changed)
 			waitOrFail(t, secondSent, "the second reviewer's call")
 		case "reviewer2":
 			close(secondSent)
 		}
-		return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: strings.Repeat("r", 80)}}
+		return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: strings.Repeat("r", 800)}}
 	}
 	gated := toolStepWith(call("r2", "mcp_0_alpha", `{"q":"two"}`))
 	gated.Build = func(transport.CompleteRequest) string {
@@ -250,7 +250,7 @@ func TestMCPCallKeepsItsOwnLimitWhileAnotherRuns(t *testing.T) {
 	for who, want := range map[string]struct {
 		code  string
 		limit int64
-	}{"reviewer": {"", 100}, "reviewer2": {"mcp_result_too_large", 50}} {
+	}{"reviewer": {"", 1000}, "reviewer2": {"mcp_result_too_large", 500}} {
 		calls, err := h.Store.ToolCallsByTurn(submitted.TurnID, who)
 		if err != nil {
 			t.Fatal(err)

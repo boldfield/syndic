@@ -361,6 +361,7 @@ func (t *WebSearchTools) finish(callID string, lim CallLimit, content []byte, er
 	if err != nil {
 		return Result{}, err
 	}
+	res, status = FitStatus(lim, res, status, "")
 	if jerr := t.j.Tx(func(tx *journal.Tx) error {
 		_, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members())
 		return e

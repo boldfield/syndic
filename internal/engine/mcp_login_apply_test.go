@@ -379,7 +379,7 @@ func TestTurnCallWithALoginFailure(t *testing.T) {
 		e := newLoginEnv(t)
 		e.s.Set(func(c *authtest.Config) { c.MissingScope = "docs.read" })
 		logins, refreshes := e.logins(), e.refreshes()
-		h, _, _, calls := mcpSolo(t, mcpCallHarness{listed: e.listed(t), reply: e.call(t)}, `mcp_0_alpha|{"q":"a"}`)
+		h, _, _, calls := mcpSolo(t, mcpCallHarness{wide: true, listed: e.listed(t), reply: e.call(t)}, `mcp_0_alpha|{"q":"a"}`)
 		wantCodes(t, calls, "mcp_missing_scope")
 		if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, `"docs.read"`) {
 			t.Fatalf("tool error %q does not name the scope", got)
@@ -393,7 +393,7 @@ func TestTurnCallWithALoginFailure(t *testing.T) {
 		e.expire()
 		e.s.Set(func(c *authtest.Config) { c.RejectRefresh = true })
 		logins := e.logins()
-		h, _, _, calls := mcpSolo(t, mcpCallHarness{listed: e.listed(t), reply: e.call(t)}, `mcp_0_alpha|{"q":"a"}`)
+		h, _, _, calls := mcpSolo(t, mcpCallHarness{wide: true, listed: e.listed(t), reply: e.call(t)}, `mcp_0_alpha|{"q":"a"}`)
 		wantCodes(t, calls, "mcp_login_unusable")
 		if got := mcpResultText(t, h, calls[0]); !strings.Contains(got, "login cannot be used") {
 			t.Fatalf("tool error %q", got)

@@ -113,6 +113,8 @@ func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.
 	if res.ErrorCode != "" {
 		status = journal.ToolCallError
 	}
+	// A web result is read no further than one byte past the limit.
+	res, status = tools.FitStatus(lim, res, status, fmt.Sprintf("more than %d bytes", lim.Effective()))
 	content := res.Content
 	if content == nil {
 		content = []byte{}
