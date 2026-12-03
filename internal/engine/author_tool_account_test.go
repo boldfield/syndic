@@ -190,9 +190,8 @@ func TestAuthorAccountBuiltAtFirstRequestWithCallsSpent(t *testing.T) {
 }
 
 // bash offered at the round's first request and withdrawn, with its reason,
-// when the gate closes before a later request of the round. The request
-// carrying unstage_effect is not part of this; the partition and the dispatch
-// hold.
+// when the gate closes before a later request of the round; the partition and
+// the dispatch hold.
 func TestAuthorAccountWithdrawsBashWhenTheGateCloses(t *testing.T) {
 	var h *enginetest.Harness
 	step := toolStepWith(call("c1", tools.NameReadFile, `{"path":"a.txt"}`))
@@ -243,8 +242,8 @@ func TestAuthorAccountWithholdsBashOnAClosedGate(t *testing.T) {
 	}
 }
 
-// An MCP tool is withheld by its listing; one whose local gate closes mid-turn
-// stays offered and its refused call is in the author's evidence.
+// An MCP tool whose local gate closes mid-turn stays offered and its refused
+// call is in the author's evidence.
 func TestAuthorAccountMCPToolStaysOfferedWhenTheGateCloses(t *testing.T) {
 	var h *enginetest.Harness
 	step := toolStepWith(call("c0", "mcp_0_alpha", `{"q":"a"}`))

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,6 +113,7 @@ type probe struct {
 type waiter struct {
 	cond func(*App) (string, bool)
 	done chan string
+	last atomic.Value
 }
 
 type waitMsg struct{ w *waiter }
@@ -131,6 +133,7 @@ func (p *probe) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v, ok := w.cond(p.app); ok {
 			w.done <- v
 		} else {
+			w.last.Store(p.app.View())
 			kept = append(kept, w)
 		}
 	}
@@ -158,7 +161,7 @@ func (r *rig) until(t *testing.T, what string, cond func(*App) (string, bool)) s
 	case v := <-w.done:
 		return v
 	case <-time.After(15 * time.Second):
-		t.Fatalf("timed out waiting for %s", what)
+		t.Fatalf("timed out waiting for %s; last view:\n%v", what, w.last.Load())
 		return ""
 	}
 }
