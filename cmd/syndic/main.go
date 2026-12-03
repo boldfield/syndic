@@ -51,6 +51,13 @@ func main() {
 		}
 		exitCode := cmdConversations(convCmd, args)
 		os.Exit(exitCode)
+	case "run":
+		runCmd := flag.NewFlagSet("run", flag.ContinueOnError)
+		runCmd.Usage = func() {
+			fmt.Fprintf(os.Stderr, "usage: syndic run [options] <prompt>...\n       syndic run [options] -    (the prompt is read from standard input)\n")
+			runCmd.PrintDefaults()
+		}
+		os.Exit(cmdRun(runCmd, args))
 	case "mcp":
 		os.Exit(cmdMCP(args))
 	default:
@@ -67,7 +74,7 @@ func routeArgs(args []string) (subcommand string, rest []string, ok bool) {
 		return "tui", nil, true
 	}
 	switch first := args[0]; {
-	case first == "tui" || first == "probe" || first == "conversations" || first == "mcp":
+	case first == "tui" || first == "probe" || first == "conversations" || first == "run" || first == "mcp":
 		return first, args[1:], true
 	case strings.HasPrefix(first, "-"):
 		return "tui", args, true

@@ -229,7 +229,7 @@ func TestApplyRefusals(t *testing.T) {
 }
 
 func TestApplyRefusedBusyWhileTurnOpen(t *testing.T) {
-	h := enginetest.New(t, toolRoster("5"), applyScripts(approveStep(), fake.Step{Kind: fake.StepKindHang}))
+	h := enginetest.New(t, toolRoster("5"), applyScripts(approveStep(), fake.Step{Kind: fake.StepKindHang}), enginetest.ClockStart(farFuture))
 	dir := workspaceDir(t)
 	first, err := h.Engine.Submit(toolReq("s1", "readreview", dir))
 	if err != nil {
@@ -249,6 +249,13 @@ func TestApplyRefusedBusyWhileTurnOpen(t *testing.T) {
 	_, err = h.Engine.Discard(second.TurnID)
 	_ = wantRefusalDetail(t, err, wire.ErrorCodeBusy, "turn")
 	fileAbsent(t, dir, "n1.txt")
+	row, err := h.Store.GetTurn(second.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.TerminalState != "" {
+		t.Fatalf("second turn ended %q %q, want it still open", row.TerminalState, row.TerminalReason)
+	}
 }
 
 func TestBusyWhileApplyRuns(t *testing.T) {
