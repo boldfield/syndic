@@ -352,3 +352,23 @@ required_reviewers = []
 		}
 	})
 }
+
+func TestRunPatchSpecialCharacterPaths(t *testing.T) {
+	staged := map[string]string{"weird\nname.txt": "one\n", "tab\t\"q\" \\.txt": "two\n"}
+	h, socket := stageRun(t, []string{"weird\nname.txt", "tab\t\"q\" \\.txt"}, staged, runApprove())
+	patch := filepath.Join(t.TempDir(), "out.patch")
+
+	r := runWith(t, socket, runOptions{preset: "stage", workspace: writeWorkspace(t, nil), patch: patch, args: []string{"q"}}, "")
+	if r.code != 0 {
+		t.Fatalf("status %d; stderr:\n%s", r.code, r.stderr)
+	}
+	got, err := os.ReadFile(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), `diff --git "a/weird\nname.txt" "b/weird\nname.txt"`) {
+		t.Fatalf("path not quoted:\n%s", got)
+	}
+	noApplyOrDiscard(t, h)
+	gitApplies(t, patch, nil, staged)
+}

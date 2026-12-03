@@ -100,13 +100,13 @@ func filePatch(path string, create bool, old, new string) string {
 		return ""
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "diff --git a/%s b/%s\n", path, path)
-	from := "a/" + path
+	fmt.Fprintf(&sb, "diff --git %s %s\n", patchName("a/"+path), patchName("b/"+path))
+	from := patchName("a/" + path)
 	if create {
 		sb.WriteString("new file mode 100644\n")
 		from = "/dev/null"
 	}
-	lines := patchDiff(from, "b/"+path, old, new)
+	lines := patchDiff(from, patchName("b/"+path), old, new)
 	if len(lines) <= 2 {
 		// An empty created file has no hunk, and git writes no file lines for it.
 		return sb.String()
@@ -115,6 +115,35 @@ func filePatch(path string, create bool, old, new string) string {
 		sb.WriteString(l)
 		sb.WriteByte('\n')
 	}
+	return sb.String()
+}
+
+// patchName writes a patch pathname the way git does: bare unless it holds a
+// quote, a backslash or a control character, then in double quotes with C
+// escapes and octal for the other control bytes.
+func patchName(name string) string {
+	if !strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f || r == '"' || r == '\\' }) {
+		return name
+	}
+	var sb strings.Builder
+	sb.WriteByte('"')
+	for i := 0; i < len(name); i++ {
+		switch c := name[i]; {
+		case c == '"' || c == '\\':
+			sb.WriteByte('\\')
+			sb.WriteByte(c)
+		case c >= 0x20 && c != 0x7f:
+			sb.WriteByte(c)
+		default:
+			if c >= 7 && c <= 13 {
+				sb.WriteByte('\\')
+				sb.WriteByte("abtnvfr"[c-7])
+			} else {
+				fmt.Fprintf(&sb, "\\%03o", c)
+			}
+		}
+	}
+	sb.WriteByte('"')
 	return sb.String()
 }
 
