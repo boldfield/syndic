@@ -224,10 +224,10 @@ func (e *Engine) mcpScrub(b []byte) []byte {
 
 // mcpToolError journals a tool error against the accepted call and returns
 // what the model receives. msg is scrubbed first: a reason may quote a reply.
-func (e *Engine) mcpToolError(call journal.ToolCall, code string, format string, args ...any) (tools.Result, error) {
+func (e *Engine) mcpToolError(call journal.ToolCall, lim tools.CallLimit, code string, format string, args ...any) (tools.Result, error) {
 	msg := e.mcpScrub([]byte(fmt.Sprintf(format, args...)))
 	if err := e.store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.RecordToolResult(call.ID, journal.ToolCallError, msg, code)
+		_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallError, msg, code, lim.Members())
 		return err
 	}); err != nil {
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
@@ -312,7 +312,7 @@ func (e *Engine) mcpDeterministicChecks(t *openTurn, caller string, en mcp.Entry
 // mcpCallEffect is the effect of a call by caller to the read tool en. It
 // journals its own outcomes against the accepted call, as the other tools do.
 func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, _ tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
 			if err := recheck(); err != nil {
@@ -323,15 +323,15 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 		// Step 1: the deterministic checks, in the design's order.
 		chk, refusal := e.mcpDeterministicChecks(t, caller, en, args)
 		if refusal != nil {
-			return e.mcpToolError(call, refusal.code, "%s", refusal.msg)
+			return e.mcpToolError(call, lim, refusal.code, "%s", refusal.msg)
 		}
 		offered, cfg, canon := chk.offered, chk.cfg, chk.canon
 
 		if e.mcp.Call == nil {
-			return e.mcpToolError(call, mcpErrNoTransport, "no transport reaches server %s", en.Server)
+			return e.mcpToolError(call, lim, mcpErrNoTransport, "no transport reaches server %s", en.Server)
 		}
 		if offered.identity == "" {
-			return e.mcpToolError(call, mcpErrNoIdentity, "server %s has no recorded identity for this turn", en.Server)
+			return e.mcpToolError(call, lim, mcpErrNoIdentity, "server %s has no recorded identity for this turn", en.Server)
 		}
 		req := MCPCallRequest{
 			Server: en.Server, Config: cfg, Tool: en.Tool, Args: canon,
@@ -352,14 +352,14 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 		// accepted the server as a destination for file content and both are
 		// skipped. Preflight runs after them.
 		if v := e.mcpPresendCheck(t, cfg, canon); !v.Allowed {
-			return e.mcpToolError(call, mcpErrRefused, "the call was refused by the %s check: %s", v.Rule, v.Reason)
+			return e.mcpToolError(call, lim, mcpErrRefused, "the call was refused by the %s check: %s", v.Rule, v.Reason)
 		}
 		if reason, closed := e.mcpLocalGate(cfg); closed {
-			return e.mcpToolError(call, mcpErrNotSent, "the call was not sent: %s:%s", execOffGateClosed, reason)
+			return e.mcpToolError(call, lim, mcpErrNotSent, "the call was not sent: %s:%s", execOffGateClosed, reason)
 		}
 		if e.mcp.Preflight != nil {
 			if err := e.mcp.Preflight(ctx, req); err != nil {
-				return e.mcpToolError(call, mcpErrRefused, "the call was refused: %v", err)
+				return e.mcpToolError(call, lim, mcpErrRefused, "the call was refused: %v", err)
 			}
 		}
 
@@ -378,21 +378,28 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 					PriorCalls:            prior,
 				}), nil
 			}, e.recordRefereeDecision)
-		if err != nil {
-			if errors.Is(err, errToolAbandoned) {
-				return tools.Result{}, err
-			}
-			if errors.Is(err, errRefereeUnavailable) {
-				return e.mcpToolError(call, mcpErrRefereeDenied, "the call was not sent: no referee decides it")
-			}
+		switch {
+		case errors.Is(err, errToolAbandoned):
+			return tools.Result{}, err
+		case err != nil && !errors.Is(err, errRefereeUnavailable):
 			return tools.Result{}, fmt.Errorf("referee decision: %w", err)
+		}
+		if err != nil || !out.allow {
+			// The decision was a wait: a call whose step ended meanwhile is
+			// abandoned, not refused, whatever the referee answered.
+			if rerr := recheck(); rerr != nil {
+				return tools.Result{}, rerr
+			}
+		}
+		if err != nil {
+			return e.mcpToolError(call, lim, mcpErrRefereeDenied, "the call was not sent: no referee decides it")
 		}
 		if !out.allow {
 			cause := out.cause
 			if cause == "" {
 				cause = journal.RefereeCauseAnswer
 			}
-			return e.mcpToolError(call, mcpErrRefereeDenied, "the referee did not allow the call (%s) and it was not sent", cause)
+			return e.mcpToolError(call, lim, mcpErrRefereeDenied, "the referee did not allow the call (%s) and it was not sent", cause)
 		}
 
 		// Step 4: the re-check, the journal record, then the one send.
@@ -447,7 +454,7 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 		e.noteMCPContainment(en.Server, reply)
 		timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		scancel()
-		return e.mcpFinish(t, ctx, call, en.Server, rec.ID, reply, timedOut, recheck)
+		return e.mcpFinish(t, ctx, call, lim, en.Server, rec.ID, reply, timedOut, recheck)
 	}
 }
 
@@ -588,7 +595,7 @@ func mcpLoginFailure(err error) (code, msg string, ok bool) {
 // journaled whatever the step's state, since the call was sent; the result
 // reaches the model only if the step is still live. Nothing here sends
 // anything.
-func (e *Engine) mcpFinish(t *openTurn, ctx context.Context, call journal.ToolCall, server, mcpCallID string, reply mcp.CallReply, timedOut bool, recheck func() error) (tools.Result, error) {
+func (e *Engine) mcpFinish(t *openTurn, ctx context.Context, call journal.ToolCall, lim tools.CallLimit, server, mcpCallID string, reply mcp.CallReply, timedOut bool, recheck func() error) (tools.Result, error) {
 	// A result of a file-holding server enters the canary set as it is
 	// recorded, before any later pre-send check and whatever becomes of its
 	// delivery.
@@ -599,10 +606,7 @@ func (e *Engine) mcpFinish(t *openTurn, ctx context.Context, call journal.ToolCa
 	if ctx.Err() != nil {
 		return e.mcpAbandon(t, mcpCallID)
 	}
-	limit := e.maxResultBytes()
-	if limit <= 0 {
-		limit = tools.DefaultMaxResultBytes
-	}
+	limit := lim.Effective()
 	if reply.Kind == mcp.CallResult || reply.Kind == mcp.CallServerError {
 		reply.Rendered.Text = string(e.mcpScrub([]byte(reply.Rendered.Text)))
 	}
@@ -629,7 +633,7 @@ func (e *Engine) mcpFinish(t *openTurn, ctx context.Context, call journal.ToolCa
 		status = journal.ToolCallError
 	}
 	if err := e.store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.RecordToolResult(call.ID, status, out.content, out.code)
+		_, err := tx.RecordToolResultWith(call.ID, status, out.content, out.code, lim.Members())
 		return err
 	}); err != nil {
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)

@@ -149,10 +149,17 @@ func renderInput(in textarea.Model, refusal string, width, rows int) string {
 
 // renderPanel wraps the lines of a panel to the width, so nothing a command
 // shows is cut off at the edge.
-func renderPanel(lines []string, width int) string {
+//
+// A line flagged in own is one of the TUI's own rows, already laid out for the
+// width: it is drawn as it is.
+func renderPanel(lines []string, own []bool, width int) string {
 	wrap := lipgloss.NewStyle().Width(max(width, 1))
 	out := make([]string, 0, len(lines))
-	for _, l := range lines {
+	for i, l := range lines {
+		if i < len(own) && own[i] {
+			out = append(out, l)
+			continue
+		}
 		// Panels and prompts carry record and workspace values; every line is
 		// one safe line, so a line feed in a value cannot open an unindented row.
 		// Escaping is idempotent on its own output.

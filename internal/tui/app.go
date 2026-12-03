@@ -114,7 +114,8 @@ type App struct {
 	cChosen     string                    // the entry the user chose on the changes tab, by entryKey; "" while by default
 	expanded    map[string]bool           // the changes tab's expanded entries, by change set, for the life of the process
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
-	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
+	baseSeq     map[string]int            // the newest base check begun for each turn
+	baseDone    map[string]int            // the begin order of the check whose result each turn shows
 	recSync     map[string]recordSync     // the record reads of each turn: only the one begun last counts
 	readSeq     int                       // the sequence of the last record read begun
 	commandsOut map[string]int            // apply and discard sent and not completed, by turn and change set
@@ -1657,6 +1658,10 @@ func (a *App) onTurn(msg turnMsg) (tea.Model, tea.Cmd) {
 		if a.cl != nil {
 			cmds = append(cmds, evidenceCmd(a.ctx, a.gen, a.cl, msg.id))
 		}
+	}
+	// The change set of an entry on show settled: its base is checked again,
+	// whichever turn is on screen.
+	if a.settled(msg.id) && (a.entryExpanded(msg.id) || a.applyForm != nil && a.applyForm.turn == msg.id) {
 		cmds = append(cmds, a.checkBase(msg.id))
 	}
 	return a, tea.Batch(cmds...)
@@ -1675,13 +1680,18 @@ func (a *App) onEvidence(msg evidenceMsg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-// onBaseCheck stores a finished base check, unless the change set has moved on.
+// onBaseCheck stores a finished base check unless the change set has moved on
+// or a check begun after it has already finished: the last finished result
+// stands until a check begun later replaces it.
 func (a *App) onBaseCheck(msg baseCheckMsg) (tea.Model, tea.Cmd) {
-	if cs := a.state.Turns[msg.turn].ChangeSet; cs != nil && cs.ID == msg.check.changeSet && msg.seq == a.baseSeq[msg.turn] {
+	if cs := a.state.Turns[msg.turn].ChangeSet; cs != nil && cs.ID == msg.check.changeSet && msg.seq > a.baseDone[msg.turn] {
 		checks := copyMap(a.baseChecks)
 		bc := msg.check
 		checks[msg.turn] = &bc
 		a.baseChecks = checks
+		done := copyMap(a.baseDone)
+		done[msg.turn] = msg.seq
+		a.baseDone = done
 	}
 	return a, nil
 }
@@ -1760,7 +1770,13 @@ func (a *App) bodyHeight() int { return a.layout().Body }
 func (a *App) inputRows() int { return a.layout().Input }
 
 // panelLines is the panel as shown, wrapped to the width.
-func (a *App) panelLines() []string { return strings.Split(renderPanel(a.panel, a.width), "\n") }
+func (a *App) panelLines() []string {
+	var own []bool
+	if f := a.applyForm; f != nil && len(f.own) == len(a.panel) {
+		own = f.own
+	}
+	return strings.Split(renderPanel(a.panel, own, a.width), "\n")
+}
 
 // maxPanelRow is the last first-line that still fills the body.
 func (a *App) maxPanelRow() int { return max(len(a.panelLines())-a.bodyHeight(), 0) }
@@ -1837,9 +1853,20 @@ func (a *App) tabCount() tab { return tab(len(a.tabNames())) }
 // changesTurn is the turn the changes tab is about: the one the other tabs show.
 func (a *App) changesTurn() string { return answerTurn(a.state) }
 
-// commandTurn is the turn /apply and /discard name: for now the one the
-// changes tab is about.
-func (a *App) commandTurn() string { return a.changesTurn() }
+// commandTurn is the turn /apply and /discard name: the selected entry's while
+// the changes tab is active, the turn on screen on any other tab. Naming the
+// selected entry chooses it.
+func (a *App) commandTurn() string {
+	if a.tab != tabChanges {
+		return a.changesTurn()
+	}
+	turn := a.selectedEntry()
+	if turn == "" {
+		return a.changesTurn()
+	}
+	a.cChosen = entryKey(turn, a.state.Turns[turn])
+	return turn
+}
 
 // changesAvailable reports whether the changes tab has an entry to list.
 func (a *App) changesAvailable() bool { return len(a.changeEntries()) > 0 }
@@ -1969,10 +1996,12 @@ func (a *App) fetchEvidenceContent() tea.Cmd {
 	return tea.Batch(fetchRefs(a.ctx, a.cl, a.content, refs)...)
 }
 
-// checkBase starts a base check of the turn's change set, unless one runs.
+// checkBase begins a base check of the turn's change set while its state takes
+// an apply; an applied or discarded one is not checked. Checks are ordered by
+// when they began.
 func (a *App) checkBase(turnID string) tea.Cmd {
 	cs := a.state.Turns[turnID].ChangeSet
-	if cs == nil {
+	if cs == nil || !applicable(cs.State) {
 		return nil
 	}
 	workspace := a.workDir

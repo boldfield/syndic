@@ -145,9 +145,12 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 		}
 		return nil
 	}
+	// The engine's own answers: the tool was not entered, so they carry
+	// entered false and neither of the other two members.
+	notEntered := false
 	answer := func(call journal.ToolCall, status string, content []byte, code string) error {
 		if err := store.Tx(func(tx *journal.Tx) error {
-			_, err := tx.RecordToolResult(call.ID, status, content, code)
+			_, err := tx.RecordToolResultWith(call.ID, status, content, code, journal.ToolResultMembers{Entered: &notEntered})
 			return err
 		}); err != nil {
 			return fmt.Errorf("journal result of call %s: %w", call.ID, err)
