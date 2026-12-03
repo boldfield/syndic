@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"slices"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -760,6 +761,8 @@ func (r *Roster) Validate() error {
 		}
 	}
 
+	errs = append(errs, r.validateReasoningEfforts()...)
+
 	// Validate tools configuration
 	if r.Tools != nil {
 		if r.Tools.MaxFetchesPerTurn != nil && *r.Tools.MaxFetchesPerTurn < 1 {
@@ -1154,4 +1157,40 @@ func validateSearchHost(host string) error {
 		return fmt.Errorf("%q must be a hostname without scheme or credentials", host)
 	}
 	return validateAllowedHostPattern(host)
+}
+
+// validateReasoningEfforts refuses a roster in which the contributions to the
+// effort of a responses_v1 endpoint and model differ.
+func (r *Roster) validateReasoningEfforts() []error {
+	var errs []error
+	contributions := r.effortContributions()
+	keys := make([][2]string, 0, len(contributions))
+	for k := range contributions {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	for _, k := range keys {
+		c := contributions[k]
+		differ := false
+		for _, x := range c[1:] {
+			if x.effort != c[0].effort {
+				differ = true
+			}
+		}
+		if !differ {
+			continue
+		}
+		parts := make([]string, len(c))
+		for i, x := range c {
+			parts[i] = fmt.Sprintf("%s: %s", x.who, x.effort)
+		}
+		errs = append(errs, fmt.Errorf("endpoint %q model %q has differing reasoning efforts: %s",
+			k[0], k[1], strings.Join(parts, ", ")))
+	}
+	return errs
 }

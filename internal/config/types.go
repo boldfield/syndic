@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"sort"
 	"time"
 )
 
@@ -133,6 +134,11 @@ type EndpointProfile struct {
 	BadGateway        string               `toml:"bad_gateway"`      // "uncertain" (default) or "server_fault"
 
 	RefereeReasoningEffort string `toml:"referee_reasoning_effort"` // responses_v1 only; see ReasoningEfforts
+
+	// ResolvedReasoningEfforts is the resolved effort of each model named for
+	// this endpoint, filled by Roster.ApplyDefaults. TOML cannot set it; read it
+	// through ReasoningEffort.
+	ResolvedReasoningEfforts map[string]string `toml:"-"`
 }
 
 // The two dialect names a profile may take.
@@ -171,6 +177,94 @@ func (p Participant) EffectiveReasoningEffort(ep EndpointProfile) string {
 // that execute on this endpoint.
 func (e EndpointProfile) EffectiveRefereeReasoningEffort() string {
 	return EffectiveReasoningEffort(e.Dialect, e.RefereeReasoningEffort)
+}
+
+// ReasoningEffort is the resolved effort of model on this endpoint: the value
+// the loader recorded, or DefaultReasoningEffort for a model it holds none for
+// under responses_v1; empty under the other dialect. A profile built in code
+// without the loader holds none, so it answers DefaultReasoningEffort for every
+// model under responses_v1.
+func (e EndpointProfile) ReasoningEffort(model string) string {
+	if e.Dialect != DialectResponsesV1 {
+		return ""
+	}
+	if v, ok := e.ResolvedReasoningEfforts[model]; ok {
+		return v
+	}
+	return DefaultReasoningEffort
+}
+
+// RefereeExecutionEndpoint is the endpoint a profile's referee executes on:
+// its referee_endpoint when set, the profile itself otherwise.
+func (e EndpointProfile) RefereeExecutionEndpoint() string {
+	if e.RefereeEndpoint != "" {
+		return e.RefereeEndpoint
+	}
+	return e.Name
+}
+
+// effortContribution is one roster entry's say in the effort of a pair.
+type effortContribution struct {
+	who    string // `participant "id"` or `referee of endpoint "name"`
+	effort string
+}
+
+// effortContributions groups, by endpoint and model, the contributions to the
+// effort of every pair of a responses_v1 endpoint and a model, sorted by who.
+func (r *Roster) effortContributions() map[[2]string][]effortContribution {
+	dialects := make(map[string]string, len(r.Endpoints))
+	byName := make(map[string]EndpointProfile, len(r.Endpoints))
+	for _, ep := range r.Endpoints {
+		if _, dup := byName[ep.Name]; !dup {
+			dialects[ep.Name] = ep.Dialect
+			byName[ep.Name] = ep
+		}
+	}
+	out := map[[2]string][]effortContribution{}
+	for _, p := range r.Participants {
+		if dialects[p.Endpoint] != DialectResponsesV1 {
+			continue
+		}
+		k := [2]string{p.Endpoint, p.Model}
+		out[k] = append(out[k], effortContribution{fmt.Sprintf("participant %q", p.ID), p.EffectiveReasoningEffort(byName[p.Endpoint])})
+	}
+	for _, ep := range r.Endpoints {
+		if ep.RefereeModel == "" {
+			continue
+		}
+		run := ep.RefereeExecutionEndpoint()
+		exec, ok := byName[run]
+		if !ok || exec.Dialect != DialectResponsesV1 {
+			continue
+		}
+		k := [2]string{run, ep.RefereeModel}
+		out[k] = append(out[k], effortContribution{fmt.Sprintf("referee of endpoint %q", ep.Name), exec.EffectiveRefereeReasoningEffort()})
+	}
+	for _, c := range out {
+		sort.SliceStable(c, func(i, j int) bool { return c[i].who < c[j].who })
+	}
+	return out
+}
+
+// ReasoningEffort is the resolved effort of a pair of endpoint and model:
+// the one effort the roster's contributions agree on, DefaultReasoningEffort
+// for a responses_v1 pair the roster names no participant and no referee for,
+// empty for an endpoint of the other dialect or one that does not exist. For a
+// roster Validate refuses, the first contribution by name stands.
+func (r *Roster) ReasoningEffort(endpoint, model string) string {
+	for _, ep := range r.Endpoints {
+		if ep.Name != endpoint {
+			continue
+		}
+		if ep.Dialect != DialectResponsesV1 {
+			return ""
+		}
+		if c := r.effortContributions()[[2]string{endpoint, model}]; len(c) > 0 {
+			return c[0].effort
+		}
+		return DefaultReasoningEffort
+	}
+	return ""
 }
 
 // BadGatewayServerFault is the bad_gateway value that classes a 502 as a
@@ -527,6 +621,7 @@ const DefaultMaxReviewerCalls = 10
 
 // ApplyDefaults fills every absent value in Deadlines, Budgets and Engine with defaults.
 func (r *Roster) ApplyDefaults() {
+	r.resolveReasoningEfforts()
 	// Deadlines defaults
 	if r.Deadlines.Attempt == nil {
 		d := 300 * time.Second
@@ -945,5 +1040,27 @@ func (r *EnvFileResolver) Resolve(ref SecretRef) (string, error) {
 		return resolveFile(r.fileDir, ref.Name)
 	default:
 		return "", fmt.Errorf("unknown secret source: %s", ref.Source)
+	}
+}
+
+// resolveReasoningEfforts fills each endpoint's ResolvedReasoningEfforts with
+// the resolved effort of every model the roster names for it.
+func (r *Roster) resolveReasoningEfforts() {
+	contributions := r.effortContributions()
+	for i := range r.Endpoints {
+		ep := &r.Endpoints[i]
+		ep.ResolvedReasoningEfforts = nil
+		if ep.Dialect != DialectResponsesV1 {
+			continue
+		}
+		ep.ResolvedReasoningEfforts = map[string]string{}
+		for _, m := range ep.Models {
+			ep.ResolvedReasoningEfforts[m] = DefaultReasoningEffort
+		}
+		for k, c := range contributions {
+			if k[0] == ep.Name {
+				ep.ResolvedReasoningEfforts[k[1]] = c[0].effort
+			}
+		}
 	}
 }
