@@ -27,12 +27,12 @@ const binarySniff = 8000
 // search over the same scope sees the same tree; protected paths, symbolic
 // links and other non-regular entries are left out. The result is one
 // "path:line:text" line per match.
-func (t *ReadTools) SearchFiles(callID string, raw json.RawMessage) (Result, error) {
-	content, err := t.searchFiles(raw)
-	return t.finish(callID, content, err)
+func (t *ReadTools) SearchFiles(callID string, lim CallLimit, raw json.RawMessage) (Result, error) {
+	content, err := t.searchFiles(lim, raw)
+	return t.finish(callID, lim, content, err)
 }
 
-func (t *ReadTools) searchFiles(raw json.RawMessage) ([]byte, error) {
+func (t *ReadTools) searchFiles(lim CallLimit, raw json.RawMessage) ([]byte, error) {
 	var args searchFilesArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -54,15 +54,15 @@ func (t *ReadTools) searchFiles(raw json.RawMessage) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &search{t: t, re: re, staging: staging}
+	s := &search{t: t, limit: lim.Effective(), re: re, staging: staging}
 	if err := s.walk(scope, true); err != nil {
 		return nil, err
 	}
 	if s.out.Len() == 0 {
 		return []byte("no matches"), nil
 	}
-	if s.out.Len() > t.maxResultBytes {
-		return nil, toolErrorf(ErrCodeTooLarge, "the matches are %d bytes, over the result limit of %d bytes; narrow the pattern or the path", s.out.Len(), t.maxResultBytes)
+	if s.out.Len() > lim.Effective() {
+		return nil, toolErrorf(ErrCodeTooLarge, "the matches are %d bytes, over the result limit of %d bytes; narrow the pattern or the path", s.out.Len(), lim.Effective())
 	}
 	return s.out.Bytes(), nil
 }
@@ -72,6 +72,7 @@ func (t *ReadTools) searchFiles(raw json.RawMessage) ([]byte, error) {
 // the end so that its observations do not depend on the pattern.
 type search struct {
 	t       *ReadTools
+	limit   int
 	re      *regexp.Regexp
 	staging map[string]string
 	out     bytes.Buffer
@@ -113,7 +114,7 @@ func (s *search) match(path string, content []byte) {
 	if bytes.IndexByte(content[:min(len(content), binarySniff)], 0) >= 0 {
 		return
 	}
-	if s.out.Len() > s.t.maxResultBytes {
+	if s.out.Len() > s.limit {
 		return
 	}
 	if len(content) == 0 {

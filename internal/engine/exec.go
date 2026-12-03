@@ -148,7 +148,7 @@ func (e *Engine) journalToolError(callID, code, format string, args ...any) (too
 // bashEffect is the effect of bash for the attempt's step of caller. The hook
 // stands in for a wait inside the effect, as for the file tools.
 func (e *Engine) bashEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, raw json.RawMessage, recheck func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, _ tools.CallLimit, raw json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
 			if err := recheck(); err != nil {

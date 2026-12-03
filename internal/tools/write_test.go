@@ -53,7 +53,7 @@ func (f *writeFixture) nextAttempt() {
 		f.t.Fatal(err)
 	}
 	f.calls = 0
-	f.tools = NewReadTools(f.j, f.tools.fs, f.turn, f.att, 0)
+	f.tools = NewReadTools(f.j, f.tools.fs, f.turn, f.att)
 	f.w = &WriteTools{r: f.tools}
 }
 

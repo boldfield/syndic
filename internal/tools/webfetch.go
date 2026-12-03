@@ -34,17 +34,13 @@ type WebFetcher interface {
 
 // WebFetchTools implements the GET fetch tool.
 type WebFetchTools struct {
-	fetcher        WebFetcher
-	maxResultBytes int
+	fetcher WebFetcher
 }
 
-// NewWebFetchTools returns the fetch tool. maxResultBytes <= 0 selects
-// DefaultMaxResultBytes.
-func NewWebFetchTools(f WebFetcher, maxResultBytes int) *WebFetchTools {
-	if maxResultBytes <= 0 {
-		maxResultBytes = DefaultMaxResultBytes
-	}
-	return &WebFetchTools{fetcher: f, maxResultBytes: maxResultBytes}
+// NewWebFetchTools returns the fetch tool. The result limit is passed with each
+// call to Fetch.
+func NewWebFetchTools(f WebFetcher) *WebFetchTools {
+	return &WebFetchTools{fetcher: f}
 }
 
 func fetchError(code, format string, a ...any) Result {
@@ -55,7 +51,8 @@ func fetchError(code, format string, a ...any) Result {
 // fetcher as a new URL, so every check repeats; after three followed hops the
 // next redirect is refused. A redirect to another host is returned as data and
 // never followed. A result over the size limit is an error stating the limit.
-func (t *WebFetchTools) Fetch(ctx context.Context, rawURL string) (Result, error) {
+func (t *WebFetchTools) Fetch(ctx context.Context, lim CallLimit, rawURL string) (Result, error) {
+	limitBytes := lim.Effective()
 	cur := rawURL
 	for hop := 0; ; hop++ {
 		curURL, err := url.Parse(cur)
@@ -90,8 +87,8 @@ func (t *WebFetchTools) Fetch(ctx context.Context, rawURL string) (Result, error
 			nextHost, _ := canonicalHost(next)
 			if curHost != nextHost {
 				msg := "redirect to a different host (not followed): " + next.String()
-				if len(msg) > t.maxResultBytes {
-					return fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", t.maxResultBytes), nil
+				if len(msg) > limitBytes {
+					return fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", limitBytes), nil
 				}
 				return Result{Content: []byte(msg)}, nil
 			}
@@ -101,20 +98,20 @@ func (t *WebFetchTools) Fetch(ctx context.Context, rawURL string) (Result, error
 			cur = next.String()
 			continue
 		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, int64(t.maxResultBytes)+1))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limitBytes)+1))
 		_ = resp.Body.Close()
 		if err != nil {
 			return fetchError(ErrCodeFetch, "reading the response failed"), nil
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body = []byte(fmt.Sprintf("HTTP status %d\n%s", resp.StatusCode, body))
-			if len(body) > t.maxResultBytes {
-				return fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", t.maxResultBytes), nil
+			if len(body) > limitBytes {
+				return fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", limitBytes), nil
 			}
 			return Result{Content: body, ErrorCode: ErrCodeHTTPStatus}, nil
 		}
-		if len(body) > t.maxResultBytes {
-			return fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", t.maxResultBytes), nil
+		if len(body) > limitBytes {
+			return fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", limitBytes), nil
 		}
 		return Result{Content: body}, nil
 	}

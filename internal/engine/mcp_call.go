@@ -312,7 +312,7 @@ func (e *Engine) mcpDeterministicChecks(t *openTurn, caller string, en mcp.Entry
 // mcpCallEffect is the effect of a call by caller to the read tool en. It
 // journals its own outcomes against the accepted call, as the other tools do.
 func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, _ tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
 			if err := recheck(); err != nil {

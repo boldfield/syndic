@@ -22,6 +22,7 @@ type readFixture struct {
 	turn  string
 	att   string
 	tools *ReadTools
+	lim   CallLimit
 	calls int
 }
 
@@ -57,7 +58,8 @@ func newReadFixture(t *testing.T, files map[string]string, limit int) *readFixtu
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	f.tools = NewReadTools(f.j, c, f.turn, f.att, limit)
+	f.tools = NewReadTools(f.j, c, f.turn, f.att)
+	f.lim = CallLimit{Bytes: limit}
 	return f
 }
 
@@ -74,7 +76,7 @@ func (f *readFixture) write(name, body string) {
 
 // call accepts a call of tool with args and runs it through exec, returning
 // its result and the journaled call.
-func (f *readFixture) call(tool string, args any, exec func(string, json.RawMessage) (Result, error)) (Result, journal.ToolCall) {
+func (f *readFixture) call(tool string, args any, exec func(string, CallLimit, json.RawMessage) (Result, error)) (Result, journal.ToolCall) {
 	f.t.Helper()
 	raw, err := json.Marshal(args)
 	if err != nil {
@@ -90,7 +92,7 @@ func (f *readFixture) call(tool string, args any, exec func(string, json.RawMess
 		f.t.Fatal(err)
 	}
 	f.calls++
-	res, err := exec(id, raw)
+	res, err := exec(id, f.lim, raw)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -527,5 +529,52 @@ func TestReadRecordsOwnerExecBit(t *testing.T) {
 		if got, err := s.OwnerExec(f.turn, p); err != nil || got != want {
 			t.Errorf("OwnerExec(%s) = %v, %v; want %v, nil", p, got, err, want)
 		}
+	}
+}
+
+// The limit belongs to the call: one ReadTools, with nothing rebuilt between
+// calls, reads a file at one limit and refuses the same read at a smaller one,
+// and each result records the limit it ran under.
+func TestReadToolsUseTheLimitOfEachCall(t *testing.T) {
+	f := newReadFixture(t, map[string]string{"a.txt": strings.Repeat("x\n", 200)}, 0)
+	f.lim = CallLimit{Bytes: 1000}
+	res, tc := f.read(map[string]any{"path": "a.txt"})
+	if res.ErrorCode != "" {
+		t.Fatalf("at 1000: %s %s", res.ErrorCode, res.Content)
+	}
+	checkLimitMembers(t, tc, 1000, journal.LimitSourceConfigured)
+
+	f.lim = CallLimit{Bytes: 100}
+	res, tc = f.read(map[string]any{"path": "a.txt"})
+	if res.ErrorCode != ErrCodeTooLarge {
+		t.Fatalf("at 100: got %q %s, want too_large", res.ErrorCode, res.Content)
+	}
+	checkLimitMembers(t, tc, 100, journal.LimitSourceConfigured)
+
+	f.lim = CallLimit{Bytes: 1000}
+	if res, _ = f.read(map[string]any{"path": "a.txt"}); res.ErrorCode != "" {
+		t.Fatalf("at 1000 again: %s", res.ErrorCode)
+	}
+}
+
+func TestSearchFilesUsesTheLimitOfEachCall(t *testing.T) {
+	f := newReadFixture(t, map[string]string{"a.txt": strings.Repeat("hit\n", 50)}, 0)
+	f.lim = CallLimit{Bytes: 1000}
+	if res, _ := f.search(map[string]any{"pattern": "hit"}); res.ErrorCode != "" {
+		t.Fatalf("at 1000: %s %s", res.ErrorCode, res.Content)
+	}
+	f.lim = CallLimit{Bytes: 100, FromAllowance: true}
+	res, tc := f.search(map[string]any{"pattern": "hit"})
+	if res.ErrorCode != ErrCodeTooLarge {
+		t.Fatalf("at 100: got %q, want too_large", res.ErrorCode)
+	}
+	checkLimitMembers(t, tc, 100, journal.LimitSourceAllowance)
+}
+
+func checkLimitMembers(t *testing.T, tc journal.ToolCall, limit int64, source string) {
+	t.Helper()
+	r := tc.Result
+	if r == nil || r.Entered == nil || !*r.Entered || r.ResultLimit == nil || *r.ResultLimit != limit || r.LimitSource == nil || *r.LimitSource != source {
+		t.Fatalf("result members = %+v, want entered, limit %d, source %s", r, limit, source)
 	}
 }
