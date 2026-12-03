@@ -118,6 +118,25 @@ type ToolResult struct {
 	ErrorCode     string
 	JournalSeq    int64
 	RecordedAt    time.Time
+	// Entered, ResultLimit and LimitSource are nil on a result recorded
+	// without them and on every row written before they existed.
+	Entered     *bool
+	ResultLimit *int64
+	LimitSource *string
+}
+
+// Limit sources a tool result may record.
+const (
+	LimitSourceConfigured = "configured"
+	LimitSourceAllowance  = "allowance"
+)
+
+// ToolResultMembers are the optional members of a tool result's record. A nil
+// member is stored as null and left out of the tool_result event.
+type ToolResultMembers struct {
+	Entered     *bool
+	ResultLimit *int64
+	LimitSource *string
 }
 
 // Observation is one record of the turn's snapshot. ContentSHA256 names the
@@ -427,6 +446,19 @@ func (tx *Tx) ToolStepLive(attemptID string) (live bool, reason string, err erro
 // It emits tool_result in the same transaction. A second result for the same
 // call is refused.
 func (tx *Tx) RecordToolResult(toolCallID, status string, result []byte, errorCode string) (ToolResult, error) {
+	return tx.RecordToolResultWith(toolCallID, status, result, errorCode, ToolResultMembers{})
+}
+
+// RecordToolResultWith is RecordToolResult with the optional members of the
+// result's record: whether the tool was entered, the limit in force and its
+// source. The event carries each member that is not nil.
+func (tx *Tx) RecordToolResultWith(toolCallID, status string, result []byte, errorCode string, m ToolResultMembers) (ToolResult, error) {
+	if m.ResultLimit != nil && *m.ResultLimit <= 0 {
+		return ToolResult{}, fmt.Errorf("result limit must be > 0, got %d", *m.ResultLimit)
+	}
+	if m.LimitSource != nil && *m.LimitSource != LimitSourceConfigured && *m.LimitSource != LimitSourceAllowance {
+		return ToolResult{}, fmt.Errorf("unknown limit source %q", *m.LimitSource)
+	}
 	switch status {
 	case ToolCallExecuted:
 		if errorCode != "" {
@@ -483,9 +515,10 @@ func (tx *Tx) RecordToolResult(toolCallID, status string, result []byte, errorCo
 	}
 	at := nowStamp()
 	if _, err := tx.tx.Exec(`
-		INSERT INTO tool_results (id, tool_call_id, status, result_sha256, result_byte_len, error_code, journal_seq, recorded_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, toolCallID, status, resultSHA, resultLen, code, seq, at); err != nil {
+		INSERT INTO tool_results (id, tool_call_id, status, result_sha256, result_byte_len, error_code, journal_seq, recorded_at,
+			entered, result_limit, limit_source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, toolCallID, status, resultSHA, resultLen, code, seq, at, m.Entered, m.ResultLimit, m.LimitSource); err != nil {
 		return ToolResult{}, fmt.Errorf("insert tool result: %w", err)
 	}
 	payload := map[string]any{"result_id": id, "call_id": toolCallID, "status": status, "journal_seq": seq}
@@ -496,10 +529,20 @@ func (tx *Tx) RecordToolResult(toolCallID, status string, result []byte, errorCo
 	if code != nil {
 		payload["error_code"] = *code
 	}
+	if m.Entered != nil {
+		payload["entered"] = *m.Entered
+	}
+	if m.ResultLimit != nil {
+		payload["result_limit"] = *m.ResultLimit
+	}
+	if m.LimitSource != nil {
+		payload["limit_source"] = *m.LimitSource
+	}
 	if err := tx.emitTools(turnID, "tool_result", payload); err != nil {
 		return ToolResult{}, err
 	}
-	out := ToolResult{ID: id, ToolCallID: toolCallID, Status: status, ErrorCode: errorCode, JournalSeq: seq}
+	out := ToolResult{ID: id, ToolCallID: toolCallID, Status: status, ErrorCode: errorCode, JournalSeq: seq,
+		Entered: m.Entered, ResultLimit: m.ResultLimit, LimitSource: m.LimitSource}
 	out.RecordedAt, _ = parseTime(at)
 	if resultSHA != nil {
 		out.ResultSHA256, out.ResultByteLen = *resultSHA, *resultLen
@@ -510,7 +553,8 @@ func (tx *Tx) RecordToolResult(toolCallID, status string, result []byte, errorCo
 const toolCallSelect = `
 	SELECT c.id, c.attempt_id, c.turn_id, c.participant, c.call_index, c.provider_call_id, c.name, c.class,
 	       c.args_sha256, ac.byte_len, c.recorded_at,
-	       r.id, r.status, r.result_sha256, r.result_byte_len, r.error_code, r.journal_seq, r.recorded_at
+	       r.id, r.status, r.result_sha256, r.result_byte_len, r.error_code, r.journal_seq, r.recorded_at,
+	       r.entered, r.result_limit, r.limit_source
 	FROM tool_calls c
 	JOIN tool_content ac ON ac.sha256 = c.args_sha256
 	LEFT JOIN tool_results r ON r.tool_call_id = c.id
@@ -520,9 +564,12 @@ func scanToolCall(sc interface{ Scan(...any) error }) (ToolCall, error) {
 	var c ToolCall
 	var recordedAt string
 	var rID, rStatus, rSHA, rCode, rAt sql.NullString
-	var rLen, rSeq sql.NullInt64
+	var rLen, rSeq, rLimit sql.NullInt64
+	var rEntered sql.NullBool
+	var rSource sql.NullString
 	if err := sc.Scan(&c.ID, &c.AttemptID, &c.TurnID, &c.Participant, &c.CallIndex, &c.ProviderCallID, &c.Name, &c.Class,
-		&c.ArgsSHA256, &c.ArgsByteLen, &recordedAt, &rID, &rStatus, &rSHA, &rLen, &rCode, &rSeq, &rAt); err != nil {
+		&c.ArgsSHA256, &c.ArgsByteLen, &recordedAt, &rID, &rStatus, &rSHA, &rLen, &rCode, &rSeq, &rAt,
+		&rEntered, &rLimit, &rSource); err != nil {
 		return ToolCall{}, err
 	}
 	var err error
@@ -535,6 +582,15 @@ func scanToolCall(sc interface{ Scan(...any) error }) (ToolCall, error) {
 			ResultSHA256: rSHA.String, ResultByteLen: rLen.Int64, ErrorCode: rCode.String, JournalSeq: rSeq.Int64}
 		if r.RecordedAt, err = parseTime(rAt.String); err != nil {
 			return ToolCall{}, fmt.Errorf("parse result recorded_at: %w", err)
+		}
+		if rEntered.Valid {
+			r.Entered = &rEntered.Bool
+		}
+		if rLimit.Valid {
+			r.ResultLimit = &rLimit.Int64
+		}
+		if rSource.Valid {
+			r.LimitSource = &rSource.String
 		}
 		c.Result = r
 		c.Status = r.Status

@@ -62,11 +62,13 @@ type ExecCallInput struct {
 	ToolCallID        string
 	Command           []byte
 	TimeoutSEffective int
-	Shell             string
-	View              ExecView
-	RefereeDecisionID string
-	SandboxBackend    string
-	PolicyHash        string
+	// MaxOutputBytesEffective is nil when not recorded.
+	MaxOutputBytesEffective *int
+	Shell                   string
+	View                    ExecView
+	RefereeDecisionID       string
+	SandboxBackend          string
+	PolicyHash              string
 }
 
 // ExecResultInput is what a finished command produced. Signal is nil unless
@@ -88,14 +90,16 @@ type ExecCall struct {
 	TurnID            string
 	CommandSHA256     string
 	TimeoutSEffective int
-	Shell             string
-	View              ExecView
-	RefereeDecisionID string
-	SandboxBackend    string
-	PolicyHash        string
-	RecordedAt        time.Time
-	Result            *ExecResult
-	Outcomes          []ExecOutcome
+	// MaxOutputBytesEffective is nil on a row written before it existed.
+	MaxOutputBytesEffective *int
+	Shell                   string
+	View                    ExecView
+	RefereeDecisionID       string
+	SandboxBackend          string
+	PolicyHash              string
+	RecordedAt              time.Time
+	Result                  *ExecResult
+	Outcomes                []ExecOutcome
 }
 
 // ExecResult is the result of a finished command.
@@ -298,6 +302,9 @@ func (tx *Tx) RecordExecCall(in ExecCallInput) (ExecCall, error) {
 	if in.TimeoutSEffective <= 0 {
 		return ExecCall{}, fmt.Errorf("effective timeout must be > 0, got %d", in.TimeoutSEffective)
 	}
+	if in.MaxOutputBytesEffective != nil && *in.MaxOutputBytesEffective <= 0 {
+		return ExecCall{}, fmt.Errorf("effective output bound must be > 0, got %d", *in.MaxOutputBytesEffective)
+	}
 	if in.Shell == "" || in.SandboxBackend == "" || in.PolicyHash == "" {
 		return ExecCall{}, fmt.Errorf("exec call needs a shell, a sandbox backend and a policy hash")
 	}
@@ -323,24 +330,31 @@ func (tx *Tx) RecordExecCall(in ExecCallInput) (ExecCall, error) {
 	at := nowStamp()
 	if _, err := tx.tx.Exec(`
 		INSERT INTO exec_calls (tool_call_id, command_sha256, timeout_s_effective, shell, snapshot_version,
-			overlay_sha256, modes_sha256, referee_decision_id, sandbox_backend, policy_hash, recorded_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			overlay_sha256, modes_sha256, referee_decision_id, sandbox_backend, policy_hash, recorded_at,
+			max_output_bytes_effective)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, in.ToolCallID, cmdSHA, in.TimeoutSEffective, in.Shell, in.View.SnapshotVersion,
-		in.View.OverlaySHA256, in.View.ModesSHA256, in.RefereeDecisionID, in.SandboxBackend, in.PolicyHash, at); err != nil {
+		in.View.OverlaySHA256, in.View.ModesSHA256, in.RefereeDecisionID, in.SandboxBackend, in.PolicyHash, at,
+		in.MaxOutputBytesEffective); err != nil {
 		return ExecCall{}, fmt.Errorf("insert exec call: %w", err)
 	}
-	if err := tx.emitTools(turnID, "exec_call", map[string]any{
+	payload := map[string]any{
 		"call_id": in.ToolCallID, "command_sha256": cmdSHA, "timeout_s_effective": in.TimeoutSEffective,
 		"shell": in.Shell, "snapshot_version": in.View.SnapshotVersion,
 		"overlay_sha256": in.View.OverlaySHA256, "modes_sha256": in.View.ModesSHA256,
 		"decision_id": in.RefereeDecisionID, "sandbox_backend": in.SandboxBackend, "policy_hash": in.PolicyHash,
-	}); err != nil {
+	}
+	if in.MaxOutputBytesEffective != nil {
+		payload["max_output_bytes_effective"] = *in.MaxOutputBytesEffective
+	}
+	if err := tx.emitTools(turnID, "exec_call", payload); err != nil {
 		return ExecCall{}, err
 	}
 	out := ExecCall{
 		ToolCallID: in.ToolCallID, TurnID: turnID, CommandSHA256: cmdSHA, TimeoutSEffective: in.TimeoutSEffective,
 		Shell: in.Shell, View: in.View, RefereeDecisionID: in.RefereeDecisionID,
 		SandboxBackend: in.SandboxBackend, PolicyHash: in.PolicyHash,
+		MaxOutputBytesEffective: in.MaxOutputBytesEffective,
 	}
 	out.RecordedAt, _ = parseTime(at)
 	return out, nil
@@ -541,7 +555,7 @@ func (tx *Tx) CloseExecConnection(connectionID string, bytesUp, bytesDown int64)
 
 const execCallSelect = `
 	SELECT e.tool_call_id, c.turn_id, e.command_sha256, e.timeout_s_effective, e.shell, e.snapshot_version,
-	       e.overlay_sha256, e.modes_sha256, e.referee_decision_id, e.sandbox_backend, e.policy_hash, e.recorded_at,
+	       e.overlay_sha256, e.modes_sha256, e.referee_decision_id, e.sandbox_backend, e.policy_hash, e.recorded_at, e.max_output_bytes_effective,
 	       r.exit_code, r.signal, r.timed_out, r.truncated, r.capture_complete, r.output_sha256,
 	       r.output_bytes_kept, r.output_bytes_total, r.duration_ms, r.recorded_at
 	FROM exec_calls e
@@ -559,16 +573,20 @@ func (tx *Tx) queryExecCalls(where string, args ...any) ([]ExecCall, error) {
 	for rows.Next() {
 		var c ExecCall
 		var recordedAt string
-		var exit, sig, kept, total, dur sql.NullInt64
+		var exit, sig, kept, total, dur, maxOut sql.NullInt64
 		var timedOut, truncated, complete sql.NullBool
 		var outSHA, rAt sql.NullString
 		if err := rows.Scan(&c.ToolCallID, &c.TurnID, &c.CommandSHA256, &c.TimeoutSEffective, &c.Shell, &c.View.SnapshotVersion,
-			&c.View.OverlaySHA256, &c.View.ModesSHA256, &c.RefereeDecisionID, &c.SandboxBackend, &c.PolicyHash, &recordedAt,
+			&c.View.OverlaySHA256, &c.View.ModesSHA256, &c.RefereeDecisionID, &c.SandboxBackend, &c.PolicyHash, &recordedAt, &maxOut,
 			&exit, &sig, &timedOut, &truncated, &complete, &outSHA, &kept, &total, &dur, &rAt); err != nil {
 			return nil, fmt.Errorf("scan exec call: %w", err)
 		}
 		if c.RecordedAt, err = parseTime(recordedAt); err != nil {
 			return nil, fmt.Errorf("parse recorded_at: %w", err)
+		}
+		if maxOut.Valid {
+			v := int(maxOut.Int64)
+			c.MaxOutputBytesEffective = &v
 		}
 		if outSHA.Valid {
 			r := &ExecResult{
