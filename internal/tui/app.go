@@ -1833,8 +1833,9 @@ func (a *App) entryExpanded(turn string) bool {
 }
 
 // setEntryExpanded expands or collapses the turn's entry. Expanding one
-// requests its contents and checks its base; the state is kept per change set
-// across tabs and conversations, and is not persisted.
+// requests its contents, and checks its base while its state takes an apply;
+// the state is kept per change set across tabs and conversations, and is not
+// persisted.
 func (a *App) setEntryExpanded(turn string, on bool) tea.Cmd {
 	ti, ok := a.state.Turns[turn]
 	if !ok {
@@ -1849,11 +1850,15 @@ func (a *App) setEntryExpanded(turn string, on bool) tea.Cmd {
 		return nil
 	}
 	a.expanded[key] = true
-	return tea.Batch(a.fetchEvidenceContent(), a.checkBase(turn), a.touchRecord(turn))
+	var check tea.Cmd
+	if ti.ChangeSet != nil && applicable(ti.ChangeSet.State) {
+		check = a.checkBase(turn)
+	}
+	return tea.Batch(a.fetchEvidenceContent(), check, a.touchRecord(turn))
 }
 
-// clampTab returns to the chat when the active tab is gone: the turn on
-// screen changed to one without a change set.
+// clampTab returns to the chat when the active tab is gone: no turn of the
+// scope has a change set any more.
 func (a *App) clampTab() {
 	if a.tab >= a.tabCount() {
 		a.tab = tabChat

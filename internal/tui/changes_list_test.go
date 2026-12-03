@@ -787,8 +787,7 @@ func runFetches(t *testing.T, a *App, cmd tea.Cmd) {
 	t.Helper()
 	msgs := make(chan tea.Msg, 4096)
 	pending := 0
-	var start func(tea.Cmd)
-	start = func(c tea.Cmd) {
+	start := func(c tea.Cmd) {
 		if c == nil {
 			return
 		}
