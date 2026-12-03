@@ -185,13 +185,13 @@ func WithModelToolCalls(endpoint, model string, v transport.Tri) Option {
 	return func(o *options) { o.modelToolCalls[[2]string{endpoint, model}] = v }
 }
 
-// WithAdapters gives the engine the adapters make returns, with their
+// WithAdapters gives the engine the adapters newAdapter returns, with their
 // version strings, in place of the scripted fakes, and seeds each probe record
-// with the version make returns for its endpoint. The engine asks make for
+// with the version newAdapter returns for its endpoint. The engine asks newAdapter for
 // every participant and for every referee that executes on an endpoint with
 // none. The Adapters entries are still created and are never used.
-func WithAdapters(make func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)) Option {
-	return func(o *options) { o.adapters = make }
+func WithAdapters(newAdapter func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)) Option {
+	return func(o *options) { o.adapters = newAdapter }
 }
 
 // ClockStart sets the fake clock's initial reading. A test that needs a
