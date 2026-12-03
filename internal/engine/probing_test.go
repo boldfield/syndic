@@ -1331,3 +1331,49 @@ func TestStatusReportsRefereeProbeSubjectAndFlags(t *testing.T) {
 		t.Fatalf("status holds the credential: %s", raw)
 	}
 }
+
+// rewriteRoster replaces the roster the env's engine loads.
+func (env *probeEnv) rewriteRoster(rosterTOML string) {
+	env.t.Helper()
+	if err := os.WriteFile(env.rosterPath, []byte(rosterTOML), 0o600); err != nil {
+		env.t.Fatal(err)
+	}
+}
+
+func TestStartupProbeRecordUnderOtherDialectLeavesParticipantUnprobed(t *testing.T) {
+	chat := probeRoster("flat")
+	responses := strings.Replace(chat, `dialect = "chat_completions_v1"`, `dialect = "responses_v1"`, 1)
+	if responses == chat {
+		t.Fatal("roster has no chat_completions_v1 dialect to change")
+	}
+	env := newProbeEnv(t, chat, goodCapability(), "")
+	env.start(nil)
+
+	env.rewriteRoster(responses)
+	env.start(nil)
+
+	for id, spy := range env.spies {
+		if n := len(spy.probed()); n != 2 {
+			t.Fatalf("%s probed %d times after its endpoint changed dialect, want 2", id, n)
+		}
+	}
+}
+
+func TestStartupProbeRecordAtOtherEffortIsNotUsed(t *testing.T) {
+	base := strings.Replace(probeRoster("flat"), `dialect = "chat_completions_v1"`, `dialect = "responses_v1"`, 1)
+	withEffort := func(effort string) string {
+		return strings.Replace(base, `pool = "pa"`, `pool = "pa"`+"\n"+fmt.Sprintf("reasoning_effort = %q", effort), 1)
+	}
+	env := newProbeEnv(t, withEffort("low"), goodCapability(), "")
+	env.start(nil)
+
+	env.rewriteRoster(withEffort("medium"))
+	env.start(nil)
+
+	if n := len(env.spies["author"].probed()); n != 2 {
+		t.Fatalf("author probed %d times after its effort changed, want 2", n)
+	}
+	if n := len(env.spies["reviewer"].probed()); n != 1 {
+		t.Fatalf("reviewer probed %d times though its effort did not change, want 1", n)
+	}
+}

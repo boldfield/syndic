@@ -149,11 +149,14 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 			return nil, "", fmt.Errorf("participant %s: unsupported route: %s", p.ID, p.Route)
 		}
 		resolver := config.NewEnvFileResolver(*secretsDir)
-		var a transport.Adapter = openai.New(ep, resolver)
+		a, adapterVersion, err := openai.ForDialect(ep, resolver)
+		if err != nil {
+			return nil, "", fmt.Errorf("participant %s: %w", p.ID, err)
+		}
 		if adapterHook != nil {
 			a = adapterHook(a)
 		}
-		return a, openai.AdapterVersion, nil
+		return a, adapterVersion, nil
 	}
 
 	// The control socket opens as soon as run_opened is committed, before
