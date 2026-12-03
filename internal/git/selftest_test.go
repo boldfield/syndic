@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -314,5 +315,34 @@ func TestReadReportsAMissingObjectOnlyWhereItIsExpected(t *testing.T) {
 	r, _ = newTestRunner(t, failingStarter{"fatal: bad object 0123\n"}, nil)
 	if o, err := r.Read(context.Background(), Command{Name: "show"}, testTimeout); err != nil || o.ExitCode != 128 {
 		t.Errorf("outside a partial clone: %v, %d", err, o.ExitCode)
+	}
+}
+
+func TestReadRefusesTheWritingFormsOfConfigAndSymbolicRef(t *testing.T) {
+	s := &recordingStarter{}
+	r, _ := newTestRunner(t, s, nil)
+	for _, c := range []Command{
+		{Name: "config", Flags: []string{"--add"}, Operands: []string{"review.probe", "value"}},
+		{Name: "config", Operands: []string{"review.probe", "value"}},
+		{Name: "config", Flags: []string{"--unset"}, Operands: []string{"review.probe"}},
+		{Name: "config", Flags: []string{"--list"}, Operands: []string{"review.probe"}},
+		{Name: "symbolic-ref", Operands: []string{"refs/heads/alias", "refs/heads/main"}},
+		{Name: "symbolic-ref", Flags: []string{"--delete"}, Operands: []string{"refs/heads/alias"}},
+		{Name: "symbolic-ref"},
+	} {
+		if _, err := r.Read(context.Background(), c, testTimeout); !errors.Is(err, ErrArgument) {
+			t.Errorf("%s %v %v: %v, want ErrArgument", c.Name, c.Flags, c.Operands, err)
+		}
+	}
+	if s.calls != 0 {
+		t.Errorf("%d processes started for writing forms", s.calls)
+	}
+	for _, c := range []Command{
+		{Name: "config", Flags: []string{"--list", "--show-origin", "--show-scope", "-z"}},
+		{Name: "symbolic-ref", Flags: []string{"--quiet"}, Operands: []string{"HEAD"}},
+	} {
+		if err := readShape(c); err != nil {
+			t.Errorf("%s: reading form refused: %v", c.Name, err)
+		}
 	}
 }

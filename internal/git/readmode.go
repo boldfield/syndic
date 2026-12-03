@@ -31,6 +31,9 @@ func (r *Runner) Read(ctx context.Context, c Command, timeout time.Duration) (Ou
 	if !readCommands[c.Name] {
 		return Outcome{}, fmt.Errorf("%w: %q is not a read", ErrArgument, c.Name)
 	}
+	if err := readShape(c); err != nil {
+		return Outcome{}, err
+	}
 	o, err := r.Run(ctx, c, timeout)
 	if err != nil || o.TimedOut || o.ExitCode == 0 {
 		return o, err
@@ -39,6 +42,51 @@ func (r *Runner) Read(ctx context.Context, c Command, timeout time.Duration) (Ou
 		return o, &refusal{code: CodeObjectUnavailable, msg: fmt.Sprintf("git %s needs an object this repository does not hold", c.Name)}
 	}
 	return o, nil
+}
+
+// readOnlyFlags are the only flags of the two commands that have a writing form besides their
+// reading one: config reads by listing, symbolic-ref by naming one symbolic ref.
+var readOnlyFlags = map[string]map[string]bool{
+	"config":       {"--list": true, "--show-origin": true, "--show-scope": true, "-z": true},
+	"symbolic-ref": {"--quiet": true, "--short": true},
+}
+
+// readShape refuses the writing forms of the commands that have both: config other than a
+// listing (--add, --unset, a name and a value, and so on), and symbolic-ref with a target or
+// with an option that deletes.
+func readShape(c Command) error {
+	allowed, guarded := readOnlyFlags[c.Name]
+	if !guarded {
+		return nil
+	}
+	for _, f := range c.Flags {
+		if !allowed[f] {
+			return fmt.Errorf("%w: git %s %s is not a read", ErrArgument, c.Name, f)
+		}
+	}
+	if len(c.Options) > 0 || len(c.Parents) > 0 {
+		return fmt.Errorf("%w: git %s with options is not a read", ErrArgument, c.Name)
+	}
+	switch c.Name {
+	case "config":
+		if len(c.Operands) != 0 || len(c.Revisions) != 0 || !containsFlag(c.Flags, "--list") {
+			return fmt.Errorf("%w: git config is a read only as a listing", ErrArgument)
+		}
+	case "symbolic-ref":
+		if len(c.Operands) != 1 || len(c.Revisions) != 0 {
+			return fmt.Errorf("%w: git symbolic-ref is a read only with one name", ErrArgument)
+		}
+	}
+	return nil
+}
+
+func containsFlag(flags []string, f string) bool {
+	for _, x := range flags {
+		if x == f {
+			return true
+		}
+	}
+	return false
 }
 
 // missingObjectMessages are what git says of an object it may not fetch. The first is its own
