@@ -66,6 +66,8 @@ type Captured struct {
 	// operation's file names, or "" when there is none; operatorHome expands "~/" in copied values.
 	attributesPath string
 	operatorHome   string
+	// gitDir and commonDir are the repository's directories, absolute.
+	gitDir, commonDir string
 }
 
 // Capture reads the effective configuration of the repository once, with the file each value came
@@ -113,7 +115,7 @@ func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured,
 	if err != nil {
 		return nil, err
 	}
-	c := &Captured{Entries: entries, hashes: map[string]string{}, operatorHome: r.operatorHome}
+	c := &Captured{Entries: entries, hashes: map[string]string{}, operatorHome: r.operatorHome, gitDir: gitDir, commonDir: commonDir}
 
 	files := map[string]bool{
 		filepath.Join(commonDir, "config"):       true,
@@ -255,14 +257,20 @@ func (c *Captured) CheckResolvedURL(url string, push bool) error {
 
 // Adopt makes every later process of the runner run under the captured configuration: the
 // operation's file replaces the system and user files, and the hashes are compared immediately
-// before each process. Adopt(nil) returns the runner to its plain state.
+// before each process. Configuration the engine refuses (CheckConfiguration) is refused here.
+// Adopt(nil) returns the runner to its plain state.
 func (r *Runner) Adopt(c *Captured) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if c == nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		r.captured, r.operationFile = nil, ""
 		return nil
 	}
+	if err := r.CheckConfiguration(c); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	path := filepath.Join(r.root, "operation-config")
 	if err := os.WriteFile(path, c.OperationFile(), 0o600); err != nil {
 		return err

@@ -338,15 +338,8 @@ func (r *Runner) baseEnvironment() map[string]string {
 		env[k] = v
 	}
 	// Explicit configuration that outranks the repository's own file.
-	overrides := [][2]string{
-		{"core.hooksPath", r.hooks},
-		{"core.fsmonitor", "false"},
-		{"core.askPass", ""},
-		{"gc.auto", "0"},
-		{"maintenance.auto", "false"},
-		{"fetch.writeCommitGraph", "false"},
-		{"log.showSignature", "false"},
-	}
+	// They come from the table of keys (keytable.go).
+	overrides := overrides(r.hooks)
 	env["GIT_CONFIG_COUNT"] = strconv.Itoa(len(overrides))
 	for i, kv := range overrides {
 		env["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = kv[0]
