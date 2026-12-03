@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"testing"
 	"time"
@@ -40,11 +42,16 @@ func effortInput(store *journal.Store, roster *config.Roster) Input {
 
 func writeProbeRecord(t *testing.T, store *journal.Store, profile config.EndpointProfile) {
 	t.Helper()
+	writeProbeRecordFor(t, store, profile, "m1")
+}
+
+func writeProbeRecordFor(t *testing.T, store *journal.Store, profile config.EndpointProfile, model string) {
+	t.Helper()
 	export := evidence.Export{
 		Redacted:                 true,
 		RedactionRule:            "redaction/v1",
 		EndpointName:             profile.Name,
-		Model:                    "m1",
+		Model:                    model,
 		Identity:                 transport.NewUnknownIdentity(),
 		ReportedModel:            "test-model",
 		Streaming:                transport.TriUnknown,
@@ -55,7 +62,7 @@ func writeProbeRecord(t *testing.T, store *journal.Store, profile config.Endpoin
 		SystemRoleHonored:        transport.TriUnknown,
 		EligibleRequiredReviewer: transport.TriUnknown,
 	}
-	pm, err := evidence.NewProbeManifest(export, profile, "m1", "1.0", transport.Calibration{})
+	pm, err := evidence.NewProbeManifest(export, profile, model, "1.0", transport.Calibration{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,5 +186,144 @@ func TestRosterToMap_WritesEffortOnlyWhenSet(t *testing.T) {
 	}
 	if _, ok := plain["endpoints"].([]map[string]interface{})[0]["referee_reasoning_effort"]; ok {
 		t.Error("unset referee_reasoning_effort written")
+	}
+}
+
+// refereeRoster is a roster whose profile "ep1" names a referee that runs on
+// "ep2", with the two dialects given.
+func refereeRoster(dialect1, dialect2 string, resolved2 map[string]string) *config.Roster {
+	return &config.Roster{
+		Participants: []config.Participant{{ID: "p1", Endpoint: "ep1", Model: "m1"}},
+		Endpoints: []config.EndpointProfile{
+			{Name: "ep1", BaseURL: "http://test", Dialect: dialect1, RefereeModel: "ref", RefereeEndpoint: "ep2"},
+			{Name: "ep2", BaseURL: "http://test2", Dialect: dialect2, ResolvedReasoningEfforts: resolved2},
+		},
+		DefaultPreset: "default",
+		Presets:       map[string]config.Preset{"default": {Mode: "solo", Author: "p1"}},
+		Pools:         map[string]config.Pool{},
+	}
+}
+
+func refereeRecordEffort(t *testing.T, built Built) (json.RawMessage, bool) {
+	t.Helper()
+	var doc struct {
+		Referee map[string]map[string]json.RawMessage `json:"referee_probe_records"`
+	}
+	if err := json.Unmarshal(built.JSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := doc.Referee["ep1"]
+	if !ok {
+		t.Fatalf("no referee probe record for ep1 in %s", built.JSON)
+	}
+	v, ok := rec["reasoning_effort"]
+	return v, ok
+}
+
+func TestBuild_RefereeOnResponsesEndpointRecordsResolvedEffort(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+
+	roster := refereeRoster(config.DialectChatCompletionsV1, config.DialectResponsesV1, map[string]string{"ref": "minimal"})
+	writeProbeRecordFor(t, store, roster.Endpoints[1], "ref")
+	built, err := Build(effortInput(store, roster))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := built.Referees["ep1"]
+	if !ref.Usable || ref.ReasoningEffort != "minimal" {
+		t.Fatalf("referee usable=%v effort=%q detail=%q", ref.Usable, ref.ReasoningEffort, ref.Detail)
+	}
+	got, ok := refereeRecordEffort(t, built)
+	if !ok || string(got) != `"minimal"` {
+		t.Errorf("referee reasoning_effort = %s (present %v), want \"minimal\"", got, ok)
+	}
+	// The chat_completions_v1 participant on ep1 carries no entry.
+	if built.Participants["p1"].ReasoningEffort != "" {
+		t.Error("chat participant must have no effort")
+	}
+
+	// Another effort leaves the referee unprobed: no record, no entry.
+	other := refereeRoster(config.DialectChatCompletionsV1, config.DialectResponsesV1, map[string]string{"ref": "high"})
+	built, err = Build(effortInput(store, other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref := built.Referees["ep1"]; ref.Usable || ref.Detail != "fingerprint_mismatch" {
+		t.Errorf("referee at another effort: usable=%v detail=%q", ref.Usable, ref.Detail)
+	}
+	if bytesContain(built.JSON, "referee_probe_records\":{\"ep1\"") {
+		t.Error("unusable referee has a probe record in the manifest")
+	}
+}
+
+func TestBuild_RefereeOnChatEndpointOmitsEffort(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+
+	roster := refereeRoster(config.DialectResponsesV1, config.DialectChatCompletionsV1, nil)
+	writeProbeRecordFor(t, store, roster.Endpoints[1], "ref")
+	built, err := Build(effortInput(store, roster))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !built.Referees["ep1"].Usable {
+		t.Fatalf("referee not usable: %q", built.Referees["ep1"].Detail)
+	}
+	if _, ok := refereeRecordEffort(t, built); ok {
+		t.Error("referee on a chat_completions_v1 endpoint carries reasoning_effort")
+	}
+}
+
+func TestBuild_UnusableParticipantHasNoProbeRecord(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+
+	atLow := effortRoster(config.DialectResponsesV1, "low", map[string]string{"m1": "low"})
+	writeProbeRecord(t, store, atLow.Endpoints[0])
+	atHigh := effortRoster(config.DialectResponsesV1, "high", map[string]string{"m1": "high"})
+	built, err := Build(effortInput(store, atHigh))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		ProbeRecords map[string]json.RawMessage `json:"probe_records"`
+	}
+	if err := json.Unmarshal(built.JSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc.ProbeRecords["p1"]; ok {
+		t.Error("unusable participant has a probe record")
+	}
+}
+
+func bytesContain(b []byte, sub string) bool { return !jsonLacks(string(b), sub) }
+
+// TestBuild_ChatCompletionsManifestBytesPinned holds the digest of the whole
+// manifest of a chat_completions_v1-only roster with a referee, computed
+// before the effort entries existed.
+func TestBuild_ChatCompletionsManifestBytesPinned(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+
+	roster := refereeRoster(config.DialectChatCompletionsV1, config.DialectChatCompletionsV1, nil)
+	writeProbeRecord(t, store, roster.Endpoints[0])
+	writeProbeRecordFor(t, store, roster.Endpoints[1], "ref")
+	built, err := Build(effortInput(store, roster))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(built.JSON)
+	const wantManifestSHA256 = "eee5c1b7b6c85ceb5681496a43b4f393efc4f5ae4d241580770b1d09de37192c"
+	const wantRosterHash = "1491ba6f643d8acec9d3fbf9cd85609974556ef33d069aedaeed8197577b6e11"
+	if got := hex.EncodeToString(sum[:]); got != wantManifestSHA256 {
+		t.Errorf("manifest sha256 = %s, want %s", got, wantManifestSHA256)
+	}
+	if built.RosterHash != wantRosterHash {
+		t.Errorf("roster hash = %s, want %s", built.RosterHash, wantRosterHash)
 	}
 }

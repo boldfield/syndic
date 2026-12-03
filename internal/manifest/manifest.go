@@ -285,7 +285,7 @@ func Build(in Input) (Built, error) {
 		}
 	}
 
-	manifestJSON, rosterHash, rosterFileSHA256, err := buildManifestJSON(in, participants, probeManifests, refereeRecords)
+	manifestJSON, rosterHash, rosterFileSHA256, err := buildManifestJSON(in, participants, probeManifests, refereeRecords, referees)
 	if err != nil {
 		return Built{}, err
 	}
@@ -479,7 +479,7 @@ func marshalWithEffort(pm *evidence.ProbeManifest, effort string) ([]byte, error
 }
 
 // buildManifestJSON builds the canonical manifest JSON with sorted keys.
-func buildManifestJSON(in Input, participants map[string]Participant, probeManifests map[string]*evidence.ProbeManifest, refereeRecords map[string]*evidence.ProbeManifest) (json.RawMessage, string, string, error) {
+func buildManifestJSON(in Input, participants map[string]Participant, probeManifests map[string]*evidence.ProbeManifest, refereeRecords map[string]*evidence.ProbeManifest, referees map[string]Referee) (json.RawMessage, string, string, error) {
 	rosterFileSHA256 := hashBytes(in.RosterFile)
 
 	rosterMap, err := rosterToMap(in.Roster)
@@ -510,18 +510,8 @@ func buildManifestJSON(in Input, participants map[string]Participant, probeManif
 	// The referee's probe record, by the endpoint profile that names it. The
 	// referee model and template hash are in that profile's roster entry.
 	refereeProbeRecords := make(map[string]json.RawMessage)
-	refereeEfforts := make(map[string]string)
-	for _, ep := range in.Roster.Endpoints {
-		if ep.RefereeModel == "" {
-			continue
-		}
-		run := ep.RefereeExecutionEndpoint()
-		if re := findEndpoint(in.Roster, run); re != nil && re.Dialect == config.DialectResponsesV1 {
-			refereeEfforts[ep.Name] = re.ReasoningEffort(ep.RefereeModel)
-		}
-	}
 	for name, probeManifest := range refereeRecords {
-		probeData, err := marshalWithEffort(probeManifest, refereeEfforts[name])
+		probeData, err := marshalWithEffort(probeManifest, referees[name].ReasoningEffort)
 		if err != nil {
 			return nil, "", "", fmt.Errorf("marshal referee probe manifest for %s: %w", name, err)
 		}
