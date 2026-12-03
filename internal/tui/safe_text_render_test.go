@@ -337,8 +337,8 @@ func TestOneLineFieldsEscapeLineFeeds(t *testing.T) {
 
 	reason := "gate: " + inj
 	tr := &wire.TurnReply{State: "incomplete", TerminalReason: &reason, OpenBlocks: []wire.OpenBlock{{ID: inj, Severity: inj, State: "open", Evidence: inj}}}
-	assertNoInjectedRow(t, "why", strings.Split(renderPanel(whyLines("t1", tr, nil, turnToolResults{}), 80), "\n"))
-	assertNoInjectedRow(t, "panel", strings.Split(renderPanel([]string{"detail: " + inj}, 80), "\n"))
+	assertNoInjectedRow(t, "why", strings.Split(renderPanel(whyLines("t1", tr, nil, turnToolResults{}), nil, 80), "\n"))
+	assertNoInjectedRow(t, "panel", strings.Split(renderPanel([]string{"detail: " + inj}, nil, 80), "\n"))
 
 	detail := inj
 	assertNoInjectedRow(t, "refusal", []string{formatRefusal(&wire.Error{Code: "c", Detail: &detail, Pool: &detail})})

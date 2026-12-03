@@ -162,7 +162,7 @@ func (a *App) setTab(t tab) tea.Cmd {
 	a.updateDrawerTurns()
 	if t == tabChanges {
 		turn := a.changesTurn()
-		return tea.Batch(a.ensureTick(), a.checkBase(turn), a.touchRecord(turn))
+		return tea.Batch(a.ensureTick(), a.touchRecord(turn))
 	}
 	return a.ensureTick()
 }

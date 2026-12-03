@@ -720,7 +720,7 @@ func classifyPath(root *os.Root, p wire.ChangeSetPathRecord) string {
 
 // baseCheckLine is the base check's result in one line.
 func baseCheckLine(cs wire.ChangeSetRecord, bc *baseCheck) string {
-	if bc == nil || !bc.done || bc.changeSet != cs.ID || bc.state != cs.State {
+	if bc == nil || !bc.done || bc.changeSet != cs.ID {
 		return "base check: checking the workspace…"
 	}
 	if bc.err != "" {
@@ -1266,6 +1266,7 @@ type applyForm struct {
 	huhForm   *huh.Form // nil in plain mode
 	choice    string    // the Huh selection, Not now until one is made
 	notice    string    // what the last refused choice said, kept on the form
+	own       []bool    // which panel lines are the TUI's own rows, drawn as they are
 }
 
 // changeSetID is the id of the turn's change set, or "" when it has none.
@@ -1385,14 +1386,19 @@ func applyBlock(ti TurnInfo, in changesInput) string {
 	return ""
 }
 
-// applyFormLines renders the form: the candidate and change set identity, the
+// applyFormWithOwn renders the form: the candidate and change set identity, the
 // workspace, the choices, each path with its operation and what happens to it,
 // then the frozen diff of every path.
-func applyFormLines(s State, turnID string, candidateID, workspace string, in changesInput, huhForm bool) []string {
+//
+// It also says which of the lines are the TUI's own
+// rows: the diffs, laid out for the form's width, which the panel draws as
+// they are, without wrapping them again, escaping their styles or removing
+// the spaces at their ends.
+func applyFormWithOwn(s State, turnID string, candidateID, workspace string, in changesInput, huhForm bool) ([]string, []bool) {
 	ti := s.Turns[turnID]
 	cs := ti.ChangeSet
 	if cs == nil && len(ti.Effects) == 0 {
-		return []string{"apply: turn " + turnID + " has no change set"}
+		return []string{"apply: turn " + turnID + " has no change set"}, []bool{false}
 	}
 	cand := "candidate " + orDash(candidateID)
 	if ti.CandidateHash != nil {
@@ -1427,17 +1433,28 @@ func applyFormLines(s State, turnID string, candidateID, workspace string, in ch
 	} else {
 		lines = append(lines, choices)
 	}
+	own := make([]bool, len(lines))
 	if cs != nil {
 		lines = append(lines, "", baseCheckLine(*cs, in.check))
 		for _, p := range cs.Paths {
 			lines = append(lines, safeLine(fmt.Sprintf("  %s (%s): ", p.Path, p.Op))+pathEffect(p, in.check, *cs))
 		}
+		own = make([]bool, len(lines))
 		for _, p := range cs.Paths {
 			lines = append(lines, "", fmt.Sprintf("%s (%s)", p.Path, p.Op))
-			lines = append(lines, pathDiffLines(p, in.content, in)...)
+			own = append(own, false, false)
+			rows := pathDiffLines(p, in.content, in)
+			lines = append(lines, rows...)
+			for range rows {
+				own = append(own, true)
+			}
 		}
 	}
-	return append(lines, effectsFormLines(s, ti, in)...)
+	lines = append(lines, effectsFormLines(s, ti, in)...)
+	for len(own) < len(lines) {
+		own = append(own, false)
+	}
+	return lines, own
 }
 
 // changeResultText is a change set's state and each path's own outcome after
@@ -1533,6 +1550,7 @@ func (a *App) refreshApplyForm() {
 	ti := a.state.Turns[f.turn]
 	if changeSetID(ti) != f.changeSet {
 		a.panel = []string{"The change set this form was opened for is no longer the turn's.", "[n] Not now (esc); run /apply again."}
+		f.own = nil
 		return
 	}
 	// The form is the turn's and change set's it was opened for, whichever turn
@@ -1541,10 +1559,12 @@ func (a *App) refreshApplyForm() {
 		a.closeApplyForm(notAdmittedLine(ti.ChangeSet.ID, ti.ChangeSet.State, false))
 		return
 	}
-	in := changesInput{content: a.content, check: a.baseChecks[f.turn], width: a.width, unsettled: a.changeSetWord(f.turn)}
-	a.panel = applyFormLines(a.state, f.turn, a.candidateIDByTurn[f.turn], a.workspaceDir(), in, f.huhForm != nil)
+	in := changesInput{content: a.content, check: a.baseChecks[f.turn], width: a.width, colour: !a.plainMode(), unsettled: a.changeSetWord(f.turn)}
+	a.panel, f.own = applyFormWithOwn(a.state, f.turn, a.candidateIDByTurn[f.turn], a.workspaceDir(), in, f.huhForm != nil)
 	if f.notice != "" {
-		a.panel = append(wrapSafeRow(f.notice, a.width), a.panel...)
+		notice := wrapSafeRow(f.notice, a.width)
+		a.panel = append(notice, a.panel...)
+		f.own = append(make([]bool, len(notice)), f.own...)
 	}
 }
 
