@@ -88,7 +88,11 @@ func cmdProbe(fs *flag.FlagSet, args []string) int {
 
 	// Create adapter with EnvFileResolver
 	resolver := config.NewEnvFileResolver(secrets)
-	adapter := openai.New(*endpointProfile, resolver)
+	adapter, _, err := openai.ForDialect(*endpointProfile, resolver)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
 
 	// Resolve assumed context length: --context-tokens, then participant context_tokens, else 0
 	assumedContextLen := *contextTokens
@@ -110,7 +114,7 @@ func cmdProbe(fs *flag.FlagSet, args []string) int {
 	}
 
 	// Run probe with per-request timeouts, not an outer deadline
-	record, err := adapter.ProbeWithOptions(context.Background(), *endpointName, *modelName, probeOpts)
+	record, err := adapter.Probe(context.Background(), *endpointName, *modelName, probeOpts)
 
 	// Check for incomplete probe (which still returns a record for diagnosis)
 	isIncompleteProbe := errors.Is(err, transport.ErrIncompleteProbe)

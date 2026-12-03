@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -445,5 +446,65 @@ func TestOneSignalLastEventEngineStopping(t *testing.T) {
 	evs := d.events()
 	if last := evs[len(evs)-1].Kind; last != wire.EventKindEngineStopping {
 		t.Fatalf("last event %q, want engine_stopping", last)
+	}
+}
+
+// TestDaemonBuildsTheAdapterTheDialectNames starts the daemon over a roster of
+// one dialect and records the type of every adapter it builds: a roster with
+// only chat_completions_v1 endpoints builds only the Chat Completions adapter,
+// and a responses_v1 one builds only the Responses adapter.
+func TestDaemonBuildsTheAdapterTheDialectNames(t *testing.T) {
+	for _, tc := range []struct {
+		dialect     string
+		want        string
+		wantVersion string
+	}{
+		{"chat_completions_v1", "*openai.Adapter", "openai-v2"},
+		{"responses_v1", "*openai.ResponsesAdapter", "openai-responses-v1"},
+	} {
+		t.Run(tc.dialect, func(t *testing.T) {
+			var mu sync.Mutex
+			var built, versions []string
+			adapterVersionHook = func(v string) {
+				mu.Lock()
+				versions = append(versions, v)
+				mu.Unlock()
+			}
+			t.Cleanup(func() { adapterVersionHook = nil })
+			adapterHook = func(a transport.Adapter) transport.Adapter {
+				mu.Lock()
+				built = append(built, fmt.Sprintf("%T", a))
+				mu.Unlock()
+				return a
+			}
+			t.Cleanup(func() { adapterHook = nil })
+			cs := newChatServer(t, nil)
+			roster := strings.Replace(daemonRoster(cs.URL, "", false),
+				`dialect = "chat_completions_v1"`, `dialect = "`+tc.dialect+`"`, 1)
+			d := newDaemonDirs(t, roster)
+			d.start()
+			d.sig <- os.Interrupt
+			if code := d.wait(10 * time.Second); code != 0 {
+				t.Fatalf("exit %d: %s", code, d.stderr.String())
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(built) == 0 {
+				t.Fatal("the daemon built no adapter")
+			}
+			for _, got := range built {
+				if got != tc.want {
+					t.Errorf("built %s, want %s", got, tc.want)
+				}
+			}
+			if len(versions) != len(built) {
+				t.Fatalf("%d versions for %d adapters", len(versions), len(built))
+			}
+			for _, got := range versions {
+				if got != tc.wantVersion {
+					t.Errorf("adapter version %q, want %q", got, tc.wantVersion)
+				}
+			}
+		})
 	}
 }
