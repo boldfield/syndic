@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/client"
@@ -137,6 +138,15 @@ func TestH60ServerRequestAnsweredAndDepthBound(t *testing.T) {
 				t.Fatalf("reply = %v", rep.Kind)
 			}
 			answered := kind == "current/http" // stateless: nothing to answer on
+			if !answered {
+				// The client does not wait for the server to take in its
+				// answer, and over stdio the server records it on a reading
+				// goroutine, so it may arrive after the call returns.
+				deadline := time.Now().Add(5 * time.Second)
+				for !hasAnswer(r.srv.Requests()) && time.Now().Before(deadline) {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
 			for _, q := range r.srv.Requests() {
 				if q.Method == "" && q.ID != nil {
 					var m struct {
@@ -156,4 +166,15 @@ func TestH60ServerRequestAnsweredAndDepthBound(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hasAnswer reports whether reqs holds a response, a message with an id and no
+// method.
+func hasAnswer(reqs []mcptest.Request) bool {
+	for _, q := range reqs {
+		if q.Method == "" && q.ID != nil {
+			return true
+		}
+	}
+	return false
 }
