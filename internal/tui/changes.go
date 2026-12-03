@@ -1550,6 +1550,7 @@ func (a *App) refreshApplyForm() {
 	ti := a.state.Turns[f.turn]
 	if changeSetID(ti) != f.changeSet {
 		a.panel = []string{"The change set this form was opened for is no longer the turn's.", "[n] Not now (esc); run /apply again."}
+		f.own = nil
 		return
 	}
 	// The form is the turn's and change set's it was opened for, whichever turn
