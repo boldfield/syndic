@@ -114,7 +114,7 @@ func (f *stepFixture) bumpEpoch(t *testing.T) {
 // effect is an effect that records that it ran and journals content as the
 // executed result, as the tools package's methods do.
 func (f *stepFixture) effect(content string) toolEffect {
-	return func(call journal.ToolCall, _ json.RawMessage, _ func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, _ tools.CallLimit, _ json.RawMessage, _ func() error) (tools.Result, error) {
 		f.ran = append(f.ran, call.ProviderCallID)
 		err := f.store.Tx(func(tx *journal.Tx) error {
 			_, err := tx.RecordToolResult(call.ID, journal.ToolCallExecuted, []byte(content), "")
@@ -279,7 +279,7 @@ func TestToolStepCancelDuringWaitAbandonsRest(t *testing.T) {
 	f.acceptNow(t)
 	waited := false
 	effects := map[string]toolEffect{
-		tools.NameWebFetch: func(c journal.ToolCall, _ json.RawMessage, recheck func() error) (tools.Result, error) {
+		tools.NameWebFetch: func(c journal.ToolCall, _ tools.CallLimit, _ json.RawMessage, recheck func() error) (tools.Result, error) {
 			f.ran = append(f.ran, c.ProviderCallID)
 			f.cancel(t) // the user cancels while the referee is awaited
 			waited = true
@@ -328,8 +328,8 @@ func TestToolStepEpochChangeBeforeEffect(t *testing.T) {
 	f := newStepFixture(t)
 	f.acceptNow(t)
 	effects := f.readEffects()
-	effects[tools.NameReadFile] = func(c journal.ToolCall, a json.RawMessage, r func() error) (tools.Result, error) {
-		res, err := f.effect("file")(c, a, r)
+	effects[tools.NameReadFile] = func(c journal.ToolCall, l tools.CallLimit, a json.RawMessage, r func() error) (tools.Result, error) {
+		res, err := f.effect("file")(c, l, a, r)
 		f.bumpEpoch(t)
 		return res, err
 	}
@@ -480,9 +480,11 @@ func TestToolStepRunsReadTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = fs.Close() })
-	rt := tools.NewReadTools(f.store, fs, f.turn, f.attempt, 0)
-	sync := func(fn func(string, json.RawMessage) (tools.Result, error)) toolEffect {
-		return func(c journal.ToolCall, a json.RawMessage, _ func() error) (tools.Result, error) { return fn(c.ID, a) }
+	rt := tools.NewReadTools(f.store, fs, f.turn, f.attempt)
+	sync := func(fn func(string, tools.CallLimit, json.RawMessage) (tools.Result, error)) toolEffect {
+		return func(c journal.ToolCall, l tools.CallLimit, a json.RawMessage, _ func() error) (tools.Result, error) {
+			return fn(c.ID, l, a)
+		}
 	}
 	out, err := runToolStep(f.store, toolStep{
 		attemptID: f.attempt,

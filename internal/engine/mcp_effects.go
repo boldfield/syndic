@@ -99,7 +99,7 @@ func (e *Engine) mcpStageResult(call journal.ToolCall, msg string) (tools.Result
 
 // mcpStageEffect is the effect of a call by the author to the effect tool en.
 func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, _ tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
 			if err := recheck(); err != nil {
@@ -143,7 +143,7 @@ func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.En
 // mcpUnstageEffect is the effect of unstage_effect: it removes the staged
 // effect with the given id so that it will not run. Ids are not reused.
 func (e *Engine) mcpUnstageEffect(t *openTurn, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, args json.RawMessage, recheck func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, _ tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
 			if err := recheck(); err != nil {

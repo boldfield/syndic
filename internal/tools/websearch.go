@@ -294,18 +294,14 @@ type WebSearcher interface {
 // The result is the provider's response body as received, bounded: a body
 // over the bound is an error stating the bound, as a fetch's is.
 type WebSearchTools struct {
-	j              *journal.Store
-	searcher       WebSearcher
-	maxResultBytes int
+	j        *journal.Store
+	searcher WebSearcher
 }
 
-// NewWebSearchTools returns the search tool over the journal. maxResultBytes
-// <= 0 selects DefaultMaxResultBytes.
-func NewWebSearchTools(j *journal.Store, s WebSearcher, maxResultBytes int) *WebSearchTools {
-	if maxResultBytes <= 0 {
-		maxResultBytes = DefaultMaxResultBytes
-	}
-	return &WebSearchTools{j: j, searcher: s, maxResultBytes: maxResultBytes}
+// NewWebSearchTools returns the search tool over the journal. The result limit
+// is passed with each call to Search.
+func NewWebSearchTools(j *journal.Store, s WebSearcher) *WebSearchTools {
+	return &WebSearchTools{j: j, searcher: s}
 }
 
 type webSearchArgs struct {
@@ -319,13 +315,13 @@ type webSearchArgs struct {
 // abandoned, nothing is journaled here, and its error is returned. A refusal
 // is journaled as an error result naming the rule; an executed call's result
 // is the bounded raw body.
-func (t *WebSearchTools) Search(ctx context.Context, callID string, raw json.RawMessage, recheck func() error) (Result, error) {
+func (t *WebSearchTools) Search(ctx context.Context, callID string, lim CallLimit, raw json.RawMessage, recheck func() error) (Result, error) {
 	var args webSearchArgs
 	if err := decodeArgs(raw, &args); err != nil {
-		return t.finish(callID, nil, err)
+		return t.finish(callID, lim, nil, err)
 	}
 	if strings.TrimSpace(args.Query) == "" {
-		return t.finish(callID, nil, toolErrorf(ErrCodeBadArguments, "query must not be empty"))
+		return t.finish(callID, lim, nil, toolErrorf(ErrCodeBadArguments, "query must not be empty"))
 	}
 	resp, err := t.searcher.Search(ctx, args.Query, recheck)
 	if err != nil {
@@ -337,36 +333,36 @@ func (t *WebSearchTools) Search(ctx context.Context, callID string, raw json.Raw
 		}
 		var r *RefusalError
 		if errors.As(err, &r) {
-			return t.finish(callID, nil, toolErrorf(ErrCodeRefused, "search refused: %s", r.Error()))
+			return t.finish(callID, lim, nil, toolErrorf(ErrCodeRefused, "search refused: %s", r.Error()))
 		}
-		return t.finish(callID, nil, toolErrorf(ErrCodeSearch, "search failed"))
+		return t.finish(callID, lim, nil, toolErrorf(ErrCodeSearch, "search failed"))
 	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(t.maxResultBytes)+1))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(lim.Effective())+1))
 	_ = resp.Body.Close()
 	if err := recheck(); err != nil {
 		return Result{}, err
 	}
 	switch {
 	case readErr != nil:
-		return t.finish(callID, nil, toolErrorf(ErrCodeSearch, "reading the provider's response failed"))
+		return t.finish(callID, lim, nil, toolErrorf(ErrCodeSearch, "reading the provider's response failed"))
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return t.finish(callID, nil, toolErrorf(ErrCodeHTTPStatus, "HTTP status %d from the search provider", resp.StatusCode))
-	case len(body) > t.maxResultBytes:
-		return t.finish(callID, nil, toolErrorf(ErrCodeTooLarge, "result too large: more than %d bytes", t.maxResultBytes))
+		return t.finish(callID, lim, nil, toolErrorf(ErrCodeHTTPStatus, "HTTP status %d from the search provider", resp.StatusCode))
+	case len(body) > lim.Effective():
+		return t.finish(callID, lim, nil, toolErrorf(ErrCodeTooLarge, "result too large: more than %d bytes", lim.Effective()))
 	}
-	return t.finish(callID, body, nil)
+	return t.finish(callID, lim, body, nil)
 }
 
 // finish journals the outcome of the accepted call callID, as the read tools
 // do: a *toolError becomes an error result carrying its text; any other
 // error is a failure of the engine itself, journals nothing and is returned.
-func (t *WebSearchTools) finish(callID string, content []byte, err error) (Result, error) {
+func (t *WebSearchTools) finish(callID string, lim CallLimit, content []byte, err error) (Result, error) {
 	res, status, err := outcome(content, err)
 	if err != nil {
 		return Result{}, err
 	}
 	if jerr := t.j.Tx(func(tx *journal.Tx) error {
-		_, e := tx.RecordToolResult(callID, status, res.Content, res.ErrorCode)
+		_, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members())
 		return e
 	}); jerr != nil {
 		return Result{}, fmt.Errorf("journal result of call %s: %w", callID, jerr)

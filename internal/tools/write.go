@@ -29,8 +29,8 @@ type WriteTools struct {
 
 // NewWriteTools returns the write tools for attemptID of turnID over the
 // confined workspace.
-func NewWriteTools(j *journal.Store, fs *workspace.Confined, turnID, attemptID string, maxResultBytes int) *WriteTools {
-	return &WriteTools{r: NewReadTools(j, fs, turnID, attemptID, maxResultBytes)}
+func NewWriteTools(j *journal.Store, fs *workspace.Confined, turnID, attemptID string) *WriteTools {
+	return &WriteTools{r: NewReadTools(j, fs, turnID, attemptID)}
 }
 
 type writeFileArgs struct {
@@ -40,9 +40,9 @@ type writeFileArgs struct {
 
 // WriteFile executes write_file for the accepted call callID and journals the
 // result text, or the error text.
-func (t *WriteTools) WriteFile(callID string, raw json.RawMessage) (Result, error) {
+func (t *WriteTools) WriteFile(callID string, lim CallLimit, raw json.RawMessage) (Result, error) {
 	content, err := t.writeFile(raw)
-	return t.r.finish(callID, content, err)
+	return t.r.finish(callID, lim, content, err)
 }
 
 // target cleans a model-supplied path to a protected-checked file path.
@@ -144,9 +144,9 @@ type editFileArgs struct {
 
 // EditFile executes edit_file for the accepted call callID and journals the
 // result text, or the error text.
-func (t *WriteTools) EditFile(callID string, raw json.RawMessage) (Result, error) {
+func (t *WriteTools) EditFile(callID string, lim CallLimit, raw json.RawMessage) (Result, error) {
 	content, err := t.editFile(raw)
-	return t.r.finish(callID, content, err)
+	return t.r.finish(callID, lim, content, err)
 }
 
 func (t *WriteTools) editFile(raw json.RawMessage) ([]byte, error) {
@@ -191,9 +191,9 @@ type unstageArgs struct {
 
 // Unstage executes unstage for the accepted call callID and journals the
 // result text, or the error text.
-func (t *WriteTools) Unstage(callID string, raw json.RawMessage) (Result, error) {
+func (t *WriteTools) Unstage(callID string, lim CallLimit, raw json.RawMessage) (Result, error) {
 	content, err := t.unstage(raw)
-	return t.r.finish(callID, content, err)
+	return t.r.finish(callID, lim, content, err)
 }
 
 func (t *WriteTools) unstage(raw json.RawMessage) ([]byte, error) {

@@ -576,6 +576,7 @@ type searchFixture struct {
 	j     *journal.Store
 	att   string
 	calls int
+	lim   CallLimit
 }
 
 func newSearchFixture(t *testing.T) *searchFixture {
@@ -620,7 +621,7 @@ func (f *searchFixture) run(ws *WebSearchTools, raw string, recheck func() error
 	if recheck == nil {
 		recheck = func() error { return nil }
 	}
-	res, err := ws.Search(context.Background(), id, json.RawMessage(raw), recheck)
+	res, err := ws.Search(context.Background(), id, f.lim, json.RawMessage(raw), recheck)
 	var tc journal.ToolCall
 	if jerr := f.j.Tx(func(tx *journal.Tx) (err error) { tc, err = tx.GetToolCall(id); return err }); jerr != nil {
 		f.t.Fatal(jerr)
@@ -660,7 +661,7 @@ func TestWebSearchToolsJournalsBoundedRawResult(t *testing.T) {
 	body := `[{"title":"Go","url":"https://go.dev","extract":"The Go language"}]`
 	ws := NewWebSearchTools(f.j, scriptedSearcher(func(context.Context, string, func() error) (*http.Response, error) {
 		return response(200, body), nil
-	}), 0)
+	}))
 	res, tc, err := f.run(ws, `{"query":"go"}`, nil)
 	if err != nil || res.ErrorCode != "" || string(res.Content) != body {
 		t.Fatalf("res %+v err %v", res, err)
@@ -669,16 +670,18 @@ func TestWebSearchToolsJournalsBoundedRawResult(t *testing.T) {
 
 	small := NewWebSearchTools(f.j, scriptedSearcher(func(context.Context, string, func() error) (*http.Response, error) {
 		return response(200, body), nil
-	}), 10)
+	}))
+	f.lim = CallLimit{Bytes: 10}
 	res, tc, err = f.run(small, `{"query":"go"}`, nil)
 	if err != nil || res.ErrorCode != ErrCodeTooLarge || !strings.Contains(string(res.Content), "10 bytes") {
 		t.Fatalf("res %+v err %v", res, err)
 	}
 	wantJournaled(t, f.j, tc, res, journal.ToolCallError, ErrCodeTooLarge)
+	f.lim = CallLimit{}
 
 	failing := NewWebSearchTools(f.j, scriptedSearcher(func(context.Context, string, func() error) (*http.Response, error) {
 		return response(503, "down"), nil
-	}), 0)
+	}))
 	res, tc, err = f.run(failing, `{"query":"go"}`, nil)
 	if err != nil || res.ErrorCode != ErrCodeHTTPStatus || !strings.Contains(string(res.Content), "503") {
 		t.Fatalf("res %+v err %v", res, err)
@@ -697,7 +700,7 @@ func TestWebSearchToolsJournalsRefusalWithRule(t *testing.T) {
 			return nil, errors.New("connection reset")
 		}
 		return nil, refusal(RuleCanary, "URL carries bytes from a file read this turn")
-	}), 0)
+	}))
 	res, tc, err := f.run(ws, `{"query":"sk-live"}`, nil)
 	if err != nil || res.ErrorCode != ErrCodeRefused || !strings.Contains(string(res.Content), RuleCanary) {
 		t.Fatalf("res %+v err %v", res, err)
@@ -740,7 +743,7 @@ func TestWebSearchToolsAbandonsWhenRecheckFails(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ws := NewWebSearchTools(f.j, s, 0)
+			ws := NewWebSearchTools(f.j, s)
 			res, tc, err := f.run(ws, `{"query":"go"}`, func() error { return stale })
 			if !errors.Is(err, stale) || res.ErrorCode != "" || len(res.Content) != 0 {
 				t.Fatalf("res %+v err %v, want the recheck's error and no result", res, err)

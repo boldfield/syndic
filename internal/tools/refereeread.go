@@ -16,15 +16,16 @@ import (
 // observed, and no snapshot_version changes. It journals nothing; the engine
 // journals each read under its decision.
 type RefereeReader struct {
-	t *ReadTools
+	t   *ReadTools
+	lim CallLimit
 }
 
 // NewRefereeReader returns a reader for turnID over the record and overlay as
 // they stand now: later observations and staging changes are not seen, so the
 // view is the one the decision began with. maxResultBytes <= 0 selects
-// DefaultMaxResultBytes.
+// DefaultMaxResultBytes; the limit is fixed for the reader, not per call.
 func NewRefereeReader(j *journal.Store, fs *workspace.Confined, turnID string, maxResultBytes int) (*RefereeReader, error) {
-	t := NewReadTools(j, fs, turnID, "", maxResultBytes)
+	t := NewReadTools(j, fs, turnID, "")
 	t.recordOnly = true
 	f := &frozenView{obs: map[string]journal.Observation{}, staging: map[string]string{}}
 	err := j.Tx(func(tx *journal.Tx) error {
@@ -48,7 +49,7 @@ func NewRefereeReader(j *journal.Store, fs *workspace.Confined, turnID string, m
 		return nil, fmt.Errorf("tools: freeze referee view: %w", err)
 	}
 	t.frozen = f
-	return &RefereeReader{t: t}, nil
+	return &RefereeReader{t: t, lim: CallLimit{Bytes: maxResultBytes}}, nil
 }
 
 // Read executes the named read tool. A failure the referee is told about is a
@@ -58,11 +59,11 @@ func (r *RefereeReader) Read(name string, raw json.RawMessage) (Result, error) {
 	var err error
 	switch name {
 	case NameReadFile:
-		content, err = r.t.readFile(raw)
+		content, err = r.t.readFile(r.lim, raw)
 	case NameListDir:
-		content, err = r.t.listDir(raw)
+		content, err = r.t.listDir(r.lim, raw)
 	case NameSearchFiles:
-		content, err = r.t.searchFiles(raw)
+		content, err = r.t.searchFiles(r.lim, raw)
 	default:
 		return Result{}, fmt.Errorf("tools: %q is not a read tool", name)
 	}

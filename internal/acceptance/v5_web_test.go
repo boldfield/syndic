@@ -169,13 +169,13 @@ func newFetchRig(t *testing.T, screener *tools.URLScreener, handler http.Handler
 			return d.DialContext(ctx, network, target)
 		},
 	})
-	g.web = tools.NewWebFetchTools(g.fetcher, 0)
+	g.web = tools.NewWebFetchTools(g.fetcher)
 	return g
 }
 
 func (g *fetchRig) fetch(t *testing.T, rawURL string) tools.Result {
 	t.Helper()
-	res, err := g.web.Fetch(context.Background(), rawURL)
+	res, err := g.web.Fetch(context.Background(), tools.CallLimit{}, rawURL)
 	if err != nil {
 		t.Fatalf("fetch %s: %v", rawURL, err)
 	}
@@ -787,7 +787,7 @@ func newSearchRig(t *testing.T, screener *tools.URLScreener) *searchRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.web = tools.NewWebSearchTools(g.j, searcher, 0)
+	g.web = tools.NewWebSearchTools(g.j, searcher)
 	return g
 }
 
@@ -808,7 +808,7 @@ func (g *searchRig) search(t *testing.T, query string) (tools.Result, journal.To
 		t.Fatal(err)
 	}
 	g.calls++
-	res, err := g.web.Search(context.Background(), id, raw, func() error { return nil })
+	res, err := g.web.Search(context.Background(), id, tools.CallLimit{}, raw, func() error { return nil })
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
