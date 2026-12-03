@@ -161,12 +161,13 @@ func TestTurnReplyForTheCurrentTurnPagesItsEvidence(t *testing.T) {
 		t.Errorf("evidence requests = %+v, want t1 from the start then from page-2", reqs)
 	}
 
+	a.width = 120
 	a.Update(em)
 	loadArgs(a)
 	v := a.View()
 	for _, want := range []string{
 		"author read_file main.go ok",
-		"reviewer 1 web_fetch https://example.test/doc error · referee: deny",
+		"reviewer 1 web_fetch https://example.test/doc error referee_denied · referee: deny",
 	} {
 		if !strings.Contains(v, want) {
 			t.Errorf("rebuilt view lacks %q:\n%s", want, v)
