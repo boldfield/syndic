@@ -240,7 +240,7 @@ func TestAuthorToolLoopKeepsTurnDeadline(t *testing.T) {
 	roster := strings.Replace(toolRoster("3"), `attempt     = "300s"`, `attempt     = "800s"`, 1)
 	h := enginetest.New(t, roster, map[string][]fake.Step{
 		"author": {toolStepWith(readCall("c1")), {Kind: fake.StepKindHang}},
-	})
+	}, enginetest.ClockStart(farFuture))
 	release := h.Hold("author")
 	reply, err := h.Engine.Submit(toolReq("s1", "readsolo", dir))
 	if err != nil {

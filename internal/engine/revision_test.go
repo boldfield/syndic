@@ -311,7 +311,7 @@ func TestRevisionKeepsOriginalDeadline(t *testing.T) {
 		"author":   {enginetest.Reply(authorText), {Kind: fake.StepKindHang}},
 		"reviewer": {blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
 	}
-	h := enginetest.New(t, roster, scripts)
+	h := enginetest.New(t, roster, scripts, enginetest.ClockStart(farFuture))
 	release := h.Hold("reviewer")
 	turnID := submitReview(t, h, "s1")
 	h.WaitTurnState(turnID, engine.StateReviewersDispatched)
