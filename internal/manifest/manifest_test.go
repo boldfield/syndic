@@ -1520,6 +1520,7 @@ func TestBuild_ToolsAndRefereeDefinitionsFrozen(t *testing.T) {
 
 	allowWeb := false
 	fetches, calls, revCalls, resBytes, refTokens := 7, 8, 9, 1234, 32
+	floorBytes, reserveBytes := 600, 700
 	roster := &config.Roster{
 		Participants:  []config.Participant{{ID: "p1", Endpoint: "ep1", Model: "m1"}},
 		Endpoints:     []config.EndpointProfile{{Name: "ep1", BaseURL: "http://test", RefereeModel: "referee-model", RefereeEndpoint: "local-ref"}},
@@ -1541,6 +1542,8 @@ func TestBuild_ToolsAndRefereeDefinitionsFrozen(t *testing.T) {
 			MaxCallsPerTurn:        &calls,
 			MaxReviewerCalls:       &revCalls,
 			MaxResultBytes:         &resBytes,
+			ResultFloorBytes:       &floorBytes,
+			ReviewerReserveBytes:   &reserveBytes,
 			Web:                    &config.WebConfig{AllowedHosts: []string{"example.com", "*.example.org"}},
 			Referee:                &config.RefereeConfig{MaxOutputTokens: &refTokens},
 		},
@@ -1637,7 +1640,7 @@ func TestBuild_ToolsAndRefereeDefinitionsFrozen(t *testing.T) {
 	}
 	wantList("protected_paths", toolsObj["protected_paths"], ".git/", "secret/**")
 	wantList("file_egress_destinations", toolsObj["file_egress_destinations"], "ep1")
-	for k, v := range map[string]float64{"max_fetches_per_turn": 7, "max_calls_per_turn": 8, "max_reviewer_calls": 9, "max_result_bytes": 1234} {
+	for k, v := range map[string]float64{"max_fetches_per_turn": 7, "max_calls_per_turn": 8, "max_reviewer_calls": 9, "max_result_bytes": 1234, "result_floor_bytes": 600, "reviewer_reserve_bytes": 700} {
 		if toolsObj[k] != v {
 			t.Errorf("%s = %v, want %v", k, toolsObj[k], v)
 		}

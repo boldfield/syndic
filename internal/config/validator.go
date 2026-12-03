@@ -777,6 +777,12 @@ func (r *Roster) Validate() error {
 		if r.Tools.MaxResultBytes != nil && *r.Tools.MaxResultBytes < 1 {
 			errs = append(errs, fmt.Errorf("tools.max_result_bytes must be at least 1"))
 		}
+		if r.Tools.ResultFloorBytes != nil && *r.Tools.ResultFloorBytes < MinResultFloorBytes {
+			errs = append(errs, fmt.Errorf("tools.result_floor_bytes must be at least %d", MinResultFloorBytes))
+		}
+		if r.Tools.ReviewerReserveBytes != nil && *r.Tools.ReviewerReserveBytes < 0 {
+			errs = append(errs, fmt.Errorf("tools.reviewer_reserve_bytes must be at least 0"))
+		}
 		if r.Tools.Referee != nil && r.Tools.Referee.MaxOutputTokens != nil && *r.Tools.Referee.MaxOutputTokens < 1 {
 			errs = append(errs, fmt.Errorf("tools.referee.max_output_tokens must be at least 1"))
 		}

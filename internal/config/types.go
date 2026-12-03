@@ -578,6 +578,40 @@ func (e *ExecConfig) applyDefaults() {
 	setInt(&e.CleanupDeadlineS, 10)
 }
 
+// Defaults and bound of tools.result_floor_bytes and
+// tools.reviewer_reserve_bytes (v18 delta, section 8).
+const (
+	DefaultResultFloorBytes     = 4096
+	MinResultFloorBytes         = 512
+	DefaultReviewerReserveBytes = 65536
+)
+
+// EffectiveResultFloorBytes is the floor in force: the lesser of
+// tools.result_floor_bytes (4096 when unset) and tools.max_result_bytes
+// (65536 when unset). It is safe on a nil roster-tools chain.
+func (r *Roster) EffectiveResultFloorBytes() int {
+	floor := DefaultResultFloorBytes
+	maxResult := 65536
+	if r != nil && r.Tools != nil {
+		if r.Tools.ResultFloorBytes != nil {
+			floor = *r.Tools.ResultFloorBytes
+		}
+		if r.Tools.MaxResultBytes != nil {
+			maxResult = *r.Tools.MaxResultBytes
+		}
+	}
+	return min(floor, maxResult)
+}
+
+// EffectiveReviewerReserveBytes is tools.reviewer_reserve_bytes, 65536 when
+// unset, whatever tools.max_result_bytes is.
+func (r *Roster) EffectiveReviewerReserveBytes() int {
+	if r != nil && r.Tools != nil && r.Tools.ReviewerReserveBytes != nil {
+		return *r.Tools.ReviewerReserveBytes
+	}
+	return DefaultReviewerReserveBytes
+}
+
 type ToolsConfig struct {
 	AllowWebWithRead       *bool          `toml:"allow_web_with_read"`      // default true
 	ProtectedPaths         []string       `toml:"protected_paths"`          // patterns to protect
@@ -586,6 +620,8 @@ type ToolsConfig struct {
 	MaxCallsPerTurn        *int           `toml:"max_calls_per_turn"`       // default 20
 	MaxReviewerCalls       *int           `toml:"max_reviewer_calls"`       // default 10
 	MaxResultBytes         *int           `toml:"max_result_bytes"`         // default 65536
+	ResultFloorBytes       *int           `toml:"result_floor_bytes"`       // default 4096, at least 512
+	ReviewerReserveBytes   *int           `toml:"reviewer_reserve_bytes"`   // default 65536, at least 0
 	Web                    *WebConfig     `toml:"web"`
 	Referee                *RefereeConfig `toml:"referee"`
 	Exec                   *ExecConfig    `toml:"exec"`
@@ -741,6 +777,14 @@ func (r *Roster) ApplyDefaults() {
 	if r.Tools.MaxResultBytes == nil {
 		mrb := 65536
 		r.Tools.MaxResultBytes = &mrb
+	}
+	if r.Tools.ResultFloorBytes == nil {
+		rfb := DefaultResultFloorBytes
+		r.Tools.ResultFloorBytes = &rfb
+	}
+	if r.Tools.ReviewerReserveBytes == nil {
+		rrb := DefaultReviewerReserveBytes
+		r.Tools.ReviewerReserveBytes = &rrb
 	}
 	if r.Tools.Referee == nil {
 		r.Tools.Referee = &RefereeConfig{}

@@ -875,6 +875,12 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		if roster.Tools.MaxResultBytes != nil {
 			toolsMap["max_result_bytes"] = *roster.Tools.MaxResultBytes
 		}
+		if roster.Tools.ResultFloorBytes != nil {
+			toolsMap["result_floor_bytes"] = *roster.Tools.ResultFloorBytes
+		}
+		if roster.Tools.ReviewerReserveBytes != nil {
+			toolsMap["reviewer_reserve_bytes"] = *roster.Tools.ReviewerReserveBytes
+		}
 		if roster.Tools.Web != nil {
 			webMap := make(map[string]interface{})
 			if len(roster.Tools.Web.AllowedHosts) > 0 {

@@ -3131,3 +3131,68 @@ func TestRefereeEarlierInputsMaxBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestToolsResultFloorAndReviewerReserve(t *testing.T) {
+	r := makeBaseRoster()
+	r.ApplyDefaults()
+	if err := r.Validate(); err != nil {
+		t.Fatalf("Validate() = %v", err)
+	}
+	if got := r.EffectiveResultFloorBytes(); got != 4096 {
+		t.Errorf("default floor = %d, want 4096", got)
+	}
+	if got := r.EffectiveReviewerReserveBytes(); got != 65536 {
+		t.Errorf("default reserve = %d, want 65536", got)
+	}
+
+	small := 1024
+	r = makeBaseRoster()
+	r.Tools = &ToolsConfig{MaxResultBytes: &small}
+	r.ApplyDefaults()
+	if err := r.Validate(); err != nil {
+		t.Errorf("max_result_bytes = 1024: Validate() = %v, want nil", err)
+	}
+	if got := r.EffectiveResultFloorBytes(); got != 1024 {
+		t.Errorf("floor in force = %d, want 1024", got)
+	}
+	if got := r.EffectiveReviewerReserveBytes(); got != 65536 {
+		t.Errorf("reserve with small max_result_bytes = %d, want 65536", got)
+	}
+
+	for _, v := range []int{511, 100} {
+		r := makeBaseRoster()
+		r.Tools = &ToolsConfig{ResultFloorBytes: &v}
+		r.ApplyDefaults()
+		if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "tools.result_floor_bytes") {
+			t.Errorf("floor %d: Validate() = %v, want refusal naming the setting", v, err)
+		}
+	}
+	floor := 512
+	r = makeBaseRoster()
+	r.Tools = &ToolsConfig{ResultFloorBytes: &floor}
+	r.ApplyDefaults()
+	if err := r.Validate(); err != nil {
+		t.Errorf("floor 512: Validate() = %v, want nil", err)
+	}
+	if got := r.EffectiveResultFloorBytes(); got != 512 {
+		t.Errorf("floor in force = %d, want 512", got)
+	}
+
+	neg := -1
+	r = makeBaseRoster()
+	r.Tools = &ToolsConfig{ReviewerReserveBytes: &neg}
+	r.ApplyDefaults()
+	if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "tools.reviewer_reserve_bytes") {
+		t.Errorf("reserve -1: Validate() = %v, want refusal naming the setting", err)
+	}
+	zero := 0
+	r = makeBaseRoster()
+	r.Tools = &ToolsConfig{ReviewerReserveBytes: &zero}
+	r.ApplyDefaults()
+	if err := r.Validate(); err != nil {
+		t.Errorf("reserve 0: Validate() = %v, want nil", err)
+	}
+	if got := r.EffectiveReviewerReserveBytes(); got != 0 {
+		t.Errorf("reserve = %d, want 0", got)
+	}
+}
