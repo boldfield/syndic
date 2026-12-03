@@ -356,14 +356,6 @@ func TestResponsesResultFieldsAndUsage(t *testing.T) {
 	}
 }
 
-func TestResponsesProbeIsNotBuilt(t *testing.T) {
-	adapter := NewResponsesAdapter(config.EndpointProfile{Name: "e", Dialect: config.DialectResponsesV1}, &mockResolver{})
-	_, err := adapter.Probe(context.Background(), "e", "m", transport.ProbeOptions{})
-	if err == nil || !strings.Contains(err.Error(), "not built") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestChatCompletionsRequestNeverCarriesReasoning(t *testing.T) {
 	server, bodies := captureServer(t, "/chat/completions",
 		`{"model":"m","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
