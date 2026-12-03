@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"github.com/mattn/go-runewidth"
 	"strings"
 	"testing"
 
@@ -306,5 +307,195 @@ func TestWrappedRowsMatchesTheTextarea(t *testing.T) {
 		if got, want := inputLines(a.input), a.input.LineInfo().Height; got != want {
 			t.Errorf("inputLines(%q) = %d, textarea draws %d", l, got, want)
 		}
+	}
+}
+
+func ctrl(t tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: t} }
+
+func TestKillBufferYank(t *testing.T) {
+	ctrlK, ctrlU, ctrlW, ctrlY := ctrl(tea.KeyCtrlK), ctrl(tea.KeyCtrlU), ctrl(tea.KeyCtrlW), ctrl(tea.KeyCtrlY)
+	left := func(a *App, n int) { pressN(a, tea.KeyLeft, n) }
+	tests := []struct {
+		name string
+		run  func(a *App)
+		want string
+	}{
+		{"ctrl+k then ctrl+y", func(a *App) {
+			typeRunes(a, "hello world")
+			left(a, 5)
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "hello world"},
+		{"ctrl+u then ctrl+y", func(a *App) {
+			typeRunes(a, "hello world")
+			left(a, 5)
+			press(a, ctrlU)
+			press(a, ctrlY)
+		}, "hello world"},
+		{"ctrl+w twice then ctrl+y", func(a *App) {
+			typeRunes(a, "one two three")
+			press(a, ctrlW)
+			press(a, ctrlW)
+			press(a, ctrlY)
+		}, "one two three"},
+		{"ctrl+k joins lines and yanks a line feed", func(a *App) {
+			typeRunes(a, "ab")
+			press(a, altEnter)
+			typeRunes(a, "cd")
+			press(a, ctrl(tea.KeyCtrlP))
+			press(a, ctrl(tea.KeyCtrlE))
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "ab\ncd"},
+		{"a typed key ends the run", func(a *App) {
+			typeRunes(a, "abcdef")
+			left(a, 4)
+			press(a, ctrlK)
+			typeRunes(a, "x")
+			left(a, 1)
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "abx"},
+		{"typed key directly ends the run", func(a *App) {
+			a.input.SetValue("abc\ndef")
+			setInputOffset(&a.input, []rune("abc\ndef"), 2)
+			press(a, ctrlK)
+			typeRunes(a, "x")
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "abx\ndef"},
+		{"backward kill of text that repeats after it", func(a *App) {
+			typeRunes(a, "aba")
+			left(a, 1)
+			press(a, ctrlU)
+			press(a, ctrlY)
+		}, "aba"},
+		{"backward kill of a repeated phrase", func(a *App) {
+			typeRunes(a, "foo bar foo")
+			left(a, 3)
+			press(a, ctrlU)
+			press(a, ctrlY)
+		}, "foo bar foo"},
+		{"backward kill in ababa", func(a *App) {
+			typeRunes(a, "ababa")
+			left(a, 3)
+			press(a, ctrlU)
+			press(a, ctrlY)
+		}, "ababa"},
+		{"empty buffer does nothing", func(a *App) {
+			typeRunes(a, "abc")
+			press(a, ctrlY)
+		}, "abc"},
+		{"ctrl+y twice", func(a *App) {
+			typeRunes(a, "ab")
+			press(a, ctrlU)
+			press(a, ctrlY)
+			press(a, ctrlY)
+		}, "abab"},
+		{"a kill that removes nothing keeps the buffer", func(a *App) {
+			typeRunes(a, "ab")
+			press(a, ctrlU)
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "ab"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := offlineApp(t)
+			tc.run(a)
+			if got := a.input.Value(); got != tc.want {
+				t.Fatalf("value = %q, want %q", got, tc.want)
+			}
+			if tc.want != "" && !strings.Contains(a.View(), strings.Split(tc.want, "\n")[0]) {
+				t.Fatalf("view lacks the input %q:\n%s", tc.want, a.View())
+			}
+		})
+	}
+}
+
+func TestShortHelpNamesKillKeys(t *testing.T) {
+	a := offlineApp(t)
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 40})
+	a.tab = tabTranscript
+	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	help := a.shortHelpLine()
+	if w := runewidth.StringWidth(help); w > 80 {
+		t.Errorf("short help is %d columns, over 80: %q", w, help)
+	}
+	if v := a.View(); !strings.Contains(v, help) || !strings.Contains(help, "Ctrl+K kill") || !strings.Contains(help, "Ctrl+Y yank") {
+		t.Errorf("short help lacks the kill keys at 80 columns:\n%s", v)
+	}
+}
+
+func TestCtrlKRemovesTheTextAfterTheCursorInTheApp(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "hello world")
+	pressN(a, tea.KeyLeft, 5)
+	press(a, ctrl(tea.KeyCtrlK))
+	if got := a.input.Value(); got != "hello " || a.killBuf != "world" {
+		t.Fatalf("value = %q killBuf = %q, want %q and %q", got, a.killBuf, "hello ", "world")
+	}
+	if !strings.Contains(a.View(), "hello") || strings.Contains(a.View(), "world") {
+		t.Fatalf("view does not show the shortened input:\n%s", a.View())
+	}
+}
+
+func TestCtrlKAtALineEndKillsTheLineFeed(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "ab")
+	press(a, altEnter)
+	typeRunes(a, "cd")
+	press(a, ctrl(tea.KeyCtrlP))
+	press(a, ctrl(tea.KeyCtrlE))
+	press(a, ctrl(tea.KeyCtrlK))
+	if got := a.input.Value(); got != "abcd" || a.killBuf != "\n" {
+		t.Fatalf("value = %q killBuf = %q, want %q and a line feed", got, a.killBuf, "abcd")
+	}
+}
+
+func TestKillOfPartOfAQuotedTokenKeepsItWhole(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "x ")
+	a.insertAttachment("my file.txt", 12)
+	press(a, ctrl(tea.KeyCtrlW)) // the textarea would take only file.txt"
+	token := serializeToken("my file.txt")
+	if got := a.input.Value(); got != "x " || a.killBuf != token || len(a.attached.paths()) != 0 {
+		t.Fatalf("value = %q killBuf = %q paths = %v, want %q and %q", got, a.killBuf, a.attached.paths(), "x ", token)
+	}
+	press(a, ctrl(tea.KeyCtrlY))
+	if got := a.input.Value(); got != "x "+token || len(a.attached.tokens) != 0 || len(a.attached.paths()) != 0 {
+		t.Fatalf("value = %q tokens = %+v, want plain text %q", got, a.attached.tokens, "x "+token)
+	}
+}
+
+func TestKillBufferWithAToken(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "x ")
+	a.insertAttachment("file.txt", 12)
+	typeRunes(a, " y")
+	pressN(a, tea.KeyLeft, 6) // inside the token
+	press(a, ctrl(tea.KeyCtrlK))
+	if got := a.input.Value(); strings.Contains(got, "file.txt") || len(a.attached.tokens) != 0 || len(a.attached.paths()) != 0 {
+		t.Fatalf("value = %q tokens = %+v paths = %v", got, a.attached.tokens, a.attached.paths())
+	}
+	press(a, ctrl(tea.KeyCtrlY))
+	if len(a.attached.tokens) != 0 || len(a.attached.paths()) != 0 {
+		t.Fatalf("a yanked token became an attachment: %+v", a.attached.tokens)
+	}
+}
+
+func TestKillKeysIgnoredWhileTheDrawerHasTheKeyboard(t *testing.T) {
+	a := offlineApp(t)
+	addTurn(a, "t1", 1, "incomplete", "a question", "an answer")
+	a.reviewsDrawer.SetTurns([]string{"t1"})
+	typeRunes(a, "hello")
+	press(a, ctrl(tea.KeyCtrlU))
+	typeRunes(a, "world")
+	openDrawerSettled(t, a)
+	press(a, ctrl(tea.KeyCtrlU))
+	press(a, ctrl(tea.KeyCtrlK))
+	press(a, ctrl(tea.KeyCtrlY))
+	if got := a.input.Value(); got != "world" {
+		t.Fatalf("value = %q, want world", got)
 	}
 }

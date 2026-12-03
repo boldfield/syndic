@@ -356,7 +356,12 @@ func effectBlockLines(s State, e wire.EffectResult, in changesInput, withOutcome
 	const indent = "  "
 	text := func(raw string) []string {
 		if in.width <= 0 {
-			return []string{indent + indent + safeLine(raw)}
+			// One line for each of the content's own lines; the caller wraps them.
+			var lines []string
+			for _, l := range strings.Split(strings.TrimSuffix(ToSafeText([]byte(raw)), "\n"), "\n") {
+				lines = append(lines, indent+indent+l)
+			}
+			return lines
 		}
 		lines := SafeTextWithPrefix(raw, in.width-len(indent))
 		for i := range lines {

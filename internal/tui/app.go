@@ -26,8 +26,9 @@ const (
 	numTabs
 )
 
-// tabChanges follows the fixed tabs. It exists only while the turn on screen
-// has a change set, so a conversation without one never shows it.
+// tabChanges follows the fixed tabs. It exists whenever a turn of the open
+// conversation's scope has a change set in a merged record, so a conversation
+// without one never shows it.
 const tabChanges = numTabs
 
 // tabBarHeight and stripHeight are the one-line regions at the top and bottom.
@@ -51,6 +52,9 @@ type App struct {
 	state         State
 	tab           tab
 	input         textarea.Model
+	killBuf       string        // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
+	killRun       bool          // the last key was a kill, so the next kill joins killBuf
+	killPrev      bool          // killRun as the current key found it
 	refusal       string        // the one-line message under the body: a refusal, or what a command did
 	panel         []string      // lines shown in place of the tab until dismissed: /help, /why, the release warning
 	panelRow      int           // first visible line of the panel; PgUp and PgDn move it
@@ -105,6 +109,7 @@ type App struct {
 	pScrolled   bool                      // the participants tab shows its full content from pScroll, not fitted around the selection
 	pScroll     int                       // first line shown while pScrolled
 	cScroll     int                       // first line of the changes tab shown
+	expanded    map[string]bool           // the changes tab's expanded entries, by change set, for the life of the process
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
 	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
 	recSync     map[string]recordSync     // the record reads of each turn: only the one begun last counts
@@ -751,6 +756,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Only a kill sets killRun again, so any other key ends the run.
+	a.killPrev, a.killRun = a.killRun, false
 	if a.applyForm != nil {
 		// The form owns the keyboard: a, d, n and esc choose.
 		return a, a.applyFormKey(msg.String())
@@ -1036,9 +1043,73 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 // fit, it is laid out again from its first line, so no line above the cursor
 // stays scrolled out of sight.
 func (a *App) updateInput(msg tea.Msg) tea.Cmd {
+	if k, ok := msg.(tea.KeyMsg); ok && !k.Paste {
+		if k.String() == "ctrl+y" {
+			return a.yank()
+		}
+		if forward, kill := killKeys[k.String()]; kill {
+			return a.kill(msg, forward)
+		}
+	}
 	return a.updateInputFn(func() (cmd tea.Cmd) {
 		a.input, cmd = a.input.Update(msg)
 		return cmd
+	})
+}
+
+// killKeys are the textarea's kill commands, each true when it removes text
+// after the cursor.
+var killKeys = map[string]bool{
+	"ctrl+k": true, "alt+d": true, "alt+delete": true,
+	"ctrl+u": false, "ctrl+w": false, "alt+backspace": false,
+}
+
+// kill passes a kill key to the input and keeps what it removed in the kill
+// buffer: after a kill, a forward one appends and a backward one prepends;
+// otherwise the buffer is replaced. A kill that removes nothing leaves it be.
+func (a *App) kill(msg tea.Msg, forward bool) tea.Cmd {
+	before := []rune(a.input.Value())
+	cmd := a.updateInputFn(func() (cmd tea.Cmd) {
+		a.input, cmd = a.input.Update(msg)
+		return cmd
+	})
+	// Taken once the tokens are reconciled, so a token the kill touched is
+	// in the buffer whole.
+	removed := removedText(before, []rune(a.input.Value()), inputOffset(a.input))
+	a.killRun = true
+	switch {
+	case removed == "":
+	case !a.killPrev:
+		a.killBuf = removed
+	case forward:
+		a.killBuf += removed
+	default:
+		a.killBuf = removed + a.killBuf
+	}
+	return cmd
+}
+
+// removedText is what a deletion took out of before to leave after. Every kill
+// removes one run that starts at the cursor, which is at off once it is done,
+// so the run is found by position, not by comparing the texts. A run that
+// does not fit before and after yields nothing.
+func removedText(before, after []rune, off int) string {
+	n := len(before) - len(after)
+	if n <= 0 || off < 0 || off+n > len(before) ||
+		string(before[:off])+string(before[off+n:]) != string(after) {
+		return ""
+	}
+	return string(before[off : off+n])
+}
+
+// yank inserts the kill buffer at the cursor, as plain text like a paste.
+func (a *App) yank() tea.Cmd {
+	if a.killBuf == "" {
+		return nil
+	}
+	return a.updateInputFn(func() tea.Cmd {
+		a.input.InsertString(a.killBuf)
+		return nil
 	})
 }
 
@@ -1785,39 +1856,127 @@ func (a *App) changesTurn() string { return answerTurn(a.state) }
 // changes tab is about.
 func (a *App) commandTurn() string { return a.changesTurn() }
 
-// changesAvailable reports whether the turn on screen has a change set or an
-// effect set.
-func (a *App) changesAvailable() bool {
-	ti := a.state.Turns[a.changesTurn()]
-	return ti.ChangeSet != nil || len(ti.Effects) > 0
+// changesAvailable reports whether the changes tab has an entry to list.
+func (a *App) changesAvailable() bool { return len(a.changeEntries()) > 0 }
+
+// changeEntries is the turns the changes tab lists, newest first: each turn of
+// the scope whose merged record has a change set, whichever turn is on screen.
+// A turn with an effect set and no change set is listed too (OQ-16). With no
+// conversation scope there is nothing to list.
+func (a *App) changeEntries() []string {
+	sc := a.state.Scope
+	if sc == nil {
+		return nil
+	}
+	var out []string
+	for i := len(sc.Order) - 1; i >= 0; i-- {
+		id := sc.Order[i]
+		if ti := a.state.Turns[id]; sc.Turns[id] && (ti.ChangeSet != nil || len(ti.Effects) > 0) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
-// clampTab returns to the chat when the active tab is gone: the turn on
-// screen changed to one without a change set.
+// selectedEntry is the turn of the entry the changes tab has selected: by
+// default the newest.
+func (a *App) selectedEntry() string {
+	if entries := a.changeEntries(); len(entries) > 0 {
+		return entries[0]
+	}
+	return ""
+}
+
+// entryKey names the turn's entry for as long as the process runs: its change
+// set, or its effect set when it has no change set.
+func entryKey(turn string, ti TurnInfo) string {
+	if ti.ChangeSet != nil {
+		return "change set " + ti.ChangeSet.ID
+	}
+	return "effects of turn " + turn
+}
+
+// entryExpanded reports whether the turn's entry is expanded.
+func (a *App) entryExpanded(turn string) bool {
+	return a.expanded[entryKey(turn, a.state.Turns[turn])]
+}
+
+// setEntryExpanded expands or collapses the turn's entry. Expanding one
+// requests its contents, and checks its base while its state takes an apply;
+// the state is kept per change set across tabs and conversations, and is not
+// persisted.
+func (a *App) setEntryExpanded(turn string, on bool) tea.Cmd {
+	ti, ok := a.state.Turns[turn]
+	if !ok {
+		return nil
+	}
+	if a.expanded == nil {
+		a.expanded = map[string]bool{}
+	}
+	key := entryKey(turn, ti)
+	if !on {
+		delete(a.expanded, key)
+		return nil
+	}
+	a.expanded[key] = true
+	var check tea.Cmd
+	if ti.ChangeSet != nil && applicable(ti.ChangeSet.State) {
+		check = a.checkBase(turn)
+	}
+	return tea.Batch(a.fetchEvidenceContent(), check, a.touchRecord(turn))
+}
+
+// clampTab returns to the chat when the active tab is gone: no turn of the
+// scope has a change set any more.
 func (a *App) clampTab() {
 	if a.tab >= a.tabCount() {
 		a.tab = tabChat
 	}
 }
 
-// changesIn gathers what the changes tab needs.
-func (a *App) changesIn() changesInput {
-	turn := a.changesTurn()
+// changesIn gathers what the changes tab needs to draw the turn's entry.
+func (a *App) changesIn(turn string) changesInput {
 	return changesInput{content: a.content, check: a.baseChecks[turn], width: a.width, colour: !a.plainMode(), unsettled: a.changeSetWord(turn)}
+}
+
+// changesRows is the changes tab's rows, unclipped.
+func (a *App) changesRows() []string {
+	selected := a.selectedEntry()
+	var entries []changeEntry
+	for _, turn := range a.changeEntries() {
+		entries = append(entries, changeEntry{turn: turn, selected: turn == selected, expanded: a.entryExpanded(turn), in: a.changesIn(turn)})
+	}
+	return changesListLines(a.state, entries)
 }
 
 // scrollChanges moves the changes tab by n lines, within its content.
 func (a *App) scrollChanges(n int) {
-	total := len(changesLines(a.state, a.changesTurn(), a.changesIn()))
+	total := len(a.changesRows())
 	a.cScroll = min(max(a.cScroll+n, 0), max(total-a.bodyHeight(), 0))
 }
 
-// fetchEvidenceContent starts the fetches the tool progress and the changes tab wait on.
+// fetchEvidenceContent starts the fetches the tool progress, the changes tab
+// and the apply form wait on: the arguments of the on-screen turn's tool
+// calls, every entry's input for its title, and the contents of a change set
+// only while its entry is expanded or the apply form is open on it.
 func (a *App) fetchEvidenceContent() tea.Cmd {
-	turn := a.changesTurn()
-	refs := toolArgRefs(a.state, turn)
-	refs = append(refs, changesRefs(a.state.Turns[turn].ChangeSet)...)
-	refs = append(refs, effectRefs(a.state.Turns[turn])...)
+	refs := toolArgRefs(a.state, a.changesTurn())
+	contents := func(ti TurnInfo) {
+		refs = append(refs, changesRefs(ti.ChangeSet)...)
+		refs = append(refs, effectRefs(ti)...)
+	}
+	for _, turn := range a.changeEntries() {
+		ti := a.state.Turns[turn]
+		if ti.InputRef != "" {
+			refs = append(refs, ti.InputRef)
+		}
+		if a.entryExpanded(turn) {
+			contents(ti)
+		}
+	}
+	if f := a.applyForm; f != nil {
+		contents(a.state.Turns[f.turn])
+	}
 	return tea.Batch(fetchRefs(a.ctx, a.cl, a.content, refs)...)
 }
 
@@ -1896,7 +2055,7 @@ func (a *App) View() string {
 			tInfo = fmt.Sprintf("↓ %d new lines · %s", count, tInfo)
 		}
 	case tabChanges:
-		full := changesLines(a.state, a.changesTurn(), a.changesIn())
+		full := a.changesRows()
 		first := min(a.cScroll, max(len(full)-bodyHeight, 0))
 		tabView = strings.Join(full[first:], "\n")
 		tInfo = fmt.Sprintf("%d%%", scrollPercent(len(full), bodyHeight, first))
