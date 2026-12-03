@@ -112,7 +112,7 @@ func TestResponsesProbeRecordsDialectValues(t *testing.T) {
 	if record.MaxTokensField != "max_output_tokens" || a.profile.MaxTokensField != "" {
 		t.Errorf("record field %q, profile field %q", record.MaxTokensField, a.profile.MaxTokensField)
 	}
-	if record.ReportedModel != "m1" || record.SystemRoleHonored != transport.TriYes || record.ToolCalls != transport.TriUnknown {
+	if record.ReportedModel != "m1" || record.SystemRoleHonored != transport.TriYes || record.ToolCalls != transport.TriNo {
 		t.Errorf("record: %+v", record)
 	}
 	if !record.Calibration.Available || record.UsageAvailable != transport.TriYes {
@@ -266,6 +266,8 @@ func TestResponsesProbeFinishVocabularyKeysDoNotCollide(t *testing.T) {
 			return 200, probeResponsesBody("incomplete", "max_output_tokens", "", 5)
 		case 2:
 			return 200, probeResponsesBody("incomplete:max_output_tokens", "", "PING", 5)
+		case 3: // the tool-call step, truncated: the same entry as the first
+			return 200, probeResponsesBody("incomplete", "max_output_tokens", "", 5)
 		}
 		return defaultResponsesReply(req)
 	})
