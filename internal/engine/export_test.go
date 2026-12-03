@@ -189,7 +189,7 @@ func (e *Engine) RunBashAs(turnID, caller, callID, cmd string) (code string, err
 	if t == nil || t.id != turnID {
 		return "", errors.New("turn not open")
 	}
-	res, err := e.runBash(nil, t, caller, "", journal.ToolCall{ID: callID, Name: tools.NameBash}, bashArgs{Command: cmd}, func() error { return nil })
+	res, err := e.runBash(nil, t, caller, "", journal.ToolCall{ID: callID, Name: tools.NameBash}, tools.CallLimit{Bytes: e.configuredResultBytes()}, bashArgs{Command: cmd}, func() error { return nil })
 	return res.ErrorCode, err
 }
 
@@ -277,4 +277,16 @@ type ToolLoadForTest struct {
 func WorstCaseToolLoadForTest(calls, resultBytes int, tokensPerByteMax float64, contextBound int, margin float64) ToolLoadForTest {
 	l := worstCaseToolLoad(partBudget{tokensPerByteMax: tokensPerByteMax, contextBound: contextBound, margin: margin}, calls, resultBytes)
 	return ToolLoadForTest{Bytes: l.bytes, Tokens: l.tokens, Bound: l.bound, Exceeds: l.exceeds()}
+}
+
+// SetMaxResultBytes replaces tools.max_result_bytes of the running engine.
+// A step that begins afterwards runs under the new limit; a call already
+// running keeps the limit it was given.
+func (e *Engine) SetMaxResultBytes(n int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.roster.Tools == nil {
+		e.roster.Tools = &config.ToolsConfig{}
+	}
+	e.roster.Tools.MaxResultBytes = &n
 }
