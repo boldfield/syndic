@@ -1,0 +1,354 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/boldfield/syndic/internal/client"
+	"github.com/boldfield/syndic/internal/lockfile"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// Exit statuses of syndic run (docs/features/run.md, Exit status).
+const (
+	runExitAnswer      = 0
+	runExitFailed      = 1
+	runExitUsage       = 2
+	runExitNoAnswer    = 3
+	runExitInterrupted = 130
+)
+
+const (
+	// runDialTimeout bounds connecting to the engine.
+	runDialTimeout = 5 * time.Second
+	// runCancelWait bounds the wait for a cancelled turn's terminal state.
+	runCancelWait = 5 * time.Second
+	// runFetchTimeout bounds reading the turn and its answer once it has ended.
+	runFetchTimeout = 30 * time.Second
+)
+
+// runOptions is the command line of syndic run.
+type runOptions struct {
+	preset       string
+	quick        string
+	workspace    string
+	conversation string
+	unapproved   bool
+	// args are the positional arguments: the prompt, or "-".
+	args []string
+	// stdinTerminal is whether standard input is a terminal; a prompt is
+	// read from it only when it is not, or when the argument is "-".
+	stdinTerminal bool
+}
+
+func cmdRun(fs *flag.FlagSet, args []string) int {
+	var o runOptions
+	fs.StringVar(&o.preset, "preset", "", "the preset to run; without it, the engine's default preset")
+	fs.StringVar(&o.quick, "quick", "", "a quick profile, by name")
+	fs.StringVar(&o.workspace, "workspace", "", "the turn's workspace; without it the turn has none")
+	fs.StringVar(&o.conversation, "conversation", "", "continue a conversation, by id or unambiguous prefix")
+	fs.BoolVar(&o.unapproved, "unapproved", false, "print the candidate when the turn ended without approval")
+	if err := fs.Parse(args); err != nil {
+		return runExitUsage
+	}
+	o.args = fs.Args()
+	o.stdinTerminal = isTerminal(os.Stdin)
+
+	u, err := user.Current()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: failed to get home directory: %v\n", err)
+		return runExitFailed
+	}
+	paths, err := lockfile.Resolve(os.Getenv, u.HomeDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: failed to resolve socket path: %v\n", err)
+		return runExitFailed
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go func() {
+		// After the first interrupt a second one ends the process at once.
+		<-ctx.Done()
+		stop()
+	}()
+	code := runCommand(ctx, paths.Socket, o, os.Stdin, os.Stdout, os.Stderr)
+	if code == runExitUsage {
+		fs.Usage()
+	}
+	return code
+}
+
+// isTerminal reports whether f is a character device, as a terminal is.
+func isTerminal(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// runCommand runs one turn on the engine at socket and reports it: the answer
+// on stdout, everything else on stderr. The end of ctx is an interrupt. It
+// returns the exit status.
+func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reader, stdout, stderr io.Writer) int {
+	prompt, err := runPrompt(o, stdin)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return runExitUsage
+	}
+	if strings.TrimSpace(prompt) == "" {
+		_, _ = fmt.Fprintln(stderr, "error: empty prompt")
+		return runExitUsage
+	}
+	workspace, err := runWorkspace(o.workspace)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return runExitUsage
+	}
+
+	dialCtx, cancelDial := context.WithTimeout(ctx, runDialTimeout)
+	cl, err := client.Dial(dialCtx, socket, "syndic-run", "0")
+	cancelDial()
+	if err != nil {
+		if ctx.Err() != nil {
+			return runExitInterrupted
+		}
+		_, _ = fmt.Fprintf(stderr, "error: cannot connect to the engine at %s: %v\n", socket, err)
+		return runExitFailed
+	}
+	defer func() { _ = cl.Close() }()
+
+	// Subscribe before submitting so that no event of the turn is missed. A
+	// since_seq past every event skips the replay: only events journaled
+	// after the subscription arrive.
+	if _, err := cl.Subscribe(ctx, math.MaxInt64); err != nil {
+		if ctx.Err() != nil {
+			return runExitInterrupted
+		}
+		_, _ = fmt.Fprintf(stderr, "error: subscribe: %v\n", err)
+		return runExitFailed
+	}
+
+	req := wire.SubmitRequest{SubmissionID: uuid.NewString(), Input: prompt, Workspace: workspace}
+	if o.preset != "" {
+		req.Preset = &o.preset
+	}
+	if o.quick != "" {
+		req.QuickProfile = &o.quick
+	}
+	var reply wire.SubmitReply
+	if o.conversation != "" {
+		reply, err = cl.SubmitToConversation(ctx, o.conversation, req)
+	} else {
+		reply, err = cl.Submit(ctx, req)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return runExitInterrupted
+		}
+		var we *wire.Error
+		if errors.As(err, &we) {
+			_, _ = fmt.Fprintf(stderr, "refused: %s%s\n", we.Code, detailOf(we))
+		} else {
+			_, _ = fmt.Fprintf(stderr, "error: submit: %v\n", err)
+		}
+		return runExitFailed
+	}
+	_, _ = fmt.Fprintf(stderr, "turn %s  conversation %s  preset %s\n", reply.TurnID, reply.ConversationID, reply.Preset)
+
+	if err := awaitTerminal(ctx, cl, reply.TurnID); err != nil {
+		if ctx.Err() == nil {
+			_, _ = fmt.Fprintf(stderr, "error: lost the connection to the engine: %v; turn %s goes on in the engine\n", err, reply.TurnID)
+			return runExitFailed
+		}
+		return interruptTurn(cl, reply.TurnID, stderr)
+	}
+
+	// The turn has ended, so an interrupt from here on has nothing to cancel.
+	fetchCtx, cancelFetch := context.WithTimeout(context.WithoutCancel(ctx), runFetchTimeout)
+	defer cancelFetch()
+	turn, err := cl.Turn(fetchCtx, reply.TurnID)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: read turn %s: %v\n", reply.TurnID, err)
+		return runExitFailed
+	}
+	_, _ = fmt.Fprintln(stderr, outcomeLine(turn))
+	if turn.State != "approved" && turn.State != "solo_complete" {
+		for _, b := range turn.OpenBlocks {
+			if b.State == "open" {
+				_, _ = fmt.Fprintf(stderr, "block %s %s\n", b.ID, b.Severity)
+			}
+		}
+	}
+
+	code := runExitNoAnswer
+	show := false
+	switch turn.State {
+	case "approved", "solo_complete":
+		code, show = runExitAnswer, true
+	case "incomplete", "cancelled":
+		show = o.unapproved && turn.CandidateID != nil
+	}
+	if !show {
+		return code
+	}
+	ref := answerRef(turn)
+	if ref == "" {
+		_, _ = fmt.Fprintf(stderr, "error: turn %s has no answer to print\n", reply.TurnID)
+		return runExitFailed
+	}
+	data, err := cl.Content(fetchCtx, ref)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: read the answer of turn %s: %v\n", reply.TurnID, err)
+		return runExitFailed
+	}
+	if len(data) == 0 || data[len(data)-1] != '\n' {
+		data = append(data, '\n')
+	}
+	if _, err := stdout.Write(data); err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: write the answer: %v\n", err)
+		return runExitFailed
+	}
+	return code
+}
+
+// runPrompt is the prompt: the positional arguments joined with one space,
+// or all of stdin for the single argument "-", or for no argument when stdin
+// is not a terminal.
+func runPrompt(o runOptions, stdin io.Reader) (string, error) {
+	if (len(o.args) == 1 && o.args[0] == "-") || (len(o.args) == 0 && !o.stdinTerminal) {
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return "", fmt.Errorf("read the prompt from standard input: %w", err)
+		}
+		return string(data), nil
+	}
+	return strings.Join(o.args, " "), nil
+}
+
+// runWorkspace is the workspace to submit: empty without --workspace, else
+// the directory made absolute, which must exist and be a directory.
+func runWorkspace(dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("workspace %s: %w", dir, err)
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("workspace: %w", err)
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("workspace %s is not a directory", abs)
+	}
+	return abs, nil
+}
+
+func detailOf(we *wire.Error) string {
+	if we.Detail == nil || *we.Detail == "" {
+		return ""
+	}
+	return ": " + *we.Detail
+}
+
+// terminalStates are the states a turn ends in.
+var terminalStates = map[string]bool{
+	"approved":      true,
+	"solo_complete": true,
+	"incomplete":    true,
+	"cancelled":     true,
+	"overridden":    true,
+}
+
+// awaitTerminal follows the event stream until the turn's terminal
+// turn_state event.
+func awaitTerminal(ctx context.Context, cl *client.Client, turnID string) error {
+	for {
+		frame, err := cl.NextEvent(ctx)
+		if err != nil {
+			return err
+		}
+		if frame.Kind != wire.EventKindTurnState {
+			continue
+		}
+		var ev wire.EvTurnState
+		if err := json.Unmarshal(frame.Body, &ev); err != nil {
+			return fmt.Errorf("decode turn_state event: %w", err)
+		}
+		if ev.TurnID == turnID && terminalStates[ev.State] {
+			return nil
+		}
+	}
+}
+
+// interruptTurn cancels the turn after an interrupt and waits a short while
+// for it to end.
+func interruptTurn(cl *client.Client, turnID string, stderr io.Writer) int {
+	ctx, cancel := context.WithTimeout(context.Background(), runCancelWait)
+	defer cancel()
+	if err := cl.Cancel(ctx, turnID); err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: cancel turn %s: %v\n", turnID, err)
+		return runExitInterrupted
+	}
+	if err := awaitTerminal(ctx, cl, turnID); err != nil {
+		_, _ = fmt.Fprintf(stderr, "interrupted; turn %s was asked to cancel and has not yet ended\n", turnID)
+		return runExitInterrupted
+	}
+	_, _ = fmt.Fprintln(stderr, "interrupted; turn cancelled")
+	return runExitInterrupted
+}
+
+// outcomeLine is the last progress line: the state, the terminal reason where
+// there is one, and for a solo turn that its answer is unreviewed.
+func outcomeLine(turn wire.TurnReply) string {
+	line := turn.State
+	if turn.TerminalReason != nil && *turn.TerminalReason != "" {
+		line += "  " + *turn.TerminalReason
+	}
+	if turn.State == "solo_complete" {
+		line += "  unreviewed (solo)"
+	}
+	return line
+}
+
+// answerRef is the content ref of the text a turn ended with, or "". It
+// restates the TUI's rule (internal/tui/answer.go, answerRefs): an approved
+// turn, and an incomplete, cancelled or overridden turn with a candidate,
+// has the candidate's text; a solo turn has the text of its latest complete
+// author attempt.
+func answerRef(turn wire.TurnReply) string {
+	switch turn.State {
+	case "approved", "incomplete", "cancelled", "overridden":
+		if turn.CandidateID != nil && *turn.CandidateID != "" {
+			return "candidate:" + *turn.CandidateID
+		}
+	case "solo_complete":
+		var best *wire.AttemptRecord
+		for i := range turn.Attempts {
+			a := &turn.Attempts[i]
+			if a.Phase != "author" || a.Status != "complete" {
+				continue
+			}
+			if best == nil || a.Epoch > best.Epoch || (a.Epoch == best.Epoch && a.ID > best.ID) {
+				best = a
+			}
+		}
+		if best != nil {
+			return "text:" + best.ID
+		}
+	}
+	return ""
+}
