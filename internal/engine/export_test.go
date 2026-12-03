@@ -189,7 +189,7 @@ func (e *Engine) RunBashAs(turnID, caller, callID, cmd string) (code string, err
 	if t == nil || t.id != turnID {
 		return "", errors.New("turn not open")
 	}
-	res, err := e.runBash(nil, t, caller, "", journal.ToolCall{ID: callID, Name: tools.NameBash}, bashArgs{Command: cmd}, func() error { return nil })
+	res, err := e.runBash(nil, t, caller, "", journal.ToolCall{ID: callID, Name: tools.NameBash}, tools.CallLimit{Bytes: e.maxResultBytes()}, bashArgs{Command: cmd}, func() error { return nil })
 	return res.ErrorCode, err
 }
 
