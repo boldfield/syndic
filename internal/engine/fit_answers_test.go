@@ -11,6 +11,7 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 )
 
@@ -116,5 +117,63 @@ func TestWebFetchOverTheLimitDeliversWhatIsRecorded(t *testing.T) {
 	got := resultText(t, sh, calls[0])
 	if !strings.Contains(toolMessages(sh.Harness)["c1"], got) {
 		t.Fatalf("delivered %q, journaled %q", toolMessages(sh.Harness)["c1"], got)
+	}
+}
+
+// The evidence shown to a reviewer holds the same bytes as the author's next
+// request: the fixed text under the original codes for a long diagnostic, the
+// diagnostic as it was for a short one.
+func TestOwnAnswersReachTheReviewerEvidenceAsFixedText(t *testing.T) {
+	long := strings.Repeat("n", 300)
+	malformedLong := call("m0", tools.NameReadFile, `{"path":"a.txt"}`)
+	malformedLong.Type = "custom"
+	malformedLong.Function.Name = long
+	malformedShort := call("m1", tools.NameReadFile, `{"path":"a.txt"}`)
+	malformedShort.Type = "custom"
+	var seen []string
+	reviewer := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		seen = append(seen, req.Messages[len(req.Messages)-1].Content)
+		return fake.VerdictApprove(req.Envelope.CandidateHash, req.Envelope.AttemptID)
+	})
+	h := enginetest.New(t, toolRoster("8"), map[string][]fake.Step{
+		"author": {
+			toolStepWith(
+				call("n0", long, `{}`),
+				call("n1", "nothere", `{}`),
+				malformedLong,
+				malformedShort,
+				call("a0", tools.NameReadFile, `{"path":"a.txt","`+long+`":1}`),
+				call("a1", tools.NameReadFile, `{"path":"a.txt","nope":1}`),
+			),
+			enginetest.Reply(authorText),
+		},
+		"reviewer": {reviewer},
+	})
+	reply, err := h.Engine.Submit(toolReq("s1", "readreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	calls := toolCalls(t, h, reply.TurnID)
+	wantCodes(t, calls, "not_offered", "not_offered", "malformed_call", "malformed_call", tools.ErrCodeBadArguments, tools.ErrCodeBadArguments)
+	if len(seen) != 1 {
+		t.Fatalf("reviewer requests = %d, want 1", len(seen))
+	}
+	evidence := fenced(t, seen[0], "AUTHOR EVIDENCE")
+	for _, c := range calls {
+		journaled := mcpResultText(t, h, c)
+		if !strings.Contains(evidence, journaled) {
+			t.Errorf("call %s: the evidence does not hold the journaled %q:\n%s", c.ID, journaled, evidence)
+		}
+		long := c.ProviderCallID == "n0" || c.ProviderCallID == "m0" || c.ProviderCallID == "a0"
+		if long != strings.HasPrefix(journaled, "the call was refused; the detail is ") {
+			t.Errorf("call %s: %q", c.ID, journaled)
+		}
+	}
+	if strings.Contains(evidence, "name \""+long) {
+		t.Error("the evidence holds the long diagnostic")
+	}
+	if want := `malformed tool call: type "custom", name "read_file"; only a function call naming a tool can run`; !strings.Contains(evidence, want) {
+		t.Errorf("the evidence lacks the short malformed call text %q", want)
 	}
 }
