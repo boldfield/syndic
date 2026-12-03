@@ -192,7 +192,8 @@ func TestChangesTabScrollsWrappedRows(t *testing.T) {
 		for _, l := range chatView(a)[1 : 1+a.bodyHeight()] {
 			seen[l] = true
 		}
-		a.Update(tea.KeyMsg{Type: tea.KeyDown})
+		// down selects an entry and no longer scrolls (v6 addendum 3, S3): pgdown pages.
+		a.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	}
 	for _, r := range a.changesRows() {
 		if r != "" && !seen[r] {

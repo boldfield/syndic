@@ -408,22 +408,37 @@ func effectBlockLines(s State, e wire.EffectResult, in changesInput, withOutcome
 	return lines
 }
 
-// effectsSectionLines is the effect set as the changes tab shows it: the
+// effectsSectionPart is one part of the effect set as the changes tab shows
+// it, named so that the view can tell its rows from those of the other parts.
+type effectsSectionPart struct {
+	name  string
+	lines []string
+}
+
+// effectsSectionParts is the effect set as the changes tab shows it: the
 // set's state, then each effect with its server, URL or command, arguments,
-// state and result.
-func effectsSectionLines(s State, ti TurnInfo, in changesInput) []string {
+// state and result. The set's state is one part; each effect is two, its
+// lines down to its arguments and its lines from its state on, so that a row
+// that reads the same in two effects, or arguments that load, do not make one
+// effect's rows taken for another's.
+func effectsSectionParts(s State, ti TurnInfo, in changesInput) []effectsSectionPart {
 	if len(ti.Effects) == 0 {
 		return nil
 	}
-	lines := []string{"", safeLine("effects: " + ti.EffectsState)}
+	head := []string{"", safeLine("effects: " + ti.EffectsState)}
 	if note := effectsNotApprovedLine(ti); note != "" && ti.State == "overridden" {
-		lines = append(lines, safeLine(note))
+		head = append(head, safeLine(note))
 	}
+	parts := []effectsSectionPart{{name: "effects", lines: head}}
 	for i, e := range ti.Effects {
-		lines = append(lines, "", safeLine(effectLabel(i)+" "+e.Server+"."+e.Tool+": "+e.State))
-		lines = append(lines, effectBlockLines(s, e, in, true)...)
+		name := fmt.Sprintf("effect %d %s", i, e.EffectID)
+		args := effectBlockLines(s, e, in, false)
+		block := effectBlockLines(s, e, in, true)
+		parts = append(parts,
+			effectsSectionPart{name: name, lines: append([]string{"", safeLine(effectLabel(i) + " " + e.Server + "." + e.Tool + ": " + e.State)}, args...)},
+			effectsSectionPart{name: name + " outcome", lines: block[len(args):]})
 	}
-	return lines
+	return parts
 }
 
 // effectsFormLines are the effects the apply form shows before the choice is

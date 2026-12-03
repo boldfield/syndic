@@ -92,7 +92,9 @@ tools = ["read", "exec"]
 // docs server, each recorded where it would leave the engine.
 type heldHarness struct {
 	*enginetest.Harness
-	be   *probeBackend
+	be *probeBackend
+	// area is the directory the engine makes its calls' areas in.
+	area string
 	net  *searchNet
 	seam *mcpSeam
 }
@@ -122,6 +124,7 @@ func startHeld(t *testing.T, s heldSetup) *heldHarness {
 	// then the one command a test lets run.
 	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
 	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("out\n")}}})
+	hh.area = area
 	hh.be = &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
 	alpha := mcpToolJSON("alpha", "searches")
 	mcpOpts := engine.MCPOptions{
@@ -159,6 +162,16 @@ func startHeld(t *testing.T, s heldSetup) *heldHarness {
 		t.Fatal(err)
 	}
 	return hh
+}
+
+// settle waits for the turn to end and for the area of every command the
+// engine started to be gone from disk. A test that returns before that leaves
+// a command's directories, some of them locked, for the cleanup of its
+// temporary directory to trip over.
+func (hh *heldHarness) settle(t *testing.T, turnID string) {
+	t.Helper()
+	waitEnded(t, hh.Harness, turnID)
+	waitAreaGone(t, hh.area)
 }
 
 // submit starts a turn of the kind's preset.
@@ -345,11 +358,13 @@ func TestRefereeRefusedForHeldCapacityOnlyWhenHoldsFillPool(t *testing.T) {
 				}
 				if !c.fills {
 					wantEnd(t, hh.Harness, turn, engine.StateSoloComplete, "solo_ok")
+					hh.settle(t, turn)
 					return
 				}
 				if err := hh.Engine.Cancel(turn); err != nil {
 					t.Fatal(err)
 				}
+				hh.settle(t, turn)
 			})
 		}
 	}
@@ -389,6 +404,7 @@ func TestRefereeHeldCapacityLeavesOutHoldsInFlight(t *testing.T) {
 			if err := hh.Engine.Cancel(turn); err != nil {
 				t.Fatal(err)
 			}
+			hh.settle(t, turn)
 		})
 	}
 }
@@ -415,6 +431,7 @@ func TestRefereeHeldCapacityLeavesOutOtherPools(t *testing.T) {
 			turn := hh.submit(t, k, "s1")
 			wantStep(t, hh, k, turn, 0, want)
 			wantEnd(t, hh.Harness, turn, engine.StateSoloComplete, "solo_ok")
+			hh.settle(t, turn)
 			if holds := poolHolds(t, hh.Harness, "other"); len(holds) != 1 {
 				t.Fatalf("pool other shows %d holds, want 1", len(holds))
 			}
@@ -469,6 +486,7 @@ func TestRefereeRequestSentAfterReleaseOfOneOfTwoHolds(t *testing.T) {
 				t.Fatalf("%d holds, want the one not released", n)
 			}
 			wantEnd(t, hh.Harness, turn, engine.StateSoloComplete, "solo_ok")
+			hh.settle(t, turn)
 		})
 	}
 }
@@ -505,6 +523,7 @@ func TestRefereeHeldCapacityCountsHoldRecoveredThroughGroup(t *testing.T) {
 			if err := hh.Engine.Cancel(turn); err != nil {
 				t.Fatal(err)
 			}
+			hh.settle(t, turn)
 		})
 	}
 }

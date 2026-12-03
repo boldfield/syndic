@@ -46,6 +46,7 @@ func runDeliberateExec(t *testing.T, grants string, reviewerSteps []fake.Step) (
 		scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("out\n")}}})
 	}
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	waitAreaGoneAtCleanup(t, area)
 	opts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes), enginetest.WithExec(engine.ExecOptions{
 		Backend:  be,
 		Shells:   []string{fakeShell(t, "bash")},
@@ -169,6 +170,7 @@ func runIntegratorBash(t *testing.T, outputs [2]string) *enginetest.Harness {
 		scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(o)}}})
 	}
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	waitAreaGoneAtCleanup(t, area)
 	opts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes), enginetest.WithExec(engine.ExecOptions{
 		Backend:  be,
 		Shells:   []string{fakeShell(t, "bash")},
