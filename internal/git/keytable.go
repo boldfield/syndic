@@ -115,6 +115,9 @@ var unusedKeys = []KeyRule{
 	{Key: "color.pager", Why: "whether the pager is coloured"},
 	{Key: "merge.<x>.driver", Why: "git merge"},
 	{Key: "gitweb.description", Why: "gitweb"},
+	{Key: "alias.<x>.command", Why: "runs only when the alias is named as a git command, which this delta never does"},
+	{Key: "trailer.<x>.cmd", Why: "git interpret-trailers and commit --trailer, which this delta does not run"},
+	{Key: "trailer.<x>.command", Why: "git interpret-trailers and commit --trailer, which this delta does not run"},
 }
 
 // KeyTable returns a copy of the table of keys.
