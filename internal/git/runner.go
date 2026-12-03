@@ -324,6 +324,9 @@ func (r *Runner) baseEnvironment() map[string]string {
 		// Operands are literal paths: no pathspec magic, no globs.
 		"GIT_LITERAL_PATHSPECS": "1",
 		"GIT_CONFIG_GLOBAL":     devNull, "GIT_CONFIG_SYSTEM": devNull, "GIT_CONFIG_NOSYSTEM": "1",
+		// The system attributes file goes with the system configuration: git does not read it,
+		// so the only attribute files outside the tree are the ones the capture hashes.
+		"GIT_ATTR_NOSYSTEM":      "1",
 		"GIT_NO_REPLACE_OBJECTS": "1",
 		"GIT_OPTIONAL_LOCKS":     "0",
 		"GIT_CONFIG_COUNT":       "0",

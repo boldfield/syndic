@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"os/user"
@@ -519,5 +520,44 @@ func TestUserHomeLookupIsTheSystemsByDefault(t *testing.T) {
 	got, ok := expandUserPath("~"+u.Username+"/attrs", "/op")
 	if !ok || got != filepath.Join(u.HomeDir, "attrs") {
 		t.Errorf("expandUserPath = %q, %v; want %q", got, ok, filepath.Join(u.HomeDir, "attrs"))
+	}
+}
+
+// TestSystemAttributesFileIsNotRead: the system attributes file is not among the files the capture
+// hashes, so no process may read it; a change to it after the capture can then affect nothing.
+// The file's location is compiled into git and lies outside the temporary area, so the test does
+// not write it: it asserts the variable that turns it off, and, where git can report the file it
+// would read (git var GIT_ATTR_SYSTEM, git 2.42 and later), that git reports none under the
+// runner's environment.
+func TestSystemAttributesFileIsNotRead(t *testing.T) {
+	f := newConfigFixture(t, "")
+	before := envMap(f.r.environment())
+	if err := f.r.Adopt(f.capture(t)); err != nil {
+		t.Fatal(err)
+	}
+	after := envMap(f.r.environment())
+	for name, env := range map[string]map[string]string{"before Adopt": before, "after Adopt": after} {
+		if env["GIT_ATTR_NOSYSTEM"] != "1" {
+			t.Errorf("%s: GIT_ATTR_NOSYSTEM = %q, want 1", name, env["GIT_ATTR_NOSYSTEM"])
+		}
+	}
+	systemAttributes := func(env map[string]string) (string, bool) {
+		var flat []string
+		for k, v := range env {
+			flat = append(flat, k+"="+v)
+		}
+		cmd := exec.Command(f.r.binary, "var", "GIT_ATTR_SYSTEM")
+		cmd.Dir, cmd.Env = f.tree, flat
+		out, err := cmd.Output()
+		return strings.TrimSpace(string(out)), err == nil
+	}
+	enabled := maps.Clone(after)
+	delete(enabled, "GIT_ATTR_NOSYSTEM")
+	if path, ok := systemAttributes(enabled); !ok || path == "" {
+		t.Log("this git cannot report its system attributes file; the variable alone is asserted")
+		return
+	}
+	if path, ok := systemAttributes(after); ok || path != "" {
+		t.Errorf("git var GIT_ATTR_SYSTEM under the runner's environment = %q, want none", path)
 	}
 }
