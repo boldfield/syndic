@@ -201,7 +201,7 @@ here. Milestone D's ledger lists the first two as deferred to this one.
 | Revision: an identical answer over a changed change set is not `revision_unchanged` | `internal/acceptance.TestRevision_ChangedChangeSetIsAChange` |
 | Context: history carries each earlier turn's change-set state and each path's outcome, and a changed annotation changes `context_hash` | `internal/acceptance.TestApply_HistoryCarriesStateAndOutcomes`, `internal/acceptance.TestContext_ChangedPathAnnotationChangesHash`, `internal/history.TestEffectStateChangesHashAndTrimDropsFields` |
 | Conversations: a conversation that once read files keeps the egress rule for later turns, and `context_from_turn` cannot clear it | `internal/acceptance.TestEgress_TaintedConversationHistoryRoute`, `internal/acceptance.TestEgress_TrimCannotClearTaint`, `internal/acceptance.TestEgress_FileTaintedSetTransitively` |
-| TUI: the `changes` tab comes and goes with the turn on screen, follows the change set as it is applied, and leaves the status line last | `internal/tui.TestChangesTabLeavesWhenTheTurnOnScreenHasNone`, `internal/tui.TestChangesTabFollowsTheChangeSetAsItIsApplied`, `internal/tui.TestV5StatusLineIsLastAtEverySize` |
+| TUI: the `changes` tab comes and goes with the change sets of the conversation (v6 addendum 3 lists every one, whichever turn is on screen), follows the change set as it is applied, and leaves the status line last | `internal/tui.TestChangesTabStaysWhenTheTurnOnScreenHasNone`, `internal/tui.TestChangesTabFollowsTheChangeSetAsItIsApplied`, `internal/tui.TestV5StatusLineIsLastAtEverySize` |
 
 ## Original v4 gates carried into E
 
