@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -49,5 +50,77 @@ func TestParticipantReservationUsesEndpointDialect(t *testing.T) {
 	}
 	if resp <= chat {
 		t.Fatalf("responses estimate %d not above chat estimate %d for %d definitions", resp, chat, len(defs))
+	}
+}
+
+// mixedRefereeRoster is remoteRefereeRoster with the caller's endpoint ("cloud")
+// and the referee's endpoint ("lan") on the given dialects, and a preset that
+// grants read and web.
+func mixedRefereeRoster(callerDialect, refereeDialect string) string {
+	r := remoteRefereeRoster()
+	const chat = `dialect = "chat_completions_v1"`
+	lan := strings.Index(r, `name = "lan"`)
+	cloud := strings.Index(r, `name = "cloud"`)
+	if lan < 0 || cloud < 0 {
+		panic("roster shape changed")
+	}
+	set := func(r string, from int, dialect string) string {
+		i := from + strings.Index(r[from:], chat)
+		return r[:i] + `dialect = "` + dialect + `"` + r[i+len(chat):]
+	}
+	r = set(r, cloud, callerDialect)
+	r = set(r, lan, refereeDialect)
+	return r + `
+[tools]
+file_egress_destinations = ["cloud"]
+
+[presets.cloudcmd]
+mode = "solo"
+author = "cloudauthor"
+required_reviewers = []
+tools = ["read", "web"]
+`
+}
+
+// refereeCommandEstimate is the estimate the command referee's first request
+// was reserved with, and its tool definitions, when the caller's endpoint runs
+// callerDialect and the endpoint its referee_endpoint names runs
+// refereeDialect.
+func refereeCommandEstimate(t *testing.T, callerDialect, refereeDialect string) (int, []transport.Tool) {
+	t.Helper()
+	run := runCommandOn(t, mixedRefereeRoster(callerDialect, refereeDialect), "cloudcmd", "cloudauthor",
+		map[string][]fake.Step{"refhost": {enginetest.Reply(commandAllow)}},
+		append(refereeOpts(),
+			enginetest.WithToolCalls("cloudauthor", transport.TriYes),
+			enginetest.WithModelToolCalls("lan", "refmodel", transport.TriYes)),
+		nil, nil, "cat a.txt")
+	wantEnd(t, run.h, run.turn, engine.StateSoloComplete, "solo_ok")
+	attempts := refereeAttempts(t, run.h, run.turn)
+	reqs := requestsOf(run.h, "refhost")
+	if len(attempts) != 1 || len(reqs) != 1 || attempts[0].EstimatedPromptTokens == nil {
+		t.Fatalf("%d referee attempts, %d requests on the referee's endpoint", len(attempts), len(reqs))
+	}
+	return *attempts[0].EstimatedPromptTokens, reqs[0].Tools
+}
+
+// A referee's reservation is counted in the dialect of the endpoint it runs
+// on, whatever the dialect of the caller's endpoint, both ways round: the
+// request is the same, and the responses count is larger by two bytes for
+// each tool definition.
+func TestRefereeReservationUsesRefereeEndpointDialect(t *testing.T) {
+	const chat, resp = config.DialectChatCompletionsV1, config.DialectResponsesV1
+	base, defs := refereeCommandEstimate(t, chat, chat)
+	if len(defs) == 0 {
+		t.Fatal("no tool definitions in the referee's request")
+	}
+	both, _ := refereeCommandEstimate(t, resp, resp)
+	if both <= base {
+		t.Fatalf("responses estimate %d not above chat estimate %d for %d definitions", both, base, len(defs))
+	}
+	if got, _ := refereeCommandEstimate(t, chat, resp); got != both {
+		t.Fatalf("chat caller, responses referee: estimate %d, want %d", got, both)
+	}
+	if got, _ := refereeCommandEstimate(t, resp, chat); got != base {
+		t.Fatalf("responses caller, chat referee: estimate %d, want %d", got, base)
 	}
 }
