@@ -78,7 +78,7 @@ func (e *Engine) dispatchIntegrator(t *openTurn) (transport.CompleteRequest, str
 		msgs = append(msgs, transport.Message{Role: "user", Content: toolLimitStatement})
 	}
 	t.toolLimited = limited
-	req, attemptID, err := e.dispatchAuthorWith(t, msgs, defs, request, StateAuthorDispatched, senderUser, false)
+	req, attemptID, err := e.dispatchAuthorWith(t, msgs, defs, request, StateAuthorDispatched, senderUser, false, accountBuild)
 	if err == nil {
 		t.integrationAttempt = attemptID
 	}
