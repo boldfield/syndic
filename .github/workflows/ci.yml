@@ -56,7 +56,7 @@ jobs:
       - name: Unit tests (sandbox, command)
         run: |
           # internal/command is tested here once it exists.
-          pkgs="./internal/sandbox/..."
+          pkgs="./internal/sandbox/... ./internal/instructions/..."
           if [ -d internal/command ]; then pkgs="$pkgs ./internal/command/..."; fi
           go test -count=1 -timeout 5m $pkgs
       - name: Sandbox enforcement (macos-sandbox-exec)

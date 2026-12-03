@@ -73,6 +73,24 @@ type Location struct {
 	links uint64
 }
 
+// walkFS is the part of the filesystem the walk uses. The real one is
+// unixFS; tests give the walk a fake one so that a failure at any step, and
+// the view a mount gives, can be arranged deterministically.
+type walkFS interface {
+	openDir(path string) (walkDir, error)
+}
+
+// walkDir is one open directory.
+type walkDir interface {
+	id() (dirID, error)
+	// entry identifies the name inside the directory without following a
+	// final link.
+	entry(name string) (dirID, error)
+	// parent opens ".." as the kernel gives it.
+	parent() (walkDir, error)
+	close()
+}
+
 // Locate walks from the directory of the open file f through each parent to
 // the filesystem root. The directory is opened from f's name and must hold a
 // file with f's device and inode; otherwise, as for any step that fails, the
@@ -82,45 +100,84 @@ func Locate(f *os.File) (*Location, error) {
 	if err := unix.Fstat(int(f.Fd()), &fst); err != nil {
 		return nil, ErrWalkIncomplete
 	}
-	loc := &Location{links: uint64(fst.Nlink)}
-	dir := filepath.Dir(f.Name())
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	return locate(unixFS{}, f.Name(), dirID{uint64(fst.Dev), uint64(fst.Ino)}, uint64(fst.Nlink))
+}
+
+func locate(fsys walkFS, name string, file dirID, links uint64) (*Location, error) {
+	loc := &Location{links: links}
+	d, err := fsys.openDir(filepath.Dir(name))
 	if err != nil {
 		return nil, ErrWalkIncomplete
 	}
-	var nst unix.Stat_t
-	if err := unix.Fstatat(fd, filepath.Base(f.Name()), &nst, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
-		uint64(nst.Dev) != uint64(fst.Dev) || uint64(nst.Ino) != uint64(fst.Ino) {
-		_ = unix.Close(fd)
+	if got, err := d.entry(filepath.Base(name)); err != nil || got != file {
+		d.close()
 		return nil, ErrWalkIncomplete
 	}
 	for i := 0; i < maxWalkDepth; i++ {
-		var st unix.Stat_t
-		if err := unix.Fstat(fd, &st); err != nil {
-			_ = unix.Close(fd)
+		self, err := d.id()
+		if err != nil {
+			d.close()
 			return nil, ErrWalkIncomplete
 		}
-		loc.dirs = append(loc.dirs, dirID{uint64(st.Dev), uint64(st.Ino)})
-		parent, err := unix.Openat(fd, "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-		_ = unix.Close(fd)
+		loc.dirs = append(loc.dirs, self)
+		p, err := d.parent()
+		d.close()
 		if err != nil {
 			return nil, ErrWalkIncomplete
 		}
-		var pst unix.Stat_t
-		if err := unix.Fstat(parent, &pst); err != nil {
-			_ = unix.Close(parent)
+		pid, err := p.id()
+		if err != nil {
+			p.close()
 			return nil, ErrWalkIncomplete
 		}
-		if uint64(pst.Dev) == uint64(st.Dev) && uint64(pst.Ino) == uint64(st.Ino) {
+		if pid == self {
 			// The filesystem root is its own parent.
-			_ = unix.Close(parent)
+			p.close()
 			return loc, nil
 		}
-		fd = parent
+		d = p
 	}
-	_ = unix.Close(fd)
+	d.close()
 	return nil, ErrWalkIncomplete
 }
+
+type unixFS struct{}
+
+func (unixFS) openDir(path string) (walkDir, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return unixDir(fd), nil
+}
+
+type unixDir int
+
+func (d unixDir) id() (dirID, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(d), &st); err != nil {
+		return dirID{}, err
+	}
+	return dirID{uint64(st.Dev), uint64(st.Ino)}, nil
+}
+
+func (d unixDir) entry(name string) (dirID, error) {
+	var st unix.Stat_t
+	if err := unix.Fstatat(int(d), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return dirID{}, err
+	}
+	return dirID{uint64(st.Dev), uint64(st.Ino)}, nil
+}
+
+func (d unixDir) parent() (walkDir, error) {
+	fd, err := unix.Openat(int(d), "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return unixDir(fd), nil
+}
+
+func (d unixDir) close() { _ = unix.Close(int(d)) }
 
 // HasMultipleLinks reports whether the file has more than one hard link.
 // It is separate from the walk.

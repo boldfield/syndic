@@ -190,11 +190,158 @@ func TestWalkRefusesNameThatLeadsToAnotherFile(t *testing.T) {
 	}
 }
 
-// Known limit (v15 section 4): a bind mount, in either direction, is not
-// seen. This test asserts nothing as a protection; it is skipped because
-// mounting needs privilege the tests do not have and must not use.
-func TestKnownLimitBindMountNotSeen(t *testing.T) {
-	t.Skip("known limit: a bind mount in either direction is not seen; arranging one needs mount privilege")
+// fakeNode is a directory in a fake tree. A bind mount is a node that is
+// the same directory (same id) as another but has its own parent, which is
+// what the kernel gives when ".." is taken from a mount's root.
+type fakeNode struct {
+	id      dirID
+	parent  *fakeNode
+	entries map[string]dirID
+	// failID, failEntry, failParent make that step fail.
+	failID, failEntry, failParent bool
+}
+
+type fakeFS struct{ dirs map[string]*fakeNode }
+
+func (f fakeFS) openDir(path string) (walkDir, error) {
+	n, ok := f.dirs[path]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return fakeDir{n}, nil
+}
+
+type fakeDir struct{ n *fakeNode }
+
+func (d fakeDir) id() (dirID, error) {
+	if d.n.failID {
+		return dirID{}, os.ErrPermission
+	}
+	return d.n.id, nil
+}
+
+func (d fakeDir) entry(name string) (dirID, error) {
+	if d.n.failEntry {
+		return dirID{}, os.ErrPermission
+	}
+	id, ok := d.n.entries[name]
+	if !ok {
+		return dirID{}, os.ErrNotExist
+	}
+	return id, nil
+}
+
+func (d fakeDir) parent() (walkDir, error) {
+	if d.n.failParent {
+		return nil, os.ErrPermission
+	}
+	return fakeDir{d.n.parent}, nil
+}
+
+func (fakeDir) close() {}
+
+// fakeTree: / (1) > a (2) > b (3) holding "protected" (file id 99).
+func fakeTree() (fs fakeFS, root, a, b *fakeNode) {
+	root = &fakeNode{id: dirID{1, 1}}
+	root.parent = root
+	a = &fakeNode{id: dirID{1, 2}, parent: root}
+	b = &fakeNode{id: dirID{1, 3}, parent: a, entries: map[string]dirID{"protected": {1, 99}}}
+	fs = fakeFS{dirs: map[string]*fakeNode{"/": root, "/a": a, "/a/b": b}}
+	return
+}
+
+func reaches(loc *Location, n *fakeNode) Reach {
+	for _, d := range loc.dirs {
+		if d == n.id {
+			return SeenToReach
+		}
+	}
+	return NotSeenToReach
+}
+
+func TestFakeWalkSeesEveryAncestor(t *testing.T) {
+	fs, root, a, b := fakeTree()
+	loc, err := locate(fs, "/a/b/protected", dirID{1, 99}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []*fakeNode{root, a, b} {
+		if reaches(loc, n) != SeenToReach {
+			t.Errorf("%v not seen", n.id)
+		}
+	}
+}
+
+func TestWalkThatCannotBeCompletedAtAnyStepIsDistinct(t *testing.T) {
+	steps := map[string]func(root, a, b *fakeNode){
+		"file's directory identity":    func(_, _, b *fakeNode) { b.failID = true },
+		"name in the file's directory": func(_, _, b *fakeNode) { b.failEntry = true },
+		"parent of the file's directory": func(_, _, b *fakeNode) {
+			b.failParent = true
+		},
+		"identity of an intermediate parent": func(_, a, _ *fakeNode) { a.failID = true },
+		"parent of an intermediate parent":   func(_, a, _ *fakeNode) { a.failParent = true },
+	}
+	for name, arrange := range steps {
+		t.Run(name, func(t *testing.T) {
+			fs, root, a, b := fakeTree()
+			arrange(root, a, b)
+			if _, err := locate(fs, "/a/b/protected", dirID{1, 99}, 1); err != ErrWalkIncomplete {
+				t.Fatalf("got %v, want ErrWalkIncomplete", err)
+			}
+		})
+	}
+	t.Run("directory cannot be opened", func(t *testing.T) {
+		fs, _, _, _ := fakeTree()
+		delete(fs.dirs, "/a/b")
+		if _, err := locate(fs, "/a/b/protected", dirID{1, 99}, 1); err != ErrWalkIncomplete {
+			t.Fatalf("got %v, want ErrWalkIncomplete", err)
+		}
+	})
+	t.Run("walk that never reaches the root", func(t *testing.T) {
+		fs, _, a, b := fakeTree()
+		a.parent = b // a loop
+		if _, err := locate(fs, "/a/b/protected", dirID{1, 99}, 1); err != ErrWalkIncomplete {
+			t.Fatalf("got %v, want ErrWalkIncomplete", err)
+		}
+	})
+}
+
+// Known limit (v15 section 4): a bind mount is not seen, file's directory
+// mounted inside the root. The file is opened through its real path; the
+// root holds a mount of the file's directory. The walk goes up the real
+// parents and never meets the root, though writing through the mount
+// reaches the file.
+func TestKnownLimitBindMountOfFileDirectoryInsideRootNotSeen(t *testing.T) {
+	fs, _, _, _ := fakeTree()
+	rootR := &fakeNode{id: dirID{1, 50}} // the writable root, elsewhere
+	// rootR holds a mount of b: the same directory, reached through rootR.
+	loc, err := locate(fs, "/a/b/protected", dirID{1, 99}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reaches(loc, rootR) != NotSeenToReach {
+		t.Fatal("limit not as stated: the walk met the root")
+	}
+}
+
+// Known limit: a bind mount is not seen, the root reaching the file's real
+// location while the file was opened through a mount elsewhere. ".." taken
+// from the mount's root leads up the mount's path, not the real one.
+func TestKnownLimitRootAtRealLocationWhileFileOpenedThroughMountNotSeen(t *testing.T) {
+	fs, _, a, b := fakeTree()
+	elsewhere := &fakeNode{id: dirID{2, 10}}
+	elsewhere.parent = elsewhere
+	mount := &fakeNode{id: b.id, parent: elsewhere, entries: b.entries}
+	fs.dirs["/m/b"] = mount
+	loc, err := locate(fs, "/m/b/protected", dirID{1, 99}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The root is the real parent of the real directory.
+	if reaches(loc, a) != NotSeenToReach {
+		t.Fatal("limit not as stated: the walk met the real parent")
+	}
 }
 
 // Known limit: write access kept through an open descriptor after the second
