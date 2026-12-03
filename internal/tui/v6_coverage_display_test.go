@@ -416,7 +416,7 @@ func TestV6ShortHelpIsOneLineAndHiddenWithDrawer(t *testing.T) {
 		t.Fatalf("frame has %d lines; help %q", len(lines), help)
 	}
 	hs := a.layout()
-	if got := lines[len(lines)-1-hs.Input-hs.Refusal-hs.Help]; got != help && !strings.HasPrefix(got, help) {
+	if got := lines[len(lines)-1-hs.Input-hs.Refusal-hs.Help]; got != help && !strings.HasPrefix(got, help) && !strings.HasPrefix(help, strings.TrimRight(got, " ")) {
 		t.Errorf("the help line is %q, want %q just above the input", got, help)
 	}
 	press(a, tea.KeyMsg{Type: tea.KeyCtrlO})

@@ -355,6 +355,32 @@ func TestKillBufferYank(t *testing.T) {
 			press(a, ctrlK)
 			press(a, ctrlY)
 		}, "abx"},
+		{"typed key directly ends the run", func(a *App) {
+			a.input.SetValue("abc\ndef")
+			setInputOffset(&a.input, []rune("abc\ndef"), 2)
+			press(a, ctrlK)
+			typeRunes(a, "x")
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "abx\ndef"},
+		{"backward kill of text that repeats after it", func(a *App) {
+			typeRunes(a, "aba")
+			left(a, 1)
+			press(a, ctrlU)
+			press(a, ctrlY)
+		}, "aba"},
+		{"backward kill of a repeated phrase", func(a *App) {
+			typeRunes(a, "foo bar foo")
+			left(a, 3)
+			press(a, ctrlU)
+			press(a, ctrlY)
+		}, "foo bar foo"},
+		{"backward kill in ababa", func(a *App) {
+			typeRunes(a, "ababa")
+			left(a, 3)
+			press(a, ctrlU)
+			press(a, ctrlY)
+		}, "ababa"},
 		{"empty buffer does nothing", func(a *App) {
 			typeRunes(a, "abc")
 			press(a, ctrlY)
@@ -379,7 +405,19 @@ func TestKillBufferYank(t *testing.T) {
 			if got := a.input.Value(); got != tc.want {
 				t.Fatalf("value = %q, want %q", got, tc.want)
 			}
+			if tc.want != "" && !strings.Contains(a.View(), strings.Split(tc.want, "\n")[0]) {
+				t.Fatalf("view lacks the input %q:\n%s", tc.want, a.View())
+			}
 		})
+	}
+}
+
+func TestShortHelpNamesKillKeys(t *testing.T) {
+	a := offlineApp(t)
+	a.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	if v := a.View(); !strings.Contains(v, "Ctrl+K kill") || !strings.Contains(v, "Ctrl+Y yank") {
+		t.Errorf("short help lacks the kill keys:\n%s", v)
 	}
 }
 

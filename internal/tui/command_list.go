@@ -207,9 +207,9 @@ func (a *App) shortHelpLine() string {
 	case a.fileListOpen():
 		return "↑ ↓ select · Tab attach · Esc close"
 	case a.tab == tabChat:
-		return "Tab tabs · PgUp PgDn scroll · / commands · Ctrl+O reviews · ? hide"
+		return "Tab tabs · PgUp PgDn scroll · / commands · Ctrl+O reviews · ? hide · Ctrl+K kill · Ctrl+Y yank"
 	default:
-		return "Tab tabs · PgUp PgDn scroll · / commands · Alt+Enter newline · ? hide"
+		return "Tab tabs · PgUp PgDn scroll · / commands · Alt+Enter newline · ? hide · Ctrl+K kill · Ctrl+Y yank"
 	}
 }
 

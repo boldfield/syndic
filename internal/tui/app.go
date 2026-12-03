@@ -1070,7 +1070,7 @@ func (a *App) kill(msg tea.Msg, forward bool) tea.Cmd {
 	cmd := a.updateInputFn(func() (cmd tea.Cmd) {
 		before := []rune(a.input.Value())
 		a.input, cmd = a.input.Update(msg)
-		removed = removedText(before, []rune(a.input.Value()))
+		removed = removedText(before, []rune(a.input.Value()), inputOffset(a.input))
 		return cmd
 	})
 	a.killRun = true
@@ -1086,21 +1086,15 @@ func (a *App) kill(msg tea.Msg, forward bool) tea.Cmd {
 	return cmd
 }
 
-// removedText is what a deletion took out of before to leave after: the part
-// between their common prefix and common suffix.
-func removedText(before, after []rune) string {
-	if len(after) >= len(before) {
+// removedText is what a deletion took out of before to leave after. Every kill
+// removes one run that starts at the cursor, which is at off once it is done,
+// so the run is found by position, not by comparing the texts.
+func removedText(before, after []rune, off int) string {
+	n := len(before) - len(after)
+	if n <= 0 || off < 0 || off+n > len(before) {
 		return ""
 	}
-	p := 0
-	for p < len(after) && before[p] == after[p] {
-		p++
-	}
-	s := 0
-	for s < len(after)-p && before[len(before)-1-s] == after[len(after)-1-s] {
-		s++
-	}
-	return string(before[p : len(before)-s])
+	return string(before[off : off+n])
 }
 
 // yank inserts the kill buffer at the cursor, as plain text like a paste.
