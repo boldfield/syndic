@@ -115,7 +115,11 @@ func TestRefereeCarriesTheSameItemForEveryCaller(t *testing.T) {
 		if len(seen) != 2 || !callers["author"] || !callers["reviewer"] {
 			t.Fatalf("referee requests of %+v, want one each of the review author and the reviewer", seen)
 		}
-		if seen[0].payload[:strings.Index(seen[0].payload, "user input[")] != seen[1].payload[:strings.Index(seen[1].payload, "user input[")] {
+		head0, head1 := strings.Index(seen[0].payload, "user input["), strings.Index(seen[1].payload, "user input[")
+		if head0 < 0 || head1 < 0 {
+			t.Fatalf("a referee payload has no current-input header:\n%s\n%s", seen[0].payload, seen[1].payload)
+		}
+		if seen[0].payload[:head0] != seen[1].payload[:head1] {
 			t.Fatalf("the author's and the reviewer's items differ:\n%s\n%s", seen[0].payload, seen[1].payload)
 		}
 		if lookups, dials := sh.net.counts(); lookups != 0 || dials != 0 {
@@ -222,7 +226,7 @@ func TestRefereeEndpointRequestCarriesTheItemAndNoOtherEndpointReceivesOne(t *te
 // A participant not in the roster during the first turn receives the history
 // in the second, and its referee request carries the item.
 func TestRefereeOfParticipantAddedAfterTheFirstTurnCarriesTheItem(t *testing.T) {
-	roster := refereeRoster(`
+	const latecomerRoster = `
 [[participants]]
 id = "latecomer"
 model = "llama2"
@@ -236,17 +240,21 @@ mode = "solo"
 author = "latecomer"
 required_reviewers = []
 tools = ["web"]
-`)
-	sh := newFetchHarness(t, roster, map[string][]fake.Step{
+`
+	// The first turn runs on a roster without the latecomer.
+	h1 := newFetchHarness(t, refereeRoster(""), map[string][]fake.Step{
+		"author": {enginetest.Reply("first answer")},
+	}, okPage)
+	first := firstTurn(t, h1.Harness, "s1", callersFirstInput, "web", "")
+	wantEnd(t, h1.Harness, first.TurnID, engine.StateSoloComplete, "solo_ok")
+	h1.Crash()
+
+	// The second runs on the same journal, the roster now naming the latecomer.
+	sh := newFetchHarness(t, refereeRoster(latecomerRoster), map[string][]fake.Step{
 		// The referee runs on the endpoint's first participant, the author.
-		"author":    {enginetest.Reply("first answer"), denyReply()},
+		"author":    {denyReply()},
 		"latecomer": {toolStepWith(fetchCall("w1", "https://"+fetchHost+"/page")), enginetest.Reply("final answer")},
-	}, okPage, enginetest.WithToolCalls("latecomer", transport.TriYes))
-	first := firstTurn(t, sh.Harness, "s1", callersFirstInput, "web", "")
-	wantEnd(t, sh.Harness, first.TurnID, engine.StateSoloComplete, "solo_ok")
-	if n := len(requestsOf(sh.Harness, "latecomer")); n != 0 {
-		t.Fatalf("the latecomer received %d requests in the first turn", n)
-	}
+	}, okPage, enginetest.WithToolCalls("latecomer", transport.TriYes), enginetest.OnJournalOf(h1.Harness))
 	second := secondTurn(t, sh.Harness, "s2", "retry", "latecomerweb", "", first)
 	wantEnd(t, sh.Harness, second.TurnID, engine.StateSoloComplete, "solo_ok")
 
