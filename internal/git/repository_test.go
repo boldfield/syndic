@@ -227,6 +227,36 @@ func TestResolveRevisionReplacementObjectsAreOff(t *testing.T) {
 	}
 }
 
+func TestResolveRevisionGraftsAreOff(t *testing.T) {
+	h := newHistory(t)
+	// Graft the tip onto c1: with grafts honored HEAD~ would be c1, not the merge.
+	graft := filepath.Join(h.dir, ".git", "info", "grafts")
+	if err := os.MkdirAll(filepath.Dir(graft), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tip := rawGit(t, h.dir, "rev-parse", "HEAD")
+	if err := os.WriteFile(graft, []byte(tip+" "+h.c1+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.resolve(t, "HEAD~"); err != nil || got != h.m {
+		t.Errorf("HEAD~ = %q, %v; want %s", got, err, h.m)
+	}
+	if got, err := h.resolve(t, "HEAD~^2"); err != nil || got != h.f1 {
+		t.Errorf("HEAD~^2 = %q, %v; want %s", got, err, h.f1)
+	}
+	// An unreachable commit stays unreachable when a branch tip is grafted onto it.
+	rawGit(t, h.dir, "checkout", "-q", "--detach", h.c1)
+	rawGit(t, h.dir, "commit", "-q", "--allow-empty", "-m", "orphan")
+	orphan := rawGit(t, h.dir, "rev-parse", "HEAD")
+	rawGit(t, h.dir, "checkout", "-q", "-")
+	if err := os.WriteFile(graft, []byte(tip+" "+orphan+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.resolve(t, orphan); CodeOf(err) != CodeBadRevision {
+		t.Errorf("grafted-in unreachable commit: err = %v, want bad_revision", err)
+	}
+}
+
 func TestResolveRevisionUnborn(t *testing.T) {
 	r, _ := realRunner(t)
 	if _, err := r.ResolveRevision(context.Background(), "HEAD", testTimeout); CodeOf(err) != CodeBadRevision {

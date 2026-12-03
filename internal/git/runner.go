@@ -356,8 +356,10 @@ func (r *Runner) baseEnvironment() map[string]string {
 		// so the only attribute files outside the tree are the ones the capture hashes.
 		"GIT_ATTR_NOSYSTEM":      "1",
 		"GIT_NO_REPLACE_OBJECTS": "1",
-		"GIT_OPTIONAL_LOCKS":     "0",
-		"GIT_CONFIG_COUNT":       "0",
+		// Grafts are off too: an empty graft file replaces <git-dir>/info/grafts.
+		"GIT_GRAFT_FILE":     devNull,
+		"GIT_OPTIONAL_LOCKS": "0",
+		"GIT_CONFIG_COUNT":   "0",
 	}
 	if r.path != "" {
 		env["PATH"] = r.path

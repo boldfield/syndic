@@ -17,7 +17,6 @@ const (
 	CodeNoRepository        Code = "no_repository"
 	CodeBadRevision         Code = "bad_revision"
 	CodeBadPath             Code = "bad_path"
-	CodeObjectUnavailable   Code = "object_unavailable"
 	CodeUnbornBranch        Code = "unborn_branch"
 	CodeOperationInProgress Code = "operation_in_progress"
 )
@@ -159,6 +158,7 @@ func operationInProgress(gitDir string) string {
 	switch {
 	case exists("MERGE_HEAD"):
 		return "merge"
+	// rebase-apply is also left by git am, which is reported as a rebase.
 	case exists("rebase-merge"), exists("rebase-apply"):
 		return "rebase"
 	case exists("CHERRY_PICK_HEAD"):
@@ -215,8 +215,7 @@ func (r *Runner) headCommit(ctx context.Context, timeout time.Duration) (string,
 }
 
 // commitOf peels an object id or a full ref name to a commit, with its parents. A name that is
-// no commit, or an object that is missing, is bad_revision; a partial clone's missing object is
-// object_unavailable.
+// no commit, or an object that is missing, is bad_revision.
 func (r *Runner) commitOf(ctx context.Context, rev string, skip uint64, timeout time.Duration) (string, []string, error) {
 	opts := []Option{{Name: "--max-count", Value: "1"}, {Name: "--format", Value: commitLine}}
 	flags := []string(nil)
