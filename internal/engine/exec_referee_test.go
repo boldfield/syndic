@@ -81,6 +81,14 @@ func (r *commandRun) snapshot(t *testing.T, turnID string) (version, observed in
 // journaled before them.
 func runCommand(t *testing.T, roster string, opts []enginetest.Option, replies []fake.Step, prior []string, commands ...string) *commandRun {
 	t.Helper()
+	return runCommandOn(t, roster, "web", "author", nil, opts, replies, prior, commands...)
+}
+
+// runCommandOn is runCommand for a roster whose caller is the participant
+// author and whose preset is preset; the referee's replies go to the
+// adapter of the participant that carries them, when scripts names it.
+func runCommandOn(t *testing.T, roster, preset, author string, scripts map[string][]fake.Step, opts []enginetest.Option, replies []fake.Step, prior []string, commands ...string) *commandRun {
+	t.Helper()
 	run := &commandRun{}
 	var once sync.Once
 	hook := func(turnID, attemptID, _ string) {
@@ -105,7 +113,7 @@ func runCommand(t *testing.T, roster string, opts []enginetest.Option, replies [
 			for i, c := range commands {
 				id := run.journalBash(t, attemptID, 20+i, c)
 				run.versionBefore, run.observedBefore = run.snapshot(t, turnID)
-				out, err := run.h.Engine.DispatchCommandReferee(turnID, "author", id, c)
+				out, err := run.h.Engine.DispatchCommandReferee(turnID, author, id, c)
 				run.mu.Lock()
 				run.outs, run.errs, run.callIDs = append(run.outs, out), append(run.errs, err), append(run.callIDs, id)
 				run.mu.Unlock()
@@ -115,8 +123,12 @@ func runCommand(t *testing.T, roster string, opts []enginetest.Option, replies [
 	script := append([]fake.Step{toolStepWith(call("c1", tools.NameReadFile, `{"path":"a.txt"}`))}, replies...)
 	script = append(script, enginetest.Reply("final answer"))
 	opts = append(opts, enginetest.WithBeforeToolEffect(hook))
-	run.h = enginetest.New(t, roster, map[string][]fake.Step{"author": script}, opts...)
-	reply, err := run.h.Engine.Submit(toolReq("s1", "web", workspaceDir(t)))
+	all := map[string][]fake.Step{author: script}
+	for k, v := range scripts {
+		all[k] = v
+	}
+	run.h = enginetest.New(t, roster, all, opts...)
+	reply, err := run.h.Engine.Submit(toolReq("s1", preset, workspaceDir(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

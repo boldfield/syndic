@@ -136,6 +136,7 @@ type partBudget struct {
 	outputBound      *int
 	overheads        budget.Overheads
 	margin           float64
+	dialect          string // the dialect of the endpoint the identity runs on
 }
 
 // budgetFor returns the participant's constants, or the name of the first
@@ -155,7 +156,8 @@ func budgetConstants(eff config.Effective, id string, mp manifest.Participant, e
 			MessageTokens: *eff.Budgets.MessageOverheadTokens,
 			RequestTokens: *eff.Budgets.RequestOverheadTokens,
 		},
-		margin: *eff.Budgets.ContextMargin,
+		margin:  *eff.Budgets.ContextMargin,
+		dialect: ep.Dialect,
 	}
 	switch {
 	case mp.ContextBound == nil:
@@ -181,13 +183,13 @@ func (pb partBudget) usable() int { return budget.UsableBound(pb.contextBound, p
 // admission is the admission bound of a request carrying msgs and the tool
 // definitions defs.
 func (pb partBudget) admission(msgs []transport.Message, defs []transport.Tool) int {
-	return budget.RequestAdmissionTokens(msgs, defs, pb.tokensPerByteMax, pb.overheads)
+	return budget.RequestAdmissionTokensFor(pb.dialect, msgs, defs, pb.tokensPerByteMax, pb.overheads)
 }
 
 // estimate is the estimate of a request carrying msgs and the tool
 // definitions defs.
 func (pb partBudget) estimate(msgs []transport.Message, defs []transport.Tool) int {
-	return budget.RequestEstimateTokens(msgs, defs, pb.bytesPerToken, pb.overheads)
+	return budget.RequestEstimateTokensFor(pb.dialect, msgs, defs, pb.bytesPerToken, pb.overheads)
 }
 
 // maxOutput is the MaxOutputTokens a request of this participant carries.
