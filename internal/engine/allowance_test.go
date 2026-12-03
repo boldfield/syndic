@@ -138,6 +138,32 @@ func TestAllowanceNearIntegerLimit(t *testing.T) {
 	}
 }
 
+func TestAllowanceBuiltNearIntegerLimit(t *testing.T) {
+	for _, rate := range []float64{1, 0.37} {
+		for _, room := range []int{0, 5, 300} {
+			f := newAllowanceFixture(t, rate, 2, 1, room, false)
+			msgs, defs, err := f.carrier.render(stepSlots(f.calls, nil), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := f.pb.admission(msgs, defs)
+			// An output bound that puts the context bound a few tokens under
+			// the integer limit, leaving only room tokens above the step.
+			f.maxOut = math.MaxInt - base - room - 5
+			f.carrier.maxOut = f.maxOut
+			f.pb.contextBound = base + f.maxOut + room
+			f.carrier.pb = f.pb
+			got, fits := allowance([]allowanceCarrier{f.carrier}, f.calls, nil, 0, 1<<20)
+			if !fits || got >= 1<<20 {
+				t.Fatalf("rate %v room %d: %d, %v", rate, room, got, fits)
+			}
+			if !f.built(nil, 0, got) || f.built(nil, 0, got+1) {
+				t.Errorf("rate %v room %d: allowance %d is not the boundary of the built request", rate, room, got)
+			}
+		}
+	}
+}
+
 func TestAllowanceThreeCalls(t *testing.T) {
 	for _, room := range []int{300, 1000, 9000} {
 		f := newAllowanceFixture(t, 1, 2, 3, room, false)
@@ -181,7 +207,10 @@ func TestAllowanceIgnoresDelimiter(t *testing.T) {
 		f := newAllowanceFixture(t, 1, 2, 2, 800, false)
 		f.e.rand = strings.NewReader(strings.Repeat(string([]byte{seed, seed + 1, seed + 2, 7}), 64))
 		cs := []allowanceCarrier{f.carrier}
-		a, _ := allowance(cs, f.calls, nil, 0, 1<<20)
+		a, fits := allowance(cs, f.calls, nil, 0, 1<<20)
+		if !fits {
+			t.Fatal("reservation does not fit")
+		}
 		return a, residual(cs, []toolCallOutcome{reservedOutcome(f.calls[0], 10), reservedOutcome(f.calls[1], 10)})
 	}
 	a1, r1 := figures(1)
@@ -215,6 +244,23 @@ func TestResidual(t *testing.T) {
 		if got := budget.Fits(small.pb.admission(msgs, defs), small.maxOut, small.pb.usable()); got != tc.want {
 			t.Errorf("hypothetical result of %d bytes passes: %v", tc.n, got)
 		}
+	}
+	// The hypothetical request is the one the design describes: the step's
+	// messages, the step's allowance line, the exchange with its limit
+	// statement, and the allowance line of the exchange.
+	msgs, _, err := small.carrier.render(delivered, ptr(reservedOutcome(call, 40)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []int
+	for i, m := range msgs {
+		if m.Role == "user" && m.Content == strings.Repeat("x", allowanceLineBytes) {
+			lines = append(lines, i)
+		}
+	}
+	n := len(msgs)
+	if len(lines) != 2 || lines[1] != n-1 || msgs[lines[0]+1].Role != "assistant" || msgs[lines[0]+2].Role != "tool" || lines[0]+3 >= lines[1] {
+		t.Fatalf("allowance lines at %v of %d messages", lines, n)
 	}
 	// No room for the reservation.
 	none := newAllowanceFixture(t, 1, 0, 1, 0, false)

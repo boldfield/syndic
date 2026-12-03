@@ -116,6 +116,7 @@ func (c allowanceCarrier) slotReach(slots []toolCallOutcome, hypothetical *toolC
 	}
 	msg := msgs[at]
 	rate := c.pb.tokensPerByteMax
+	// The bytes of a tool message, as budget.messageBytes counts them.
 	size := len(msg.Content) + len(msg.ToolCallID)
 	without := base - budget.TokensForBytes(size, rate)
 	usable := c.pb.usable()
@@ -200,7 +201,9 @@ func (e *Engine) authorNextCarrier(pb partBudget, participant string, req transp
 				return nil, nil, err
 			}
 			if hypothetical != nil {
-				// The statement follows the last exchange only.
+				// The statement follows the last exchange only; the step's own
+				// allowance line stays in the request the exchange extends.
+				msgs = append(msgs, transport.Message{Role: "user", Content: strings.Repeat("x", allowanceLineBytes)})
 				msgs, _, err = e.toolStepMessages(transport.CompleteRequest{Messages: msgs}, transport.CompleteResult{ToolCalls: []transport.ToolCall{hypotheticalCall()}}, toolStepOutcome{results: []toolCallOutcome{*hypothetical}}, true)
 				if err != nil {
 					return nil, nil, err
