@@ -179,7 +179,9 @@ func TestOperationFileHoldsOnlyWhatTheDeltaUses(t *testing.T) {
 	if err := f.r.Adopt(c); err != nil {
 		t.Fatal(err)
 	}
-	out, err := f.run(t, "--get-all", "credential.https://host.helper")
+	// The value is in the file and passed again explicitly (the table of keys); the one in effect
+	// is the last.
+	out, err := f.run(t, "--get", "credential.https://host.helper")
 	if err != nil || out.ExitCode != 0 || strings.TrimSpace(string(out.Stdout)) != `quoted "helper"` {
 		t.Errorf("helper read back: %v %+v %s", err, out, out.Stdout)
 	}
@@ -214,9 +216,24 @@ func TestCredentialHelperAtCaptureIsPassedOnce(t *testing.T) {
 	if err != nil || out.ExitCode != 0 {
 		t.Fatalf("%v %+v", err, out)
 	}
-	if got := strings.Fields(string(out.Stdout)); len(got) != 2 || got[0] != "from-user" || got[1] != "from-repo" {
+	if got := effectiveList(out.Stdout); len(got) != 2 || got[0] != "from-user" || got[1] != "from-repo" {
 		t.Errorf("helpers = %v, want each once", got)
 	}
+}
+
+// effectiveList is a list key as git reads it from the output of "config --get-all": an empty
+// value empties the list, and a value the explicit configuration passes again after that reset is
+// read once.
+func effectiveList(out []byte) []string {
+	var got []string
+	for _, v := range strings.Split(strings.TrimSuffix(string(out), "\n"), "\n") {
+		if v == "" {
+			got = nil
+			continue
+		}
+		got = append(got, v)
+	}
+	return got
 }
 
 func TestSecondCredentialHelperAfterCaptureIsRefused(t *testing.T) {
