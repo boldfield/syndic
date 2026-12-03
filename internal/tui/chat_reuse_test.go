@@ -95,13 +95,14 @@ func TestChatWheelBurstLaysTheRowsOutOnce(t *testing.T) {
 
 func TestChatScrollOnlyMessagesKeepTheRowsAndOthersDropThem(t *testing.T) {
 	a := longChatApp(t, 10)
-	for _, m := range []tea.Msg{wheelUp, tea.KeyMsg{Type: tea.KeyPgUp}, tea.KeyMsg{Type: tea.KeyHome}, tea.KeyMsg{Type: tea.KeyEnd}} {
+	for _, m := range []tea.Msg{wheelUp, tea.KeyMsg{Type: tea.KeyPgUp}, tea.KeyMsg{Type: tea.KeyHome}, tea.KeyMsg{Type: tea.KeyEnd}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")}} {
+		a.layoutChat()
 		a.update(m)
 		if !a.chatLaidOut || !a.chatKeptValid {
 			t.Fatalf("%T %v dropped the rows", m, m)
 		}
 	}
-	for _, m := range []tea.Msg{resizeMsg(100, 30), tickMsg{}, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")}} {
+	for _, m := range []tea.Msg{resizeMsg(100, 30), tickMsg{}} {
 		a.layoutChat()
 		a.update(m)
 		if a.chatLaidOut || a.chatKeptValid {
