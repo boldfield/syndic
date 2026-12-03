@@ -815,3 +815,54 @@ func TestChangesViewKeepsTheFirstRowWhenTheSelectionIsOutOfView(t *testing.T) {
 		t.Errorf("80→100: first row %q, want change 9's title line", got)
 	}
 }
+
+func TestChangesViewKeepsARepeatedInteriorRowFirst(t *testing.T) {
+	for _, sz := range listSizes {
+		label := fmt.Sprintf("%dx%d", sz.w, sz.h)
+		// change 9 is expanded with two paths, neither's contents loaded;
+		// change 16 is chosen and the view starts at the blank row above
+		// second.txt, one of several blank rows of change 9.
+		a := viewApp(t, sz.w, sz.h, 16)
+		path := func(name, base, body string) wire.ChangeSetPathRecord {
+			return wire.ChangeSetPathRecord{Path: name, Op: "modify", Outcome: "applied",
+				BaseSHA256: sum(base), BaseRef: ptr(wire.ContentRef(sum(base))), NewSHA256: sum(body), NewLen: int64(len(body)), NewRef: wire.ContentRef(sum(body))}
+		}
+		base, body := "first\n", "first\n"+strings.Repeat("added line\n", 8)
+		cs := &wire.ChangeSetRecord{ID: "cs-two", State: "applied", ChangesHash: sum("c two"), SnapshotHash: sum("s two"),
+			Paths: []wire.ChangeSetPathRecord{path("first.txt", base, body), path("second.txt", "second\n", "second\nmore\n")}}
+		landRead(a, listTurnID(9), 0, record(cs))
+		walkSelection(t, a, keyDown, 7, 16, label+" setup")
+		a.Update(keyEnter)
+		walkSelection(t, a, keyUp, 7, 9, label+" setup")
+		full := a.changesRows()
+		sep := -1
+		for i := 1; i < len(full); i++ {
+			if full[i-1] == "" && strings.HasPrefix(full[i], "    second.txt ") {
+				sep = i - 1
+			}
+		}
+		if sep < 0 {
+			t.Fatalf("%s setup: no blank row above second.txt:\n%s", label, strings.Join(full, "\n"))
+		}
+		placeView(a, sep)
+		rows := bodyRows(a)
+		if row, _ := selectedRow(a); row >= 0 {
+			t.Fatalf("%s setup: the selection is on screen", label)
+		}
+		if rows[0] != "" || !strings.HasPrefix(rows[1], "    second.txt ") {
+			t.Fatalf("%s setup: the view does not start at the blank row above second.txt:\n%s", label, strings.Join(rows, "\n"))
+		}
+
+		// first.txt's diff arrives above: the same blank row stays first, not
+		// the one above first.txt.
+		n := len(a.changesRows())
+		a.Update(contentMsg{ref: string(*cs.Paths[0].BaseRef), data: base})
+		a.Update(contentMsg{ref: string(cs.Paths[0].NewRef), data: body})
+		if len(a.changesRows()) == n {
+			t.Fatalf("%s: the diff's arrival added no rows", label)
+		}
+		if rows := bodyRows(a); rows[0] != "" || !strings.HasPrefix(rows[1], "    second.txt ") {
+			t.Errorf("%s: after first.txt's diff arrived the view does not start at the blank row above second.txt:\n%s", label, strings.Join(rows, "\n"))
+		}
+	}
+}

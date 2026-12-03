@@ -834,9 +834,25 @@ func changesListLines(s State, entries []changeEntry) []string {
 // when it is expanded the hashes line, the base check line and each path with
 // its outcome and diff.
 func entryLines(s State, e changeEntry) []string {
+	out, _ := entryRows(s, e)
+	return out
+}
+
+// entryRows is entryLines with the part of the entry each row is drawn for:
+// the title line, the description, the hashes line, the base check, one path
+// (from the blank row above it to the end of its diff) or the effect set.
+func entryRows(s State, e changeEntry) ([]string, []string) {
 	ti := s.Turns[e.turn]
 	width := listWidth(e.in.width)
 	out := []string{titleLine(ti, e, width)}
+	parts := []string{partTitle}
+	part := ""
+	// mark names the rows added since it was last called.
+	mark := func() {
+		for len(parts) < len(out) {
+			parts = append(parts, part)
+		}
+	}
 	// Every other row is indented by four and wrapped to the width less four.
 	in := e.in
 	in.width = max(width-len(entryIndent), 0)
@@ -856,27 +872,40 @@ func entryLines(s State, e changeEntry) []string {
 			out = append(out, entryIndent+r)
 		}
 	}
+	part = "description"
 	row(descriptionLine(e.turn, ti, e.in.unsettled))
+	mark()
 	if !e.expanded {
-		return out
+		return out, parts
 	}
 	if cs := ti.ChangeSet; cs != nil {
+		part = "hashes"
 		row(safeLine("changes " + shortHash(cs.ChangesHash) + " · snapshot " + shortHash(cs.SnapshotHash)))
+		mark()
 		if applicable(cs.State) {
+			part = "base check"
 			row(safeLine(baseCheckLine(*cs, in.check)))
+			mark()
 		}
-		for _, p := range cs.Paths {
+		for i, p := range cs.Paths {
+			part = fmt.Sprintf("path %d %s", i, p.Path)
 			row("", safeLine(fmt.Sprintf("%s (%s): %s", p.Path, p.Op, outcomeText(cs.State, p.Outcome))))
 			indented(pathDiffLines(p, in.content, in))
+			mark()
 		}
 	}
 	// The effect set under the change set (v9 delta, section 10), each of its
 	// lines a row of the entry; content is split at its own line breaks.
 	unwrapped := in
 	unwrapped.width = 0
+	part = "effects"
 	row(effectsSectionLines(s, ti, unwrapped)...)
-	return out
+	mark()
+	return out, parts
 }
+
+// partTitle is the part of an entry that is its title line.
+const partTitle = "title"
 
 // titleLine is an entry's first row: the selection mark in column 0, the
 // expansion mark in column 1, a space, then the title from column 3, cut to

@@ -10,14 +10,20 @@ import (
 // The changes tab's selection, keys and view (v6 addendum 3, section 2,
 // "Selection", "Keys", "The view when rows change" and "Scroll position").
 
-// changesRowID names one row of the changes tab: the entry it belongs to, its
-// index among that entry's rows (0 is the title line, -1 the blank row above
-// the entry), and its text without styles.
+// changesRowID names one row of the changes tab: the entry it belongs to, the
+// part of that entry it is drawn for (partTitle, partAbove for the blank row
+// above the entry, or a part named by entryRows), its index among that part's
+// rows, and its text without styles. Repeated rows, such as the blank row
+// above each path, are told apart by their part.
 type changesRowID struct {
 	entry string
+	part  string
 	index int
 	text  string
 }
+
+// partAbove is the blank row above an entry.
+const partAbove = "above"
 
 // changesView is what the changes tab's view was laid out from after the last
 // message: which row each row was, the first row shown, the body's height and
@@ -38,12 +44,17 @@ func (a *App) changesLayout() ([]string, []changesRowID) {
 		key := entryKey(turn, a.state.Turns[turn])
 		if i > 0 {
 			rows = append(rows, "")
-			ids = append(ids, changesRowID{entry: key, index: -1})
+			ids = append(ids, changesRowID{entry: key, part: partAbove})
 		}
 		e := changeEntry{turn: turn, selected: turn == selected, expanded: a.entryExpanded(turn), in: a.changesIn(turn)}
-		for j, r := range entryLines(a.state, e) {
+		lines, parts := entryRows(a.state, e)
+		for j, r := range lines {
+			index := 0
+			if j > 0 && parts[j-1] == parts[j] {
+				index = ids[len(ids)-1].index + 1
+			}
 			rows = append(rows, r)
-			ids = append(ids, changesRowID{entry: key, index: j, text: ansi.Strip(r)})
+			ids = append(ids, changesRowID{entry: key, part: parts[j], index: index, text: ansi.Strip(r)})
 		}
 	}
 	return rows, ids
@@ -52,7 +63,7 @@ func (a *App) changesLayout() ([]string, []changesRowID) {
 // titleRow is the row of the entry's title line, or -1.
 func titleRow(ids []changesRowID, entry string) int {
 	for i, id := range ids {
-		if id.entry == entry && id.index == 0 {
+		if id.entry == entry && id.part == partTitle {
 			return i
 		}
 	}
@@ -190,18 +201,19 @@ func anchoredFirst(old *changesView, ids []changesRowID) (int, bool) {
 		return 0, false
 	}
 	was := old.rows[old.first]
-	// The same row of the same entry, where it still reads the same; else
-	// the row of that entry reading the same nearest to where it was.
-	best := -1
+	// The same row of the same part of the same entry, where it still reads
+	// the same; else the row of that part reading the same nearest to where
+	// it was.
+	best, bestDist := -1, 0
 	for i, id := range ids {
-		if id.entry != was.entry || id.text != was.text || kind(id.index) != kind(was.index) {
+		if id.entry != was.entry || id.part != was.part || id.text != was.text {
 			continue
 		}
 		if id.index == was.index {
 			return i, true
 		}
-		if best < 0 || abs(id.index-was.index) < abs(ids[best].index-was.index) {
-			best = i
+		if d := max(id.index-was.index, was.index-id.index); best < 0 || d < bestDist {
+			best, bestDist = i, d
 		}
 	}
 	if best >= 0 {
@@ -211,15 +223,4 @@ func anchoredFirst(old *changesView, ids []changesRowID) (int, bool) {
 		return t, true
 	}
 	return 0, false
-}
-
-// kind tells a title line (0), the blank row above an entry (-1) and the
-// entry's other rows (1) apart.
-func kind(index int) int { return min(max(index, -1), 1) }
-
-func abs(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
 }
