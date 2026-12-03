@@ -48,6 +48,10 @@ type runOptions struct {
 	conversation string
 	unapproved   bool
 	quiet        bool
+	// patch is the file --patch writes the change set to, or "".
+	patch string
+	// json prints one JSON object in place of the answer text.
+	json bool
 	// args are the positional arguments: the prompt, or "-".
 	args []string
 	// stdinTerminal is whether standard input is a terminal; a prompt is
@@ -63,6 +67,8 @@ func cmdRun(fs *flag.FlagSet, args []string) int {
 	fs.StringVar(&o.conversation, "conversation", "", "continue a conversation, by id or unambiguous prefix")
 	fs.BoolVar(&o.unapproved, "unapproved", false, "print the candidate when the turn ended without approval")
 	fs.BoolVar(&o.quiet, "quiet", false, "print no progress; errors and the reason a turn gave no answer are still printed")
+	fs.StringVar(&o.patch, "patch", "", "write the turn's change set to this file as a unified diff, without applying it")
+	fs.BoolVar(&o.json, "json", false, "print one JSON object on standard output in place of the answer text")
 	if err := fs.Parse(args); err != nil {
 		return runExitUsage
 	}
@@ -219,27 +225,93 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 	if interrupted {
 		code = runExitInterrupted
 	}
-	if !show {
-		return code
+	var answer, patchFile *string
+	if show {
+		ref := answerRef(turn)
+		if ref == "" {
+			_, _ = fmt.Fprintf(stderr, "error: turn %s has no answer to print\n", reply.TurnID)
+			return runExitFailed
+		}
+		data, err := cl.Content(fetchCtx, ref)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: read the answer of turn %s: %v\n", reply.TurnID, err)
+			return runExitFailed
+		}
+		if len(data) == 0 || data[len(data)-1] != '\n' {
+			data = append(data, '\n')
+		}
+		text := string(data)
+		answer = &text
+		if !o.json {
+			if _, err := stdout.Write(data); err != nil {
+				_, _ = fmt.Fprintf(stderr, "error: write the answer: %v\n", err)
+				return runExitFailed
+			}
+		}
+		if o.patch != "" {
+			written, err := writeRunPatch(fetchCtx, cl, turn, o.patch, stderr)
+			if err != nil {
+				_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+				return runExitFailed
+			}
+			if written {
+				patchFile = &o.patch
+			}
+		}
 	}
-	ref := answerRef(turn)
-	if ref == "" {
-		_, _ = fmt.Fprintf(stderr, "error: turn %s has no answer to print\n", reply.TurnID)
-		return runExitFailed
-	}
-	data, err := cl.Content(fetchCtx, ref)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: read the answer of turn %s: %v\n", reply.TurnID, err)
-		return runExitFailed
-	}
-	if len(data) == 0 || data[len(data)-1] != '\n' {
-		data = append(data, '\n')
-	}
-	if _, err := stdout.Write(data); err != nil {
-		_, _ = fmt.Fprintf(stderr, "error: write the answer: %v\n", err)
-		return runExitFailed
+	if o.json {
+		if err := writeRunJSON(stdout, reply, turn, answer, patchFile); err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: write the result: %v\n", err)
+			return runExitFailed
+		}
 	}
 	return code
+}
+
+// runJSONResult is the object --json prints (docs/features/run.md, --json).
+type runJSONResult struct {
+	TurnID         string            `json:"turn_id"`
+	ConversationID string            `json:"conversation_id"`
+	State          string            `json:"state"`
+	Reason         *string           `json:"reason"`
+	Preset         string            `json:"preset"`
+	Answer         *string           `json:"answer"`
+	ChangeSet      *runJSONChangeSet `json:"change_set"`
+	Patch          *string           `json:"patch"`
+}
+
+type runJSONChangeSet struct {
+	ID    string        `json:"id"`
+	State string        `json:"state"`
+	Paths []runJSONPath `json:"paths"`
+}
+
+type runJSONPath struct {
+	Path string `json:"path"`
+	Op   string `json:"op"`
+}
+
+// writeRunJSON writes the --json object for an ended turn: answer is the text
+// printed without --json, patch the file written, each nil where there is none.
+func writeRunJSON(w io.Writer, reply wire.SubmitReply, turn wire.TurnReply, answer, patch *string) error {
+	res := runJSONResult{
+		TurnID:         reply.TurnID,
+		ConversationID: reply.ConversationID,
+		State:          turn.State,
+		Preset:         reply.Preset,
+		Answer:         answer,
+		Patch:          patch,
+	}
+	if turn.TerminalReason != nil && *turn.TerminalReason != "" {
+		res.Reason = turn.TerminalReason
+	}
+	if cs := turn.ChangeSet; cs != nil {
+		res.ChangeSet = &runJSONChangeSet{ID: cs.ID, State: cs.State, Paths: make([]runJSONPath, 0, len(cs.Paths))}
+		for _, p := range cs.Paths {
+			res.ChangeSet.Paths = append(res.ChangeSet.Paths, runJSONPath{Path: p.Path, Op: p.Op})
+		}
+	}
+	return json.NewEncoder(w).Encode(res)
 }
 
 // runPrompt is the prompt: the positional arguments joined with one space,
