@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,7 +35,12 @@ func newConfigFixture(t *testing.T, globalConfig string) *configFixture {
 	}
 	tree := t.TempDir()
 	init := exec.Command(bin, "init", "-q", tree)
-	init.Env = os.Environ()
+	// The repository is made under the temporary area alone: no ambient git variable, and no
+	// system or user configuration (a template directory there would shape the repository).
+	init.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_SYSTEM=" + os.DevNull,
+	}
 	if out, err := init.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
@@ -440,5 +446,78 @@ func TestHomeRelativePathsAreResolvedInTheOperationFile(t *testing.T) {
 	}
 	if strings.Contains(got, "~/") {
 		t.Errorf("operation file still holds ~/:\n%s", got)
+	}
+}
+
+func TestUserHomeAttributesFileStillAppliesAfterAdoptAndIsHashed(t *testing.T) {
+	// Git itself expands "~user" while it reads the configuration, so the user must exist; the
+	// lookup maps the current user to a temporary home, which no git process would find.
+	u, err := user.Current()
+	if err != nil || u.Username == "" || strings.Contains(u.Username, "/") {
+		t.Skip("no current user to name")
+	}
+	f := newConfigFixture(t, "[core]\n\tattributesFile = ~"+u.Username+"/attrs\n")
+	friend := t.TempDir()
+	saved := lookupUserHome
+	lookupUserHome = func(name string) (string, error) {
+		if name != u.Username {
+			return "", errors.New("no such user")
+		}
+		return friend, nil
+	}
+	t.Cleanup(func() { lookupUserHome = saved })
+	attrs := filepath.Join(friend, "attrs")
+	if err := os.WriteFile(attrs, []byte("*.txt foo=bar\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.capture(t); !slices.Contains(c.AttributeFiles, attrs) {
+		t.Errorf("attribute files = %v, want %s among them", c.AttributeFiles, attrs)
+	}
+	if got := attributesAfterAdopt(t, f); !strings.Contains(got, "foo: bar") {
+		t.Errorf("check-attr = %q, want foo: bar", got)
+	}
+	if err := os.WriteFile(attrs, []byte("*.txt filter=evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.run(t, "--list")
+	requireRefused(t, err, attrs)
+}
+
+func TestExpandUserPathFollowsGit(t *testing.T) {
+	saved := lookupUserHome
+	lookupUserHome = func(name string) (string, error) {
+		if name != "friend" {
+			return "", errors.New("no such user")
+		}
+		return "/homes/friend", nil
+	}
+	t.Cleanup(func() { lookupUserHome = saved })
+	for _, tc := range []struct {
+		in, want string
+		ok       bool
+	}{
+		{"~/a", "/op/a", true},
+		{"~", "/op", true},
+		{"~friend/a", "/homes/friend/a", true},
+		{"~friend", "/homes/friend", true},
+		{"~nobody/a", "", false},
+		{"/abs/a", "/abs/a", true},
+		{"rel/a", "rel/a", true},
+	} {
+		got, ok := expandUserPath(tc.in, "/op")
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("expandUserPath(%q) = %q, %v; want %q, %v", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestUserHomeLookupIsTheSystemsByDefault(t *testing.T) {
+	u, err := user.Current()
+	if err != nil || u.Username == "" || u.HomeDir == "" || strings.Contains(u.Username, "/") {
+		t.Skip("no current user to look up")
+	}
+	got, ok := expandUserPath("~"+u.Username+"/attrs", "/op")
+	if !ok || got != filepath.Join(u.HomeDir, "attrs") {
+		t.Errorf("expandUserPath = %q, %v; want %q", got, ok, filepath.Join(u.HomeDir, "attrs"))
 	}
 }

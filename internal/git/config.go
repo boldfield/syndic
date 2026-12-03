@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -303,10 +304,10 @@ func (r *Runner) captureEnvironment() []string {
 
 // includeTarget is the file an include.path entry names, or "".
 func (r *Runner) includeTarget(e ConfigEntry) string {
-	p := e.Value
+	p, ok := expandUserPath(e.Value, r.operatorHome)
 	switch {
-	case strings.HasPrefix(p, "~/") && r.operatorHome != "":
-		p = filepath.Join(r.operatorHome, p[2:])
+	case !ok:
+		return ""
 	case filepath.IsAbs(p):
 	case e.Origin != "":
 		p = filepath.Join(filepath.Dir(e.Origin), p)
@@ -325,19 +326,23 @@ func (r *Runner) attributesFile(entries []ConfigEntry) string {
 			p = e.Value
 		}
 	}
+	if p == "" {
+		if r.operatorHome != "" {
+			return filepath.Join(r.operatorHome, ".config", "git", "attributes")
+		}
+		return ""
+	}
+	p, ok := expandUserPath(p, r.operatorHome)
 	switch {
-	case p == "" && r.operatorHome != "":
-		return filepath.Join(r.operatorHome, ".config", "git", "attributes")
-	case strings.HasPrefix(p, "~/") && r.operatorHome != "":
-		return filepath.Join(r.operatorHome, p[2:])
+	case !ok:
+		return ""
 	case filepath.IsAbs(p):
 		return filepath.Clean(p)
-	case p != "" && !strings.HasPrefix(p, "~"):
+	default:
 		// Git opens a relative path from its own directory, which for every process is the work
 		// tree.
 		return filepath.Join(r.workTree, p)
 	}
-	return ""
 }
 
 func hasAttributesFile(entries []ConfigEntry) bool {
@@ -349,10 +354,42 @@ func hasAttributesFile(entries []ConfigEntry) bool {
 	return false
 }
 
-// expandHome resolves a leading "~/" against the operator's home.
+// lookupUserHome is the home directory of a named user; a test replaces it.
+var lookupUserHome = func(name string) (string, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return "", err
+	}
+	return u.HomeDir, nil
+}
+
+// expandUserPath resolves a leading "~" as git does for a path value: "~" and "~/" name the
+// operator's home, and "~user" and "~user/" that user's home. It reports false when the home
+// cannot be found. A value without a leading "~" is returned as it is.
+func expandUserPath(v, home string) (string, bool) {
+	rest, ok := strings.CutPrefix(v, "~")
+	if !ok {
+		return v, true
+	}
+	name, tail, _ := strings.Cut(rest, "/")
+	if name == "" {
+		if home == "" {
+			return "", false
+		}
+		return filepath.Join(home, tail), true
+	}
+	dir, err := lookupUserHome(name)
+	if err != nil || dir == "" {
+		return "", false
+	}
+	return filepath.Join(dir, tail), true
+}
+
+// expandHome resolves a leading "~" or "~user" in a path value; one it cannot resolve is left as
+// it is.
 func expandHome(v, home string) string {
-	if home != "" && strings.HasPrefix(v, "~/") {
-		return filepath.Join(home, v[2:])
+	if p, ok := expandUserPath(v, home); ok {
+		return p
 	}
 	return v
 }
