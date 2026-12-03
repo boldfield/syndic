@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -250,44 +251,6 @@ func TestChangesScrollPercentage(t *testing.T) {
 	}
 }
 
-func TestChangesKeysAreNotTakenFromModesThatOwnTheKeyboard(t *testing.T) {
-	a := keysApp(t, 80, 24, 3)
-	a.panel = []string{"a panel"}
-	keyPress(a, tea.KeyDown)
-	keyPress(a, tea.KeyEnter)
-	if a.entryExpanded(listTurnID(3)) || a.cChosen != "" {
-		t.Errorf("a panel did not keep its keys: chosen %q", a.cChosen)
-	}
-	a.panel = nil
-	a.confirm = &releasePrompt{pool: "default"}
-	keyPress(a, tea.KeyDown)
-	if a.cChosen != "" {
-		t.Errorf("a confirm form lost its keys")
-	}
-	a.confirm = nil
-	a.applyForm = &applyForm{turn: listTurnID(3)}
-	if a.applyForm == nil {
-		t.Fatalf("the apply form did not open: %q", a.refusal)
-	}
-	keyPress(a, tea.KeyDown)
-	keyPress(a, tea.KeyEnter)
-	if a.cChosen != "" || a.entryExpanded(listTurnID(3)) {
-		t.Errorf("the apply form lost its keys")
-	}
-}
-
-func TestChangesCommandListKeepsUpAndDownAt80x24(t *testing.T) {
-	a := keysApp(t, 80, 24, 3)
-	typeText(a, "/")
-	if !a.commandListOpen() {
-		t.Fatal("the command list did not open")
-	}
-	keyPress(a, tea.KeyDown)
-	if a.cChosen != "" {
-		t.Errorf("down with the command list open chose an entry")
-	}
-}
-
 func TestChangesExpansionSurvivesTabsAndConversationsSelectionResets(t *testing.T) {
 	a := keysApp(t, 80, 24, 3)
 	keyPress(a, tea.KeyDown)
@@ -330,97 +293,355 @@ func TestChangesCommandNamingTheSelectedEntryChoosesIt(t *testing.T) {
 	}
 }
 
-// viewApp is an app of the size with n turns, the second oldest expanded
-// rows... every entry expanded so the list is tall; the selected one chosen.
+// modeState is what a mode that owns the keyboard leaves of the app after
+// keys: which modes are open, the input, and whether an entry was chosen or
+// changed.
+func modeState(a *App) string {
+	return fmt.Sprint(a.applyForm != nil, a.question != nil, a.confirm != nil, a.conv != nil, len(a.panel), a.input.Value(), a.refusal)
+}
+
+// TestChangesKeysAreNotTakenFromModesThatOwnTheKeyboard opens each mode as
+// built on the changes tab and, as a control, on the chat tab, presses up,
+// down and enter on both, and requires the same outcome with no entry chosen
+// or changed on the changes tab.
+func TestChangesKeysAreNotTakenFromModesThatOwnTheKeyboard(t *testing.T) {
+	yes := func(*App) tea.Cmd { return nil }
+	type mode struct {
+		name  string
+		build func(t *testing.T, tabWanted tab) *App
+	}
+	onKeys := func(open func(a *App)) func(t *testing.T, tabWanted tab) *App {
+		return func(t *testing.T, tabWanted tab) *App {
+			a := keysApp(t, 80, 24, 3)
+			goTab(t, a, tabWanted)
+			open(a)
+			return a
+		}
+	}
+	ws := "/ws/here"
+	modes := []mode{
+		{"a panel in place of the tab", onKeys(func(a *App) { a.panel = []string{"a panel"} })},
+		{"a confirm form", onKeys(func(a *App) { a.confirm = &releasePrompt{pool: "default"} })},
+		{"a question", onKeys(func(a *App) { a.ask(&question{lines: []string{"proceed?"}, yes: yes, no: yes}) })},
+		{"the conversation chooser", onKeys(func(a *App) {
+			a.conv = &convChooser{loaded: true, items: []wire.ConversationSummary{
+				{ID: "aaaaaaaa11", Workspace: &ws, TurnCount: 1, Preview: "alpha"},
+				{ID: "bbbbbbbb22", Workspace: &ws, TurnCount: 2, Preview: "beta"},
+			}}
+		})},
+		{"the apply form", func(t *testing.T, tabWanted tab) *App {
+			a, _ := applyRig(t, &applyEngine{})
+			a.setEntryExpanded("t1", false)
+			goTab(t, a, tabWanted)
+			openApply(t, a)
+			return a
+		}},
+	}
+	for _, m := range modes {
+		for _, key := range []tea.KeyType{tea.KeyUp, tea.KeyDown, tea.KeyEnter} {
+			a := m.build(t, tabChanges)
+			control := m.build(t, tabChat)
+			before, chosen := a.entryExpanded(a.selectedEntry()), a.cChosen
+			keyPress(a, key)
+			keyPress(control, key)
+			if a.cChosen != chosen || a.entryExpanded(a.selectedEntry()) != before {
+				t.Errorf("%s, key %v: an entry was selected or changed (chosen %q, was %q)", m.name, key, a.cChosen, chosen)
+			}
+			if got, want := modeState(a), modeState(control); got != want {
+				t.Errorf("%s, key %v: left %s on the changes tab, %s on the chat tab", m.name, key, got, want)
+			}
+		}
+	}
+}
+
+func TestChangesCommandListKeepsUpAndDownAt80x24AndDoesNotOpenAt40x24(t *testing.T) {
+	a := keysApp(t, 80, 24, 3)
+	typeText(a, "/")
+	if !a.commandListOpen() {
+		t.Fatal("the command list did not open at 80x24")
+	}
+	keyPress(a, tea.KeyDown)
+	if a.cChosen != "" {
+		t.Errorf("down with the command list open chose an entry")
+	}
+	a = keysApp(t, 40, 24, 3)
+	typeText(a, "/")
+	if a.commandListOpen() {
+		t.Errorf("the command list opened at 40x24")
+	}
+	if strings.Contains(a.View(), "/apply") {
+		t.Errorf("a command list is drawn at 40x24:\n%s", a.View())
+	}
+}
+
+func TestChangesEntryIsCollapsedAfterTheTUIRestarts(t *testing.T) {
+	for _, sz := range listSizes {
+		a := keysApp(t, sz.w, sz.h, 2)
+		keyPress(a, tea.KeyEnter)
+		if r := bodyRows(a)[0]; !strings.HasPrefix(r, "→▾ ") {
+			t.Fatalf("%dx%d: enter did not expand: %q", sz.w, sz.h, r)
+		}
+		restarted := keysApp(t, sz.w, sz.h, 2)
+		if r := bodyRows(restarted)[0]; !strings.HasPrefix(r, "→▸ ") {
+			t.Errorf("%dx%d: after a restart the entry reads %q, want collapsed", sz.w, sz.h, r)
+		}
+	}
+}
+
+// TestChangesEveryRowIsReachableAndPagingMovesTheDrawnRows checks the paging
+// and home/end keys on the rows drawn on screen.
+func TestChangesEveryRowIsReachableAndPagingMovesTheDrawnRows(t *testing.T) {
+	for _, sz := range listSizes {
+		a := keysApp(t, sz.w, sz.h, 20)
+		height := a.bodyHeight()
+		full := a.changesRows()
+		same := func(got, want string) bool { return strings.TrimRight(got, " ") == strings.TrimRight(want, " ") }
+		if rows := bodyRows(a); !same(rows[0], full[0]) {
+			t.Errorf("%dx%d: the first row is %q, want %q", sz.w, sz.h, rows[0], full[0])
+		}
+		keyPress(a, tea.KeyPgDown)
+		if rows := bodyRows(a); !same(rows[0], full[height-1]) || selectedEntryOnScreen(rows) {
+			t.Errorf("%dx%d: pgdn put %q first with the selected title in view, want row %d %q first", sz.w, sz.h, rows[0], height-1, full[height-1])
+		}
+		if a.selectedEntry() != listTurnID(20) {
+			t.Errorf("%dx%d: pgdn changed the selection", sz.w, sz.h)
+		}
+		keyPress(a, tea.KeyPgUp)
+		if rows := bodyRows(a); !same(rows[0], full[0]) {
+			t.Errorf("%dx%d: pgup put %q first", sz.w, sz.h, rows[0])
+		}
+		keyPress(a, tea.KeyEnd)
+		if rows := bodyRows(a); !same(rows[len(rows)-1], full[len(full)-1]) {
+			t.Errorf("%dx%d: end left %q last, want %q", sz.w, sz.h, rows[len(rows)-1], full[len(full)-1])
+		}
+		keyPress(a, tea.KeyHome)
+		if rows := bodyRows(a); !same(rows[0], full[0]) {
+			t.Errorf("%dx%d: home left %q first", sz.w, sz.h, rows[0])
+		}
+		if got := listRows(t, a); len(got) != len(full) {
+			t.Errorf("%dx%d: %d of %d rows reachable", sz.w, sz.h, len(got), len(full))
+		}
+	}
+}
+
+// selectedEntryOnScreen reports whether a row of the view is a selected title.
+func selectedEntryOnScreen(rows []string) bool {
+	for _, r := range rows {
+		if strings.HasPrefix(r, "→") {
+			return true
+		}
+	}
+	return false
+}
+
+// expandedApp is an app of the size with n turns, every entry expanded so the
+// list is tall, the entry of turn n-6 chosen.
 func expandedApp(t *testing.T, w, h, n int) *App {
 	t.Helper()
 	a := keysApp(t, w, h, n)
 	for i := 1; i <= n; i++ {
 		a.setEntryExpanded(listTurnID(i), true)
 	}
+	for i := 0; i < 6; i++ {
+		keyPress(a, tea.KeyDown)
+	}
 	a.Update(tickMsg{})
 	return a
 }
 
-func TestChangesViewKeepsTheSelectedTitleOnItsRow(t *testing.T) {
-	// Each of these leaves the selected title line on the third row.
-	changes := map[string]func(a *App){
-		"a new entry appearing above": func(a *App) {
-			addListTurn(a, 99, "newest", listChangeSet(a, "99", "appliable", "pending"))
-		},
-		"a description rewrapping": func(a *App) {
-			ti := a.state.Turns[listTurnID(10)]
-			ti.ChangeSet.State = "conflict"
-			a.state.Turns[listTurnID(10)] = ti
-		},
-		"a diff arriving in an entry above": func(a *App) {
-			a.setEntryExpanded(listTurnID(10), false)
-			a.setEntryExpanded(listTurnID(10), true)
-		},
+// titleOnRow scrolls so that the selected title is on row r of the view.
+func titleOnRow(t *testing.T, a *App, r int) {
+	t.Helper()
+	a.cScroll = a.cSnap.starts[a.cSnap.index(a.cChosen)] - r
+	a.resyncChangesView()
+	if got := firstRowWith(bodyRows(a), "→"); got != r {
+		t.Fatalf("setup put the selected title on row %d, want %d", got, r)
 	}
-	for name, change := range changes {
+}
+
+// forgetContents drops the loaded contents of the turn's paths from the cache.
+func forgetContents(a *App, turn string) []wire.ChangeSetPathRecord {
+	paths := a.state.Turns[turn].ChangeSet.Paths
+	for _, p := range paths {
+		delete(a.content.data, *p.BaseRef)
+		delete(a.content.data, p.NewRef)
+	}
+	return paths
+}
+
+func TestChangesViewKeepsTheSelectedTitleOnItsRow(t *testing.T) {
+	const above = 9 // an entry above the selected one, turn 6 of 12
+	cases := []struct {
+		name  string
+		setup func(a *App) // before the title is placed
+		do    func(a *App)
+	}{
+		{"a new entry appearing above", nil, func(a *App) {
+			addListTurn(a, 99, "newest", listChangeSet(a, "99", "appliable", "pending"))
+			a.Update(tickMsg{})
+		}},
+		{"a description rewrapping", nil, func(a *App) {
+			ti := a.state.Turns[listTurnID(above)]
+			ti.State = "overridden"
+			ti.ChangeSet.State = "partial"
+			ti.ChangeSet.Paths[0].Outcome = "applied"
+			a.state.Turns[listTurnID(above)] = ti
+			a.Update(tickMsg{})
+		}},
+		{"a diff arriving in an entry above", func(a *App) { forgetContents(a, listTurnID(above)) }, func(a *App) {
+			// The scratch app holds the contents the engine would send.
+			b := listApp(t, a.width, a.height)
+			cs := listChangeSet(b, fmt.Sprint(above), "appliable", "pending")
+			for _, p := range cs.Paths {
+				a.Update(contentMsg{ref: *p.BaseRef, data: b.content.Get(*p.BaseRef).Data})
+				a.Update(contentMsg{ref: p.NewRef, data: b.content.Get(p.NewRef).Data})
+			}
+		}},
+	}
+	for _, c := range cases {
 		for _, sz := range listSizes {
 			a := expandedApp(t, sz.w, sz.h, 12)
-			for i := 0; i < 3; i++ {
-				keyPress(a, tea.KeyDown)
+			if c.setup != nil {
+				c.setup(a)
+				a.Update(tickMsg{})
 			}
-			// Put the selected title on the third row of the view.
-			a.cScroll = a.cSnap.starts[a.cSnap.index(a.cChosen)] - 2
-			a.resyncChangesView()
-			if r := firstRowWith(bodyRows(a), "→"); r != 2 {
-				t.Fatalf("%s %dx%d: setup put the title on row %d", name, sz.w, sz.h, r)
+			titleOnRow(t, a, 2)
+			before := len(a.changesRows())
+			c.do(a)
+			if len(a.changesRows()) == before {
+				t.Fatalf("%s %dx%d: the change left the rows as they were", c.name, sz.w, sz.h)
 			}
-			change(a)
-			a.Update(tickMsg{})
 			if r := firstRowWith(bodyRows(a), "→"); r != 2 {
-				t.Errorf("%s %dx%d: the title is on row %d, want 2", name, sz.w, sz.h, r)
+				t.Errorf("%s %dx%d: the title is on row %d, want 2", c.name, sz.w, sz.h, r)
 			}
 		}
 	}
 }
 
+// longPaths gives every path of the turns of an app a path of 73 characters,
+// which fits a row at 100 columns and wraps at 80.
+func longPaths(a *App, n int) {
+	for i := 1; i <= n; i++ {
+		ti := a.state.Turns[listTurnID(i)]
+		for j := range ti.ChangeSet.Paths {
+			ti.ChangeSet.Paths[j].Path = strings.Repeat(fmt.Sprintf("d%d/", i), 30)[:68] + fmt.Sprintf("%d.txt", j)
+		}
+		a.state.Turns[listTurnID(i)] = ti
+	}
+	a.Update(tickMsg{})
+}
+
 func TestChangesViewKeepsTheSelectedTitleOnItsRowAcrossAResize(t *testing.T) {
 	a := expandedApp(t, 100, 30, 12)
-	for i := 0; i < 3; i++ {
-		keyPress(a, tea.KeyDown)
-	}
-	a.cScroll = a.cSnap.starts[a.cSnap.index(a.cChosen)] - 2
-	a.resyncChangesView()
+	longPaths(a, 12)
+	titleOnRow(t, a, 2)
+	before := len(a.changesRows())
 	a.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	if len(a.changesRows()) == before {
+		t.Fatal("the resize left the rows as they were")
+	}
 	if r := firstRowWith(bodyRows(a), "→"); r != 2 {
 		t.Errorf("after the resize the title is on row %d, want 2", r)
 	}
 }
 
-func TestChangesViewKeepsTheSameInteriorRowFirstWhenTheSelectionIsOutOfView(t *testing.T) {
+func TestChangesViewKeepsTheSelectedTitleWithinTheContentWhereRowTwoIsImpossible(t *testing.T) {
 	for _, sz := range listSizes {
 		a := expandedApp(t, sz.w, sz.h, 12)
-		// The selection is the newest entry; scroll its title out of view, to
-		// an interior row of an entry far below.
-		keyPress(a, tea.KeyPgDown)
-		keyPress(a, tea.KeyPgDown)
-		rows := a.changesRows()
-		first := rows[a.cScroll]
-		if first == "" || strings.HasPrefix(first, "→") {
-			a.cScroll++
-			a.resyncChangesView()
-			first = rows[a.cScroll]
+		// The second oldest entry, with its title on row 2 and the rows of the
+		// two oldest entries below it.
+		for i := 0; i < 4; i++ {
+			keyPress(a, tea.KeyDown)
 		}
-		if r := firstRowWith(bodyRows(a)[:1], strings.TrimSpace(first)); r != 0 {
-			t.Fatalf("%dx%d: setup", sz.w, sz.h)
+		titleOnRow(t, a, 2)
+		// Collapsing both takes the rows from under the view.
+		a.setEntryExpanded(listTurnID(1), false)
+		a.setEntryExpanded(listTurnID(2), false)
+		a.Update(tickMsg{})
+		rows, full := bodyRows(a), a.changesRows()
+		if r := firstRowWith(rows, "→"); r < 0 {
+			t.Fatalf("%dx%d: the selected title left the view", sz.w, sz.h)
 		}
-		before := a.cScroll
-		// A newer entry appears above, and an entry far above the view expands
-		// differently: the rows move, the first row stays.
+		if strings.TrimRight(rows[len(rows)-1], " ") != strings.TrimRight(full[len(full)-1], " ") {
+			t.Errorf("%dx%d: the view is not within the content: last row %q, list ends %q", sz.w, sz.h, rows[len(rows)-1], full[len(full)-1])
+		}
+	}
+}
+
+// entryRow is the row of the list, in the layout now, at the offset into the
+// entry of the turn.
+func entryRow(a *App, n, offset int) int {
+	l := a.changesLayout()
+	return l.starts[l.index(entryKey(listTurnID(n), a.state.Turns[listTurnID(n)]))] + offset
+}
+
+// viewAtRow puts row r of the list first in the view.
+func viewAtRow(a *App, r int) {
+	a.cScroll = r
+	a.resyncChangesView()
+}
+
+func TestChangesViewKeepsTheSameInteriorRowFirstWhenTheSelectionIsOutOfView(t *testing.T) {
+	const turn = 5 // an entry below the selected one, turn 6 of 12... of those listed after it
+	for _, sz := range listSizes {
+		// The changes hash line, the third row of an entry, is its own.
+		a := expandedApp(t, sz.w, sz.h, 12)
+		keyPress(a, tea.KeyUp) // the selection is the entry of turn 7, well above
+		viewAtRow(a, entryRow(a, turn, 2))
+		first := bodyRows(a)[0]
+		if !strings.Contains(first, "changes ") || strings.HasPrefix(first, "→") || firstRowWith(bodyRows(a), "→") >= 0 {
+			t.Fatalf("%dx%d: setup: first row %q, selected title in view: %v", sz.w, sz.h, first, firstRowWith(bodyRows(a), "→") >= 0)
+		}
+		// A newer entry appears above: the rows move, the first row stays.
 		addListTurn(a, 99, "newest of all", listChangeSet(a, "99", "appliable", "pending", "pending"))
 		a.Update(tickMsg{})
 		if got := bodyRows(a)[0]; got != first {
-			t.Errorf("%dx%d: first row %q, want the same row %q (scroll was %d)", sz.w, sz.h, got, first, before)
+			t.Errorf("%dx%d: first row %q, want the same row %q", sz.w, sz.h, got, first)
 		}
-		// A resize.
-		a.Update(tea.WindowSizeMsg{Width: sz.w + 7, Height: sz.h})
-		if got := strings.TrimSpace(bodyRows(a)[0]); got == "" {
-			t.Errorf("%dx%d: blank first row after the resize", sz.w, sz.h)
+		// A description above the view rewraps: the same.
+		ti := a.state.Turns[listTurnID(11)]
+		ti.State = "overridden"
+		ti.ChangeSet.State = "partial"
+		ti.ChangeSet.Paths[0].Outcome = "applied"
+		a.state.Turns[listTurnID(11)] = ti
+		a.Update(tickMsg{})
+		if got := bodyRows(a)[0]; got != first {
+			t.Errorf("%dx%d: after a rewrap the first row is %q, want %q", sz.w, sz.h, got, first)
 		}
+	}
+}
+
+func TestChangesViewFallsToTheEntrysTitleWhenTheFirstRowNoLongerExists(t *testing.T) {
+	const turn = 5
+	for _, sz := range listSizes {
+		a := expandedApp(t, sz.w, sz.h, 12)
+		keyPress(a, tea.KeyUp)
+		viewAtRow(a, entryRow(a, turn, 1)) // the description row
+		if first := bodyRows(a)[0]; !strings.Contains(first, "turn 0000000"+fmt.Sprint(turn)) {
+			t.Fatalf("%dx%d: setup: first row %q", sz.w, sz.h, first)
+		}
+		// Its text changes: the row is gone, so its entry's title line is first.
+		ti := a.state.Turns[listTurnID(turn)]
+		ti.State = "overridden"
+		ti.ChangeSet.State = "partial"
+		ti.ChangeSet.Paths[0].Outcome = "applied"
+		a.state.Turns[listTurnID(turn)] = ti
+		a.Update(tickMsg{})
+		if got, want := bodyRows(a)[0], fmt.Sprintf(" ▾ change %d", turn); !strings.HasPrefix(got, want) {
+			t.Errorf("%dx%d: first row %q, want the title line %q", sz.w, sz.h, got, want)
+		}
+	}
+	// The same on a resize, when the row's wrapped text no longer exists.
+	a := expandedApp(t, 100, 30, 12)
+	longPaths(a, 12)
+	keyPress(a, tea.KeyUp)
+	viewAtRow(a, entryRow(a, turn, 5))
+	first := bodyRows(a)[0]
+	if !strings.Contains(first, "d5/") {
+		t.Fatalf("setup: first row %q is not of the long path", first)
+	}
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	if got, want := bodyRows(a)[0], fmt.Sprintf(" ▾ change %d", turn); !strings.HasPrefix(got, want) {
+		t.Errorf("after the resize first row %q, want %q", got, want)
 	}
 }
