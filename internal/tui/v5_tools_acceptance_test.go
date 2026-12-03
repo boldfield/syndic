@@ -39,17 +39,18 @@ func TestV5ChangesTabShowsDiffBaseCheckAndAppliedState(t *testing.T) {
 		absent   []string
 	}{
 		{"appliable", [3]string{"pending", "pending", "pending"},
-			[]string{"changes of turn t1", "state: appliable · 0 of 3 paths applied", "base check: checking the workspace",
-				"--- a/a.txt", "\n-two", "\n+TWO", "\n+brand new", "a.txt (modify): pending", "b.txt (create): pending"}, nil},
+			[]string{"turn t1 · appliable · 3 paths", "base check: checking the workspace",
+				"--- a/a.txt", "\n    -two", "\n    +TWO", "\n    +brand new", "a.txt (modify): pending", "b.txt (create): pending"}, nil},
 		{"applied", [3]string{"applied", "applied", "applied"},
-			[]string{"state: applied · 3 of 3 paths applied", "a.txt (modify): applied", "b.txt (create): applied", "c.txt (modify): applied"},
+			[]string{"turn t1 · applied · 3 paths · 3 of 3 applied", "a.txt (modify): applied", "b.txt (create): applied", "c.txt (modify): applied"},
 			[]string{"pending"}},
 		{"discarded", [3]string{"applied", "applied", "pending"},
-			[]string{"state: discarded · 2 of 3 paths applied", "a.txt (modify): applied", "b.txt (create): applied", "c.txt (modify): not applied"},
+			[]string{"turn t1 · discarded · 3 paths · 2 of 3 applied", "a.txt (modify): applied", "b.txt (create): applied", "c.txt (modify): not applied"},
 			[]string{"pending"}},
 	}
 	for _, s := range steps {
 		withChangeSet(a, "t1", changeSetFixture(a, s.state, s.outcomes[0], s.outcomes[1], s.outcomes[2]))
+		listed(a, "t1")
 		goTab(t, a, tabChanges)
 		v := a.View()
 		for _, want := range s.want {

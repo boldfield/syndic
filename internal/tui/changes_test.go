@@ -53,6 +53,18 @@ func withChangeSet(a *App, turn string, cs *wire.ChangeSetRecord) {
 	a.state.Turns[turn] = ti
 }
 
+// listed puts the turns into the open conversation's scope, opening one when
+// there is none, and expands their entries on the changes tab.
+func listed(a *App, turns ...string) {
+	if a.state.Scope == nil {
+		a.openConversation("conv-1", nil)
+	}
+	for _, turn := range turns {
+		a.state.Scope.add(turn)
+		a.setEntryExpanded(turn, true)
+	}
+}
+
 func goTab(t *testing.T, a *App, want tab) {
 	t.Helper()
 	for i := 0; i < 6 && a.tab != want; i++ {
@@ -68,6 +80,7 @@ func TestChangesTabOnlyExistsWithAChangeSet(t *testing.T) {
 	a := chatApp(t)
 	addTurn(a, "t1", 1, "approved", "q", "answer")
 	approveBy(a, "t1", "rev")
+	listed(a, "t1")
 	if bar := a.tabBar(); strings.Contains(bar, "changes") {
 		t.Fatalf("a turn without a change set shows the changes tab: %q", bar)
 	}
@@ -95,15 +108,16 @@ func TestChangesTabShowsExactDiffAndState(t *testing.T) {
 	addTurn(a, "t1", 1, "approved", "q", "answer")
 	approveBy(a, "t1", "rev")
 	withChangeSet(a, "t1", changeSetFixture(a, "appliable", "pending", "pending", "pending"))
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 	v := a.View()
 	for _, want := range []string{
-		"changes of turn t1",
-		"state: appliable · 0 of 3 paths applied",
-		"base check: checking the workspace",
-		"a.txt (modify): pending",
-		"--- a/a.txt", "+++ b/a.txt", "@@ -1,3 +1,3 @@", "\n one", "\n-two", "\n+TWO", "\n three",
-		"b.txt (create): pending", "--- /dev/null", "@@ -0,0 +1 @@", "\n+brand new",
+		"→▾ (input not recorded)",
+		"\n    turn t1 · appliable · 3 paths\n",
+		"\n    base check: checking the workspace",
+		"\n    a.txt (modify): pending",
+		"\n    --- a/a.txt", "\n    +++ b/a.txt", "\n    @@ -1,3 +1,3 @@", "\n     one", "\n    -two", "\n    +TWO", "\n     three",
+		"\n    b.txt (create): pending", "\n    --- /dev/null", "\n    @@ -0,0 +1 @@", "\n    +brand new",
 	} {
 		if !strings.Contains(v, want) {
 			t.Errorf("view lacks %q:\n%s", want, v)
@@ -118,6 +132,7 @@ func TestChangesTabDiffNotLoadedYet(t *testing.T) {
 	cs := changeSetFixture(a, "appliable", "pending", "pending", "pending")
 	a.content = NewContentCache()
 	withChangeSet(a, "t1", cs)
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 	if v := a.View(); !strings.Contains(v, "(diff loading…)") {
 		t.Errorf("an unloaded diff is not marked:\n%s", v)
@@ -137,10 +152,11 @@ func TestChangesTabPartialDiscardShowsPathEffects(t *testing.T) {
 	a.height = 40
 	addTurn(a, "t1", 1, "approved", "q", "answer")
 	withChangeSet(a, "t1", changeSetFixture(a, "discarded", "applied", "pending", "conflict"))
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 	v := a.View()
 	for _, want := range []string{
-		"state: discarded · 1 of 3 paths applied",
+		"turn t1 · discarded · 3 paths · 1 of 3 applied",
 		"a.txt (modify): applied",
 		"b.txt (create): not applied",
 		"c.txt (modify): conflict",
@@ -168,9 +184,10 @@ func TestChangesTabOverrideAndBannersStay(t *testing.T) {
 	a.overrideReasons["t1"] = "good enough"
 	withChangeSet(a, "t1", changeSetFixture(a, "applied", "applied", "applied", "applied"))
 	a.state.Status.RosterFileChanged = true
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 	v := a.View()
-	for _, want := range []string{"applied under human override", "roster file changed since start"} {
+	for _, want := range []string{"turn t1 · applied · 3 paths · 3 of 3 applied · applied under human override", "roster file changed since start"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("changes view lacks %q:\n%s", want, v)
 		}
@@ -199,9 +216,10 @@ func TestChangesTabBaseCheckAgainstTheWorkspace(t *testing.T) {
 
 	check := func() string {
 		a.Update(a.checkBase("t1")())
+		listed(a, "t1")
 		goTab(t, a, tabChanges)
 		for _, l := range strings.Split(a.View(), "\n") {
-			if strings.HasPrefix(l, "base check:") {
+			if l, ok := strings.CutPrefix(l, entryIndent); ok && strings.HasPrefix(l, "base check:") {
 				return l
 			}
 		}
@@ -241,6 +259,7 @@ func TestChangesTabFollowsTheChangeSetAsItIsApplied(t *testing.T) {
 	a.height = 40
 	addTurn(a, "t1", 1, "approved", "q", "answer")
 	withChangeSet(a, "t1", changeSetFixture(a, "appliable", "pending", "pending", "pending"))
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 
 	for _, kind := range []string{wire.EventKindApplyStarted, wire.EventKindApplyFile, wire.EventKindApplyFinished, wire.EventKindChangeSetDiscarded} {
@@ -258,29 +277,44 @@ func TestChangesTabFollowsTheChangeSetAsItIsApplied(t *testing.T) {
 	// The refreshed record replaces what the tab shows.
 	reply := &wire.TurnReply{State: "approved", Mode: "review", ChangeSet: changeSetFixture(a, "partial", "applied", "pending", "pending")}
 	a.Update(turnMsg{gen: a.gen, id: "t1", turn: reply})
-	if v := a.View(); !strings.Contains(v, "state: partial · 1 of 3 paths applied") || !strings.Contains(v, "a.txt (modify): applied") {
+	if v := a.View(); !strings.Contains(v, "turn t1 · partial · 3 paths · 1 of 3 applied") || !strings.Contains(v, "a.txt (modify): applied") {
 		t.Errorf("the tab did not follow the record:\n%s", v)
 	}
 	reply = &wire.TurnReply{State: "approved", Mode: "review", ChangeSet: changeSetFixture(a, "discarded", "applied", "pending", "pending")}
 	a.Update(turnMsg{gen: a.gen, id: "t1", turn: reply})
-	if v := a.View(); !strings.Contains(v, "state: discarded · 1 of 3 paths applied") || !strings.Contains(v, "b.txt (create): not applied") {
+	if v := a.View(); !strings.Contains(v, "turn t1 · discarded · 3 paths · 1 of 3 applied") || !strings.Contains(v, "b.txt (create): not applied") {
 		t.Errorf("the tab did not show the discard:\n%s", v)
 	}
 }
 
-func TestChangesTabLeavesWhenTheTurnOnScreenHasNone(t *testing.T) {
+// The tab lists the turns of the scope whichever turn is on screen: a newer
+// turn without a change set leaves it as it is (v6 addendum 3, section 1, "The
+// tab exists"). It goes when no turn of the scope has one.
+func TestChangesTabStaysWhenTheTurnOnScreenHasNone(t *testing.T) {
 	asciiProfile(t)
 	a := chatApp(t)
 	addTurn(a, "t1", 1, "approved", "q", "answer")
 	withChangeSet(a, "t1", changeSetFixture(a, "appliable", "pending", "pending", "pending"))
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 
 	// A newer turn without one takes the screen.
 	addTurn(a, "t2", 2, "approved", "q2", "answer2")
+	a.state.Scope.add("t2")
 	a.state.CurrentTurn = "t2"
 	a.Update(tickMsg{})
+	if a.tab != tabChanges {
+		t.Fatalf("tab = %d after a turn without a change set came on screen, want changes", a.tab)
+	}
+	if v := a.View(); !strings.Contains(strings.Split(v, "\n")[0], "[changes]") || !strings.Contains(v, "turn t1 · appliable") {
+		t.Errorf("the tab no longer lists t1:\n%s", v)
+	}
+
+	// Another conversation, without a change set, takes the chat.
+	a.openConversation("conv-2", []string{"t2"})
+	a.Update(tickMsg{})
 	if a.tab != tabChat {
-		t.Fatalf("tab = %d after the change set went away, want chat", a.tab)
+		t.Fatalf("tab = %d after the scope lost its change set, want chat", a.tab)
 	}
 	v := a.View()
 	if !strings.Contains(strings.Split(v, "\n")[0], "[chat]") || strings.Contains(v, "changes") {
@@ -298,6 +332,7 @@ func TestChangesTabScrollsLongContent(t *testing.T) {
 	addTurn(a, "t1", 1, "approved", "q", "answer")
 	cs := changeSetFixture(a, "appliable", "pending", "pending", "pending")
 	withChangeSet(a, "t1", cs)
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 	if v := a.View(); strings.Contains(v, "c.txt (modify)") {
 		t.Fatalf("the last path fits in 24 rows; the test needs content that does not:\n%s", v)
@@ -307,11 +342,11 @@ func TestChangesTabScrollsLongContent(t *testing.T) {
 	if !strings.Contains(v, "c.txt (modify)") || !strings.Contains(v, "100%") {
 		t.Errorf("end did not reach the last path:\n%s", v)
 	}
-	if strings.Contains(v, "changes of turn") {
+	if strings.Contains(v, "turn t1 · appliable") {
 		t.Errorf("the head is still shown after end:\n%s", v)
 	}
 	a.Update(tea.KeyMsg{Type: tea.KeyHome})
-	if v := a.View(); !strings.Contains(v, "changes of turn t1") {
+	if v := a.View(); !strings.Contains(v, "turn t1 · appliable") {
 		t.Errorf("home did not return to the head:\n%s", v)
 	}
 }
@@ -343,6 +378,7 @@ func TestChangesTabBinaryContentIsNotShown(t *testing.T) {
 	cs := changeSetFixture(a, "appliable", "pending", "pending", "pending")
 	a.content.Store(cs.Paths[1].NewRef, "bin\x00ary", nil)
 	withChangeSet(a, "t1", cs)
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 	a.Update(tea.KeyMsg{Type: tea.KeyEnd})
 	if v := a.View(); !strings.Contains(v, "binary content, not shown") || strings.Contains(v, "\x00") {
@@ -824,6 +860,7 @@ func TestChangesTabShowsAPercentage(t *testing.T) {
 		cs.Paths = append(cs.Paths, p)
 	}
 	withChangeSet(a, "t1", cs)
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 
 	// At the top, should show 0%
@@ -871,6 +908,7 @@ func TestChangesTabPercentageAtDifferentSizes(t *testing.T) {
 		cs.Paths = append(cs.Paths, p)
 	}
 	withChangeSet(a, "t1", cs)
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 
 	// Content shorter than region should show 100%
@@ -928,6 +966,7 @@ func TestChangesTabPercentageAtNarrowWidth(t *testing.T) {
 		cs.Paths = append(cs.Paths, p)
 	}
 	withChangeSet(a, "t1", cs)
+	listed(a, "t1")
 	goTab(t, a, tabChanges)
 
 	bar := chatView(a)[0]

@@ -31,6 +31,7 @@ func effectRig(t *testing.T, e *applyEngine, state string) *App {
 		{EffectID: "ef2", Server: "tracker", Tool: "close_issue", State: "pending", Arguments: inline(`{"id":7}`)},
 	}
 	a.state.Turns["t1"] = ti
+	a.openConversation("conv-1", []string{"t1"})
 	return a
 }
 
@@ -56,7 +57,8 @@ func TestEffectOnlyTurnShowsChangesTabWithEffects(t *testing.T) {
 	ti.Effects[0].State, ti.Effects[0].Result = "done", inline("created 12")
 	ti.Effects[1].State, ti.Effects[1].Result = "failed", inline("boom")
 	a.state.Turns["t1"] = ti
-	got := strings.Join(changesLines(a.state, "t1", a.changesIn()), "\n")
+	a.setEntryExpanded("t1", true)
+	got := strings.Join(a.changesRows(), "\n")
 	for _, want := range []string{
 		"effects: stopped", "staged effects were not approved", "e1 tracker.create_issue: done",
 		"https://tracker.example/mcp", `{"title":"x\x1b[31m"}`, "created 12",

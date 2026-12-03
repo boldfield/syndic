@@ -209,7 +209,7 @@ func (a *App) shortHelpLine() string {
 	case a.tab == tabChat:
 		return "Tab tabs · PgUp PgDn scroll · / commands · Ctrl+O reviews · ? hide"
 	default:
-		return "Tab tabs · PgUp PgDn scroll · / commands · Alt+Enter newline · ? hide"
+		return "Tab tabs · / commands · Alt+Enter newline · Ctrl+K kill · Ctrl+Y yank · ? hide"
 	}
 }
 
