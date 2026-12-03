@@ -134,7 +134,7 @@ func (e *Engine) recordAbandoned(t *openTurn, callID string) error {
 // epoch current, the caller's next attempt carries the tool error; otherwise
 // the call is abandoned, journaled so when its command had been recorded, and
 // nothing is delivered. recorded says whether the call's command is journaled.
-func (e *Engine) execRefused(t *openTurn, callID string, recorded bool, recheck func() error, reason string) (tools.Result, error) {
+func (e *Engine) execRefused(t *openTurn, callID string, lim tools.CallLimit, recorded bool, recheck func() error, reason string) (tools.Result, error) {
 	if err := recheck(); err != nil {
 		if recorded && errors.Is(err, errToolAbandoned) {
 			if rerr := e.recordAbandoned(t, callID); rerr != nil {
@@ -143,7 +143,7 @@ func (e *Engine) execRefused(t *openTurn, callID string, recorded bool, recheck 
 		}
 		return tools.Result{}, err
 	}
-	return e.journalToolError(callID, execErrNotOffered, "bash is not available: %s:%s", execOffGateClosed, reason)
+	return e.journalToolError(callID, lim, execErrNotOffered, "bash is not available: %s:%s", execOffGateClosed, reason)
 }
 
 // recoverExecCallsIn journals, inside the recovery Tx, every command that was

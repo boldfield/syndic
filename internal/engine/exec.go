@@ -133,10 +133,10 @@ func (e *Engine) execRunner(st *execState) *command.Runner {
 
 // journalToolError journals a tool error against the accepted call and
 // returns it as the call's result.
-func (e *Engine) journalToolError(callID, code, format string, args ...any) (tools.Result, error) {
+func (e *Engine) journalToolError(callID string, lim tools.CallLimit, code, format string, args ...any) (tools.Result, error) {
 	res := tools.Result{Content: []byte(fmt.Sprintf(format, args...)), ErrorCode: code}
 	err := e.store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.RecordToolResult(callID, journal.ToolCallError, res.Content, res.ErrorCode)
+		_, err := tx.RecordToolResultWith(callID, journal.ToolCallError, res.Content, res.ErrorCode, lim.Members())
 		return err
 	})
 	if err != nil {
@@ -148,7 +148,7 @@ func (e *Engine) journalToolError(callID, code, format string, args ...any) (too
 // bashEffect is the effect of bash for the attempt's step of caller. The hook
 // stands in for a wait inside the effect, as for the file tools.
 func (e *Engine) bashEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, _ tools.CallLimit, raw json.RawMessage, recheck func() error) (tools.Result, error) {
+	return func(call journal.ToolCall, lim tools.CallLimit, raw json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
 			if err := recheck(); err != nil {
@@ -159,19 +159,19 @@ func (e *Engine) bashEffect(fs *workspace.Confined, t *openTurn, caller, attempt
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return tools.Result{}, fmt.Errorf("engine: bash arguments: %w", err)
 		}
-		return e.runBash(fs, t, caller, attemptID, call, args, recheck)
+		return e.runBash(fs, t, caller, attemptID, call, lim, args, recheck)
 	}
 }
 
-func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID string, call journal.ToolCall, args bashArgs, recheck func() error) (tools.Result, error) {
+func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID string, call journal.ToolCall, lim tools.CallLimit, args bashArgs, recheck func() error) (tools.Result, error) {
 	// The deterministic checks: command length, call bounds, exec offered.
 	if len(args.Command) > command.MaxCommandBytes {
-		return e.journalToolError(call.ID, execErrTooLong, "the command is %d bytes; the limit is %d", len(args.Command), command.MaxCommandBytes)
+		return e.journalToolError(call.ID, lim, execErrTooLong, "the command is %d bytes; the limit is %d", len(args.Command), command.MaxCommandBytes)
 	}
 	e.mu.Lock()
 	if e.execCallsRemaining(t, caller) <= 0 {
 		e.mu.Unlock()
-		return e.journalToolError(call.ID, execErrCallLimit, "no bash calls remain for you in this turn")
+		return e.journalToolError(call.ID, lim, execErrCallLimit, "no bash calls remain for you in this turn")
 	}
 	if t.execCalls == nil {
 		t.execCalls = map[string]int{}
@@ -188,7 +188,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 	allow := e.roster.EffectiveNetworkAllow(t.eff.Preset)
 	e.mu.Unlock()
 	if reason != "" {
-		return e.journalToolError(call.ID, execErrNotOffered, "bash is not available: %s", reason)
+		return e.journalToolError(call.ID, lim, execErrNotOffered, "bash is not available: %s", reason)
 	}
 
 	ctx, cancel := e.execContext(t)
@@ -200,7 +200,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 		if err := recheck(); err != nil {
 			return tools.Result{}, err
 		}
-		return e.journalToolError(call.ID, execErrNotOffered, "bash is not available: %s", reason)
+		return e.journalToolError(call.ID, lim, execErrNotOffered, "bash is not available: %s", reason)
 	}
 	if err := recheck(); err != nil {
 		return tools.Result{}, err
@@ -208,7 +208,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 	runner := e.execRunner(st)
 	timeoutS, err := runner.Bounds.EffectiveTimeoutS(args.TimeoutS)
 	if err != nil {
-		return e.journalToolError(call.ID, tools.ErrCodeBadArguments, "invalid arguments: %v", err)
+		return e.journalToolError(call.ID, lim, tools.ErrCodeBadArguments, "invalid arguments: %v", err)
 	}
 
 	// A fresh directory for this call, holding the scratch directory and the
@@ -252,7 +252,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 		scratch.Overlay(staged),
 		scratch.Config{MaxBytes: ex.MaxWorkspaceBytes, MaxFiles: int64(ex.MaxWorkspaceFiles), Exclude: ex.Exclude, SubmitTime: submitTime})
 	if errors.Is(err, scratch.ErrBound) {
-		return e.journalToolError(call.ID, execErrBound, "%v", err)
+		return e.journalToolError(call.ID, lim, execErrBound, "%v", err)
 	}
 	if err != nil {
 		return tools.Result{}, fmt.Errorf("engine: scratch build: %w", err)
@@ -263,13 +263,20 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 
 	// The referee's decision.
 	out, err := e.dispatchCommandReferee(commandCall{turnID: t.id, caller: caller, callID: call.ID, command: args.Command})
+	if errors.Is(err, errRefereeUnavailable) || (err == nil && !out.allow) {
+		// The decision was a wait: a call whose step ended meanwhile is
+		// abandoned, not refused, whatever the referee answered.
+		if rerr := recheck(); rerr != nil {
+			return tools.Result{}, rerr
+		}
+	}
 	switch {
 	case errors.Is(err, errRefereeUnavailable):
-		return e.journalToolError(call.ID, execErrNotOffered, "bash is not available: no usable referee")
+		return e.journalToolError(call.ID, lim, execErrNotOffered, "bash is not available: no usable referee")
 	case err != nil:
 		return tools.Result{}, err
 	case !out.allow:
-		return e.journalToolError(call.ID, execErrDenied, "the command was refused: %s", out.reason)
+		return e.journalToolError(call.ID, lim, execErrDenied, "the command was refused: %s", out.reason)
 	}
 
 	// The re-check of the step, then the run's gate.
@@ -277,7 +284,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 		return tools.Result{}, err
 	}
 	if reason, closed := e.execGate.Closed(); closed {
-		return e.execRefused(t, call.ID, false, recheck, reason)
+		return e.execRefused(t, call.ID, lim, false, recheck, reason)
 	}
 
 	spec.System = st.selfTest.System
@@ -343,7 +350,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 		// not cancelled and nothing was abandoned, so no outcome is
 		// recorded while the turn is open; the tool error is the record.
 		reason, _ := e.execGate.Closed()
-		return e.execRefused(t, call.ID, true, recheck, reason)
+		return e.execRefused(t, call.ID, lim, true, recheck, reason)
 	case errors.Is(err, command.ErrContainmentUnverified):
 		retain = true
 		e.execGate.Close(fmt.Sprintf("call %s: containment not confirmed empty", call.ID))
@@ -361,7 +368,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 			}
 			return tools.Result{}, err
 		}
-		return e.journalToolError(call.ID, execErrUnverified, "the command's containment could not be confirmed; bash is unavailable for the rest of the run")
+		return e.journalToolError(call.ID, lim, execErrUnverified, "the command's containment could not be confirmed; bash is unavailable for the rest of the run")
 	case errors.Is(err, command.ErrTerminatedByCaller):
 		if err := e.recordAbandoned(t, call.ID); err != nil {
 			return tools.Result{}, err
@@ -389,7 +396,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 		if _, err := tx.RecordExecResult(call.ID, in); err != nil {
 			return err
 		}
-		if _, err := tx.RecordToolResult(call.ID, journal.ToolCallExecuted, content, ""); err != nil {
+		if _, err := tx.RecordToolResultWith(call.ID, journal.ToolCallExecuted, content, "", lim.Members()); err != nil {
 			return err
 		}
 		// Inside the transaction: the store lock is held, so a web call of
