@@ -139,6 +139,9 @@ func applyRig(t *testing.T, e *applyEngine) (*App, string) {
 	addTurn(a, "t1", 1, "approved", "q", "answer")
 	approveBy(a, "t1", "rev")
 	withChangeSet(a, "t1", changeSetFixture(a, "appliable", "pending", "pending", "pending"))
+	// The turn is of the open conversation, and its entry on the changes tab is expanded.
+	a.openConversation("conv-1", []string{"t1"})
+	a.setEntryExpanded("t1", true)
 	return a, dir
 }
 
