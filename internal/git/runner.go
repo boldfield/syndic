@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -224,6 +225,10 @@ type Config struct {
 	// Agents holds values for the agent variables; a name that is not in AgentVariables() is
 	// ignored.
 	Agents map[string]string
+	// OperatorHome is the home directory whose user configuration, and whose default attributes
+	// file, Capture reads. Empty reads none. SystemConfig is the system configuration file;
+	// empty is git's own default.
+	OperatorHome, SystemConfig string
 }
 
 // Runner starts every git process of the milestone. It is bound to a git, a work tree and a
@@ -235,6 +240,12 @@ type Runner struct {
 	agents           map[string]string
 	root, hooks      string
 	home             string
+	operatorHome     string
+	systemConfig     string
+
+	mu            sync.Mutex
+	captured      *Captured // set by Adopt
+	operationFile string    // the file that replaces the system and user configuration
 }
 
 // NewRunner makes a Runner and the directories it owns.
@@ -253,7 +264,8 @@ func NewRunner(cfg Config) (*Runner, error) {
 	r := &Runner{
 		binary: cfg.Binary, workTree: cfg.WorkTree, starter: starter, path: cfg.Path,
 		root: root, hooks: filepath.Join(root, "hooks"), home: filepath.Join(root, "home"),
-		agents: map[string]string{},
+		agents:       map[string]string{},
+		operatorHome: cfg.OperatorHome, systemConfig: cfg.SystemConfig,
 	}
 	for _, name := range agentVariables {
 		if v, ok := cfg.Agents[name]; ok {
@@ -279,6 +291,17 @@ func (r *Runner) HooksDir() string { return r.hooks }
 // git or SSH selects a program, a configuration file, a repository, an index, an object store or
 // a trace output is absent, which is unset, or is set here.
 func (r *Runner) environment() []string {
+	env := r.baseEnvironment()
+	r.mu.Lock()
+	if r.operationFile != "" {
+		env["GIT_CONFIG_GLOBAL"] = r.operationFile
+	}
+	r.mu.Unlock()
+	return flattenEnvironment(env)
+}
+
+// baseEnvironment is the environment before the operation's configuration file is chosen.
+func (r *Runner) baseEnvironment() map[string]string {
 	devNull := os.DevNull
 	env := map[string]string{
 		"LC_ALL": "C", "LANG": "C", "LANGUAGE": "C",
@@ -318,6 +341,10 @@ func (r *Runner) environment() []string {
 		env["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = kv[0]
 		env["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = kv[1]
 	}
+	return env
+}
+
+func flattenEnvironment(env map[string]string) []string {
 	out := make([]string, 0, len(env))
 	for k, v := range env {
 		out = append(out, k+"="+v)
@@ -342,6 +369,9 @@ func (r *Runner) Run(ctx context.Context, c Command, timeout time.Duration) (Out
 	}
 	if len(entries) != 0 {
 		return Outcome{}, errors.New("git: the runner's hooks directory is not empty")
+	}
+	if err := r.verifyCaptured(); err != nil {
+		return Outcome{}, err
 	}
 	global := []string{"--no-pager", "--literal-pathspecs", "--no-replace-objects", "--no-optional-locks"}
 	return r.starter.Start(ctx, Process{
