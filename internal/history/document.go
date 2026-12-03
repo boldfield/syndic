@@ -763,3 +763,9 @@ func (d *Document) RenderForReviewer(rand io.Reader) (string, error) {
 func WriteField(buf *bytes.Buffer, name string, content []byte) {
 	writeField(buf, name, content)
 }
+
+// ReadField parses one field written by WriteField at off, accepting only the
+// given field names, and returns its name, its content and the offset after it.
+func ReadField(b []byte, off int, names map[string]bool) (name string, content []byte, next int, err error) {
+	return readFieldIn(b, off, names)
+}
