@@ -3,7 +3,6 @@ package openai
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -25,11 +24,6 @@ type ResponsesAdapter struct {
 // NewResponsesAdapter takes the arguments of New.
 func NewResponsesAdapter(profile config.EndpointProfile, resolver config.SecretResolver) *ResponsesAdapter {
 	return &ResponsesAdapter{Adapter: New(profile, resolver)}
-}
-
-// Probe is not built for this dialect yet.
-func (a *ResponsesAdapter) Probe(ctx context.Context, endpoint, model string, opts transport.ProbeOptions) (transport.CapabilityRecord, error) {
-	return transport.CapabilityRecord{}, errors.New("the probe of the responses dialect is not built")
 }
 
 // Complete posts one request to {base_url}/responses and reads the reply
