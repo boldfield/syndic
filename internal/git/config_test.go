@@ -285,7 +285,7 @@ func TestResolvedURLRewrittenAgainIsRefused(t *testing.T) {
 	}
 	err := c.CheckResolvedURL("ssh://git@host/repo", true)
 	var re *RefusedError
-	if !errors.As(err, &re) || re.Code != CodeConfigRefused || !strings.Contains(re.Key, "pushInsteadOf") {
+	if !errors.As(err, &re) || re.Code != CodeConfigRefused || re.Key != "url.https://host/.pushinsteadof" {
 		t.Errorf("push of a URL the configuration would rewrite again: %v", err)
 	}
 	if err := c.CheckResolvedURL("https://host/repo", true); err != nil {
@@ -355,4 +355,54 @@ func TestKnownResidualConfigChangedAfterComparison(t *testing.T) {
 	// The next process compares again and sees it.
 	_, err = f.run(t, "--list")
 	requireRefused(t, err, f.gitFile)
+}
+
+// attributesAfterAdopt runs a real git process after Adopt and returns what check-attr prints.
+func attributesAfterAdopt(t *testing.T, f *configFixture) string {
+	t.Helper()
+	if err := f.r.Adopt(f.capture(t)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.r.Run(context.Background(), Command{Name: "check-attr", Flags: []string{"--all"}, Operands: []string{"a.txt"}}, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out.Stdout)
+}
+
+func TestHomeRelativeAttributesFileStillAppliesAfterAdopt(t *testing.T) {
+	f := newConfigFixture(t, "[core]\n\tattributesFile = ~/attrs\n")
+	if err := os.WriteFile(filepath.Join(f.home, "attrs"), []byte("*.txt foo=bar\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := attributesAfterAdopt(t, f); !strings.Contains(got, "foo: bar") {
+		t.Errorf("check-attr = %q, want foo: bar", got)
+	}
+}
+
+func TestDefaultAttributesFileStillAppliesAfterAdopt(t *testing.T) {
+	f := newConfigFixture(t, "")
+	dir := filepath.Join(f.home, ".config", "git")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "attributes"), []byte("*.txt foo=bar\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := attributesAfterAdopt(t, f); !strings.Contains(got, "foo: bar") {
+		t.Errorf("check-attr = %q, want foo: bar", got)
+	}
+}
+
+func TestHomeRelativePathsAreResolvedInTheOperationFile(t *testing.T) {
+	f := newConfigFixture(t, "[core]\n\tsshCommand = ssh -i ~/.ssh/key\n[user]\n\tsigningKey = ~/.ssh/sign.pub\n")
+	got := string(f.capture(t).OperationFile())
+	for _, want := range []string{"ssh -i " + f.home + "/.ssh/key", f.home + "/.ssh/sign.pub"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("operation file lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "~/") {
+		t.Errorf("operation file still holds ~/:\n%s", got)
+	}
 }

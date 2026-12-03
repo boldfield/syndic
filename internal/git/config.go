@@ -61,6 +61,10 @@ type Captured struct {
 	AttributeFiles []string
 
 	hashes map[string]string
+	// attributesPath is the resolved absolute path of the attribute file outside the tree that the
+	// operation's file names, or "" when there is none; operatorHome expands "~/" in copied values.
+	attributesPath string
+	operatorHome   string
 }
 
 // Capture reads the effective configuration of the repository once, with the file each value came
@@ -108,7 +112,7 @@ func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured,
 	if err != nil {
 		return nil, err
 	}
-	c := &Captured{Entries: entries, hashes: map[string]string{}}
+	c := &Captured{Entries: entries, hashes: map[string]string{}, operatorHome: r.operatorHome}
 
 	files := map[string]bool{
 		filepath.Join(commonDir, "config"):       true,
@@ -138,6 +142,10 @@ func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured,
 	attrs := map[string]bool{filepath.Join(commonDir, "info", "attributes"): true}
 	if p := r.attributesFile(entries); p != "" {
 		attrs[p] = true
+		// An unset configuration names the user's default file; it is passed only when it exists.
+		if _, err := os.Stat(p); err == nil || hasAttributesFile(entries) {
+			c.attributesPath = p
+		}
 	}
 	c.AttributeFiles = sortedKeys(attrs)
 
@@ -178,7 +186,19 @@ func (c *Captured) OperationFile() []byte {
 		if (e.Scope != "system" && e.Scope != "global") || !operationKey(e.Key) {
 			continue
 		}
+		switch strings.ToLower(e.Key) {
+		case "core.attributesfile":
+			// Written below as the resolved path: git would expand "~" under the runner's home.
+			continue
+		case "core.sshcommand":
+			e.Value = expandHomeWords(e.Value, c.operatorHome)
+		case "user.signingkey":
+			e.Value = expandHome(e.Value, c.operatorHome)
+		}
 		writeEntry(&b, e)
+	}
+	if c.attributesPath != "" {
+		writeEntry(&b, ConfigEntry{Key: "core.attributesfile", Value: c.attributesPath, HasValue: true})
 	}
 	return []byte(b.String())
 }
@@ -188,6 +208,12 @@ func (c *Captured) OperationFile() []byte {
 // a true result is a reason to refuse the operation. As git does, the longest matching prefix
 // wins, and a push uses pushInsteadOf when any of those matches.
 func (c *Captured) ResolvedURLRewrite(url string, push bool) (rewritten string, changed bool) {
+	rewritten, changed, _ = c.rewrite(url, push)
+	return rewritten, changed
+}
+
+// rewrite is ResolvedURLRewrite with the key that did the rewriting.
+func (c *Captured) rewrite(url string, push bool) (rewritten string, changed bool, key string) {
 	match := func(variable string) (base, prefix string, ok bool) {
 		for _, e := range c.Entries {
 			sub, v, found := splitKey(e.Key)
@@ -201,28 +227,27 @@ func (c *Captured) ResolvedURLRewrite(url string, push bool) (rewritten string, 
 		return
 	}
 	base, prefix, ok := "", "", false
+	key = "url.%s.pushinsteadof"
 	if push {
 		base, prefix, ok = match("pushinsteadof")
 	}
 	if !ok {
+		key = "url.%s.insteadof"
 		base, prefix, ok = match("insteadof")
 	}
 	if !ok {
-		return url, false
+		return url, false, ""
 	}
 	out := base + strings.TrimPrefix(url, prefix)
-	return out, out != url
+	return out, out != url, fmt.Sprintf(key, base)
 }
 
 // CheckResolvedURL refuses, as config_refused naming the key, a resolved URL that the
 // configuration would rewrite again.
 func (c *Captured) CheckResolvedURL(url string, push bool) error {
-	if _, changed := c.ResolvedURLRewrite(url, push); !changed {
+	_, changed, key := c.rewrite(url, push)
+	if !changed {
 		return nil
-	}
-	key := "url.<base>.insteadOf"
-	if push {
-		key = "url.<base>.pushInsteadOf"
 	}
 	return &RefusedError{Code: CodeConfigRefused, Key: key}
 }
@@ -308,6 +333,41 @@ func (r *Runner) attributesFile(entries []ConfigEntry) string {
 		return filepath.Clean(p)
 	}
 	return ""
+}
+
+func hasAttributesFile(entries []ConfigEntry) bool {
+	for _, e := range entries {
+		if strings.EqualFold(e.Key, "core.attributesfile") && e.HasValue {
+			return true
+		}
+	}
+	return false
+}
+
+// expandHome resolves a leading "~/" against the operator's home.
+func expandHome(v, home string) string {
+	if home != "" && strings.HasPrefix(v, "~/") {
+		return filepath.Join(home, v[2:])
+	}
+	return v
+}
+
+// expandHomeWords resolves each whitespace- or quote-initial "~/" in a command, as the shell that
+// runs it would, against the operator's home.
+func expandHomeWords(v, home string) string {
+	if home == "" {
+		return v
+	}
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		if strings.HasPrefix(v[i:], "~/") && (i == 0 || strings.ContainsRune(" \t\"'=", rune(v[i-1]))) {
+			b.WriteString(home + "/")
+			i++
+			continue
+		}
+		b.WriteByte(v[i])
+	}
+	return b.String()
 }
 
 func isIncludePath(key string) bool {
