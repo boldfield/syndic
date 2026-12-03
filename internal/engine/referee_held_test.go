@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
@@ -173,20 +171,7 @@ func startHeld(t *testing.T, s heldSetup) *heldHarness {
 func (hh *heldHarness) settle(t *testing.T, turnID string) {
 	t.Helper()
 	waitEnded(t, hh.Harness, turnID)
-	deadline := time.Now().Add(enginetest.WaitTimeout)
-	for {
-		left, err := filepath.Glob(filepath.Join(hh.area, "syndic-exec-*"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(left) == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("call areas %v still on disk after turn %s ended", left, turnID)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	waitAreaGone(t, hh.area)
 }
 
 // submit starts a turn of the kind's preset.
