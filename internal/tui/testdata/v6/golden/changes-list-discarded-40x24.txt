@@ -1,0 +1,24 @@
+chat  transcript  participants  [changes
+→▾ fix the parser
+    turn 00000001 · discarded · 2 paths
+    ↳ · 1 of 2 applied
+    changes cbb6ee4b97bb · snapshot 9dea
+    ↳ d8c893de
+
+    p1.txt (modify): applied
+    --- a/p1.txt
+    +++ b/p1.txt
+    @@ -1 +1 @@
+    -old 1 0
+    +new 1 0
+
+    p2.txt (modify): not applied
+    --- a/p2.txt
+    +++ b/p2.txt
+    @@ -1 +1 @@
+    -old 1 1
+    +new 1 1
+
+
+┃
+review · idle         tab: switch  /help

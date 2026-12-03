@@ -1,0 +1,24 @@
+chat  transcript  participants  [changes]                                   100%
+→▾ the change
+    turn 00000001 · appliable · 1 path
+    changes 2e7d2c03a950 · snapshot 043a718774c5
+    base check: checking the workspace…
+
+    internal/long/directory/structure/for/a/path/that/wraps/in/the/path/line/and
+    ↳ /both/file/headers/file.go (modify): pending
+    --- a/internal/long/directory/structure/for/a/path/that/wraps/in/the/path/li
+    ↳ ne/and/both/file/headers/file.go
+    +++ b/internal/long/directory/structure/for/a/path/that/wraps/in/the/path/li
+    ↳ ne/and/both/file/headers/file.go
+    @@ -1 +1 @@
+    -removed old text old text old text old text old text old text old text old
+    -text old text old text
+    +added new text new text new text new text new text new text new text new te
+    +xt new text new text
+
+
+
+
+
+┃
+review · idle                                                 tab: switch  /help

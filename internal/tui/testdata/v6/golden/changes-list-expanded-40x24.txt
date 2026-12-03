@@ -1,0 +1,24 @@
+chat  transcript  participants  [changes
+→▾ the change
+    turn 00000001 · appliable · 1 path
+    changes 2e7d2c03a950 · snapshot 043a
+    ↳ 718774c5
+    base check: checking the workspace…
+
+    internal/long/directory/for/a/wrappi
+    ↳ ng/file.go (modify): pending
+    --- a/internal/long/directory/for/a/
+    ↳ wrapping/file.go
+    +++ b/internal/long/directory/for/a/
+    ↳ wrapping/file.go
+    @@ -1 +1 @@
+    -removed old text old text old text
+    -old text old text old text
+    +added new text new text new text ne
+    +w text new text new text
+
+
+
+
+┃
+review · idle         tab: switch  /help
