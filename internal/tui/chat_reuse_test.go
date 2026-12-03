@@ -117,6 +117,7 @@ func TestChatReuseDrawsWhatLayingOutEveryTimeDraws(t *testing.T) {
 		a.state.Turns["open"] = TurnInfo{ID: "open", State: "running", Preset: "review", SubmitSeq: 99, SubmittedAt: chatNow}
 		a.state.TurnState["open"] = "running"
 		a.state.CurrentTurn = "open"
+		a.chatLaidOut, a.chatKeptValid = false, false // the state changed without a message
 		return a
 	}
 	key := func(k tea.KeyType) tea.Msg { return tea.KeyMsg{Type: k} }
