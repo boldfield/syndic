@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -47,6 +48,7 @@ type ExecStarter struct{}
 
 // Start implements Starter.
 func (ExecStarter) Start(ctx context.Context, p Process) (Outcome, error) {
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.Path, p.Args...)
@@ -59,6 +61,10 @@ func (ExecStarter) Start(ctx context.Context, p Process) (Outcome, error) {
 	cmd.WaitDelay = time.Second
 	err := cmd.Run()
 	out := Outcome{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	if parent.Err() != nil {
+		// The caller gave up; that is not git failing, and not the process's own timeout.
+		return Outcome{}, parent.Err()
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		out.TimedOut, out.ExitCode = true, -1
 		return out, nil
@@ -94,13 +100,22 @@ type Command struct {
 	// Name is a git command, by its own name; it must be one of the commands the delta uses.
 	// Aliases are never used.
 	Name string
-	// Flags are options without a value, as "--name". They are written by the engine, never taken
-	// from a model or a client.
+	// Flags are options without a value, as "--name", or one of the engine's fixed short flags
+	// (shortFlags). They are written by the engine, never taken from a model or a client.
 	Flags []string
+	// Parents are commit ids given as "-p <id>" (commit-tree has no long form). Each must be an
+	// object id.
+	Parents []string
+	// Revisions are engine-resolved revisions: object ids, full ref names ("refs/..."), or two of
+	// them joined by ".." or "...". They are passed before the end-of-options marker, because
+	// after it git would read them as paths. A model- or client-supplied value is never a
+	// Revision; it is an Operand.
+	Revisions []string
 	// Options carry a value, passed as the single argument "--name=value", so the value cannot be
 	// read as an option.
 	Options []Option
-	// Operands are passed after "--", as literal paths or names.
+	// Operands are passed after "--", as literal paths (the runner turns pathspec magic and globs
+	// off) or names.
 	Operands []string
 	// Stdin is standard input.
 	Stdin []byte
@@ -123,10 +138,33 @@ var commands = map[string]bool{
 	"update-ref": true, "version": true, "write-tree": true,
 }
 
+// shortFlags are the short options the engine writes itself, for the commands whose output or
+// input has no long form: NUL-terminated output (-z) and the cat-file modes (-p -t -s -e).
+var shortFlags = map[string]bool{"-z": true, "-p": true, "-t": true, "-s": true, "-e": true}
+
 var (
-	flagPattern   = regexp.MustCompile(`^--[a-z][a-z0-9-]*$`)
-	optionPattern = regexp.MustCompile(`^--[a-z][a-z0-9.-]*$`)
+	objectIDPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	refPattern      = regexp.MustCompile(`^refs/[A-Za-z0-9._/+@#%=,-]+$`)
+	flagPattern     = regexp.MustCompile(`^--[a-z][a-z0-9-]*$`)
+	optionPattern   = regexp.MustCompile(`^--[a-z][a-z0-9.-]*$`)
 )
+
+// validRevision reports whether v is an object id, a full ref name, or a range of two of them.
+// It never starts with "-", and a ref name carries no "..".
+func validRevision(v string) bool {
+	single := func(x string) bool {
+		return objectIDPattern.MatchString(x) || (refPattern.MatchString(x) && !strings.Contains(x, ".."))
+	}
+	if single(v) {
+		return true
+	}
+	for _, sep := range []string{"...", ".."} {
+		if a, b, ok := strings.Cut(v, sep); ok {
+			return single(a) && single(b)
+		}
+	}
+	return false
+}
 
 // args renders the command's arguments, after the fixed global ones.
 func (c Command) args() ([]string, error) {
@@ -135,16 +173,28 @@ func (c Command) args() ([]string, error) {
 	}
 	out := []string{c.Name}
 	for _, f := range c.Flags {
-		if !flagPattern.MatchString(f) {
+		if !flagPattern.MatchString(f) && !shortFlags[f] {
 			return nil, fmt.Errorf("%w: flag %q", ErrArgument, f)
 		}
 		out = append(out, f)
+	}
+	for _, p := range c.Parents {
+		if !objectIDPattern.MatchString(p) {
+			return nil, fmt.Errorf("%w: parent %q is not an object id", ErrArgument, p)
+		}
+		out = append(out, "-p", p)
 	}
 	for _, o := range c.Options {
 		if !optionPattern.MatchString(o.Name) {
 			return nil, fmt.Errorf("%w: option name %q", ErrArgument, o.Name)
 		}
 		out = append(out, o.Name+"="+o.Value)
+	}
+	for _, v := range c.Revisions {
+		if !validRevision(v) {
+			return nil, fmt.Errorf("%w: revision %q", ErrArgument, v)
+		}
+		out = append(out, v)
 	}
 	if len(c.Operands) > 0 {
 		out = append(out, "--")
@@ -224,8 +274,14 @@ func (r *Runner) environment() []string {
 		"GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":", "EDITOR": ":", "VISUAL": ":",
 		"GIT_PAGER": "cat", "PAGER": "cat",
 		"GIT_TERMINAL_PROMPT": "0",
-		"HOME":                r.home, "XDG_CONFIG_HOME": r.home,
-		"GIT_CONFIG_GLOBAL": devNull, "GIT_CONFIG_SYSTEM": devNull, "GIT_CONFIG_NOSYSTEM": "1",
+		// HOME and XDG_CONFIG_HOME are an empty directory the runner owns, so that no
+		// per-user file (git's own, a credential helper's, ssh's) is read from the operator's
+		// home; the captured configuration is the only configuration. This also moves where gpg
+		// looks unless GNUPGHOME is passed as an agent variable.
+		"HOME": r.home, "XDG_CONFIG_HOME": r.home,
+		// Operands are literal paths: no pathspec magic, no globs.
+		"GIT_LITERAL_PATHSPECS": "1",
+		"GIT_CONFIG_GLOBAL":     devNull, "GIT_CONFIG_SYSTEM": devNull, "GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_NO_REPLACE_OBJECTS": "1",
 		"GIT_OPTIONAL_LOCKS":     "0",
 		"GIT_CONFIG_COUNT":       "0",
@@ -276,7 +332,7 @@ func (r *Runner) Run(ctx context.Context, c Command, timeout time.Duration) (Out
 	if len(entries) != 0 {
 		return Outcome{}, errors.New("git: the runner's hooks directory is not empty")
 	}
-	global := []string{"--no-pager", "--no-replace-objects", "--no-optional-locks"}
+	global := []string{"--no-pager", "--literal-pathspecs", "--no-replace-objects", "--no-optional-locks"}
 	return r.starter.Start(ctx, Process{
 		Path:    r.binary,
 		Args:    append(global, args...),

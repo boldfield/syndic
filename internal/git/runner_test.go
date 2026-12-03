@@ -91,7 +91,7 @@ func TestArgumentRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(s.got[0].Args, " ")
-	want := "--no-pager --no-replace-objects --no-optional-locks log --oneline --format=--upload-pack=evil -- --output=x -rf"
+	want := "--no-pager --literal-pathspecs --no-replace-objects --no-optional-locks log --oneline --format=--upload-pack=evil -- --output=x -rf"
 	if got != want {
 		t.Errorf("args = %q, want %q", got, want)
 	}
@@ -99,7 +99,7 @@ func TestArgumentRules(t *testing.T) {
 		{Name: "co"},                                   // an alias, not a command
 		{Name: "-c"},                                   // an option in the command's place
 		{Name: "log", Flags: []string{"--x=y"}},        // a flag carrying a value
-		{Name: "log", Flags: []string{"-p"}},           // not a long flag
+		{Name: "log", Flags: []string{"-x"}},           // not a long flag, not an engine short flag
 		{Name: "log", Options: []Option{{Name: "-m"}}}, // not a long option
 		{Name: "log", Options: []Option{{Name: "--a b"}}},
 	} {
@@ -241,5 +241,150 @@ func TestTimeoutIsPassedPerProcess(t *testing.T) {
 	}
 	if s.got[0].Timeout != time.Second || s.got[1].Timeout != 3*time.Minute {
 		t.Errorf("timeouts %v %v", s.got[0].Timeout, s.got[1].Timeout)
+	}
+}
+
+func TestRevisionsAndShortFlags(t *testing.T) {
+	s := &recordingStarter{}
+	r, _ := newTestRunner(t, s, nil)
+	id := strings.Repeat("a", 40)
+	_, err := r.Run(context.Background(), Command{
+		Name: "commit-tree", Flags: []string{"-z"}, Parents: []string{id}, Revisions: []string{id + ".." + "refs/heads/main"},
+		Operands: []string{id},
+	}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(s.got[0].Args[4:], " ")
+	if want := "commit-tree -z -p " + id + " " + id + "..refs/heads/main -- " + id; got != want {
+		t.Errorf("args = %q, want %q", got, want)
+	}
+	for _, c := range []Command{
+		{Name: "log", Revisions: []string{"HEAD"}},
+		{Name: "log", Revisions: []string{"--output=x"}},
+		{Name: "log", Revisions: []string{"refs/../x"}},
+		{Name: "log", Revisions: []string{"-" + id}},
+		{Name: "log", Revisions: []string{"refs/heads/a b"}},
+		{Name: "commit-tree", Parents: []string{"--evil"}},
+	} {
+		if _, err := r.Run(context.Background(), c, time.Second); err == nil {
+			t.Errorf("%+v accepted", c)
+		}
+	}
+}
+
+func TestOperandsAreLiteralPaths(t *testing.T) {
+	r, tree := realRunner(t)
+	for _, f := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(tree, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(c Command) string {
+		t.Helper()
+		out, err := r.Run(context.Background(), c, 30*time.Second)
+		if err != nil || out.ExitCode != 0 {
+			t.Fatalf("%+v: %v %+v %s", c, err, out, out.Stderr)
+		}
+		return string(out.Stdout)
+	}
+	if out, err := r.Run(context.Background(), Command{Name: "add", Operands: []string{"*"}}, 30*time.Second); err != nil || out.ExitCode == 0 {
+		t.Errorf("a glob matched files: %v %+v", err, out)
+	}
+	if got := run(Command{Name: "ls-files", Flags: []string{"-z"}}); got != "" {
+		t.Errorf("a glob staged files: %q", got)
+	}
+	if got := run(Command{Name: "ls-files", Operands: []string{":(top)*.txt"}}); got != "" {
+		t.Errorf("pathspec magic matched: %q", got)
+	}
+	run(Command{Name: "add", Operands: []string{"a.txt"}})
+	if got := run(Command{Name: "ls-files", Flags: []string{"-z"}}); got != "a.txt\x00" {
+		t.Errorf("ls-files -z = %q", got)
+	}
+}
+
+func TestRevisionBeforeEndOfOptionsIsNotAPath(t *testing.T) {
+	r, tree := realRunner(t)
+	f, err := os.OpenFile(filepath.Join(tree, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("[user]\n\tname = T\n\temail = t@example.com\n")
+	_ = f.Close()
+	out, err := r.Run(context.Background(), Command{
+		Name: "commit", Flags: []string{"--allow-empty"}, Options: []Option{{Name: "--message", Value: "m"}},
+	}, 30*time.Second)
+	if err != nil || out.ExitCode != 0 {
+		t.Fatalf("commit: %v %s", err, out.Stderr)
+	}
+	ref, err := r.Run(context.Background(), Command{Name: "symbolic-ref", Operands: []string{"HEAD"}}, 30*time.Second)
+	if err != nil || ref.ExitCode != 0 {
+		t.Fatalf("symbolic-ref: %v %s", err, ref.Stderr)
+	}
+	log, err := r.Run(context.Background(), Command{
+		Name: "log", Flags: []string{"--oneline"}, Revisions: []string{strings.TrimSpace(string(ref.Stdout))},
+	}, 30*time.Second)
+	if err != nil || len(strings.Fields(string(log.Stdout))) == 0 {
+		t.Errorf("log of a revision: %v %q %s", err, log.Stdout, log.Stderr)
+	}
+}
+
+func TestInheritedSSHAndAskPassPrograms(t *testing.T) {
+	r, _ := realRunner(t)
+	dir := t.TempDir()
+	mark := filepath.Join(dir, "mark")
+	script := filepath.Join(dir, "marker.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+mark+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSH_COMMAND", script)
+	t.Setenv("GIT_SSH", script)
+	t.Setenv("GIT_ASKPASS", script)
+	t.Setenv("SSH_ASKPASS", script)
+	// A PATH with no ssh: git cannot start one, so only an inherited GIT_SSH_COMMAND could run.
+	r.path = t.TempDir()
+	out, err := r.Run(context.Background(), Command{Name: "ls-remote", Operands: []string{"ssh://example.invalid/x"}}, 30*time.Second)
+	if err != nil || out.ExitCode == 0 {
+		t.Fatalf("ls-remote: %v %+v", err, out)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("an inherited ssh program ran")
+	}
+	// A credential that needs a prompt would run GIT_ASKPASS; run credential fill under the
+	// runner's own process description, with prompts off.
+	r.path = os.Getenv("PATH")
+	r.starter = argsStarter{inner: ExecStarter{}, args: []string{"credential", "fill"}, stdin: "protocol=https\nhost=example.invalid\n\n"}
+	out, err = r.Run(context.Background(), Command{Name: "status"}, 30*time.Second)
+	if err != nil || out.ExitCode == 0 {
+		t.Fatalf("credential fill: %v %+v", err, out)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("an inherited askpass program ran")
+	}
+}
+
+// argsStarter keeps the runner's environment and global options but swaps the command.
+type argsStarter struct {
+	inner Starter
+	args  []string
+	stdin string
+}
+
+func (a argsStarter) Start(ctx context.Context, p Process) (Outcome, error) {
+	i := 0
+	for i < len(p.Args) && strings.HasPrefix(p.Args[i], "--") {
+		i++
+	}
+	p.Args = append(append([]string{}, p.Args[:i]...), a.args...)
+	p.Stdin = []byte(a.stdin)
+	return a.inner.Start(ctx, p)
+}
+
+func TestExecStarterSurfacesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := ExecStarter{}.Start(ctx, Process{Path: "/bin/sleep", Args: []string{"5"}, Dir: t.TempDir(), Timeout: time.Minute})
+	if err == nil {
+		t.Error("a cancelled context was reported as an ordinary exit")
 	}
 }
