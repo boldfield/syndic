@@ -31,6 +31,8 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 5m -run TestLinuxNamespacesEnforcement -v ./internal/sandbox/
+      - name: Bind-mount known limits (user and mount namespace)
+        run: go test -count=1 -timeout 5m -run 'KnownLimit.*OnKernel' -v ./internal/instructions/
       - name: Exec acceptance on the real backend (linux-namespaces)
         run: SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 10m -run '^TestV7Enforcement$' -v ./internal/acceptance/
       - name: Local server contract suite (linux-namespaces)
@@ -56,7 +58,7 @@ jobs:
       - name: Unit tests (sandbox, command)
         run: |
           # internal/command is tested here once it exists.
-          pkgs="./internal/sandbox/..."
+          pkgs="./internal/sandbox/... ./internal/instructions/..."
           if [ -d internal/command ]; then pkgs="$pkgs ./internal/command/..."; fi
           go test -count=1 -timeout 5m $pkgs
       - name: Sandbox enforcement (macos-sandbox-exec)
