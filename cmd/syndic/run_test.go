@@ -208,13 +208,22 @@ func TestRunContinuesConversation(t *testing.T) {
 	if code, _, stderr := r.run(t, runOptions{args: []string{"second question"}, conversation: conv}, ""); code != 0 {
 		t.Fatalf("second: status %d, stderr %q", code, stderr)
 	}
-	calls := r.h.Adapters["author"].Calls()
-	if len(calls) < 2 {
-		t.Fatalf("author calls = %d", len(calls))
-	}
+	// The author adapter also receives a closing-record call after each turn,
+	// whose timing varies; pick the call that carries the second prompt.
 	var all strings.Builder
-	for _, m := range calls[len(calls)-1].Request.Messages {
-		all.WriteString(m.Content)
+	found := false
+	for _, c := range r.h.Adapters["author"].Calls() {
+		msgs := c.Request.Messages
+		if len(msgs) == 0 || msgs[len(msgs)-1].Content != "second question" {
+			continue
+		}
+		found = true
+		for _, m := range msgs {
+			all.WriteString(m.Content)
+		}
+	}
+	if !found {
+		t.Fatal("no author request carries the second prompt")
 	}
 	if !strings.Contains(all.String(), "first question") {
 		t.Error("the second turn's author request lacks the first turn's prompt")
