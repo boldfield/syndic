@@ -141,6 +141,9 @@ func TestCheckWithFakeBinaries(t *testing.T) {
 
 func TestCheckMissing(t *testing.T) {
 	isolate(t)
+	// The working directory has no git, so the empty PATH, which is the current directory, finds
+	// none either.
+	t.Chdir(t.TempDir())
 	for _, pathList := range []string{"", t.TempDir()} {
 		_, code, err := Check(context.Background(), pathList, true)
 		if code != CodeUnavailable || !errors.Is(err, ErrNotFound) {
@@ -219,7 +222,8 @@ func TestLocateRelativeAndEmptyComponents(t *testing.T) {
 		t.Fatalf("absolute before empty: got %s", b.Path)
 	}
 	cwd := fakeGit(t, root, "git version 2.47.3")
-	for _, pathList := range []string{sep + abs, sep + "tools", "." + sep + abs} {
+	// A wholly empty PATH is one empty component, the current directory, as it is to a shell.
+	for _, pathList := range []string{"", sep, sep + abs, sep + "tools", "." + sep + abs} {
 		b, err = Locate(context.Background(), pathList)
 		if err != nil {
 			t.Fatal(err)

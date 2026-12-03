@@ -120,7 +120,8 @@ var ErrNotFound = errors.New("git not found on PATH")
 // Locate finds git on pathList, a list in the platform's PATH syntax that is searched instead of
 // the process's own PATH, and reads its version. Components are searched in order; an empty
 // component is the current directory and a relative one is taken from the current directory, as
-// a shell does, and the result is made absolute. A missing git is ErrNotFound.
+// a shell does, and the result is made absolute. An empty pathList is one empty component, so it
+// is the current directory. A missing git is ErrNotFound.
 func Locate(ctx context.Context, pathList string) (Binary, error) {
 	path, err := lookPath(pathList)
 	if err != nil {
@@ -139,7 +140,13 @@ func Locate(ctx context.Context, pathList string) (Binary, error) {
 }
 
 func lookPath(pathList string) (string, error) {
-	for _, dir := range filepath.SplitList(pathList) {
+	dirs := filepath.SplitList(pathList)
+	if pathList == "" {
+		// filepath.SplitList returns no components for an empty list; a shell reads it as one
+		// empty component.
+		dirs = []string{""}
+	}
+	for _, dir := range dirs {
 		if dir == "" {
 			dir = "."
 		}
