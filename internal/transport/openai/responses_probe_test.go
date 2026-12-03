@@ -101,7 +101,7 @@ func newResponsesProbe(t *testing.T, effort string, reply func(map[string]any) (
 }
 
 func TestResponsesProbeRecordsDialectValues(t *testing.T) {
-	s, a, profile := newResponsesProbe(t, "", nil)
+	s, a, _ := newResponsesProbe(t, "", nil)
 	record, err := a.Probe(context.Background(), "ep", "m1", transport.ProbeOptions{AssumedContextLen: 1000})
 	if err != nil {
 		t.Fatalf("probe: %v", err)
@@ -109,8 +109,8 @@ func TestResponsesProbeRecordsDialectValues(t *testing.T) {
 	if record.AdapterVersion != ResponsesAdapterVersion {
 		t.Errorf("adapter version %q", record.AdapterVersion)
 	}
-	if record.MaxTokensField != "max_output_tokens" || profile.MaxTokensField != "" {
-		t.Errorf("record field %q, profile field %q", record.MaxTokensField, profile.MaxTokensField)
+	if record.MaxTokensField != "max_output_tokens" || a.profile.MaxTokensField != "" {
+		t.Errorf("record field %q, profile field %q", record.MaxTokensField, a.profile.MaxTokensField)
 	}
 	if record.ReportedModel != "m1" || record.SystemRoleHonored != transport.TriYes || record.ToolCalls != transport.TriUnknown {
 		t.Errorf("record: %+v", record)
@@ -291,6 +291,24 @@ func TestResponsesProbeTruncatedSystemRoleIsInconclusive(t *testing.T) {
 		calls++
 		if calls == 2 {
 			return 200, probeResponsesBody("incomplete", "max_output_tokens", "", 5)
+		}
+		return defaultResponsesReply(req)
+	})
+	record, err := a.Probe(context.Background(), "ep", "m1", transport.ProbeOptions{DisableCalibration: true, DisableOverLength: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.SystemRoleHonored != transport.TriUnknown {
+		t.Errorf("system role %q", record.SystemRoleHonored)
+	}
+}
+
+func TestResponsesProbeTruncatedSystemRoleWithPingIsInconclusive(t *testing.T) {
+	calls := 0
+	_, a, _ := newResponsesProbe(t, "", func(req map[string]any) (int, string) {
+		calls++
+		if calls == 2 {
+			return 200, probeResponsesBody("incomplete", "max_output_tokens", "PING", 5)
 		}
 		return defaultResponsesReply(req)
 	})

@@ -223,7 +223,7 @@ func (a *ResponsesAdapter) Probe(ctx context.Context, endpoint, model string, op
 
 	serverVersion, err := step.probeOutputBound(probeCtx, &record, finishReasons)
 	if err != nil {
-		return fail(err, "max_output_tokens_retry", "max_output_tokens")
+		return fail(err, "max_output_tokens")
 	}
 
 	if err := step.probeSystemRole(probeCtx, &record, finishReasons); err != nil {
@@ -334,13 +334,15 @@ func (p *responsesProbeStep) probeSystemRole(ctx context.Context, record *transp
 		return nil
 	}
 	noteFinish(finishReasons, reply)
-	switch {
-	case strings.Contains(reply.parsed.Text, "PING"):
+	// A truncated response is inconclusive whatever its partial text holds.
+	if reply.parsed.Status != transport.StatusComplete {
+		return nil
+	}
+	if strings.Contains(reply.parsed.Text, "PING") {
 		record.SystemRoleHonored = transport.TriYes
-	case reply.parsed.Status == transport.StatusComplete:
+	} else {
 		record.SystemRoleHonored = transport.TriNo
 	}
-	// Anything else, a truncated response first, is inconclusive.
 	return nil
 }
 
