@@ -51,6 +51,9 @@ type App struct {
 	state         State
 	tab           tab
 	input         textarea.Model
+	killBuf       string        // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
+	killRun       bool          // the last key was a kill, so the next kill joins killBuf
+	killPrev      bool          // killRun as the current key found it
 	refusal       string        // the one-line message under the body: a refusal, or what a command did
 	panel         []string      // lines shown in place of the tab until dismissed: /help, /why, the release warning
 	panelRow      int           // first visible line of the panel; PgUp and PgDn move it
@@ -751,6 +754,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Only a kill sets killRun again, so any other key ends the run.
+	a.killPrev, a.killRun = a.killRun, false
 	if a.applyForm != nil {
 		// The form owns the keyboard: a, d, n and esc choose.
 		return a, a.applyFormKey(msg.String())
@@ -1036,9 +1041,76 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 // fit, it is laid out again from its first line, so no line above the cursor
 // stays scrolled out of sight.
 func (a *App) updateInput(msg tea.Msg) tea.Cmd {
+	if k, ok := msg.(tea.KeyMsg); ok && !k.Paste {
+		if k.String() == "ctrl+y" {
+			return a.yank()
+		}
+		if forward, kill := killKeys[k.String()]; kill {
+			return a.kill(msg, forward)
+		}
+	}
 	return a.updateInputFn(func() (cmd tea.Cmd) {
 		a.input, cmd = a.input.Update(msg)
 		return cmd
+	})
+}
+
+// killKeys are the textarea's kill commands, each true when it removes text
+// after the cursor.
+var killKeys = map[string]bool{
+	"ctrl+k": true, "alt+d": true, "alt+delete": true,
+	"ctrl+u": false, "ctrl+w": false, "alt+backspace": false,
+}
+
+// kill passes a kill key to the input and keeps what it removed in the kill
+// buffer: after a kill, a forward one appends and a backward one prepends;
+// otherwise the buffer is replaced. A kill that removes nothing leaves it be.
+func (a *App) kill(msg tea.Msg, forward bool) tea.Cmd {
+	var removed string
+	cmd := a.updateInputFn(func() (cmd tea.Cmd) {
+		before := []rune(a.input.Value())
+		a.input, cmd = a.input.Update(msg)
+		removed = removedText(before, []rune(a.input.Value()))
+		return cmd
+	})
+	a.killRun = true
+	switch {
+	case removed == "":
+	case !a.killPrev:
+		a.killBuf = removed
+	case forward:
+		a.killBuf += removed
+	default:
+		a.killBuf = removed + a.killBuf
+	}
+	return cmd
+}
+
+// removedText is what a deletion took out of before to leave after: the part
+// between their common prefix and common suffix.
+func removedText(before, after []rune) string {
+	if len(after) >= len(before) {
+		return ""
+	}
+	p := 0
+	for p < len(after) && before[p] == after[p] {
+		p++
+	}
+	s := 0
+	for s < len(after)-p && before[len(before)-1-s] == after[len(after)-1-s] {
+		s++
+	}
+	return string(before[p : len(before)-s])
+}
+
+// yank inserts the kill buffer at the cursor, as plain text like a paste.
+func (a *App) yank() tea.Cmd {
+	if a.killBuf == "" {
+		return nil
+	}
+	return a.updateInputFn(func() tea.Cmd {
+		a.input.InsertString(a.killBuf)
+		return nil
 	})
 }
 

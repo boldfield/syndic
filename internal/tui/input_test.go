@@ -308,3 +308,109 @@ func TestWrappedRowsMatchesTheTextarea(t *testing.T) {
 		}
 	}
 }
+
+func ctrl(t tea.KeyType) tea.KeyMsg { return tea.KeyMsg{Type: t} }
+
+func TestKillBufferYank(t *testing.T) {
+	ctrlK, ctrlU, ctrlW, ctrlY := ctrl(tea.KeyCtrlK), ctrl(tea.KeyCtrlU), ctrl(tea.KeyCtrlW), ctrl(tea.KeyCtrlY)
+	left := func(a *App, n int) { pressN(a, tea.KeyLeft, n) }
+	tests := []struct {
+		name string
+		run  func(a *App)
+		want string
+	}{
+		{"ctrl+k then ctrl+y", func(a *App) {
+			typeRunes(a, "hello world")
+			left(a, 5)
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "hello world"},
+		{"ctrl+u then ctrl+y", func(a *App) {
+			typeRunes(a, "hello world")
+			left(a, 5)
+			press(a, ctrlU)
+			press(a, ctrlY)
+		}, "hello world"},
+		{"ctrl+w twice then ctrl+y", func(a *App) {
+			typeRunes(a, "one two three")
+			press(a, ctrlW)
+			press(a, ctrlW)
+			press(a, ctrlY)
+		}, "one two three"},
+		{"ctrl+k joins lines and yanks a line feed", func(a *App) {
+			typeRunes(a, "ab")
+			press(a, altEnter)
+			typeRunes(a, "cd")
+			press(a, ctrl(tea.KeyCtrlP))
+			press(a, ctrl(tea.KeyCtrlE))
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "ab\ncd"},
+		{"a typed key ends the run", func(a *App) {
+			typeRunes(a, "abcdef")
+			left(a, 4)
+			press(a, ctrlK)
+			typeRunes(a, "x")
+			left(a, 1)
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "abx"},
+		{"empty buffer does nothing", func(a *App) {
+			typeRunes(a, "abc")
+			press(a, ctrlY)
+		}, "abc"},
+		{"ctrl+y twice", func(a *App) {
+			typeRunes(a, "ab")
+			press(a, ctrlU)
+			press(a, ctrlY)
+			press(a, ctrlY)
+		}, "abab"},
+		{"a kill that removes nothing keeps the buffer", func(a *App) {
+			typeRunes(a, "ab")
+			press(a, ctrlU)
+			press(a, ctrlK)
+			press(a, ctrlY)
+		}, "ab"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := offlineApp(t)
+			tc.run(a)
+			if got := a.input.Value(); got != tc.want {
+				t.Fatalf("value = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestKillBufferWithAToken(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "x ")
+	a.insertAttachment("file.txt", 12)
+	typeRunes(a, " y")
+	pressN(a, tea.KeyLeft, 6) // inside the token
+	press(a, ctrl(tea.KeyCtrlK))
+	if got := a.input.Value(); strings.Contains(got, "file.txt") || len(a.attached.tokens) != 0 || len(a.attached.paths()) != 0 {
+		t.Fatalf("value = %q tokens = %+v paths = %v", got, a.attached.tokens, a.attached.paths())
+	}
+	press(a, ctrl(tea.KeyCtrlY))
+	if len(a.attached.tokens) != 0 || len(a.attached.paths()) != 0 {
+		t.Fatalf("a yanked token became an attachment: %+v", a.attached.tokens)
+	}
+}
+
+func TestKillKeysIgnoredWhileTheDrawerHasTheKeyboard(t *testing.T) {
+	a := offlineApp(t)
+	addTurn(a, "t1", 1, "incomplete", "a question", "an answer")
+	a.reviewsDrawer.SetTurns([]string{"t1"})
+	typeRunes(a, "hello")
+	press(a, ctrl(tea.KeyCtrlU))
+	typeRunes(a, "world")
+	openDrawerSettled(t, a)
+	press(a, ctrl(tea.KeyCtrlU))
+	press(a, ctrl(tea.KeyCtrlK))
+	press(a, ctrl(tea.KeyCtrlY))
+	if got := a.input.Value(); got != "world" {
+		t.Fatalf("value = %q, want world", got)
+	}
+}
