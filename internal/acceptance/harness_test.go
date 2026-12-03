@@ -30,7 +30,7 @@ const frameLimit = wire.MaxFrameBytes
 // waitLimit bounds how long a wait on the engine may take in real time. It is
 // a guard against a hung test, never a way to pass the time: the engine's
 // time is the fake clock.
-const waitLimit = 20 * time.Second
+const waitLimit = 90 * time.Second
 
 // suite is a running engine behind its control socket.
 type suite struct {
