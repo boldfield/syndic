@@ -3,8 +3,9 @@ package instructions
 // The location test (v15 section 4). For a protected file and a writable
 // root, both opened, the root is seen to reach the file when the file's
 // directory, or any directory met by walking from it through each parent to
-// the filesystem root, is the same directory as the root by device and inode;
-// or when the file has more than one hard link. The walk follows parents as
+// the filesystem root, is the same directory as the root by device and inode.
+// The file's hard-link count is reported separately (HasMultipleLinks); the
+// caller combines it with Check. The walk follows parents as
 // the kernel gives them, so it sees through symbolic links and through
 // spellings that differ only in letter case on a case-insensitive filesystem.
 //

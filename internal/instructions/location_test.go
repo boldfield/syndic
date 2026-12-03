@@ -307,15 +307,24 @@ func TestWalkThatCannotBeCompletedAtAnyStepIsDistinct(t *testing.T) {
 	})
 }
 
-// Known limit (v15 section 4): a bind mount is not seen, file's directory
-// mounted inside the root. The file is opened through its real path; the
-// root holds a mount of the file's directory. The walk goes up the real
-// parents and never meets the root, though writing through the mount
-// reaches the file.
-func TestKnownLimitBindMountOfFileDirectoryInsideRootNotSeen(t *testing.T) {
-	fs, _, _, _ := fakeTree()
-	rootR := &fakeNode{id: dirID{1, 50}} // the writable root, elsewhere
-	// rootR holds a mount of b: the same directory, reached through rootR.
+// Fake-tree model of the first bind-mount direction (the real-mount test is
+// TestKnownLimitBindMountInsideRootNotSeenOnKernel): the root R holds a mount
+// alias of the file's directory. Through the alias R reaches the file, yet
+// the file opened through its real path has a walk that never meets R.
+func TestFakeModelBindMountOfFileDirectoryInsideRootNotSeen(t *testing.T) {
+	fs, root, _, b := fakeTree()
+	rootR := &fakeNode{id: dirID{1, 50}, parent: root}
+	alias := &fakeNode{id: b.id, parent: rootR, entries: b.entries}
+	fs.dirs["/r"] = rootR
+	fs.dirs["/r/b"] = alias
+	// R reaches the file through the alias.
+	d, err := fs.openDir("/r/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.entry("protected"); err != nil || got != (dirID{1, 99}) {
+		t.Fatalf("alias does not give R the file: %v %v", got, err)
+	}
 	loc, err := locate(fs, "/a/b/protected", dirID{1, 99}, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -325,10 +334,11 @@ func TestKnownLimitBindMountOfFileDirectoryInsideRootNotSeen(t *testing.T) {
 	}
 }
 
-// Known limit: a bind mount is not seen, the root reaching the file's real
+// Fake-tree model of the second bind-mount direction (the real-mount test is
+// TestKnownLimitFileOpenedThroughMountNotSeenOnKernel): the root reaching the file's real
 // location while the file was opened through a mount elsewhere. ".." taken
 // from the mount's root leads up the mount's path, not the real one.
-func TestKnownLimitRootAtRealLocationWhileFileOpenedThroughMountNotSeen(t *testing.T) {
+func TestFakeModelRootAtRealLocationWhileFileOpenedThroughMountNotSeen(t *testing.T) {
 	fs, _, a, b := fakeTree()
 	elsewhere := &fakeNode{id: dirID{2, 10}}
 	elsewhere.parent = elsewhere
