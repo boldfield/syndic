@@ -1,0 +1,24 @@
+chat  transcript  participants  [changes
+→▸ add a retry to the client
+    turn 00000003 · partial · 3 paths ·
+    ↳ 1 of 3 applied
+
+ ▸ rename the flag everywhere
+    turn 00000002 · applied · 1 path · 1
+    ↳  of 1 applied
+
+ ▸ fix the parser
+    turn 00000001 · appliable · 2 paths
+
+
+
+
+
+
+
+
+
+
+
+┃
+review · idle         tab: switch  /help

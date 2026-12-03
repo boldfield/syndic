@@ -91,7 +91,9 @@ func TestArgumentRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(s.got[0].Args, " ")
-	want := "--no-pager --literal-pathspecs --no-replace-objects --no-optional-locks log --oneline --format=--upload-pack=evil -- --output=x -rf"
+	// The table of keys' options follow the engine's, so that none of the engine's can undo one.
+	want := "--no-pager --literal-pathspecs --no-replace-objects --no-optional-locks log --oneline --format=--upload-pack=evil " +
+		"--no-show-signature --no-ext-diff --no-textconv --submodule=short -- --output=x -rf"
 	if got != want {
 		t.Errorf("args = %q, want %q", got, want)
 	}

@@ -1,0 +1,24 @@
+chat  transcript  participants  [changes]                                   100%
+→▸ rename the flag everywhere
+    turn 00000002 · refreshing… · 2 paths
+
+ ▸ fix the parser
+    turn 00000001 · appliable · 1 path
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+┃
+review · idle                                                 tab: switch  /help
