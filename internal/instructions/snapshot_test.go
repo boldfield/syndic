@@ -65,8 +65,10 @@ func TestSnapshotHashDiffers(t *testing.T) {
 			t.Errorf("%s: hash did not change", name)
 		}
 	}
-	user := mustHash(t, []Entry{SentEntry(KindUser, "", []byte("a"), "")})
-	named := mustHash(t, []Entry{SentEntry(KindWorkspace, "user", []byte("a"), "acc-1")})
+	// Only the kind and name differ: state and detail are the same and a
+	// withheld source carries no hash, length or acceptance.
+	user := mustHash(t, []Entry{{Kind: KindUser, State: StateWithheld, Detail: ReasonSymlink}})
+	named := mustHash(t, []Entry{{Kind: KindWorkspace, Name: "user", State: StateWithheld, Detail: ReasonSymlink}})
 	if user == named {
 		t.Error("the user source and a workspace file named user hash alike")
 	}
@@ -112,6 +114,7 @@ func TestSnapshotRefusesInvalidEntries(t *testing.T) {
 		{Kind: KindWorkspace, Name: "a", State: StateSent, SHA256: "ABC", Length: 1, Acceptance: "1"},
 		{Kind: KindUser, State: StateSent, SHA256: good, Length: 1, Acceptance: "1"},
 		{Kind: KindUser, State: StateSent, Detail: "x", SHA256: good},
+		{Kind: KindUser, State: StateSent, SHA256: good, Length: 0},
 		{Kind: KindUser, State: "other"},
 	}
 	for i, e := range bad {

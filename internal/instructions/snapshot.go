@@ -124,7 +124,7 @@ func ValidateEntry(e Entry) error {
 		if !isLowerHex64(e.SHA256) {
 			return fmt.Errorf("invalid sha256 %q", e.SHA256)
 		}
-		if e.Length < 0 || e.Length > MaxMaxBytes {
+		if e.Length < 1 || e.Length > MaxMaxBytes {
 			return fmt.Errorf("invalid length %d", e.Length)
 		}
 		if user && e.Acceptance != "" {
