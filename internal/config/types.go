@@ -110,6 +110,7 @@ type Participant struct {
 	ContextTokens           *int     `toml:"context_tokens"`
 	BytesPerToken           *float64 `toml:"bytes_per_token"`
 	AcceptUnknownTruncation *bool    `toml:"accept_unknown_truncation"`
+	ReasoningEffort         string   `toml:"reasoning_effort"` // responses_v1 only; see ReasoningEfforts
 }
 
 type EndpointProfile struct {
@@ -122,7 +123,7 @@ type EndpointProfile struct {
 	DeclaredBilling   string               `toml:"declared_billing"`   // "none", "flat", "metered", "unknown"
 	SpendingControl   string               `toml:"spending_control"`   // "", "external"
 	NetworkDependency string               `toml:"network_dependency"` // "none", "vpn", "other"
-	Dialect           string               `toml:"dialect"`            // "chat_completions_v1"
+	Dialect           string               `toml:"dialect"`            // DialectChatCompletionsV1 or DialectResponsesV1
 	MaxTokensField    string               `toml:"max_tokens_field"`   // "max_tokens", "max_completion_tokens", ""
 	Models            []string             `toml:"models"`
 	TermsNote         string               `toml:"terms_note"`
@@ -130,6 +131,46 @@ type EndpointProfile struct {
 	RefereeModel      string               `toml:"referee_model"`    // model for web tool referee
 	RefereeEndpoint   string               `toml:"referee_endpoint"` // optional local endpoint for referee
 	BadGateway        string               `toml:"bad_gateway"`      // "uncertain" (default) or "server_fault"
+
+	RefereeReasoningEffort string `toml:"referee_reasoning_effort"` // responses_v1 only; see ReasoningEfforts
+}
+
+// The two dialect names a profile may take.
+const (
+	DialectChatCompletionsV1 = "chat_completions_v1"
+	DialectResponsesV1       = "responses_v1"
+)
+
+// DefaultReasoningEffort is the effective effort of an absent
+// reasoning_effort or referee_reasoning_effort under responses_v1.
+const DefaultReasoningEffort = "high"
+
+// ReasoningEfforts lists the values reasoning_effort and
+// referee_reasoning_effort take. Absent is not one of them.
+var ReasoningEfforts = []string{"unset", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// EffectiveReasoningEffort is the effort a roster field means under the given
+// dialect: the written value, or DefaultReasoningEffort when absent, under
+// responses_v1; the empty string, meaning no effort, otherwise.
+func EffectiveReasoningEffort(dialect, written string) string {
+	if dialect != DialectResponsesV1 {
+		return ""
+	}
+	if written == "" {
+		return DefaultReasoningEffort
+	}
+	return written
+}
+
+// EffectiveReasoningEffort is the participant's effective effort on ep.
+func (p Participant) EffectiveReasoningEffort(ep EndpointProfile) string {
+	return EffectiveReasoningEffort(ep.Dialect, p.ReasoningEffort)
+}
+
+// EffectiveRefereeReasoningEffort is the effective effort of referee requests
+// that execute on this endpoint.
+func (e EndpointProfile) EffectiveRefereeReasoningEffort() string {
+	return EffectiveReasoningEffort(e.Dialect, e.RefereeReasoningEffort)
 }
 
 // BadGatewayServerFault is the bad_gateway value that classes a 502 as a

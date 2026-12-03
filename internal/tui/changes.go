@@ -403,15 +403,47 @@ func toolText(s State, c ToolCallInfo, showAllow bool) string {
 		if c.Abandoned != "" {
 			status = c.Abandoned
 		}
-		parts = append(parts, status)
+		parts = append(parts, withErrorCode(c, status))
 	default:
-		parts = append(parts, status)
+		parts = append(parts, withErrorCode(c, status))
 	}
 	line := strings.Join(parts, " ")
 	if c.Referee == "deny" || (showAllow && c.Referee != "") || ((c.Class == "exec" || c.Class == "mcp") && c.Referee != "") {
 		line += " · referee: " + c.Referee
 	}
 	return line
+}
+
+// maxErrorCodeBytes bounds the error code a tool line shows.
+const maxErrorCodeBytes = 40
+
+// withErrorCode is status followed by the call's error code, cut to
+// maxErrorCodeBytes on a character boundary; status alone when there is none.
+// An abandoned call is drawn as its status, as before.
+func withErrorCode(c ToolCallInfo, status string) string {
+	if c.ErrorCode == "" || c.Abandoned != "" {
+		return status
+	}
+	code := boundedErrorCode(c.ErrorCode)
+	if code == "" {
+		return status
+	}
+	return status + " " + code
+}
+
+// boundedErrorCode is code cut to maxErrorCodeBytes on a character boundary.
+func boundedErrorCode(code string) string {
+	if len(code) <= maxErrorCodeBytes {
+		return code
+	}
+	cut := maxErrorCodeBytes
+	for cut > 0 && !utf8.RuneStart(code[cut]) {
+		cut--
+	}
+	if cut == 0 {
+		cut = maxErrorCodeBytes
+	}
+	return code[:cut]
 }
 
 // execOutcome is how a bash call ended: the exit status, a signal, timed_out,
@@ -437,7 +469,7 @@ func execOutcome(c ToolCallInfo, status string) string {
 	case c.Abandoned != "":
 		return c.Abandoned
 	case c.ErrorCode != "":
-		return status + " " + c.ErrorCode
+		return status + " " + boundedErrorCode(c.ErrorCode)
 	case c.Referee == "deny" && c.Status == "":
 		return "denied"
 	}

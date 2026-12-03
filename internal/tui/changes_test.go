@@ -413,12 +413,13 @@ func loadArgs(a *App) {
 func TestToolProgressLinesNameRoleToolTargetAndStatus(t *testing.T) {
 	asciiProfile(t)
 	a := toolApp(t, "reviewing")
+	a.width = 120 // wide enough that the longest call line does not wrap
 	feed(a, toolFrames(t)...)
 	loadArgs(a)
 	v := a.View()
 	for _, want := range []string{
 		"author read_file main.go ok",
-		"reviewer 1 web_fetch https://example.test/doc error · referee: deny",
+		"reviewer 1 web_fetch https://example.test/doc error referee_denied · referee: deny",
 		"reviewer 2 search_files TODO ok",
 		"reviewer 2 read_file x.go ok",
 	} {
@@ -749,6 +750,7 @@ func TestTranscriptShowsAnAllowedRefereeDecision(t *testing.T) {
 	asciiProfile(t)
 	a := toolApp(t, "reviewing")
 	a.height = 60
+	a.width = 120
 	feed(a, toolFrames(t)...)
 	feed(a, chatFrame(t, 21, wire.EventKindWebRefereeDecision, map[string]any{"call_id": "c3", "attempt_id": "att-ref2", "verdict": "allow", "reason_sha256": sum("ok")}))
 	loadArgs(a)
@@ -762,7 +764,7 @@ func TestTranscriptShowsAnAllowedRefereeDecision(t *testing.T) {
 	v := a.View()
 	for _, want := range []string{
 		"reviewer 2 search_files TODO ok · referee: allow",
-		"reviewer 1 web_fetch https://example.test/doc error · referee: deny",
+		"reviewer 1 web_fetch https://example.test/doc error referee_denied · referee: deny",
 	} {
 		if !strings.Contains(v, want) {
 			t.Errorf("transcript lacks %q:\n%s", want, v)
@@ -939,5 +941,70 @@ func TestChangesTabPercentageAtNarrowWidth(t *testing.T) {
 	barWidth := ansi.StringWidth(bar)
 	if barWidth > a.width {
 		t.Errorf("tab bar width %d exceeds terminal width %d: %q", barWidth, a.width, bar)
+	}
+}
+
+func TestToolTextShowsTheErrorCodeAfterTheStatus(t *testing.T) {
+	long := strings.Repeat("c", 60)
+	cases := []struct {
+		name string
+		call ToolCallInfo
+		want string
+	}{
+		{"read error", ToolCallInfo{Name: "read_file", Class: "read", Target: "a.go", Status: "error", ErrorCode: "call_limit"}, "tool read_file a.go error call_limit"},
+		{"web error", ToolCallInfo{Name: "web_fetch", Class: "web", Target: "https://x.test", Status: "error", ErrorCode: "too_large"}, "tool web_fetch https://x.test error too_large"},
+		{"write error", ToolCallInfo{Name: "write_file", Class: "write", Target: "a.go", Status: "error", ErrorCode: "not_found"}, "tool write_file a.go error not_found"},
+		{"exec error", ToolCallInfo{Name: "bash", Class: "exec", Target: "ls", Status: "error", ErrorCode: "call_limit"}, "tool bash ls error call_limit"},
+		{"mcp error", ToolCallInfo{Name: "srv.tool", Class: "mcp", Status: "error", ErrorCode: "call_limit"}, "tool srv.tool error call_limit"},
+		{"read error with referee", ToolCallInfo{Name: "read_file", Class: "read", Target: "a.go", Status: "error", ErrorCode: "call_limit", Referee: "deny"}, "tool read_file a.go error call_limit · referee: deny"},
+		{"mcp error with referee", ToolCallInfo{Name: "srv.tool", Class: "mcp", Status: "error", ErrorCode: "call_limit", Referee: "allow"}, "tool srv.tool error call_limit · referee: allow"},
+		{"executed", ToolCallInfo{Name: "read_file", Class: "read", Target: "a.go", Status: "ok"}, "tool read_file a.go ok"},
+		{"executed with referee", ToolCallInfo{Name: "web_fetch", Class: "web", Target: "u", Status: "ok", Referee: "allow"}, "tool web_fetch u ok · referee: allow"},
+		{"error without code", ToolCallInfo{Name: "read_file", Class: "read", Target: "a.go", Status: "error"}, "tool read_file a.go error"},
+		{"running", ToolCallInfo{Name: "read_file", Class: "read", Target: "a.go"}, "tool read_file a.go running"},
+		{"abandoned mcp", ToolCallInfo{Name: "srv.tool", Class: "mcp", Abandoned: "exec_abandoned", ErrorCode: "x"}, "tool srv.tool exec_abandoned"},
+		{"abandoned exec", ToolCallInfo{Name: "bash", Class: "exec", Target: "ls", Abandoned: "exec_abandoned"}, "tool bash ls exec_abandoned"},
+		{"long exec code", ToolCallInfo{Name: "bash", Class: "exec", Target: "ls", Status: "error", ErrorCode: long}, "tool bash ls error " + long[:40]},
+		{"long code", ToolCallInfo{Name: "read_file", Class: "read", Target: "a.go", Status: "error", ErrorCode: long}, "tool read_file a.go error " + long[:40]},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := toolText(State{}, tc.call, true); got != tc.want {
+				t.Errorf("toolText = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestToolTextCutsAMultibyteCodeOnACharacterBoundary(t *testing.T) {
+	code := strings.Repeat("é", 30) // 60 bytes
+	got := toolText(State{}, ToolCallInfo{Name: "read_file", Class: "read", Status: "error", ErrorCode: code}, false)
+	if want := "tool read_file error " + strings.Repeat("é", 20); got != want {
+		t.Errorf("toolText = %q, want %q", got, want)
+	}
+}
+
+func TestToolLinesShowTheErrorCodeOfAFailedCall(t *testing.T) {
+	asciiProfile(t)
+	a := toolApp(t, "reviewing")
+	f := func(seq int64, kind string, body any) wire.Frame { return chatFrame(t, seq, kind, body) }
+	feed(a,
+		f(30, wire.EventKindToolCallAccepted, map[string]any{"call_id": "e1", "attempt_id": "att-author", "participant": "auth", "name": "read_file", "class": "read", "args_sha256": sum(`{"path":"main.go"}`)}),
+		f(31, wire.EventKindToolResult, map[string]any{"result_id": "re1", "call_id": "e1", "status": "error", "journal_seq": 31, "error_code": "call_limit"}),
+		f(32, wire.EventKindToolCallAccepted, map[string]any{"call_id": "e2", "attempt_id": "att-author", "participant": "auth", "name": "search_files", "class": "read", "args_sha256": sum(`{"pattern":"TODO"}`)}),
+		f(33, wire.EventKindToolResult, map[string]any{"result_id": "re2", "call_id": "e2", "status": "error", "journal_seq": 33, "error_code": "too_large"}),
+	)
+	loadArgs(a)
+	v := a.View()
+	for _, want := range []string{"author read_file main.go error call_limit", "author search_files TODO error too_large"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("chat lacks %q:\n%s", want, v)
+		}
+	}
+	lines := strings.Join(attemptToolLines(a.state, "t1", "att-author", 200), "\n")
+	for _, want := range []string{"author read_file main.go error call_limit", "author search_files TODO error too_large"} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("call list lacks %q:\n%s", want, lines)
+		}
 	}
 }
