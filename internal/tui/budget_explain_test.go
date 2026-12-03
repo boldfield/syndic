@@ -154,6 +154,13 @@ func TestBudgetContextAfterToolResults(t *testing.T) {
 	}
 }
 
+func TestBudgetContextAfterOneToolResult(t *testing.T) {
+	got := budgetExplanation("t1", "budget:context:argon", contextNotice(), nil, turnToolResults{Count: 1, Bytes: 65536})
+	if !strings.HasPrefix(got, contextFirst) || !strings.Contains(got, "1 tool result totalling 64.0 KB") {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestBudgetContextNoToolResults(t *testing.T) {
 	got := budgetExplanation("t1", "budget:context:argon", contextNotice(), nil, turnToolResults{Seen: true})
 	if !strings.HasPrefix(got, contextFirst) || !strings.Contains(got, "/trim <turn>") || !strings.Contains(got, "/new") {

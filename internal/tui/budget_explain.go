@@ -92,8 +92,12 @@ func budgetExplanation(turnID, reason string, notice *BudgetNotice, rec *wire.Bu
 			s += fmt.Sprintf(": it needed %d tokens", *needed)
 		}
 		if tools.Count > 0 {
-			return s + fmt.Sprintf(". The request held %d tool results totalling %s. Ask again with a narrower request (the failed turn's tool results are not carried into later turns), lower max_calls_per_turn or max_result_bytes under [tools] in the roster, or use a participant with a larger context.",
-				tools.Count, formatResultSize(tools.Bytes))
+			results := "tool results"
+			if tools.Count == 1 {
+				results = "tool result"
+			}
+			return s + fmt.Sprintf(". The request held %d %s totalling %s. Ask again with a narrower request (the failed turn's tool results are not carried into later turns), lower max_calls_per_turn or max_result_bytes under [tools] in the roster, or use a participant with a larger context.",
+				tools.Count, results, formatResultSize(tools.Bytes))
 		}
 		s += ". The conversation's history filled the request. Use /trim <turn> to start the history later, start a new conversation with /new, or use a participant with a larger context."
 		if !tools.Seen {
