@@ -109,6 +109,9 @@ type App struct {
 	pScrolled   bool                      // the participants tab shows its full content from pScroll, not fitted around the selection
 	pScroll     int                       // first line shown while pScrolled
 	cScroll     int                       // first line of the changes tab shown
+	cKeyed      bool                      // a scrolling key of the changes tab moved its view in this message
+	cView       *changesView              // the changes tab's view after the last message
+	cChosen     string                    // the entry the user chose on the changes tab, by entryKey; "" while by default
 	expanded    map[string]bool           // the changes tab's expanded entries, by change set, for the life of the process
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
 	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
@@ -624,6 +627,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	a.forgetStaleList()
 	a.forgetStaleFileList()
 	a.clampTab()
+	a.settleChangesView()
 	cmds := []tea.Cmd{cmd, a.syncTranscript(), a.syncDeliberation(), a.syncFileList()}
 	switch m := msg.(type) {
 	case tea.KeyMsg:
@@ -896,6 +900,11 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 	}
+	if a.changesKeysActive() {
+		if cmd, ok := a.changesKey(msg.String()); ok {
+			return a, cmd
+		}
+	}
 	switch msg.String() {
 	case "ctrl+c", "ctrl+d":
 		if cmd, ok := a.detachKey(msg.String()); ok {
@@ -964,30 +973,6 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else {
 				a.chatFollow.End()
 			}
-			return a, nil
-		}
-	}
-
-	if a.tab == tabChanges {
-		page := max(a.bodyHeight()-1, 1)
-		switch msg.String() {
-		case "up":
-			a.scrollChanges(-1)
-			return a, nil
-		case "down":
-			a.scrollChanges(1)
-			return a, nil
-		case "pgup":
-			a.scrollChanges(-page)
-			return a, nil
-		case "pgdown":
-			a.scrollChanges(page)
-			return a, nil
-		case "home":
-			a.cScroll = 0
-			return a, nil
-		case "end":
-			a.scrollChanges(1 << 30)
 			return a, nil
 		}
 	}
@@ -1878,13 +1863,21 @@ func (a *App) changeEntries() []string {
 	return out
 }
 
-// selectedEntry is the turn of the entry the changes tab has selected: by
-// default the newest.
+// selectedEntry is the turn of the entry the changes tab has selected: the
+// one the user chose, kept by change set, or by default the newest.
 func (a *App) selectedEntry() string {
-	if entries := a.changeEntries(); len(entries) > 0 {
-		return entries[0]
+	entries := a.changeEntries()
+	if len(entries) == 0 {
+		return ""
 	}
-	return ""
+	if a.cChosen != "" {
+		for _, turn := range entries {
+			if entryKey(turn, a.state.Turns[turn]) == a.cChosen {
+				return turn
+			}
+		}
+	}
+	return entries[0]
 }
 
 // entryKey names the turn's entry for as long as the process runs: its change
@@ -1941,12 +1934,8 @@ func (a *App) changesIn(turn string) changesInput {
 
 // changesRows is the changes tab's rows, unclipped.
 func (a *App) changesRows() []string {
-	selected := a.selectedEntry()
-	var entries []changeEntry
-	for _, turn := range a.changeEntries() {
-		entries = append(entries, changeEntry{turn: turn, selected: turn == selected, expanded: a.entryExpanded(turn), in: a.changesIn(turn)})
-	}
-	return changesListLines(a.state, entries)
+	rows, _ := a.changesLayout()
+	return rows
 }
 
 // scrollChanges moves the changes tab by n lines, within its content.
