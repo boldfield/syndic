@@ -1340,6 +1340,9 @@ func (env *probeEnv) rewriteRoster(rosterTOML string) {
 	}
 }
 
+// The spy reports the same adapter version for both dialects, so this passes
+// because the dialect is part of the fingerprint; it does not cover the
+// adapter-version change (see the openai.ForDialect tests for that).
 func TestStartupProbeRecordUnderOtherDialectLeavesParticipantUnprobed(t *testing.T) {
 	chat := probeRoster("flat")
 	responses := strings.Replace(chat, `dialect = "chat_completions_v1"`, `dialect = "responses_v1"`, 1)
@@ -1375,5 +1378,92 @@ func TestStartupProbeRecordAtOtherEffortIsNotUsed(t *testing.T) {
 	}
 	if n := len(env.spies["reviewer"].probed()); n != 1 {
 		t.Fatalf("reviewer probed %d times though its effort did not change, want 1", n)
+	}
+}
+
+// TestStartupProbeSendsResolvedEffortThroughTheDialectsAdapter starts the
+// engine over responses_v1 endpoints whose adapters are the ones openai.ForDialect
+// returns, against an httptest /responses server. A participant is probed at
+// its roster effort, and a referee on an endpoint with no participant (the
+// engine's own NewAdapter call for it) at its referee effort.
+func TestStartupProbeSendsResolvedEffortThroughTheDialectsAdapter(t *testing.T) {
+	var mu sync.Mutex
+	efforts := map[string]string{} // model -> effort sent on its probe requests
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/models"):
+			w.WriteHeader(http.StatusNotFound)
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			var req struct {
+				Model     string `json:"model"`
+				Reasoning struct {
+					Effort string `json:"effort"`
+				} `json:"reasoning"`
+				Input []struct {
+					Content string `json:"content"`
+				} `json:"input"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			efforts[req.Model] = req.Reasoning.Effort
+			mu.Unlock()
+			tokens := 5
+			if n := len(req.Input); n > 0 && len(req.Input[n-1].Content) > 100 {
+				tokens += len(req.Input[n-1].Content) / 4
+			}
+			body, _ := json.Marshal(map[string]any{
+				"model":  req.Model,
+				"status": "completed",
+				"output": []any{map[string]any{"type": "message", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": "PING"}}}},
+				"usage":  map[string]any{"input_tokens": tokens, "output_tokens": 3},
+			})
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	roster := strings.Replace(probeRoster("flat"), `dialect = "chat_completions_v1"`, `dialect = "responses_v1"`, 1)
+	roster = strings.Replace(roster, `pool = "pa"`, `pool = "pa"`+"\nreasoning_effort = \"low\"", 1)
+	roster = strings.Replace(roster, `pool = "pb"`, `pool = "pb"`+"\nreasoning_effort = \"medium\"", 1)
+	roster = strings.Replace(roster, `tokens_per_byte_max = 1.0`, `tokens_per_byte_max = 1.0
+referee_model = "m-referee"
+referee_reasoning_effort = "minimal"`, 1)
+	roster = strings.Replace(roster, "[presets.review]", `[[endpoints]]
+name = "ep-referee"
+base_url = "http://localhost:11435/v1"
+declared_location = "local"
+declared_execution = "local"
+declared_billing = "flat"
+network_dependency = "none"
+dialect = "responses_v1"
+models = ["m-referee-only"]
+tokens_per_byte_max = 1.0
+referee_model = "m-referee-only"
+referee_reasoning_effort = "low"
+
+[presets.review]`, 1)
+
+	restore := engine.SetRefereeIdentities(func(*config.Roster) []engine.RefereeIdentity {
+		return []engine.RefereeIdentity{{Endpoint: "ep-referee", Model: "m-referee-only"}}
+	})
+	defer restore()
+
+	env := newProbeEnv(t, roster, goodCapability(), "")
+	env.start(func(o *engine.Options) {
+		o.NewAdapter = func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error) {
+			ep.BaseURL = srv.URL
+			return openai.ForDialect(ep, config.NewEnvFileResolver(t.TempDir()))
+		}
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	for model, want := range map[string]string{"m-author": "low", "m-reviewer": "medium", "m-referee-only": "low"} {
+		if got, ok := efforts[model]; !ok || got != want {
+			t.Errorf("probe of %s sent effort %q (probed=%v), want %q", model, got, ok, want)
+		}
 	}
 }
