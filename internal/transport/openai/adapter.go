@@ -608,54 +608,102 @@ func scrubAndStore(record *transport.CapabilityRecord, rawSteps map[string]any, 
 }
 
 func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (transport.CompleteResult, error) {
-	result := transport.CompleteResult{
+	if err := validateMessages(req.Messages); err != nil {
+		return a.finish(newCompleteResult(req), transport.ClassifyInput{}, nil, err)
+	}
+
+	bodyBytes, err := json.Marshal(buildRequestBody(req, &a.profile))
+	if err != nil {
+		return a.finish(newCompleteResult(req), transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+	}
+
+	reply := a.exchange(ctx, req, "/chat/completions", bodyBytes)
+	if !reply.bodyReady {
+		return a.finish(reply.result, reply.in, reply.header, reply.err)
+	}
+	return a.parseChatCompletionsBody(reply)
+}
+
+// newCompleteResult is the result a request starts from, in either dialect.
+func newCompleteResult(req transport.CompleteRequest) transport.CompleteResult {
+	return transport.CompleteResult{
 		Envelope: req.Envelope,
 		Identity: transport.NewUnknownIdentity(),
 	}
+}
 
-	for _, msg := range req.Messages {
+// validateMessages refuses, before anything is sent, a message whose role
+// the adapter does not send and a tool message that answers no call. Every
+// dialect refuses the same messages.
+func validateMessages(messages []transport.Message) error {
+	for _, msg := range messages {
 		if msg.Role != "system" && msg.Role != "user" && msg.Role != "assistant" && msg.Role != "tool" {
-			return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: invalid message role: %s", transport.ErrNotSent, msg.Role))
+			return fmt.Errorf("%w: invalid message role: %s", transport.ErrNotSent, msg.Role)
 		}
 		// Tool messages must have a non-empty ToolCallID
 		if msg.Role == "tool" && msg.ToolCallID == "" {
-			return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: tool message with empty ToolCallID", transport.ErrNotSent))
+			return fmt.Errorf("%w: tool message with empty ToolCallID", transport.ErrNotSent)
 		}
 	}
+	return nil
+}
 
-	var resolvedSecrets []string
+// exchangeReply is what the shared exchange returns. When bodyReady is
+// false the exchange ended without a 2xx body read whole, and the caller
+// returns a.finish(result, in, header, err) as it stands. When bodyReady is
+// true, rawBody is that 2xx body, result carries the scrubbed raw output and
+// the scrub count, and the caller parses rawBody in its own dialect,
+// scrubbing parsed fields with secrets, and finishes with in and header.
+type exchangeReply struct {
+	result    transport.CompleteResult
+	rawBody   []byte
+	in        transport.ClassifyInput
+	header    http.Header
+	secrets   []string
+	err       error
+	bodyReady bool
+}
+
+// exchange is the part of a completion that does not depend on the body's
+// shape: it resolves the credential and extra headers, posts bodyBytes to
+// path under the profile's base URL within req's deadline, registers the
+// attempt for Cancel, calls req.BeforeSend, sends, and reads, scrubs and
+// classifies the response up to a 2xx body (v16 delta section 4).
+func (a *Adapter) exchange(ctx context.Context, req transport.CompleteRequest, path string, bodyBytes []byte) exchangeReply {
+	reply := exchangeReply{result: newCompleteResult(req)}
+	stop := func(in transport.ClassifyInput, h http.Header, err error) exchangeReply {
+		reply.in = in
+		reply.header = h
+		reply.err = err
+		return reply
+	}
+
 	headers := make(http.Header)
 
 	if a.profile.Auth != nil {
 		authVal, err := a.resolver.Resolve(*a.profile.Auth)
 		if err != nil {
-			return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+			return stop(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 		}
-		resolvedSecrets = append(resolvedSecrets, authVal)
+		reply.secrets = append(reply.secrets, authVal)
 		headers.Set("Authorization", "Bearer "+authVal)
 	}
 
 	for headerName, secretRef := range a.profile.ExtraHeaders {
 		headerVal, err := a.resolver.Resolve(secretRef)
 		if err != nil {
-			return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+			return stop(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 		}
-		resolvedSecrets = append(resolvedSecrets, headerVal)
+		reply.secrets = append(reply.secrets, headerVal)
 		headers.Set(headerName, headerVal)
-	}
-
-	reqBody := buildRequestBody(req, &a.profile)
-	bodyBytes, err := json.Marshal(reqBody)
-	if err != nil {
-		return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 	}
 
 	baseURL, err := url.Parse(a.profile.BaseURL)
 	if err != nil {
-		return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+		return stop(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 	}
 
-	endpoint := baseURL.JoinPath("/chat/completions")
+	endpoint := baseURL.JoinPath(path)
 
 	reqCtx := ctx
 	if !req.Deadline.IsZero() {
@@ -666,7 +714,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 
 	httpReq, err := http.NewRequestWithContext(reqCtx, "POST", endpoint.String(), bytes.NewReader(bodyBytes))
 	if err != nil {
-		return a.finish(result, transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+		return stop(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 	}
 
 	httpReq.Header = headers
@@ -702,8 +750,8 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 
 	if req.BeforeSend != nil {
 		if err := req.BeforeSend(&req); err != nil {
-			result.TransportStatus = "not_sent"
-			return a.finish(result, transport.ClassifyInput{TransportStatus: result.TransportStatus}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
+			reply.result.TransportStatus = "not_sent"
+			return stop(transport.ClassifyInput{TransportStatus: reply.result.TransportStatus}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 		}
 	}
 
@@ -713,24 +761,24 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 		in.EngineCancelled = errors.Is(cancelFunc.Err(), context.Canceled)
 		switch {
 		case isDeadlineExceededErr(err):
-			result.Status = transport.StatusInterrupted
-			result.TransportStatus = transport.TransportStatusTimeout
+			reply.result.Status = transport.StatusInterrupted
+			reply.result.TransportStatus = transport.TransportStatusTimeout
 			err = nil
 		case cancelFunc.Err() != nil:
-			result.Status = transport.StatusInterrupted
-			result.TransportStatus = transport.TransportStatusCancelled
+			reply.result.Status = transport.StatusInterrupted
+			reply.result.TransportStatus = transport.TransportStatusCancelled
 			err = nil
 		case isConnectionResetErr(err):
-			result.Status = transport.StatusInterrupted
-			result.TransportStatus = transport.TransportStatusReset
+			reply.result.Status = transport.StatusInterrupted
+			reply.result.TransportStatus = transport.TransportStatusReset
 			err = nil
 		case isConnectionRefusedOrDNSErr(err):
-			result.Status = transport.StatusError
-			result.TransportStatus = transport.TransportStatusUnreachable
+			reply.result.Status = transport.StatusError
+			reply.result.TransportStatus = transport.TransportStatusUnreachable
 			err = nil
 		}
-		in.TransportStatus = result.TransportStatus
-		return a.finish(result, in, nil, err)
+		in.TransportStatus = reply.result.TransportStatus
+		return stop(in, nil, err)
 	}
 
 	defer func() {
@@ -751,68 +799,78 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 		var goErr error
 		switch {
 		case isDeadlineExceededErr(err):
-			result.Status = transport.StatusInterrupted
-			result.TransportStatus = transport.TransportStatusTimeout
+			reply.result.Status = transport.StatusInterrupted
+			reply.result.TransportStatus = transport.TransportStatusTimeout
 			recv.BodyRead = transport.BodyTimeout
 		case cancelFunc.Err() != nil:
-			result.Status = transport.StatusInterrupted
-			result.TransportStatus = transport.TransportStatusCancelled
+			reply.result.Status = transport.StatusInterrupted
+			reply.result.TransportStatus = transport.TransportStatusCancelled
 		case isConnectionResetErr(err):
-			result.Status = transport.StatusInterrupted
-			result.TransportStatus = transport.TransportStatusReset
+			reply.result.Status = transport.StatusInterrupted
+			reply.result.TransportStatus = transport.TransportStatusReset
 		default:
 			goErr = err
 		}
-		recv.TransportStatus = result.TransportStatus
-		return a.finish(result, recv, httpResp.Header, goErr)
+		recv.TransportStatus = reply.result.TransportStatus
+		return stop(recv, httpResp.Header, goErr)
 	}
 
 	if int64(len(rawBody)) > a.maxBodySize {
-		result.Status = transport.StatusError
-		result.TransportStatus = transport.TransportStatusBodyTooLarge
-		result.RawOutput = ""
-		result.Text = ""
+		reply.result.Status = transport.StatusError
+		reply.result.TransportStatus = transport.TransportStatusBodyTooLarge
+		reply.result.RawOutput = ""
+		reply.result.Text = ""
 		recv.BodyRead = transport.BodyOverLimit
-		recv.TransportStatus = result.TransportStatus
-		return a.finish(result, recv, httpResp.Header, nil)
+		recv.TransportStatus = reply.result.TransportStatus
+		return stop(recv, httpResp.Header, nil)
 	}
 
 	recv.QuotaMarker = hasQuotaMarker(httpResp.StatusCode, rawBody)
 
 	rawOutput := string(rawBody)
-	result.RawOutput, result.ScrubCount = transport.Scrub(rawOutput, resolvedSecrets)
+	reply.result.RawOutput, reply.result.ScrubCount = transport.Scrub(rawOutput, reply.secrets)
 
 	if httpResp.StatusCode == 401 || httpResp.StatusCode == 403 {
-		result.Status = transport.StatusError
-		result.TransportStatus = transport.TransportStatusUnauthorized
-		return a.finish(result, recv, httpResp.Header, nil)
+		reply.result.Status = transport.StatusError
+		reply.result.TransportStatus = transport.TransportStatusUnauthorized
+		return stop(recv, httpResp.Header, nil)
 	}
 
 	if httpResp.StatusCode == 404 {
-		result.Status = transport.StatusError
-		result.TransportStatus = transport.TransportStatusModelUnavailable
-		return a.finish(result, recv, httpResp.Header, nil)
+		reply.result.Status = transport.StatusError
+		reply.result.TransportStatus = transport.TransportStatusModelUnavailable
+		return stop(recv, httpResp.Header, nil)
 	}
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		result.Status = transport.StatusError
-		result.TransportStatus = transport.HTTPStatusString(httpResp.StatusCode)
-		return a.finish(result, recv, httpResp.Header, nil)
+		reply.result.Status = transport.StatusError
+		reply.result.TransportStatus = transport.HTTPStatusString(httpResp.StatusCode)
+		return stop(recv, httpResp.Header, nil)
 	}
 
+	reply.rawBody = rawBody
+	reply.bodyReady = true
+	return stop(recv, httpResp.Header, nil)
+}
+
+// parseChatCompletionsBody maps a 2xx Chat Completions body, read whole by
+// exchange, onto the result and finishes it.
+func (a *Adapter) parseChatCompletionsBody(reply exchangeReply) (transport.CompleteResult, error) {
+	result, recv, resolvedSecrets := reply.result, reply.in, reply.secrets
+
 	var respData ResponseBody
-	if err := json.Unmarshal(rawBody, &respData); err != nil {
+	if err := json.Unmarshal(reply.rawBody, &respData); err != nil {
 		result.Status = transport.StatusError
 		result.TransportStatus = transport.TransportStatusMalformedBody
 		recv.BodyRead = transport.BodyUnparsable
-		return a.finish(result, recv, httpResp.Header, nil)
+		return a.finish(result, recv, reply.header, nil)
 	}
 
 	if len(respData.Choices) == 0 {
 		result.Status = transport.StatusError
 		result.TransportStatus = transport.TransportStatusMalformedBody
 		recv.BodyRead = transport.BodyUnparsable
-		return a.finish(result, recv, httpResp.Header, nil)
+		return a.finish(result, recv, reply.header, nil)
 	}
 
 	textContent := respData.Choices[0].Message.Content
@@ -863,7 +921,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 		a.mu.Unlock()
 	}
 
-	return a.finish(result, recv, httpResp.Header, nil)
+	return a.finish(result, recv, reply.header, nil)
 }
 
 // finish sets the class, the server-stated wait and the no-retry mark on a
