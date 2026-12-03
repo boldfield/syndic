@@ -32,6 +32,8 @@ func (a *App) openConversation(id string, turnIDs []string) {
 	}
 	a.state.Scope = scope
 	a.state.ContextFrom = ""
+	// The changes tab's selection returns to by default, at the top.
+	a.cChosen, a.cScroll, a.cView = "", 0, nil
 	a.chatFollow.End()
 }
 
