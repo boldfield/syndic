@@ -193,21 +193,32 @@ func (c *Captured) OperationFile() []byte {
 		if (e.Scope != "system" && e.Scope != "global") || !operationKey(e.Key) {
 			continue
 		}
-		switch strings.ToLower(e.Key) {
-		case "core.attributesfile":
+		if strings.EqualFold(e.Key, "core.attributesfile") {
 			// Written below as the resolved path: git would expand "~" under the runner's home.
 			continue
-		case "core.sshcommand":
-			e.Value = expandHomeWords(e.Value, c.operatorHome)
-		case "user.signingkey":
-			e.Value = expandHome(e.Value, c.operatorHome)
 		}
+		e.Value = c.copiedValue(e)
 		writeEntry(&b, e)
 	}
 	if c.attributesPath != "" {
 		writeEntry(&b, ConfigEntry{Key: "core.attributesfile", Value: c.attributesPath, HasValue: true})
 	}
 	return []byte(b.String())
+}
+
+// copiedValue is a value as the engine passes it again: a system or user value with "~" resolved
+// against the operator's home where git or the shell would resolve it against the runner's.
+func (c *Captured) copiedValue(e ConfigEntry) string {
+	if e.Scope != "system" && e.Scope != "global" {
+		return e.Value
+	}
+	switch strings.ToLower(e.Key) {
+	case "core.sshcommand":
+		return expandHomeWords(e.Value, c.operatorHome)
+	case "user.signingkey":
+		return expandHome(e.Value, c.operatorHome)
+	}
+	return e.Value
 }
 
 // ResolvedURLRewrite reports the URL the configuration would turn url into, for a push or for a
@@ -281,6 +292,34 @@ func (r *Runner) Adopt(c *Captured) error {
 		return err
 	}
 	r.captured, r.operationFile = c, path
+	return nil
+}
+
+// checkRepository refuses, as config_refused, the repository URL of a fetch, push or ls-remote
+// that the captured configuration would not leave as it is: one a rewrite would change again
+// (url.<x>.insteadOf, url.<x>.pushInsteadOf), one that is also the name of a configured remote,
+// whose configuration git would read for it, and one whose remote helper lies
+// inside the work tree outside .git/.
+func (r *Runner) checkRepository(cmd Command) error {
+	r.mu.Lock()
+	c := r.captured
+	r.mu.Unlock()
+	if c == nil || !urlCommands[cmd.Name] || len(cmd.Operands) == 0 {
+		return nil
+	}
+	url := cmd.Operands[0]
+	if err := c.CheckResolvedURL(url, cmd.Name == "push"); err != nil {
+		return err
+	}
+	for _, e := range c.Entries {
+		// A group of remotes is named by a variable, which cannot hold ":" or "/".
+		if sub, _, ok := splitKey(e.Key); ok && strings.HasPrefix(strings.ToLower(e.Key), "remote.") && sub == url {
+			return &RefusedError{Code: CodeConfigRefused, Key: e.Key, File: e.Origin}
+		}
+	}
+	if p, refused := r.programInWorkTree(c, ProgramRemoteHelper, url); refused {
+		return &RefusedError{Code: CodeConfigRefused, File: p}
+	}
 	return nil
 }
 

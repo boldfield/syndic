@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,14 +29,17 @@ func TestTableRowsAreConsistent(t *testing.T) {
 			if !r.Explicit && len(r.Flags) == 0 && len(r.Env) == 0 && r.Via == "" {
 				t.Errorf("%q is overridden by nothing", r.Key)
 			}
-			if r.List && (!r.Explicit || r.Value != "") {
+			if r.List && (!r.Explicit || (r.Value != "" && (r.Value != capturedValue || r.Reset == ""))) {
 				t.Errorf("list key %q is not reset by an explicit empty value", r.Key)
+			}
+			if r.Reset != "" && (!r.List || r.Value != capturedValue) {
+				t.Errorf("%q has a reset it does not pass", r.Key)
 			}
 			if !r.Explicit && r.Value != "" {
 				t.Errorf("%q has a value it does not pass", r.Key)
 			}
 		case Refused:
-			if r.Explicit || r.Value != "" || r.List || r.Flags != nil || r.Env != nil || r.Via != "" || r.Program != "" {
+			if r.Explicit || r.Value != "" || r.List || r.Reset != "" || r.Flags != nil || r.Env != nil || r.Via != "" || r.Program != "" {
 				t.Errorf("refused %q has override data", r.Key)
 			}
 		default:
@@ -75,7 +79,7 @@ func TestExplicitOverridesComeFromTheTable(t *testing.T) {
 				t.Errorf("%s = %q, want %q (row %q)", k, env[k], v, r.Key)
 			}
 		}
-		if !r.Explicit || strings.Contains(r.Key, "<x>") {
+		if !r.Explicit || r.Value == capturedValue || strings.Contains(r.Key, "<x>") {
 			continue
 		}
 		want := r.Value
@@ -130,13 +134,146 @@ func TestCommandFlagsComeFromTheTable(t *testing.T) {
 
 func TestFetchAndPushNeedARepositoryAndARefspec(t *testing.T) {
 	for _, c := range []Command{
-		{Name: "fetch"}, {Name: "fetch", Operands: []string{"origin"}},
-		{Name: "push"}, {Name: "push", Operands: []string{"origin"}},
+		{Name: "fetch"}, {Name: "fetch", Operands: []string{"/srv/r.git"}},
+		{Name: "push"}, {Name: "push", Operands: []string{"/srv/r.git"}},
 	} {
 		if _, err := c.args(); err == nil {
 			t.Errorf("%s %v was accepted", c.Name, c.Operands)
 		}
 	}
+}
+
+// A fetch, a push and an ls-remote are given a URL, never a remote's name, so git reads no
+// remote's URL (the table of keys, remote.<x>.url).
+func TestFetchPushAndLsRemoteNeedAURL(t *testing.T) {
+	for _, c := range []Command{
+		{Name: "fetch", Operands: []string{"origin", "refs/heads/a:refs/remotes/o/a"}},
+		{Name: "push", Operands: []string{"origin", "refs/heads/a:refs/heads/a"}},
+		{Name: "push", Operands: []string{"./r.git", "refs/heads/a:refs/heads/a"}},
+		{Name: "ls-remote"}, {Name: "ls-remote", Operands: []string{"origin"}},
+	} {
+		if _, err := c.args(); !errors.Is(err, ErrArgument) {
+			t.Errorf("%s %v: %v, want ErrArgument", c.Name, c.Operands, err)
+		}
+	}
+	for _, c := range []Command{
+		{Name: "fetch", Operands: []string{"/srv/r.git", "refs/heads/a:refs/remotes/o/a"}},
+		{Name: "push", Operands: []string{"git@host:r.git", "refs/heads/a:refs/heads/a"}},
+		{Name: "ls-remote", Operands: []string{"https://host/r.git"}},
+	} {
+		if _, err := c.args(); err != nil {
+			t.Errorf("%s %v: %v", c.Name, c.Operands, err)
+		}
+	}
+}
+
+// A URL that the configuration would rewrite again, or that is also the name of a configured
+// remote, is refused before the process starts; the URL as resolved runs.
+func TestRepositoryURLTheConfigurationWouldChangeIsRefused(t *testing.T) {
+	remote := newConfigFixture(t, "")
+	remote.commitFile(t, "r", "r\n")
+	f := newConfigFixture(t, "")
+	f.appendRepoConfig(t, "[url \"/nowhere/\"]\n\tinsteadOf = /rewritten/\n[url \"/nowhere-push/\"]\n\tpushInsteadOf = /pushed/\n"+
+		"[remote \"/named\"]\n\turl = "+remote.tree+"\n")
+	if err := f.r.Adopt(f.capture(t)); err != nil {
+		t.Fatalf("Adopt: %v", err)
+	}
+	for _, tc := range []struct {
+		c   Command
+		key string
+	}{
+		{Command{Name: "ls-remote", Operands: []string{"/rewritten/r.git"}}, "url./nowhere/.insteadof"},
+		{Command{Name: "fetch", Operands: []string{"/rewritten/r.git", "refs/heads/a:refs/remotes/o/a"}}, "url./nowhere/.insteadof"},
+		{Command{Name: "push", Operands: []string{"/pushed/r.git", "refs/heads/a:refs/heads/a"}}, "url./nowhere-push/.pushinsteadof"},
+		{Command{Name: "ls-remote", Operands: []string{"/named"}}, "remote./named.url"},
+	} {
+		_, err := f.r.Run(context.Background(), tc.c, 30*time.Second)
+		var re *RefusedError
+		if !errors.As(err, &re) || re.Code != CodeConfigRefused || re.Key != tc.key {
+			t.Errorf("%s %v: %v, want config_refused naming %s", tc.c.Name, tc.c.Operands, err, tc.key)
+		}
+	}
+	// The URL as resolved runs.
+	f.runOK(t, Command{Name: "ls-remote", Operands: []string{remote.tree}})
+}
+
+// The keys passed as their captured values take precedence over the repository's file: a file
+// changed after the hash check (the window of v14 section 8) does not change the value in effect.
+func TestCapturedValuesTakePrecedenceOverTheRepositoryFile(t *testing.T) {
+	f := newConfigFixture(t, "[credential]\n\thelper = from-user\n")
+	marks := t.TempDir()
+	captured, capturedMark := markerProgram(t, marks, "captured")
+	later, laterMark := markerProgram(t, marks, "later")
+	f.appendRepoConfig(t, "[core]\n\tsshCommand = ssh -o captured\n[gpg]\n\tprogram = gpg-captured\n"+
+		"[gpg \"ssh\"]\n\tprogram = ssh-keygen-captured\n[protocol \"ssh\"]\n\tallow = always\n[protocol]\n\tallow = user\n"+
+		"[credential]\n\thelper = !"+captured+"\n")
+	if err := f.r.Adopt(f.capture(t)); err != nil {
+		t.Fatalf("Adopt: %v", err)
+	}
+	window := windowStarter{t: t, file: f.gitFile, inner: f.r.starter, text: "[core]\n\tsshCommand = ssh -o later\n[gpg]\n\tprogram = gpg-later\n" +
+		"[gpg \"ssh\"]\n\tprogram = ssh-keygen-later\n[protocol \"ssh\"]\n\tallow = never\n[protocol]\n\tallow = always\n" +
+		"[credential]\n\thelper = \n\thelper = !" + later + "\n"}
+	f.r.starter = window
+	for key, want := range map[string]string{
+		"core.sshCommand": "ssh -o captured", "gpg.program": "gpg-captured", "gpg.ssh.program": "ssh-keygen-captured",
+		"protocol.ssh.allow": "always", "protocol.allow": "user",
+	} {
+		out, err := f.run(t, "--get", key)
+		if got := strings.TrimSpace(string(out.Stdout)); err != nil || got != want {
+			t.Errorf("%s = %q (%v), want %q", key, got, err, want)
+		}
+	}
+
+	// Each credential helper is passed again after the documented reset, so the one written in
+	// the window is not run, and the captured one is run once. No password is given, so git asks
+	// every helper; with prompts off the fill then fails.
+	f.r.starter = argsStarter{inner: window, args: []string{"credential", "fill"}, stdin: "protocol=https\nhost=example.invalid\n\n"}
+	if _, err := f.r.Run(context.Background(), Command{Name: "status"}, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if marked(laterMark) {
+		t.Error("the credential helper written after the capture ran")
+	}
+	if got, _ := os.ReadFile(capturedMark); strings.Count(string(got), "get") != 1 {
+		t.Errorf("the captured credential helper ran %d times, want once", strings.Count(string(got), "get"))
+	}
+}
+
+// A key passed as its captured value but written without a value cannot be passed explicitly, so
+// it is refused.
+func TestCapturedKeyWithoutAValueIsRefused(t *testing.T) {
+	f := newConfigFixture(t, "")
+	f.appendRepoConfig(t, "[core]\n\tsshCommand\n")
+	err := f.r.Adopt(f.capture(t))
+	var re *RefusedError
+	if !errors.As(err, &re) || re.Code != CodeConfigRefused || re.Key != "core.sshcommand" {
+		t.Errorf("Adopt: %v, want config_refused naming core.sshcommand", err)
+	}
+}
+
+// windowStarter appends text to the repository's configuration file after the hash check and
+// before git starts, the window of v14 section 8, and puts the file back after git ends.
+type windowStarter struct {
+	t     *testing.T
+	file  string
+	text  string
+	inner Starter
+}
+
+func (w windowStarter) Start(ctx context.Context, p Process) (Outcome, error) {
+	before, err := os.ReadFile(w.file)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(w.file, append(append([]byte{}, before...), w.text...), 0o644); err != nil {
+		w.t.Fatal(err)
+	}
+	defer func() {
+		if err := os.WriteFile(w.file, before, 0o644); err != nil {
+			w.t.Error(err)
+		}
+	}()
+	return w.inner.Start(ctx, p)
 }
 
 // markerProgram is a program that leaves a mark when git runs it and copies its input to its
@@ -437,10 +574,9 @@ func hasCommitGraph(f *configFixture) bool {
 func TestExtTransportConfiguredInTheRepositoryDoesNotRun(t *testing.T) {
 	f := newConfigFixture(t, "")
 	mark := filepath.Join(t.TempDir(), "ext.mark")
-	cfg := "[protocol \"ext\"]\n\tallow = always\n[protocol]\n\tallow = always\n" +
-		"[remote \"o\"]\n\turl = \"ext::sh -c touch% " + mark + "\"\n"
-	f.appendRepoConfig(t, cfg)
-	ctl := exec.Command(f.r.binary, "ls-remote", "o")
+	url := "ext::sh -c touch% " + mark
+	f.appendRepoConfig(t, "[protocol \"ext\"]\n\tallow = always\n[protocol]\n\tallow = always\n")
+	ctl := exec.Command(f.r.binary, "ls-remote", url)
 	ctl.Dir = f.tree
 	ctl.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + f.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
 	_ = ctl.Run() // The command is not a git server; only its mark matters.
@@ -453,7 +589,7 @@ func TestExtTransportConfiguredInTheRepositoryDoesNotRun(t *testing.T) {
 	if err := f.r.Adopt(f.capture(t)); err != nil {
 		t.Fatalf("Adopt: %v", err)
 	}
-	out, err := f.r.Run(context.Background(), Command{Name: "ls-remote", Operands: []string{"o"}}, 30*time.Second)
+	out, err := f.r.Run(context.Background(), Command{Name: "ls-remote", Operands: []string{url}}, 30*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +636,10 @@ func TestConfiguredFetchEffectsAreOverridden(t *testing.T) {
 	if err := f.r.Adopt(f.capture(t)); err != nil {
 		t.Fatalf("Adopt: %v", err)
 	}
-	f.runOK(t, Command{Name: "fetch", Operands: []string{"o", refspec}})
+	if _, err := f.r.Run(context.Background(), Command{Name: "fetch", Operands: []string{"o", refspec}}, 30*time.Second); !errors.Is(err, ErrArgument) {
+		t.Fatalf("a fetch of a remote's name: %v, want ErrArgument", err)
+	}
+	f.runOK(t, Command{Name: "fetch", Operands: []string{remote.tree, refspec}})
 	refs = f.git(t, "for-each-ref", "--format=%(refname)")
 	for _, bad := range []string{"refs/heads/elsewhere/", "refs/tags/v1", "refs/remotes/o/HEAD"} {
 		if strings.Contains(refs, bad) {
@@ -536,7 +675,10 @@ func TestConfiguredPushEffectsAreOverridden(t *testing.T) {
 	if err := f.r.Adopt(f.capture(t)); err != nil {
 		t.Fatalf("Adopt: %v", err)
 	}
-	f.runOK(t, Command{Name: "push", Operands: []string{"o", head + ":refs/heads/sent"}})
+	if _, err := f.r.Run(context.Background(), Command{Name: "push", Operands: []string{"o", head + ":refs/heads/sent"}}, 30*time.Second); !errors.Is(err, ErrArgument) {
+		t.Fatalf("a push to a remote's name: %v, want ErrArgument", err)
+	}
+	f.runOK(t, Command{Name: "push", Operands: []string{remote.tree, head + ":refs/heads/sent"}})
 	refs := remote.git(t, "for-each-ref", "--format=%(refname)")
 	if strings.TrimSpace(refs) != "refs/heads/sent" {
 		t.Errorf("the remote holds:\n%s\nwant only refs/heads/sent", refs)

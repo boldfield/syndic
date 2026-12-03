@@ -8,7 +8,8 @@ import (
 
 // CheckConfiguration refuses, as config_refused naming the key, the configuration of v14 section 8,
 // "Configuration the engine refuses":
-//   - a key the table of keys refuses, in any file;
+//   - a key the table of keys refuses, in any file, and one the table passes as its captured value
+//     that is written without a value;
 //   - an include conditioned on the branch name (onbranch);
 //   - a configuration file in effect, or a file an include names, whose real location lies inside
 //     the work tree outside .git/;
@@ -20,7 +21,13 @@ import (
 // a shell expansion, a substitution, an escape, a pattern or a change of directory.
 func (r *Runner) CheckConfiguration(c *Captured) error {
 	for _, e := range c.Entries {
-		if rule, ok := ruleFor(e.Key); ok && rule.Treatment == Refused {
+		rule, ok := ruleFor(e.Key)
+		if ok && rule.Treatment == Refused {
+			return &RefusedError{Code: CodeConfigRefused, Key: e.Key, File: e.Origin}
+		}
+		if ok && rule.Value == capturedValue && !e.HasValue {
+			// Explicit configuration cannot pass a key written without a value, so the captured
+			// value could not be passed again.
 			return &RefusedError{Code: CodeConfigRefused, Key: e.Key, File: e.Origin}
 		}
 		if isOnbranchInclude(e.Key) {

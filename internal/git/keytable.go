@@ -21,6 +21,11 @@ const (
 // hooksDirValue stands, in an explicit value, for the runner's own empty hooks directory.
 const hooksDirValue = "\x00hooks"
 
+// capturedValue stands, in an explicit value, for the values the capture holds for the key: each
+// is passed again, in the order git read them, so that the one in effect is the captured one
+// whatever the repository's file says when git reads it.
+const capturedValue = "\x00captured"
+
 // KeyRule is one row of the table of keys.
 //
 // Key is lower-case. "<x>" stands for a subsection of any text, and a final ".*" for every variable
@@ -30,24 +35,27 @@ const hooksDirValue = "\x00hooks"
 //   - Explicit: Value is passed as explicit configuration (GIT_CONFIG_COUNT), which git reads after
 //     every file. For a key with a subsection it is passed for each subsection of the section that
 //     the captured configuration holds, which is every subsection git can read it for: one added
-//     after the capture changes a hashed file and is refused before the process starts.
+//     after the capture changes a hashed file and is refused before the process starts. Where
+//     Value is capturedValue, the values passed are the captured ones, after the reset of a list
+//     (Reset); a key the capture does not hold is absent from every file, and one added after the
+//     capture is refused in the same way.
 //   - Flags: options the runner adds to every invocation of the named command; git documents
 //     each as taking precedence over the key.
 //   - Env: variables the runner sets for every process, which take precedence over the key.
-//   - Via: any other mechanism, said in words. For the programs this delta authorizes and the
-//     keys that name a URL, the value passed is the captured one: the system and user values in
-//     the operation's file, the repository's from its own file, held to what was captured by the
-//     hash check, with the program's location refused in the work tree (CheckConfiguration) and a
-//     resolved URL refused if the configuration would rewrite it again (CheckResolvedURL).
+//   - Via: any other mechanism, said in words.
 type KeyRule struct {
 	Key       string
 	Treatment Treatment
 
 	Explicit bool
-	// Value is the explicit value. For a list key it is "", the reset the key documents.
+	// Value is the explicit value. For a list key it is "", the reset the key documents, or
+	// capturedValue.
 	Value string
 	// List marks a key that git reads as a list.
 	List bool
+	// Reset is, for a list key passed as its captured values, the key whose empty value the key
+	// documents as emptying the list; it is passed before the values.
+	Reset string
 	// Flags are the options added, by command name.
 	Flags map[string][]string
 	// Env are the variables set.
@@ -83,6 +91,8 @@ var (
 	diffCommands       = []string{"diff", "diff-tree", "log", "show"}
 	statusCommands     = []string{"diff", "status"}
 	operandCommandsVia = "the runner gives every fetch and push its repository and its refspecs as operands (Command.args)"
+	urlOperandVia      = "the runner gives every fetch, push and ls-remote a URL as its repository, never a remote's name (Command.args), so git reads no remote's URL; a URL that is also the name of a configured remote is refused before the process starts (Runner.checkRepository)"
+	rewriteVia         = "the runner gives every fetch, push and ls-remote the URL the engine resolved, and refuses before the process starts one that a rewrite would change again (Runner.checkRepository), so no rewrite applies"
 )
 
 func flagsFor(commands []string, flags ...string) map[string][]string {
@@ -174,10 +184,10 @@ var keyTable = []KeyRule{
 	{Key: "push.negotiate", Treatment: Overridden, Explicit: true, Value: "false", Why: "runs a fetch negotiation before a push"},
 
 	// Hosts.
-	{Key: "remote.<x>.url", Treatment: Overridden, Via: "the captured value", Program: ProgramRemoteHelper, Why: "the remote's host; a transport prefix or scheme names a remote helper"},
-	{Key: "remote.<x>.pushurl", Treatment: Overridden, Via: "the captured value", Program: ProgramRemoteHelper, Why: "the remote's host for a push; a transport prefix or scheme names a remote helper"},
-	{Key: "url.<x>.insteadOf", Treatment: Overridden, Via: "the captured value", Program: ProgramRemoteHelper, Why: "rewrites a URL, which selects a host; the subsection is the URL written"},
-	{Key: "url.<x>.pushInsteadOf", Treatment: Overridden, Via: "the captured value", Program: ProgramRemoteHelper, Why: "rewrites a push URL, which selects a host; the subsection is the URL written"},
+	{Key: "remote.<x>.url", Treatment: Overridden, Via: urlOperandVia, Program: ProgramRemoteHelper, Why: "the remote's host; a transport prefix or scheme names a remote helper"},
+	{Key: "remote.<x>.pushurl", Treatment: Overridden, Via: urlOperandVia, Program: ProgramRemoteHelper, Why: "the remote's host for a push; a transport prefix or scheme names a remote helper"},
+	{Key: "url.<x>.insteadOf", Treatment: Overridden, Via: rewriteVia, Program: ProgramRemoteHelper, Why: "rewrites a URL, which selects a host; the subsection is the URL written"},
+	{Key: "url.<x>.pushInsteadOf", Treatment: Overridden, Via: rewriteVia, Program: ProgramRemoteHelper, Why: "rewrites a push URL, which selects a host; the subsection is the URL written"},
 	{Key: "http.proxy", Treatment: Overridden, Explicit: true, Value: "", Why: "sends HTTP through another host; the empty value is no proxy"},
 	{Key: "http.<x>.proxy", Treatment: Overridden, Explicit: true, Value: "", Why: "sends HTTP for one URL through another host"},
 	{Key: "remote.<x>.proxy", Treatment: Overridden, Explicit: true, Value: "", Why: "sends the remote's HTTP through another host; the empty value is no proxy"},
@@ -202,15 +212,15 @@ var keyTable = []KeyRule{
 	{Key: "core.alternateRefsCommand", Treatment: Refused, Why: "runs a program to list the refs of an alternate"},
 	{Key: "protocol.ext.allow", Treatment: Overridden, Explicit: true, Value: "never", Why: "the ext transport runs a command that the URL names"},
 	{Key: "protocol.fd.allow", Treatment: Overridden, Explicit: true, Value: "never", Why: "the fd transport speaks over descriptors that the URL names"},
-	{Key: "protocol.<x>.allow", Treatment: Overridden, Via: "protocol.ext.allow and protocol.fd.allow, passed explicitly; for any other transport the key allows or denies one git speaks or the remote helper of the URL's scheme", Why: "allows a transport"},
-	{Key: "protocol.allow", Treatment: Overridden, Via: "protocol.ext.allow and protocol.fd.allow, passed explicitly, which take precedence over it", Why: "allows transports"},
+	{Key: "protocol.<x>.allow", Treatment: Overridden, Explicit: true, Value: capturedValue, Why: "allows a transport; protocol.ext.allow and protocol.fd.allow, above, are never"},
+	{Key: "protocol.allow", Treatment: Overridden, Explicit: true, Value: capturedValue, Why: "allows transports; protocol.ext.allow and protocol.fd.allow take precedence over it"},
 
 	// The programs this delta authorizes.
-	{Key: "core.sshCommand", Treatment: Overridden, Via: "the captured value", Program: ProgramShell, Why: "the SSH command, for a fetch and a push"},
-	{Key: "gpg.program", Treatment: Overridden, Via: "the captured value", Program: ProgramExec, Why: "the signing program, for a commit"},
-	{Key: "gpg.<x>.program", Treatment: Overridden, Via: "the captured value", Program: ProgramExec, Why: "the signing program of one format, for a commit"},
-	{Key: "credential.helper", Treatment: Overridden, Via: "the captured value", Program: ProgramCredential, Why: "a credential helper, for a fetch and a push"},
-	{Key: "credential.<x>.helper", Treatment: Overridden, Via: "the captured value", Program: ProgramCredential, Why: "a credential helper for one URL, for a fetch and a push"},
+	{Key: "core.sshCommand", Treatment: Overridden, Explicit: true, Value: capturedValue, Program: ProgramShell, Why: "the SSH command, for a fetch and a push"},
+	{Key: "gpg.program", Treatment: Overridden, Explicit: true, Value: capturedValue, Program: ProgramExec, Why: "the signing program, for a commit"},
+	{Key: "gpg.<x>.program", Treatment: Overridden, Explicit: true, Value: capturedValue, Program: ProgramExec, Why: "the signing program of one format, for a commit"},
+	{Key: "credential.helper", Treatment: Overridden, Explicit: true, Value: capturedValue, List: true, Reset: "credential.helper", Program: ProgramCredential, Why: "a credential helper, for a fetch and a push"},
+	{Key: "credential.<x>.helper", Treatment: Overridden, Explicit: true, Value: capturedValue, List: true, Reset: "credential.helper", Program: ProgramCredential, Why: "a credential helper for one URL, for a fetch and a push"},
 	{Key: "gpg.ssh.defaultKeyCommand", Treatment: Refused, Why: "runs a program to choose the signing key, which this delta does not authorize"},
 	{Key: "core.attributesFile", Treatment: Overridden, Via: "the resolved path, passed explicitly when the capture has one (Runner.environment)", Why: "an attribute file outside the tree, whose hash the capture records"},
 
@@ -259,13 +269,17 @@ func ruleFor(key string) (KeyRule, bool) {
 	return KeyRule{}, false
 }
 
-// explicitOverrides is the explicit configuration the runner passes: each explicit row, and for a
-// row with a subsection, one entry for each subsection of its section that c holds. With c nil only
-// the rows without a subsection are passed.
+// explicitOverrides is the explicit configuration the runner passes: the captured values of the
+// rows that pass them, then each other explicit row, and for a row with a subsection, one entry for
+// each subsection of its section that c holds. The fixed values come last, so that none of the
+// captured ones can undo one. With c nil only the fixed rows without a subsection are passed.
 func explicitOverrides(hooksDir string, c *Captured) [][2]string {
 	var out [][2]string
+	if c != nil {
+		out = c.capturedOverrides()
+	}
 	for _, r := range keyTable {
-		if !r.Explicit {
+		if !r.Explicit || r.Value == capturedValue {
 			continue
 		}
 		v := r.Value
@@ -285,6 +299,26 @@ func explicitOverrides(hooksDir string, c *Captured) [][2]string {
 		}
 	}
 	return out
+}
+
+// capturedOverrides are the explicit values of the rows whose value is the captured one: the reset
+// of each list, then every captured value of those rows in the order git read it, so that the
+// last one read is still the one in effect. A value is passed as the operation's file holds it.
+func (c *Captured) capturedOverrides() [][2]string {
+	var resets, values [][2]string
+	seen := map[string]bool{}
+	for _, r := range keyTable {
+		if r.Value == capturedValue && r.Reset != "" && !seen[r.Reset] {
+			seen[r.Reset] = true
+			resets = append(resets, [2]string{r.Reset, ""})
+		}
+	}
+	for _, e := range c.Entries {
+		if r, ok := ruleFor(e.Key); ok && r.Value == capturedValue && e.HasValue {
+			values = append(values, [2]string{e.Key, c.copiedValue(e)})
+		}
+	}
+	return append(resets, values...)
 }
 
 // splitRuleKey splits a table key into its section, subsection ("" when it has none) and variable.

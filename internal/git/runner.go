@@ -143,6 +143,17 @@ var commands = map[string]bool{
 // "the runner gives every fetch and push its repository and its refspecs").
 var transferCommands = map[string]bool{"fetch": true, "push": true}
 
+// urlCommands are given a URL as their repository, their first operand, never a remote's name (the
+// table of keys, remote.<x>.url): a value that holds ":" or begins with "/", which no remote's name
+// can.
+var urlCommands = map[string]bool{"fetch": true, "push": true, "ls-remote": true}
+
+// isRepositoryURL reports whether a repository operand is a URL or an absolute path rather than a
+// remote's name.
+func isRepositoryURL(v string) bool {
+	return strings.Contains(v, ":") || strings.HasPrefix(v, "/")
+}
+
 // shortFlags are the short options the engine writes itself, for the commands whose output or
 // input has no long form: NUL-terminated output (-z) and the cat-file modes (-p -t -s -e).
 var shortFlags = map[string]bool{"-z": true, "-p": true, "-t": true, "-s": true, "-e": true}
@@ -212,6 +223,10 @@ func (c Command) args() ([]string, error) {
 	if transferCommands[c.Name] && len(c.Operands) < 2 {
 		// Without them git would choose a remote, and refspecs, from the configuration.
 		return nil, fmt.Errorf("%w: %s needs a repository and at least one refspec", ErrArgument, c.Name)
+	}
+	if urlCommands[c.Name] && (len(c.Operands) == 0 || !isRepositoryURL(c.Operands[0])) {
+		// A remote's name would make git read the remote's URL from the configuration.
+		return nil, fmt.Errorf("%w: %s needs a URL as its repository", ErrArgument, c.Name)
 	}
 	for _, v := range c.Revisions {
 		if !validRevision(v) {
@@ -400,6 +415,9 @@ func (r *Runner) Run(ctx context.Context, c Command, timeout time.Duration) (Out
 		return Outcome{}, errors.New("git: the runner's hooks directory is not empty")
 	}
 	if err := r.verifyCaptured(); err != nil {
+		return Outcome{}, err
+	}
+	if err := r.checkRepository(c); err != nil {
 		return Outcome{}, err
 	}
 	global := []string{"--no-pager", "--literal-pathspecs", "--no-replace-objects", "--no-optional-locks"}
