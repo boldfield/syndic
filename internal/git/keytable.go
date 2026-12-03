@@ -12,10 +12,6 @@ const (
 	// Refused: the key's presence, in any file, is config_refused. A key that cannot be overridden
 	// reliably is refused.
 	Refused Treatment = "refused"
-	// Authorized names a program this section lets git run, for the signing program, the SSH
-	// command and credential helpers. The key is kept, and the program it names is refused when its
-	// real location lies in the work tree outside .git/ (CheckConfiguration).
-	Authorized Treatment = "authorized"
 )
 
 // hooksDirValue stands, in an overridden value, for the runner's own empty hooks directory.
@@ -35,9 +31,26 @@ type KeyRule struct {
 	// there is one (the key's own pattern has a subsection, which explicit configuration cannot
 	// name).
 	Via string
+	// Program marks an overridden key whose value names a program the delta authorizes, which
+	// CheckConfiguration refuses when its real location lies in the work tree outside .git/.
+	Program ProgramKind
 	// Why says what the key does.
 	Why string
 }
+
+// ProgramKind is the kind of authorized program a key names.
+type ProgramKind string
+
+const (
+	ProgramSSH    ProgramKind = "ssh"
+	ProgramSigner ProgramKind = "signing"
+	ProgramHelper ProgramKind = "credential-helper"
+)
+
+// carried is the mechanism for a key whose captured value the engine writes into the operation's
+// own configuration file, which replaces the system and user files, and which a repository key of
+// the same name cannot outrank without being seen by the capture's hash check.
+const carried = "the operation's configuration file, from the captured value"
 
 // keyTable is the table of keys: every configuration key by which git runs a program, selects a
 // host, or adds an effect to a command this delta uses. Order is the order of the explicit
@@ -50,6 +63,8 @@ var keyTable = []KeyRule{
 	{Key: "core.editor", Treatment: Overridden, Value: ":", Why: "editor program"},
 	{Key: "sequence.editor", Treatment: Overridden, Value: ":", Why: "editor program"},
 	{Key: "core.pager", Treatment: Overridden, Value: "cat", Why: "pager program"},
+	{Key: "core.attributesFile", Treatment: Overridden, Via: "the resolved path the runner passes as explicit configuration", Why: "attribute file outside the tree, which the capture hashes"},
+	{Key: "core.useReplaceRefs", Treatment: Overridden, Via: "--no-replace-objects and GIT_NO_REPLACE_OBJECTS", Why: "replacement objects"},
 	{Key: "pager.<x>", Treatment: Overridden, Via: "--no-pager", Why: "pager program of one command"},
 	{Key: "gc.auto", Treatment: Overridden, Value: "0", Why: "automatic maintenance"},
 	{Key: "gc.writeCommitGraph", Treatment: Overridden, Value: "false", Why: "commit-graph writing"},
@@ -59,12 +74,49 @@ var keyTable = []KeyRule{
 	{Key: "log.showSignature", Treatment: Overridden, Value: "false", Why: "signature verification program"},
 	{Key: "http.extraHeader", Treatment: Overridden, Value: "", List: true, Why: "adds request headers; an empty value resets the list"},
 
-	// Authorized.
-	{Key: "core.sshCommand", Treatment: Authorized, Why: "the SSH command, for a fetch and a push"},
-	{Key: "gpg.program", Treatment: Authorized, Why: "the signing program, for a commit"},
-	{Key: "gpg.<x>.program", Treatment: Authorized, Why: "the signing program of one format, for a commit"},
-	{Key: "credential.helper", Treatment: Authorized, Why: "a credential helper, for a fetch and a push"},
-	{Key: "credential.<x>.helper", Treatment: Authorized, Why: "a credential helper scoped to a URL, for a fetch and a push"},
+	// Authorized programs. The key is kept: its captured value is written to the operation's
+	// configuration file, and the program it names is refused when it lies in the work tree.
+	{Key: "core.sshCommand", Treatment: Overridden, Via: carried, Program: ProgramSSH, Why: "the SSH command, for a fetch and a push"},
+	{Key: "gpg.program", Treatment: Overridden, Via: carried, Program: ProgramSigner, Why: "the signing program, for a commit"},
+	{Key: "gpg.<x>.program", Treatment: Overridden, Via: carried, Program: ProgramSigner, Why: "the signing program of one format, for a commit"},
+	{Key: "credential.helper", Treatment: Overridden, Via: carried, Program: ProgramHelper, Why: "a credential helper, for a fetch and a push"},
+	{Key: "credential.<x>.helper", Treatment: Overridden, Via: carried, Program: ProgramHelper, Why: "a credential helper scoped to a URL, for a fetch and a push"},
+
+	// Keys that select a host, carried like the programs above: the URLs and rewrites are
+	// resolved by the engine, and a resolved URL that would be rewritten again is refused.
+	{Key: "remote.<x>.url", Treatment: Overridden, Via: carried, Why: "selects a host"},
+	{Key: "remote.<x>.pushurl", Treatment: Overridden, Via: carried, Why: "selects a host"},
+	{Key: "url.<x>.insteadof", Treatment: Overridden, Via: carried, Why: "rewrites a URL, which selects a host"},
+	{Key: "url.<x>.pushinsteadof", Treatment: Overridden, Via: carried, Why: "rewrites a push URL, which selects a host"},
+
+	// Transports that run a command named by the URL itself. Their presence in a file is not a
+	// refusal; the explicit value shuts them off, and it outranks protocol.allow and
+	// protocol.<name>.allow wherever they are set.
+	{Key: "protocol.ext.allow", Treatment: Overridden, Value: "never", Why: "the ext transport runs a command taken from the URL"},
+	{Key: "protocol.fd.allow", Treatment: Overridden, Value: "never", Why: "the fd transport reads a file descriptor taken from the URL"},
+	{Key: "protocol.allow", Treatment: Overridden, Via: "protocol.ext.allow and protocol.fd.allow, which outrank it", Why: "can allow the ext and fd transports"},
+	{Key: "protocol.<x>.allow", Treatment: Overridden, Via: "protocol.ext.allow and protocol.fd.allow, which outrank it", Why: "can allow the ext and fd transports"},
+
+	// Keys that add an effect to a fetch, a push or a read, overridden explicitly or by the
+	// option of the command that outranks them.
+	{Key: "fetch.prune", Treatment: Overridden, Value: "false", Why: "deletes remote-tracking refs on a fetch"},
+	{Key: "fetch.pruneTags", Treatment: Overridden, Value: "false", Why: "deletes tags on a fetch"},
+	{Key: "fetch.recurseSubmodules", Treatment: Overridden, Value: "false", Why: "enters submodules on a fetch"},
+	{Key: "submodule.recurse", Treatment: Overridden, Via: "--recurse-submodules=no", Why: "enters submodules on a fetch"},
+	{Key: "submodule.<x>.fetchrecursesubmodules", Treatment: Overridden, Via: "--recurse-submodules=no", Why: "enters a submodule on a fetch"},
+	{Key: "push.followTags", Treatment: Overridden, Value: "false", Why: "pushes tags that were not named"},
+	{Key: "push.recurseSubmodules", Treatment: Overridden, Value: "no", Why: "enters submodules on a push"},
+	{Key: "push.autoSetupRemote", Treatment: Overridden, Value: "false", Why: "writes branch configuration on a push"},
+	{Key: "push.gpgSign", Treatment: Overridden, Value: "false", Why: "signs a push, which runs the signing program"},
+	{Key: "push.negotiate", Treatment: Overridden, Value: "false", Why: "extra negotiation round trips on a push"},
+	{Key: "push.pushOption", Treatment: Overridden, Value: "", List: true, Why: "sends push options, which have effects on the server; an empty value resets the list"},
+	{Key: "remote.<x>.fetch", Treatment: Overridden, Via: "the refspec the command names", Why: "refspecs of a fetch, which an explicit refspec replaces"},
+	{Key: "remote.<x>.push", Treatment: Overridden, Via: "the refspec the command names", Why: "refspecs of a push, which an explicit refspec replaces"},
+	{Key: "remote.<x>.tagopt", Treatment: Overridden, Via: "--no-tags", Why: "fetches all tags or none"},
+	{Key: "remote.<x>.prune", Treatment: Overridden, Via: "--no-prune", Why: "deletes remote-tracking refs on a fetch"},
+	{Key: "remote.<x>.prunetags", Treatment: Overridden, Via: "--no-prune-tags", Why: "deletes tags on a fetch"},
+	{Key: "remote.<x>.promisor", Treatment: Overridden, Via: "--no-lazy-fetch", Why: "fetches a missing object on demand"},
+	{Key: "remote.<x>.partialclonefilter", Treatment: Overridden, Via: "--no-lazy-fetch", Why: "filter of an on-demand fetch"},
 
 	// Refused.
 	{Key: "core.gitProxy", Treatment: Refused, Why: "transport program"},
@@ -74,6 +126,9 @@ var keyTable = []KeyRule{
 	{Key: "remote.<x>.uploadpack", Treatment: Refused, Why: "names the program that serves a fetch"},
 	{Key: "remote.<x>.receivepack", Treatment: Refused, Why: "names the program that receives a push"},
 	{Key: "remote.<x>.proxy", Treatment: Refused, Why: "selects a host"},
+	{Key: "remote.<x>.mirror", Treatment: Refused, Why: "a push of every ref, which no refspec of the command replaces"},
+	{Key: "http.curloptResolve", Treatment: Refused, Why: "sends a host to another address, and no documented value resets the list"},
+	{Key: "http.<x>.curloptresolve", Treatment: Refused, Why: "sends a host to another address, and a subsection cannot be overridden"},
 	{Key: "http.proxy", Treatment: Refused, Why: "selects a host"},
 	{Key: "http.<x>.proxy", Treatment: Refused, Why: "selects a host"},
 	{Key: "http.<x>.extraheader", Treatment: Refused, Why: "adds request headers, and the explicit reset of http.extraHeader cannot name a URL"},

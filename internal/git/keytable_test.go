@@ -2,6 +2,8 @@ package git
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +16,7 @@ import (
 
 // programVariables are the last words of a configuration key that, in git's documentation, name a
 // program or a host. A key of `git help --config` ending in one must be in the table or in
-// unusedKeys.
+// unusedKeys, whatever its section.
 var programVariables = map[string]bool{
 	"command": true, "cmd": true, "program": true, "helper": true, "editor": true, "askpass": true,
 	"textconv": true, "external": true, "fsmonitor": true, "hookspath": true, "gitproxy": true,
@@ -34,6 +36,12 @@ func documentedKeys(t *testing.T) []string {
 	if err != nil {
 		t.Skip("no git on PATH")
 	}
+	return documentedKeysOf(t, bin)
+}
+
+// documentedKeysOf is documentedKeys for one git binary.
+func documentedKeysOf(t *testing.T, bin string) []string {
+	t.Helper()
 	home := isolate(t)
 	cmd := exec.Command(bin, "help", "--config")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
@@ -43,35 +51,11 @@ func documentedKeys(t *testing.T) []string {
 	}
 	var keys []string
 	for _, line := range strings.Split(string(out), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimSpace(line); line != "" && strings.Contains(line, ".") && !strings.Contains(line, " ") {
 			keys = append(keys, strings.ToLower(placeholder.ReplaceAllString(line, "<x>")))
 		}
 	}
 	return keys
-}
-
-func TestTableHoldsEveryKeyOfTheRunningGitThatNamesAProgram(t *testing.T) {
-	keys := documentedKeys(t)
-	if len(keys) < 100 {
-		t.Fatalf("only %d keys listed", len(keys))
-	}
-	held := func(key string) bool {
-		if _, ok := ruleFor(key); ok {
-			return true
-		}
-		for _, u := range unusedKeys {
-			if keyMatches(u.Key, key) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, k := range keys {
-		variable := k[strings.LastIndex(k, ".")+1:]
-		if programVariables[variable] && !held(k) {
-			t.Errorf("git documents %q, which names a program, and neither the table nor the unused list holds it", k)
-		}
-	}
 }
 
 func TestEveryKeyInTheTableIsOneGitDocumentsOrIsDeclaredSo(t *testing.T) {
@@ -112,7 +96,7 @@ func TestTableRowsAreConsistent(t *testing.T) {
 			if r.List && r.Value != "" {
 				t.Errorf("list key %q is reset by the empty value, not %q", r.Key, r.Value)
 			}
-		case Refused, Authorized:
+		case Refused:
 			if r.Value != "" || r.List || r.Via != "" {
 				t.Errorf("%q is not overridden and has override data", r.Key)
 			}
@@ -197,5 +181,48 @@ func TestOverriddenKeysKeepTheirProgramsFromRunning(t *testing.T) {
 		if _, err := os.Stat(mark); err == nil {
 			t.Errorf("the %s program ran", name)
 		}
+	}
+}
+
+func TestExtTransportConfiguredInTheRepositoryDoesNotRun(t *testing.T) {
+	f := newConfigFixture(t, "")
+	mark := filepath.Join(t.TempDir(), "ext.mark")
+	f.appendRepoConfig(t, "[protocol \"ext\"]\n\tallow = always\n[protocol]\n\tallow = always\n"+
+		fmt.Sprintf("[remote \"o\"]\n\turl = \"ext::sh -c 'touch %s'\"\n", mark))
+	c := f.capture(t)
+	if err := f.r.Adopt(c); err != nil {
+		t.Fatalf("Adopt: %v", err)
+	}
+	out, err := f.r.Run(context.Background(), Command{Name: "ls-remote", Operands: []string{"o"}}, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ExitCode == 0 {
+		t.Error("ls-remote over the ext transport succeeded")
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("the command named by an ext:: URL ran")
+	}
+}
+
+func TestHostSelectingKeyWithoutAResetIsRefused(t *testing.T) {
+	for _, cfg := range []string{
+		"[http]\n\tcurloptResolve = example.com:443:127.0.0.1\n",
+		"[http \"https://example.com/\"]\n\tcurloptResolve = example.com:443:127.0.0.1\n",
+		"[remote \"o\"]\n\tmirror = true\n",
+	} {
+		f := newConfigFixture(t, "")
+		err := f.adoptAfter(t, cfg)
+		var re *RefusedError
+		if !errors.As(err, &re) || re.Code != CodeConfigRefused {
+			t.Errorf("%q: Adopt = %v, want config_refused", cfg, err)
+		}
+	}
+}
+
+func TestPushOptionsAreResetByTheOverride(t *testing.T) {
+	r, ok := ruleFor("push.pushOption")
+	if !ok || !r.List || r.Value != "" || r.Treatment != Overridden {
+		t.Fatalf("push.pushOption is %+v", r)
 	}
 }

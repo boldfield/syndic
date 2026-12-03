@@ -81,19 +81,19 @@ func isOnbranchInclude(key string) bool {
 }
 
 // authorizedPrograms are the program names or paths a configuration entry hands to git to run:
-// for the authorized keys of the table, and for a remote's URL when its scheme names a remote
+// for the keys of the table that name one, and for a remote's URL when its scheme names a remote
 // helper.
 func (r *Runner) authorizedPrograms(e ConfigEntry) []string {
-	if rule, ok := ruleFor(e.Key); ok && rule.Treatment == Authorized {
-		switch strings.ToLower(e.Key[strings.LastIndex(e.Key, ".")+1:]) {
-		case "sshcommand":
-			return firstWord(e.Value)
-		case "program":
-			return firstWord(e.Value)
-		case "helper":
+	if rule, ok := ruleFor(e.Key); ok && rule.Program != "" {
+		switch rule.Program {
+		case ProgramHelper:
 			return credentialHelper(e.Value)
+		case ProgramSigner:
+			// Run without a shell, so the whole value is a path; the words stay candidates as
+			// well, because git may be given a command line.
+			return append([]string{e.Value}, commandWords(e.Value)...)
 		}
-		return nil
+		return commandWords(e.Value)
 	}
 	k := strings.ToLower(e.Key)
 	if strings.HasPrefix(k, "remote.") && (strings.HasSuffix(k, ".url") || strings.HasSuffix(k, ".pushurl")) {
@@ -104,25 +104,36 @@ func (r *Runner) authorizedPrograms(e ConfigEntry) []string {
 	return nil
 }
 
-// firstWord is the program of a command line that git runs through a shell.
-func firstWord(v string) []string {
-	f := strings.Fields(v)
-	if len(f) == 0 {
-		return nil
+// commandWords are the words of a command line that git runs through a shell, each a candidate for
+// the program it runs. A shell can run any word as a program or as a script of another (`sh -c
+// ./helper`, `sh helper`, `VAR=./helper`), so the first word is not the only candidate: quotes and
+// shell operators separate words, and a word with an assignment or an option's value joined to it
+// is a candidate on both sides of the "=".
+func commandWords(v string) []string {
+	f := strings.FieldsFunc(v, func(c rune) bool {
+		return strings.ContainsRune(" \t\n;&|()<>`'\"{}", c)
+	})
+	var out []string
+	for _, w := range f {
+		out = append(out, w)
+		if _, after, ok := strings.Cut(w, "="); ok && after != "" {
+			out = append(out, after)
+		}
 	}
-	return []string{strings.Trim(f[0], `"'`)}
+	return out
 }
 
-// credentialHelper is the program of a credential helper value: a shell command after "!", an
-// absolute path, or the name of a git-credential-<name> program. An empty value resets the list.
+// credentialHelper is the candidate programs of a credential helper value: the words of a shell
+// command after "!", an absolute path or "~/" path, or the name of a git-credential-<name>
+// program. An empty value resets the list.
 func credentialHelper(v string) []string {
 	switch {
 	case v == "":
 		return nil
 	case strings.HasPrefix(v, "!"):
-		return firstWord(v[1:])
+		return commandWords(v[1:])
 	case strings.HasPrefix(v, "/") || strings.HasPrefix(v, "~"):
-		return firstWord(v)
+		return append([]string{v}, commandWords(v)...)
 	}
 	name := strings.Fields(v)
 	if len(name) == 0 {
@@ -160,6 +171,11 @@ func (r *Runner) locate(prog string) (string, bool) {
 			prog = filepath.Join(r.workTree, prog)
 		}
 		return filepath.Clean(prog), true
+	}
+	// A bare word that is a file of the work tree can still be run, as a script of an interpreter
+	// the command line names (`sh helper`).
+	if p := filepath.Join(r.workTree, prog); fileExists(p) {
+		return p, true
 	}
 	for _, d := range filepath.SplitList(r.path) {
 		if d == "" {
@@ -206,4 +222,9 @@ func realPath(path string) string {
 			return path
 		}
 	}
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
 }

@@ -104,6 +104,13 @@ func TestAuthorizedProgramInWorkTreeIsRefused(t *testing.T) {
 		{"ssh command", "[core]\n\tsshCommand = {tree}/ssh -o X=y\n", "core.sshcommand"},
 		{"ssh command by relative path", "[core]\n\tsshCommand = ./ssh\n", "core.sshcommand"},
 		{"credential helper path", "[credential]\n\thelper = {tree}/helper\n", "credential.helper"},
+		{"credential helper through sh -c", "[credential]\n\thelper = !sh -c ./helper\n", "credential.helper"},
+		{"credential helper through sh and a name", "[credential]\n\thelper = !sh helper\n", "credential.helper"},
+		{"credential helper after an assignment", "[credential]\n\thelper = !X=1 {tree}/helper get\n", "credential.helper"},
+		{"credential helper in a pipeline", "[credential]\n\thelper = !true && ./helper get\n", "credential.helper"},
+		{"ssh command through sh -c", "[core]\n\tsshCommand = sh -c \"./ssh \\\"$@\\\"\" --\n", "core.sshcommand"},
+		{"ssh command through env", "[core]\n\tsshCommand = env X=1 ./ssh\n", "core.sshcommand"},
+		{"ssh option naming a program", "[core]\n\tsshCommand = ssh -oProxyCommand=./ssh\n", "core.sshcommand"},
 		{"credential helper shell", "[credential \"https://h\"]\n\thelper = !{tree}/helper get\n", "credential.https://h.helper"},
 	}
 	for _, tc := range cases {
