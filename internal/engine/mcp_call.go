@@ -225,14 +225,14 @@ func (e *Engine) mcpScrub(b []byte) []byte {
 // mcpToolError journals a tool error against the accepted call and returns
 // what the model receives. msg is scrubbed first: a reason may quote a reply.
 func (e *Engine) mcpToolError(call journal.ToolCall, lim tools.CallLimit, code string, format string, args ...any) (tools.Result, error) {
-	msg := e.mcpScrub([]byte(fmt.Sprintf(format, args...)))
+	res := tools.FitResult(lim, tools.Result{Content: e.mcpScrub([]byte(fmt.Sprintf(format, args...))), ErrorCode: code}, "")
 	if err := e.store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallError, msg, code, lim.Members())
+		_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallError, res.Content, res.ErrorCode, lim.Members())
 		return err
 	}); err != nil {
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
 	}
-	return tools.Result{Content: msg, ErrorCode: code}, nil
+	return res, nil
 }
 
 // mcpEffect is the effect of a call by caller to the offered MCP tool en,
@@ -505,6 +505,8 @@ type mcpOutcome struct {
 	code    string // the tool error code, empty for a result
 	content []byte
 	cause   string // set for an abandoned record only
+	// oversize is tools.Result.Oversize of a result over the limit.
+	oversize string
 }
 
 // mcpQuoteMax bounds the detail of a reply's failure quoted in a tool error:
@@ -566,6 +568,7 @@ func mcpClassify(reply mcp.CallReply, timedOut bool, limit int) mcpOutcome {
 		out.code, out.content = code, []byte(msg)
 	}
 	if rendered && len(out.content) > limit {
+		out.oversize = fmt.Sprintf("%d bytes", len(out.content))
 		out.state, out.code = journal.MCPStateError, mcpErrResultTooLarge
 		out.content = []byte(fmt.Sprintf("the result is %d bytes, over the bound of %d (tools.max_result_bytes); it is not truncated", len(out.content), limit))
 	}
@@ -632,13 +635,14 @@ func (e *Engine) mcpFinish(t *openTurn, ctx context.Context, call journal.ToolCa
 	if out.code != "" {
 		status = journal.ToolCallError
 	}
+	res, status := tools.FitStatus(lim, tools.Result{Content: out.content, ErrorCode: out.code, Oversize: out.oversize}, status, "")
 	if err := e.store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.RecordToolResultWith(call.ID, status, out.content, out.code, lim.Members())
+		_, err := tx.RecordToolResultWith(call.ID, status, res.Content, res.ErrorCode, lim.Members())
 		return err
 	}); err != nil {
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
 	}
-	return tools.Result{Content: out.content, ErrorCode: out.code}, nil
+	return res, nil
 }
 
 // mcpAbandon journals a sent call abandoned, with the cause the turn's end

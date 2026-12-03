@@ -117,7 +117,11 @@ func (s *mcpSeam) record(req engine.MCPCallRequest) {
 
 // mcpCallHarness is the roster, scripts and seam of one run.
 type mcpCallHarness struct {
-	roster  string
+	roster string
+	// wide lifts tools.max_result_bytes of mcpCallRoster to 1000, so that the
+	// engine's own error texts, which a result limit of 100 replaces, are
+	// delivered as written.
+	wide    bool
 	scripts map[string][]fake.Step
 	// reply answers each call the seam receives; nil is the text "found it".
 	reply func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply
@@ -159,6 +163,9 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	t.Helper()
 	if c.roster == "" {
 		c.roster = mcpCallRoster
+	}
+	if c.wide {
+		c.roster = strings.Replace(c.roster, "max_result_bytes = 100\n", "max_result_bytes = 1000\n", 1)
 	}
 	if c.reply == nil {
 		c.reply = okReply
@@ -313,7 +320,7 @@ func mcpCallsOf(t *testing.T, h *enginetest.Harness, turn string) []journal.MCPC
 // referee, with a tool error naming the rule, and the attempt continues.
 func TestMCPCallRefusedBeforeTheReferee(t *testing.T) {
 	valid := `mcp_0_alpha|{"q":"a"}`
-	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{referee: []fake.Step{allowReply(), allowReply(), allowReply(), allowReply()}},
+	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{wide: true, referee: []fake.Step{allowReply(), allowReply(), allowReply(), allowReply()}},
 		`mcp_0_alpha|{"q":"a","q":"b"}`,
 		`mcp_0_alpha|{"q":1}`,
 		`mcp_0_alpha|{}`,
@@ -607,7 +614,7 @@ func TestMCPCallUnusableRepliesSendNothingFurther(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fs := mcptest.New(mcptest.Config{Tools: []json.RawMessage{mcptest.NewTool("alpha", "a")}, Calls: map[string][]mcptest.Reply{"alpha": {tc.reply}}})
 			srv := fs.HTTP(t)
-			h, seam, turn, calls := mcpSolo(t, mcpCallHarness{reply: mcpHTTPSeam(srv)}, `mcp_0_alpha|{"q":"a"}`)
+			h, seam, turn, calls := mcpSolo(t, mcpCallHarness{wide: true, reply: mcpHTTPSeam(srv)}, `mcp_0_alpha|{"q":"a"}`)
 			wantCodes(t, calls, tc.code)
 			if seam.sent() != 1 || fs.Count("tools/call") != 1 || len(fs.Methods()) != 1 {
 				t.Fatalf("sent %d, server saw %v, want one tools/call and nothing else", seam.sent(), fs.Methods())
@@ -911,7 +918,7 @@ const mcpPresendSecret = "attachment-secret-0123456789"
 
 func mcpPresendRun(t *testing.T, roster string, specs ...string) (*enginetest.Harness, *mcpSeam, []journal.ToolCall) {
 	t.Helper()
-	c := mcpCallHarness{roster: roster + mcpCallRoster[strings.Index(mcpCallRoster, "[presets.mcpsolo]"):]}
+	c := mcpCallHarness{wide: true, roster: roster + mcpCallRoster[strings.Index(mcpCallRoster, "[presets.mcpsolo]"):]}
 	for range specs {
 		c.referee = append(c.referee, allowReply())
 	}
@@ -978,7 +985,7 @@ func TestMCPCallFileEgressSkipsThePresendChecks(t *testing.T) {
 // Bytes the model read with a file tool are in the turn's corpus: a later MCP
 // call carrying 16 of them is refused before the referee.
 func TestMCPCallPresendRefusesBytesOfAFileRead(t *testing.T) {
-	c := mcpCallHarness{roster: mcpPresendRoster + strings.Replace(mcpCallRoster[strings.Index(mcpCallRoster, "[presets.mcpsolo]"):], `tools = ["mcp:docs"]`, `tools = ["read", "mcp:docs"]`, 1)}
+	c := mcpCallHarness{wide: true, roster: mcpPresendRoster + strings.Replace(mcpCallRoster[strings.Index(mcpCallRoster, "[presets.mcpsolo]"):], `tools = ["mcp:docs"]`, `tools = ["read", "mcp:docs"]`, 1)}
 	// The read call is not an MCP call, so only the MCP call reaches the referee.
 	c.referee = []fake.Step{allowReply()}
 	tcs := []transport.ToolCall{

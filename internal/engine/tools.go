@@ -159,7 +159,7 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 		return nil
 	}
 	toolError := func(call journal.ToolCall, code, format string, args ...any) error {
-		return answer(call, journal.ToolCallError, []byte(fmt.Sprintf(format, args...)), code)
+		return answer(call, journal.ToolCallError, []byte(ownAnswerText(fmt.Sprintf(format, args...))), code)
 	}
 	abandon := func(call journal.ToolCall) error {
 		return answer(call, journal.ToolCallAbandoned, nil, "")
@@ -245,6 +245,22 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 		}
 	}
 	return out, nil
+}
+
+// refusedDetailText is the fixed text that replaces one of the engine's own
+// answers longer than tools.MaxFixedTextBytes, under the same code.
+func refusedDetailText(detail int) string {
+	return fmt.Sprintf("the call was refused; the detail is %d bytes and is not shown", detail)
+}
+
+// ownAnswerText is the text an engine answer is delivered as: itself when it
+// is at most tools.MaxFixedTextBytes, since only an echo of the model's own
+// input can make it longer, and otherwise the fixed text.
+func ownAnswerText(text string) string {
+	if len(text) <= tools.MaxFixedTextBytes {
+		return text
+	}
+	return refusedDetailText(len(text))
 }
 
 // stepCalls renders the step's calls as the journal records them: each with

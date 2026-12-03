@@ -348,7 +348,7 @@ func (t *WebSearchTools) Search(ctx context.Context, callID string, lim CallLimi
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		return t.finish(callID, lim, nil, toolErrorf(ErrCodeHTTPStatus, "HTTP status %d from the search provider", resp.StatusCode))
 	case len(body) > lim.Effective():
-		return t.finish(callID, lim, nil, toolErrorf(ErrCodeTooLarge, "result too large: more than %d bytes", lim.Effective()))
+		return t.finish(callID, lim, nil, oversizeErrorf(fmt.Sprintf("more than %d bytes", lim.Effective()), "result too large: more than %d bytes", lim.Effective()))
 	}
 	return t.finish(callID, lim, body, nil)
 }
@@ -361,6 +361,7 @@ func (t *WebSearchTools) finish(callID string, lim CallLimit, content []byte, er
 	if err != nil {
 		return Result{}, err
 	}
+	res, status = FitStatus(lim, res, status, "")
 	if jerr := t.j.Tx(func(tx *journal.Tx) error {
 		_, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members())
 		return e

@@ -222,27 +222,27 @@ func TestReadFileDotDotInsideNameIsAllowed(t *testing.T) {
 }
 
 func TestReadFileOversizeIsSizeErrorNotTruncation(t *testing.T) {
-	f := newReadFixture(t, map[string]string{"big.txt": "0123456789", "ok.txt": "0123"}, 8)
+	f := newReadFixture(t, map[string]string{"big.txt": strings.Repeat("0123456789", 30), "ok.txt": "0123"}, 200)
 	res, tc := f.read(map[string]any{"path": "big.txt"})
-	if res.ErrorCode != ErrCodeTooLarge || !strings.Contains(string(res.Content), "10 bytes") || strings.Contains(string(res.Content), "0123456789") {
+	if res.ErrorCode != ErrCodeTooLarge || !strings.Contains(string(res.Content), "300 bytes") || strings.Contains(string(res.Content), "0123456789") {
 		t.Fatalf("got %q (%s)", res.Content, res.ErrorCode)
 	}
 	f.journaled(res, tc)
 
 	// The model may then ask for a range.
-	res, tc = f.read(map[string]any{"path": "big.txt", "offset": 2, "limit": 8})
-	if res.ErrorCode != "" || string(res.Content) != "23456789" {
+	res, tc = f.read(map[string]any{"path": "big.txt", "offset": 2, "limit": 200})
+	if res.ErrorCode != "" || len(res.Content) != 200 {
 		t.Fatalf("range: got %q (%s)", res.Content, res.ErrorCode)
 	}
 	f.journaled(res, tc)
 
 	// An explicit range is a range even when its limit equals the cap or is
 	// larger than the file; a range over the cap is an error, not a cut.
-	res, _ = f.read(map[string]any{"path": "ok.txt", "limit": 8})
+	res, _ = f.read(map[string]any{"path": "ok.txt", "limit": 200})
 	if string(res.Content) != "0123" {
 		t.Fatalf("got %q (%s)", res.Content, res.ErrorCode)
 	}
-	res, _ = f.read(map[string]any{"path": "big.txt", "limit": 9})
+	res, _ = f.read(map[string]any{"path": "big.txt", "limit": 201})
 	if res.ErrorCode != ErrCodeTooLarge {
 		t.Fatalf("over-cap range: got %q (%s)", res.Content, res.ErrorCode)
 	}
@@ -565,10 +565,38 @@ func TestSearchFilesUsesTheLimitOfEachCall(t *testing.T) {
 	}
 	f.lim = CallLimit{Bytes: 100, FromAllowance: true}
 	res, tc := f.search(map[string]any{"pattern": "hit"})
-	if res.ErrorCode != ErrCodeTooLarge {
-		t.Fatalf("at 100: got %q, want too_large", res.ErrorCode)
+	if res.ErrorCode != ErrCodeContextLimit || !strings.HasPrefix(string(res.Content), "the result is at least ") || !strings.HasSuffix(string(res.Content), " bytes and the allowance is 100 bytes") {
+		t.Fatalf("at 100: got %q %s, want context_limit", res.ErrorCode, res.Content)
 	}
 	checkLimitMembers(t, tc, 100, journal.LimitSourceAllowance)
+}
+
+// Under an allowance a tool's own too_large error is replaced by
+// context_limit with the size the tool can state.
+func TestAllowanceOversizeStatesTheSizeEachToolCanState(t *testing.T) {
+	f := newReadFixture(t, map[string]string{"a.txt": strings.Repeat("x", 300), "d/f.txt": "x"}, 0)
+	f.lim = CallLimit{Bytes: 100, FromAllowance: true}
+	res, _ := f.read(map[string]any{"path": "a.txt"})
+	if res.ErrorCode != ErrCodeContextLimit || string(res.Content) != "the result is 300 bytes and the allowance is 100 bytes" {
+		t.Fatalf("read: %q %s", res.ErrorCode, res.Content)
+	}
+	f.lim = CallLimit{Bytes: 3, FromAllowance: true}
+	res, _ = f.list(".")
+	if res.ErrorCode != ErrCodeContextLimit || !strings.HasPrefix(string(res.Content), "the result is ") || !strings.HasSuffix(string(res.Content), " bytes and the allowance is 3 bytes") {
+		t.Fatalf("list: %q %s", res.ErrorCode, res.Content)
+	}
+	// The forms of the web tools: the error a tool made carries its size.
+	for _, size := range []string{"more than 100 bytes", "12 bytes"} {
+		got := FitResult(CallLimit{Bytes: 100, FromAllowance: true}, Result{Content: []byte("result too large"), ErrorCode: ErrCodeTooLarge, Oversize: size}, "")
+		if got.ErrorCode != ErrCodeContextLimit || string(got.Content) != "the result is "+size+" and the allowance is 100 bytes" {
+			t.Fatalf("%s: %q %s", size, got.ErrorCode, got.Content)
+		}
+	}
+	// A configured limit keeps the tool's own error.
+	got := FitResult(CallLimit{Bytes: 100}, Result{Content: []byte("result too large"), ErrorCode: ErrCodeTooLarge, Oversize: "more than 100 bytes"}, "")
+	if got.ErrorCode != ErrCodeTooLarge || string(got.Content) != "result too large" {
+		t.Fatalf("configured: %q %s", got.ErrorCode, got.Content)
+	}
 }
 
 func checkLimitMembers(t *testing.T, tc journal.ToolCall, limit int64, source string) {

@@ -3,8 +3,10 @@ package engine
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/journal"
@@ -559,5 +561,69 @@ func TestValidateToolArgs(t *testing.T) {
 	got, err := validateToolArgs(write.Function.Parameters, `{"content":"line\n\ttab","path":"p"}`)
 	if err != nil || string(got) != `{"content":"line\n\ttab","path":"p"}` {
 		t.Fatalf("write args: %s, %v", got, err)
+	}
+}
+
+// The engine's own answers are delivered as they are when at most 256 bytes,
+// and otherwise as the fixed text under the same code; the next request and
+// the journal hold the same bytes.
+func TestToolStepOwnAnswersAreHeldTo256Bytes(t *testing.T) {
+	long := strings.Repeat("n", 300)
+	f := newStepFixture(t)
+	f.acceptNow(t)
+	out, err := runToolStep(f.store, toolStep{
+		attemptID: f.attempt,
+		calls: []transport.ToolCall{
+			call("c0", long, `{}`),
+			call("c1", "nothere", `{}`),
+			call("c2", tools.NameReadFile, `{"path":"a","`+long+`":1}`),
+			call("c3", tools.NameReadFile, `{"path":"a","nope":1}`),
+		},
+		granted:   grant(t, tools.GroupRead),
+		effects:   f.readEffects(),
+		remaining: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCodes := []string{toolErrNotOffered, toolErrNotOffered, tools.ErrCodeBadArguments, tools.ErrCodeBadArguments}
+	for i, r := range out.results {
+		if r.errorCode != wantCodes[i] {
+			t.Fatalf("call %d: code %q, want %q", i, r.errorCode, wantCodes[i])
+		}
+		if len(r.content) > tools.MaxFixedTextBytes {
+			t.Fatalf("call %d: %d bytes delivered", i, len(r.content))
+		}
+	}
+	if got := string(out.results[1].content); got != `tool "nothere" is not available to you` {
+		t.Fatalf("short diagnostic changed: %q", got)
+	}
+	if got := string(out.results[3].content); got != `invalid arguments: unknown argument "nope"` {
+		t.Fatalf("short diagnostic changed: %q", got)
+	}
+	for _, i := range []int{0, 2} {
+		if got := string(out.results[i].content); !strings.HasPrefix(got, "the call was refused; the detail is ") || !strings.HasSuffix(got, " bytes and is not shown") {
+			t.Fatalf("call %d: %q", i, got)
+		}
+	}
+	for i, c := range f.calls(t) {
+		var body []byte
+		if err := f.store.Tx(func(tx *journal.Tx) (err error) { body, err = tx.Content(c.Result.ResultSHA256); return err }); err != nil {
+			t.Fatal(err)
+		}
+		if string(body) != string(out.results[i].content) {
+			t.Fatalf("call %d: journaled %q, delivered %q", i, body, out.results[i].content)
+		}
+	}
+}
+
+func TestEngineFixedTextsFitTheirBound(t *testing.T) {
+	for _, text := range []string{
+		refusedDetailText(math.MaxInt64),
+		"no tool calls remain for you in this turn",
+	} {
+		if len(text) > tools.MaxFixedTextBytes {
+			t.Fatalf("%d bytes: %q", len(text), text)
+		}
 	}
 }

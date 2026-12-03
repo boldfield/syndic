@@ -134,7 +134,7 @@ func (e *Engine) execRunner(st *execState) *command.Runner {
 // journalToolError journals a tool error against the accepted call and
 // returns it as the call's result.
 func (e *Engine) journalToolError(callID string, lim tools.CallLimit, code, format string, args ...any) (tools.Result, error) {
-	res := tools.Result{Content: []byte(fmt.Sprintf(format, args...)), ErrorCode: code}
+	res := tools.FitResult(lim, tools.Result{Content: []byte(fmt.Sprintf(format, args...)), ErrorCode: code}, "")
 	err := e.store.Tx(func(tx *journal.Tx) error {
 		_, err := tx.RecordToolResultWith(callID, journal.ToolCallError, res.Content, res.ErrorCode, lim.Members())
 		return err

@@ -68,18 +68,33 @@ const (
 type Result struct {
 	Content   []byte
 	ErrorCode string
+	// Oversize, set on a too_large error a tool made because its result was
+	// over the call's limit, states the size of that result as the tool can
+	// (v18 delta section 3, rule 4); under an allowance the error becomes
+	// context_limit with it. Empty on any other outcome.
+	Oversize string
 }
 
 // toolError is a failure the model is told about.
 type toolError struct {
 	code string
 	msg  string
+	// oversize is Result.Oversize of the error's result.
+	oversize string
 }
 
 func (e *toolError) Error() string { return e.code + ": " + e.msg }
 
 func toolErrorf(code, format string, args ...any) *toolError {
 	return &toolError{code: code, msg: fmt.Sprintf(format, args...)}
+}
+
+// oversizeErrorf is the too_large error of a result over the call's limit;
+// size states that result's size as the tool can.
+func oversizeErrorf(size, format string, args ...any) *toolError {
+	te := toolErrorf(ErrCodeTooLarge, format, args...)
+	te.oversize = size
+	return te
 }
 
 // liveError marks a failure to read the live tree, as opposed to a failure of
@@ -129,6 +144,7 @@ func (t *ReadTools) finish(callID string, lim CallLimit, content []byte, err err
 	if err != nil {
 		return Result{}, err
 	}
+	res, status = FitStatus(lim, res, status, "")
 	if jerr := t.j.Tx(func(tx *journal.Tx) error {
 		_, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members())
 		return e
@@ -147,7 +163,7 @@ func outcome(content []byte, err error) (Result, string, error) {
 	switch {
 	case err == nil:
 	case errors.As(err, &te):
-		res = Result{Content: []byte(te.msg), ErrorCode: te.code}
+		res = Result{Content: []byte(te.msg), ErrorCode: te.code, Oversize: te.oversize}
 		status = journal.ToolCallError
 	default:
 		return Result{}, "", err
@@ -423,9 +439,9 @@ func (t *ReadTools) readFile(lim CallLimit, raw json.RawMessage) ([]byte, error)
 	}
 	if len(body) > lim.Effective() {
 		if ranged {
-			return nil, toolErrorf(ErrCodeTooLarge, "the requested range of %q is %d bytes, over the result limit of %d bytes; ask for a smaller limit", path, len(body), lim.Effective())
+			return nil, oversizeErrorf(fmt.Sprintf("%d bytes", len(body)), "the requested range of %q is %d bytes, over the result limit of %d bytes; ask for a smaller limit", path, len(body), lim.Effective())
 		}
-		return nil, toolErrorf(ErrCodeTooLarge, "%q is %d bytes, over the result limit of %d bytes; call again with offset and limit to read part of it", path, size, lim.Effective())
+		return nil, oversizeErrorf(fmt.Sprintf("%d bytes", size), "%q is %d bytes, over the result limit of %d bytes; call again with offset and limit to read part of it", path, size, lim.Effective())
 	}
 	return body, nil
 }
@@ -485,7 +501,7 @@ func (t *ReadTools) listDir(lim CallLimit, raw json.RawMessage) ([]byte, error) 
 		out.WriteByte('\n')
 	}
 	if out.Len() > lim.Effective() {
-		return nil, toolErrorf(ErrCodeTooLarge, "the listing of %q is %d bytes, over the result limit of %d bytes", path, out.Len(), lim.Effective())
+		return nil, oversizeErrorf(fmt.Sprintf("%d bytes", out.Len()), "the listing of %q is %d bytes, over the result limit of %d bytes", path, out.Len(), lim.Effective())
 	}
 	return []byte(out.String()), nil
 }

@@ -43,6 +43,13 @@ func NewWebFetchTools(f WebFetcher) *WebFetchTools {
 	return &WebFetchTools{fetcher: f}
 }
 
+// fetchTooLarge is the too_large error of a fetch over limit bytes.
+func fetchTooLarge(limit int) Result {
+	r := fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", limit)
+	r.Oversize = fmt.Sprintf("more than %d bytes", limit)
+	return r
+}
+
 func fetchError(code, format string, a ...any) Result {
 	return Result{Content: []byte(fmt.Sprintf(format, a...)), ErrorCode: code}
 }
@@ -88,7 +95,7 @@ func (t *WebFetchTools) Fetch(ctx context.Context, lim CallLimit, rawURL string)
 			if curHost != nextHost {
 				msg := "redirect to a different host (not followed): " + next.String()
 				if len(msg) > limitBytes {
-					return fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", limitBytes), nil
+					return fetchTooLarge(limitBytes), nil
 				}
 				return Result{Content: []byte(msg)}, nil
 			}
@@ -106,12 +113,12 @@ func (t *WebFetchTools) Fetch(ctx context.Context, lim CallLimit, rawURL string)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			body = []byte(fmt.Sprintf("HTTP status %d\n%s", resp.StatusCode, body))
 			if len(body) > limitBytes {
-				return fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", limitBytes), nil
+				return fetchTooLarge(limitBytes), nil
 			}
 			return Result{Content: body, ErrorCode: ErrCodeHTTPStatus}, nil
 		}
 		if len(body) > limitBytes {
-			return fetchError(ErrCodeTooLarge, "result too large: more than %d bytes", limitBytes), nil
+			return fetchTooLarge(limitBytes), nil
 		}
 		return Result{Content: body}, nil
 	}
