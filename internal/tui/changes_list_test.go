@@ -207,7 +207,7 @@ func TestChangesListTitles(t *testing.T) {
 		listEntry(a, "t2", 2, "", "appliable", "pending")
 		a.content.Store("input:t2", "", fmt.Errorf("gone"))
 		listEntry(a, "t3", 3, long, "appliable", "pending")
-		listEntry(a, "t4", 4, "x\x1b[31m‮y\r", "appliable", "pending")
+		listEntry(a, "t4", 4, "x\x1b[31m\u202ey\r", "appliable", "pending")
 		listEntry(a, "t5", 5, "unused", "appliable", "pending")
 		listEntry(a, "t6", 6, "unused", "appliable", "pending")
 		for id, ref := range map[string]string{"t5": "", "t6": "input:never-arrives"} {
@@ -242,7 +242,7 @@ func TestChangesListTitles(t *testing.T) {
 // override, laid out for 12 columns, splits no replacement.
 func TestChangesListTitleAtTwelveColumnsSplitsNoReplacement(t *testing.T) {
 	a := listApp(t, 80, 24)
-	listEntry(a, "t1", 1, "\x1b[31m‮\r\x1b[0m end", "appliable", "pending")
+	listEntry(a, "t1", 1, "\x1b[31m\u202e\r\x1b[0m end", "appliable", "pending")
 	for _, w := range []int{12, 13, 14, 16, 20} {
 		for _, r := range changesRowsAt(a, w) {
 			if ansi.StringWidth(r) > w {
