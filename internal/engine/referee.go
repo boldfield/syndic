@@ -259,10 +259,12 @@ func (e *Engine) dispatchReferee(c refereeCall) (refereeOutcome, error) {
 			return nil, err
 		}
 		return referee.PromptMessages(referee.Payload{
-			UserInput:  t.input,
-			CallName:   c.name,
-			CallURL:    c.target,
-			PriorCalls: prior,
+			UserInput:             t.input,
+			EarlierInputs:         t.earlierInputs(),
+			EarlierInputsMaxBytes: e.refereeEarlierInputsMaxBytes(),
+			CallName:              c.name,
+			CallURL:               c.target,
+			PriorCalls:            prior,
 		}), nil
 	}, e.recordRefereeDecision)
 }
