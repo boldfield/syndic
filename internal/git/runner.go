@@ -1,0 +1,288 @@
+package git
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"time"
+)
+
+// Process is one git process to start: v14 section 8 gives it a program, an argument vector, a
+// complete environment, a directory, standard input and a timeout. Nothing is inherited from the
+// engine's own process; Env is the whole environment.
+type Process struct {
+	Path    string
+	Args    []string
+	Env     []string // "NAME=value"; the whole environment
+	Dir     string
+	Stdin   []byte
+	Timeout time.Duration
+}
+
+// Outcome is what a started process did. A process that exits non-zero is an Outcome, not an
+// error: git fails as git fails.
+type Outcome struct {
+	ExitCode int
+	Stdout   []byte
+	Stderr   []byte
+	TimedOut bool // the timeout ended the process
+}
+
+// Starter starts a process and waits for it. The contained starters of v7 (N-12, N-13) implement
+// it; ExecStarter is the plain one. The error is for a process that could not be run or waited
+// for, not for one that exited non-zero.
+type Starter interface {
+	Start(ctx context.Context, p Process) (Outcome, error)
+}
+
+// ExecStarter is a Starter on os/exec, with no containment. It is for tests.
+type ExecStarter struct{}
+
+// Start implements Starter.
+func (ExecStarter) Start(ctx context.Context, p Process) (Outcome, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, p.Path, p.Args...)
+	cmd.Dir = p.Dir
+	// A non-nil empty slice is an empty environment; nil would inherit.
+	cmd.Env = append([]string{}, p.Env...)
+	cmd.Stdin = bytes.NewReader(p.Stdin)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	out := Outcome{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	if ctx.Err() == context.DeadlineExceeded {
+		out.TimedOut, out.ExitCode = true, -1
+		return out, nil
+	}
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &ee):
+		out.ExitCode = ee.ExitCode()
+	default:
+		return Outcome{}, err
+	}
+	return out, nil
+}
+
+// agentVariables are the variables by which the operator's agents are reached (v14 section 8,
+// "The environment"). Only these are passed through, and only from the map the caller supplies.
+var agentVariables = []string{
+	"SSH_AUTH_SOCK",
+	"GPG_AGENT_INFO",
+	"GNUPGHOME",
+	"GIT_CREDENTIAL_CACHE_SOCKET",
+}
+
+// AgentVariables returns the names of the agent variables the runner passes through, for the
+// manifest.
+func AgentVariables() []string { return append([]string(nil), agentVariables...) }
+
+// Command is one git invocation. Its shape is the argument rule of v14 section 8: a value that
+// came from a model or a client can be given only as Stdin, as the Value of an Option, or as an
+// Operand, which follows the end-of-options marker. Name and Flags are the engine's own words.
+type Command struct {
+	// Name is a git command, by its own name; it must be one of the commands the delta uses.
+	// Aliases are never used.
+	Name string
+	// Flags are options without a value, as "--name". They are written by the engine, never taken
+	// from a model or a client.
+	Flags []string
+	// Options carry a value, passed as the single argument "--name=value", so the value cannot be
+	// read as an option.
+	Options []Option
+	// Operands are passed after "--", as literal paths or names.
+	Operands []string
+	// Stdin is standard input.
+	Stdin []byte
+}
+
+// Option is a named option with a value.
+type Option struct{ Name, Value string }
+
+// ErrArgument is returned for a Command that breaks the argument rules.
+var ErrArgument = errors.New("git: invalid argument")
+
+// commands are the git commands this milestone runs, by their own names. A name outside the list
+// is refused, which is also how an alias is kept out.
+var commands = map[string]bool{
+	"add": true, "cat-file": true, "check-attr": true, "commit": true, "commit-tree": true,
+	"config": true, "diff": true, "diff-tree": true, "fetch": true, "for-each-ref": true,
+	"hash-object": true, "log": true, "ls-files": true, "ls-remote": true, "ls-tree": true,
+	"merge-base": true, "push": true, "read-tree": true, "remote": true, "rev-list": true,
+	"rev-parse": true, "show": true, "status": true, "symbolic-ref": true, "update-index": true,
+	"update-ref": true, "version": true, "write-tree": true,
+}
+
+var (
+	flagPattern   = regexp.MustCompile(`^--[a-z][a-z0-9-]*$`)
+	optionPattern = regexp.MustCompile(`^--[a-z][a-z0-9.-]*$`)
+)
+
+// args renders the command's arguments, after the fixed global ones.
+func (c Command) args() ([]string, error) {
+	if !commands[c.Name] {
+		return nil, fmt.Errorf("%w: %q is not a git command this engine runs", ErrArgument, c.Name)
+	}
+	out := []string{c.Name}
+	for _, f := range c.Flags {
+		if !flagPattern.MatchString(f) {
+			return nil, fmt.Errorf("%w: flag %q", ErrArgument, f)
+		}
+		out = append(out, f)
+	}
+	for _, o := range c.Options {
+		if !optionPattern.MatchString(o.Name) {
+			return nil, fmt.Errorf("%w: option name %q", ErrArgument, o.Name)
+		}
+		out = append(out, o.Name+"="+o.Value)
+	}
+	if len(c.Operands) > 0 {
+		out = append(out, "--")
+		out = append(out, c.Operands...)
+	}
+	return out, nil
+}
+
+// Config builds a Runner.
+type Config struct {
+	Binary   string  // absolute path of git
+	WorkTree string  // absolute path; the directory of every process
+	Starter  Starter // nil is ExecStarter
+	// Path is the PATH the processes get, so that git finds ssh and helpers. Empty is no PATH.
+	Path string
+	// Agents holds values for the agent variables; a name that is not in AgentVariables() is
+	// ignored.
+	Agents map[string]string
+}
+
+// Runner starts every git process of the milestone. It is bound to a git, a work tree and a
+// starter, and it owns an empty hooks directory and a home directory that it removes on Close.
+type Runner struct {
+	binary, workTree string
+	starter          Starter
+	path             string
+	agents           map[string]string
+	root, hooks      string
+	home             string
+}
+
+// NewRunner makes a Runner and the directories it owns.
+func NewRunner(cfg Config) (*Runner, error) {
+	if !filepath.IsAbs(cfg.Binary) || !filepath.IsAbs(cfg.WorkTree) {
+		return nil, errors.New("git: the binary and the work tree must be absolute paths")
+	}
+	starter := cfg.Starter
+	if starter == nil {
+		starter = ExecStarter{}
+	}
+	root, err := os.MkdirTemp("", "syndic-git-")
+	if err != nil {
+		return nil, err
+	}
+	r := &Runner{
+		binary: cfg.Binary, workTree: cfg.WorkTree, starter: starter, path: cfg.Path,
+		root: root, hooks: filepath.Join(root, "hooks"), home: filepath.Join(root, "home"),
+		agents: map[string]string{},
+	}
+	for _, name := range agentVariables {
+		if v, ok := cfg.Agents[name]; ok {
+			r.agents[name] = v
+		}
+	}
+	for _, d := range []string{r.hooks, r.home} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			_ = os.RemoveAll(root)
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+// Close removes the directories the runner owns.
+func (r *Runner) Close() error { return os.RemoveAll(r.root) }
+
+// HooksDir is the empty hooks directory every process is given.
+func (r *Runner) HooksDir() string { return r.hooks }
+
+// environment is the whole environment of a process. Nothing is inherited: every variable by which
+// git or SSH selects a program, a configuration file, a repository, an index, an object store or
+// a trace output is absent, which is unset, or is set here.
+func (r *Runner) environment() []string {
+	devNull := os.DevNull
+	env := map[string]string{
+		"LC_ALL": "C", "LANG": "C", "LANGUAGE": "C",
+		"GIT_EDITOR": ":", "GIT_SEQUENCE_EDITOR": ":", "EDITOR": ":", "VISUAL": ":",
+		"GIT_PAGER": "cat", "PAGER": "cat",
+		"GIT_TERMINAL_PROMPT": "0",
+		"HOME":                r.home, "XDG_CONFIG_HOME": r.home,
+		"GIT_CONFIG_GLOBAL": devNull, "GIT_CONFIG_SYSTEM": devNull, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_NO_REPLACE_OBJECTS": "1",
+		"GIT_OPTIONAL_LOCKS":     "0",
+		"GIT_CONFIG_COUNT":       "0",
+	}
+	if r.path != "" {
+		env["PATH"] = r.path
+	}
+	for k, v := range r.agents {
+		env[k] = v
+	}
+	// Explicit configuration that outranks the repository's own file.
+	overrides := [][2]string{
+		{"core.hooksPath", r.hooks},
+		{"core.fsmonitor", "false"},
+		{"core.askPass", ""},
+		{"gc.auto", "0"},
+		{"maintenance.auto", "false"},
+		{"fetch.writeCommitGraph", "false"},
+		{"log.showSignature", "false"},
+	}
+	env["GIT_CONFIG_COUNT"] = strconv.Itoa(len(overrides))
+	for i, kv := range overrides {
+		env["GIT_CONFIG_KEY_"+strconv.Itoa(i)] = kv[0]
+		env["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] = kv[1]
+	}
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Run starts git for c with the given timeout. A lock held by another git process, or any other
+// failure of git, is the Outcome's exit status and messages; nothing is retried.
+func (r *Runner) Run(ctx context.Context, c Command, timeout time.Duration) (Outcome, error) {
+	if timeout <= 0 {
+		return Outcome{}, fmt.Errorf("%w: a process needs a positive timeout", ErrArgument)
+	}
+	args, err := c.args()
+	if err != nil {
+		return Outcome{}, err
+	}
+	entries, err := os.ReadDir(r.hooks)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if len(entries) != 0 {
+		return Outcome{}, errors.New("git: the runner's hooks directory is not empty")
+	}
+	global := []string{"--no-pager", "--no-replace-objects", "--no-optional-locks"}
+	return r.starter.Start(ctx, Process{
+		Path:    r.binary,
+		Args:    append(global, args...),
+		Env:     r.environment(),
+		Dir:     r.workTree,
+		Stdin:   c.Stdin,
+		Timeout: timeout,
+	})
+}
