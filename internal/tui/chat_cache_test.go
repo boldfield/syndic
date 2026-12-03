@@ -78,6 +78,13 @@ func TestChatTurnCacheDrawsWhatBuildingEveryTurnDraws(t *testing.T) {
 		if k, f := kept.View(), fresh.View(); k != f {
 			t.Fatalf("after step %d (%s) the views differ:\nkept:\n%s\nfresh:\n%s", i, c.name, k, f)
 		}
+		// A typed key keeps the rows just laid out; the screen is still the fresh one.
+		for _, a := range []*App{kept, fresh} {
+			a.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+		}
+		if k, f := kept.View(), fresh.View(); k != f {
+			t.Fatalf("after step %d (%s) and a typed key the views differ:\nkept:\n%s\nfresh:\n%s", i, c.name, k, f)
+		}
 		wl, wr, wlast, ws := chatRows(kept.state, kept.chatIn())
 		gl, gr, glast, gs := kept.chatTurnRows.rows(kept.state, kept.chatIn())
 		if !reflect.DeepEqual(wl, gl) || !reflect.DeepEqual(wr, gr) || wlast != glast || !reflect.DeepEqual(ws, gs) {
@@ -123,6 +130,13 @@ func TestTypingRebuildsNoEndedTurn(t *testing.T) {
 	if got := a.chatTurnRows.builds - before; got != 0 {
 		t.Fatalf("typing rebuilt %d ended turns, want none", got)
 	}
+	// A typed key does not even lay the chat out again.
+	calls := a.chatRowsCalls
+	a.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("z")})
+	a.View()
+	if a.chatRowsCalls != calls {
+		t.Fatalf("a typed key laid the chat out again")
+	}
 }
 
 func BenchmarkChatTypedKeyAndView(b *testing.B) {
@@ -134,9 +148,14 @@ func BenchmarkChatTypedKeyAndView(b *testing.B) {
 			a := longChatApp(b, c.turns)
 			a.noChatReuse = !c.reuse
 			key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")}
+			erase := tea.KeyMsg{Type: tea.KeyBackspace}
 			b.ResetTimer()
+			// One operation is a key and its erasure, so the input never grows and every
+			// case does the same work.
 			for i := 0; i < b.N; i++ {
 				a.update(key)
+				a.View()
+				a.update(erase)
 				a.View()
 			}
 		})

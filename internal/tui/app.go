@@ -85,6 +85,7 @@ type App struct {
 	chatKept             chatKeptRows                          // the rows of the last layout, valid while chatLaidOut holds
 	chatKeptValid        bool                                  // the last message only scrolled the chat, so chatKept is still the rows it draws
 	chatScrolled         bool                                  // the message being handled moved the chat and nothing else
+	chatInputOnly        bool                                  // the key being handled went to the input and nothing else
 	chatTurnRows         chatTurnCache                         // the rows of each ended turn, for the messages that changed other turns
 	noChatReuse          bool                                  // tests only: lay the chat out again for every message
 	chatRowsCalls        int                                   // tests only: how many times chatRows ran
@@ -654,6 +655,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // gives it: View only reads the model.
 func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	w := a.input.Width()
+	wasLaidOut := a.chatLaidOut
 	defer func() {
 		fitInput(&a.input, a.inputRows(), a.input.Width() != w)
 		// Any message can change what the chat draws, except one that only
@@ -662,7 +664,12 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// visible row, not the rows. A message not listed here, and the window
 		// size message, always drops the rows.
 		keep := a.chatScrolled && scrollsChatOnly(msg) && !a.noChatReuse && a.chatRowsFn == nil
-		a.chatScrolled = false
+		// A key that only edited the input leaves the chat's rows as they were, unless
+		// some turn's rows read the clock.
+		if _, isKey := msg.(tea.KeyMsg); isKey && a.chatInputOnly && wasLaidOut && a.chatKeptValidFor() {
+			keep = true
+		}
+		a.chatScrolled, a.chatInputOnly = false, false
 		a.chatKeptValid = keep
 		if !keep {
 			a.chatLaidOut = false
@@ -773,6 +780,12 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.animateDrawer()
 	}
 	return a, a.updateInput(msg)
+}
+
+// chatKeptValidFor reports whether the kept rows can stand for the next layout of an
+// unchanged chat: they exist, and no turn in them reads the clock.
+func (a *App) chatKeptValidFor() bool {
+	return !a.noChatReuse && a.chatRowsFn == nil && !a.chatTurnRows.live && a.chatKept.lines != nil
 }
 
 func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1044,6 +1057,8 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 // fit, it is laid out again from its first line, so no line above the cursor
 // stays scrolled out of sight.
 func (a *App) updateInput(msg tea.Msg) tea.Cmd {
+	// What the input does with a message is its own: it draws no row of the chat.
+	a.chatInputOnly = !a.reviewsDrawer.IsOpen()
 	if k, ok := msg.(tea.KeyMsg); ok && !k.Paste {
 		if k.String() == "ctrl+y" {
 			return a.yank()

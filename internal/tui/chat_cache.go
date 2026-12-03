@@ -15,6 +15,7 @@ import (
 type chatTurnCache struct {
 	turns  map[string]keptTurn
 	sized  [2]int // lines and rows of the last result, to size the next
+	live   bool   // the last result holds a turn whose rows read the clock
 	builds int    // tests only: how many turns were built, not reused
 }
 
@@ -196,6 +197,9 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 	if c != nil && c.sized[0] > 0 {
 		lines, rows = make([]string, 0, c.sized[0]), make([]FollowRow, 0, c.sized[1])
 	}
+	if c != nil {
+		c.live = false
+	}
 	for _, id := range ids {
 		lastTurn = len(lines)
 		starts = append(starts, lastTurn)
@@ -214,6 +218,8 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 			}
 			if ok {
 				kept[id] = keptTurn{key, tl, tr}
+			} else {
+				c.live = true
 			}
 		}
 		lines = append(lines, tl...)
