@@ -32,6 +32,10 @@ const version = "dev"
 // in the daemon and exists for tests that need to control an adapter.
 var adapterHook func(transport.Adapter) transport.Adapter
 
+// adapterVersionHook, when set, is told the version string the daemon hands
+// the engine with each adapter it builds. It is nil in the daemon.
+var adapterVersionHook func(adapterVersion string)
+
 func main() {
 	if isSupervise(os.Args[1:]) {
 		os.Exit(supervise(os.Stderr))
@@ -155,6 +159,9 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 		}
 		if adapterHook != nil {
 			a = adapterHook(a)
+		}
+		if adapterVersionHook != nil {
+			adapterVersionHook(adapterVersion)
 		}
 		return a, adapterVersion, nil
 	}

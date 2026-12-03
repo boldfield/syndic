@@ -455,15 +455,22 @@ func TestOneSignalLastEventEngineStopping(t *testing.T) {
 // and a responses_v1 one builds only the Responses adapter.
 func TestDaemonBuildsTheAdapterTheDialectNames(t *testing.T) {
 	for _, tc := range []struct {
-		dialect string
-		want    string
+		dialect     string
+		want        string
+		wantVersion string
 	}{
-		{"chat_completions_v1", "*openai.Adapter"},
-		{"responses_v1", "*openai.ResponsesAdapter"},
+		{"chat_completions_v1", "*openai.Adapter", "openai-v2"},
+		{"responses_v1", "*openai.ResponsesAdapter", "openai-responses-v1"},
 	} {
 		t.Run(tc.dialect, func(t *testing.T) {
 			var mu sync.Mutex
-			var built []string
+			var built, versions []string
+			adapterVersionHook = func(v string) {
+				mu.Lock()
+				versions = append(versions, v)
+				mu.Unlock()
+			}
+			t.Cleanup(func() { adapterVersionHook = nil })
 			adapterHook = func(a transport.Adapter) transport.Adapter {
 				mu.Lock()
 				built = append(built, fmt.Sprintf("%T", a))
@@ -488,6 +495,14 @@ func TestDaemonBuildsTheAdapterTheDialectNames(t *testing.T) {
 			for _, got := range built {
 				if got != tc.want {
 					t.Errorf("built %s, want %s", got, tc.want)
+				}
+			}
+			if len(versions) != len(built) {
+				t.Fatalf("%d versions for %d adapters", len(versions), len(built))
+			}
+			for _, got := range versions {
+				if got != tc.wantVersion {
+					t.Errorf("adapter version %q, want %q", got, tc.wantVersion)
 				}
 			}
 		})
