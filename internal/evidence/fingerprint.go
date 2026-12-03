@@ -14,7 +14,10 @@ const FingerprintRule = "fingerprint/v1"
 
 // ConfigFingerprint computes a SHA-256 fingerprint of an endpoint profile.
 // It returns lowercase hex of the hash over canonical JSON of
-// {profile: <full profile>, model: <model>, adapter_version: <version>}.
+// {profile: <full profile>, model: <model>, adapter_version: <version>}. For
+// a responses_v1 profile the input also holds reasoning_effort, the resolved
+// effort of the pair; neither referee_reasoning_effort nor the profile's
+// resolved map enters the profile object.
 func ConfigFingerprint(profile config.EndpointProfile, model, adapterVersion string) (string, error) {
 	// Build the fingerprint input with the full profile details.
 	profileMap := map[string]interface{}{
@@ -45,6 +48,10 @@ func ConfigFingerprint(profile config.EndpointProfile, model, adapterVersion str
 		"profile":         profileMap,
 		"model":           model,
 		"adapter_version": adapterVersion,
+	}
+
+	if profile.Dialect == config.DialectResponsesV1 {
+		input["reasoning_effort"] = profile.ReasoningEffort(model)
 	}
 
 	// Marshal to canonical JSON (sorted keys).

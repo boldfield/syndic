@@ -208,6 +208,10 @@ type Participant struct {
 	CalibratedBytesPerToken *float64
 	FailingStep             *string
 	ServerStatus            *string
+	// ReasoningEffort is the resolved effort of the participant's pair on a
+	// responses_v1 endpoint; empty on any other dialect, and then absent from
+	// the manifest.
+	ReasoningEffort string
 }
 
 // Referee describes the manifest state of the referee an endpoint profile
@@ -371,6 +375,9 @@ func buildParticipant(in Input, rosterParticipant config.Participant) (Participa
 	if endpoint == nil {
 		return Participant{}, nil, fmt.Errorf("endpoint %q not found", rosterParticipant.Endpoint)
 	}
+	if endpoint.Dialect == config.DialectResponsesV1 {
+		p.ReasoningEffort = endpoint.ReasoningEffort(rosterParticipant.Model)
+	}
 
 	record, found, err := in.Store.LatestProbeRecord(endpoint.Name, rosterParticipant.Model)
 	if err != nil {
@@ -452,6 +459,25 @@ func findEndpoint(roster *config.Roster, name string) *config.EndpointProfile {
 	return nil
 }
 
+// marshalWithEffort marshals a probe record, adding a reasoning_effort entry
+// when effort is not empty; an empty effort leaves the bytes as json.Marshal
+// writes them.
+func marshalWithEffort(pm *evidence.ProbeManifest, effort string) ([]byte, error) {
+	data, err := json.Marshal(pm)
+	if err != nil || effort == "" {
+		return data, err
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return nil, err
+	}
+	obj["reasoning_effort"], err = json.Marshal(effort)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(obj)
+}
+
 // buildManifestJSON builds the canonical manifest JSON with sorted keys.
 func buildManifestJSON(in Input, participants map[string]Participant, probeManifests map[string]*evidence.ProbeManifest, refereeRecords map[string]*evidence.ProbeManifest) (json.RawMessage, string, string, error) {
 	rosterFileSHA256 := hashBytes(in.RosterFile)
@@ -467,7 +493,7 @@ func buildManifestJSON(in Input, participants map[string]Participant, probeManif
 	for id, p := range participants {
 		if p.Usable {
 			if probeManifest, ok := probeManifests[id]; ok {
-				probeData, err := json.Marshal(probeManifest)
+				probeData, err := marshalWithEffort(probeManifest, p.ReasoningEffort)
 				if err != nil {
 					return nil, "", "", fmt.Errorf("marshal probe manifest for %s: %w", id, err)
 				}
@@ -484,8 +510,18 @@ func buildManifestJSON(in Input, participants map[string]Participant, probeManif
 	// The referee's probe record, by the endpoint profile that names it. The
 	// referee model and template hash are in that profile's roster entry.
 	refereeProbeRecords := make(map[string]json.RawMessage)
+	refereeEfforts := make(map[string]string)
+	for _, ep := range in.Roster.Endpoints {
+		if ep.RefereeModel == "" {
+			continue
+		}
+		run := ep.RefereeExecutionEndpoint()
+		if re := findEndpoint(in.Roster, run); re != nil && re.Dialect == config.DialectResponsesV1 {
+			refereeEfforts[ep.Name] = re.ReasoningEffort(ep.RefereeModel)
+		}
+	}
 	for name, probeManifest := range refereeRecords {
-		probeData, err := json.Marshal(probeManifest)
+		probeData, err := marshalWithEffort(probeManifest, refereeEfforts[name])
 		if err != nil {
 			return nil, "", "", fmt.Errorf("marshal referee probe manifest for %s: %w", name, err)
 		}
@@ -577,6 +613,9 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		if p.BytesPerToken != nil {
 			pMap["bytes_per_token"] = *p.BytesPerToken
 		}
+		if p.ReasoningEffort != "" {
+			pMap["reasoning_effort"] = p.ReasoningEffort
+		}
 		participants[i] = pMap
 	}
 	roMap["participants"] = participants
@@ -623,6 +662,9 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		}
 		if e.RefereeEndpoint != "" {
 			eMap["referee_endpoint"] = e.RefereeEndpoint
+		}
+		if e.RefereeReasoningEffort != "" {
+			eMap["referee_reasoning_effort"] = e.RefereeReasoningEffort
 		}
 		endpoints[i] = eMap
 	}
