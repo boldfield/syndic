@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -515,5 +517,120 @@ func TestRunWithoutEngine(t *testing.T) {
 	}
 	if !strings.Contains(r.stderr, socket) {
 		t.Fatalf("stderr %q does not name the socket %s", r.stderr, socket)
+	}
+}
+
+// roundsRoster is the harness roster with a revision limit of two and the
+// default ceiling, so that a turn's recorded limit tells --rounds from its
+// absence.
+var roundsRoster = strings.Replace(enginetest.RosterTOML, "max_rounds = 0", "max_rounds = 2", 1)
+
+// turnMaxRounds is the round limit the engine recorded for a review turn.
+func turnMaxRounds(t *testing.T, socket, turnID string) int {
+	t.Helper()
+	reply, err := dialRun(t, socket).Turn(context.Background(), turnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.MaxRounds == nil {
+		t.Fatalf("turn %s has no max_rounds", turnID)
+	}
+	return *reply.MaxRounds
+}
+
+func roundsFlagValue(t *testing.T, n int) roundsFlag {
+	t.Helper()
+	var f roundsFlag
+	if err := f.Set(strconv.Itoa(n)); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// roundsHarness serves a roster whose revision limit is two, with scripts
+// for the turns one test submits.
+func roundsHarness(t *testing.T) string {
+	t.Helper()
+	var authors, reviewers []fake.Step
+	for range 8 {
+		authors = append(authors, enginetest.Reply("an answer"))
+		reviewers = append(reviewers, runApprove())
+	}
+	return serveRun(t, enginetest.New(t, roundsRoster, map[string][]fake.Step{"author": authors, "reviewer": reviewers}))
+}
+
+// runRoundsTurn runs one turn and returns the round limit the engine recorded
+// for it and its conversation.
+func runRoundsTurn(t *testing.T, socket string, o runOptions) (maxRounds int, conversation string) {
+	t.Helper()
+	o.args = []string{"q"}
+	r := runWith(t, socket, o, "")
+	if r.code != 0 {
+		t.Fatalf("status %d; stderr:\n%s", r.code, r.stderr)
+	}
+	_, turn, conv := stderrLines(t, r, "review")
+	return turnMaxRounds(t, socket, turn), conv
+}
+
+func TestRunRoundsReachesEngine(t *testing.T) {
+	t.Run("new conversation", func(t *testing.T) {
+		socket := roundsHarness(t)
+		for _, want := range []int{5, 0} {
+			if got, _ := runRoundsTurn(t, socket, runOptions{rounds: roundsFlagValue(t, want)}); got != want {
+				t.Fatalf("--rounds %d: max_rounds %d", want, got)
+			}
+		}
+		if got, _ := runRoundsTurn(t, socket, runOptions{}); got != 2 {
+			t.Fatalf("no flag: max_rounds %d, want the roster's 2", got)
+		}
+	})
+	t.Run("conversation", func(t *testing.T) {
+		socket := roundsHarness(t)
+		_, conv := runRoundsTurn(t, socket, runOptions{})
+		for _, want := range []int{5, 0} {
+			if got, _ := runRoundsTurn(t, socket, runOptions{conversation: conv, rounds: roundsFlagValue(t, want)}); got != want {
+				t.Fatalf("--conversation --rounds %d: max_rounds %d", want, got)
+			}
+		}
+	})
+	t.Run("conversation without the flag", func(t *testing.T) {
+		socket := roundsHarness(t)
+		_, conv := runRoundsTurn(t, socket, runOptions{})
+		if got, _ := runRoundsTurn(t, socket, runOptions{conversation: conv}); got != 2 {
+			t.Fatalf("no flag: max_rounds %d, want the roster's 2", got)
+		}
+	})
+}
+
+func TestRunRoundsAboveCeilingIsRefused(t *testing.T) {
+	roster := strings.Replace(enginetest.RosterTOML, "max_rounds = 0", "max_rounds = 1\nmax_rounds_ceiling = 1", 1)
+	h := enginetest.New(t, roster, nil)
+	socket := serveRun(t, h)
+
+	r := runWith(t, socket, runOptions{rounds: roundsFlagValue(t, 3), args: []string{"q"}}, "")
+	if r.code != 1 {
+		t.Fatalf("status %d, want 1; stderr:\n%s", r.code, r.stderr)
+	}
+	if r.stdout != "" {
+		t.Fatalf("stdout %q, want nothing", r.stdout)
+	}
+	if !strings.HasPrefix(r.stderr, "refused: "+wire.ErrorCodeMaxRounds) {
+		t.Fatalf("stderr %q, want refused: %s", r.stderr, wire.ErrorCodeMaxRounds)
+	}
+}
+
+// A --rounds that is not an integer or is outside 0 to 5 is a command-line
+// error: status 2, and nothing is submitted (no engine is dialled).
+func TestRunRoundsOutOfRangeIsUsageError(t *testing.T) {
+	for _, arg := range []string{"x", "6", "-1"} {
+		var errOut bytes.Buffer
+		fs := flag.NewFlagSet("run", flag.ContinueOnError)
+		fs.SetOutput(&errOut)
+		if code := cmdRun(fs, []string{"--rounds", arg, "q"}); code != 2 {
+			t.Fatalf("--rounds %s: status %d, want 2", arg, code)
+		}
+		if !strings.Contains(errOut.String(), "rounds") {
+			t.Fatalf("--rounds %s: stderr %q does not name the flag", arg, errOut.String())
+		}
 	}
 }
