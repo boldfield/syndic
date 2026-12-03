@@ -291,6 +291,15 @@ func (r *Roster) Validate() error {
 			}
 		}
 
+		if p.ReasoningEffort != "" {
+			if !slices.Contains(ReasoningEfforts, p.ReasoningEffort) {
+				errs = append(errs, fmt.Errorf("participant %q has unknown reasoning_effort: %q", p.ID, p.ReasoningEffort))
+			} else if ep, ok := endpointMap[p.Endpoint]; ok && ep.Dialect == DialectChatCompletionsV1 {
+				errs = append(errs, fmt.Errorf("participant %q sets reasoning_effort, valid only on an endpoint of dialect %s (endpoint %q is %s)",
+					p.ID, DialectResponsesV1, ep.Name, DialectChatCompletionsV1))
+			}
+		}
+
 		// Validate eligible roles
 		for _, role := range p.EligibleRoles {
 			if role != RoleAuthor && role != RoleReviewer {
@@ -357,9 +366,24 @@ func (r *Roster) Validate() error {
 		// Validate dialect (required, not empty)
 		if ep.Dialect == "" {
 			errs = append(errs, fmt.Errorf("endpoint %q has empty dialect", ep.Name))
-		} else if ep.Dialect != "chat_completions_v1" {
+		} else if ep.Dialect != DialectChatCompletionsV1 && ep.Dialect != DialectResponsesV1 {
 			errs = append(errs, fmt.Errorf("endpoint %q has unknown dialect: %q",
 				ep.Name, ep.Dialect))
+		}
+
+		if ep.Dialect == DialectResponsesV1 && ep.MaxTokensField != "" {
+			errs = append(errs, fmt.Errorf("endpoint %q sets max_tokens_field %q, which has no meaning under dialect %s",
+				ep.Name, ep.MaxTokensField, DialectResponsesV1))
+		}
+
+		if ep.RefereeReasoningEffort != "" {
+			if !slices.Contains(ReasoningEfforts, ep.RefereeReasoningEffort) {
+				errs = append(errs, fmt.Errorf("endpoint %q has unknown referee_reasoning_effort: %q",
+					ep.Name, ep.RefereeReasoningEffort))
+			} else if ep.Dialect == DialectChatCompletionsV1 {
+				errs = append(errs, fmt.Errorf("endpoint %q sets referee_reasoning_effort, valid only under dialect %s",
+					ep.Name, DialectResponsesV1))
+			}
 		}
 
 		// Validate max tokens field (optional, "" is allowed, but if set must be valid)

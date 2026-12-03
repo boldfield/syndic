@@ -113,6 +113,8 @@ required_reviewers = ["critic"]
 local_only = true
 ```
 
+A profile's `dialect` is `chat_completions_v1` or `responses_v1`. Under `responses_v1`, `max_tokens_field` is not allowed, a participant may set `reasoning_effort`, and a profile may set `referee_reasoning_effort`. Each takes `unset`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, and is `high` when absent. Both fields are refused under `chat_completions_v1`.
+
 What to change for your own setup:
 
 - `models` lists the models the endpoint may be asked for. Each participant's `model` must be one of them, and must exist on the server.
