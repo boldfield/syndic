@@ -52,7 +52,7 @@ func (e *Engine) refereeMaxReads() int {
 
 // refereeEarlierInputsMaxBytes is tools.referee.earlier_inputs_max_bytes, 8192
 // when unset.
-func (e *Engine) refereeEarlierInputsMaxBytes() int { //nolint:unused // read by the referee payload in a later task
+func (e *Engine) refereeEarlierInputsMaxBytes() int {
 	return e.roster.EffectiveEarlierInputsMaxBytes()
 }
 
@@ -170,10 +170,12 @@ func (e *Engine) dispatchCommandReferee(c commandCall) (refereeOutcome, error) {
 	}
 
 	msgs := referee.CommandPromptMessages(referee.CommandPayload{
-		UserInput:  t.input,
-		CallName:   tools.NameBash,
-		Command:    c.command,
-		PriorCalls: prior,
+		UserInput:             t.input,
+		EarlierInputs:         t.earlierInputs(),
+		EarlierInputsMaxBytes: e.refereeEarlierInputsMaxBytes(),
+		CallName:              tools.NameBash,
+		Command:               c.command,
+		PriorCalls:            prior,
 	})
 	defs := readDefs
 	var reads []refereeRead

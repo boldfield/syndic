@@ -97,7 +97,7 @@ func TestDeliberateLateCritiqueEndsTurn(t *testing.T) {
 	h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
 		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1")},
 		"reviewer": {enginetest.Reply("p2"), {Kind: fake.StepKindHang}},
-	})
+	}, enginetest.ClockStart(farFuture))
 	turnID := submitDeliberate(t, h)
 	for deadline := time.Now().Add(10 * time.Second); len(h.Adapters["reviewer"].Calls()) < 2; {
 		if time.Now().After(deadline) {

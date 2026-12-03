@@ -373,6 +373,9 @@ func TestRevision_ReviewerFailureAnyRound(t *testing.T) {
 		{"transport", []fake.Step{{Kind: fake.StepKindReply, Status: transport.StatusError, TransportStatus: "http_500"}}, "reviewer_failed:r2:http_500"},
 		{"gate", []fake.Step{{Kind: fake.StepKindReply, Text: "x", Status: transport.StatusTruncated, TransportStatus: transport.TransportStatusOK}}, "reviewer_failed:r2:truncated"},
 		{"second malformed", []fake.Step{revMalformed(), revMalformed()}, "malformed_twice:r2"},
+		// The hang ends at once because the default clock start is in the past,
+		// and the test relies on it: a hang that lasts ends the turn on the
+		// engine's deadline timer instead, with reason deadline:attempt:<id>.
 		{"deadline", []fake.Step{{Kind: fake.StepKindHang}}, "reviewer_failed:r2:timeout"},
 	}
 	for round := 0; round <= 1; round++ {
