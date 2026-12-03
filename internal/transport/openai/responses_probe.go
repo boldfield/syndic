@@ -25,6 +25,8 @@ const responsesMaxOutputTokensField = "max_output_tokens"
 // answer (v16 delta section 6).
 func responsesReasoningRoom(effort string) int {
 	switch effort {
+	case "minimal":
+		return 256
 	case "low":
 		return 512
 	case "medium":
@@ -33,8 +35,10 @@ func responsesReasoningRoom(effort string) int {
 		return 2048
 	case "xhigh", "max":
 		return 4096
-	default: // "", unset, none, minimal
+	case "none":
 		return 0
+	default: // "unset": the server's default effort applies, so allow for medium's
+		return 1024
 	}
 }
 
@@ -254,7 +258,7 @@ func (a *ResponsesAdapter) Probe(ctx context.Context, endpoint, model string, op
 	// An incomplete probe is a failed probe per design v5 delta 1a.
 	if record.ReportedModel == "" || record.MaxTokensField == "" {
 		incomplete := fmt.Errorf("%w: missing ReportedModel or MaxTokensField", transport.ErrIncompleteProbe)
-		return fail(incomplete, "max_output_tokens_retry", "max_output_tokens")
+		return fail(incomplete, "max_output_tokens")
 	}
 
 	if err := scrubAndStore(&record, rawSteps, resolvedSecrets); err != nil {
@@ -279,16 +283,9 @@ func (p *responsesProbeStep) probeOutputBound(ctx context.Context, record *trans
 	messages := []transport.Message{{Role: "user", Content: "test"}}
 	stepName := "max_output_tokens"
 
-	reply, err := p.send(ctx, stepName, messages, probeOutputLimit, 1*1024*1024)
+	reply, err := p.send(ctx, stepName, messages, probeOutputLimit+responsesReasoningRoom(p.effort), 1*1024*1024)
 	if err != nil {
 		return "", err
-	}
-	if isOutputLimitTooSmall(reply.status, reply.body) {
-		stepName += "_retry"
-		reply, err = p.send(ctx, stepName, messages, probeRetryOutputLimit+responsesReasoningRoom(p.effort), 1*1024*1024)
-		if err != nil {
-			return "", err
-		}
 	}
 	serverVersion := reply.header.Get("Server")
 

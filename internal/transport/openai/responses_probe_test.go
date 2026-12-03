@@ -173,11 +173,14 @@ func TestResponsesProbeUnsetSendsNoReasoning(t *testing.T) {
 		if _, ok := req["reasoning"]; ok {
 			t.Errorf("reasoning sent under unset: %v", req)
 		}
+		if bound, _ := req["max_output_tokens"].(float64); int(bound) < responsesReasoningRoom("medium") {
+			t.Errorf("unset bound %v leaves no room for the server's default effort", bound)
+		}
 	}
 }
 
 func TestResponsesProbeEveryRequestCarriesEffortAndRoom(t *testing.T) {
-	for _, effort := range []string{"none", "low", "xhigh"} {
+	for _, effort := range []string{"none", "minimal", "low", "xhigh"} {
 		s, a, _ := newResponsesProbe(t, effort, nil)
 		if _, err := a.Probe(context.Background(), "ep", "m1", transport.ProbeOptions{AssumedContextLen: 1000}); err != nil {
 			t.Fatal(err)
@@ -191,7 +194,7 @@ func TestResponsesProbeEveryRequestCarriesEffortAndRoom(t *testing.T) {
 			if bound < 16 {
 				t.Errorf("%s request %d bound %v", effort, i, bound)
 			}
-			if i > 0 && int(bound) < responsesReasoningRoom(effort) {
+			if int(bound) < responsesReasoningRoom(effort) {
 				t.Errorf("%s request %d bound %v leaves no room for reasoning", effort, i, bound)
 			}
 		}
@@ -344,5 +347,37 @@ func TestResponsesProbeEndpointMismatch(t *testing.T) {
 	_, a, _ := newResponsesProbe(t, "", nil)
 	if _, err := a.Probe(context.Background(), "other", "m1", transport.ProbeOptions{}); err == nil {
 		t.Fatal("expected an error")
+	}
+}
+
+func TestResponsesProbeOverLengthTruncatedIsInconclusive(t *testing.T) {
+	_, a, _ := newResponsesProbe(t, "", func(req map[string]any) (int, string) {
+		items, _ := req["input"].([]any)
+		last, _ := items[len(items)-1].(map[string]any)
+		if c, _ := last["content"].(string); len(c) > 5000 {
+			return 200, probeResponsesBody("incomplete", "max_output_tokens", "", 5)
+		}
+		return defaultResponsesReply(req)
+	})
+	record, err := a.Probe(context.Background(), "ep", "m1", transport.ProbeOptions{AssumedContextLen: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.OverLength != "errored" {
+		t.Errorf("over-length %q; a truncated reply is inconclusive", record.OverLength)
+	}
+}
+
+func TestResponsesProbeOutputBoundLimitRefusalIsNotRetried(t *testing.T) {
+	s, a, _ := newResponsesProbe(t, "", func(map[string]any) (int, string) {
+		return 400, `{"error":{"message":"Output Limit Was Reached"}}`
+	})
+	_, err := a.Probe(context.Background(), "ep", "m1", transport.ProbeOptions{})
+	var pe *transport.ProbeStepError
+	if !errors.As(err, &pe) || pe.Step != "max_output_tokens" {
+		t.Fatalf("error %v", err)
+	}
+	if n := len(s.sent()); n != 1 {
+		t.Errorf("%d requests sent", n)
 	}
 }
