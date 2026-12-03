@@ -33,6 +33,7 @@ func TestBashReviewerFreeze(t *testing.T) {
 	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
 	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("out\n")}}})
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	waitAreaGoneAtCleanup(t, area)
 	bashArgs, _ := json.Marshal(map[string]string{"command": "echo a > gen.txt"})
 
 	// The author never touches a.txt, so the reviewer's build is the first
@@ -181,6 +182,7 @@ func TestBashRevisionRounds(t *testing.T) {
 		scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("out\n")}}})
 	}
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	waitAreaGoneAtCleanup(t, area)
 	reviewerArgs, _ := json.Marshal(map[string]string{"command": "true"})
 	authorArgs, _ := json.Marshal(map[string]string{"command": "echo round2-marker"})
 
@@ -324,6 +326,7 @@ func runAuthorBash(t *testing.T, output string) (*enginetest.Harness, string, []
 	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
 	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(output)}}})
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	waitAreaGoneAtCleanup(t, area)
 	bashArgs, _ := json.Marshal(map[string]string{"command": "make-output"})
 	author := []fake.Step{
 		toolStepWith(call("b1", tools.NameBash, string(bashArgs))),
@@ -457,6 +460,7 @@ func TestBashReviewerResultReachesOthersOnlyWhenCited(t *testing.T) {
 		sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("cited-reviewer-output\n")}}},
 		sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("uncited-reviewer-output\n")}}})
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	waitAreaGoneAtCleanup(t, area)
 	argsFor := func(c string) string {
 		b, _ := json.Marshal(map[string]string{"command": c})
 		return string(b)

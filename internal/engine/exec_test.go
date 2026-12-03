@@ -72,6 +72,38 @@ func (p *probeBackend) Start(ctx context.Context, spec sandbox.Spec) (sandbox.Pr
 	return p.Fake.Start(ctx, spec)
 }
 
+// waitAreaGone waits for the area of every command the engine started in dir
+// to be gone from disk, and fails the test when the bound passes. The engine
+// removes a call's area when the call's goroutine returns, which for a call
+// abandoned by a cancelled or timed-out turn can be after the turn has ended;
+// the directories probeBackend leaves locked make the cleanup of a temporary
+// directory fail if it runs first.
+func waitAreaGone(t *testing.T, dir string) {
+	t.Helper()
+	deadline := time.Now().Add(enginetest.WaitTimeout)
+	for {
+		left, err := filepath.Glob(filepath.Join(dir, "syndic-exec-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("call areas %v still on disk", left)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// waitAreaGoneAtCleanup waits as waitAreaGone does when the test ends. dir
+// comes from t.TempDir, so the cleanup registered here runs, and the engine
+// the test started is stopped, before the directory is removed.
+func waitAreaGoneAtCleanup(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() { waitAreaGone(t, dir) })
+}
+
 func (p *probeBackend) seen() []probeRun {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -128,6 +160,7 @@ func startBashScripts(t *testing.T, commands []string, cmdScripts []sandbox.Fake
 	scripts := append(sandbox.FakeSelfTestScripts("", network), sandbox.FakeSelfTestScripts("", network)...)
 	scripts = append(scripts, cmdScripts...)
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	waitAreaGoneAtCleanup(t, area)
 	var step []transport.ToolCall
 	for i, c := range commands {
 		args, _ := json.Marshal(map[string]string{"command": c})
@@ -357,6 +390,7 @@ func TestBashWritesNeverReachChangeSet(t *testing.T) {
 	scripts := append(sandbox.FakeSelfTestScripts("", network), sandbox.FakeSelfTestScripts("", network)...)
 	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("out\n")}}})
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	waitAreaGoneAtCleanup(t, area)
 	bashArgs, _ := json.Marshal(map[string]string{"command": "echo a > gen.txt"})
 	author := []fake.Step{
 		toolStepWith(
@@ -525,6 +559,7 @@ func TestBashOutputCanaryRefusesWebFetch(t *testing.T) {
 			scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
 			scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(output)}}})
 			be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+			waitAreaGoneAtCleanup(t, area)
 			roster := searchRoster(`
 [presets.execweb]
 mode = "solo"
@@ -573,6 +608,7 @@ func TestBashOutputCanaryRefusesConcurrentFetchOfOtherRole(t *testing.T) {
 	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
 	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(output)}}})
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
+	waitAreaGoneAtCleanup(t, area)
 	roster := strings.Replace(reviewRoster("author", "runner", "fetcher"), `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
 referee_model = "refmodel"`, 1) + `
 [presets.raced]
