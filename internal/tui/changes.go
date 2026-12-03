@@ -810,14 +810,14 @@ func changesRows(s State, l changesList) []string {
 		if len(out) > 0 {
 			out = append(out, "")
 		}
-		out = append(out, l.entryRows(s.Turns[id], id == l.selected)...)
+		out = append(out, l.entryRows(s, s.Turns[id], id == l.selected)...)
 	}
 	return out
 }
 
 // entryRows is one entry: its title and description, and when expanded its
 // hashes, its base check and each path with its outcome and diff.
-func (l changesList) entryRows(ti TurnInfo, selected bool) []string {
+func (l changesList) entryRows(s State, ti TurnInfo, selected bool) []string {
 	cs := ti.ChangeSet
 	in := changesInput{content: l.content, check: l.checks[ti.ID], width: l.width, indent: entryIndent, colour: l.colour}
 	expanded := l.expanded != nil && l.expanded(cs.ID)
@@ -857,7 +857,47 @@ func (l changesList) entryRows(ti TurnInfo, selected bool) []string {
 		out = append(out, markedRows(safeLine(fmt.Sprintf("%s (%s): %s", p.Path, p.Op, outcomeText(cs.State, p.Outcome))), in)...)
 		out = append(out, pathDiffLines(p, l.content, in)...)
 	}
+	return append(out, effectsEntryRows(s, ti, in)...)
+}
+
+// effectsEntryRows is the effect set under an expanded entry: the set's state,
+// then each effect with its server, URL or command, arguments, state and
+// result (v9 delta, the changes tab). The block lines are drawn as the effects
+// code lays them out, at the entry's indentation.
+func effectsEntryRows(s State, ti TurnInfo, in changesInput) []string {
+	if len(ti.Effects) == 0 {
+		return nil
+	}
+	pad := strings.Repeat(" ", in.indent)
+	inner := in
+	if inner.width > 0 {
+		inner.width = max(in.width-in.indent, minLayoutWidth-in.indent)
+	}
+	out := []string{"", pad + safeLine("effects: "+ti.EffectsState)}
+	if note := effectsNotApprovedLine(ti); note != "" && ti.State == "overridden" {
+		out = append(out, markedRows(safeLine(note), in)...)
+	}
+	for i, e := range ti.Effects {
+		out = append(out, "")
+		out = append(out, markedRows(safeLine(effectLabel(i)+" "+e.Server+"."+e.Tool+": "+e.State), in)...)
+		for _, l := range effectBlockLines(s, e, inner, true) {
+			out = append(out, wrapEffectRow(pad+l, in)...)
+		}
+	}
 	return out
+}
+
+// wrapEffectRow keeps a row of the effect block that fits the width, and lays
+// one that does not out as a marked row at its own indentation.
+func wrapEffectRow(row string, in changesInput) []string {
+	w := layoutWidth(in.width)
+	if w <= 0 || runewidth.StringWidth(row) <= w {
+		return []string{row}
+	}
+	text := strings.TrimLeft(row, " ")
+	deeper := in
+	deeper.indent = len(row) - len(text)
+	return markedRows(text, deeper)
 }
 
 func pathCount(n int) string {

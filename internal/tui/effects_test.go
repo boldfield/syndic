@@ -2,11 +2,13 @@ package tui
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func inline(text string) *wire.BoundedContent {
@@ -58,6 +60,50 @@ func TestEffectOnlyTurnHasNoChangesTabAndFormShowsEffects(t *testing.T) {
 	for _, want := range []string{"tracker", "create_issue", "close_issue"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("form lacks %q:\n%s", want, v)
+		}
+	}
+}
+
+// A turn with a change set and effects shows the effect set under its expanded
+// entry (v9 delta): each effect with its server, URL, arguments, state and
+// result, and the failed-effect line; every byte goes through safe text.
+func TestEffectSetShowsUnderExpandedEntry(t *testing.T) {
+	for _, sz := range []struct{ w, h int }{{80, 24}, {40, 24}} {
+		a := effectRig(t, &applyEngine{}, "stopped")
+		a.width, a.height = sz.w, sz.h
+		cs := listEntry(a, "t2", 2, "x", "applied", "applied")
+		ti := a.state.Turns["t2"]
+		ti.State = "overridden"
+		ti.EffectsState = "stopped"
+		ti.Effects = []wire.EffectResult{
+			{EffectID: "ef1", Server: "tracker", Tool: "create_issue", State: "done", Arguments: inline("{\"title\":\"x\\x1b[31m\"}"), Result: inline("created 12")},
+			{EffectID: "ef2", Server: "tracker", Tool: "close_issue", State: "failed", Arguments: inline(`{"id":7}`), Result: inline("boom")},
+		}
+		a.state.Turns["t2"] = ti
+		goTab(t, a, tabChanges)
+		if strings.Contains(strings.Join(changesPlainRows(a), "\n"), "created 12") {
+			t.Fatalf("%dx%d: a collapsed entry draws its effects", sz.w, sz.h)
+		}
+		a.toggleExpanded(cs.ID)
+		rows := changesPlainRows(a)
+		got := regexp.MustCompile(`\n *↳ `).ReplaceAllString(strings.Join(rows, "\n"), "")
+		for _, want := range []string{
+			"    effects: stopped", "staged effects were not approved", "e1 tracker.create_issue: done",
+			"https://tracker.example/mcp", "created 12",
+			"e2 tracker.close_issue: failed", "a reported failure does not show that nothing happened", "boom",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%dx%d: changes tab lacks %q:\n%s", sz.w, sz.h, want, got)
+			}
+		}
+		for _, r := range rows {
+			if ansi.StringWidth(r) > sz.w {
+				t.Errorf("%dx%d: row %q is wider", sz.w, sz.h, r)
+			}
+			columnsZeroToTwo(t, "effects", r)
+		}
+		if strings.Contains(strings.Join(a.changesRows(), "\n"), "\x1b") {
+			t.Errorf("%dx%d: raw escape in the changes tab", sz.w, sz.h)
 		}
 	}
 }
