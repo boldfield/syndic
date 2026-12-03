@@ -163,3 +163,106 @@ func TestChangesAcceptanceLedger(t *testing.T) {
 		t.Errorf("the ledger has %d rows, want %d", rows, len(lines))
 	}
 }
+
+// TestSelectingAFailedEntryBeginsTheReadAgain is the selecting part of the line
+// on a failed read: down and up onto the entry, and expanding it, begin a read.
+func TestSelectingAFailedEntryBeginsTheReadAgain(t *testing.T) {
+	for _, sz := range syncSizes {
+		for _, how := range []string{"down", "up", "expand"} {
+			a, _ := modeRig(t, sz.w, sz.h)
+			failed := listTurnID(11) // the second entry; the first, 12, is selected
+			if how == "up" {
+				runCmd(t, a, press(a, keyDown))
+				failed = listTurnID(12)
+			}
+			csEvent(a, failed)
+			failRead(a, failed, a.readSeq)
+			if a.recSync[failed].status != readFailed {
+				t.Fatalf("%dx%d %s: the read of %s did not fail", sz.w, sz.h, how, failed)
+			}
+			wantView(t, a, "state unknown")
+			before := a.readSeq
+			var cmd tea.Cmd
+			switch how {
+			case "down":
+				cmd = press(a, keyDown)
+			case "up":
+				cmd = press(a, keyUp)
+			default:
+				cmd = a.setEntryExpanded(failed, true)
+			}
+			if a.readSeq != before+1 || a.recSync[failed].status != readPending {
+				t.Fatalf("%dx%d %s: selecting the failed entry began no read: %d, %d", sz.w, sz.h, how, before, a.readSeq)
+			}
+			if !carriesRead(cmd, failed, before+1) {
+				t.Fatalf("%dx%d %s: the command carries no read of %s", sz.w, sz.h, how, failed)
+			}
+			wantView(t, a, "refreshing…")
+			wantNotView(t, a, "state unknown")
+			landRead(a, failed, a.readSeq, record(a.state.Turns[failed].ChangeSet))
+			wantNotView(t, a, "refreshing…")
+			wantNotView(t, a, "state unknown")
+		}
+	}
+}
+
+// TestBaseCheckIsDrawnForAppliableEntries is the appliable case of the line on
+// the base check line: the existing test of it has partial and conflict.
+func TestBaseCheckIsDrawnForAppliableEntries(t *testing.T) {
+	for _, sz := range syncSizes {
+		a, _ := modeRig(t, sz.w, sz.h)
+		turn := listTurnID(11)
+		ti := a.state.Turns[turn]
+		ti.ChangeSet = listChangeSet(a, "11", "appliable", "pending", "pending")
+		a.state.Turns[turn] = ti
+		writeBase(t, a, "11", 1, "")
+		runCmd(t, a, press(a, keyDown))
+		cmd := press(a, keyEnter)
+		if len(baseChecksOf(cmd)) != 1 {
+			t.Fatalf("%dx%d: no base check begun on expand", sz.w, sz.h)
+		}
+		wantView(t, a, "base check: checking the workspace…")
+		runCmd(t, a, cmd)
+		wantView(t, a, "base check: ")
+		wantNotView(t, a, "checking the workspace")
+	}
+}
+
+// TestDiscardOnTheChatTabNamesTheTurnOnScreen is the /discard case of the line
+// on the commands of the chat tab: the existing test of it sends /apply.
+func TestDiscardOnTheChatTabNamesTheTurnOnScreen(t *testing.T) {
+	for _, sz := range syncSizes {
+		a, e := modeRig(t, sz.w, sz.h)
+		runCmd(t, a, press(a, keyDown)) // the second entry is selected on the changes tab
+		goTab(t, a, tabChat)
+		typeRunes(a, "/discard")
+		runCmd(t, a, press(a, keyEnter))
+		if _, discards := e.sent(); len(discards) != 1 || discards[0] != listTurnID(12) {
+			t.Errorf("%dx%d: discards %v, want [%s]", sz.w, sz.h, discards, listTurnID(12))
+		}
+	}
+}
+
+// TestTheApplyFormDiscardAfterAFailedRead is the Discard case of the form's
+// failed read: the existing test of the line chooses Apply.
+func TestTheApplyFormDiscardAfterAFailedRead(t *testing.T) {
+	for _, sz := range syncSizes {
+		e := &applyEngine{}
+		a := syncRig(t, e, sz.w, sz.h)
+		openApply(t, a)
+		csEvent(a, "t1")
+		failRead(a, "t1", a.readSeq)
+		wantView(t, a, "state state unknown")
+		seq := a.readSeq
+		if !carriesRead(choose(t, a, applyChoiceDiscard), "t1", seq+1) {
+			t.Fatalf("%dx%d: choosing Discard on a failed read returned no read", sz.w, sz.h)
+		}
+		if a.applyForm == nil || a.readSeq != seq+1 || a.recSync["t1"].status != readPending {
+			t.Fatalf("%dx%d: choosing Discard on a failed read began no read or closed the form", sz.w, sz.h)
+		}
+		wantView(t, a, "change set cs1 is being refreshed; nothing sent", "state refreshing…")
+		if ap, di := e.sent(); len(ap)+len(di) != 0 {
+			t.Fatalf("sent apply %v discard %v", ap, di)
+		}
+	}
+}
