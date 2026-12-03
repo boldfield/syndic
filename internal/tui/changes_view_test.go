@@ -866,3 +866,53 @@ func TestChangesViewKeepsARepeatedInteriorRowFirst(t *testing.T) {
 		}
 	}
 }
+
+// Each effect is a part of its own: when one effect's arguments arrive, the
+// blank row above the next effect stays first, not the one above the effect
+// whose arguments arrived.
+func TestChangesViewKeepsARepeatedEffectRowFirst(t *testing.T) {
+	for _, sz := range listSizes {
+		label := fmt.Sprintf("%dx%d", sz.w, sz.h)
+		// change 9 is expanded with two effects, e1's arguments held by ref
+		// and not loaded; change 16 is chosen and the view starts at the
+		// blank row above e2, one of several blank rows of change 9.
+		a := viewApp(t, sz.w, sz.h, 16)
+		args := strings.Repeat("argument line\n", 31)
+		ref := &wire.BoundedContent{Ref: "content:" + sum(args), SHA256: sum(args), ByteLen: int64(len(args))}
+		ti := a.state.Turns[listTurnID(9)]
+		ti.EffectsState, ti.Effects = "stopped", listEffects(ref)
+		a.state.Turns[listTurnID(9)] = ti
+		walkSelection(t, a, keyDown, 7, 16, label+" setup")
+		a.Update(keyEnter)
+		walkSelection(t, a, keyUp, 7, 9, label+" setup")
+		full := a.changesRows()
+		sep := -1
+		for i := 1; i < len(full); i++ {
+			if full[i-1] == "" && strings.HasPrefix(full[i], "    e2 ") {
+				sep = i - 1
+			}
+		}
+		if sep < 0 {
+			t.Fatalf("%s setup: no blank row above e2:\n%s", label, strings.Join(full, "\n"))
+		}
+		placeView(a, sep)
+		rows := bodyRows(a)
+		if row, _ := selectedRow(a); row >= 0 {
+			t.Fatalf("%s setup: the selection is on screen", label)
+		}
+		if rows[0] != "" || !strings.HasPrefix(rows[1], "    e2 ") {
+			t.Fatalf("%s setup: the view does not start at the blank row above e2:\n%s", label, strings.Join(rows, "\n"))
+		}
+
+		// e1's arguments arrive above: the same blank row stays first, not
+		// the one above e1.
+		n := len(a.changesRows())
+		a.Update(contentMsg{ref: ref.Ref, data: args})
+		if len(a.changesRows()) == n {
+			t.Fatalf("%s: the arguments' arrival added no rows", label)
+		}
+		if rows := bodyRows(a); rows[0] != "" || !strings.HasPrefix(rows[1], "    e2 ") {
+			t.Errorf("%s: after e1's arguments arrived the view does not start at the blank row above e2:\n%s", label, strings.Join(rows, "\n"))
+		}
+	}
+}

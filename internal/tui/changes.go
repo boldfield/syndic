@@ -840,7 +840,8 @@ func entryLines(s State, e changeEntry) []string {
 
 // entryRows is entryLines with the part of the entry each row is drawn for:
 // the title line, the description, the hashes line, the base check, one path
-// (from the blank row above it to the end of its diff) or the effect set.
+// (from the blank row above it to the end of its diff), the effect set's state
+// or one effect's lines down to its arguments or from its state on.
 func entryRows(s State, e changeEntry) ([]string, []string) {
 	ti := s.Turns[e.turn]
 	width := listWidth(e.in.width)
@@ -898,9 +899,11 @@ func entryRows(s State, e changeEntry) ([]string, []string) {
 	// lines a row of the entry; content is split at its own line breaks.
 	unwrapped := in
 	unwrapped.width = 0
-	part = "effects"
-	row(effectsSectionLines(s, ti, unwrapped)...)
-	mark()
+	for _, ep := range effectsSectionParts(s, ti, unwrapped) {
+		part = ep.name
+		row(ep.lines...)
+		mark()
+	}
 	return out, parts
 }
 
