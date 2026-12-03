@@ -370,9 +370,11 @@ func (f *configFixture) makeLooseObjectsIn17(t *testing.T) {
 
 // Automatic maintenance and commit-graph writing are off: a commit that would start automatic
 // garbage collection under plain git packs nothing, and a fetch writes no commit-graph.
+// maintenance.strategy = gc keeps the control on the gc task: from git 2.52 the default strategy
+// is geometric, whose automatic run does not look at gc.auto.
 func TestAutomaticMaintenanceAndCommitGraphWritingAreOff(t *testing.T) {
 	cfg := "[user]\n\tname = a\n\temail = a@example.com\n[gc]\n\tauto = 1\n\tautoDetach = false\n" +
-		"[maintenance]\n\tauto = true\n[fetch]\n\twriteCommitGraph = true\n\tunpackLimit = 1\n"
+		"[maintenance]\n\tauto = true\n\tstrategy = gc\n[fetch]\n\twriteCommitGraph = true\n\tunpackLimit = 1\n"
 	packs := func(f *configFixture) int {
 		entries, _ := os.ReadDir(filepath.Join(f.tree, ".git", "objects", "pack"))
 		return len(entries)
@@ -411,8 +413,11 @@ func TestAutomaticMaintenanceAndCommitGraphWritingAreOff(t *testing.T) {
 	if hasCommitGraph(f) {
 		t.Error("a fetch wrote a commit-graph")
 	}
-	if packs(f) > 2 {
-		// The fetch's own pack and its index.
+	// The fetch's own pack is the only one, and the loose objects that would start garbage
+	// collection are still loose. (Index and reverse-index files beside it vary by version.)
+	matches, _ := filepath.Glob(filepath.Join(f.tree, ".git", "objects", "pack", "*.pack"))
+	loose, _ := os.ReadDir(filepath.Join(f.tree, ".git", "objects", "17"))
+	if len(matches) > 1 || len(loose) < 2 {
 		t.Error("automatic maintenance ran after the fetch")
 	}
 }
