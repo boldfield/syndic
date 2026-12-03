@@ -127,6 +127,18 @@ func stderrLines(t *testing.T, r runResult, preset string) (lines []string, turn
 	return lines, m[1], m[2]
 }
 
+// withoutProgress drops the timestamped progress lines, leaving the accepted
+// line, the outcome and the blocks.
+func withoutProgress(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		if !progressPrefix.MatchString(l) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 func dialRun(t *testing.T, socket string) *client.Client {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -189,6 +201,7 @@ func TestRunApprovedPrintsAnswer(t *testing.T) {
 		t.Fatalf("stdout %q, want %q", r.stdout, runAnswer+"\n")
 	}
 	lines, _, _ := stderrLines(t, r, "review")
+	lines = withoutProgress(lines)
 	if len(lines) != 2 || !strings.HasPrefix(lines[1], "approved") {
 		t.Fatalf("stderr lines %q, want the accepted line and an approved line", lines)
 	}
@@ -215,6 +228,7 @@ func TestRunSoloIsUnreviewed(t *testing.T) {
 				t.Fatalf("stdout %q, want %q", r.stdout, want)
 			}
 			lines, _, _ := stderrLines(t, r, "solo")
+			lines = withoutProgress(lines)
 			if len(lines) != 2 || !strings.HasPrefix(lines[1], "solo_complete") || !strings.HasSuffix(lines[1], "unreviewed (solo)") {
 				t.Fatalf("stderr lines %q, want the accepted line and a solo_complete line ending unreviewed (solo)", lines)
 			}
@@ -242,6 +256,7 @@ func TestRunIncompletePrintsNoAnswer(t *testing.T) {
 			t.Fatalf("unapproved=%v: stdout %q, want %q", unapproved, r.stdout, want)
 		}
 		lines, turnID, _ := stderrLines(t, r, "review")
+		lines = withoutProgress(lines)
 		turn, err := dialRun(t, socket).Turn(context.Background(), turnID)
 		if err != nil {
 			t.Fatal(err)
@@ -486,7 +501,7 @@ func TestRunInterruptCancelsTurn(t *testing.T) {
 	if stdout.String() != "" {
 		t.Fatalf("stdout %q, want nothing", stdout.String())
 	}
-	lines := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+	lines := withoutProgress(strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n"))
 	if len(lines) != 2 || lines[1] != "cancelled  cancelled" {
 		t.Fatalf("stderr lines %q, want the accepted line and %q", lines, "cancelled  cancelled")
 	}

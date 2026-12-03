@@ -47,6 +47,7 @@ type runOptions struct {
 	workspace    string
 	conversation string
 	unapproved   bool
+	quiet        bool
 	// args are the positional arguments: the prompt, or "-".
 	args []string
 	// stdinTerminal is whether standard input is a terminal; a prompt is
@@ -61,6 +62,7 @@ func cmdRun(fs *flag.FlagSet, args []string) int {
 	fs.StringVar(&o.workspace, "workspace", "", "the turn's workspace; without it the turn has none")
 	fs.StringVar(&o.conversation, "conversation", "", "continue a conversation, by id or unambiguous prefix")
 	fs.BoolVar(&o.unapproved, "unapproved", false, "print the candidate when the turn ended without approval")
+	fs.BoolVar(&o.quiet, "quiet", false, "print no progress; errors and the reason a turn gave no answer are still printed")
 	if err := fs.Parse(args); err != nil {
 		return runExitUsage
 	}
@@ -165,15 +167,19 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 		}
 		return runExitFailed
 	}
-	_, _ = fmt.Fprintf(stderr, "turn %s  conversation %s  preset %s\n", reply.TurnID, reply.ConversationID, reply.Preset)
+	var progress *progressWriter
+	if !o.quiet {
+		_, _ = fmt.Fprintf(stderr, "turn %s  conversation %s  preset %s\n", reply.TurnID, reply.ConversationID, reply.Preset)
+		progress = newProgressWriter(stderr, reply.TurnID, time.Now())
+	}
 
 	interrupted := false
-	if err := awaitTerminal(ctx, cl, reply.TurnID); err != nil {
+	if err := awaitTerminal(ctx, cl, reply.TurnID, progress.frame); err != nil {
 		if ctx.Err() == nil {
 			_, _ = fmt.Fprintf(stderr, "error: lost the connection to the engine: %v; turn %s goes on in the engine\n", err, reply.TurnID)
 			return runExitFailed
 		}
-		if !interruptTurn(cl, reply.TurnID, stderr) {
+		if !interruptTurn(cl, reply.TurnID, stderr, progress.frame) {
 			return runExitInterrupted
 		}
 		interrupted = true
@@ -190,8 +196,11 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 		}
 		return runExitFailed
 	}
-	_, _ = fmt.Fprintln(stderr, outcomeLine(turn))
-	if turn.State != "approved" && turn.State != "solo_complete" {
+	answered := turn.State == "approved" || turn.State == "solo_complete"
+	if !o.quiet || !answered {
+		_, _ = fmt.Fprintln(stderr, outcomeLine(turn))
+	}
+	if !answered {
 		for _, b := range turn.OpenBlocks {
 			if b.State == "open" {
 				_, _ = fmt.Fprintf(stderr, "block %s %s\n", b.ID, b.Severity)
@@ -285,12 +294,13 @@ var terminalStates = map[string]bool{
 
 // awaitTerminal follows the event stream until the turn's terminal
 // turn_state event.
-func awaitTerminal(ctx context.Context, cl *client.Client, turnID string) error {
+func awaitTerminal(ctx context.Context, cl *client.Client, turnID string, onFrame func(wire.Frame)) error {
 	for {
 		frame, err := cl.NextEvent(ctx)
 		if err != nil {
 			return err
 		}
+		onFrame(frame)
 		if frame.Kind != wire.EventKindTurnState {
 			continue
 		}
@@ -307,14 +317,14 @@ func awaitTerminal(ctx context.Context, cl *client.Client, turnID string) error 
 // interruptTurn cancels the turn after an interrupt and waits a short while
 // for it to end. It reports whether the turn reached its terminal state, so
 // that the caller reports the outcome as for any other ended turn.
-func interruptTurn(cl *client.Client, turnID string, stderr io.Writer) bool {
+func interruptTurn(cl *client.Client, turnID string, stderr io.Writer, onFrame func(wire.Frame)) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), runCancelWait)
 	defer cancel()
 	if err := cl.Cancel(ctx, turnID); err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: cancel turn %s: %v\n", turnID, err)
 		return false
 	}
-	if err := awaitTerminal(ctx, cl, turnID); err != nil {
+	if err := awaitTerminal(ctx, cl, turnID, onFrame); err != nil {
 		_, _ = fmt.Fprintf(stderr, "interrupted; turn %s was asked to cancel and has not yet ended\n", turnID)
 		return false
 	}
