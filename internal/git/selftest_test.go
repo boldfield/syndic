@@ -346,3 +346,23 @@ func TestReadRefusesTheWritingFormsOfConfigAndSymbolicRef(t *testing.T) {
 		}
 	}
 }
+
+func TestReadRefusesOptionsThatWriteOrRunAProgram(t *testing.T) {
+	s := &recordingStarter{}
+	r, _ := newTestRunner(t, s, nil)
+	for _, name := range []string{"diff", "log", "show", "diff-tree"} {
+		for _, c := range []Command{
+			{Name: name, Options: []Option{{Name: "--output", Value: ".git/review-probe"}}},
+			{Name: name, Flags: []string{"--ext-diff"}},
+			{Name: name, Flags: []string{"--textconv"}},
+			{Name: name, Flags: []string{"--no-index"}},
+		} {
+			if _, err := r.Read(context.Background(), c, testTimeout); !errors.Is(err, ErrArgument) {
+				t.Errorf("%s %v %v: %v, want ErrArgument", c.Name, c.Flags, c.Options, err)
+			}
+		}
+	}
+	if s.calls != 0 {
+		t.Errorf("%d processes started for refused forms", s.calls)
+	}
+}

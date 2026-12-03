@@ -44,28 +44,46 @@ func (r *Runner) Read(ctx context.Context, c Command, timeout time.Duration) (Ou
 	return o, nil
 }
 
-// readOnlyFlags are the only flags of the two commands that have a writing form besides their
-// reading one: config reads by listing, symbolic-ref by naming one symbolic ref.
-var readOnlyFlags = map[string]map[string]bool{
-	"config":       {"--list": true, "--show-origin": true, "--show-scope": true, "-z": true},
-	"symbolic-ref": {"--quiet": true, "--short": true},
+// readForms are, per command, the only flags and option names a read may carry: the forms the
+// package uses and their plain relatives. Anything else is refused before a process starts,
+// because git has options that write a file (diff, log and show take --output), run a program or
+// change state, and a command's name alone does not say which form is asked for.
+var readForms = map[string]struct{ flags, options []string }{
+	"cat-file":     {[]string{"-p", "-e", "-t", "-s"}, nil},
+	"check-attr":   {[]string{"--all"}, nil},
+	"config":       {[]string{"--list", "--show-origin", "--show-scope", "-z"}, nil},
+	"diff":         {[]string{"--patch", "--cached", "--name-only", "--name-status", "--numstat", "--stat", "--raw", "--first-parent"}, []string{"--unified", "--diff-filter"}},
+	"diff-tree":    {[]string{"-r", "--root", "--name-only", "--name-status", "--no-commit-id", "--patch"}, []string{"--diff-filter"}},
+	"for-each-ref": {nil, []string{"--contains", "--count", "--format", "--sort"}},
+	"log":          {[]string{"--patch", "--first-parent", "--name-only", "--name-status", "--no-merges", "--reverse"}, []string{"--max-count", "--format", "--skip", "--diff-filter"}},
+	"ls-files":     {[]string{"--stage", "--cached", "--others", "--modified", "--deleted", "-z"}, nil},
+	"ls-tree":      {[]string{"-z", "-r", "-t", "-l", "--name-only", "--full-tree"}, nil},
+	"merge-base":   {[]string{"--is-ancestor", "--all"}, nil},
+	"rev-list":     {[]string{"--first-parent", "--no-merges", "--reverse", "--count"}, []string{"--max-count", "--skip"}},
+	"rev-parse":    {[]string{"--absolute-git-dir", "--git-common-dir", "--show-toplevel", "--show-prefix", "--verify", "--quiet"}, []string{"--disambiguate"}},
+	"show":         {[]string{"--patch", "--name-only", "--name-status", "--no-patch", "--stat"}, []string{"--format"}},
+	"status":       {[]string{"--porcelain", "--branch", "--short"}, nil},
+	"symbolic-ref": {[]string{"--quiet", "--short"}, nil},
+	"version":      {nil, nil},
 }
 
-// readShape refuses the writing forms of the commands that have both: config other than a
-// listing (--add, --unset, a name and a value, and so on), and symbolic-ref with a target or
-// with an option that deletes.
+// readShape refuses what is not a read form: a flag or option outside the command's readForms, a
+// parent, config other than a listing (--add, --unset, a name and a value, and so on), and
+// symbolic-ref with a target.
 func readShape(c Command) error {
-	allowed, guarded := readOnlyFlags[c.Name]
-	if !guarded {
-		return nil
-	}
+	form := readForms[c.Name]
 	for _, f := range c.Flags {
-		if !allowed[f] {
+		if !containsFlag(form.flags, f) {
 			return fmt.Errorf("%w: git %s %s is not a read", ErrArgument, c.Name, f)
 		}
 	}
-	if len(c.Options) > 0 || len(c.Parents) > 0 {
-		return fmt.Errorf("%w: git %s with options is not a read", ErrArgument, c.Name)
+	for _, o := range c.Options {
+		if !containsFlag(form.options, o.Name) {
+			return fmt.Errorf("%w: git %s %s is not a read", ErrArgument, c.Name, o.Name)
+		}
+	}
+	if len(c.Parents) > 0 {
+		return fmt.Errorf("%w: git %s with parents is not a read", ErrArgument, c.Name)
 	}
 	switch c.Name {
 	case "config":
