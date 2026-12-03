@@ -30,11 +30,11 @@ func attachmentBlockBytes(atts []journal.AttachmentContent) int {
 // block of extra bytes. The admission bound stays a bound: it uses
 // tokens_per_byte_max, never the estimate's bytes_per_token.
 func (pb partBudget) admissionPlus(msgs []transport.Message, defs []transport.Tool, extra int) int {
-	return budget.RequestAdmissionTokensPlus(msgs, defs, extra, pb.tokensPerByteMax, pb.overheads)
+	return budget.RequestAdmissionTokensPlusFor(pb.dialect, msgs, defs, extra, pb.tokensPerByteMax, pb.overheads)
 }
 
 // estimatePlus is estimate for a request that also carries an attachment
 // block of extra bytes.
 func (pb partBudget) estimatePlus(msgs []transport.Message, defs []transport.Tool, extra int) int {
-	return budget.RequestEstimateTokensPlus(msgs, defs, extra, pb.bytesPerToken, pb.overheads)
+	return budget.RequestEstimateTokensPlusFor(pb.dialect, msgs, defs, extra, pb.bytesPerToken, pb.overheads)
 }
