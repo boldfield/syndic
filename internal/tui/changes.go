@@ -733,6 +733,9 @@ type changesInput struct {
 	// width wraps every row of the tab and of the apply form, diffs included;
 	// 0 leaves each line on one row.
 	width int
+	// indent is the cells before every row of a diff and of the entry's other
+	// rows: four on the tab, none in the apply form.
+	indent int
 	// colour colours the rows of a diff; the apply form and the plain
 	// terminal leave it off.
 	colour bool
@@ -756,52 +759,223 @@ func changesRefs(cs *wire.ChangeSetRecord) []string {
 	return refs
 }
 
-// changesLines renders the changes tab for the turn, unclipped: the change
-// set's state, the live base check, and for every path its own outcome and its
-// staged diff against the stored base.
-func changesLines(s State, turnID string, in changesInput) []string {
-	ti, ok := s.Turns[turnID]
-	if !ok || turnID == "" {
-		return []string{"no turn yet"}
+// entryIndent is the indentation of every row of an entry but its title line.
+const entryIndent = 4
+
+// minLayoutWidth is the narrowest the rows are laid out for: the indentation,
+// a continuation mark and one unit of six cells.
+const minLayoutWidth = 12
+
+// layoutWidth is the width rows are laid out for: the terminal's, or the floor
+// if narrower; 0 leaves lines unwrapped.
+func layoutWidth(w int) int {
+	if w <= 0 {
+		return 0
 	}
+	return max(w, minLayoutWidth)
+}
+
+// changesList is what the tab draws: the entries, which turns of the scope
+// have a change set, and how each is shown.
+type changesList struct {
+	turns    []string // the scope's turns, oldest first
+	content  *ContentCache
+	checks   map[string]*baseCheck
+	width    int
+	colour   bool
+	selected string // the turn whose entry is selected
+	// unsettled is the word that stands for a turn's state while its record is
+	// not settled, or "".
+	unsettled func(turn string) string
+	// expanded reports whether the change set's entry is expanded.
+	expanded func(changeSet string) bool
+}
+
+// entryTurns are the turns that have an entry, newest first.
+func entryTurns(s State, scope []string) []string {
 	var out []string
-	plain := func(lines ...string) {
-		for _, l := range lines {
-			out = append(out, wrapSafeRow(l, in.width)...)
+	for i := len(scope) - 1; i >= 0; i-- {
+		if s.Turns[scope[i]].ChangeSet != nil {
+			out = append(out, scope[i])
 		}
 	}
-	cs := ti.ChangeSet
-	if cs == nil {
-		plain("changes of turn "+turnID, "", "no change set")
-		plain(effectsSectionLines(s, ti, in)...)
-		return out
+	return out
+}
+
+// changesRows renders the tab, unclipped: one entry for each turn that has a
+// change set, newest first, a blank row between entries.
+func changesRows(s State, l changesList) []string {
+	var out []string
+	for _, id := range entryTurns(s, l.turns) {
+		if len(out) > 0 {
+			out = append(out, "")
+		}
+		out = append(out, l.entryRows(s.Turns[id], id == l.selected)...)
 	}
+	return out
+}
+
+// entryRows is one entry: its title and description, and when expanded its
+// hashes, its base check and each path with its outcome and diff.
+func (l changesList) entryRows(ti TurnInfo, selected bool) []string {
+	cs := ti.ChangeSet
+	in := changesInput{content: l.content, check: l.checks[ti.ID], width: l.width, indent: entryIndent, colour: l.colour}
+	expanded := l.expanded != nil && l.expanded(cs.ID)
+	out := []string{l.titleRow(ti, selected, expanded)}
 	applied := 0
 	for _, p := range cs.Paths {
 		if p.Outcome == "applied" {
 			applied++
 		}
 	}
-	stateLine := fmt.Sprintf("state: %s · %d of %d paths applied", cs.State, applied, len(cs.Paths))
-	if in.unsettled != "" {
-		stateLine = "state: " + in.unsettled
+	word := ""
+	if l.unsettled != nil {
+		word = l.unsettled(ti.ID)
 	}
-	plain(
-		safeLine("changes of turn "+turnID),
-		"",
-		stateLine,
-		baseCheckLine(*cs, in.check),
-		safeLine("changes "+shortHash(cs.ChangesHash)+" · snapshot "+shortHash(cs.SnapshotHash)),
-	)
-	if ti.State == "overridden" && (cs.State == "applied" || applied > 0) {
-		plain("applied under human override")
+	state := cs.State
+	if word != "" {
+		state = word
+	}
+	desc := fmt.Sprintf("turn %s · %s · %s", shortHash(ti.ID), state, pathCount(len(cs.Paths)))
+	showCount := word == "" && (cs.State == "applied" || cs.State == "partial" || cs.State == "conflict" || (cs.State == "discarded" && applied > 0))
+	if showCount {
+		desc += fmt.Sprintf(" · %d of %d applied", applied, len(cs.Paths))
+	}
+	if ti.State == "overridden" && applied > 0 {
+		desc += " · applied under human override"
+	}
+	out = append(out, markedRows(safeLine(desc), in)...)
+	if !expanded {
+		return out
+	}
+	out = append(out, markedRows(safeLine("changes "+shortHash(cs.ChangesHash)+" · snapshot "+shortHash(cs.SnapshotHash)), in)...)
+	if applicable(cs.State) {
+		out = append(out, markedRows(safeLine(baseCheckLine(*cs, in.check)), in)...)
 	}
 	for _, p := range cs.Paths {
-		plain("", safeLine(fmt.Sprintf("%s (%s): %s", p.Path, p.Op, outcomeText(cs.State, p.Outcome))))
-		out = append(out, pathDiffLines(p, in.content, in)...)
+		out = append(out, "")
+		out = append(out, markedRows(safeLine(fmt.Sprintf("%s (%s): %s", p.Path, p.Op, outcomeText(cs.State, p.Outcome))), in)...)
+		out = append(out, pathDiffLines(p, l.content, in)...)
 	}
-	plain(effectsSectionLines(s, ti, in)...)
 	return out
+}
+
+func pathCount(n int) string {
+	if n == 1 {
+		return "1 path"
+	}
+	return fmt.Sprintf("%d paths", n)
+}
+
+// titleRow is the entry's title line: the selection mark, the fold mark, then
+// the title, cut to the width with a last cell of "…".
+func (l changesList) titleRow(ti TurnInfo, selected, expanded bool) string {
+	mark, fold := " ", "▸"
+	if selected {
+		mark = "→"
+	}
+	if expanded {
+		fold = "▾"
+	}
+	toks := entryTitle(ti, l.content)
+	if w := layoutWidth(l.width); w > 0 {
+		room := w - 3
+		total := 0
+		for _, t := range toks {
+			total += t.width
+		}
+		if total > room {
+			var kept []safeToken
+			used := 0
+			for _, t := range toks {
+				if used+t.width > room-1 {
+					break
+				}
+				kept = append(kept, t)
+				used += t.width
+			}
+			toks = append(kept, safeToken{text: "…", width: 1})
+		}
+	}
+	var b strings.Builder
+	for _, t := range toks {
+		b.WriteString(t.text)
+	}
+	row := mark + fold + " " + b.String()
+	if selected && l.colour {
+		row = selectedInput.Render(row)
+	}
+	return row
+}
+
+// entryTitle is the title's tokens: the first line of the turn's input as safe
+// text with the spaces at both ends removed, or one of the four the TUI
+// writes itself.
+func entryTitle(ti TurnInfo, cc *ContentCache) []safeToken {
+	label := func(s string) []safeToken { return safeRowTokens(s) }
+	if ti.InputRef == "" {
+		return label("(input not recorded)")
+	}
+	it := ContentItem{}
+	if cc != nil {
+		it = cc.Get(ti.InputRef)
+	}
+	switch {
+	case !it.Ready:
+		return label("(input loading…)")
+	case it.Err != nil:
+		return label("(input unavailable)")
+	}
+	toks := safeTokens([]byte(firstLine(it.Data)))
+	isSpace := func(t safeToken) bool { return strings.TrimLeft(t.text, " ") == "" && !t.nl }
+	for len(toks) > 0 && isSpace(toks[0]) {
+		toks = toks[1:]
+	}
+	for len(toks) > 0 && isSpace(toks[len(toks)-1]) {
+		toks = toks[:len(toks)-1]
+	}
+	if len(toks) == 0 {
+		return label("(no text)")
+	}
+	return toks
+}
+
+// markedRows lays one safe line out at the entry's indentation, wrapped to the
+// width less the indentation; a continuation row begins with "↳ " after the
+// indentation and holds two cells less, so it never reads as a diff line.
+func markedRows(line string, in changesInput) []string {
+	return wrapMarked(safeRowTokens(line), in, func(s string) string { return s })
+}
+
+// wrapMarked is the tokens' rows as markedRows lays them out, the style
+// covering each row's text, mark included, and ending with the row.
+func wrapMarked(toks []safeToken, in changesInput, style func(string) string) []string {
+	indent := strings.Repeat(" ", in.indent)
+	w := layoutWidth(in.width)
+	first, rest := math.MaxInt/2, math.MaxInt/2
+	if w > 0 {
+		first, rest = w-in.indent, w-in.indent-2
+	}
+	var rows []string
+	var cur strings.Builder
+	col := 0
+	flush := func() {
+		rows = append(rows, indent+style(cur.String()))
+		cur.Reset()
+		col = 0
+	}
+	room := first
+	for _, t := range toks {
+		if col > 0 && col+t.width > room {
+			flush()
+			cur.WriteString("↳ ")
+			col, room = 0, rest
+		}
+		cur.WriteString(t.text)
+		col += t.width
+	}
+	flush()
+	return rows
 }
 
 func shortHash(hash string) string { return hash[:min(12, len(hash))] }
@@ -810,28 +984,28 @@ func shortHash(hash string) string { return hash[:min(12, len(hash))] }
 // base, or why the diff is not shown yet.
 func pathDiffLines(p wire.ChangeSetPathRecord, cc *ContentCache, in changesInput) []string {
 	if cc == nil {
-		return wrapSafeRow("(diff not loaded)", in.width)
+		return markedRowsOf(in, "(diff not loaded)")
 	}
 	var base string
 	if p.BaseRef != nil {
 		it := cc.Get(*p.BaseRef)
 		if !it.Ready {
-			return wrapSafeRow("(diff loading…)", in.width)
+			return markedRowsOf(in, "(diff loading…)")
 		}
 		if it.Err != nil {
-			return wrapSafeRow(safeLine("(diff unavailable: "+it.Err.Error()+")"), in.width)
+			return markedRowsOf(in, safeLine("(diff unavailable: "+it.Err.Error()+")"))
 		}
 		base = it.Data
 	}
 	it := cc.Get(p.NewRef)
 	if !it.Ready {
-		return wrapSafeRow("(diff loading…)", in.width)
+		return markedRowsOf(in, "(diff loading…)")
 	}
 	if it.Err != nil {
-		return wrapSafeRow(safeLine("(diff unavailable: "+it.Err.Error()+")"), in.width)
+		return markedRowsOf(in, safeLine("(diff unavailable: "+it.Err.Error()+")"))
 	}
 	if !utf8.ValidString(base) || !utf8.ValidString(it.Data) || strings.IndexByte(base+it.Data, 0) >= 0 {
-		return wrapSafeRow(fmt.Sprintf("binary content, not shown: base %s, new %s, %d bytes", shortHash(p.BaseSHA256), shortHash(p.NewSHA256), p.NewLen), in.width)
+		return markedRowsOf(in, fmt.Sprintf("binary content, not shown: base %s, new %s, %d bytes", shortHash(p.BaseSHA256), shortHash(p.NewSHA256), p.NewLen))
 	}
 	from := "a/" + p.Path
 	if p.BaseRef == nil {
@@ -1426,36 +1600,54 @@ var (
 
 // diffRows draws one diff line as rows no wider than the width. A line of
 // added, removed or context text repeats its first character at the start of
-// each continuation row, so such a row cannot read as context. With colour on
-// every row is coloured on its own and closed.
+// each continuation row, so such a row cannot read as context; any other line
+// marks its continuation rows with "↳ ". With colour on every row is styled on
+// its own and closed.
 func diffRows(l diffLine, in changesInput) []string {
-	toks := diffLineTokens(l.text)
-	lead := ""
-	if l.kind == diffContextKind || l.kind == diffAddKind || l.kind == diffRemoveKind {
-		lead, toks = toks[0].text, toks[1:]
-	}
-	rows := wrapTokens(toks, rowRoom(in.width-len(lead)))
-	style := lipgloss.NewStyle()
-	switch l.kind {
-	case diffAddKind:
-		style = diffAddStyle
-	case diffRemoveKind:
-		style = diffRemoveStyle
-	case diffHeaderKind:
-		style = diffDimStyle
-	}
-	for i, r := range rows {
-		rows[i] = lead + r
-		if in.colour && l.kind != diffContextKind && l.kind != diffNoteKind {
-			rows[i] = style.Render(rows[i])
+	style := func(s string) string { return s }
+	if in.colour {
+		var st lipgloss.Style
+		switch l.kind {
+		case diffAddKind:
+			st = diffAddStyle
+		case diffRemoveKind:
+			st = diffRemoveStyle
+		case diffHeaderKind, diffNoteKind:
+			st = diffDimStyle
 		}
+		if l.kind != diffContextKind {
+			style = func(s string) string { return st.Render(s) }
+		}
+	}
+	toks := diffLineTokens(l.text)
+	if l.kind != diffContextKind && l.kind != diffAddKind && l.kind != diffRemoveKind {
+		return wrapMarked(toks, in, style)
+	}
+	lead, toks := toks[0].text, toks[1:]
+	room := math.MaxInt / 2
+	if w := layoutWidth(in.width); w > 0 {
+		room = w - in.indent - 1
+	}
+	rows := wrapTokens(toks, room)
+	for i, r := range rows {
+		rows[i] = strings.Repeat(" ", in.indent) + style(lead+r)
 	}
 	return rows
 }
 
+// markedRowsOf is markedRows with the input's layout, for the rows that say
+// why a diff is not shown.
+func markedRowsOf(in changesInput, line string) []string { return markedRows(line, in) }
+
 // wrapSafeRow wraps one already-safe line to the width, never splitting the
 // visible replacement of an escape.
 func wrapSafeRow(line string, width int) []string {
+	return wrapTokens(safeRowTokens(line), rowRoom(width))
+}
+
+// safeRowTokens is an already-safe line's tokens, a visible replacement of an
+// escape being one.
+func safeRowTokens(line string) []safeToken {
 	var toks []safeToken
 	for len(line) > 0 {
 		if m := visibleEscape.FindString(line); m != "" {
@@ -1467,7 +1659,7 @@ func wrapSafeRow(line string, width int) []string {
 		toks = append(toks, safeToken{text: line[:size], width: max(runewidth.RuneWidth(r), 0)})
 		line = line[size:]
 	}
-	return wrapTokens(toks, rowRoom(width))
+	return toks
 }
 
 // visibleEscape is how safe text writes an escaped byte or character, at the

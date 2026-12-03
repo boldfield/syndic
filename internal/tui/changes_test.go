@@ -30,6 +30,11 @@ func changeSetFixture(a *App, state string, outcomes ...string) *wire.ChangeSetR
 		{"b.txt", "", "brand new\n"},
 		{"c.txt", "keep\n", "changed\n"},
 	}
+	// Entries start collapsed; most tests are about what an expanded one draws.
+	if a.expanded == nil {
+		a.expanded = map[string]bool{}
+	}
+	a.expanded["cs1"] = true
 	cs := &wire.ChangeSetRecord{ID: "cs1", State: state, ChangesHash: sum("changes"), SnapshotHash: sum("snap")}
 	for i, f := range files {
 		p := wire.ChangeSetPathRecord{Path: f.path, Op: "modify", NewSHA256: sum(f.body), NewLen: int64(len(f.body)),
@@ -51,6 +56,24 @@ func withChangeSet(a *App, turn string, cs *wire.ChangeSetRecord) {
 	ti := a.state.Turns[turn]
 	ti.ChangeSet = cs
 	a.state.Turns[turn] = ti
+	if a.state.Scope == nil {
+		a.state.Scope = &TurnScope{ConversationID: "conv1", Turns: map[string]bool{}, Submissions: map[string]bool{}}
+	}
+	a.state.Scope.add(turn)
+	if cs != nil {
+		if a.expanded == nil {
+			a.expanded = map[string]bool{}
+		}
+		a.expanded[cs.ID] = true
+	}
+}
+
+// changesRowsAt is the changes tab's rows laid out for the width.
+func changesRowsAt(a *App, width int) []string {
+	was := a.width
+	a.width = width
+	defer func() { a.width = was }()
+	return a.changesRows()
 }
 
 func goTab(t *testing.T, a *App, want tab) {
@@ -98,12 +121,11 @@ func TestChangesTabShowsExactDiffAndState(t *testing.T) {
 	goTab(t, a, tabChanges)
 	v := a.View()
 	for _, want := range []string{
-		"changes of turn t1",
-		"state: appliable · 0 of 3 paths applied",
+		"turn t1 · appliable · 3 paths",
 		"base check: checking the workspace",
 		"a.txt (modify): pending",
-		"--- a/a.txt", "+++ b/a.txt", "@@ -1,3 +1,3 @@", "\n one", "\n-two", "\n+TWO", "\n three",
-		"b.txt (create): pending", "--- /dev/null", "@@ -0,0 +1 @@", "\n+brand new",
+		"--- a/a.txt", "+++ b/a.txt", "@@ -1,3 +1,3 @@", "\n     one", "\n    -two", "\n    +TWO", "\n     three",
+		"b.txt (create): pending", "--- /dev/null", "@@ -0,0 +1 @@", "\n    +brand new",
 	} {
 		if !strings.Contains(v, want) {
 			t.Errorf("view lacks %q:\n%s", want, v)
@@ -140,7 +162,7 @@ func TestChangesTabPartialDiscardShowsPathEffects(t *testing.T) {
 	goTab(t, a, tabChanges)
 	v := a.View()
 	for _, want := range []string{
-		"state: discarded · 1 of 3 paths applied",
+		"discarded · 3 paths · 1 of 3 applied",
 		"a.txt (modify): applied",
 		"b.txt (create): not applied",
 		"c.txt (modify): conflict",
@@ -201,7 +223,7 @@ func TestChangesTabBaseCheckAgainstTheWorkspace(t *testing.T) {
 		a.Update(a.checkBase("t1")())
 		goTab(t, a, tabChanges)
 		for _, l := range strings.Split(a.View(), "\n") {
-			if strings.HasPrefix(l, "base check:") {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, "base check:") {
 				return l
 			}
 		}
@@ -258,16 +280,18 @@ func TestChangesTabFollowsTheChangeSetAsItIsApplied(t *testing.T) {
 	// The refreshed record replaces what the tab shows.
 	reply := &wire.TurnReply{State: "approved", Mode: "review", ChangeSet: changeSetFixture(a, "partial", "applied", "pending", "pending")}
 	a.Update(turnMsg{gen: a.gen, id: "t1", turn: reply})
-	if v := a.View(); !strings.Contains(v, "state: partial · 1 of 3 paths applied") || !strings.Contains(v, "a.txt (modify): applied") {
+	if v := a.View(); !strings.Contains(v, "partial · 3 paths · 1 of 3 applied") || !strings.Contains(v, "a.txt (modify): applied") {
 		t.Errorf("the tab did not follow the record:\n%s", v)
 	}
 	reply = &wire.TurnReply{State: "approved", Mode: "review", ChangeSet: changeSetFixture(a, "discarded", "applied", "pending", "pending")}
 	a.Update(turnMsg{gen: a.gen, id: "t1", turn: reply})
-	if v := a.View(); !strings.Contains(v, "state: discarded · 1 of 3 paths applied") || !strings.Contains(v, "b.txt (create): not applied") {
+	if v := a.View(); !strings.Contains(v, "discarded · 3 paths · 1 of 3 applied") || !strings.Contains(v, "b.txt (create): not applied") {
 		t.Errorf("the tab did not show the discard:\n%s", v)
 	}
 }
 
+// The tab exists whenever a turn of the scope has a change set, whichever turn
+// is on screen (addendum 3, section 1, "The tab exists").
 func TestChangesTabLeavesWhenTheTurnOnScreenHasNone(t *testing.T) {
 	asciiProfile(t)
 	a := chatApp(t)
@@ -275,12 +299,11 @@ func TestChangesTabLeavesWhenTheTurnOnScreenHasNone(t *testing.T) {
 	withChangeSet(a, "t1", changeSetFixture(a, "appliable", "pending", "pending", "pending"))
 	goTab(t, a, tabChanges)
 
-	// A newer turn without one takes the screen.
-	addTurn(a, "t2", 2, "approved", "q2", "answer2")
-	a.state.CurrentTurn = "t2"
+	// No turn of the scope has a change set any more.
+	withChangeSet(a, "t1", nil)
 	a.Update(tickMsg{})
 	if a.tab != tabChat {
-		t.Fatalf("tab = %d after the change set went away, want chat", a.tab)
+		t.Fatalf("tab = %d after the last change set went away, want chat", a.tab)
 	}
 	v := a.View()
 	if !strings.Contains(strings.Split(v, "\n")[0], "[chat]") || strings.Contains(v, "changes") {
@@ -289,6 +312,26 @@ func TestChangesTabLeavesWhenTheTurnOnScreenHasNone(t *testing.T) {
 	a.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	if a.tab != tabParticipants {
 		t.Errorf("shift+tab from chat = %d, want participants", a.tab)
+	}
+}
+
+func TestChangesTabStaysWhenTheTurnOnScreenHasNone(t *testing.T) {
+	asciiProfile(t)
+	a := chatApp(t)
+	addTurn(a, "t1", 1, "approved", "q", "answer")
+	withChangeSet(a, "t1", changeSetFixture(a, "appliable", "pending", "pending", "pending"))
+	goTab(t, a, tabChanges)
+
+	// A newer turn without one takes the screen.
+	addTurn(a, "t2", 2, "approved", "q2", "answer2")
+	a.state.Scope.add("t2")
+	a.state.CurrentTurn = "t2"
+	a.Update(tickMsg{})
+	if a.tab != tabChanges {
+		t.Fatalf("tab = %d with another turn on screen, want changes", a.tab)
+	}
+	if v := a.View(); !strings.Contains(strings.Split(v, "\n")[0], "[changes]") || !strings.Contains(v, "turn t1 · appliable") {
+		t.Errorf("the entry of the earlier turn is gone:\n%s", v)
 	}
 }
 
@@ -307,11 +350,11 @@ func TestChangesTabScrollsLongContent(t *testing.T) {
 	if !strings.Contains(v, "c.txt (modify)") || !strings.Contains(v, "100%") {
 		t.Errorf("end did not reach the last path:\n%s", v)
 	}
-	if strings.Contains(v, "changes of turn") {
+	if strings.Contains(v, "turn t1 · appliable") {
 		t.Errorf("the head is still shown after end:\n%s", v)
 	}
 	a.Update(tea.KeyMsg{Type: tea.KeyHome})
-	if v := a.View(); !strings.Contains(v, "changes of turn t1") {
+	if v := a.View(); !strings.Contains(v, "turn t1 · appliable") {
 		t.Errorf("home did not return to the head:\n%s", v)
 	}
 }

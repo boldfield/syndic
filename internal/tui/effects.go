@@ -403,24 +403,6 @@ func effectBlockLines(s State, e wire.EffectResult, in changesInput, withOutcome
 	return lines
 }
 
-// effectsSectionLines is the effect set as the changes tab shows it: the
-// set's state, then each effect with its server, URL or command, arguments,
-// state and result.
-func effectsSectionLines(s State, ti TurnInfo, in changesInput) []string {
-	if len(ti.Effects) == 0 {
-		return nil
-	}
-	lines := []string{"", safeLine("effects: " + ti.EffectsState)}
-	if note := effectsNotApprovedLine(ti); note != "" && ti.State == "overridden" {
-		lines = append(lines, safeLine(note))
-	}
-	for i, e := range ti.Effects {
-		lines = append(lines, "", safeLine(effectLabel(i)+" "+e.Server+"."+e.Tool+": "+e.State))
-		lines = append(lines, effectBlockLines(s, e, in, true)...)
-	}
-	return lines
-}
-
 // effectsFormLines are the effects the apply form shows before the choice is
 // made: each one's server with its URL or command, the tool and the arguments
 // in full. A stopped set also shows the effect it stopped on, with its state.

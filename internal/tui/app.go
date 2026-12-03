@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,6 +107,8 @@ type App struct {
 	pScroll     int                       // first line shown while pScrolled
 	cScroll     int                       // first line of the changes tab shown
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
+	expanded    map[string]bool           // change sets whose entry is expanded, for the life of the process
+	changesSel  string                    // the turn of the entry the user chose; "" until one is
 	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
 	recSync     map[string]recordSync     // the record reads of each turn: only the one begun last counts
 	readSeq     int                       // the sequence of the last record read begun
@@ -1785,11 +1788,41 @@ func (a *App) changesTurn() string { return answerTurn(a.state) }
 // changes tab is about.
 func (a *App) commandTurn() string { return a.changesTurn() }
 
-// changesAvailable reports whether the turn on screen has a change set or an
-// effect set.
+// changesAvailable reports whether a turn of the scope has a change set in a
+// merged record, whichever turn is on screen.
 func (a *App) changesAvailable() bool {
-	ti := a.state.Turns[a.changesTurn()]
-	return ti.ChangeSet != nil || len(ti.Effects) > 0
+	return len(a.changeEntries()) > 0
+}
+
+// changeEntries are the turns of the scope that have a change set, newest first.
+func (a *App) changeEntries() []string {
+	if a.state.Scope == nil {
+		return nil
+	}
+	return entryTurns(a.state, a.state.Scope.Order)
+}
+
+// selectedEntry is the turn whose entry is selected: the newest, until a
+// choice is made.
+func (a *App) selectedEntry() string {
+	entries := a.changeEntries()
+	if len(entries) == 0 {
+		return ""
+	}
+	if slices.Contains(entries, a.changesSel) {
+		return a.changesSel
+	}
+	return entries[0]
+}
+
+// toggleExpanded expands the change set's entry, or collapses it, and returns
+// the fetches an expanded entry waits on.
+func (a *App) toggleExpanded(changeSet string) tea.Cmd {
+	if a.expanded == nil {
+		a.expanded = map[string]bool{}
+	}
+	a.expanded[changeSet] = !a.expanded[changeSet]
+	return a.fetchEvidenceContent()
 }
 
 // clampTab returns to the chat when the active tab is gone: the turn on
@@ -1800,25 +1833,50 @@ func (a *App) clampTab() {
 	}
 }
 
-// changesIn gathers what the changes tab needs.
-func (a *App) changesIn() changesInput {
-	turn := a.changesTurn()
-	return changesInput{content: a.content, check: a.baseChecks[turn], width: a.width, colour: !a.plainMode(), unsettled: a.changeSetWord(turn)}
+// changesRows are the rows of the changes tab, unclipped.
+func (a *App) changesRows() []string {
+	var scope []string
+	if a.state.Scope != nil {
+		scope = a.state.Scope.Order
+	}
+	return changesRows(a.state, changesList{
+		turns: scope, content: a.content, checks: a.baseChecks, width: a.width, colour: !a.plainMode(),
+		selected: a.selectedEntry(), unsettled: a.changeSetWord,
+		expanded: func(changeSet string) bool { return a.expanded[changeSet] },
+	})
 }
 
 // scrollChanges moves the changes tab by n lines, within its content.
 func (a *App) scrollChanges(n int) {
-	total := len(changesLines(a.state, a.changesTurn(), a.changesIn()))
+	total := len(a.changesRows())
 	a.cScroll = min(max(a.cScroll+n, 0), max(total-a.bodyHeight(), 0))
 }
 
-// fetchEvidenceContent starts the fetches the tool progress and the changes tab wait on.
+// fetchEvidenceContent starts the fetches the tool progress and the changes
+// tab wait on: every entry's input, the contents of each expanded entry's
+// change set and of the one the apply form is open on.
 func (a *App) fetchEvidenceContent() tea.Cmd {
+	return tea.Batch(fetchRefs(a.ctx, a.cl, a.content, a.evidenceRefs())...)
+}
+
+// evidenceRefs are the refs fetchEvidenceContent asks for.
+func (a *App) evidenceRefs() []string {
 	turn := a.changesTurn()
 	refs := toolArgRefs(a.state, turn)
-	refs = append(refs, changesRefs(a.state.Turns[turn].ChangeSet)...)
 	refs = append(refs, effectRefs(a.state.Turns[turn])...)
-	return tea.Batch(fetchRefs(a.ctx, a.cl, a.content, refs)...)
+	for _, id := range a.changeEntries() {
+		ti := a.state.Turns[id]
+		if ti.InputRef != "" {
+			refs = append(refs, ti.InputRef)
+		}
+		if a.expanded[ti.ChangeSet.ID] {
+			refs = append(refs, changesRefs(ti.ChangeSet)...)
+		}
+	}
+	if f := a.applyForm; f != nil {
+		refs = append(refs, changesRefs(a.state.Turns[f.turn].ChangeSet)...)
+	}
+	return refs
 }
 
 // checkBase starts a base check of the turn's change set, unless one runs.
@@ -1896,7 +1954,7 @@ func (a *App) View() string {
 			tInfo = fmt.Sprintf("↓ %d new lines · %s", count, tInfo)
 		}
 	case tabChanges:
-		full := changesLines(a.state, a.changesTurn(), a.changesIn())
+		full := a.changesRows()
 		first := min(a.cScroll, max(len(full)-bodyHeight, 0))
 		tabView = strings.Join(full[first:], "\n")
 		tInfo = fmt.Sprintf("%d%%", scrollPercent(len(full), bodyHeight, first))

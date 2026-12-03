@@ -157,7 +157,7 @@ func splitSend(t *testing.T, cmd tea.Cmd, a *App) (tea.Cmd, int) {
 func wantView(t *testing.T, a *App, want ...string) {
 	t.Helper()
 	// Rows wrap by character, so a narrow terminal may break a word: compare without spaces.
-	v := strings.Join(strings.Fields(plainView(t, a)), "")
+	v := strings.Join(strings.Fields(strings.ReplaceAll(plainView(t, a), "↳", "")), "")
 	for _, w := range want {
 		if !strings.Contains(v, strings.Join(strings.Fields(w), "")) {
 			t.Fatalf("view lacks %q:\n%s", w, v)
@@ -178,7 +178,7 @@ func plainView(t *testing.T, a *App) string {
 
 func wantNotView(t *testing.T, a *App, bad string) {
 	t.Helper()
-	if v := strings.Join(strings.Fields(plainView(t, a)), ""); strings.Contains(v, strings.Join(strings.Fields(bad), "")) {
+	if v := strings.Join(strings.Fields(strings.ReplaceAll(plainView(t, a), "↳", "")), ""); strings.Contains(v, strings.Join(strings.Fields(bad), "")) {
 		t.Fatalf("view holds %q:\n%s", bad, v)
 	}
 }
@@ -188,18 +188,18 @@ func TestApplyThenRefreshingThenApplied(t *testing.T) {
 		e := &applyEngine{state: "applied"}
 		a := syncRig(t, e, sz.w, sz.h)
 		send, seq := sendApplyNow(t, a)
-		wantView(t, a, "state: refreshing…")
-		wantNotView(t, a, "paths applied")
+		wantView(t, a, "refreshing…")
+		wantNotView(t, a, "of 3 applied")
 		// The read begun with the command lands before its reply: still unsettled.
 		landRead(a, "t1", seq, recordOf(a, "appliable"))
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		done := send()
 		a.Update(done)
 		wantView(t, a, "applied change set cs1 of turn t1: applied")
 		a.panel, a.refusal = nil, ""
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		landRead(a, "t1", a.readSeq, recordOf(a, "applied"))
-		wantView(t, a, "state: applied · 3 of 3 paths applied")
+		wantView(t, a, "applied · 3 paths · 3 of 3 applied")
 
 		// A discard now sends nothing, and says why.
 		if send, _ := sendDiscardNow(t, a); send != nil {
@@ -225,9 +225,9 @@ func TestAnotherClientsApplyReadsAppliedAfterItsEvent(t *testing.T) {
 	for _, sz := range syncSizes {
 		a := syncRig(t, &applyEngine{}, sz.w, sz.h)
 		csEvent(a, "t1")
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		landRead(a, "t1", a.readSeq, recordOf(a, "applied"))
-		wantView(t, a, "state: applied · 3 of 3 paths applied")
+		wantView(t, a, "applied · 3 paths · 3 of 3 applied")
 	}
 }
 
@@ -241,11 +241,11 @@ func TestRefusedDiscardSettlesAndNamesTheState(t *testing.T) {
 		detail := "state"
 		a.Update(applyDoneMsg{gen: a.gen, turn: "t1", changeSet: "cs1", discard: true,
 			err: &wire.Error{Code: wire.ErrorCodeNotAppliable, Detail: &detail}})
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		landRead(a, "t1", a.readSeq, recordOf(a, "applied"))
 		wantView(t, a, "change set cs1 is applied; nothing to discard")
 		a.panel, a.refusal = nil, ""
-		wantView(t, a, "state: applied")
+		wantView(t, a, "· applied ·")
 	}
 }
 
@@ -284,7 +284,7 @@ func TestAReadBegunBeforeAnApplyDoesNotBringBackAppliable(t *testing.T) {
 		landRead(a, "t1", replySeq, recordOf(a, "applied"))
 		landRead(a, "t1", early, recordOf(a, "appliable"))
 		landRead(a, "t1", sendSeq, recordOf(a, "appliable"))
-		wantView(t, a, "state: applied · 3 of 3 paths applied")
+		wantView(t, a, "applied · 3 paths · 3 of 3 applied")
 		wantNotView(t, a, "appliable")
 	}
 }
@@ -298,7 +298,7 @@ func TestTwoReadsAfterOneEventLeaveTheLastBegun(t *testing.T) {
 		second := a.readSeq
 		landRead(a, "t1", second, recordOf(a, "applied"))
 		landRead(a, "t1", first, recordOf(a, "appliable"))
-		wantView(t, a, "state: applied · 3 of 3 paths applied")
+		wantView(t, a, "applied · 3 paths · 3 of 3 applied")
 	}
 }
 
@@ -310,7 +310,7 @@ func TestAnOlderFailureLeavesTheEntrySettled(t *testing.T) {
 		csEvent(a, "t1")
 		landRead(a, "t1", a.readSeq, recordOf(a, "applied"))
 		failRead(a, "t1", first)
-		wantView(t, a, "state: applied · 3 of 3 paths applied")
+		wantView(t, a, "applied · 3 paths · 3 of 3 applied")
 		wantNotView(t, a, "state unknown")
 	}
 }
@@ -321,7 +321,7 @@ func TestAReadFinishedBeforeItsCommandLeavesTheEntryRefreshing(t *testing.T) {
 		send, seq := sendDiscardNow(t, a)
 		landRead(a, "t1", seq, recordOf(a, "appliable"))
 		a.panel, a.refusal = nil, ""
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		// A second command sends nothing.
 		if again, _ := sendDiscardNow(t, a); again != nil {
 			t.Fatal("a second /discard sent while the first is outstanding")
@@ -329,9 +329,9 @@ func TestAReadFinishedBeforeItsCommandLeavesTheEntryRefreshing(t *testing.T) {
 		wantView(t, a, "change set cs1 is being refreshed; nothing sent")
 		a.Update(send())
 		a.panel, a.refusal = nil, ""
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		landRead(a, "t1", a.readSeq, recordOf(a, "discarded"))
-		wantView(t, a, "state: discarded")
+		wantView(t, a, "· discarded ·")
 	}
 }
 
@@ -341,7 +341,7 @@ func TestAFailedReadShowsStateUnknownAndNamingItReadsAgain(t *testing.T) {
 		csEvent(a, "t1")
 		failRead(a, "t1", a.readSeq)
 		a.panel, a.refusal = nil, ""
-		wantView(t, a, "state: state unknown")
+		wantView(t, a, "state unknown")
 		before := a.readSeq
 		if send, _ := sendDiscardNow(t, a); send != nil {
 			t.Fatal("a command was sent on a change set whose state is unknown")
@@ -351,9 +351,9 @@ func TestAFailedReadShowsStateUnknownAndNamingItReadsAgain(t *testing.T) {
 			t.Fatalf("naming the entry began no read: %d, %d", before, a.readSeq)
 		}
 		a.panel, a.refusal = nil, ""
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		landRead(a, "t1", a.readSeq, recordOf(a, "appliable"))
-		wantView(t, a, "state: appliable")
+		wantView(t, a, "· appliable ·")
 	}
 }
 
@@ -444,10 +444,10 @@ func TestSwitchAwayApplyElsewhereSwitchBack(t *testing.T) {
 		open("convB", "t1")
 		a.tab = tabChanges
 		a.panel, a.refusal = nil, ""
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		landRead(a, "t1", a.readSeq, recordOf(a, "applied"))
 		landRead(a, "t1", early, recordOf(a, "appliable"))
-		wantView(t, a, "state: applied · 3 of 3 paths applied")
+		wantView(t, a, "applied · 3 paths · 3 of 3 applied")
 	}
 }
 
@@ -462,10 +462,10 @@ func TestAnEventWithNoFindableTurnReadsTheWholeScope(t *testing.T) {
 				t.Fatalf("turn %s is not being read", id)
 			}
 		}
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		// The turn on screen is attributed nothing: its own read settles it alone.
 		landRead(a, "t1", a.recSync["t1"].began, recordOf(a, "appliable"))
-		wantView(t, a, "state: appliable")
+		wantView(t, a, "· appliable ·")
 		if a.recSync["t0"].status != readPending {
 			t.Fatal("another turn's read was settled by the turn on screen's")
 		}
@@ -490,16 +490,16 @@ func TestAFailedReadIsReadAgainWhenTheChangesTabIsSelected(t *testing.T) {
 		a := syncRig(t, &applyEngine{}, sz.w, sz.h)
 		csEvent(a, "t1")
 		failRead(a, "t1", a.readSeq)
-		wantView(t, a, "state: state unknown")
+		wantView(t, a, "state unknown")
 		goTab(t, a, tabChat)
 		before := a.readSeq
 		goTab(t, a, tabChanges)
 		if a.readSeq != before+1 {
 			t.Fatalf("selecting the changes tab began no read: %d, %d", before, a.readSeq)
 		}
-		wantView(t, a, "state: refreshing…")
+		wantView(t, a, "refreshing…")
 		landRead(a, "t1", a.readSeq, recordOf(a, "appliable"))
-		wantView(t, a, "state: appliable")
+		wantView(t, a, "· appliable ·")
 	}
 }
 
@@ -509,7 +509,7 @@ func TestTheApplyFormStaysOpenWhenAnotherTurnBecomesCurrent(t *testing.T) {
 		a := syncRig(t, e, sz.w, sz.h)
 		openApply(t, a)
 		landRead(a, "t1", a.readSeq, recordOf(a, "appliable"))
-		a.Update(eventMsg{gen: a.gen, frame: chatFrame(t, 1, wire.EventKindTurnSubmitted, wire.EvTurnSubmitted{TurnID: "t2", SubmissionID: "s2", Preset: "review"})})
+		a.Update(eventMsg{gen: a.gen, frame: chatFrame(t, 1, wire.EventKindTurnSubmitted, wire.EvTurnSubmitted{TurnID: "t2", SubmissionID: "s2", ConversationID: "conv1", Preset: "review"})})
 		if a.state.CurrentTurn != "t2" {
 			t.Fatalf("the turn on screen is %q, want t2", a.state.CurrentTurn)
 		}
@@ -537,7 +537,9 @@ func TestReconnectingReadsAnOpenTurnWhoseReadWasPending(t *testing.T) {
 		a.state.Scope, a.openTurns = nil, nil
 		csEvent(a, "t1")
 		old := a.readSeq
-		wantView(t, a, "state: refreshing…")
+		if a.changeSetWord("t1") != stateRefreshing {
+			t.Fatal("the change set is not unsettled after its event")
+		}
 		_, cmd := a.Update(connectedMsg{gen: a.gen, cl: a.cl, status: wire.StatusReply{TurnsOpen: []string{"t1"}}})
 		if r := a.recSync["t1"]; r.began <= old || r.status != readPending {
 			t.Fatalf("reconnecting began no read of the open turn: %+v after %d", r, old)
@@ -546,6 +548,8 @@ func TestReconnectingReadsAnOpenTurnWhoseReadWasPending(t *testing.T) {
 			t.Fatal("the read of the open turn was not returned")
 		}
 		landRead(a, "t1", a.recSync["t1"].began, recordOf(a, "appliable"))
-		wantView(t, a, "state: appliable")
+		if !a.settled("t1") {
+			t.Fatal("the change set did not settle when the read landed")
+		}
 	}
 }

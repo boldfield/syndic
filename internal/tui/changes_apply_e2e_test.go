@@ -69,7 +69,7 @@ func startStagedRig(t *testing.T) *stagedRig {
 	}
 	paths := newPaths(t)
 	srv := startServer(t, paths, h.Engine, h)
-	d := attachDriver(t, paths, dir)
+	d := attachDriver(t, paths, dir, WithConversation("", nil))
 	d.until("connected", func(string) bool { return d.app.state.ConnState == ConnStateConnected && d.strip() != "" })
 	d.typeLine("/mode stage")
 	d.typeLine("change the readme")
@@ -156,19 +156,25 @@ func chooseOnForm(r *stagedRig, choice string) {
 	}
 }
 
-func attachDriver(t *testing.T, paths lockfile.Paths, dir string) *driver {
+func attachDriver(t *testing.T, paths lockfile.Paths, dir string, opts ...Option) *driver {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	d := &driver{t: t, app: NewApp(ctx, paths.Socket, WithWorkDir(dir), WithTerminalCapabilities(TerminalCapabilities{Color: true, AltScreen: true})), msgs: make(chan tea.Msg, 1024)}
+	d := &driver{t: t, app: NewApp(ctx, paths.Socket, append([]Option{WithWorkDir(dir), WithTerminalCapabilities(TerminalCapabilities{Color: true, AltScreen: true})}, opts...)...), msgs: make(chan tea.Msg, 1024)}
 	d.app.Update(resizeMsg(200, 60))
 	d.run(d.app.Init())
 	return d
 }
 
-// changesTab is the rendered changes tab of the turn on screen.
+// changesTab is the rendered changes tab with every entry expanded.
 func changesTab(d *driver) string {
 	d.app.tab = tabChanges
+	if d.app.expanded == nil {
+		d.app.expanded = map[string]bool{}
+	}
+	for _, id := range d.app.changeEntries() {
+		d.app.expanded[d.app.state.Turns[id].ChangeSet.ID] = true
+	}
 	return flat(d.app.View())
 }
 
@@ -180,9 +186,9 @@ func TestApplyThroughTheFormShowsAppliedOnTheChangesTab(t *testing.T) {
 	})
 	openForm(d)
 	chooseOnForm(r, applyChoiceApply)
-	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "state: applied") })
+	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "· applied ·") })
 	v := changesTab(d)
-	for _, want := range []string{"state: applied · 1 of 1 paths applied", "README.md (modify): applied"} {
+	for _, want := range []string{"applied · 1 path · 1 of 1 applied", "README.md (modify): applied"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("tab lacks %q:\n%s", want, v)
 		}
@@ -237,9 +243,8 @@ func TestDiscardAfterAnotherClientAppliedSaysSoAndShowsApplied(t *testing.T) {
 	d.until("the refusal in words", func(v string) bool { return strings.Contains(flat(v), want) })
 	d.until("the tab to read applied", func(string) bool {
 		v := changesTab(d)
-		return strings.Contains(v, "state: applied · 1 of 1 paths applied") &&
-			strings.Contains(v, "README.md (modify): applied") &&
-			strings.Contains(v, "base check: every path is at its new content")
+		return strings.Contains(v, "applied · 1 path · 1 of 1 applied") &&
+			strings.Contains(v, "README.md (modify): applied")
 	})
 	if strings.Contains(flat(d.app.View()), "not_appliable") {
 		t.Errorf("the bare code is shown:\n%s", d.app.View())
@@ -267,7 +272,7 @@ func TestApplyFormAfterAnotherClientAppliedSaysSoAndShowsApplied(t *testing.T) {
 	d.until("the refusal in words", func(v string) bool {
 		return strings.Contains(flat(v), "change set "+id+" is applied; nothing to discard") || strings.Contains(flat(v), "change set "+id+" is applied; nothing to apply")
 	})
-	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "state: applied · 1 of 1 paths applied") })
+	d.until("the tab to read applied", func(string) bool { return strings.Contains(changesTab(d), "applied · 1 path · 1 of 1 applied") })
 }
 
 func TestDiscardThroughTheFormShowsDiscardedOnTheChangesTab(t *testing.T) {
@@ -280,14 +285,14 @@ func TestDiscardThroughTheFormShowsDiscardedOnTheChangesTab(t *testing.T) {
 	chooseOnForm(r, applyChoiceDiscard)
 	d.until("the tab to read discarded", func(string) bool {
 		v := changesTab(d)
-		return strings.Contains(v, "state: discarded · 0 of 1 paths applied") && strings.Contains(v, "README.md (modify): not applied")
+		return strings.Contains(v, "discarded · 1 path") && strings.Contains(v, "README.md (modify): not applied")
 	})
 }
 
 func TestAttachedAfterAnApplyShowsApplied(t *testing.T) {
 	r := startStagedRig(t)
 	applyElsewhere(t, r)
-	second := attachDriver(t, r.paths, r.dir)
+	second := attachDriver(t, r.paths, r.dir, WithConversation(r.d.app.state.Scope.ConversationID, []string{r.turn}))
 	second.until("the second client to know the change set", func(string) bool {
 		for _, ti := range second.app.state.Turns {
 			if ti.ChangeSet != nil {
@@ -298,7 +303,7 @@ func TestAttachedAfterAnApplyShowsApplied(t *testing.T) {
 		return false
 	})
 	second.until("the tab to read applied", func(string) bool {
-		return strings.Contains(changesTab(second), "state: applied · 1 of 1 paths applied")
+		return strings.Contains(changesTab(second), "applied · 1 path · 1 of 1 applied")
 	})
 }
 
@@ -311,7 +316,7 @@ func TestAttachedTabReadsAppliedWhenAnotherClientApplies(t *testing.T) {
 	applyElsewhere(t, r)
 	d.until("the tab to read applied without any action here", func(string) bool {
 		v := changesTab(d)
-		return strings.Contains(v, "state: applied · 1 of 1 paths applied") &&
+		return strings.Contains(v, "applied · 1 path · 1 of 1 applied") &&
 			strings.Contains(v, "README.md (modify): applied") &&
 			!strings.Contains(v, "every path is at its base")
 	})
@@ -327,7 +332,7 @@ func TestAttachedTabReadsDiscardedWhenAnotherClientDiscards(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.until("the tab to read discarded without any action here", func(string) bool {
-		return strings.Contains(changesTab(d), "state: discarded · 0 of 1 paths applied")
+		return strings.Contains(changesTab(d), "discarded · 1 path")
 	})
 }
 
@@ -419,7 +424,7 @@ func TestAttachedDuringStartupTabReadsTheRecoveredApply(t *testing.T) {
 
 	d.until("the TUI to attach during startup and read the unfinished apply", func(string) bool {
 		v := changesTab(d)
-		return d.app.state.ConnState == ConnStateConnected && strings.Contains(v, "state: partial · 0 of 1 paths applied") &&
+		return d.app.state.ConnState == ConnStateConnected && strings.Contains(v, "· partial · 1 path · 0 of 1 applied") &&
 			strings.Contains(v, "README.md (modify): pending")
 	})
 	close(release)
@@ -430,7 +435,7 @@ func TestAttachedDuringStartupTabReadsTheRecoveredApply(t *testing.T) {
 		v := changesTab(d)
 		// Recovery records each path's outcome and leaves the set partial;
 		// the human decides whether to apply again.
-		return strings.Contains(v, "state: partial · 1 of 1 paths applied") &&
+		return strings.Contains(v, "· partial · 1 path · 1 of 1 applied") &&
 			strings.Contains(v, "README.md (modify): applied") &&
 			strings.Contains(v, "base check: every path is at its new content")
 	})

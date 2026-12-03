@@ -45,29 +45,20 @@ func openEffectApply(t *testing.T, a *App) {
 	}
 }
 
-func TestEffectOnlyTurnShowsChangesTabWithEffects(t *testing.T) {
+// Addendum 3 section 1: the changes tab exists only while a turn of the scope
+// has a change set, so a turn with effects alone has none; its effects are
+// shown by the apply form.
+func TestEffectOnlyTurnHasNoChangesTabAndFormShowsEffects(t *testing.T) {
 	a := effectRig(t, &applyEngine{}, "appliable")
-	if !strings.Contains(a.tabBar(), "changes") {
-		t.Fatalf("no changes tab for a turn with effects: %q", a.tabBar())
+	if strings.Contains(a.tabBar(), "changes") {
+		t.Fatalf("changes tab for a turn with effects only: %q", a.tabBar())
 	}
-	ti := a.state.Turns["t1"]
-	ti.State = "overridden"
-	ti.EffectsState = "stopped"
-	ti.Effects[0].State, ti.Effects[0].Result = "done", inline("created 12")
-	ti.Effects[1].State, ti.Effects[1].Result = "failed", inline("boom")
-	a.state.Turns["t1"] = ti
-	got := strings.Join(changesLines(a.state, "t1", a.changesIn()), "\n")
-	for _, want := range []string{
-		"effects: stopped", "staged effects were not approved", "e1 tracker.create_issue: done",
-		"https://tracker.example/mcp", `{"title":"x\x1b[31m"}`, "created 12",
-		"e2 tracker.close_issue: failed", "a reported failure does not show that nothing happened", "boom",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("changes tab lacks %q:\n%s", want, got)
+	openEffectApply(t, a)
+	v := a.View()
+	for _, want := range []string{"tracker", "create_issue", "close_issue"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("form lacks %q:\n%s", want, v)
 		}
-	}
-	if strings.Contains(got, "\x1b") {
-		t.Errorf("raw escape in the changes tab: %q", got)
 	}
 }
 
