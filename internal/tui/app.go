@@ -106,6 +106,8 @@ type App struct {
 	pScrolled   bool                      // the participants tab shows its full content from pScroll, not fitted around the selection
 	pScroll     int                       // first line shown while pScrolled
 	cScroll     int                       // first line of the changes tab shown
+	cChosen     string                    // the entry key the user chose, kept by change set; empty while the selection is by default
+	cSnap       *changesLayout            // the rows as the view last looked at them, to keep its place when they change
 	expanded    map[string]bool           // the changes tab's expanded entries, by change set, for the life of the process
 	baseChecks  map[string]*baseCheck     // the live base check of each turn's change set
 	baseSeq     map[string]int            // the newest base check started for each turn; an older one is dropped
@@ -621,6 +623,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	a.forgetStaleList()
 	a.forgetStaleFileList()
 	a.clampTab()
+	a.syncChangesView()
 	cmds := []tea.Cmd{cmd, a.syncTranscript(), a.syncDeliberation(), a.syncFileList()}
 	switch m := msg.(type) {
 	case tea.KeyMsg:
@@ -963,28 +966,8 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if a.tab == tabChanges {
-		page := max(a.bodyHeight()-1, 1)
-		switch msg.String() {
-		case "up":
-			a.scrollChanges(-1)
-			return a, nil
-		case "down":
-			a.scrollChanges(1)
-			return a, nil
-		case "pgup":
-			a.scrollChanges(-page)
-			return a, nil
-		case "pgdown":
-			a.scrollChanges(page)
-			return a, nil
-		case "home":
-			a.cScroll = 0
-			return a, nil
-		case "end":
-			a.scrollChanges(1 << 30)
-			return a, nil
-		}
+	if a.changesKey(msg.String()) {
+		return a, nil
 	}
 
 	if a.tab == tabParticipants {
@@ -1120,6 +1103,9 @@ func (a *App) enter() tea.Cmd {
 		return a.confirmEnter()
 	}
 	line := a.input.Value()
+	if line == "" && a.changesKeysActive() {
+		return a.toggleSelectedEntry()
+	}
 	if strings.TrimSpace(line) == "" {
 		return nil
 	}
@@ -1783,9 +1769,18 @@ func (a *App) tabCount() tab { return tab(len(a.tabNames())) }
 // changesTurn is the turn the changes tab is about: the one the other tabs show.
 func (a *App) changesTurn() string { return answerTurn(a.state) }
 
-// commandTurn is the turn /apply and /discard name: for now the one the
-// changes tab is about.
-func (a *App) commandTurn() string { return a.changesTurn() }
+// commandTurn is the turn /apply and /discard name: the selected entry's while
+// the changes tab is active, otherwise the one on screen. Naming the selected
+// entry makes the selection the user's own.
+func (a *App) commandTurn() string {
+	if a.tab == tabChanges {
+		if turn := a.selectedEntry(); turn != "" {
+			a.chooseSelected()
+			return turn
+		}
+	}
+	return a.changesTurn()
+}
 
 // changesAvailable reports whether the changes tab has an entry to list.
 func (a *App) changesAvailable() bool { return len(a.changeEntries()) > 0 }
@@ -1812,6 +1807,9 @@ func (a *App) changeEntries() []string {
 // selectedEntry is the turn of the entry the changes tab has selected: by
 // default the newest.
 func (a *App) selectedEntry() string {
+	if turn := a.chosenEntry(); turn != "" {
+		return turn
+	}
 	if entries := a.changeEntries(); len(entries) > 0 {
 		return entries[0]
 	}
@@ -1871,19 +1869,14 @@ func (a *App) changesIn(turn string) changesInput {
 }
 
 // changesRows is the changes tab's rows, unclipped.
-func (a *App) changesRows() []string {
-	selected := a.selectedEntry()
-	var entries []changeEntry
-	for _, turn := range a.changeEntries() {
-		entries = append(entries, changeEntry{turn: turn, selected: turn == selected, expanded: a.entryExpanded(turn), in: a.changesIn(turn)})
-	}
-	return changesListLines(a.state, entries)
-}
+func (a *App) changesRows() []string { return a.changesLayout().rows }
 
 // scrollChanges moves the changes tab by n lines, within its content.
 func (a *App) scrollChanges(n int) {
+	a.syncChangesView()
 	total := len(a.changesRows())
 	a.cScroll = min(max(a.cScroll+n, 0), max(total-a.bodyHeight(), 0))
+	a.resyncChangesView()
 }
 
 // fetchEvidenceContent starts the fetches the tool progress, the changes tab
@@ -1986,6 +1979,7 @@ func (a *App) View() string {
 			tInfo = fmt.Sprintf("↓ %d new lines · %s", count, tInfo)
 		}
 	case tabChanges:
+		a.syncChangesView()
 		full := a.changesRows()
 		first := min(a.cScroll, max(len(full)-bodyHeight, 0))
 		tabView = strings.Join(full[first:], "\n")

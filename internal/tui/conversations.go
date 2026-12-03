@@ -33,6 +33,7 @@ func (a *App) openConversation(id string, turnIDs []string) {
 	a.state.Scope = scope
 	a.state.ContextFrom = ""
 	a.chatFollow.End()
+	a.cChosen, a.cSnap, a.cScroll = "", nil, 0
 }
 
 // runningElsewhere names the open turn when it belongs to a conversation
