@@ -139,6 +139,7 @@ type options struct {
 	exec           engine.ExecOptions
 	mcp            engine.MCPOptions
 	prev           *Harness
+	adapters       func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)
 }
 
 // Option adjusts how New seeds and starts the harness.
@@ -182,6 +183,15 @@ func WithToolCalls(id string, v transport.Tri) Option {
 // capability.
 func WithModelToolCalls(endpoint, model string, v transport.Tri) Option {
 	return func(o *options) { o.modelToolCalls[[2]string{endpoint, model}] = v }
+}
+
+// WithAdapters gives the engine the adapters make returns, with their
+// version strings, in place of the scripted fakes, and seeds each probe record
+// with the version make returns for its endpoint. The engine asks make for
+// every participant and for every referee that executes on an endpoint with
+// none. The Adapters entries are still created and are never used.
+func WithAdapters(make func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)) Option {
+	return func(o *options) { o.adapters = make }
 }
 
 // ClockStart sets the fake clock's initial reading. A test that needs a
@@ -463,6 +473,9 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 		Exec:               o.exec,
 		MCP:                o.mcp,
 		NewAdapter: func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error) {
+			if o.adapters != nil {
+				return o.adapters(p, ep)
+			}
 			a, ok := hn.gated[p.ID]
 			if !ok {
 				return nil, "", errors.New("enginetest: no adapter for participant " + p.ID)
@@ -516,6 +529,14 @@ func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster,
 				profile = ep
 			}
 		}
+		version := AdapterVersion
+		if o.adapters != nil {
+			_, v, err := o.adapters(config.Participant{ID: p.id, Endpoint: p.endpoint, Model: p.model, Route: "api"}, profile)
+			if err != nil {
+				t.Fatalf("adapter version for %s: %v", p.endpoint, err)
+			}
+			version = v
+		}
 		export := evidence.Export{
 			Redacted:                 true,
 			RedactionRule:            "redaction/v1",
@@ -536,7 +557,7 @@ func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster,
 			SystemRoleHonored:        transport.TriUnknown,
 			EligibleRequiredReviewer: transport.TriUnknown,
 			ToolCalls:                transport.TriYes,
-			AdapterVersion:           AdapterVersion,
+			AdapterVersion:           version,
 			ObservedAt:               o.clockStart,
 		}
 		bound := DefaultContextBound
@@ -566,7 +587,7 @@ func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster,
 		if bytesPerToken > 0 {
 			calibration = transport.Calibration{Available: true, BytesPerToken: bytesPerToken}
 		}
-		pm, err := evidence.NewProbeManifest(export, profile, p.model, AdapterVersion, calibration)
+		pm, err := evidence.NewProbeManifest(export, profile, p.model, version, calibration)
 		if err != nil {
 			t.Fatalf("probe manifest for %s: %v", p.id, err)
 		}
