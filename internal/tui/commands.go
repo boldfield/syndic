@@ -101,6 +101,8 @@ var keyHelp = []string{
 	"Home, End (transcript)    go to the first or the last line",
 	"Enter                     submit the input, or run the command",
 	"Alt+Enter                 insert a newline; a multi-line paste is kept as typed",
+	"Ctrl+K, Ctrl+U, Ctrl+W    cut to line end, line start, word back",
+	"Ctrl+Y                    paste what was cut; cuts in a row add up",
 	"Ctrl+C                    clear the input; on an empty input, detach",
 	"Ctrl+D                    on an empty input, detach, exactly as /quit",
 	"Esc                       close this panel, a list or the drawer",
