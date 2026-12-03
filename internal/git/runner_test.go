@@ -388,3 +388,58 @@ func TestExecStarterSurfacesCancellation(t *testing.T) {
 		t.Error("a cancelled context was reported as an ordinary exit")
 	}
 }
+
+func TestRevisionIsNotAmbiguousWithAWorkTreeFile(t *testing.T) {
+	r, tree := realRunner(t)
+	f, err := os.OpenFile(filepath.Join(tree, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("[user]\n\tname = T\n\temail = t@example.com\n")
+	_ = f.Close()
+	run := func(c Command) Outcome {
+		t.Helper()
+		out, err := r.Run(context.Background(), c, 30*time.Second)
+		if err != nil || out.ExitCode != 0 {
+			t.Fatalf("%+v: %v %+v %s", c, err, out, out.Stderr)
+		}
+		return out
+	}
+	run(Command{Name: "commit", Flags: []string{"--allow-empty"}, Options: []Option{{Name: "--message", Value: "m"}}})
+	ref := strings.TrimSpace(string(run(Command{Name: "symbolic-ref", Operands: []string{"HEAD"}}).Stdout))
+	id := strings.TrimSpace(string(run(Command{Name: "for-each-ref", Options: []Option{{Name: "--format", Value: "%(objectname)"}}}).Stdout))
+	// A change set can write files named after the commit id and the ref.
+	if err := os.WriteFile(filepath.Join(tree, id), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tree, filepath.Dir(ref)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, ref), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, rev := range []string{id, ref} {
+		out := run(Command{Name: "log", Flags: []string{"--oneline"}, Revisions: []string{rev}})
+		if len(strings.Fields(string(out.Stdout))) == 0 {
+			t.Errorf("log %s printed nothing", rev)
+		}
+	}
+}
+
+func TestHashObjectWritesABlob(t *testing.T) {
+	r, _ := realRunner(t)
+	out, err := r.Run(context.Background(), Command{
+		Name: "hash-object", Flags: []string{"-w", "--stdin", "--no-filters"}, Stdin: []byte("hello\n"),
+	}, 30*time.Second)
+	if err != nil || out.ExitCode != 0 {
+		t.Fatalf("hash-object: %v %+v %s", err, out, out.Stderr)
+	}
+	id := strings.TrimSpace(string(out.Stdout))
+	chk, err := r.Run(context.Background(), Command{Name: "cat-file", Flags: []string{"-e"}, Revisions: []string{id}}, 30*time.Second)
+	if err != nil || chk.ExitCode != 0 {
+		t.Errorf("the blob %s was not written: %v %s", id, err, chk.Stderr)
+	}
+	if _, err := r.Run(context.Background(), Command{Name: "add", Flags: []string{"-w"}}, time.Second); err == nil {
+		t.Error("-w accepted for add")
+	}
+}

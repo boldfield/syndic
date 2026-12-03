@@ -142,6 +142,17 @@ var commands = map[string]bool{
 // input has no long form: NUL-terminated output (-z) and the cat-file modes (-p -t -s -e).
 var shortFlags = map[string]bool{"-z": true, "-p": true, "-t": true, "-s": true, "-e": true}
 
+// commandShortFlags are short options with no long form that only one command takes: hash-object
+// writes the blob with -w.
+var commandShortFlags = map[string]map[string]bool{"hash-object": {"-w": true}}
+
+// pathspecCommands take revisions and then paths, so a revision must be followed by the
+// end-of-options marker: without it git reads a revision that is also a work-tree file name as
+// ambiguous, and a change set can write such a file.
+var pathspecCommands = map[string]bool{
+	"log": true, "diff": true, "diff-tree": true, "show": true, "rev-list": true,
+}
+
 var (
 	objectIDPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 	refPattern      = regexp.MustCompile(`^refs/[A-Za-z0-9._/+@#%=,-]+$`)
@@ -173,7 +184,7 @@ func (c Command) args() ([]string, error) {
 	}
 	out := []string{c.Name}
 	for _, f := range c.Flags {
-		if !flagPattern.MatchString(f) && !shortFlags[f] {
+		if !flagPattern.MatchString(f) && !shortFlags[f] && !commandShortFlags[c.Name][f] {
 			return nil, fmt.Errorf("%w: flag %q", ErrArgument, f)
 		}
 		out = append(out, f)
@@ -196,7 +207,7 @@ func (c Command) args() ([]string, error) {
 		}
 		out = append(out, v)
 	}
-	if len(c.Operands) > 0 {
+	if len(c.Operands) > 0 || (len(c.Revisions) > 0 && pathspecCommands[c.Name]) {
 		out = append(out, "--")
 		out = append(out, c.Operands...)
 	}
