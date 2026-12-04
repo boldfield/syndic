@@ -259,7 +259,7 @@ func TestFoldAbsentClasses(t *testing.T) {
 	text.System("only")
 	msgs := []transport.Message{{Role: "user", Content: text.String()}}
 	got := Fold(config.DialectChatCompletionsV1, msgs, nil, &Ledger{Content: map[int][]Span{0: text.Spans()}})
-	want := []ClassTotal{{ClassSystemText, 4}}
+	want := []ClassTotal{{ClassSystemText, 4, 1}}
 	if !reflect.DeepEqual(got.Classes, want) || got.Attribution != "exact" {
 		t.Fatalf("%+v", got)
 	}
