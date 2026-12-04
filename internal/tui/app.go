@@ -2225,7 +2225,19 @@ func (a *App) View() string {
 		// The transcript and changes tabs show where their view stands at the tab bar's right.
 		tabBar = withScrollInfo(tabBar, w, tInfo)
 	}
-	output := []string{ansi.Truncate(tabBar, w, "")}
+	band := a.bandOn()
+	// paint draws a header or foot row on the chrome background when the band applies.
+	paint := func(row string) string {
+		if band {
+			return paintBand(row, w)
+		}
+		return row
+	}
+	if band && a.tab == tabChat && len(a.panel) == 0 && a.conv == nil && len(lines) > 0 {
+		// The chat's first row names the open conversation: a header row.
+		lines[0] = paintBand(lines[0], w)
+	}
+	output := []string{paint(ansi.Truncate(tabBar, w, ""))}
 	output = append(output, lines...)
 	output = append(output, banners...)
 
@@ -2245,17 +2257,24 @@ func (a *App) View() string {
 		listLines = a.fileListLines(hs.List)
 	}
 	for i := range hs.List {
-		output = append(output, padLine(listLines, i, w))
+		output = append(output, paint(padLine(listLines, i, w)))
 	}
 	for range hs.Attached {
-		output = append(output, a.attachedLine(w))
+		output = append(output, paint(a.attachedLine(w)))
 	}
 	for range hs.Help {
-		output = append(output, ansi.Truncate(a.shortHelpLine(), w, ""))
+		output = append(output, paint(ansi.Truncate(a.shortHelpLine(), w, "")))
 	}
 
+	if band {
+		rows := strings.Split(inputLines, "\n")
+		for i, row := range rows {
+			rows[i] = paintBand(row, w)
+		}
+		inputLines = strings.Join(rows, "\n")
+	}
 	output = append(output, inputLines)
-	output = append(output, a.statusLine(w))
+	output = append(output, paint(a.statusLine(w)))
 	return strings.Join(output, "\n")
 }
 
