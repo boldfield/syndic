@@ -59,6 +59,9 @@ func TestFixedTextsFitTheirBoundWithNineteenDigits(t *testing.T) {
 	if len(TooLargeText(n)) > MaxFixedTextBytes {
 		t.Fatalf("too_large text is %d bytes", len(TooLargeText(n)))
 	}
+	if len(StagingRefusalText(n, n)) > MaxFixedTextBytes {
+		t.Fatalf("staging refusal text is %d bytes", len(StagingRefusalText(n, n)))
+	}
 	for _, size := range []string{"%d bytes", "at least %d bytes", "more than %d bytes"} {
 		text := ContextLimitText(strings.Replace(size, "%d", "9223372036854775807", 1), n)
 		if len(text) > MaxFixedTextBytes {

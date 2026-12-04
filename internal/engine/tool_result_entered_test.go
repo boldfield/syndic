@@ -428,3 +428,41 @@ func TestMCPStagedEffectOverTheLimitStagesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A staged write, an edit and an unstage whose acknowledgement is over the
+// configured limit stage nothing: each result is the fixed too_large text and
+// records entered and the limit (v18 delta section 3, rule 3).
+func TestFileStagingOverTheConfiguredLimitStagesNothing(t *testing.T) {
+	roster := toolRoster("10") + "max_result_bytes = 16\n"
+	h := enginetest.New(t, roster, map[string][]fake.Step{
+		"author": {
+			toolStepWith(
+				call("w1", tools.NameWriteFile, `{"path":"b.txt","content":"new"}`),
+				call("e1", tools.NameEditFile, `{"path":"a.txt","old":"hello","new":"howdy"}`),
+				call("u1", tools.NameUnstage, `{"path":"a.txt"}`)),
+			enginetest.Reply(authorText),
+		},
+		"reviewer": {approveStep()},
+	})
+	reply, err := h.Engine.Submit(toolReq("s1", "readreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	calls := toolCalls(t, h, reply.TurnID)
+	wantCodes(t, calls, "too_large", "too_large", "too_large")
+	for _, c := range calls {
+		wantEntered(t, c, 16)
+		if got := mcpResultText(t, h, c); got != tools.TooLargeText(16) {
+			t.Errorf("result %q", got)
+		}
+	}
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		if _, err := tx.EffectSet(reply.TurnID); err == nil {
+			t.Error("an effect set exists; something was staged")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
