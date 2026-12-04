@@ -31,11 +31,13 @@ func crowdedChatApp(t *testing.T) *App {
 	a.updateInput(nil)
 	fitInput(&a.input, a.inputRows(), false)
 	a.want = regionWant{Drawer: true, Attached: true}
+	a.workDir = "/ws/alpha"
 	return a
 }
 
 func TestChromeFramePlainThreeTurnsGolden(t *testing.T) {
 	a := fallbackApp(t, 80, 24)
+	a.workDir = "/ws/alpha"
 	hs := a.layout()
 	if hs.Rules != 2 || hs.Body != allocate(layoutIn{Width: 80, Height: 24, BandOn: true}).Body-2 {
 		t.Fatalf("layout %+v does not draw both fallback rules", hs)
@@ -76,6 +78,7 @@ func TestChromeFrameCrowdedDrawsNeitherFallbackRuleGolden(t *testing.T) {
 func TestChromeFrameDumbGolden(t *testing.T) {
 	a := fallbackApp(t, 80, 24)
 	a.terminalCapabilities = TerminalCapabilities{Dumb: true}
+	a.workDir = "/ws/alpha"
 	v := a.View()
 	if strings.Contains(v, "\x1b") || strings.Contains(v, "─") {
 		t.Errorf("the frame under TERM=dumb holds an escape or a ─:\n%q", v)
