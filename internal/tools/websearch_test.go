@@ -699,7 +699,7 @@ func TestWebSearchToolsJournalsRefusalWithRule(t *testing.T) {
 		if q == "down" {
 			return nil, errors.New("connection reset")
 		}
-		return nil, refusal(RuleCanary, "URL carries bytes from a file read this turn")
+		return nil, refusal(RuleCanary, canaryReason)
 	}))
 	res, tc, err := f.run(ws, `{"query":"sk-live"}`, nil)
 	if err != nil || res.ErrorCode != ErrCodeRefused || !strings.Contains(string(res.Content), RuleCanary) {

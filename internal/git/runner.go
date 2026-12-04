@@ -120,6 +120,10 @@ type Command struct {
 	Operands []string
 	// Stdin is standard input.
 	Stdin []byte
+
+	// trailerConfig passes again, as explicit values, the captured values by which git finds a
+	// message's trailer block (trailerOverrides), for a process that asks git for one.
+	trailerConfig bool
 }
 
 // Option is a named option with a value.
@@ -155,12 +159,13 @@ func isRepositoryURL(v string) bool {
 }
 
 // shortFlags are the short options the engine writes itself, for the commands whose output or
-// input has no long form: NUL-terminated output (-z) and the cat-file modes (-p -t -s -e).
-var shortFlags = map[string]bool{"-z": true, "-p": true, "-t": true, "-s": true, "-e": true}
+// input has no long form: NUL-terminated output (-z), recursion into trees (-r) and the cat-file
+// modes (-p -t -s -e).
+var shortFlags = map[string]bool{"-z": true, "-p": true, "-t": true, "-s": true, "-e": true, "-r": true}
 
 // commandShortFlags are short options with no long form that only one command takes: hash-object
-// writes the blob with -w.
-var commandShortFlags = map[string]map[string]bool{"hash-object": {"-w": true}}
+// writes the blob with -w, and diff-tree lists a merge's change against each parent with -m.
+var commandShortFlags = map[string]map[string]bool{"hash-object": {"-w": true}, "diff-tree": {"-m": true}}
 
 // pathspecCommands take revisions and then paths, so a revision must be followed by the
 // end-of-options marker: without it git reads a revision that is also a work-tree file name as
@@ -316,10 +321,11 @@ func (r *Runner) HooksDir() string { return r.hooks }
 // environment is the whole environment of a process. Nothing is inherited: every variable by which
 // git or SSH selects a program, a configuration file, a repository, an index, an object store or
 // a trace output is absent, which is unset, or is set here.
-func (r *Runner) environment() []string { return r.environmentWith(nil) }
+func (r *Runner) environment() []string { return r.environmentWith(nil, false) }
 
-// environmentWith is environment with extra variables set over it.
-func (r *Runner) environmentWith(extra map[string]string) []string {
+// environmentWith is environment with extra variables set over it, and with the captured trailer
+// configuration when trailers is set.
+func (r *Runner) environmentWith(extra map[string]string, trailers bool) []string {
 	env := r.baseEnvironment()
 	r.mu.Lock()
 	if r.operationFile != "" {
@@ -332,6 +338,9 @@ func (r *Runner) environmentWith(extra map[string]string) []string {
 			// The repository's own core.attributesFile outranks the operation file, and a ~/ in
 			// it would expand against the runner's empty home; the resolved path outranks it.
 			overrides = append(overrides, [2]string{"core.attributesFile", c.attributesPath})
+		}
+		if trailers {
+			overrides = append(overrides, c.trailerOverrides()...)
 		}
 		setOverrides(env, overrides)
 	}
@@ -437,7 +446,7 @@ func (r *Runner) start(ctx context.Context, c Command, timeout time.Duration, ex
 	return r.starter.Start(ctx, Process{
 		Path:    r.binary,
 		Args:    append(global, args...),
-		Env:     r.environmentWith(extra),
+		Env:     r.environmentWith(extra, c.trailerConfig),
 		Dir:     r.workTree,
 		Stdin:   c.Stdin,
 		Timeout: timeout,
