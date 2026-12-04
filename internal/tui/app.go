@@ -55,6 +55,7 @@ type App struct {
 	killBuf       string        // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
 	killRun       bool          // the last key was a kill, so the next kill joins killBuf
 	killPrev      bool          // killRun as the current key found it
+	exitArmed     bool          // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
 	refusal       string        // the one-line message under the body: a refusal, or what a command did
 	panel         []string      // lines shown in place of the tab until dismissed: /help, /why, the release warning
 	panelRow      int           // first visible line of the panel; PgUp and PgDn move it
@@ -677,6 +678,14 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}()
 
+	if k, isKey := msg.(tea.KeyMsg); isKey && a.exitArmed {
+		// Armed comes first: before a form's own update sees the key.
+		if s := k.String(); s == "ctrl+c" || s == "ctrl+d" {
+			return a, a.quit()
+		}
+		a.exitArmed = false
+	}
+
 	if a.applyForm != nil && a.applyForm.huhForm != nil {
 		return a.updateApplyHuh(msg)
 	}
@@ -693,7 +702,8 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return a, a.reasonForm.reset()
 					}
 				} else {
-					return a, a.quit()
+					a.exitArmed = true
+					return a, nil
 				}
 			}
 			return a, a.reasonForm.Update(msg)
@@ -780,7 +790,20 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.syncDrawerWant()
 		return a, a.animateDrawer()
 	}
-	return a, a.updateInput(msg)
+	return a, a.disarmOnInputChange(func() tea.Cmd { return a.updateInput(msg) })
+}
+
+// disarmOnInputChange runs edit, which hands a message that is not a key to
+// the input, and disarms the exit in the same update if the input's text
+// changed: clipboard text that arrived after Ctrl+V. Tests drive it with their
+// own edit, as the text area's paste message cannot be built outside it.
+func (a *App) disarmOnInputChange(edit func() tea.Cmd) tea.Cmd {
+	before := a.input.Value()
+	cmd := edit()
+	if a.input.Value() != before {
+		a.exitArmed = false
+	}
+	return cmd
 }
 
 // chatKeptValidFor reports whether the kept rows can stand for the next layout of an
@@ -841,7 +864,7 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// Only the empty-input detach passes through; the input is
 			// not the drawer's to clear.
 			if a.input.Value() == "" {
-				return a, a.quit()
+				a.exitArmed = true
 			}
 			return a, nil
 		case "up":
@@ -1039,9 +1062,13 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return a, a.updateInput(msg)
 }
 
+// exitNotice is the line above the input while the exit is armed.
+const exitNotice = "Press Ctrl+C or Ctrl+D again to detach. The daemon keeps working."
+
 // detachKey handles Ctrl+C and Ctrl+D. Ctrl+C clears a non-empty input;
-// either detaches on an empty one, exactly as /quit. Neither cancels a turn:
-// detaching leaves the engine alone. ok is false when the key is the input's,
+// either arms the exit on an empty one; a second press, taken at the top of
+// update, detaches exactly as /quit. Neither cancels a turn: detaching leaves
+// the engine alone. ok is false when the key is the input's,
 // as Ctrl+D (delete forward) is on a non-empty line.
 func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 	if a.input.Value() != "" {
@@ -1051,7 +1078,8 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 		a.clearInput()
 		return nil, true
 	}
-	return a.quit(), true
+	a.exitArmed = true
+	return nil, true
 }
 
 // updateInput passes a message to the input. When its text shrinks back to
@@ -2210,7 +2238,11 @@ func (a *App) View() string {
 		// Render Huh form for colour mode
 		inputLines = a.reasonForm.view(w, hs.Input)
 	} else {
-		inputLines = renderInput(a.input, ToSafeText([]byte(a.refusal)), w, hs.Input)
+		notice := a.refusal
+		if a.exitArmed {
+			notice = exitNotice
+		}
+		inputLines = renderInput(a.input, ToSafeText([]byte(notice)), w, hs.Input)
 	}
 	inputLinesList := strings.Split(inputLines, "\n")
 	for i, line := range inputLinesList {

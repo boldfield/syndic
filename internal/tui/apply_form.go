@@ -94,6 +94,11 @@ func (a *App) applyFormKey(k string) tea.Cmd {
 	case "n", "N", "esc":
 		return a.applyChoice(applyChoiceNotNow)
 	case "ctrl+c", "ctrl+d":
+		if a.input.Value() == "" {
+			// The first press arms and leaves the prompt open.
+			a.exitArmed = true
+			return nil
+		}
 		a.closeApplyForm("")
 		cmd, _ := a.detachKey(k)
 		return cmd
@@ -119,6 +124,10 @@ func (a *App) updateApplyHuh(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc":
 			return a, a.applyChoice(applyChoiceNotNow)
 		case "ctrl+c", "ctrl+d":
+			if a.input.Value() == "" {
+				a.exitArmed = true
+				return a, nil
+			}
 			a.closeApplyForm("")
 			cmd, _ := a.detachKey(k)
 			return a, cmd
