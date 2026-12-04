@@ -160,8 +160,8 @@ func isRepositoryURL(v string) bool {
 var shortFlags = map[string]bool{"-z": true, "-p": true, "-t": true, "-s": true, "-e": true, "-r": true}
 
 // commandShortFlags are short options with no long form that only one command takes: hash-object
-// writes the blob with -w.
-var commandShortFlags = map[string]map[string]bool{"hash-object": {"-w": true}}
+// writes the blob with -w, and diff-tree lists a merge's combined change with -c.
+var commandShortFlags = map[string]map[string]bool{"hash-object": {"-w": true}, "diff-tree": {"-c": true}}
 
 // pathspecCommands take revisions and then paths, so a revision must be followed by the
 // end-of-options marker: without it git reads a revision that is also a work-tree file name as

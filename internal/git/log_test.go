@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -173,15 +174,18 @@ func TestLogAddressesOn(t *testing.T) {
 
 func TestRedactTrailerAddresses(t *testing.T) {
 	for name, tc := range map[string]struct{ in, want string }{
-		"no trailer block":                {"subject\n\nbody", "subject\n\nbody"},
-		"subject only":                    {"Signed-off-by: A <a@b.c>", "Signed-off-by: A <a@b.c>"},
-		"trailer":                         {"s\n\nSigned-off-by: A B <a@b.c>", "s\n\nSigned-off-by: A B"},
-		"address in an earlier paragraph": {"s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph", "s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph"},
-		"mixed last paragraph":            {"s\n\nprose <a@b.c>\nSigned-off-by: A <a@b.c>", "s\n\nprose <a@b.c>\nSigned-off-by: A <a@b.c>"},
-		"address not at the end":          {"s\n\nSigned-off-by: A <a@b.c> (note)", "s\n\nSigned-off-by: A <a@b.c> (note)"},
-		"no address":                      {"s\n\nSigned-off-by: A", "s\n\nSigned-off-by: A"},
-		"trailing newline":                {"s\n\nSigned-off-by: A <a@b.c>\n", "s\n\nSigned-off-by: A\n"},
-		"continuation line":               {"s\n\nFixes: x\n  more <a@b.c>\nCc: A <a@b.c>", "s\n\nFixes: x\n  more <a@b.c>\nCc: A"},
+		"no trailer block":                       {"subject\n\nbody", "subject\n\nbody"},
+		"subject only":                           {"Signed-off-by: A <a@b.c>", "Signed-off-by: A <a@b.c>"},
+		"trailer":                                {"s\n\nSigned-off-by: A B <a@b.c>", "s\n\nSigned-off-by: A B"},
+		"address in an earlier paragraph":        {"s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph", "s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph"},
+		"mixed last paragraph":                   {"s\n\nprose <a@b.c>\nCc: A <a@b.c>", "s\n\nprose <a@b.c>\nCc: A <a@b.c>"},
+		"address not at the end":                 {"s\n\nSigned-off-by: A <a@b.c> (note)", "s\n\nSigned-off-by: A <a@b.c> (note)"},
+		"no address":                             {"s\n\nSigned-off-by: A", "s\n\nSigned-off-by: A"},
+		"trailing newline":                       {"s\n\nSigned-off-by: A <a@b.c>\n", "s\n\nSigned-off-by: A\n"},
+		"cherry-picked line and sign-off":        {"s\n\n(cherry picked from commit 0123456789abcdef)\nSigned-off-by: A <a@x.com>", "s\n\n(cherry picked from commit 0123456789abcdef)\nSigned-off-by: A"},
+		"a quarter of the lines with a sign-off": {"s\n\nprose one\nprose two\nSigned-off-by: A <a@x.com>", "s\n\nprose one\nprose two\nSigned-off-by: A"},
+		"a quarter of the lines without a git-written trailer": {"s\n\nprose one\nprose two\nCc: A <a@x.com>", "s\n\nprose one\nprose two\nCc: A <a@x.com>"},
+		"continuation line": {"s\n\nFixes: x\n  more <a@b.c>\nCc: A <a@b.c>", "s\n\nFixes: x\n  more <a@b.c>\nCc: A"},
 	} {
 		if got := RedactTrailerAddresses(tc.in); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
@@ -292,5 +296,36 @@ func TestLogReplacementObjectsAreOff(t *testing.T) {
 	}
 	if got := res.Commits[1]; got.ID != c1 || got.Message != "real" {
 		t.Fatalf("a replacement changed the log: %+v", got)
+	}
+}
+
+func TestLogMergeThatChangedOnlyProtectedPathsIsDropped(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	base := commitAs(t, dir, "base", "T", "t@example.com", map[string]string{"d/a.txt": "1", "d/s.key": "0"})
+	rawGit(t, dir, "checkout", "-q", "-b", "side")
+	commitAs(t, dir, "side", "T", "t@example.com", map[string]string{"d/s.key": "side"})
+	rawGit(t, dir, "checkout", "-q", "main")
+	commitAs(t, dir, "main", "T", "t@example.com", map[string]string{"d/s.key": "main"})
+	cmd := exec.Command("git", "-c", "user.name=T", "-c", "user.email=t@example.com", "merge", "side")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	_ = cmd.Run()
+	if err := os.WriteFile(filepath.Join(dir, "d/s.key"), []byte("resolved"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rawGit(t, dir, "add", "d/s.key")
+	rawGit(t, dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "merge")
+	merge := rawGit(t, dir, "rev-parse", "HEAD")
+	adopt(t, r)
+	res, err := r.Log(context.Background(), merge, LogOptions{Path: "d", Protected: func(p string) bool { return strings.HasSuffix(p, ".key") }}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := logIDs(res), []string{base}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("log %v, want %v", got, want)
+	}
+	if res.OmittedPaths != 1 {
+		t.Fatalf("omitted %d paths, want 1", res.OmittedPaths)
 	}
 }

@@ -184,12 +184,12 @@ func parseLogRecords(stdout string) ([]LogCommit, error) {
 }
 
 // touchesUnprotected reports whether the commit changed a path under path that no protected
-// pattern matches, and records in omitted each protected path it changed. A commit that lists no
-// change, a merge, which git's path-limited log listed by history simplification, stays.
+// pattern matches, and records in omitted each protected path it changed. A merge is listed by its
+// combined change (-c); one that lists none stays, as git's path-limited log listed it.
 func (r *Runner) touchesUnprotected(ctx context.Context, id, path string, protected func(string) bool, omitted map[string]bool, timeout time.Duration) (bool, error) {
 	stdout, ok, stderr, err := r.out(ctx, Command{
 		Name:      "diff-tree",
-		Flags:     []string{"--no-commit-id", "--name-only", "--root", "--no-renames", "--relative", "-r", "-z"},
+		Flags:     []string{"--no-commit-id", "--name-only", "--root", "--no-renames", "--relative", "-c", "-r", "-z"},
 		Revisions: []string{id},
 		Operands:  []string{path},
 	}, timeout)
@@ -225,8 +225,8 @@ var (
 
 // RedactTrailerAddresses removes, from each line of the message's trailer block that has the form
 // `<token>: <name> <address>`, the address, and changes nothing else (v14 section 3,
-// "Addresses"). The trailer block is the last paragraph, when it is not the first and all of its
-// lines are trailers or continuations of one.
+// "Addresses"). The trailer block is the last paragraph, when it is not the first and git would
+// take it for one (isTrailerBlock).
 func RedactTrailerAddresses(message string) string {
 	lines := strings.Split(message, "\n")
 	end := len(lines)
@@ -240,17 +240,7 @@ func RedactTrailerAddresses(message string) string {
 	if start == 0 || start == end {
 		return message
 	}
-	trailers := 0
-	for i, l := range lines[start:end] {
-		switch {
-		case trailerLinePattern.MatchString(l):
-			trailers++
-		case i > 0 && (strings.HasPrefix(l, " ") || strings.HasPrefix(l, "\t")):
-		default:
-			return message
-		}
-	}
-	if trailers == 0 {
+	if !isTrailerBlock(lines[start:end]) {
 		return message
 	}
 	for i := start; i < end; i++ {
@@ -259,4 +249,34 @@ func RedactTrailerAddresses(message string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// isTrailerBlock reports whether the lines of a last paragraph are a trailer block by the rule of
+// git-interpret-trailers: every line is a trailer or a continuation of one, or the block holds a
+// line git itself writes (a "Signed-off-by:" trailer or a "(cherry picked from commit" line) and
+// at least a quarter of the lines are trailers.
+func isTrailerBlock(block []string) bool {
+	trailers, others, pending := 0, 0, 0
+	generated := false
+	for _, l := range block {
+		switch {
+		case strings.HasPrefix(l, "(cherry picked from commit "):
+			generated = true
+			trailers++
+			pending = 0
+		case trailerLinePattern.MatchString(l):
+			if strings.HasPrefix(l, "Signed-off-by: ") {
+				generated = true
+			}
+			trailers++
+			pending = 0
+		case strings.HasPrefix(l, " ") || strings.HasPrefix(l, "\t"):
+			pending++
+		default:
+			others += 1 + pending
+			pending = 0
+		}
+	}
+	others += pending
+	return (trailers > 0 && others == 0) || (generated && trailers*3 >= others)
 }

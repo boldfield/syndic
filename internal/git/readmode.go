@@ -98,7 +98,7 @@ var readShapes = []readShape{
 	},
 	{
 		name: "the paths a commit changed", command: "diff-tree",
-		flags:     []string{"--no-commit-id", "--name-only", "--root", "--no-renames", "--relative", "-r", "-z"},
+		flags:     []string{"--no-commit-id", "--name-only", "--root", "--no-renames", "--relative", "-c", "-r", "-z"},
 		required:  []string{"--no-commit-id", "--name-only", "--no-renames", "-r", "-z"},
 		revisions: 1,
 		operands:  func(o []string) bool { return len(o) <= 1 },
