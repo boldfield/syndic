@@ -72,7 +72,11 @@ func (p *runProgress) line(f wire.Frame) string {
 			return ""
 		}
 		a := p.attempts[ev.AttemptID]
-		return a.participant + " " + a.phase + " " + ev.Status
+		line := a.participant + " " + a.phase + " " + ev.Status
+		if ev.TransportStatus != "" && ev.TransportStatus != "ok" {
+			line += " " + ev.TransportStatus
+		}
+		return line
 	case wire.EventKindToolCallAccepted:
 		var ev struct {
 			CallID      string `json:"call_id"`
