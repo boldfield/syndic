@@ -130,6 +130,7 @@ func TestBashOutputBoundAllowanceTest(t *testing.T) {
 	if got := len(be.seen()); got != 0 {
 		t.Errorf("%d commands started", got)
 	}
+	wantNothingBuilt(t, r)
 
 	r, _ = outputBoundRun(t, first, []string{`{"command":"echo hi","max_output_bytes":2000}`}, quiet())
 	c = r.calls(t)[0]
@@ -155,6 +156,26 @@ func TestBashOutputBoundAllowanceTest(t *testing.T) {
 	recs = execRecords(t, r)
 	if len(recs) != 1 || *recs[0].MaxOutputBytesEffective != 100 {
 		t.Errorf("command records %+v, want one with 100", recs)
+	}
+}
+
+// wantNothingBuilt asserts that a turn's scratch was never built and no
+// referee was asked: the journal holds no observation and no decision.
+func wantNothingBuilt(t *testing.T, r stepRun) {
+	t.Helper()
+	err := r.h.Store.Tx(func(tx *journal.Tx) error {
+		obs, err := tx.Observations(r.turn)
+		if err != nil || len(obs) != 0 {
+			t.Errorf("observations %d, err %v: the scratch was built", len(obs), err)
+		}
+		ds, err := tx.RefereeDecisionsByTurn(r.turn)
+		if err != nil || len(ds) != 0 {
+			t.Errorf("referee decisions %d, err %v", len(ds), err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -190,6 +211,7 @@ func TestBashOutputBoundAllowanceTestWithoutArgument(t *testing.T) {
 	if es, err := os.ReadDir(be.area); err != nil || len(es) != 0 {
 		t.Errorf("engine temporary area holds %v after the refused call, err %v", es, err)
 	}
+	wantNothingBuilt(t, r)
 	if n := len(requestsOf(r.h, "author")); n != 2 {
 		t.Errorf("%d author requests, want the step and the answer, with no referee request", n)
 	}
