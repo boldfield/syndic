@@ -12,6 +12,7 @@ const (
 	tallDrawerAbove  = 30 // the drawer takes tallDrawerLines above this many rows
 	regionMinWidth   = 80 // the drawer and lists open from this size up
 	regionMinHeight  = 24
+	fallbackRules    = 2 // rule rows drawn in place of the band, when the body keeps minBodyLines
 	maxInputViewport = 6 // the input scrolls inside itself beyond this
 )
 
@@ -31,17 +32,20 @@ type layoutIn struct {
 	Banners       int // banners that apply, before folding
 	InputLines    int // screen lines the input's text takes
 	Want          regionWant
+	BandOn        bool // the chrome band applies, so no fallback rules are drawn
 }
 
 // heights is the number of lines each region gets, top to bottom: tab bar,
 // body, banners, drawer or list, attached, help, refusal and input, status.
+// Rules is 2 when the fallback rule rows are drawn (one under the header, one
+// above the foot), which the body has given up; otherwise 0.
 type heights struct {
-	TabBar, Body, Banners, Drawer, List, Attached, Help, Refusal, Input, Status int
+	TabBar, Body, Banners, Drawer, List, Attached, Help, Refusal, Input, Status, Rules int
 }
 
 // total is the sum of every region; it equals the terminal height.
 func (h heights) total() int {
-	return h.TabBar + h.Body + h.Banners + h.Drawer + h.List + h.Attached + h.Help + h.Refusal + h.Input + h.Status
+	return h.TabBar + h.Body + h.Banners + h.Drawer + h.List + h.Attached + h.Help + h.Refusal + h.Input + h.Status + h.Rules
 }
 
 // allocate gives each region a bounded viewport. The tab bar, refusal line and
@@ -83,6 +87,10 @@ func allocate(in layoutIn) heights {
 		h.Banners = min(h.Banners, 1)
 	}
 	h.Body = max(room(), 0)
+	if !in.BandOn && h.Body-fallbackRules >= minBodyLines {
+		h.Rules = fallbackRules
+		h.Body -= fallbackRules
+	}
 	return h
 }
 

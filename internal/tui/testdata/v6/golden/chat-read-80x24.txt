@@ -1,5 +1,6 @@
 [chat]  transcript  participants
 conversation: new (created at the first submit) · workspace /work/space
+────────────────────────────────────────────────────────────────────────────────
 
 › make the retry loop stop on cancel
 ✓ approved by codex after 1 revision against abcdef123456 · 2 reviews
@@ -17,8 +18,7 @@ no approved answer (incomplete)
 · UNREVIEWED (solo)
   Pass [36m-race[0m to [36mgo test[0m.
 
-
-
+────────────────────────────────────────────────────────────────────────────────
 
 ┃
 review · idle                                ctrl+o: reviews  tab: switch  /help

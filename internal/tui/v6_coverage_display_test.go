@@ -447,7 +447,7 @@ func TestV6DrawerHeightInFrame(t *testing.T) {
 			t.Fatalf("%dx80: layout %+v, %d lines", tc.h, hs, len(lines))
 		}
 		at := lineOf(t, lines, "Reviews · Turn 1")
-		if want := len(lines) - 1 - hs.Input - hs.Refusal - hs.Drawer; at != want {
+		if want := len(lines) - 1 - hs.Input - hs.Refusal - hs.Rules/2 - hs.Drawer; at != want {
 			t.Errorf("h=%d: the drawer starts at line %d, want %d (%d lines above the input)", tc.h, at, want, tc.drawer)
 		}
 	}

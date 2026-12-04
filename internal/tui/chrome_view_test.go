@@ -89,7 +89,18 @@ func TestViewBandTextUnchanged(t *testing.T) {
 		on := bandApp(t, w, 30)
 		banded := frameRows(on)
 		forceColourProfile(t, termenv.Ascii)
+		// Without the band the frame draws two fallback rules; two more rows
+		// of terminal leave the same body, and the rules are taken out.
+		on.Update(tea.WindowSizeMsg{Width: w, Height: 32})
+		hs := on.layout()
+		if hs.Rules != 2 {
+			t.Fatalf("plain frame has Rules %d, want 2", hs.Rules)
+		}
 		plain := frameRows(on)
+		foot := hs.List + hs.Attached + hs.Help + hs.Refusal + hs.Input + 1
+		footRule := len(plain) - foot - 1
+		plain = append(plain[:footRule:footRule], plain[footRule+1:]...)
+		plain = append(plain[:2:2], plain[3:]...)
 		if len(banded) != len(plain) {
 			t.Fatalf("%d rows banded, %d plain", len(banded), len(plain))
 		}

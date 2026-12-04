@@ -150,7 +150,7 @@ func TestCrowdedChatWithDrawerAt80x24And80x31(t *testing.T) {
 		}
 		at := lineOf(t, lines, "identity: unknown(name-matched)")
 		// banners, drawer, attached line, refusal line, input, status line.
-		if got, want := len(lines)-1-at-2, hs.Drawer+hs.Attached+hs.Refusal+hs.Input; got != want {
+		if got, want := len(lines)-1-at-2, hs.Drawer+hs.Rules/2+hs.Attached+hs.Refusal+hs.Input; got != want {
 			t.Errorf("%dx%d: %d lines under the banners, want %d", tc.w, tc.h, got, want)
 		}
 	}

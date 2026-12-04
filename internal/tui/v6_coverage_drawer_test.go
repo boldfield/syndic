@@ -443,11 +443,11 @@ func TestV6CoverageDrawerSitsBetweenChatAndInputAtItsHeight(t *testing.T) {
 		if chat >= header || header >= input {
 			t.Errorf("%dx%d: chat %d, drawer %d, input %d: want that order", tc.w, tc.h, chat, header, input)
 		}
-		if header != hs.TabBar+hs.Body+hs.Banners {
-			t.Errorf("%dx%d: the drawer starts on row %d, want %d (after the body and banners)", tc.w, tc.h, header, hs.TabBar+hs.Body+hs.Banners)
+		if header != hs.TabBar+hs.Body+hs.Rules/2+hs.Banners {
+			t.Errorf("%dx%d: the drawer starts on row %d, want %d (after the body and banners)", tc.w, tc.h, header, hs.TabBar+hs.Body+hs.Rules/2+hs.Banners)
 		}
-		if input != header+hs.Drawer+hs.Refusal {
-			t.Errorf("%dx%d: the input is on row %d, want %d (the drawer's %d lines after its start)", tc.w, tc.h, input, header+hs.Drawer+hs.Refusal, hs.Drawer)
+		if input != header+hs.Drawer+hs.Rules/2+hs.Refusal {
+			t.Errorf("%dx%d: the input is on row %d, want %d (the drawer's %d lines after its start)", tc.w, tc.h, input, header+hs.Drawer+hs.Rules/2+hs.Refusal, hs.Drawer)
 		}
 	}
 }
