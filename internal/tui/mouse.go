@@ -74,7 +74,7 @@ func (a *App) click(x, y int) tea.Cmd {
 				return nil
 			}
 		}
-	case y == hs.TabBar+hs.Body+hs.Banners && hs.Drawer > 0 && a.reviewsDrawer.IsOpen():
+	case y == hs.TabBar+hs.Body+hs.Rules/2+hs.Banners && hs.Drawer > 0 && a.reviewsDrawer.IsOpen():
 		if i, ok := a.reviewsDrawer.RoundAt(x, a.width); ok {
 			a.reviewsDrawer.SelectRound(i)
 		}
@@ -112,8 +112,9 @@ func (a *App) reviewCountAt(x, y int, hs heights) (string, bool) {
 	}
 	chat := a.layoutChat()
 	lines, starts := chat.lines, chat.starts
-	// Below the tab bar the chat's first line names the conversation.
-	row := y - hs.TabBar - 1
+	// Below the tab bar the chat's first line names the conversation, and the
+	// fallback rule row follows it.
+	row := y - hs.TabBar - 1 - hs.Rules/2
 	if row < 0 || row >= a.answerHeight() {
 		return "", false
 	}

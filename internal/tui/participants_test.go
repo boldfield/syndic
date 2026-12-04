@@ -247,6 +247,12 @@ func reporting(s fake.Step, model string) fake.Step {
 // harness's clock for ages.
 func startPartsRig(t *testing.T, h *enginetest.Harness) *rig {
 	t.Helper()
+	return startPartsRigAt(t, h, 24)
+}
+
+// startPartsRigAt is startPartsRig on a terminal height rows tall.
+func startPartsRigAt(t *testing.T, h *enginetest.Harness, rows int) *rig {
+	t.Helper()
 	paths := newPaths(t)
 	r := &rig{h: h, paths: paths, seen: &seen{}}
 	r.srv = startServer(t, paths, h.Engine, h)
@@ -254,7 +260,7 @@ func startPartsRig(t *testing.T, h *enginetest.Harness) *rig {
 	t.Cleanup(cancel)
 	r.app = NewApp(ctx, paths.Socket)
 	r.app.now = h.Clock.Now
-	r.tm = teatest.NewTestModel(t, &probe{app: r.app}, teatest.WithInitialTermSize(80, 24))
+	r.tm = teatest.NewTestModel(t, &probe{app: r.app}, teatest.WithInitialTermSize(80, rows))
 	t.Cleanup(func() { _ = r.tm.Quit() })
 	r.waitConnected(t)
 	send(r, tea.KeyMsg{Type: tea.KeyTab}, tea.KeyMsg{Type: tea.KeyTab})
@@ -341,7 +347,7 @@ func wantParts(t *testing.T, what, got string, parts ...string) {
 }
 
 func TestParticipantsRowsAndUnprobed(t *testing.T) {
-	r := startPartsRig(t, rosterHarness(t))
+	r := startPartsRigAt(t, rosterHarness(t), 26)
 	v := untilPartsView(t, r, "unprobed:no_record", "unprobed:fingerprint_mismatch", "unprobed:no_fingerprint")
 	for id, parts := range map[string][]string{
 		"author": {"idle", "default", "llama3.2:8b"},
@@ -366,7 +372,7 @@ func TestParticipantsRowsAndUnprobed(t *testing.T) {
 }
 
 func TestParticipantsSameFamilyDuringTurn(t *testing.T) {
-	r := startPartsRig(t, rosterHarness(t))
+	r := startPartsRigAt(t, rosterHarness(t), 26)
 	r.typeLine("question")
 	// Both reviewers hang with their attempt begun, so both are reviewers of the turn.
 	r.until(t, "both reviewers dispatched", func(a *App) (string, bool) {
@@ -585,12 +591,12 @@ func TestParticipantsOrphanedHold(t *testing.T) {
 
 	// On a short terminal the fitted view cuts the orphaned hold; PgDn reaches it.
 	// This fixture has unprobed default-preset participants, so the unprobed banner takes a head line: 16 rows give the same overflow 15 did.
-	send(r, resizeMsg(80, 17)) // height adjusted for the unprobed and identity banner lines
+	send(r, resizeMsg(80, 19)) // height adjusted for the unprobed and identity banner lines
 	untilPartsView(t, r, "more lines (PgDn)")
 	send(r, tea.KeyMsg{Type: tea.KeyPgDown}, tea.KeyMsg{Type: tea.KeyPgDown})
 	v = untilPartsView(t, r, "/release rpool "+m[1])
-	if n := len(strings.Split(v, "\n")); n > 17 {
-		t.Errorf("view is %d lines at 17 rows", n)
+	if n := len(strings.Split(v, "\n")); n > 19 {
+		t.Errorf("view is %d lines at 19 rows", n)
 	}
 	send(r, tea.KeyMsg{Type: tea.KeyPgUp}, tea.KeyMsg{Type: tea.KeyPgUp}, tea.KeyMsg{Type: tea.KeyPgUp})
 	untilPartsView(t, r, "more lines (PgDn)")

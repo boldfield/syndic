@@ -1,4 +1,5 @@
 chat  transcript  participants  [changes
+────────────────────────────────────────
 →▾ the change
     turn 00000001 · appliable · 1 path
     changes 2e7d2c03a950 · snapshot 043a
@@ -17,8 +18,7 @@ chat  transcript  participants  [changes
     +added new text new text new text ne
     +w text new text new text
 
-
-
+────────────────────────────────────────
 
 ┃
 review · idle         tab: switch  /help

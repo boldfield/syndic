@@ -1,5 +1,6 @@
 [chat]  transcript  participants
 conversation: new (created at the first submit) · workspace /work/space                                                                                                       0 earlier · 100%
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 › make the retry loop stop on cancel
 ✓ approved by codex after 1 revision against abcdef123456 · 2 reviews
@@ -43,8 +44,7 @@ no approved answer (incomplete)
 
 
 
-
-
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 ┃
 review · idle                                                                                                                                              ctrl+o: reviews  tab: switch  /help

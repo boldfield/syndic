@@ -80,7 +80,12 @@ func addListTurn(a *App, n int, input string, cs *wire.ChangeSetRecord) string {
 // bodyRows is the tab's rows as the App draws them on screen, below the tab bar.
 func bodyRows(a *App) []string {
 	rows := viewRows(a)
-	return rows[1 : 1+a.bodyHeight()]
+	hs := a.layout()
+	first := 1
+	if hs.Rules > 0 {
+		first++ // the rule under the tab bar
+	}
+	return rows[first : first+hs.Body]
 }
 
 // listRows is every row of the changes tab as the App draws it, read page by

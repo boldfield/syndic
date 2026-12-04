@@ -1,4 +1,5 @@
 chat  transcript  participants  [changes
+────────────────────────────────────────
 →▸ add a retry to the client
     turn 00000003 · partial · 3 paths ·
     ↳ 1 of 3 applied
@@ -17,8 +18,7 @@ chat  transcript  participants  [changes
 
 
 
-
-
+────────────────────────────────────────
 
 ┃
 review · idle         tab: switch  /help
