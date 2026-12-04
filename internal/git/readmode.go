@@ -21,14 +21,11 @@ const CodeObjectUnavailable Code = "object_unavailable"
 // of keys, remote.<x>.promisor) refuses it before it starts.
 var readEnvironment = map[string]string{"GIT_ALLOW_PROTOCOL": ""}
 
-// lazyFetchMessages are what git prints when a read needed an object that a partial clone does not
-// hold and it did not fetch it: with GIT_NO_LAZY_FETCH it says lazy fetching is off; without it the
-// refused fetch reports that it could not fetch from the promisor remote. No other failure prints
-// either.
-var lazyFetchMessages = []string{
-	"lazy fetching disabled",
-	"from promisor remote",
-}
+// namedObjectPattern finds the object ids in git's messages.
+var namedObjectPattern = regexp.MustCompile(`\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b`)
+
+// maxNamedObjects bounds the object ids of one failed read that are looked up.
+const maxNamedObjects = 8
 
 // ErrNotCaptured is returned for a read made before a configuration is adopted: a read runs under
 // the captured configuration, with its refusals (v14 section 8, "Reads are inert").
@@ -79,6 +76,7 @@ var readShapes = []readShape{
 		beforeCapture: true,
 	},
 	{name: "whether a ref exists", command: "rev-parse", flags: []string{"--verify", "--quiet"}, revisions: 1},
+	{name: "whether an object is present", command: "cat-file", flags: []string{"-e"}, revisions: 1},
 	{name: "expand an abbreviated id", command: "rev-parse", options: map[string]func(string) bool{"--disambiguate": abbreviationHex.MatchString}},
 	{
 		name: "the branch HEAD names", command: "symbolic-ref", flags: []string{"--quiet"},
@@ -171,17 +169,53 @@ func (r *Runner) read(ctx context.Context, c Command, timeout time.Duration) (Ou
 	if err != nil {
 		return Outcome{}, err
 	}
-	if o.ExitCode != 0 && !o.TimedOut && lazyFetchRefused(o.Stderr) {
+	if o.ExitCode != 0 && !o.TimedOut && r.namesMissingObject(ctx, o.Stderr, timeout) {
 		return o, &refusal{code: CodeObjectUnavailable, msg: fmt.Sprintf("git %s needs an object this partial clone does not hold, and it is not fetched", c.Name)}
 	}
 	return o, nil
 }
 
-// lazyFetchRefused reports whether git's messages say it needed an object it did not fetch.
-func lazyFetchRefused(stderr []byte) bool {
-	for _, m := range lazyFetchMessages {
-		if strings.Contains(string(stderr), m) {
+// namesMissingObject reports whether a failed read's messages name an object that this partial
+// clone does not hold. What git prints for it differs between versions (a refused fetch "from
+// promisor remote", "lazy fetching disabled", or only "unable to read tree <id>"), so the object
+// itself is looked up, by a presence check that is itself a read and fetches nothing.
+func (r *Runner) namesMissingObject(ctx context.Context, stderr []byte, timeout time.Duration) bool {
+	r.mu.Lock()
+	partial := r.captured != nil && r.captured.partialClone()
+	r.mu.Unlock()
+	if !partial {
+		return false
+	}
+	ids := namedObjectPattern.FindAllString(string(stderr), -1)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) > maxNamedObjects {
+		ids = ids[:maxNamedObjects]
+	}
+	for _, id := range ids {
+		// start, not read: a failed lookup is not classified again.
+		o, err := r.start(ctx, Command{Name: "cat-file", Flags: []string{"-e"}, Revisions: []string{id}}, timeout, readEnvironment)
+		if err == nil && !o.TimedOut && o.ExitCode != 0 {
 			return true
+		}
+	}
+	return false
+}
+
+// partialClone reports whether the configuration makes the repository a partial clone: it names
+// a promisor remote, or the partial clone extension.
+func (c *Captured) partialClone() bool {
+	for _, e := range c.Entries {
+		key := strings.ToLower(e.Key)
+		switch {
+		case key == "extensions.partialclone":
+			if e.Value != "" {
+				return true
+			}
+		case strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".promisor"):
+			if !e.HasValue || slices.Contains([]string{"true", "yes", "on", "1"}, strings.ToLower(e.Value)) {
+				return true
+			}
 		}
 	}
 	return false

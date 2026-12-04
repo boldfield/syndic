@@ -252,3 +252,44 @@ func TestPartialCloneMissingObjectIsUnavailable(t *testing.T) {
 		t.Errorf("marks %v, want %s", marks, MarkConnection)
 	}
 }
+
+// quietPromisor is a starter whose git, like the newer gits that honour GIT_NO_LAZY_FETCH by not
+// trying the fetch at all, says nothing of a promisor remote or of lazy fetching when it lacks an
+// object: the warning is dropped, and the refused fetch is reported only as the tree it could not
+// read.
+type quietPromisor struct{}
+
+func (quietPromisor) Start(ctx context.Context, p Process) (Outcome, error) {
+	o, err := ExecStarter{}.Start(ctx, p)
+	var kept []string
+	for _, line := range strings.SplitAfter(string(o.Stderr), "\n") {
+		switch {
+		case strings.Contains(line, "lazy fetching"):
+		case strings.Contains(line, "promisor"):
+			kept = append(kept, "fatal: unable to read tree ("+namedObjectPattern.FindString(line)+")\n")
+		default:
+			kept = append(kept, line)
+		}
+	}
+	o.Stderr = []byte(strings.Join(kept, ""))
+	return o, err
+}
+
+func TestPartialCloneMissingObjectIsUnavailableWhateverGitSays(t *testing.T) {
+	// A git that only reports the tree it could not read still makes the call object_unavailable.
+	cfg := selfTestBinary(t)
+	cfg.starter = quietPromisor{}
+	ctx := context.Background()
+	f, err := newSelfTestFixture(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.close()
+	_, err = f.r.CommitsTouching(ctx, f.side, "s", 10, f.timeout)
+	if CodeOf(err) != CodeObjectUnavailable {
+		t.Errorf("err = %v, want %s", err, CodeObjectUnavailable)
+	}
+	if marks, err := f.marksLeft(); err != nil || len(marks) != 0 {
+		t.Errorf("marks %v, %v; want no connection", marks, err)
+	}
+}
