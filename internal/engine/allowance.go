@@ -171,7 +171,12 @@ func allowance(carriers []allowanceCarrier, calls []journal.ToolCall, delivered 
 	if index < 0 || index >= len(calls) || index > len(delivered) {
 		panic(fmt.Sprintf("allowance: call %d of %d with %d delivered", index, len(calls), len(delivered)))
 	}
-	slots := stepSlots(calls, delivered[:index])
+	return allowanceIn(carriers, stepSlots(calls, delivered[:index]), index, maxResultBytes)
+}
+
+// allowanceIn is allowance over slots already laid out: the calls before index
+// as delivered, the others as the caller prices them.
+func allowanceIn(carriers []allowanceCarrier, slots []toolCallOutcome, index, maxResultBytes int) (int, bool) {
 	limit := maxResultBytes
 	for _, c := range carriers {
 		reach, fits := c.slotReach(slots, nil, index)
@@ -238,7 +243,17 @@ func (e *Engine) loopNextCarrier(pb partBudget, participant string, req transpor
 		pb:          pb,
 		maxOut:      maxOut,
 		render: func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {
-			msgs, _, err := e.toolStepMessages(req, res, toolStepOutcome{results: slots}, false)
+			// Rendering draws no randomness from the engine: the delimiter is
+			// derived from the content, and is 32 characters whichever it is.
+			texts := make([]string, 0, len(slots)+1)
+			for _, s := range slots {
+				texts = append(texts, string(s.content))
+			}
+			if hypothetical != nil {
+				texts = append(texts, string(hypothetical.content))
+			}
+			rnd := standInReader(standInDelimiter(nil, texts...))
+			msgs, _, err := toolStepMessagesFrom(rnd, req, res, toolStepOutcome{results: slots}, false)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -246,7 +261,7 @@ func (e *Engine) loopNextCarrier(pb partBudget, participant string, req transpor
 				// The statement follows the last exchange only; the step's own
 				// allowance line stays in the request the exchange extends.
 				msgs = append(msgs, closing(false)...)
-				msgs, _, err = e.toolStepMessages(transport.CompleteRequest{Messages: msgs}, transport.CompleteResult{ToolCalls: []transport.ToolCall{hypotheticalCall()}}, toolStepOutcome{results: []toolCallOutcome{*hypothetical}}, false)
+				msgs, _, err = toolStepMessagesFrom(rnd, transport.CompleteRequest{Messages: msgs}, transport.CompleteResult{ToolCalls: []transport.ToolCall{hypotheticalCall()}}, toolStepOutcome{results: []toolCallOutcome{*hypothetical}}, false)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -266,4 +281,14 @@ func firstUserIndex(msgs []transport.Message) int {
 		}
 	}
 	return -1
+}
+
+// refusal is the budget:context refusal of the carrier's request with slots in
+// place, as a dispatch that does not fit is refused, naming its participant.
+func (c allowanceCarrier) refusal(slots []toolCallOutcome) *budgetRefusal {
+	r := &budgetRefusal{kind: budgetContext, participant: c.participant, limit: c.pb.usable()}
+	if msgs, defs, err := c.render(slots, nil); err == nil {
+		r.admission = satAdd(c.admit(msgs, defs), c.maxOut)
+	}
+	return r
 }
