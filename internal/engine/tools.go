@@ -904,7 +904,10 @@ func withCurrentAttemptID(msgs []transport.Message, earlier, current string) []t
 		case "system":
 			out[i].Content = strings.Replace(m.Content, "The attempt ID is: "+earlier, "The attempt ID is: "+current, 1)
 		case "user":
-			// An allowance line stays where it was sent, after the note.
+			// An allowance line stays where it was sent, after the note. A
+			// note that begins with reviewerAllowanceStatement is not
+			// rewritten: it is sent only with no definitions, so the
+			// attempt it names never makes a call and is never carried on.
 			body, line := m.Content, ""
 			if at := strings.LastIndex(body, "\n"+allowanceLinePrefix); at >= 0 {
 				body, line = body[:at], body[at:]

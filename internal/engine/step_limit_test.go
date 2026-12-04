@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -40,11 +41,15 @@ func TestStepAllowanceLineAfterEachStep(t *testing.T) {
 	}
 	script = append(script, enginetest.Reply("done"))
 	h := enginetest.New(t, toolRoster("30"), map[string][]fake.Step{"author": script})
+	limited := observeAllowanceLimited(t, h)
 	reply, err := h.Engine.Submit(toolReq("s1", "readsolo", dir))
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	if limited() {
+		t.Errorf("the author is recorded as limited by allowance")
+	}
 	reqs := requestsOf(h, "author")
 	if len(reqs) != steps+1 {
 		t.Fatalf("%d author requests, want %d", len(reqs), steps+1)
@@ -71,8 +76,8 @@ func TestStepAllowanceLineAfterEachStep(t *testing.T) {
 		}
 		fig := strings.TrimSuffix(strings.TrimPrefix(lines[i-1], allowanceLineMark), " bytes of further tool results in total")
 		n, err := strconv.ParseInt(fig, 10, 64)
-		if err != nil || n <= 0 || n%1024 != 0 || len(lines[i-1]) > 96 {
-			t.Errorf("request %d: line %q, want a positive multiple of 1,024 within 96 bytes", i, lines[i-1])
+		if err != nil || n <= 65536 || n%1024 != 0 || len(lines[i-1]) > 96 {
+			t.Errorf("request %d: line %q, want a multiple of 1,024 above max_result_bytes within 96 bytes", i, lines[i-1])
 		}
 		if len(reqs[i].Tools) == 0 {
 			t.Errorf("request %d offers no tools", i)
@@ -92,6 +97,7 @@ func TestStepLimitedAuthorGetsAllowanceStatement(t *testing.T) {
 			script = append(script, enginetest.Reply("done"))
 		}
 		h := enginetest.New(t, toolRoster("10")+"result_floor_bytes = 65536\n", map[string][]fake.Step{"author": script}, enginetest.WithContextBound("author", 82366))
+		limited := observeAllowanceLimited(t, h)
 		reply, err := h.Engine.Submit(toolReq("s1", "readsolo", dir))
 		if err != nil {
 			t.Fatal(err)
@@ -100,6 +106,9 @@ func TestStepLimitedAuthorGetsAllowanceStatement(t *testing.T) {
 			wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "tool_limit")
 		} else {
 			wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+		}
+		if !limited() {
+			t.Errorf("the author is not recorded as limited by allowance")
 		}
 		reqs := requestsOf(h, "author")
 		wantFinalNoTool(t, reqs[1])
@@ -132,5 +141,23 @@ func TestStepCallBoundAndAllowanceBothSpentSendsTheBoundsStatement(t *testing.T)
 	}
 	if n := len(allowanceLines(reqs[1])); n != 0 {
 		t.Errorf("%d allowance lines", n)
+	}
+}
+
+// observeAllowanceLimited returns a reader of whether the author of the turn's
+// latest loop was limited by allowance, once the turn has ended in memory.
+func observeAllowanceLimited(t *testing.T, h *enginetest.Harness) func() bool {
+	t.Helper()
+	ended := make(chan bool, 1)
+	h.Engine.SetAllowanceHook(func(limited bool) { ended <- limited })
+	return func() bool {
+		t.Helper()
+		select {
+		case limited := <-ended:
+			return limited
+		case <-time.After(10 * time.Second):
+			t.Fatal("the turn did not end")
+			return false
+		}
 	}
 }
