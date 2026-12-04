@@ -35,7 +35,7 @@ A conversation records its workspace. Continuing a conversation that has one use
 
 Standard output carries the answer and nothing else, so it can be redirected or piped. Everything else goes to standard error.
 
-- **Progress.** First the turn's id and its conversation's id, so the conversation can be continued. Then one line for each thing that happens: the turn's state changes, each attempt as it starts and ends with its participant, each tool call with its name and its outcome, each reviewer's verdict, each block opened, each revision round, and last the outcome with its reason. `--quiet` leaves out all of it; an error, and the reason a turn gave no answer, are still printed.
+- **Progress.** First the turn's id and its conversation's id, so the conversation can be continued. Then one line for each thing that happens: the turn's state changes, each attempt as it starts and ends with its participant, and with the transport's status when the attempt failed there, each tool call with its name and its outcome, each reviewer's verdict, each block opened, each revision round, and last the outcome with its reason. `--quiet` leaves out all of it; an error, and the reason a turn gave no answer, are still printed.
 - **The answer.** Printed when the turn is approved, or completes under a solo preset. A solo answer is unreviewed, and the progress says so. When the turn ends any other way nothing is printed on standard output; standard error gives the reason and the open blocks. `--unapproved` prints the unapproved candidate where there is one.
 
 ## Changes
