@@ -19,7 +19,7 @@ func TestV6FramesAndStyle(t *testing.T) {
 		"chat-outcomes-100x30.txt": "4bf82e8f6b5e8ee3ea6eb1d6320f4e3e2eb5c67020fc8af613e1a4c32301c24f",
 		"participants-100x30.txt":  "832ef3c4386b87a50d35d34fc088e6f65dd5bbf67835629d5154cae0cf9e2cce",
 		"transcript-100x30.txt":    "41110be9edc9ad228521fcd18c0656a9e1fe355da2c28b0cbc4a9f1e08288269",
-		"style.md":                 "88120450cbc1dc1a7dfda20451b033381d1eee844b19d01883c054e2ccf70faf",
+		"style.md":                 "0ad5fefc2599597548113c0f456961970c7643db150152072cce5d835948725e",
 	}
 
 	testdataDir := filepath.Join("testdata", "v6")

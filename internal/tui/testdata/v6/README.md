@@ -14,7 +14,7 @@ Illustrations supplied by the operator on 2026-11-21, showing the v6 TUI present
 | `participants-100x30.txt` | `832ef3c4386b87a50d35d34fc088e6f65dd5bbf67835629d5154cae0cf9e2cce` | Participants tab, 100×30 terminal, showing participant details, state, and identity warning banner |
 | `transcript-100x30.txt` | `41110be9edc9ad228521fcd18c0656a9e1fe355da2c28b0cbc4a9f1e08288269` | Transcript tab, 100×30 terminal, showing detailed turn history with rounds, attempts, and verdicts |
 | `changes-apply-100x30.txt` | `936ac66274edff5557727cc4198a1cd4461c77fe286b2edffd3b65856420d7d3` | Changes tab with apply prompt, 100×30 terminal, showing changeset appliability and confirmation prompt |
-| `style.md` | `88120450cbc1dc1a7dfda20451b033381d1eee844b19d01883c054e2ccf70faf` | Style table specifying colours (dark/light pairs), marks, columns, heights, meter/pips/spinner format |
+| `style.md` | `0ad5fefc2599597548113c0f456961970c7643db150152072cce5d835948725e` | Style table specifying colours (dark/light pairs), marks, columns, heights, meter/pips/spinner format |
 
 ## Disagreements with the ratified design
 

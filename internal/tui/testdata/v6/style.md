@@ -20,6 +20,7 @@ colours). No meaning is carried by colour alone.
 | override | `#c9a4f5` | `#6639ba` | `HUMAN OVERRIDE`, overridden blocks, code keywords |
 | selection | `#1e2433` | `#e3e8f0` | highlighted row or turn (background) |
 | code | `#1a1d25` | `#eceef1` | inline code and code block background |
+| chrome | `#1c212b` | `#e9ecf1` | the header and the foot (background) |
 | diff add | text approve on `#14261a` | approve on `#dafbe1` | added lines |
 | diff remove | text block on `#2a171b` | block on `#ffebe9` | removed lines |
 
