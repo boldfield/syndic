@@ -260,6 +260,64 @@ func TestLogTrailerBlockUsesTheConfiguredCommentCharacter(t *testing.T) {
 	}
 }
 
+// TestLogTrailerBlockUsesTheSystemAndUserTrailerConfiguration: the operation's file replaces the
+// system and user configuration, but the values by which git finds the trailer block are passed
+// again, so the block is the one the operator's git finds: a comment character from the user's
+// file, a comment string from the system's, and a trailer key from the user's.
+func TestLogTrailerBlockUsesTheSystemAndUserTrailerConfiguration(t *testing.T) {
+	f := newConfigFixture(t, "[core]\n\tcommentChar = \";\"\n[trailer \"acked\"]\n\tkey = Acked\n")
+	if err := os.WriteFile(filepath.Join(f.home, "gitconfig-system"), []byte("[core]\n\tcommentString = \"//\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commit := func(message string) string {
+		t.Helper()
+		f.git(t, "commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", message)
+		return strings.TrimSpace(f.git(t, "rev-parse", "HEAD"))
+	}
+	// The user's ";" is read after the system's "//", so ";" is the comment character.
+	comment := commit("s\n\n;123\nCo-authored-by: X <x@y.com>")
+	// One configured trailer in four lines is a trailer block.
+	configured := commit("s\n\nprose one\nprose two\nprose three\nAcked: A <a@x.com>")
+	// "//" is not in effect, so this is no trailer block.
+	slashes := commit("s\n\n//123\nCc: B <b@x.com>")
+	if err := f.r.Adopt(f.capture(t)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.r.Log(context.Background(), slashes, LogOptions{}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := logIDs(res); fmt.Sprint(got) != fmt.Sprint([]string{slashes, configured, comment}) {
+		t.Fatalf("log %v", got)
+	}
+	for i, want := range []string{
+		"s\n\n//123\nCc: B <b@x.com>",
+		"s\n\nprose one\nprose two\nprose three\nAcked: A",
+		"s\n\n;123\nCo-authored-by: X",
+	} {
+		if got := res.Commits[i].Message; got != want {
+			t.Errorf("commit %d: %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestTrailerOverridesAreTheTrailerKeysInOrder(t *testing.T) {
+	c := &Captured{Entries: []ConfigEntry{
+		{Scope: "system", Key: "core.commentstring", Value: "//", HasValue: true},
+		{Scope: "global", Key: "core.commentchar", Value: ";", HasValue: true},
+		{Scope: "global", Key: "trailer.Acked.key", Value: "Acked", HasValue: true},
+		{Scope: "global", Key: "trailer.acked.command", Value: "false", HasValue: true},
+		{Scope: "global", Key: "core.autocrlf", Value: "true", HasValue: true},
+		{Scope: "local", Key: "trailer.separators", Value: ":=", HasValue: true},
+		{Scope: "local", Key: "core.commentchar"},
+	}}
+	got := c.trailerOverrides()
+	want := [][2]string{{"core.commentstring", "//"}, {"core.commentchar", ";"}, {"trailer.Acked.key", "Acked"}, {"trailer.separators", ":="}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("%v, want %v", got, want)
+	}
+}
+
 func TestLogProtectedPaths(t *testing.T) {
 	r, dir := realRunner(t)
 	rawGit(t, dir, "checkout", "-q", "-b", "main")

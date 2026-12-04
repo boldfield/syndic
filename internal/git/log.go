@@ -147,7 +147,8 @@ func (r *Runner) logBatch(ctx context.Context, id, path string, skip, n int, tim
 			{Name: "--skip", Value: strconv.Itoa(skip)},
 			{Name: "--format", Value: logRecordFormat},
 		},
-		Revisions: []string{id},
+		Revisions:     []string{id},
+		trailerConfig: true,
 	}
 	if path != "" {
 		c.Operands = []string{path}
@@ -160,6 +161,36 @@ func (r *Runner) logBatch(ctx context.Context, id, path string, skip, n int, tim
 		return nil, fmt.Errorf("git: log failed: %s", strings.TrimSpace(stderr))
 	}
 	return parseLogRecords(stdout)
+}
+
+// trailerOverrides are the captured values by which git finds a message's trailer block for
+// %(trailers): the comment character or string, the separators, and each configured trailer's key,
+// from every scope, in the order git read them. The operation's file holds none of them, so
+// without them a value set in the system or user configuration would be lost and git would find a
+// different block, or none, in the message the operator's git sees. Passed again in the same
+// order, the last one read is still the one in effect. A key written without a value is left out:
+// git refuses it for these keys.
+func (c *Captured) trailerOverrides() [][2]string {
+	var out [][2]string
+	for _, e := range c.Entries {
+		if e.HasValue && trailerKey(e.Key) {
+			out = append(out, [2]string{e.Key, e.Value})
+		}
+	}
+	return out
+}
+
+// trailerKey reports whether a key is one by which git finds a trailer block: core.commentChar,
+// core.commentString, trailer.separators or trailer.<token>.key.
+func trailerKey(key string) bool {
+	section, sub, variable := splitRuleKey(strings.ToLower(key))
+	switch section {
+	case "core":
+		return sub == "" && (variable == "commentchar" || variable == "commentstring")
+	case "trailer":
+		return (sub == "" && variable == "separators") || (sub != "" && variable == "key")
+	}
+	return false
 }
 
 // parseLogRecords reads the output of logRecordFormat.
