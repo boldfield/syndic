@@ -49,6 +49,11 @@ const (
 	RuleTurnCount = "turn_count"
 )
 
+// canaryReason is the reason of a canary refusal. It names the classes of
+// source the corpus is filled from and not the one that matched, because the
+// corpus keeps only sixteen-byte windows and does not record a window's route.
+const canaryReason = "URL carries bytes from file content, command output or an earlier answer in this conversation"
+
 // Route names where a file-derived byte sequence came from. The canary treats
 // every route alike; the distinction lets callers state which exposure they are
 // recording.
@@ -76,7 +81,9 @@ const (
 )
 
 // Verdict is the outcome of screening one URL. A refusal names the rule and a
-// reason that never repeats any matched bytes.
+// reason that never repeats any matched bytes. A canary reason names the
+// classes of source and not the one that matched, because the corpus does not
+// record a window's route.
 type Verdict struct {
 	Allowed bool
 	Rule    string
@@ -136,7 +143,7 @@ func (s *URLScreener) Screen(rawURL string) Verdict {
 		return refuse(RuleShape, "URL does not parse")
 	}
 	if s.hasCanary(rawURL, u) {
-		return refuse(RuleCanary, "URL carries bytes from a file read this turn")
+		return refuse(RuleCanary, canaryReason)
 	}
 	host, v := shapeCheck(rawURL, u)
 	if v != nil {
