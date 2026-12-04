@@ -296,21 +296,24 @@ func TestReasonFormArmedShowsNoticeAndField(t *testing.T) {
 	if a.reasonForm == nil || a.reasonForm.huhForm == nil {
 		t.Fatal("no reason form")
 	}
-	press(a, keyCtrD)
-	if !a.exitArmed {
-		t.Fatal("not armed")
+	// The key path arms only an empty field, so type the text first and set
+	// the armed state directly: arming and the resize must leave it alone.
+	typeRunes(a, "because")
+	if a.reasonForm.reasonValue != "because" {
+		t.Fatalf("typed text %q", a.reasonForm.reasonValue)
 	}
+	a.exitArmed = true
 	addBanners(a)
 	a.Update(resizeMsg(40, 10))
 	region, _ := formRegion(t, a)
 	if !strings.Contains(region[0], armedNotice) {
 		t.Fatalf("first row is not the notice:\n%s", strings.Join(region, "\n"))
 	}
-	if !regionHas(region[1:], "reason>") {
-		t.Fatalf("field missing:\n%s", strings.Join(region, "\n"))
+	if !regionHas(region[1:], "reason>") || !regionHas(region[1:], "because") {
+		t.Fatalf("field or its text missing:\n%s", strings.Join(region, "\n"))
 	}
 	wantStatusLast(t, a)
-	if a.reasonForm.reasonValue != "" {
+	if a.reasonForm.reasonValue != "because" {
 		t.Fatalf("text %q", a.reasonForm.reasonValue)
 	}
 }
