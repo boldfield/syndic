@@ -131,6 +131,9 @@ type openTurn struct {
 	workspace     string
 	toolCallsUsed int
 	toolLimited   bool
+	// allowanceLimited is set once the author of the current loop was limited
+	// because its allowance ran out, whichever statement it was then sent.
+	allowanceLimited bool
 	// screener applies the pre-send checks to the turn's web queries; its
 	// canary corpus holds every file-derived byte sequence the turn has
 	// carried to the model, seeded from the history at submit and fed by

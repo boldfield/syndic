@@ -96,6 +96,11 @@ type toolStepOutcome struct {
 	// limited says the caller's reservations stopped fitting during the step:
 	// its next request is sent without definitions.
 	limited bool
+	// residual is the allowance left for further results after the step, over
+	// every carrier, when the step priced them and did not limit the caller;
+	// priced says it was computed.
+	residual int
+	priced   bool
 	// refusal is set when the step's skeleton does not fit the caller's own
 	// next request: no call ran, and the turn ends budget:context.
 	refusal *budgetRefusal
@@ -374,6 +379,20 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 			out.results = append(out.results, toolCallOutcome{call: call, status: status, content: res.Content, errorCode: res.ErrorCode})
 		}
 	}
+	if carriers != nil && !out.limited && out.ended == "" && len(out.results) == len(recorded) {
+		// After the step: the residual over every carrier, as the results
+		// were delivered. Below the floor the caller is limited.
+		if out.used > 0 {
+			var err error
+			if carriers, err = step.carriers(recorded); err != nil {
+				return out, err
+			}
+		}
+		out.residual, out.priced = residual(carriers, out.results), true
+		if out.residual < step.floor {
+			out.limited, out.priced = true, false
+		}
+	}
 	return out, nil
 }
 
@@ -567,6 +586,30 @@ const toolResultNote = "The result of your tool call is given below between deli
 // toolLimitStatement is sent, with no tool definitions, to an author that
 // has reached its call bound.
 const toolLimitStatement = "No further tool calls are available in this turn: the bound on tool calls has been reached. Answer from what you have."
+
+// The statements sent, with no tool definitions, to a caller whose allowance
+// has run out (v18 delta, section 4).
+const (
+	toolAllowanceStatement     = "No further tool calls are available in this turn: no allowance remains for another result. Answer from what you have."
+	reviewerAllowanceStatement = "No further lookups are available for this review: no allowance remains for another result. Give your verdict from what you have."
+	proposalAllowanceStatement = "No further lookups are available in this phase: no allowance remains for another result. Answer from what you have."
+)
+
+// stepTail is what follows the tool messages of a step in the caller's next
+// request: the call bound's statement where that bound is spent, else the
+// allowance statement where the step limited the caller, else the allowance
+// line where the step priced one, else nothing.
+func stepTail(out toolStepOutcome, boundSpent bool, boundStatement, allowanceStatement string) string {
+	switch {
+	case boundSpent:
+		return boundStatement
+	case out.limited:
+		return allowanceStatement
+	case out.priced:
+		return allowanceLineFor(out.residual)
+	}
+	return ""
+}
 
 // fileGroups are the tool groups whose tools work on the conversation's
 // workspace; they are offered only when the turn has one. The web group's
@@ -861,11 +904,16 @@ func withCurrentAttemptID(msgs []transport.Message, earlier, current string) []t
 		case "system":
 			out[i].Content = strings.Replace(m.Content, "The attempt ID is: "+earlier, "The attempt ID is: "+current, 1)
 		case "user":
-			switch m.Content {
+			// An allowance line stays where it was sent, after the note.
+			body, line := m.Content, ""
+			if at := strings.LastIndex(body, "\n"+allowanceLinePrefix); at >= 0 {
+				body, line = body[:at], body[at:]
+			}
+			switch body {
 			case oldNote:
-				out[i].Content = reviewerAttemptNote(current)
+				out[i].Content = reviewerAttemptNote(current) + line
 			case oldLimited:
-				out[i].Content = reviewerLimitStatement + "\n" + reviewerAttemptNote(current)
+				out[i].Content = reviewerLimitStatement + "\n" + reviewerAttemptNote(current) + line
 			}
 		}
 	}

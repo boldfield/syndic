@@ -227,6 +227,15 @@ func (e *Engine) authorNextCarrier(pb partBudget, participant string, req transp
 	})
 }
 
+// allowanceLinePrefix begins every allowance line.
+const allowanceLinePrefix = "allowance: about "
+
+// allowanceLineFor is the line that tells a caller how much room is left:
+// the residual rounded down to a multiple of 1,024.
+func allowanceLineFor(residual int) string {
+	return fmt.Sprintf("%s%d bytes of further tool results in total", allowanceLinePrefix, residual/1024*1024)
+}
+
 // allowanceLine is the allowance line as priced: allowanceLineBytes of text.
 func allowanceLine() string { return strings.Repeat("x", allowanceLineBytes) }
 
