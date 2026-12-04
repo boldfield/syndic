@@ -1,8 +1,6 @@
 package engine_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -298,23 +296,22 @@ func TestReviewerLoopReadSeesStagedCandidate(t *testing.T) {
 	}
 }
 
-// A continuation the context admission refuses fails that reviewer, with the
-// budget event journaled, and the engine is free for the next turn.
-func TestReviewerLoopContinuationAdmissionFailsReviewer(t *testing.T) {
+// A step whose own text leaves the reviewer's next request no room is refused
+// before any call runs: the turn ends budget:context naming the reviewer, with
+// the budget event journaled, and the engine is free for the next turn.
+func TestReviewerLoopStepSkeletonRefusesReviewersNextRequest(t *testing.T) {
 	dir := workspaceDir(t)
-	big := strings.Repeat("0123456789abcdef\n", 3500)
-	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(big), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	long := lookupStep(call("r1", tools.NameReadFile, `{"path":"a.txt"}`))
+	long.Text = strings.Repeat("0123456789abcdef\n", 12000)
 	h := enginetest.New(t, reviewerToolRoster("3", "0"), map[string][]fake.Step{
 		"author":   {enginetest.Reply(authorText)},
-		"reviewer": {lookupStep(call("r1", tools.NameReadFile, `{"path":"big.txt"}`)), approveStep()},
+		"reviewer": {long, approveStep()},
 	}, enginetest.WithContextBound("reviewer", 30000))
 	reply, err := h.Engine.Submit(toolReq("s1", "readreview", dir))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "reviewer_failed:reviewer:context_admission")
+	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "budget:context:reviewer")
 	if n := len(requestsOf(h, "reviewer")); n != 1 {
 		t.Fatalf("%d reviewer requests, want only the refused step's", n)
 	}

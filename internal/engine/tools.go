@@ -69,6 +69,12 @@ type toolStep struct {
 	// resultBytes is the result limit each call of the step runs under, passed
 	// to its effect with the call; zero selects the tools' default.
 	resultBytes int
+	// carriers builds every carrier of a result of this step from the calls as
+	// journaled (v18 delta, section 2); the first is the caller's own next
+	// request. Nil prices nothing: every call then runs under resultBytes.
+	carriers func(recorded []journal.ToolCall) ([]allowanceCarrier, error)
+	// floor is the least allowance a call is run with.
+	floor int
 }
 
 // toolCallOutcome is what one call of the step was answered with.
@@ -87,7 +93,16 @@ type toolStepOutcome struct {
 	results []toolCallOutcome
 	used    int
 	ended   string
+	// limited says the caller's reservations stopped fitting during the step:
+	// its next request is sent without definitions.
+	limited bool
+	// refusal is set when the step's skeleton does not fit the caller's own
+	// next request: no call ran, and the turn ends budget:context.
+	refusal *budgetRefusal
 }
+
+// noAllowanceText is the answer to a call that is refused for want of room.
+const noAllowanceText = "no allowance remains for a tool result; answer from what you have"
 
 // runToolStep executes an accepted tool step one call at a time, in the order
 // returned. First every call is journaled as accepted intent, in one
@@ -177,6 +192,97 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 		return nil
 	}
 
+	// The engine's own answers are decided before anything runs.
+	type decision struct {
+		code, text string
+		args       json.RawMessage
+	}
+	decided := make([]decision, len(recorded))
+	for i, call := range recorded {
+		c := step.calls[i]
+		d := &decided[i]
+		if c.Type != toolCallType || call.Name == "" {
+			d.code, d.text = toolErrMalformed, fmt.Sprintf("malformed tool call: type %q, name %q; only a function call naming a tool can run", c.Type, call.Name)
+			continue
+		}
+		tool, ok := granted[call.Name]
+		if !ok {
+			d.code, d.text = toolErrNotOffered, fmt.Sprintf("tool %q is not available to you", call.Name)
+			continue
+		}
+		var err error
+		if step.rawArgs[call.Name] {
+			d.args = json.RawMessage(c.Function.Arguments)
+		} else {
+			d.args, err = validateToolArgs(tool.Function.Parameters, c.Function.Arguments)
+		}
+		if err != nil {
+			d.code, d.text = tools.ErrCodeBadArguments, fmt.Sprintf("invalid arguments: %v", err)
+		}
+	}
+
+	// The skeleton: every other call is priced at its reservation.
+	var carriers []allowanceCarrier
+	layout := func(delivered int) []toolCallOutcome {
+		slots := make([]toolCallOutcome, len(recorded))
+		for j, call := range recorded {
+			switch {
+			case j < delivered:
+				slots[j] = out.results[j]
+			case decided[j].code != "":
+				slots[j] = toolCallOutcome{call: call, status: journal.ToolCallError, content: []byte(ownAnswerText(decided[j].text)), errorCode: decided[j].code}
+			default:
+				slots[j] = reservedOutcome(call, resultReservation)
+			}
+		}
+		return slots
+	}
+	skeletonFailed := false
+	if step.carriers != nil {
+		var err error
+		if carriers, err = step.carriers(recorded); err != nil {
+			return out, err
+		}
+		slots := layout(0)
+		if len(carriers) > 0 && !carriers[0].passes(slots) {
+			for _, call := range recorded {
+				if err := abandon(call); err != nil {
+					return out, err
+				}
+			}
+			out.refusal = carriers[0].refusal(slots)
+			return out, nil
+		}
+		for _, c := range carriers[min(1, len(carriers)):] {
+			if !c.passes(slots) {
+				skeletonFailed = true
+				out.limited = true
+			}
+		}
+	}
+	// refuse answers a call for want of room, without entering its tool. lim is
+	// the allowance refused (rule 1), or nil when the step's reservations did
+	// not fit, which records no limit.
+	refuse := func(call journal.ToolCall, lim *int) error {
+		m := journal.ToolResultMembers{Entered: &notEntered}
+		if lim != nil {
+			limit, source := int64(*lim), journal.LimitSourceAllowance
+			m.ResultLimit, m.LimitSource = &limit, &source
+		}
+		content := []byte(noAllowanceText)
+		if err := store.Tx(func(tx *journal.Tx) error {
+			_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallError, content, tools.ErrCodeContextLimit, m)
+			return err
+		}); err != nil {
+			return fmt.Errorf("journal result of call %s: %w", call.ID, err)
+		}
+		out.results = append(out.results, toolCallOutcome{call: call, status: journal.ToolCallError, content: content, errorCode: tools.ErrCodeContextLimit})
+		return nil
+	}
+
+	// exhausted is the allowance that fell below the floor; once it does, every
+	// further call to run is refused, whatever the shorter answers leave.
+	var exhausted *int
 	for i, call := range recorded {
 		if out.ended != "" {
 			if err := abandon(call); err != nil {
@@ -184,38 +290,59 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 			}
 			continue
 		}
-		c := step.calls[i]
-		if c.Type != toolCallType || call.Name == "" {
-			if err := toolError(call, toolErrMalformed, "malformed tool call: type %q, name %q; only a function call naming a tool can run", c.Type, call.Name); err != nil {
+		if d := decided[i]; d.code != "" {
+			if err := toolError(call, d.code, "%s", d.text); err != nil {
 				return out, err
 			}
 			continue
 		}
-		tool, ok := granted[call.Name]
-		if !ok {
-			if err := toolError(call, toolErrNotOffered, "tool %q is not available to you", call.Name); err != nil {
-				return out, err
-			}
-			continue
-		}
-		var args json.RawMessage
-		var err error
-		if step.rawArgs[call.Name] {
-			args = json.RawMessage(c.Function.Arguments)
-		} else {
-			args, err = validateToolArgs(tool.Function.Parameters, c.Function.Arguments)
-		}
-		if err != nil {
-			if err := toolError(call, tools.ErrCodeBadArguments, "invalid arguments: %v", err); err != nil {
-				return out, err
-			}
-			continue
-		}
+		args := decided[i].args
 		if out.used >= step.remaining {
 			if err := toolError(call, toolErrCallLimit, "no tool calls remain for you in this turn"); err != nil {
 				return out, err
 			}
 			continue
+		}
+		lim := tools.CallLimit{Bytes: step.resultBytes}
+		if carriers != nil {
+			if skeletonFailed || out.limited {
+				if err := refuse(call, nil); err != nil {
+					return out, err
+				}
+				continue
+			}
+			if exhausted != nil {
+				if err := refuse(call, exhausted); err != nil {
+					return out, err
+				}
+				continue
+			}
+			if out.used > 0 {
+				// An earlier call of the step may have grown a carrier (a staged
+				// change adds its diff to a reviewer's request): test them as
+				// they now are.
+				var err error
+				if carriers, err = step.carriers(recorded); err != nil {
+					return out, err
+				}
+			}
+			allowed, fits := allowanceIn(carriers, layout(i), i, step.resultBytes)
+			if !fits {
+				// The reservations stopped fitting: no further call runs.
+				out.limited = true
+				if err := refuse(call, nil); err != nil {
+					return out, err
+				}
+				continue
+			}
+			if allowed < step.floor {
+				exhausted = &allowed
+				if err := refuse(call, exhausted); err != nil {
+					return out, err
+				}
+				continue
+			}
+			lim = tools.CallLimit{Bytes: allowed, FromAllowance: allowed < step.resultBytes}
 		}
 		out.used++
 		if err := recheck(); err != nil {
@@ -227,7 +354,6 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 			}
 			continue
 		}
-		lim := tools.CallLimit{Bytes: step.resultBytes}
 		res, err := step.effects[call.Name](call, lim, args, recheck)
 		switch {
 		case errors.Is(err, errToolAbandoned):
@@ -557,6 +683,9 @@ func (e *Engine) configuredResultBytes() int {
 	return tools.DefaultMaxResultBytes
 }
 
+// resultFloor is the floor in force (v18 delta, section 8).
+func (e *Engine) resultFloor() int { return e.roster.EffectiveResultFloorBytes() }
+
 // maxResultBytes is tools.max_result_bytes, zero for the tools' default.
 func (e *Engine) maxResultBytes() int {
 	if e.roster != nil && e.roster.Tools != nil && e.roster.Tools.MaxResultBytes != nil {
@@ -649,9 +778,14 @@ func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemp
 // calls are available follows. It also returns the text journaled as the
 // attempt's request: the tool messages, and the statement.
 func (e *Engine) toolStepMessages(req transport.CompleteRequest, res transport.CompleteResult, out toolStepOutcome, limited bool) ([]transport.Message, string, error) {
+	return toolStepMessagesFrom(e.rand, req, res, out, limited)
+}
+
+// toolStepMessagesFrom is toolStepMessages drawing its delimiter from rnd.
+func toolStepMessagesFrom(rnd io.Reader, req transport.CompleteRequest, res transport.CompleteResult, out toolStepOutcome, limited bool) ([]transport.Message, string, error) {
 	var delimiter string
 	for try := 0; ; try++ {
-		d, err := prompt.NewDelimiter(e.rand)
+		d, err := prompt.NewDelimiter(rnd)
 		if err != nil {
 			return nil, "", err
 		}

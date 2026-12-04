@@ -96,7 +96,11 @@ func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, att
 	}
 	e.mu.Unlock()
 
-	out, err := e.performToolStep(t, t.author, req, attemptID, res, remaining, patterns, hook)
+	role := roleAuthor
+	if t.mode == config.ModeDeliberate {
+		role = roleIntegrator
+	}
+	out, err := e.performToolStep(t, role, t.author, req, attemptID, res, remaining, patterns, hook)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -105,6 +109,8 @@ func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, att
 		return
 	}
 	switch {
+	case err == nil && out.refusal != nil:
+		e.finishBudget(t, out.refusal)
 	case errors.Is(err, errToolStepIDs):
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"tool_call_ids")
 	case err != nil:
@@ -130,7 +136,7 @@ func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, att
 // and closed after it. The effects are the caller's: a web query is decided
 // by the referee of the caller's endpoint and accounted to the caller. e.mu
 // is not held.
-func (e *Engine) performToolStep(t *openTurn, caller string, req transport.CompleteRequest, attemptID string, res transport.CompleteResult, remaining int, patterns []string, hook func(turnID, attemptID, name string)) (toolStepOutcome, error) {
+func (e *Engine) performToolStep(t *openTurn, role carrierRole, caller string, req transport.CompleteRequest, attemptID string, res transport.CompleteResult, remaining int, patterns []string, hook func(turnID, attemptID, name string)) (toolStepOutcome, error) {
 	var fs *workspace.Confined
 	if t.workspace != "" {
 		var err error
@@ -149,6 +155,19 @@ func (e *Engine) performToolStep(t *openTurn, caller string, req transport.Compl
 		remaining:   remaining,
 		rawArgs:     e.mcpRawArgs(t, caller),
 		resultBytes: e.configuredResultBytes(),
+		floor:       e.resultFloor(),
+		carriers: func(recorded []journal.ToolCall) ([]allowanceCarrier, error) {
+			// Carriers read the turn and the engine's roster, which e.mu guards.
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			var carriers []allowanceCarrier
+			err := e.store.Tx(func(tx *journal.Tx) error {
+				var err error
+				carriers, err = e.stepCarriers(tx, t, role, caller, req, res, req.Tools, req.MaxOutputTokens, recorded)
+				return err
+			})
+			return carriers, err
+		},
 	})
 }
 
@@ -163,6 +182,10 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		request   string
 	)
 	defs, limited, err := e.authorToolDefs(t)
+	if out.limited {
+		// The step's reservations stopped fitting: no more tools are offered.
+		defs, limited = nil, true
+	}
 	if err == nil {
 		msgs, request, err = e.toolStepMessages(prior, res, out, limited)
 	}
