@@ -561,13 +561,16 @@ func (v *transcriptView) SetRows(rows []followtest.Row) {
 }
 
 func (v *transcriptView) SetHeight(h int) {
-	v.a.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	chrome := 24 - v.a.bodyHeight()
-	v.a.Update(tea.WindowSizeMsg{Width: 80, Height: h + chrome})
-	if v.a.bodyHeight() != h {
-		panic(fmt.Sprintf("body height %d, want %d", v.a.bodyHeight(), h))
+	// The fallback rules take two rows of the body only where it keeps five,
+	// so the terminal height that gives h is searched for.
+	for height := h; height <= h+30; height++ {
+		v.a.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+		if v.a.bodyHeight() == h {
+			v.place()
+			return
+		}
 	}
-	v.place()
+	panic(fmt.Sprintf("no terminal height gives a body of %d", h))
 }
 
 func (v *transcriptView) Press(k followtest.Key) {

@@ -152,6 +152,7 @@ func TestChatRoundCountComesFromRevisionEvents(t *testing.T) {
 func TestChatMissingAnswerAndTrimmedTurnsAreDistinct(t *testing.T) {
 	t.Setenv("TERM", "dumb")
 	a := chatApp(t)
+	a.height = 26 // the fallback rules take two rows of the body
 	addTurn(a, "t1", 1, "incomplete", "old question", "old draft")
 	addTurn(a, "t2", 2, "cancelled", "cancelled question", "partial")
 	addTurn(a, "t3", 3, "cancelled", "early cancel", "")

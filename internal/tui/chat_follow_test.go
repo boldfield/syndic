@@ -16,7 +16,7 @@ import (
 func chatFollowApp(t *testing.T) *App {
 	t.Helper()
 	a := chatApp(t)
-	a.height = 14
+	a.height = 16
 	a.workDir, a.conversationID, a.convTurns = "/ws", "0123456789abcdef", 2
 	if a.answerHeight() != 9 {
 		t.Fatalf("answer height = %d, want 9", a.answerHeight())
@@ -36,8 +36,12 @@ func numbered(prefix string, n int) string {
 func window(a *App) []string {
 	lines := strings.Split(ansi.Strip(a.View()), "\n")
 	out := make([]string, a.answerHeight())
+	first := 2
+	if a.layout().Rules > 0 {
+		first++ // the rule under the conversation row
+	}
 	for i := range out {
-		out[i] = strings.TrimRight(lines[2+i], " ")
+		out[i] = strings.TrimRight(lines[first+i], " ")
 	}
 	return out
 }

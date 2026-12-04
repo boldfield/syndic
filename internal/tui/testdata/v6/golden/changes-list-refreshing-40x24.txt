@@ -1,4 +1,5 @@
 chat  transcript  participants  [changes
+────────────────────────────────────────
 →▸ rename the flag everywhere
     turn 00000002 · refreshing… · 2 path
     ↳ s
@@ -17,8 +18,7 @@ chat  transcript  participants  [changes
 
 
 
-
-
+────────────────────────────────────────
 
 ┃
 review · idle         tab: switch  /help

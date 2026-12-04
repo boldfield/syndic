@@ -1,5 +1,6 @@
 [chat]  transcript  participants
 conversation: new (created at the first submit) · workspace /ws/alpha
+────────────────────────────────────────────────────────────────────────────────
 
 › q
 ✓ approved by alpha against abcdef123456
@@ -17,8 +18,7 @@ conversation: new (created at the first submit) · workspace /ws/alpha
 
 
 
-
-
+────────────────────────────────────────────────────────────────────────────────
 
 ┃
 review · idle                                ctrl+o: reviews  tab: switch  /help
