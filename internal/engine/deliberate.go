@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/boldfield/syndic/internal/budget"
@@ -38,7 +39,9 @@ func (e *Engine) startProposals(t *openTurn) {
 		return emit(t.id, journal.EventProposalsDispatched, map[string]any{"turn_id": t.id})
 	})
 	if err != nil {
-		e.finishLocked(t, StateIncomplete, reasonProposalFailed+t.proposers[0]+":error")
+		failureReason := reasonProposalFailed + t.proposers[0] + ":error"
+		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+		e.finishLocked(t, StateIncomplete, failureReason)
 		return
 	}
 	for i, id := range t.proposers {
@@ -79,7 +82,9 @@ func (e *Engine) startProposerStep(t *openTurn, i int, step *reviewerStep) {
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
-			e.finishLocked(t, StateIncomplete, reasonProposalFailed+id+":error")
+			failureReason := reasonProposalFailed + id + ":error"
+			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		e.releaseLocked(id)
 		return
@@ -129,7 +134,9 @@ func (e *Engine) executePhaseStep(t *openTurn, id, reason string, req transport.
 	case errors.Is(err, errToolStepIDs):
 		e.finishLocked(t, StateIncomplete, reason+id+":tool_call_ids")
 	case err != nil:
-		e.finishLocked(t, StateIncomplete, reason+id+":error")
+		failureReason := reason + id + ":error"
+		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+		e.finishLocked(t, StateIncomplete, failureReason)
 	case out.ended != "":
 		e.finishLocked(t, StateIncomplete, reason+id+":tool_step:"+out.ended)
 	default:
@@ -140,7 +147,9 @@ func (e *Engine) executePhaseStep(t *openTurn, id, reason string, req transport.
 		e.releaseLocked(id)
 		step := &reviewerStep{prior: req, res: res, out: out}
 		if err := e.schedule(t, id, func() { next(step) }); err != nil {
-			e.finishLocked(t, StateIncomplete, reason+id+":error")
+			failureReason := reason + id + ":error"
+			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		return
 	}
@@ -415,7 +424,9 @@ func (e *Engine) startCritiques(t *openTurn) {
 		return emit(t.id, journal.EventCritiquesDispatched, map[string]any{"turn_id": t.id})
 	})
 	if err != nil {
-		e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+t.proposers[0]+":error")
+		failureReason := reasonCritiqueFailed + t.proposers[0] + ":error"
+		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+		e.finishLocked(t, StateIncomplete, failureReason)
 		return
 	}
 	for i, id := range t.proposers {
@@ -456,7 +467,9 @@ func (e *Engine) startCriticStep(t *openTurn, i int, step *reviewerStep) {
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
-			e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+id+":error")
+			failureReason := reasonCritiqueFailed + id + ":error"
+			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		e.releaseLocked(id)
 		return
