@@ -706,6 +706,34 @@ func reviewerAttemptNote(attemptID string) string {
 	return fmt.Sprintf("The attempt ID for your reply to this message is now: %s. It replaces any attempt ID given earlier.", attemptID)
 }
 
+// withCurrentAttemptID returns msgs with the earlier attempt's id replaced by
+// the current attempt's in the places the engine wrote it: system messages
+// and the engine's own attempt notes, alone or after the limit statement. It
+// builds new message values and changes no other message.
+func withCurrentAttemptID(msgs []transport.Message, earlier, current string) []transport.Message {
+	if earlier == "" || earlier == current {
+		return msgs
+	}
+	oldNote := reviewerAttemptNote(earlier)
+	oldLimited := reviewerLimitStatement + "\n" + oldNote
+	out := make([]transport.Message, len(msgs))
+	copy(out, msgs)
+	for i, m := range out {
+		switch m.Role {
+		case "system":
+			out[i].Content = strings.Replace(m.Content, "The attempt ID is: "+earlier, "The attempt ID is: "+current, 1)
+		case "user":
+			switch m.Content {
+			case oldNote:
+				out[i].Content = reviewerAttemptNote(current)
+			case oldLimited:
+				out[i].Content = reviewerLimitStatement + "\n" + reviewerAttemptNote(current)
+			}
+		}
+	}
+	return out
+}
+
 // withReviewerExchange inserts into a rebuilt review request (system message,
 // prompt, then anything after) the messages the reviewer's own earlier
 // attempt carried beyond the system message and the prompt: its calls and
