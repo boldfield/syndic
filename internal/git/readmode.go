@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -207,6 +208,21 @@ func readShapeOf(c Command) (readShape, bool) {
 // host is contacted; and only in a form of readShapes. A command in any other form is ErrArgument
 // and starts no process. A read that needed an object the repository does not hold, and that git
 // would have fetched from a promisor remote, is object_unavailable.
+// readStream is a read whose standard output goes to w as git produces it. It is for a read of
+// one object that the caller already knows the repository holds.
+func (r *Runner) readStream(ctx context.Context, c Command, timeout time.Duration, w io.Writer) (Outcome, error) {
+	if _, ok := readShapeOf(c); !ok {
+		return Outcome{}, fmt.Errorf("%w: %s in this form is not a read", ErrArgument, c.Name)
+	}
+	r.mu.Lock()
+	captured := r.captured != nil
+	r.mu.Unlock()
+	if !captured {
+		return Outcome{}, ErrNotCaptured
+	}
+	return r.startStream(ctx, c, timeout, readEnvironment, w)
+}
+
 func (r *Runner) read(ctx context.Context, c Command, timeout time.Duration) (Outcome, error) {
 	shape, ok := readShapeOf(c)
 	if !ok {

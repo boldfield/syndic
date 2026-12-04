@@ -16,7 +16,9 @@ import (
 // known with no content is a recorded absence. Every call is logged, so that a test can say what
 // was listed, statted and read.
 type fakeView struct {
-	files  map[string]string
+	files map[string]string
+	// dirs are empty directories, which files alone cannot make.
+	dirs   []string
 	known  []string
 	staged []string
 	log    []string
@@ -35,6 +37,11 @@ func newFakeView(t *testing.T, files map[string]string) *fakeView {
 }
 
 func (f *fakeView) isDir(p string) bool {
+	for _, d := range f.dirs {
+		if d == p {
+			return true
+		}
+	}
 	for name := range f.files {
 		if p == "" || strings.HasPrefix(name, p+"/") {
 			return true
@@ -103,6 +110,11 @@ func (f *fakeView) List(_ context.Context, dir string) ([]ViewEntry, error) {
 			seen[first] = ViewDir
 		} else {
 			seen[first] = ViewFile
+		}
+	}
+	for _, d := range f.dirs {
+		if parent, name, ok := cutLast(d); parent == dir && ok {
+			seen[name] = ViewDir
 		}
 	}
 	var out []ViewEntry
@@ -571,4 +583,153 @@ func TestViewDiffBinaryContentIsRawBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantChanges(t, res, "changed bin")
+}
+
+// cutLast splits "a/b/c" into "a/b" and "c"; a lone name has the root, "", as its parent.
+func cutLast(p string) (parent, name string, ok bool) {
+	i := strings.LastIndex(p, "/")
+	if i < 0 {
+		return "", p, true
+	}
+	return p[:i], p[i+1:], true
+}
+
+func TestViewTooLargeByEntriesInATreeOfEmptyDirectories(t *testing.T) {
+	r, repo, tip := viewFixture(t, map[string]string{"a": "1"})
+	view := newFakeView(t, map[string]string{"a": "1"})
+	view.dirs = []string{"d1", "d2", "d3"}
+	// a, d1, d2 and d3: four entries, three of them directories with nothing in them.
+	res, err := r.DiffView(context.Background(), repo, view, ViewDiffOptions{From: tip, MaxEntries: 4, MaxBytes: 1 << 20}, testTimeout)
+	if err != nil || res.Entries != 4 {
+		t.Fatalf("entries = %d, err = %v", res.Entries, err)
+	}
+	res, err = r.DiffView(context.Background(), repo, view, ViewDiffOptions{From: tip, MaxEntries: 3, MaxBytes: 1 << 20}, testTimeout)
+	if !isTooLarge(err) || len(res.Changes) != 0 {
+		t.Fatalf("err = %v, result = %+v: want view_too_large and nothing", err, res)
+	}
+}
+
+func TestViewTooLargeForACommitOfManyEmptyFiles(t *testing.T) {
+	files := map[string]string{}
+	view := newFakeView(t, map[string]string{})
+	view.refuseOpen = map[string]bool{}
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		files[n] = ""
+		view.refuseOpen[n] = true
+	}
+	r, repo, tip := viewFixture(t, files)
+	res, err := r.DiffView(context.Background(), repo, view, ViewDiffOptions{From: tip, MaxEntries: 4, MaxBytes: 1 << 20}, testTimeout)
+	if !isTooLarge(err) || len(res.Changes) != 0 {
+		t.Fatalf("err = %v, result = %+v: want view_too_large and nothing", err, res)
+	}
+	for _, l := range view.log {
+		if strings.HasPrefix(l, "open ") {
+			t.Fatalf("%s: nothing is opened when the required set passes the bound", l)
+		}
+	}
+}
+
+func TestViewDiffObtainsTheContentOfEveryRequiredFile(t *testing.T) {
+	r, repo, tip := viewFixture(t, map[string]string{"same-size": "abc", "longer": "abcdef", "empty": ""})
+	view := newFakeView(t, map[string]string{"same-size": "abd", "longer": "ab", "empty": "", "recorded": "new", "staged": "new"})
+	view.known = []string{"recorded"}
+	view.staged = []string{"staged"}
+	res, err := r.DiffView(context.Background(), repo, view, bigBounds(ViewDiffOptions{From: tip}), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChanges(t, res, "changed same-size", "changed longer", "added recorded", "added staged")
+	for _, p := range []string{"same-size", "longer", "empty", "recorded", "staged"} {
+		if !slicesContains(view.log, "open "+p) {
+			t.Errorf("the content of the required path %s was not obtained", p)
+		}
+	}
+}
+
+func slicesContains(list []string, s string) bool {
+	for _, l := range list {
+		if l == s {
+			return true
+		}
+	}
+	return false
+}
+
+// streamProbe is a starter that records what the commit's blob is delivered as.
+type streamProbe struct {
+	writes, largest int
+	cancel          func()
+}
+
+func (p *streamProbe) Start(ctx context.Context, pr Process) (Outcome, error) {
+	return ExecStarter{}.Start(ctx, pr)
+}
+
+func (p *streamProbe) StartStream(ctx context.Context, pr Process, w io.Writer) (Outcome, error) {
+	if !slicesContains(pr.Args, "cat-file") {
+		return ExecStarter{}.StartStream(ctx, pr, w)
+	}
+	return ExecStarter{}.StartStream(ctx, pr, writerFunc(func(b []byte) (int, error) {
+		p.writes++
+		p.largest = max(p.largest, len(b))
+		if p.cancel != nil && p.writes == 2 {
+			p.cancel()
+		}
+		return w.Write(b)
+	}))
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+func TestViewDiffReadsTheCommitsSideInPieces(t *testing.T) {
+	body := strings.Repeat("0123456789abcdef", 1<<16) // 1 MiB
+	r, repo, tip := viewFixture(t, map[string]string{"big": body})
+	probe := &streamProbe{}
+	r.starter = probe
+	view := newFakeView(t, map[string]string{"big": body})
+	res, err := r.DiffView(context.Background(), repo, view, bigBounds(ViewDiffOptions{From: tip, MaxBytes: 4 << 20}), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChanges(t, res)
+	if probe.writes < 2 || probe.largest >= len(body) {
+		t.Fatalf("the commit's blob came in %d writes, the largest of %d bytes: it was held whole", probe.writes, probe.largest)
+	}
+}
+
+func TestViewDiffCancelledBetweenThePiecesOfTheCommitsSide(t *testing.T) {
+	body := strings.Repeat("0123456789abcdef", 1<<16)
+	r, repo, tip := viewFixture(t, map[string]string{"big": body})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	probe := &streamProbe{cancel: cancel}
+	r.starter = probe
+	view := newFakeView(t, map[string]string{"big": body})
+	reads := 0
+	view.onRead = func(string) { reads++ }
+	_, err := r.DiffView(ctx, repo, view, bigBounds(ViewDiffOptions{From: tip, MaxBytes: 4 << 20}), testTimeout)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if probe.writes != 2 || reads > 2*(probe.largest/comparePiece+1) {
+		t.Fatalf("the comparison went on after the cancellation: %d writes, %d reads", probe.writes, reads)
+	}
+}
+
+func TestViewDiffAMismatchStopsTheCommitsStream(t *testing.T) {
+	body := strings.Repeat("0123456789abcdef", 1<<16)
+	r, repo, tip := viewFixture(t, map[string]string{"big": body})
+	probe := &streamProbe{}
+	r.starter = probe
+	view := newFakeView(t, map[string]string{"big": "X" + body[1:]})
+	res, err := r.DiffView(context.Background(), repo, view, bigBounds(ViewDiffOptions{From: tip, MaxBytes: 4 << 20}), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChanges(t, res, "changed big")
+	if probe.writes != 1 {
+		t.Fatalf("%d writes after the first piece differed", probe.writes)
+	}
 }

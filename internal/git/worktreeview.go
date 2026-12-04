@@ -3,6 +3,7 @@ package git
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -403,19 +404,29 @@ func (d *viewDiff) compare(ctx context.Context, path string) error {
 	if err := d.bounds.add(size); err != nil {
 		return err
 	}
+	if inCommit {
+		if err := d.bounds.add(commitFile.size); err != nil {
+			return err
+		}
+	}
+	rc, err := d.view.Open(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
 	if !inCommit {
+		if err := drain(ctx, rc, size); err != nil {
+			return err
+		}
 		d.changes = append(d.changes, ViewChange{Path: path, Kind: ViewAdded})
 		return nil
 	}
-	if err := d.bounds.add(commitFile.size); err != nil {
-		return err
-	}
-	if size != commitFile.size {
-		d.changes = append(d.changes, ViewChange{Path: path, Kind: ViewChanged})
-		return nil
-	}
-	same, err := d.sameContent(ctx, path, commitFile)
-	if err != nil {
+	same := size == commitFile.size
+	if same {
+		if same, err = d.sameContent(ctx, rc, commitFile); err != nil {
+			return err
+		}
+	} else if err := drain(ctx, rc, size); err != nil {
 		return err
 	}
 	if !same {
@@ -424,45 +435,108 @@ func (d *viewDiff) compare(ctx context.Context, path string) error {
 	return nil
 }
 
+// drain reads the content of a file of the view, which is size bytes, in pieces.
+func drain(ctx context.Context, rc io.Reader, size int64) error {
+	buf := make([]byte, comparePiece)
+	for size > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := rc.Read(buf[:min(int64(len(buf)), size)])
+		size -= int64(n)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// errDiffers ends the commit's output at the first piece that is not the view's.
+var errDiffers = errors.New("git: the content differs")
+
+// pieceComparer is the writer the commit's blob is streamed to. Each piece it is given is
+// compared with the next bytes of the view's file, and ctx is honoured between pieces.
+type pieceComparer struct {
+	ctx  context.Context
+	view io.Reader
+	buf  []byte
+	// err is why the comparer stopped the stream; git, killed by the closed pipe, may report
+	// its own failure in its place.
+	err error
+}
+
+// fill reads exactly len(b) bytes of the view's file, honouring ctx between reads; a file that
+// ends first is errDiffers.
+func (c *pieceComparer) fill(b []byte) error {
+	for len(b) > 0 {
+		if err := c.ctx.Err(); err != nil {
+			return err
+		}
+		n, err := c.view.Read(b)
+		b = b[n:]
+		if err == io.EOF && len(b) > 0 {
+			return errDiffers
+		}
+		if err != nil && err != io.EOF {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *pieceComparer) Write(p []byte) (done int, err error) {
+	defer func() {
+		if err != nil {
+			c.err = err
+		}
+	}()
+	for len(p) > 0 {
+		if err := c.ctx.Err(); err != nil {
+			return done, err
+		}
+		n := min(len(p), len(c.buf))
+		if err := c.fill(c.buf[:n]); err != nil {
+			return done, err
+		}
+		if !bytes.Equal(c.buf[:n], p[:n]) {
+			return done, errDiffers
+		}
+		p = p[n:]
+		done += n
+	}
+	return done, nil
+}
+
 // sameContent compares the view's bytes of a file with the commit's, which are of the same size,
-// a piece at a time.
-func (d *viewDiff) sameContent(ctx context.Context, path string, f treeFile) (bool, error) {
+// a piece at a time on both sides: the commit's blob is streamed from git, not held.
+func (d *viewDiff) sameContent(ctx context.Context, rc io.Reader, f treeFile) (bool, error) {
 	if f.size == 0 {
 		return true, nil
 	}
-	stdout, ok, stderr, err := d.r.out(ctx, Command{Name: "cat-file", Flags: []string{"-p"}, Revisions: []string{f.id}}, d.timeout)
-	if err != nil {
+	cmp := &pieceComparer{ctx: ctx, view: rc, buf: make([]byte, comparePiece)}
+	o, err := d.r.readStream(ctx, Command{Name: "cat-file", Flags: []string{"-p"}, Revisions: []string{f.id}}, d.timeout, cmp)
+	if cmp.err != nil {
+		err = cmp.err
+	}
+	switch {
+	case errors.Is(err, errDiffers):
+		return false, nil
+	case err != nil:
 		return false, err
+	case o.TimedOut:
+		return false, fmt.Errorf("git: cat-file timed out")
+	case o.ExitCode != 0:
+		return false, fmt.Errorf("git: reading %s failed: %s", f.id, strings.TrimSpace(string(o.Stderr)))
 	}
-	if !ok {
-		return false, fmt.Errorf("git: reading %s failed: %s", f.id, strings.TrimSpace(stderr))
+	// The view's file must end where the commit's does.
+	var one [1]byte
+	if n, _ := rc.Read(one[:]); n > 0 {
+		return false, nil
 	}
-	want := []byte(stdout)
-	rc, err := d.view.Open(ctx, path)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = rc.Close() }()
-	buf := make([]byte, comparePiece)
-	off := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		n, rerr := rc.Read(buf)
-		if n > 0 {
-			if off+n > len(want) || !bytes.Equal(buf[:n], want[off:off+n]) {
-				return false, nil
-			}
-			off += n
-		}
-		if rerr == io.EOF {
-			return off == len(want), nil
-		}
-		if rerr != nil {
-			return false, rerr
-		}
-	}
+	return true, nil
 }
 
 // readViewFile reads a file of ignore rules from the view in pieces. Its size is counted before
