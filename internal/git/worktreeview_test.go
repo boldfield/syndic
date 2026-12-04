@@ -793,6 +793,40 @@ func TestViewDiffAFileNamedByAPatternForDirectoriesIsDiscovered(t *testing.T) {
 	wantChanges(t, res, "added f")
 }
 
+func TestViewTooLargeCountsTheListingThatJudgesAPathsKind(t *testing.T) {
+	r, repo, tip := viewFixture(t, map[string]string{"a.txt": "a\n"})
+	view := newFakeView(t, map[string]string{"a.txt": "a\n", ".gitignore": "f/\n", "f": "x", "sibling": "s"})
+	// Listing the workspace root to learn that f is a file enumerates four entries.
+	_, err := r.DiffView(context.Background(), repo, view, ViewDiffOptions{From: tip, Path: "f", MaxEntries: 3, MaxBytes: 1 << 20}, testTimeout)
+	if !isTooLarge(err) {
+		t.Fatalf("err = %v", err)
+	}
+	if view.touched("f") {
+		t.Fatalf("f was looked at past the entry bound: %v", view.log)
+	}
+	// At the listing's size the call succeeds: f, counted in the listing, is not counted again.
+	res, err := r.DiffView(context.Background(), repo, view, ViewDiffOptions{From: tip, Path: "f", MaxEntries: 4, MaxBytes: 1 << 20}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChanges(t, res, "added f")
+}
+
+func TestViewDiffCancelledAfterTheListingThatJudgesAPathsKind(t *testing.T) {
+	r, repo, tip := viewFixture(t, map[string]string{"a.txt": "a\n"})
+	view := newFakeView(t, map[string]string{"a.txt": "a\n", ".gitignore": "f/\n", "f": "x"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	view.onList = func(string) { cancel() }
+	_, err := r.DiffView(ctx, repo, view, bigBounds(ViewDiffOptions{From: tip, Path: "f"}), testTimeout)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if view.touched("f") {
+		t.Fatalf("f was looked at after the cancellation: %v", view.log)
+	}
+}
+
 func TestViewTooLargeBeforeAGitignoreIsLookedAt(t *testing.T) {
 	r, repo, tip := viewFixture(t, map[string]string{"a": "1"})
 	view := newFakeView(t, map[string]string{"a": "1", ".gitignore": "x\n"})

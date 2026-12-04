@@ -664,7 +664,8 @@ func (d *viewDiff) discover(ctx context.Context) error {
 // path itself is looked at. A path the rules exclude whether it is a file or a directory is
 // ViewAbsent to the walk and is not looked at. Where the rules depend on which it is (a pattern
 // for directories only), the kind is taken from the listing of its parent, which the rules do not
-// exclude, so the path itself is still not looked at unless it is walked.
+// exclude, so the path itself is still not looked at unless it is walked. The entries of that
+// listing count against the entry bound.
 func (w *walk) rootKind(ctx context.Context) (ViewKind, int64, error) {
 	root := w.root
 	asDir, err := w.ignored(ctx, root, true)
@@ -689,8 +690,20 @@ func (w *walk) rootKind(ctx context.Context) (ViewKind, int64, error) {
 	if err != nil {
 		return ViewAbsent, 0, err
 	}
-	if err := ctx.Err(); err != nil {
-		return ViewAbsent, 0, err
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	// Every entry the listing enumerates is counted, and the call stops on a cancellation between
+	// them, before the path is looked at.
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return ViewAbsent, 0, err
+		}
+		p := join(parent, e.Name)
+		if w.excluded(p) {
+			continue
+		}
+		if err := w.bounds.entry(p); err != nil {
+			return ViewAbsent, 0, err
+		}
 	}
 	for _, e := range entries {
 		if e.Name != name {
