@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation: new (created at the first submit) · workspace /home/agent/.odonian
+────────────────────────────────────────────────────────────────────────────────
+  second answer
+  more 0
+  more 1
+  more 2
+  more 3
+  more 4
+  more 5
+────────────────────────────────────────────────────────────────────────────────
+› third
+✓ approved by alpha against abcdef123456
+  third answer
+  more 0
+  more 1
+  more 2
+  more 3
+  more 4
+  more 5
+────────────────────────────────────────────────────────────────────────────────
+
+┃
+review · idle                                ctrl+o: reviews  tab: switch  /help
