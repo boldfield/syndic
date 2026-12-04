@@ -52,7 +52,7 @@ func (f *applyForm) newHuhForm(stopped bool) tea.Cmd {
 			Title(safeLine(title)).
 			Options(first, discard, huh.NewOption("Not now", applyChoiceNotNow)).
 			Value(&f.choice),
-	)).WithShowHelp(false)
+	)).WithTheme(formTheme()).WithShowHelp(false)
 	return f.huhForm.Init()
 }
 

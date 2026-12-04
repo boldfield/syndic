@@ -7,7 +7,7 @@ import (
 )
 
 // ruleColour is the style table's `rule` role: horizontal rules.
-var ruleColour = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#b4bac4", Dark: "#4a5160"})
+var ruleColour = lipgloss.NewStyle().Foreground(colourRule)
 
 // ruleRow is a rule row of the TUI's own (v6 addendum 6): `─` from column 0 across width
 // cells, `-` under TERM=dumb, in the rule colour unless the frame is drawn plain.

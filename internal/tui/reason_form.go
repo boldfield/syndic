@@ -55,7 +55,7 @@ func (rf *reasonForm) newHuhForm() {
 				}
 				return nil
 			}),
-	)).WithShowHelp(false)
+	)).WithTheme(formTheme()).WithShowHelp(false)
 }
 
 // reset empties the field, returning the command that starts the new form.
