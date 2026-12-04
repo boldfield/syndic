@@ -115,9 +115,18 @@ func TestItemsResponses(t *testing.T) {
 	if !reflect.DeepEqual(kinds, []string{"assistant_text/attempt-1", "tool_call/row-1", "tool_call/row-2"}) {
 		t.Fatalf("%v", kinds)
 	}
-	for _, it := range got.Items {
-		if it.SourceID == "row-2" && it.RenderedSHA256 != sha(string(calls.Each[1]), "c2") {
-			t.Fatalf("row-2 hash")
+	for i, id := range []string{"row-1", "row-2"} {
+		found := false
+		for _, it := range got.Items {
+			if it.SourceID == id {
+				found = true
+				if it.RenderedSHA256 != sha(string(calls.Each[i]), "c"+string(rune('1'+i))) {
+					t.Fatalf("%s hash", id)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("no item for %s", id)
 		}
 	}
 	checkSums(t, got)
@@ -259,4 +268,38 @@ func TestItemsSumOnBadLedgers(t *testing.T) {
 			checkSums(t, Fold(d, msgs, tools, l))
 		}
 	}
+}
+
+// Within a tool message the call id precedes the content.
+func TestItemsCallIDPrecedesToolContent(t *testing.T) {
+	d := config.DialectChatCompletionsV1
+	var res Text
+	res.Add(ClassToolCalls, SourceToolCall, "row-1", "tail")
+	msgs := []transport.Message{
+		{Role: "assistant", ToolCalls: []transport.ToolCall{call("c1", "f", "{}")}},
+		{Role: "tool", Content: res.String(), ToolCallID: "c1"},
+	}
+	ledger := &Ledger{Content: map[int][]Span{1: res.Spans()}, CallRows: map[string]string{"c1": "row-1"}}
+	calls, _ := budget.EncodedCalls(d, msgs[0].ToolCalls)
+	got := Fold(d, msgs, nil, ledger)
+	for _, it := range got.Items {
+		if it.SourceID == "row-1" && it.RenderedSHA256 != sha(string(calls.Each[0]), "c1", "tail") {
+			t.Fatalf("hash %+v", it)
+		}
+	}
+
+	// With no row, the call id's item precedes the message's content item.
+	var res2 Text
+	res2.Add(ClassToolResults, SourceToolResult, "res-1", "body")
+	msgs[1].Content = res2.String()
+	got = Fold(d, msgs, nil, &Ledger{Content: map[int][]Span{1: res2.Spans()}})
+	var order []string
+	for _, it := range got.Items {
+		order = append(order, it.SourceKind)
+	}
+	want := []string{SourceGenerated, SourceToolCall, SourceToolCall, SourceToolResult}
+	if !reflect.DeepEqual(order, want) {
+		t.Fatalf("order %v, want %v", order, want)
+	}
+	checkSums(t, got)
 }
