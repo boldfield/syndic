@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -183,6 +184,25 @@ var readOperations = []readOperation{
 		}
 		if hidden.Patch != OmittedLine(1)+"\n" || hidden.OmittedPaths != 1 {
 			return fmt.Errorf("diffed %+v with f2 protected, want only the count line", hidden)
+		}
+		return nil
+	}},
+	{"status of a view against the tip", func(ctx context.Context, f *selfTestFixture) error {
+		repo, err := f.r.Locate(ctx, f.timeout)
+		if err != nil {
+			return err
+		}
+		view := flatView{"f1": "one\n", "f2": "two, edited\n", "u": "untracked\n"}
+		s, err := f.r.Status(ctx, repo, view, StatusOptions{MaxEntries: 100, MaxBytes: 1 << 20}, f.timeout)
+		if err != nil {
+			return err
+		}
+		if s.Branch != "refs/heads/main" || s.Tip != f.head || s.Upstream == nil || s.Upstream.Ref != "refs/remotes/origin/main" || s.Upstream.Ahead != 0 || s.Upstream.Behind != 0 {
+			return fmt.Errorf("status %+v, want main at %s level with origin/main", s, f.head)
+		}
+		if len(s.Entries) != 2 || s.Entries[0].Path != "f2" || !slices.Equal(s.Entries[0].States, []string{StatusChanged}) ||
+			s.Entries[1].Path != "u" || !slices.Equal(s.Entries[1].States, []string{StatusUntracked}) {
+			return fmt.Errorf("status lines %+v, want f2 changed and u untracked", s.Entries)
 		}
 		return nil
 	}},
@@ -545,3 +565,39 @@ func changedPaths(before, after map[string]treeEntry) []string {
 	slices.Sort(out)
 	return out
 }
+
+// flatView is a WorkTreeView of files directly under the root, by name and content, for the
+// self-test.
+type flatView map[string]string
+
+func (v flatView) Stat(_ context.Context, path string) (ViewKind, int64, error) {
+	if path == "" {
+		return ViewDir, 0, nil
+	}
+	if c, ok := v[path]; ok {
+		return ViewFile, int64(len(c)), nil
+	}
+	return ViewAbsent, 0, nil
+}
+
+func (v flatView) Open(_ context.Context, path string) (io.ReadCloser, error) {
+	c, ok := v[path]
+	if !ok {
+		return nil, fmt.Errorf("no file %s", path)
+	}
+	return io.NopCloser(strings.NewReader(c)), nil
+}
+
+func (v flatView) List(_ context.Context, dir string) ([]ViewEntry, error) {
+	if dir != "" {
+		return nil, nil
+	}
+	var out []ViewEntry
+	for name := range v {
+		out = append(out, ViewEntry{Name: name, Kind: ViewFile})
+	}
+	return out, nil
+}
+
+func (v flatView) StagedPaths() []string { return nil }
+func (v flatView) KnownPaths() []string  { return nil }
