@@ -5,7 +5,7 @@ conversation 7c2e41 · 5 turns                           ↑ 3 earlier turns · 
 ✓ approved by codex, muse after 2 revisions against 81b04d7a · 6 reviews
   The loop now selects on ctx.Done() before each attempt and before each
   backoff sleep, and returns ctx.Err() without counting a retry.
-
+────────────────────────────────────────────────────────────────────────────────
 › add a table test for max_rounds above the ceiling
 ⣾ review · round 1/2 ●○ · ✓ claude · ⣾ codex reviewing · ✓ muse · 0:42
 

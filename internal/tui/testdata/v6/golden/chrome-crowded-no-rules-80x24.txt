@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation: new (created at the first submit) · workspace /ws/alpha
+  more 2
+  more 3
+  more 4
+  more 5
+identity: unknown(name-matched): alpha
+roster file changed since start; restart the engine to apply
+
+
+
+
+
+
+
+
+
+  i2
+  i3
+  i4
+  i5
+  i6
+  i7
+review · idle                                ctrl+o: reviews  tab: switch  /help
