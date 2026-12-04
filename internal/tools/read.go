@@ -140,11 +140,20 @@ func NewReadTools(j *journal.Store, fs *workspace.Confined, turnID, attemptID st
 // becomes an error result carrying its text; any other error is a failure of
 // the engine itself, journals nothing and is returned.
 func (t *ReadTools) finish(callID string, lim CallLimit, content []byte, err error) (Result, error) {
-	res, status, err := outcome(content, err)
-	if err != nil {
-		return Result{}, err
+	var res Result
+	var status string
+	var refusal *stagingRefusal
+	if errors.As(err, &refusal) {
+		// A staging call's refusal is already the fixed text; it is delivered
+		// whatever the limit is.
+		res, status = refusal.res, journal.ToolCallError
+	} else {
+		res, status, err = outcome(content, err)
+		if err != nil {
+			return Result{}, err
+		}
+		res, status = FitStatus(lim, res, status, "")
 	}
-	res, status = FitStatus(lim, res, status, "")
 	if jerr := t.j.Tx(func(tx *journal.Tx) error {
 		_, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members())
 		return e

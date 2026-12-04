@@ -136,7 +136,7 @@ func TestApplyOutcomesStopTheRun(t *testing.T) {
 }
 
 func TestApplyStoresALargeReplyWholeAsDone(t *testing.T) {
-	big := strings.Repeat("x", 5000) // over tools.max_result_bytes (100)
+	big := strings.Repeat("x", 5000) // over tools.max_result_bytes (1000)
 	c := mcpCallHarness{reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
 		return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: big}}
 	}}

@@ -41,7 +41,7 @@ integrator = "author"
 tools = ["mcp:docs"]
 ` + map[bool]string{true: "reviewer_tools = [\"mcp:docs\"]\n", false: ""}[reviewerTools] + `
 [tools]
-max_result_bytes = 100
+max_result_bytes = 1000
 `
 }
 

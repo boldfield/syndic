@@ -840,7 +840,7 @@ required_reviewers = ["reviewer"]
 tools = ["mcp:docs"]
 
 [tools]
-max_result_bytes = 100
+max_result_bytes = 1000
 `
 
 // An effect tool is staged, never sent during the turn (v9 delta, section 5):

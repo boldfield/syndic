@@ -51,7 +51,7 @@ required_reviewers = ["reviewer"]
 tools = ["mcp:docs", "mcp:loc"]
 
 [tools]
-max_result_bytes = 100
+max_result_bytes = 1000
 `
 
 func TestApplyContainmentUnverifiedStopsAndTheGateSkipsLaterLocalEffects(t *testing.T) {

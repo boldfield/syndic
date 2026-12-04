@@ -289,3 +289,115 @@ func TestWriteBeneathRecordedFileThatBecameDirectoryIsRefused(t *testing.T) {
 		t.Fatalf("staged %v", f.staged())
 	}
 }
+
+// A staging call whose acknowledgement is over the limit in force stages
+// nothing and answers with the fixed refusal (v18 delta section 3, rule 3).
+func TestStagingAcknowledgementOverLimitStagesNothing(t *testing.T) {
+	f := newWriteFixture(t, map[string]string{"a.txt": "alpha"})
+	f.mustOK(f.writeFile("b.txt", "x"))
+	before := f.staged()
+
+	f.lim = CallLimit{Bytes: 8, FromAllowance: true}
+	for name, res := range map[string]Result{
+		"write":   f.writeFile("c.txt", "y"),
+		"edit":    f.edit("a.txt", "alpha", "beta"),
+		"unstage": f.unstage("b.txt"),
+	} {
+		f.wantCode(res, ErrCodeContextLimit)
+		if !strings.HasSuffix(string(res.Content), "; nothing was staged") || !strings.Contains(string(res.Content), "and the allowance is 8;") {
+			t.Fatalf("%s: got %q", name, res.Content)
+		}
+	}
+	after := f.staged()
+	if len(after) != len(before) || after["b.txt"] != before["b.txt"] {
+		t.Fatalf("staging changed: %v -> %v", before, after)
+	}
+
+	// Under the configured limit the fixed too_large text is given.
+	f.lim = CallLimit{Bytes: 16}
+	res := f.writeFile("c.txt", "y")
+	f.wantCode(res, ErrCodeTooLarge)
+	if string(res.Content) != TooLargeText(16) {
+		t.Fatalf("got %q", res.Content)
+	}
+	if len(f.staged()) != len(before) {
+		t.Fatalf("staging changed under the configured limit")
+	}
+
+	// Within the limit the change is made.
+	f.lim = CallLimit{Bytes: 1000, FromAllowance: true}
+	f.mustOK(f.unstage("b.txt"))
+	if len(f.staged()) != 0 {
+		t.Fatalf("unstage did not stage: %v", f.staged())
+	}
+}
+
+// The delivered acknowledgement within the limit is the one the tool
+// determined: its text, byte for byte.
+func TestStagingAcknowledgementWithinLimitIsExact(t *testing.T) {
+	f := newWriteFixture(t, map[string]string{"a.txt": "alpha"})
+	f.lim = CallLimit{Bytes: 1000, FromAllowance: true}
+	res := f.writeFile("b.txt", "xyz")
+	f.mustOK(res)
+	if string(res.Content) != "staged: 3 bytes (created)" {
+		t.Fatalf("got %q", res.Content)
+	}
+	res = f.edit("a.txt", "alpha", "beta")
+	f.mustOK(res)
+	if !strings.HasPrefix(string(res.Content), "staged: 4 bytes (base: ") || !strings.HasSuffix(string(res.Content), ")") {
+		t.Fatalf("got %q", res.Content)
+	}
+	res = f.unstage("b.txt")
+	f.mustOK(res)
+	if string(res.Content) != "unstaged: b.txt" {
+		t.Fatalf("got %q", res.Content)
+	}
+}
+
+// A write whose error names an ancestor and the whole target path, longer than
+// its arguments by more than 1,024 bytes, is replaced under an allowance and
+// under the configured limit alike, and stages nothing.
+func TestWriteBeneathFileWithLongErrorIsReplaced(t *testing.T) {
+	ancestor := strings.TrimSuffix(strings.Repeat(strings.Repeat("d", 100)+"/", 15), "/")
+	target := ancestor + "/x.txt"
+	f := newWriteFixture(t, map[string]string{ancestor: "file"})
+	for name, lim := range map[string]CallLimit{
+		"allowance":  {Bytes: 300, FromAllowance: true},
+		"configured": {Bytes: 300},
+	} {
+		f.lim = lim
+		res := f.writeFile(target, "")
+		want := ErrCodeContextLimit
+		if !lim.FromAllowance {
+			want = ErrCodeTooLarge
+		}
+		if res.ErrorCode != want {
+			t.Fatalf("%s: code %q (%.80s), want %q", name, res.ErrorCode, res.Content, want)
+		}
+		if len(res.Content) > MaxFixedTextBytes {
+			t.Fatalf("%s: replacement is %d bytes", name, len(res.Content))
+		}
+		if len(f.staged()) != 0 {
+			t.Fatalf("%s: staged %v", name, f.staged())
+		}
+	}
+}
+
+// A path that needs quoting is handled by the same rules.
+func TestStagingPathNeedingQuotingOverLimitStagesNothing(t *testing.T) {
+	path := "we\"ird\tname.txt"
+	f := newWriteFixture(t, map[string]string{})
+	f.lim = CallLimit{Bytes: 10, FromAllowance: true}
+	f.wantCode(f.writeFile(path, "x"), ErrCodeContextLimit)
+	if len(f.staged()) != 0 {
+		t.Fatalf("staged %v", f.staged())
+	}
+	f.lim = CallLimit{Bytes: 1000, FromAllowance: true}
+	res := f.writeFile(path, "x")
+	f.mustOK(res)
+	f.lim = CallLimit{Bytes: 10, FromAllowance: true}
+	f.wantCode(f.unstage(path), ErrCodeContextLimit)
+	if len(f.staged()) != 1 {
+		t.Fatalf("unstage over the limit changed staging: %v", f.staged())
+	}
+}
