@@ -137,7 +137,7 @@ func TestExitArmedStatesKeepEverythingAsItWas(t *testing.T) {
 			}
 			return a
 		}, func(a *App) string {
-			return a.reviewsDrawer.selectedTurnID() + "|" + string(rune('0'+b2i(a.reviewsDrawer.IsOpen())))
+			return a.reviewsDrawer.selectedTurnID() + "|" + string(rune('0'+a.reviewsDrawer.selectedRound)) + "|" + string(rune('0'+b2i(a.reviewsDrawer.IsOpen())))
 		}},
 	}
 	for _, tc := range tests {
@@ -265,17 +265,43 @@ func TestExitNotDisarmedByEventsResizeMouseOrReply(t *testing.T) {
 	}
 }
 
-func TestExitRefusalIsCoveredAndComesBack(t *testing.T) {
+func refuseUnknownCommand(t *testing.T, a *App) {
+	t.Helper()
+	typeRunes(a, "/zzznotacommand")
+	runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyEnter}))
+	if a.refusal == "" {
+		t.Fatal("an unknown command left no refusal")
+	}
+	a.input.SetValue("")
+}
+
+func TestExitRefusalFromBeforeArmingComesBack(t *testing.T) {
 	a := offlineApp(t)
-	a.refusal = "unknown command: /x"
+	refuseUnknownCommand(t, a)
+	refusal := a.refusal
+	if !strings.Contains(ansi.Strip(a.View()), refusal) {
+		t.Fatal("the refusal is not shown before arming")
+	}
 	armOnce(t, a, keyCtrlD)
-	if strings.Contains(ansi.Strip(a.View()), "unknown command") || a.refusal == "" {
+	if strings.Contains(ansi.Strip(a.View()), refusal) || a.refusal != refusal {
 		t.Fatal("the refusal was not covered and kept")
 	}
+	press(a, tea.KeyMsg{Type: tea.KeyLeft})
+	if hasNotice(a) || !strings.Contains(ansi.Strip(a.View()), refusal) {
+		t.Fatal("the original refusal is not shown again after disarming")
+	}
+}
+
+func TestExitRefusalArrivingWhileArmedIsShownAfterDisarming(t *testing.T) {
+	a := offlineApp(t)
+	armOnce(t, a, keyCtrlD)
 	a.refusal = "arrived while armed"
+	if strings.Contains(ansi.Strip(a.View()), a.refusal) || !hasNotice(a) {
+		t.Fatal("a refusal arriving while armed replaced the notice")
+	}
 	press(a, tea.KeyMsg{Type: tea.KeyLeft})
 	if hasNotice(a) || !strings.Contains(ansi.Strip(a.View()), "arrived while armed") {
-		t.Fatal("the refusal is not shown again after disarming")
+		t.Fatal("the refusal is not shown after disarming")
 	}
 }
 
@@ -292,6 +318,10 @@ func TestExitClipboardTextDisarms(t *testing.T) {
 	if a.exitArmed || hasNotice(a) || a.input.Value() != "pasted" {
 		t.Fatalf("armed=%v notice=%v input=%q", a.exitArmed, hasNotice(a), a.input.Value())
 	}
+	press(a, ctrl(tea.KeyHome))
+	if cmd := press(a, keyCtrlD); isQuit(cmd) || a.exitArmed || a.input.Value() != "asted" {
+		t.Fatalf("ctrl+d after the paste: quit=%v armed=%v input=%q", isQuit(cmd), a.exitArmed, a.input.Value())
+	}
 }
 
 func TestExitHelpStatesTheTwoPressRule(t *testing.T) {
@@ -301,5 +331,73 @@ func TestExitHelpStatesTheTwoPressRule(t *testing.T) {
 				t.Errorf("help line %q lacks the two-press rule", l)
 			}
 		}
+	}
+}
+
+func TestExitOverNonEmptyInputNeverArms(t *testing.T) {
+	for _, key := range []tea.KeyMsg{keyCtrlC, keyCtrlD} {
+		t.Run("drawer/"+key.String(), func(t *testing.T) {
+			a := chatApp(t)
+			addTurn(a, "t1", 1, "approved", "q1", "answer one")
+			a.openDrawer(0)
+			for range 10 {
+				a.update(drawerFrameMsg{})
+			}
+			a.input.SetValue("draft")
+			if cmd := press(a, key); isQuit(cmd) || a.exitArmed || !a.reviewsDrawer.IsOpen() || a.input.Value() != "draft" {
+				t.Fatalf("quit=%v armed=%v open=%v input=%q", isQuit(cmd), a.exitArmed, a.reviewsDrawer.IsOpen(), a.input.Value())
+			}
+		})
+		t.Run("chooser/"+key.String(), func(t *testing.T) {
+			a := chooserApp(t)
+			a.input.SetValue("draft")
+			if cmd := press(a, key); isQuit(cmd) || a.exitArmed || a.conv == nil {
+				t.Fatalf("quit=%v armed=%v chooser=%v", isQuit(cmd), a.exitArmed, a.conv != nil)
+			}
+			if key.Type == tea.KeyCtrlC && a.input.Value() != "" {
+				t.Fatalf("ctrl+c left %q", a.input.Value())
+			}
+		})
+		t.Run("commandlist/"+key.String(), func(t *testing.T) {
+			a := offlineApp(t)
+			typeRunes(a, "/he")
+			if !a.commandListOpen() {
+				t.Fatal("no command list")
+			}
+			if cmd := press(a, key); isQuit(cmd) || a.exitArmed {
+				t.Fatalf("quit=%v armed=%v", isQuit(cmd), a.exitArmed)
+			}
+			if key.Type == tea.KeyCtrlC && a.input.Value() != "" {
+				t.Fatalf("ctrl+c left %q", a.input.Value())
+			}
+		})
+		t.Run("applyform/"+key.String(), func(t *testing.T) {
+			e := &applyEngine{}
+			a := colourApplyRig(t, e)
+			a.input.SetValue("text")
+			if cmd := press(a, key); isQuit(cmd) || a.exitArmed || a.applyForm != nil {
+				t.Fatalf("quit=%v armed=%v form=%v", isQuit(cmd), a.exitArmed, a.applyForm != nil)
+			}
+			if ap, di := e.sent(); len(ap)+len(di) != 0 {
+				t.Fatalf("a request was sent: %v %v", ap, di)
+			}
+		})
+		t.Run("applyprompt/"+key.String(), func(t *testing.T) {
+			e := &applyEngine{}
+			a, _ := applyRig(t, e)
+			a.terminalCapabilities.Color = false
+			typeRunes(a, "/apply")
+			runCmd(t, a, press(a, tea.KeyMsg{Type: tea.KeyEnter}))
+			if a.applyForm == nil || a.applyForm.huhForm != nil {
+				t.Fatal("no one-line apply prompt")
+			}
+			a.input.SetValue("text")
+			if cmd := press(a, key); isQuit(cmd) || a.exitArmed || a.applyForm != nil {
+				t.Fatalf("quit=%v armed=%v form=%v", isQuit(cmd), a.exitArmed, a.applyForm != nil)
+			}
+			if ap, di := e.sent(); len(ap)+len(di) != 0 {
+				t.Fatalf("a request was sent: %v %v", ap, di)
+			}
+		})
 	}
 }
