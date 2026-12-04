@@ -316,7 +316,10 @@ func (r *Runner) HooksDir() string { return r.hooks }
 // environment is the whole environment of a process. Nothing is inherited: every variable by which
 // git or SSH selects a program, a configuration file, a repository, an index, an object store or
 // a trace output is absent, which is unset, or is set here.
-func (r *Runner) environment() []string {
+func (r *Runner) environment() []string { return r.environmentWith(nil) }
+
+// environmentWith is environment with extra variables set over it.
+func (r *Runner) environmentWith(extra map[string]string) []string {
 	env := r.baseEnvironment()
 	r.mu.Lock()
 	if r.operationFile != "" {
@@ -333,6 +336,9 @@ func (r *Runner) environment() []string {
 		setOverrides(env, overrides)
 	}
 	r.mu.Unlock()
+	for k, v := range extra {
+		env[k] = v
+	}
 	return flattenEnvironment(env)
 }
 
@@ -402,6 +408,11 @@ func flattenEnvironment(env map[string]string) []string {
 // Run starts git for c with the given timeout. A lock held by another git process, or any other
 // failure of git, is the Outcome's exit status and messages; nothing is retried.
 func (r *Runner) Run(ctx context.Context, c Command, timeout time.Duration) (Outcome, error) {
+	return r.start(ctx, c, timeout, nil)
+}
+
+// start is Run with extra variables in the process's environment.
+func (r *Runner) start(ctx context.Context, c Command, timeout time.Duration, extra map[string]string) (Outcome, error) {
 	if timeout <= 0 {
 		return Outcome{}, fmt.Errorf("%w: a process needs a positive timeout", ErrArgument)
 	}
@@ -426,7 +437,7 @@ func (r *Runner) Run(ctx context.Context, c Command, timeout time.Duration) (Out
 	return r.starter.Start(ctx, Process{
 		Path:    r.binary,
 		Args:    append(global, args...),
-		Env:     r.environment(),
+		Env:     r.environmentWith(extra),
 		Dir:     r.workTree,
 		Stdin:   c.Stdin,
 		Timeout: timeout,

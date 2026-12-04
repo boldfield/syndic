@@ -60,6 +60,7 @@ func newHistory(t *testing.T) history {
 	rawGit(t, dir, "merge", "-q", "--no-ff", "-m", "merge", "feature/x")
 	h.m = rawGit(t, dir, "rev-parse", "HEAD")
 	h.c3 = commitFile(t, dir, "c.txt", "3")
+	adopt(t, r)
 	return h
 }
 
@@ -259,6 +260,7 @@ func TestResolveRevisionGraftsAreOff(t *testing.T) {
 
 func TestResolveRevisionUnborn(t *testing.T) {
 	r, _ := realRunner(t)
+	adopt(t, r)
 	if _, err := r.ResolveRevision(context.Background(), "HEAD", testTimeout); CodeOf(err) != CodeBadRevision {
 		t.Errorf("err = %v, want bad_revision", err)
 	}
@@ -388,6 +390,7 @@ func TestReadState(t *testing.T) {
 
 func TestReadStateUnborn(t *testing.T) {
 	r, _ := realRunner(t)
+	adopt(t, r)
 	ctx := context.Background()
 	repo, err := r.Locate(ctx, testTimeout)
 	if err != nil {
