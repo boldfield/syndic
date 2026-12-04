@@ -196,7 +196,7 @@ func TestReviewerAllowanceIsSetByTheSmallerReviewer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		adm := rc.pb.admission(msgs, defs) + budget.TokensForBytes(reserve, rc.pb.tokensPerByteMax)
+		adm := budget.RequestAdmissionTokensPlusFor(rc.pb.dialect, msgs, defs, reserve, rc.pb.tokensPerByteMax, rc.pb.overheads)
 		return budget.Fits(adm, rc.maxOut, rc.pb.usable())
 	}
 	if !built(got) {
@@ -421,5 +421,44 @@ func TestSpeculativeRequestRendersWhenStagingHoldsTheDelimiter(t *testing.T) {
 		if _, _, err := carrierNamed(t, f.carriers(t), "r1", name).render(stepSlots(f.calls, nil), nil); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestReserveIsRoundedWithTheRequestAtAFractionalRate(t *testing.T) {
+	const reserve = 701
+	f := newReviewerCarrierFixture(t, []string{tools.GroupRead}, reserve)
+	var cs []allowanceCarrier
+	for _, c := range f.carriers(t) {
+		if c.participant == "r1" && c.name == carrierReview {
+			c.pb.tokensPerByteMax = 0.5
+			cs = append(cs, shrinkTo(c, f.calls, 3000))
+		}
+	}
+	rc := cs[0]
+	got, fits := allowance(cs, f.calls, nil, 0, 1<<30)
+	if !fits || got <= resultReservation || got >= 1<<30 {
+		t.Fatalf("allowance %d, %v", got, fits)
+	}
+	// The reserve bytes as content of the request itself, in its first user
+	// message, rounded with it.
+	padded := func(l int) bool {
+		msgs, defs, err := rc.render([]toolCallOutcome{reservedOutcome(f.calls[0], l)}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs = append([]transport.Message(nil), msgs...)
+		for i := range msgs {
+			if msgs[i].Role == "user" {
+				msgs[i].Content += strings.Repeat("x", reserve)
+				break
+			}
+		}
+		return budget.Fits(rc.pb.admission(msgs, defs), rc.maxOut, rc.pb.usable())
+	}
+	if !padded(got) {
+		t.Errorf("request with the result at %d does not pass", got)
+	}
+	if padded(got + 1) {
+		t.Errorf("request with the result at %d passes", got+1)
 	}
 }

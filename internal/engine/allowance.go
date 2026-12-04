@@ -60,7 +60,7 @@ func (c allowanceCarrier) passes(slots []toolCallOutcome) bool {
 // admit is the admission of the request with the carrier's reserve counted as
 // content already present.
 func (c allowanceCarrier) admit(msgs []transport.Message, defs []transport.Tool) int {
-	return satAdd(c.pb.admission(msgs, defs), budget.TokensForBytes(c.reserve, c.pb.tokensPerByteMax))
+	return budget.RequestAdmissionTokensPlusFor(c.pb.dialect, msgs, defs, c.reserve, c.pb.tokensPerByteMax, c.pb.overheads)
 }
 
 // reservedOutcome is the outcome that occupies the slot of a call not yet
@@ -134,6 +134,10 @@ func (c allowanceCarrier) slotReach(slots []toolCallOutcome, hypothetical *toolC
 	rate := c.pb.tokensPerByteMax
 	// The bytes of a tool message, as budget.messageBytes counts them.
 	size := len(msg.Content) + len(msg.ToolCallID)
+	if at == firstUserIndex(msgs) {
+		// The reserve rides in the first user message, so it rounds with it.
+		size += c.reserve
+	}
 	without := base - budget.TokensForBytes(size, rate)
 	usable := c.pb.usable()
 	fitsAt := func(n int) bool {
@@ -229,4 +233,15 @@ func (e *Engine) authorNextCarrier(pb partBudget, participant string, req transp
 			return msgs, defs, nil
 		},
 	}
+}
+
+// firstUserIndex is the index of the first user message, which carries the
+// reserve in admit, or -1.
+func firstUserIndex(msgs []transport.Message) int {
+	for i, m := range msgs {
+		if m.Role == "user" {
+			return i
+		}
+	}
+	return -1
 }
