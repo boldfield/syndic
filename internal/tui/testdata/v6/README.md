@@ -18,7 +18,7 @@ Illustrations supplied by the operator on 2026-11-21, showing the v6 TUI present
 
 ## Disagreements with the ratified design
 
-Twenty disagreements found between the frames or the style table and the ratified design (`docs/design/v6-delta-tui-presentation.md`, and for items 13 to 20 `docs/design/v6-addendum-6-chrome-and-turn-rule.md`). In each, the design governs. Section numbers are the design's.
+Twenty-one disagreements found between the frames or the style table and the ratified design (`docs/design/v6-delta-tui-presentation.md`, and for items 13 to 21 `docs/design/v6-addendum-6-chrome-and-turn-rule.md`). In each, the design governs. Section numbers are the design's.
 
 1. **`chat-idle-100x30.txt`, line 5.** Line 5 is `  approved by codex, muse against 5d20e9b1 · not in context`. Section 1 requires an outcome line to begin in column 0 with a one-character mark and a space (`✓` for approved), and section 2 requires every outcome line to end with `· <n> reviews`. The line has neither. It should read `✓ approved by codex, muse against 5d20e9b1 · not in context · <n> reviews`.
 
@@ -59,6 +59,8 @@ Twenty disagreements found between the frames or the style table and the ratifie
 19. **`transcript-100x30.txt`.** Addendum 6, section 2, "The band", draws the header and the foot on the `chrome` background where the colour profile is 256 colours or true colour, and "The fallback rules" draw a rule row under the header and one above the foot where it is not. The frame is plain text and shows no band; it has no rule row under the tab bar (line 1). It is one illustration of both cases and shows neither.
 
 20. **`changes-apply-100x30.txt`.** Addendum 6, section 2, "The band", draws the header and the foot on the `chrome` background where the colour profile is 256 colours or true colour, and "The fallback rules" draw a rule row under the header and one above the foot where it is not. The frame is plain text and shows no band; it has no rule row under the tab bar (line 1) and none above the foot. It is one illustration of both cases and shows neither.
+
+21. **`chat-drawer-80x24.txt`, `chat-dumb-80x24.txt` and `chat-attach-100x30.txt`, line 3.** Each is scrolled (`↑ 3 earlier turns`, five turns with three shown, `↑ 4 earlier turns`), so the first prompt drawn is not the conversation's first turn, yet the row before it is blank. Addendum 6, section 3, and section 5 ("Scrolled so that the second turn is the first on screen, its row is still a rule") draw a rule row before every turn after the first, wherever the view starts. The frames are left as they are, as the hand edit below permits; the design governs.
 
 Hand edit, not a disagreement: on the operator's instruction the row before every turn's prompt after the first one drawn in `chat-idle-100x30.txt`, `chat-outcomes-100x30.txt`, `chat-drawer-80x24.txt` and `chat-dumb-80x24.txt` is a rule row (addendum 6, section 3), `─` across the frame's width and `-` in the `TERM=dumb` frame. `chat-attach-100x30.txt` shows one turn's start and is unchanged. Nothing else in those frames changed.
 

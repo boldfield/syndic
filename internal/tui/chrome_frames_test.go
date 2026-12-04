@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -35,8 +36,42 @@ func crowdedChatApp(t *testing.T) *App {
 	return a
 }
 
+// shortThreeTurnsApp is fallbackApp with one-line answers, so that all three turns, the
+// blank row before the first and both turn rules, are on screen at 80x24.
+func shortThreeTurnsApp(t *testing.T, dumb bool) *App {
+	t.Helper()
+	asciiProfile(t)
+	a := chatApp(t)
+	a.terminalCapabilities = TerminalCapabilities{Dumb: dumb}
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	for i, q := range []string{"first", "second", "third"} {
+		id := "t" + strconv.Itoa(i+1)
+		addTurn(a, id, int64(i+1), "approved", q, q+" answer")
+		approveBy(a, id, "alpha")
+	}
+	return a
+}
+
+// wantTurnRulesOnScreen fails unless the rows hold the blank row before "first" and a
+// rule row before each of "second" and "third", all between the two fallback rules.
+func wantTurnRulesOnScreen(t *testing.T, rows []string, rule string) {
+	t.Helper()
+	for i, q := range []string{"› second", "› third"} {
+		at := lineOf(t, rows, q)
+		if rows[at-1] != rule {
+			t.Errorf("the row before %q is %q, want a turn rule", q, rows[at-1])
+		}
+		if at-1 <= 2 {
+			t.Errorf("turn rule %d is at row %d, not below the fallback rule at row 2", i+2, at-1)
+		}
+	}
+	if first := lineOf(t, rows, "› first"); rows[first-1] != "" || rows[first-2] != rule {
+		t.Errorf("rows before the first prompt are %q and %q, want the fallback rule and a blank", rows[first-2], rows[first-1])
+	}
+}
+
 func TestChromeFramePlainThreeTurnsGolden(t *testing.T) {
-	a := fallbackApp(t, 80, 24)
+	a := shortThreeTurnsApp(t, false)
 	a.workDir = "/ws/alpha"
 	hs := a.layout()
 	if hs.Rules != 2 || hs.Body != allocate(layoutIn{Width: 80, Height: 24, BandOn: true}).Body-2 {
@@ -52,9 +87,10 @@ func TestChromeFramePlainThreeTurnsGolden(t *testing.T) {
 	if rows[2] != rule {
 		t.Errorf("row 2 = %q, want the rule under the conversation row", rows[2])
 	}
-	if n := strings.Count(v, rule+"\n"); n < 3 {
-		t.Errorf("%d rule rows, want the two fallback rules and a turn rule at least:\n%s", n, v)
+	if n := len(frameRuleRows(rows)); n != 4 {
+		t.Errorf("%d rule rows, want two fallback rules and two turn rules:\n%s", n, v)
 	}
+	wantTurnRulesOnScreen(t, rows, rule)
 	assertGolden(t, "chrome-plain-three-turns-80x24", v)
 }
 
@@ -75,9 +111,26 @@ func TestChromeFrameCrowdedDrawsNeitherFallbackRuleGolden(t *testing.T) {
 	assertGolden(t, "chrome-crowded-no-rules-80x24", v)
 }
 
+// Where neither fallback rule is drawn the chat still draws a rule row before the second
+// and the third turn: the rows are in the conversation, wherever the tab is scrolled to.
+func TestChromeFrameCrowdedChatStillHasTurnRules(t *testing.T) {
+	a := crowdedChatApp(t)
+	if hs := a.layout(); hs.Rules != 0 {
+		t.Fatalf("layout %+v draws a fallback rule", hs)
+	}
+	l := a.layoutChat()
+	if len(l.starts) != 3 {
+		t.Fatalf("%d turns", len(l.starts))
+	}
+	for _, s := range l.starts[1:] {
+		if l.lines[s] != strings.Repeat("─", 80) {
+			t.Errorf("turn rule row is %q", l.lines[s])
+		}
+	}
+}
+
 func TestChromeFrameDumbGolden(t *testing.T) {
-	a := fallbackApp(t, 80, 24)
-	a.terminalCapabilities = TerminalCapabilities{Dumb: true}
+	a := shortThreeTurnsApp(t, true)
 	a.workDir = "/ws/alpha"
 	v := a.View()
 	if strings.Contains(v, "\x1b") || strings.Contains(v, "─") {
@@ -88,9 +141,16 @@ func TestChromeFrameDumbGolden(t *testing.T) {
 	if rows[2] != dashes {
 		t.Errorf("row 2 = %q, want 80 of -", rows[2])
 	}
-	if n := strings.Count(v, dashes+"\n"); n < 3 {
-		t.Errorf("%d rows of -, want the two fallback rules and a turn rule at least:\n%s", n, v)
+	n := 0
+	for _, r := range rows {
+		if r == dashes {
+			n++
+		}
 	}
+	if n != 4 {
+		t.Errorf("%d rows of -, want two fallback rules and two turn rules:\n%s", n, v)
+	}
+	wantTurnRulesOnScreen(t, rows, dashes)
 	assertFits(t, "dumb three turns", v, 80, 24)
 	assertGolden(t, "chrome-dumb-three-turns-80x24", v)
 }
@@ -213,7 +273,7 @@ func TestChromeFrameTurnRulesWhereTheBandDoesNotApply(t *testing.T) {
 func TestChromeFrameTooSmallShowsTheMessageAndNoRule(t *testing.T) {
 	a := fallbackApp(t, 39, 9)
 	v := a.View()
-	if !strings.HasPrefix("Terminal too small. Resize to 40×10.", v) || v == "" {
+	if !strings.HasPrefix(v, "Terminal too small. Resize to 40×10.") {
 		t.Errorf("view %q is not the too-small message", v)
 	}
 	if strings.ContainsAny(v, "─-\x1b\n") {
