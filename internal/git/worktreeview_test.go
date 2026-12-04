@@ -763,3 +763,62 @@ func TestViewDiffRefusesAStarterThatCannotStream(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotStreaming", err)
 	}
 }
+
+func TestViewDiffAPathTheRulesIgnoreIsNotLookedAt(t *testing.T) {
+	r, repo, tip := viewFixture(t, map[string]string{"a.txt": "a\n"})
+	for _, rules := range []string{"sub/\nskip.txt\n", "sub\nskip.txt\n"} {
+		view := newFakeView(t, map[string]string{"a.txt": "a\n", ".gitignore": rules, "sub/new.txt": "n", "skip.txt": "s"})
+		view.refuseOpen = map[string]bool{"sub/new.txt": true, "skip.txt": true}
+		for _, path := range []string{"sub", "skip.txt"} {
+			view.log = nil
+			res, err := r.DiffView(context.Background(), repo, view, bigBounds(ViewDiffOptions{From: tip, Path: path}), testTimeout)
+			if err != nil {
+				t.Fatalf("%q, %s: %v", rules, path, err)
+			}
+			wantChanges(t, res)
+			if view.touched(path) {
+				t.Fatalf("%q, %s: the ignored path was looked at: %v", rules, path, view.log)
+			}
+		}
+	}
+}
+
+func TestViewDiffAFileNamedByAPatternForDirectoriesIsDiscovered(t *testing.T) {
+	r, repo, tip := viewFixture(t, map[string]string{"a.txt": "a\n"})
+	view := newFakeView(t, map[string]string{"a.txt": "a\n", ".gitignore": "f/\n", "f": "x"})
+	res, err := r.DiffView(context.Background(), repo, view, bigBounds(ViewDiffOptions{From: tip, Path: "f"}), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChanges(t, res, "added f")
+}
+
+func TestViewTooLargeBeforeAGitignoreIsLookedAt(t *testing.T) {
+	r, repo, tip := viewFixture(t, map[string]string{"a": "1"})
+	view := newFakeView(t, map[string]string{"a": "1", ".gitignore": "x\n"})
+	view.refuseOpen = map[string]bool{".gitignore": true}
+	// The required a fills the bound; the .gitignore entry would pass it.
+	_, err := r.DiffView(context.Background(), repo, view, ViewDiffOptions{From: tip, MaxEntries: 1, MaxBytes: 1 << 20}, testTimeout)
+	if !isTooLarge(err) {
+		t.Fatalf("err = %v", err)
+	}
+	if view.touched(".gitignore") {
+		t.Fatalf("the .gitignore was looked at past the entry bound: %v", view.log)
+	}
+}
+
+func TestViewDiffCancelledAfterAListingLooksAtNoGitignore(t *testing.T) {
+	r, repo, tip := viewFixture(t, map[string]string{"a": "1"})
+	view := newFakeView(t, map[string]string{"a": "1", ".gitignore": "x\n"})
+	view.refuseOpen = map[string]bool{".gitignore": true}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	view.onList = func(string) { cancel() }
+	_, err := r.DiffView(ctx, repo, view, bigBounds(ViewDiffOptions{From: tip}), testTimeout)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if view.touched(".gitignore") {
+		t.Fatalf("the .gitignore was looked at after the cancellation: %v", view.log)
+	}
+}

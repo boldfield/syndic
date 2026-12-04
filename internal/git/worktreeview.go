@@ -647,22 +647,64 @@ func (d *viewDiff) discover(ctx context.Context) error {
 			}
 		}
 	}
-	kind, size, err := d.view.Stat(ctx, d.root)
-	if err != nil {
+	if d.root == "" {
+		return w.dir(ctx, d.root)
+	}
+	kind, size, err := w.rootKind(ctx)
+	if err != nil || kind == ViewAbsent {
 		return err
-	}
-	if kind == ViewAbsent {
-		return nil
-	}
-	if d.root != "" {
-		if ignored, err := w.ignored(ctx, d.root, kind == ViewDir); err != nil || ignored {
-			return err
-		}
 	}
 	if kind == ViewDir {
 		return w.dir(ctx, d.root)
 	}
 	return w.file(ctx, d.root, size)
+}
+
+// rootKind is the kind of the path the call is limited to, judged by the ignore rules before the
+// path itself is looked at. A path the rules exclude whether it is a file or a directory is
+// ViewAbsent to the walk and is not looked at. Where the rules depend on which it is (a pattern
+// for directories only), the kind is taken from the listing of its parent, which the rules do not
+// exclude, so the path itself is still not looked at unless it is walked.
+func (w *walk) rootKind(ctx context.Context) (ViewKind, int64, error) {
+	root := w.root
+	asDir, err := w.ignored(ctx, root, true)
+	if err != nil {
+		return ViewAbsent, 0, err
+	}
+	asFile, err := w.ignored(ctx, root, false)
+	if err != nil {
+		return ViewAbsent, 0, err
+	}
+	if asDir && asFile {
+		return ViewAbsent, 0, nil
+	}
+	if !asDir && !asFile {
+		return w.view.Stat(ctx, root)
+	}
+	parent, name := "", root
+	if i := strings.LastIndexByte(root, '/'); i >= 0 {
+		parent, name = root[:i], root[i+1:]
+	}
+	entries, err := w.view.List(ctx, parent)
+	if err != nil {
+		return ViewAbsent, 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ViewAbsent, 0, err
+	}
+	for _, e := range entries {
+		if e.Name != name {
+			continue
+		}
+		if e.Kind == ViewDir && !asDir {
+			return ViewDir, 0, nil
+		}
+		if e.Kind == ViewFile && !asFile {
+			return w.view.Stat(ctx, root)
+		}
+		break
+	}
+	return ViewAbsent, 0, nil
 }
 
 // file settles a file the walk found.
@@ -691,11 +733,21 @@ func (w *walk) dir(ctx context.Context, dir string) error {
 	defer func() { w.chain = saved }()
 	// The directory's own rules apply to its entries; the .gitignore of a directory the walk
 	// enters is read only now.
+	// Its entry is counted, and the call stops on a cancellation, before the file is looked at.
 	for _, e := range entries {
 		if e.Name != ".gitignore" || e.Kind != ViewFile {
 			continue
 		}
-		k, size, err := w.view.Stat(ctx, join(dir, e.Name))
+		p := join(dir, e.Name)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !w.excluded(p) {
+			if err := w.bounds.entry(p); err != nil {
+				return err
+			}
+		}
+		k, size, err := w.view.Stat(ctx, p)
 		if err != nil {
 			return err
 		}
