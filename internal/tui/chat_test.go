@@ -132,6 +132,8 @@ func TestChatRoundCountComesFromRevisionEvents(t *testing.T) {
 		t.Fatalf("before a revision: round %d of %d, want 0 of 2", ti.Round, ti.MaxRounds)
 	}
 	next(wire.EventKindTurnState, wire.EvTurnState{TurnID: "t1", State: "revision_dispatched"})
+	next(wire.EventKindTurnState, wire.EvTurnState{TurnID: "t1", State: "candidate_frozen"})
+	next(wire.EventKindTurnState, wire.EvTurnState{TurnID: "t1", State: "reviewers_dispatched"})
 	next(wire.EventKindTurnState, wire.EvTurnState{TurnID: "t1", State: "revision_dispatched"})
 	if ti := s.Turns["t1"]; ti.Round != 2 || ti.MaxRounds != 2 {
 		t.Fatalf("after two revisions: round %d of %d, want 2 of 2", ti.Round, ti.MaxRounds)
@@ -454,5 +456,58 @@ func TestChatRoundSurvivesRecordBetweenReplayedEvents(t *testing.T) {
 	s = apply(s, chatFrame(t, 3, wire.EventKindTurnState, wire.EvTurnState{TurnID: "t1", State: "revision_dispatched"}))
 	if got := s.Turns["t1"].Round; got != 2 {
 		t.Errorf("round after a second revision = %d, want 2", got)
+	}
+}
+
+// The engine repeats revision_dispatched after each tool step of a revision;
+// those repeats are one round.
+func TestChatRoundCountsRevisionsNotToolSteps(t *testing.T) {
+	setup := func() (*State, func(string)) {
+		s := chatApp(t).state
+		seq := int64(0)
+		st := &s
+		next := func(state string) {
+			seq++
+			*st = apply(*st, chatFrame(t, seq, wire.EventKindTurnState, wire.EvTurnState{TurnID: "t1", State: state}))
+		}
+		seq++
+		*st = apply(*st, chatFrame(t, seq, wire.EventKindTurnSubmitted, wire.EvTurnSubmitted{TurnID: "t1", SubmissionID: "s1", Preset: "review", ConversationID: "c"}))
+		return st, next
+	}
+
+	s, next := setup()
+	next("reviewers_dispatched")
+	for range 4 {
+		next("revision_dispatched")
+	}
+	if got := s.Turns["t1"].Round; got != 1 {
+		t.Errorf("four repeated revision events: round %d, want 1", got)
+	}
+
+	s, next = setup()
+	next("reviewers_dispatched")
+	for range 3 {
+		next("revision_dispatched")
+	}
+	next("candidate_frozen")
+	next("reviewers_dispatched")
+	for range 4 {
+		next("revision_dispatched")
+	}
+	if got := s.Turns["t1"].Round; got != 2 {
+		t.Errorf("two revisions with repeats: round %d, want 2", got)
+	}
+	if line := progressLine(*s, "t1", chatNow, true); !strings.Contains(line, "round 2/") || strings.Contains(line, "round 3/") {
+		t.Errorf("progress line = %q, want round 2/", line)
+	}
+
+	// A turn first learned of from a record already in revision_dispatched.
+	two := 2
+	rec := &wire.TurnReply{State: "revision_dispatched", Mode: "review", Preset: "review", Round: 1, MaxRounds: &two}
+	rs := MergeTurn(chatApp(t).state, "t1", rec, chatNow)
+	rs = apply(rs, chatFrame(t, 10, wire.EventKindTurnState, wire.EvTurnState{TurnID: "t1", State: "revision_dispatched"}))
+	rs = apply(rs, chatFrame(t, 11, wire.EventKindTurnState, wire.EvTurnState{TurnID: "t1", State: "revision_dispatched"}))
+	if got := rs.Turns["t1"].Round; got != 1 {
+		t.Errorf("record then repeated events: round %d, want 1", got)
 	}
 }
