@@ -733,3 +733,13 @@ func TestViewDiffAMismatchStopsTheCommitsStream(t *testing.T) {
 		t.Fatalf("%d writes after the first piece differed", probe.writes)
 	}
 }
+
+func TestViewDiffRefusesAStarterThatCannotStream(t *testing.T) {
+	r, repo, tip := viewFixture(t, map[string]string{"a": "one"})
+	r.starter = struct{ Starter }{ExecStarter{}}
+	view := newFakeView(t, map[string]string{"a": "one"})
+	_, err := r.DiffView(context.Background(), repo, view, bigBounds(ViewDiffOptions{From: tip}), testTimeout)
+	if !errors.Is(err, ErrNotStreaming) {
+		t.Fatalf("err = %v, want ErrNotStreaming", err)
+	}
+}

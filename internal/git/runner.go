@@ -45,6 +45,9 @@ type Starter interface {
 	Start(ctx context.Context, p Process) (Outcome, error)
 }
 
+// ErrNotStreaming is the error of a streamed read on a runner whose starter is not a StreamStarter.
+var ErrNotStreaming = errors.New("git: the runner's starter cannot stream standard output")
+
 // ExecStarter is a Starter on os/exec, with no containment. It is for tests.
 type ExecStarter struct{}
 
@@ -446,30 +449,19 @@ func (r *Runner) start(ctx context.Context, c Command, timeout time.Duration, ex
 	return r.starter.Start(ctx, p)
 }
 
-// startStream is start with standard output handed to w as it is produced. A starter that cannot
-// stream returns its output whole, and it is then written to w in pieces.
+// startStream is start with standard output handed to w as it is produced. It needs a starter that
+// streams: one that returns its output whole would hold the whole of a blob and could not be
+// cancelled while it was produced, so it is ErrNotStreaming and starts no process.
 func (r *Runner) startStream(ctx context.Context, c Command, timeout time.Duration, extra map[string]string, w io.Writer) (Outcome, error) {
+	s, ok := r.starter.(StreamStarter)
+	if !ok {
+		return Outcome{}, ErrNotStreaming
+	}
 	p, err := r.process(c, timeout, extra)
 	if err != nil {
 		return Outcome{}, err
 	}
-	if s, ok := r.starter.(StreamStarter); ok {
-		return s.StartStream(ctx, p, w)
-	}
-	o, err := r.starter.Start(ctx, p)
-	if err != nil {
-		return Outcome{}, err
-	}
-	out := o.Stdout
-	o.Stdout = nil
-	for len(out) > 0 {
-		n := min(len(out), 32<<10)
-		if _, err := w.Write(out[:n]); err != nil {
-			return Outcome{}, err
-		}
-		out = out[n:]
-	}
-	return o, nil
+	return s.StartStream(ctx, p, w)
 }
 
 // process checks the command against the runner's rules and makes the process to start.
