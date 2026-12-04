@@ -1,7 +1,6 @@
 package budget
 
 import (
-	"encoding/json"
 	"math"
 	"math/big"
 	"strconv"
@@ -142,75 +141,27 @@ func messageBytes(dialect string, msg transport.Message) int {
 
 // toolCallsBytes is item 2 of PromptBytes.
 func toolCallsBytes(dialect string, calls []transport.ToolCall) int {
-	if len(calls) == 0 {
-		return 0
+	enc, ok := EncodedCalls(dialect, calls)
+	if !ok {
+		return math.MaxInt
 	}
 	if dialect == config.DialectResponsesV1 {
 		n := 0
-		for _, call := range calls {
-			n = addSat(n, encodedLen(map[string]any{
-				"type":      "function_call",
-				"call_id":   call.ID,
-				"name":      call.Function.Name,
-				"arguments": call.Function.Arguments,
-			}))
+		for _, each := range enc.Each {
+			n = addSat(n, len(each))
 		}
 		return n
 	}
-	shaped := make([]map[string]any, len(calls))
-	for i, call := range calls {
-		shaped[i] = map[string]any{
-			"id":   call.ID,
-			"type": call.Type,
-			"function": map[string]any{
-				"name":      call.Function.Name,
-				"arguments": call.Function.Arguments,
-			},
-		}
-	}
-	return encodedLen(shaped)
+	return len(enc.Array)
 }
 
 // toolsBytes is item 4 of PromptBytes.
 func toolsBytes(dialect string, tools []transport.Tool) int {
-	if len(tools) == 0 {
-		return 0
-	}
-	if dialect == config.DialectResponsesV1 {
-		shaped := make([]map[string]any, len(tools))
-		for i, tool := range tools {
-			shaped[i] = map[string]any{
-				"type":        "function",
-				"name":        tool.Function.Name,
-				"description": tool.Function.Description,
-				"parameters":  tool.Function.Parameters,
-				"strict":      false,
-			}
-		}
-		return encodedLen(shaped)
-	}
-	shaped := make([]map[string]any, len(tools))
-	for i, tool := range tools {
-		shaped[i] = map[string]any{
-			"type": tool.Type,
-			"function": map[string]any{
-				"name":        tool.Function.Name,
-				"description": tool.Function.Description,
-				"parameters":  tool.Function.Parameters,
-			},
-		}
-	}
-	return encodedLen(shaped)
-}
-
-// encodedLen is the length of v's default encoding/json encoding, or
-// math.MaxInt when v cannot be encoded.
-func encodedLen(v any) int {
-	b, err := json.Marshal(v)
-	if err != nil {
+	encoded, ok := EncodedTools(dialect, tools)
+	if !ok {
 		return math.MaxInt
 	}
-	return len(b)
+	return len(encoded)
 }
 
 // AdmissionTokens computes the token count for messages using an admission bound formula.
