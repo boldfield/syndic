@@ -149,8 +149,9 @@ var canonical = []definition{
 	function(GroupExec, NameBash,
 		"Run a shell command and return its output. The command runs with `bash -c` in a private copy of the workspace that includes the changes you have staged in this turn. Standard input is empty and there is no terminal, so the command must not wait for input. Standard output and standard error are returned together, in the order written. Anything the command writes to files is discarded when it ends and does not change the workspace or your staged changes: to propose a change, use `write_file` or `edit_file`. Each command starts from a fresh copy, so nothing carries over from one command to the next; do related steps in one command. The command is checked before it runs and may be refused; a refusal is returned as an error that gives the reason. A command that exits with a non-zero status is returned as a result with its exit code, not as an error. Output beyond the size limit is cut off and the result says so. There is no network access unless the operator has allowed specific hosts.",
 		schema(map[string]interface{}{
-			"command":   property("string", "The command line to run with bash -c."),
-			"timeout_s": property("integer", "Seconds to allow before the command is stopped. Default 120. A value above the maximum is reduced to the maximum.", map[string]interface{}{"minimum": 1}),
+			"command":          property("string", "The command line to run with bash -c."),
+			"timeout_s":        property("integer", "Seconds to allow before the command is stopped. Default 120. A value above the maximum is reduced to the maximum.", map[string]interface{}{"minimum": 1}),
+			"max_output_bytes": property("integer", "Bounds the output kept, in bytes. Omit it to get the configured bound; a larger value is lowered to the configured bound. A command is run only when the room left for results holds that bound, so ask for less when it does not.", map[string]interface{}{"minimum": 1}),
 		}, "command"),
 	),
 	function(GroupEffect, NameUnstageEffect,

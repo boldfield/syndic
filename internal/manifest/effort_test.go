@@ -318,7 +318,7 @@ func TestBuild_ChatCompletionsManifestBytesPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(built.JSON)
-	const wantManifestSHA256 = "eee5c1b7b6c85ceb5681496a43b4f393efc4f5ae4d241580770b1d09de37192c"
+	const wantManifestSHA256 = "c59205cada41185c0075b3d1ee094800b10f29ca68be529fe16945d4b1c51604"
 	const wantRosterHash = "1491ba6f643d8acec9d3fbf9cd85609974556ef33d069aedaeed8197577b6e11"
 	if got := hex.EncodeToString(sum[:]); got != wantManifestSHA256 {
 		t.Errorf("manifest sha256 = %s, want %s", got, wantManifestSHA256)

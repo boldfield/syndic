@@ -15,7 +15,7 @@ import (
 // pinnedHash is the definitions hash: SHA-256 of testdata/definitions.json.
 // Any change to a name, description, schema or to the encoding changes it.
 // Update it only after verifying that the change is intentional.
-const pinnedHash = "0038179ff905ac13e7b4ed99865610f8f5db06c2ca0b9c26d64ef681e484a9cb"
+const pinnedHash = "9ac8c60e960a9e69ebf0257512f399b6181ac8c321b28ac87d165438e85c7862"
 
 var fixedOrder = []string{
 	NameReadFile, NameListDir, NameSearchFiles,
@@ -34,7 +34,7 @@ var designArguments = map[string][]string{
 	NameWriteFile:     {"path", "content"},
 	NameEditFile:      {"path", "old", "new"},
 	NameUnstage:       {"path"},
-	NameBash:          {"command", "timeout_s"},
+	NameBash:          {"command", "timeout_s", "max_output_bytes"},
 	NameUnstageEffect: {"effect_id"},
 }
 
@@ -316,9 +316,10 @@ func TestSchemasAreWellFormed(t *testing.T) {
 // The bash definition's text, as fixed by the task specification. A model
 // receives these bytes, so they are compared exactly.
 const (
-	bashDescription        = "Run a shell command and return its output. The command runs with `bash -c` in a private copy of the workspace that includes the changes you have staged in this turn. Standard input is empty and there is no terminal, so the command must not wait for input. Standard output and standard error are returned together, in the order written. Anything the command writes to files is discarded when it ends and does not change the workspace or your staged changes: to propose a change, use `write_file` or `edit_file`. Each command starts from a fresh copy, so nothing carries over from one command to the next; do related steps in one command. The command is checked before it runs and may be refused; a refusal is returned as an error that gives the reason. A command that exits with a non-zero status is returned as a result with its exit code, not as an error. Output beyond the size limit is cut off and the result says so. There is no network access unless the operator has allowed specific hosts."
-	bashCommandDescription = "The command line to run with bash -c."
-	bashTimeoutDescription = "Seconds to allow before the command is stopped. Default 120. A value above the maximum is reduced to the maximum."
+	bashDescription          = "Run a shell command and return its output. The command runs with `bash -c` in a private copy of the workspace that includes the changes you have staged in this turn. Standard input is empty and there is no terminal, so the command must not wait for input. Standard output and standard error are returned together, in the order written. Anything the command writes to files is discarded when it ends and does not change the workspace or your staged changes: to propose a change, use `write_file` or `edit_file`. Each command starts from a fresh copy, so nothing carries over from one command to the next; do related steps in one command. The command is checked before it runs and may be refused; a refusal is returned as an error that gives the reason. A command that exits with a non-zero status is returned as a result with its exit code, not as an error. Output beyond the size limit is cut off and the result says so. There is no network access unless the operator has allowed specific hosts."
+	bashCommandDescription   = "The command line to run with bash -c."
+	bashTimeoutDescription   = "Seconds to allow before the command is stopped. Default 120. A value above the maximum is reduced to the maximum."
+	bashMaxOutputDescription = "Bounds the output kept, in bytes. Omit it to get the configured bound; a larger value is lowered to the configured bound. A command is run only when the room left for results holds that bound, so ask for less when it does not."
 )
 
 func TestBashDefinition(t *testing.T) {
@@ -341,6 +342,10 @@ func TestBashDefinition(t *testing.T) {
 	timeout := props["timeout_s"].(map[string]interface{})
 	if timeout["type"] != "integer" || timeout["description"] != bashTimeoutDescription || timeout["minimum"] != 1 || len(timeout) != 3 {
 		t.Errorf("bash.timeout_s = %v", timeout)
+	}
+	maxOutput := props["max_output_bytes"].(map[string]interface{})
+	if maxOutput["type"] != "integer" || maxOutput["description"] != bashMaxOutputDescription || maxOutput["minimum"] != 1 || len(maxOutput) != 3 {
+		t.Errorf("bash.max_output_bytes = %v", maxOutput)
 	}
 	if req := params["required"].([]string); !reflect.DeepEqual(req, []string{"command"}) {
 		t.Errorf("bash required = %v, want [command]", req)

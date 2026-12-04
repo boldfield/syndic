@@ -183,6 +183,9 @@ reviewer_tools = ["read"]
 
 [tools]
 max_calls_per_turn = 30
+
+[tools.exec]
+max_output_bytes = 4096
 `), map[string][]fake.Step{
 		"author": {
 			enginetest.Reply("p1"), enginetest.Reply("c1"),
