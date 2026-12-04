@@ -128,6 +128,17 @@ func (b Bounds) EffectiveTimeoutS(requested *int) (int, error) {
 	return min(t, b.MaxTimeoutS), nil
 }
 
+// EffectiveMaxOutputBytes returns the bound on the output kept that a call
+// runs with: the lesser of the requested value and the configured bound, or the
+// configured bound when requested is nil.
+func (b Bounds) EffectiveMaxOutputBytes(requested *int) int {
+	b = b.withDefaults()
+	if requested == nil {
+		return b.MaxOutputBytes
+	}
+	return min(*requested, b.MaxOutputBytes)
+}
+
 // Runner runs commands for one run.
 type Runner struct {
 	// Backend starts each command.

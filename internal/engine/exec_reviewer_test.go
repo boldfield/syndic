@@ -214,6 +214,9 @@ reviewer_tools = ["read", "exec"]
 
 [tools]
 max_calls_per_turn = 30
+
+[tools.exec]
+max_output_bytes = 4096
 `), "max_rounds = 0", "max_rounds = 2", 1)
 	opts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes), enginetest.WithExec(engine.ExecOptions{
 		Backend:  be,

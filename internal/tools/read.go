@@ -73,6 +73,9 @@ type Result struct {
 	// (v18 delta section 3, rule 4); under an allowance the error becomes
 	// context_limit with it. Empty on any other outcome.
 	Oversize string
+	// Refused is set on a result the engine gave without entering the tool, a
+	// refusal that counts against no call bound.
+	Refused bool
 }
 
 // toolError is a failure the model is told about.
