@@ -132,6 +132,21 @@ var readShapes = []readShape{
 		// A path, which the runner passes after the end of options and literally.
 		operands: func(o []string) bool { return len(o) == 1 },
 	},
+	{
+		name: "the stage-0 entries of the index for some paths", command: "ls-files",
+		flags:    []string{"--stage", "--full-name", "-z"},
+		required: []string{"--stage", "--full-name", "-z"},
+		operands: func(o []string) bool { return len(o) > 0 },
+	},
+	{
+		name: "the entries of a commit's tree for some paths", command: "ls-tree",
+		flags:     []string{"--full-tree", "-z"},
+		required:  []string{"--full-tree", "-z"},
+		revisions: 1,
+		operands:  func(o []string) bool { return len(o) > 0 },
+	},
+	{name: "the size of an object", command: "cat-file", flags: []string{"-s"}, required: []string{"-s"}, revisions: 1},
+	{name: "the content of an object", command: "cat-file", flags: []string{"-p"}, required: []string{"-p"}, revisions: 1},
 }
 
 // matches reports whether c is in the form s.
