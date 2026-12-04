@@ -67,12 +67,11 @@ func TestChatRuleRowsBeforeEveryTurnAfterTheFirst(t *testing.T) {
 	a2 := chatFollowApp(t)
 	addTurn(a2, "t1", 1, "approved", "first", numbered("ans", 20))
 	addTurn(a2, "t2", 2, "approved", "second", numbered("more", 20))
-	_, r2, _, st2 := chatRows(a2.state, a2.chatIn())
+	_, _, _, st2 := chatRows(a2.state, a2.chatIn())
 	chatScrollTo(a2, st2[1])
 	if w := window(a2); w[0] != ruleOf(80) || w[1] != "› second" {
 		t.Fatalf("first rows shown %q", w[:2])
 	}
-	_ = r2
 }
 
 func TestChatRuleRowWidthColourAndMode(t *testing.T) {
