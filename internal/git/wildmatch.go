@@ -52,7 +52,7 @@ func dowild(pat string, pi int, text string, ti int, pathname bool) int {
 				}
 				if pathname {
 					matchSlash = false
-					if (prev < 2 || pat[prev-2] == '/') &&
+					if (prev < 2 || at(pat, pi-3) == '/') &&
 						(pi >= len(pat) || pat[pi] == '/' || (pat[pi] == '\\' && at(pat, pi+1) == '/')) {
 						// "**/" or "**" at the end: any number of whole components.
 						if at(pat, pi) == '/' && dowild(pat, pi+1, text, ti, pathname) == wildMatch {

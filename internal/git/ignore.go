@@ -198,7 +198,7 @@ func (ig *Ignores) decide(path string, isDir bool) (ignored, decided bool) {
 			}
 			var m bool
 			if p.slash {
-				m = wildmatch(p.text, rel, true)
+				m = matchPathname(p.text, rel)
 			} else {
 				m = wildmatch(p.text, base, false)
 			}
@@ -368,4 +368,22 @@ func (r *Runner) readBlob(ctx context.Context, id string, count ByteCounter, tim
 		return nil, fmt.Errorf("git: reading %s failed: %s", id, strings.TrimSpace(stderr))
 	}
 	return []byte(stdout), nil
+}
+
+// matchPathname matches a pattern that has a slash against a path as git's match_pathname does:
+// the literal prefix, up to the first wildcard or escape, is compared byte for byte first, and
+// wildmatch sees only the rest. So a "**" right after the prefix begins the rest and is special.
+func matchPathname(pattern, rel string) bool {
+	prefix := strings.IndexAny(pattern, "*?[\\")
+	if prefix < 0 {
+		prefix = len(pattern)
+	}
+	if prefix > len(rel) || pattern[:prefix] != rel[:prefix] {
+		return false
+	}
+	pattern, rel = pattern[prefix:], rel[prefix:]
+	if pattern == "" && rel == "" {
+		return true
+	}
+	return wildmatch(pattern, rel, true)
 }
