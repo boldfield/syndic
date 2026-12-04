@@ -104,6 +104,16 @@ var readShapes = []readShape{
 		operands:  func(o []string) bool { return len(o) <= 1 },
 	},
 	{
+		name: "the patch between two commits", command: "diff-tree",
+		flags:    []string{"--patch", "--no-commit-id", "--root", "--no-renames", "--relative", "--no-color", "-r"},
+		required: []string{"--patch", "--no-commit-id", "--no-renames", "--relative"},
+		options: map[string]func(string) bool{
+			"--src-prefix": exactly(diffSrcPrefix), "--dst-prefix": exactly(diffDstPrefix),
+		},
+		revisions: 2,
+		operands:  func(o []string) bool { return len(o) <= 1 },
+	},
+	{
 		name: "whether a commit is reachable", command: "for-each-ref",
 		options: map[string]func(string) bool{"--contains": isObjectID, "--count": isDigits, "--format": exactly("%(refname)")},
 		operands: func(o []string) bool {

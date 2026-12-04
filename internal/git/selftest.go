@@ -162,6 +162,30 @@ var readOperations = []readOperation{
 		}
 		return nil
 	}},
+	{"diff between two commits", func(ctx context.Context, f *selfTestFixture) error {
+		d, err := f.r.Diff(ctx, f.c2, DiffOptions{From: f.c1}, f.timeout)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(d.Patch, "diff --git a/f2 b/f2") || !strings.Contains(d.Patch, "+two") || d.OmittedPaths != 0 {
+			return fmt.Errorf("diffed %+v, want the addition of f2", d)
+		}
+		same, err := f.r.Diff(ctx, f.head, DiffOptions{}, f.timeout)
+		if err != nil {
+			return err
+		}
+		if same.Patch != "" {
+			return fmt.Errorf("diffed %q for a commit with its parent's tree, want nothing", same.Patch)
+		}
+		hidden, err := f.r.Diff(ctx, f.c2, DiffOptions{Protected: func(p string) bool { return p == "f2" }}, f.timeout)
+		if err != nil {
+			return err
+		}
+		if hidden.Patch != OmittedLine(1)+"\n" || hidden.OmittedPaths != 1 {
+			return fmt.Errorf("diffed %+v with f2 protected, want only the count line", hidden)
+		}
+		return nil
+	}},
 	{"a missing object is not fetched", func(ctx context.Context, f *selfTestFixture) error {
 		_, err := f.r.CommitsTouching(ctx, f.side, "s", 10, f.timeout)
 		if CodeOf(err) != CodeObjectUnavailable {
