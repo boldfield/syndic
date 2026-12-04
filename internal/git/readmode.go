@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -145,6 +146,13 @@ var readShapes = []readShape{
 		revisions: 1,
 		operands:  func(o []string) bool { return len(o) > 0 },
 	},
+	{
+		name: "every entry of a commit's tree, with sizes", command: "ls-tree",
+		flags:     []string{"--full-tree", "-z", "-r", "--long"},
+		required:  []string{"--full-tree", "-z", "-r", "--long"},
+		revisions: 1,
+		operands:  func(o []string) bool { return len(o) <= 1 },
+	},
 	{name: "the size of an object", command: "cat-file", flags: []string{"-s"}, required: []string{"-s"}, revisions: 1},
 	{name: "the content of an object", command: "cat-file", flags: []string{"-p"}, required: []string{"-p"}, revisions: 1},
 }
@@ -219,6 +227,21 @@ func (r *Runner) read(ctx context.Context, c Command, timeout time.Duration) (Ou
 		return o, &refusal{code: CodeObjectUnavailable, msg: fmt.Sprintf("git %s needs an object this partial clone does not hold, and it is not fetched", c.Name)}
 	}
 	return o, nil
+}
+
+// readStream is a read whose standard output goes to w as git produces it. It is for a read of
+// one object that the caller already knows the repository holds.
+func (r *Runner) readStream(ctx context.Context, c Command, timeout time.Duration, w io.Writer) (Outcome, error) {
+	if _, ok := readShapeOf(c); !ok {
+		return Outcome{}, fmt.Errorf("%w: %s in this form is not a read", ErrArgument, c.Name)
+	}
+	r.mu.Lock()
+	captured := r.captured != nil
+	r.mu.Unlock()
+	if !captured {
+		return Outcome{}, ErrNotCaptured
+	}
+	return r.startStream(ctx, c, timeout, readEnvironment, w)
 }
 
 // namesMissingObject reports whether a failed read's messages name an object that this partial
