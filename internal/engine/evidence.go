@@ -170,32 +170,58 @@ func packetFor(tx *journal.Tx, turnID, author string) (reviewerPacket, error) {
 	if err != nil {
 		return p, err
 	}
+	p.evidence, err = evidenceOf(tx, calls)
+	return p, err
+}
+
+// evidenceOf renders calls as the author evidence a reviewer is shown, in
+// order.
+func evidenceOf(tx *journal.Tx, calls []journal.ToolCall) (string, error) {
 	var b strings.Builder
 	for i, c := range calls {
 		args, err := tx.Content(c.ArgsSHA256)
 		if err != nil {
-			return p, err
+			return "", err
 		}
-		fmt.Fprintf(&b, "call %d: %s (id %s)\narguments:\n%s\n", i+1, c.Name, c.ID, args)
-		switch {
-		case c.Result == nil:
-			b.WriteString("result: none\n")
-		case c.Result.ResultSHA256 == "":
-			fmt.Fprintf(&b, "result: %s\n", c.Result.Status)
-		default:
-			res, err := tx.Content(c.Result.ResultSHA256)
-			if err != nil {
-				return p, err
+		var res *evidenceResult
+		if c.Result != nil {
+			res = &evidenceResult{status: c.Result.Status, errorCode: c.Result.ErrorCode}
+			if c.Result.ResultSHA256 != "" {
+				if res.content, err = tx.Content(c.Result.ResultSHA256); err != nil {
+					return "", err
+				}
+				res.hasContent = true
 			}
-			fmt.Fprintf(&b, "result (%s", c.Result.Status)
-			if c.Result.ErrorCode != "" {
-				fmt.Fprintf(&b, ", %s", c.Result.ErrorCode)
-			}
-			fmt.Fprintf(&b, "):\n%s\n", res)
 		}
+		writeEvidenceCall(&b, i+1, c.Name, c.ID, args, res)
 	}
-	p.evidence = b.String()
-	return p, nil
+	return b.String(), nil
+}
+
+// evidenceResult is the outcome of a call as the evidence frames it.
+type evidenceResult struct {
+	status     string
+	errorCode  string
+	content    []byte
+	hasContent bool // a result that was recorded with content, however short
+}
+
+// writeEvidenceCall writes call n of the author's evidence: its name, id and
+// arguments, and its result, or "none" when res is nil.
+func writeEvidenceCall(b *strings.Builder, n int, name, id string, args []byte, res *evidenceResult) {
+	fmt.Fprintf(b, "call %d: %s (id %s)\narguments:\n%s\n", n, name, id, args)
+	switch {
+	case res == nil:
+		b.WriteString("result: none\n")
+	case !res.hasContent:
+		fmt.Fprintf(b, "result: %s\n", res.status)
+	default:
+		fmt.Fprintf(b, "result (%s", res.status)
+		if res.errorCode != "" {
+			fmt.Fprintf(b, ", %s", res.errorCode)
+		}
+		fmt.Fprintf(b, "):\n%s\n", res.content)
+	}
 }
 
 // recordReviewerEvidence journals what the reviewer's accepted verdict rested

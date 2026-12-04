@@ -40,7 +40,10 @@ type allowanceCarrier struct {
 	name        string
 	pb          partBudget
 	maxOut      int
-	render      func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error)
+	// reserve is the bytes of result content treated as already present in
+	// the request: a reviewer's reserve (v18 delta, section 2).
+	reserve int
+	render  func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error)
 }
 
 // passes builds the request with the given slots and tests it as any request
@@ -51,7 +54,13 @@ func (c allowanceCarrier) passes(slots []toolCallOutcome) bool {
 	if err != nil {
 		return false
 	}
-	return budget.Fits(c.pb.admission(msgs, defs), c.maxOut, c.pb.usable())
+	return budget.Fits(c.admit(msgs, defs), c.maxOut, c.pb.usable())
+}
+
+// admit is the admission of the request with the carrier's reserve counted as
+// content already present.
+func (c allowanceCarrier) admit(msgs []transport.Message, defs []transport.Tool) int {
+	return satAdd(c.pb.admission(msgs, defs), budget.TokensForBytes(c.reserve, c.pb.tokensPerByteMax))
 }
 
 // reservedOutcome is the outcome that occupies the slot of a call not yet
@@ -90,26 +99,33 @@ func (c allowanceCarrier) slotReach(slots []toolCallOutcome, hypothetical *toolC
 	if err != nil {
 		return 0, false
 	}
-	base := c.pb.admission(msgs, defs)
+	base := c.admit(msgs, defs)
 	if !budget.Fits(base, c.maxOut, c.pb.usable()) {
 		return 0, false
 	}
-	// The probed slot's message is the hypothetical one, which is last, or
-	// the one len(slots)-1-index tool messages before the last.
-	back := 0
+	// The probed slot's message is the one that grows by a byte when the
+	// slot's content does: a tool message, or the message that frames the
+	// result as evidence.
+	var grownSlots []toolCallOutcome
+	var grownHypo *toolCallOutcome
 	if hypothetical == nil {
-		back = len(slots) - 1 - index
+		grownSlots = append([]toolCallOutcome(nil), slots...)
+		grownSlots[index] = reservedOutcome(slots[index].call, resultReservation+1)
+	} else {
+		grownSlots = slots
+		h := reservedOutcome(hypothetical.call, resultReservation+1)
+		grownHypo = &h
+	}
+	grown, _, err := c.render(grownSlots, grownHypo)
+	if err != nil || len(grown) != len(msgs) {
+		return 0, false
 	}
 	at := -1
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role != "tool" {
-			continue
-		}
-		if back == 0 {
+	for i := range msgs {
+		if len(grown[i].Content) == len(msgs[i].Content)+1 {
 			at = i
 			break
 		}
-		back--
 	}
 	if at < 0 {
 		return 0, false
@@ -121,8 +137,8 @@ func (c allowanceCarrier) slotReach(slots []toolCallOutcome, hypothetical *toolC
 	without := base - budget.TokensForBytes(size, rate)
 	usable := c.pb.usable()
 	fitsAt := func(n int) bool {
-		grown := satAdd(without, budget.TokensForBytes(satAdd(size, n-resultReservation), rate))
-		return budget.Fits(grown, c.maxOut, usable)
+		at := satAdd(without, budget.TokensForBytes(satAdd(size, n-resultReservation), rate))
+		return budget.Fits(at, c.maxOut, usable)
 	}
 	lo, hi := resultReservation, math.MaxInt-size+resultReservation
 	if fitsAt(hi) {
