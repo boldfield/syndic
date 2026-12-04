@@ -172,30 +172,91 @@ func TestLogAddressesOn(t *testing.T) {
 	}
 }
 
-func TestRedactTrailerAddresses(t *testing.T) {
-	for name, tc := range map[string]struct{ in, want string }{
-		"no trailer block":                       {"subject\n\nbody", "subject\n\nbody"},
-		"subject only":                           {"Signed-off-by: A <a@b.c>", "Signed-off-by: A <a@b.c>"},
-		"trailer":                                {"s\n\nSigned-off-by: A B <a@b.c>", "s\n\nSigned-off-by: A B"},
-		"address in an earlier paragraph":        {"s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph", "s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph"},
-		"mixed last paragraph":                   {"s\n\nprose <a@b.c>\nCc: A <a@b.c>", "s\n\nprose <a@b.c>\nCc: A <a@b.c>"},
-		"address not at the end":                 {"s\n\nSigned-off-by: A <a@b.c> (note)", "s\n\nSigned-off-by: A <a@b.c> (note)"},
-		"no address":                             {"s\n\nSigned-off-by: A", "s\n\nSigned-off-by: A"},
-		"trailing newline":                       {"s\n\nSigned-off-by: A <a@b.c>\n", "s\n\nSigned-off-by: A\n"},
-		"cherry-picked line and sign-off":        {"s\n\n(cherry picked from commit 0123456789abcdef)\nSigned-off-by: A <a@x.com>", "s\n\n(cherry picked from commit 0123456789abcdef)\nSigned-off-by: A"},
-		"a quarter of the lines with a sign-off": {"s\n\nprose one\nprose two\nSigned-off-by: A <a@x.com>", "s\n\nprose one\nprose two\nSigned-off-by: A"},
-		"a quarter of the lines without a git-written trailer": {"s\n\nprose one\nprose two\nCc: A <a@x.com>", "s\n\nprose one\nprose two\nCc: A <a@x.com>"},
-		"continuation after the last trailer":                  {"s\n\nCc: A <a@x.com>\n  continued", "s\n\nCc: A\n  continued"},
-		"leading continuation line":                            {"s\n\n  lead\nCc: A <a@x.com>", "s\n\n  lead\nCc: A <a@x.com>"},
-		"continuation line":                                    {"s\n\nFixes: x\n  more <a@b.c>\nCc: A <a@b.c>", "s\n\nFixes: x\n  more <a@b.c>\nCc: A"},
-		"issue reference above a trailer":                      {"fix thing\n\n#123\nCo-authored-by: X <x@y.com>", "fix thing\n\n#123\nCo-authored-by: X"},
-		"comment line above a trailer":                         {"s\n\n#comment\nCc: A <a@x.com>", "s\n\n#comment\nCc: A"},
-		"comment line below a trailer":                         {"s\n\nCc: A <a@x.com>\n#comment <a@x.com>", "s\n\nCc: A\n#comment <a@x.com>"},
-		"comment line ends a continuation":                     {"s\n\nprose\n  lead\n#comment\nCc: A <a@x.com>", "s\n\nprose\n  lead\n#comment\nCc: A <a@x.com>"},
-	} {
-		if got := RedactTrailerAddresses(tc.in); got != tc.want {
-			t.Errorf("%s: %q, want %q", name, got, tc.want)
+// redactCases are messages and what each is with log_emails = false: the address is removed from a
+// trailer-block line of the form `<token>: <name> <address>` where git finds the block, and from
+// nothing else.
+var redactCases = []struct{ name, in, want string }{
+	{"no trailer block", "subject\n\nbody", "subject\n\nbody"},
+	{"subject only", "Signed-off-by: A <a@b.c>", "Signed-off-by: A <a@b.c>"},
+	{"trailer", "s\n\nSigned-off-by: A B <a@b.c>", "s\n\nSigned-off-by: A B"},
+	{"address in an earlier paragraph", "s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph", "s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph"},
+	{"same text before the block", "s\n\nCc: A <a@x.com>\n\nCc: A <a@x.com>", "s\n\nCc: A <a@x.com>\n\nCc: A"},
+	{"mixed last paragraph", "s\n\nprose <a@b.c>\nCc: A <a@b.c>", "s\n\nprose <a@b.c>\nCc: A <a@b.c>"},
+	{"address not at the end", "s\n\nSigned-off-by: A <a@b.c> (note)", "s\n\nSigned-off-by: A <a@b.c> (note)"},
+	{"no address", "s\n\nSigned-off-by: A", "s\n\nSigned-off-by: A"},
+	{"cherry-picked line and sign-off", "s\n\n(cherry picked from commit 0123456789abcdef)\nSigned-off-by: A <a@x.com>", "s\n\n(cherry picked from commit 0123456789abcdef)\nSigned-off-by: A"},
+	{"a quarter of the lines with a sign-off", "s\n\nprose one\nprose two\nSigned-off-by: A <a@x.com>", "s\n\nprose one\nprose two\nSigned-off-by: A"},
+	{"a quarter of the lines without a git-written trailer", "s\n\nprose one\nprose two\nCc: A <a@x.com>", "s\n\nprose one\nprose two\nCc: A <a@x.com>"},
+	{"continuation after the last trailer", "s\n\nCc: A <a@x.com>\n  continued", "s\n\nCc: A\n  continued"},
+	{"leading continuation line", "s\n\n  lead\nCc: A <a@x.com>", "s\n\n  lead\nCc: A <a@x.com>"},
+	{"continuation line", "s\n\nFixes: x\n  more <a@b.c>\nCc: A <a@b.c>", "s\n\nFixes: x\n  more <a@b.c>\nCc: A"},
+	{"issue reference above a trailer", "fix thing\n\n#123\nCo-authored-by: X <x@y.com>", "fix thing\n\n#123\nCo-authored-by: X"},
+	{"comment line above a trailer", "s\n\n#comment\nCc: A <a@x.com>", "s\n\n#comment\nCc: A"},
+	{"comment line ends a continuation", "s\n\nprose\n  lead\n#comment\nCc: A <a@x.com>", "s\n\nprose\n  lead\n#comment\nCc: A <a@x.com>"},
+	{"comment paragraph after the block", "s\n\nCc: A <a@x.com>\n\n# comment", "s\n\nCc: A\n\n# comment"},
+	{"issue reference paragraph after the block", "s\n\nCo-authored-by: X <x@y.com>\n\n#123", "s\n\nCo-authored-by: X\n\n#123"},
+	{"conflicts after the block", "s\n\nCc: A <a@x.com>\n\nConflicts:\n\tfoo.txt", "s\n\nCc: A\n\nConflicts:\n\tfoo.txt"},
+	{"commented conflicts after the block", "s\n\nCc: A <a@x.com>\n\n# Conflicts:\n#\tfoo.txt", "s\n\nCc: A\n\n# Conflicts:\n#\tfoo.txt"},
+	{"carriage return", "s\n\nCc: A <a@x.com>\r", "s\n\nCc: A\r"},
+}
+
+// TestLogRedactsTrailerAddresses commits each message verbatim and checks the log against what git
+// itself takes for the trailer block.
+func TestLogRedactsTrailerAddresses(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	ids := map[string]string{}
+	var head string
+	for _, tc := range redactCases {
+		rawGit(t, dir, "commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", tc.in)
+		head = rawGit(t, dir, "rev-parse", "HEAD")
+		ids[head] = tc.name
+	}
+	adopt(t, r)
+	res, err := r.Log(context.Background(), head, LogOptions{MaxCount: MaxLogCount}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Commits) != len(redactCases) {
+		t.Fatalf("%d commits, want %d", len(res.Commits), len(redactCases))
+	}
+	for i, c := range res.Commits {
+		tc := redactCases[len(redactCases)-1-i]
+		if ids[c.ID] != tc.name {
+			t.Fatalf("commit %d is %q, want %q", i, ids[c.ID], tc.name)
 		}
+		if c.Message != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, c.Message, tc.want)
+		}
+		if c.trailers != "" {
+			t.Errorf("%s: the trailer block %q is kept on the commit", tc.name, c.trailers)
+		}
+	}
+}
+
+// TestLogTrailerBlockUsesTheConfiguredCommentCharacter: with core.commentChar set, a line that
+// begins with it is a comment to git when it finds the trailer block, and "#" is not.
+func TestLogTrailerBlockUsesTheConfiguredCommentCharacter(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	rawGit(t, dir, "config", "core.commentChar", ";")
+	rawGit(t, dir, "commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", "s\n\n;123\nCo-authored-by: X <x@y.com>")
+	semicolon := rawGit(t, dir, "rev-parse", "HEAD")
+	rawGit(t, dir, "commit", "-q", "--allow-empty", "--cleanup=verbatim", "-m", "s\n\nprose\n  lead\n#123\nCc: A <a@x.com>")
+	hash := rawGit(t, dir, "rev-parse", "HEAD")
+	adopt(t, r)
+	res, err := r.Log(context.Background(), hash, LogOptions{}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := logIDs(res); fmt.Sprint(got) != fmt.Sprint([]string{hash, semicolon}) {
+		t.Fatalf("log %v", got)
+	}
+	if got, want := res.Commits[1].Message, "s\n\n;123\nCo-authored-by: X"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got, want := res.Commits[0].Message, "s\n\nprose\n  lead\n#123\nCc: A <a@x.com>"; got != want {
+		t.Errorf("%q, want %q", got, want)
 	}
 }
 

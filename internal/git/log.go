@@ -20,13 +20,20 @@ const (
 )
 
 // logRecordFormat is the output format of one commit of a log: a NUL, then the id, the parents'
-// ids, the author's name, the author's address, the author date in strict ISO form and the raw
-// message, each field preceded by a NUL. A commit message cannot hold a NUL, so the NUL begins
-// every field without ambiguity. The committer is not asked for.
-const logRecordFormat = "%x00%H%x00%P%x00%an%x00%ae%x00%aI%x00%B"
+// ids, the author's name, the author's address, the author date in strict ISO form, the message's
+// trailer block as git finds it, verbatim, and the raw message, each field preceded by a NUL. A
+// commit message cannot hold a NUL, so the NUL begins every field without ambiguity. The committer
+// is not asked for.
+const logRecordFormat = "%x00%H%x00%P%x00%an%x00%ae%x00%aI%x00%(trailers)%x00%B"
+
+// logRecordFields is the number of fields of logRecordFormat.
+const logRecordFields = 7
 
 // LogCommit is one commit of a log.
 type LogCommit struct {
+	// trailers is the message's trailer block, as git printed it.
+	trailers string
+
 	ID      string
 	Parents []string
 	// AuthorName is the author's name.
@@ -115,8 +122,9 @@ func (r *Runner) Log(ctx context.Context, id string, opts LogOptions, timeout ti
 			}
 			if !opts.Emails {
 				c.AuthorEmail = ""
-				c.Message = RedactTrailerAddresses(c.Message)
+				c.Message = RedactTrailerAddresses(c.Message, c.trailers)
 			}
+			c.trailers = ""
 			result.Commits = append(result.Commits, c)
 			if len(result.Commits) == count {
 				break
@@ -160,12 +168,12 @@ func parseLogRecords(stdout string) ([]LogCommit, error) {
 		return nil, nil
 	}
 	fields := strings.Split(stdout, "\x00")
-	if fields[0] != "" || (len(fields)-1)%6 != 0 {
+	if fields[0] != "" || (len(fields)-1)%logRecordFields != 0 {
 		return nil, fmt.Errorf("git: unexpected log output")
 	}
 	fields = fields[1:]
 	var out []LogCommit
-	for ; len(fields) > 0; fields = fields[6:] {
+	for ; len(fields) > 0; fields = fields[logRecordFields:] {
 		if !objectIDPattern.MatchString(fields[0]) {
 			return nil, fmt.Errorf("git: unexpected commit id %q in the log", fields[0])
 		}
@@ -177,7 +185,7 @@ func parseLogRecords(stdout string) ([]LogCommit, error) {
 		}
 		out = append(out, LogCommit{
 			ID: fields[0], Parents: parents, AuthorName: fields[2], AuthorEmail: fields[3], AuthorDate: fields[4],
-			Message: strings.TrimRight(fields[5], "\n"),
+			trailers: fields[5], Message: strings.TrimRight(fields[6], "\n"),
 		})
 	}
 	return out, nil
@@ -215,76 +223,43 @@ func (r *Runner) touchesUnprotected(ctx context.Context, id, path string, protec
 	return keep, nil
 }
 
-var (
-	// trailerLinePattern is a line of the trailer block of git-interpret-trailers: a token of
-	// letters, digits and "-", a colon, and a value.
-	trailerLinePattern = regexp.MustCompile(`^[A-Za-z0-9-]+[ \t]*:`)
-	// trailerAddressPattern is the form `<token>: <name> <address>`: the token, the name, and an
-	// address in angle brackets that ends the line.
-	trailerAddressPattern = regexp.MustCompile(`^([A-Za-z0-9-]+[ \t]*:[ \t]*)(.*?)[ \t]*<[^<>\s]*@[^<>\s]*>[ \t]*$`)
-)
+// trailerAddressPattern is the form `<token>: <name> <address>`: the token, the name, and an
+// address in angle brackets that ends the line, before any carriage return.
+var trailerAddressPattern = regexp.MustCompile(`^([A-Za-z0-9-]+[ \t]*:[ \t]*)(.*?)[ \t]*<[^<>\s]*@[^<>\s]*>[ \t]*(\r?)$`)
 
 // RedactTrailerAddresses removes, from each line of the message's trailer block that has the form
 // `<token>: <name> <address>`, the address, and changes nothing else (v14 section 3,
-// "Addresses"). The trailer block is the last paragraph, when it is not the first and git would
-// take it for one (isTrailerBlock).
-func RedactTrailerAddresses(message string) string {
-	lines := strings.Split(message, "\n")
-	end := len(lines)
-	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
-		end--
-	}
-	start := end
-	for start > 0 && strings.TrimSpace(lines[start-1]) != "" {
-		start--
-	}
-	if start == 0 || start == end {
+// "Addresses"). The trailer block is the one git found, as %(trailers) printed it verbatim: git
+// finds it by its own rule, with the comment character the configuration sets and the comments and
+// conflict list at the end of a message left out, so this does not reproduce the rule. It is the
+// last place in the message where the block's lines stand whole, since what follows the block is
+// only lines git ignores.
+func RedactTrailerAddresses(message, block string) string {
+	block = strings.TrimRight(block, "\n")
+	if block == "" {
 		return message
 	}
-	if !isTrailerBlock(lines[start:end]) {
+	start := -1
+	for end := len(message); end >= 0; {
+		i := strings.LastIndex(message[:end], block)
+		if i < 0 {
+			break
+		}
+		after := i + len(block)
+		if (i == 0 || message[i-1] == '\n') && (after == len(message) || message[after] == '\n') {
+			start = i
+			break
+		}
+		end = i + len(block) - 1
+	}
+	if start < 0 {
 		return message
 	}
-	for i := start; i < end; i++ {
-		if m := trailerAddressPattern.FindStringSubmatch(lines[i]); m != nil {
-			lines[i] = strings.TrimRight(m[1]+m[2], " \t")
+	lines := strings.Split(block, "\n")
+	for i, l := range lines {
+		if m := trailerAddressPattern.FindStringSubmatch(l); m != nil {
+			lines[i] = strings.TrimRight(m[1]+m[2], " \t") + m[3]
 		}
 	}
-	return strings.Join(lines, "\n")
-}
-
-// isTrailerBlock reports whether the lines of a last paragraph are a trailer block by the rule of
-// git-interpret-trailers, read from the bottom up so a continuation line belongs to the trailer
-// above it, and with a line that begins with git's default comment character, "#", not counted
-// (it ends any continuation lines below it, as a line that is not a trailer would): every other
-// line is a trailer or a continuation of one, or the block holds a
-// line git itself writes (a "Signed-off-by:" trailer or a "(cherry picked from commit" line) and
-// at least a quarter of the lines are trailers.
-func isTrailerBlock(block []string) bool {
-	trailers, others, pending := 0, 0, 0
-	generated := false
-	for i := len(block) - 1; i >= 0; i-- {
-		l := block[i]
-		switch {
-		case strings.HasPrefix(l, "#"):
-			others += pending
-			pending = 0
-		case strings.HasPrefix(l, "(cherry picked from commit "):
-			generated = true
-			trailers++
-			pending = 0
-		case trailerLinePattern.MatchString(l):
-			if strings.HasPrefix(l, "Signed-off-by: ") {
-				generated = true
-			}
-			trailers++
-			pending = 0
-		case strings.HasPrefix(l, " ") || strings.HasPrefix(l, "\t"):
-			pending++
-		default:
-			others += 1 + pending
-			pending = 0
-		}
-	}
-	others += pending
-	return (trailers > 0 && others == 0) || (generated && trailers*3 >= others)
+	return message[:start] + strings.Join(lines, "\n") + message[start+len(block):]
 }
