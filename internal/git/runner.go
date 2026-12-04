@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,11 +45,30 @@ type Starter interface {
 	Start(ctx context.Context, p Process) (Outcome, error)
 }
 
+// ErrNotStreaming is the error of a streamed read on a runner whose starter is not a StreamStarter.
+var ErrNotStreaming = errors.New("git: the runner's starter cannot stream standard output")
+
 // ExecStarter is a Starter on os/exec, with no containment. It is for tests.
 type ExecStarter struct{}
 
 // Start implements Starter.
-func (ExecStarter) Start(ctx context.Context, p Process) (Outcome, error) {
+func (e ExecStarter) Start(ctx context.Context, p Process) (Outcome, error) {
+	var stdout bytes.Buffer
+	out, err := e.StartStream(ctx, p, &stdout)
+	out.Stdout = stdout.Bytes()
+	return out, err
+}
+
+// StreamStarter is a Starter that can hand standard output to a writer as the process produces
+// it, so that a caller can work in bounded pieces. A write that fails ends the process and is the
+// error returned. Outcome.Stdout is left empty.
+type StreamStarter interface {
+	Starter
+	StartStream(ctx context.Context, p Process, stdout io.Writer) (Outcome, error)
+}
+
+// StartStream implements StreamStarter.
+func (ExecStarter) StartStream(ctx context.Context, p Process, stdout io.Writer) (Outcome, error) {
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
 	defer cancel()
@@ -57,11 +77,11 @@ func (ExecStarter) Start(ctx context.Context, p Process) (Outcome, error) {
 	// A non-nil empty slice is an empty environment; nil would inherit.
 	cmd.Env = append([]string{}, p.Env...)
 	cmd.Stdin = bytes.NewReader(p.Stdin)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = stdout, &stderr
 	cmd.WaitDelay = time.Second
 	err := cmd.Run()
-	out := Outcome{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	out := Outcome{Stderr: stderr.Bytes()}
 	if parent.Err() != nil {
 		// The caller gave up; that is not git failing, and not the process's own timeout.
 		return Outcome{}, parent.Err()
@@ -422,33 +442,57 @@ func (r *Runner) Run(ctx context.Context, c Command, timeout time.Duration) (Out
 
 // start is Run with extra variables in the process's environment.
 func (r *Runner) start(ctx context.Context, c Command, timeout time.Duration, extra map[string]string) (Outcome, error) {
+	p, err := r.process(c, timeout, extra)
+	if err != nil {
+		return Outcome{}, err
+	}
+	return r.starter.Start(ctx, p)
+}
+
+// startStream is start with standard output handed to w as it is produced. It needs a starter that
+// streams: one that returns its output whole would hold the whole of a blob and could not be
+// cancelled while it was produced, so it is ErrNotStreaming and starts no process.
+func (r *Runner) startStream(ctx context.Context, c Command, timeout time.Duration, extra map[string]string, w io.Writer) (Outcome, error) {
+	s, ok := r.starter.(StreamStarter)
+	if !ok {
+		return Outcome{}, ErrNotStreaming
+	}
+	p, err := r.process(c, timeout, extra)
+	if err != nil {
+		return Outcome{}, err
+	}
+	return s.StartStream(ctx, p, w)
+}
+
+// process checks the command against the runner's rules and makes the process to start.
+func (r *Runner) process(c Command, timeout time.Duration, extra map[string]string) (Process, error) {
 	if timeout <= 0 {
-		return Outcome{}, fmt.Errorf("%w: a process needs a positive timeout", ErrArgument)
+		return Process{}, fmt.Errorf("%w: a process needs a positive timeout", ErrArgument)
 	}
 	args, err := c.args()
 	if err != nil {
-		return Outcome{}, err
+		return Process{}, err
 	}
 	entries, err := os.ReadDir(r.hooks)
 	if err != nil {
-		return Outcome{}, err
+		return Process{}, err
 	}
 	if len(entries) != 0 {
-		return Outcome{}, errors.New("git: the runner's hooks directory is not empty")
+		return Process{}, errors.New("git: the runner's hooks directory is not empty")
 	}
 	if err := r.verifyCaptured(); err != nil {
-		return Outcome{}, err
+		return Process{}, err
 	}
 	if err := r.checkRepository(c); err != nil {
-		return Outcome{}, err
+		return Process{}, err
 	}
 	global := []string{"--no-pager", "--literal-pathspecs", "--no-replace-objects", "--no-optional-locks"}
-	return r.starter.Start(ctx, Process{
+	return Process{
 		Path:    r.binary,
 		Args:    append(global, args...),
 		Env:     r.environmentWith(extra, c.trailerConfig),
 		Dir:     r.workTree,
 		Stdin:   c.Stdin,
 		Timeout: timeout,
-	})
+	}, nil
 }
