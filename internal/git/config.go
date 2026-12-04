@@ -112,7 +112,9 @@ func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured,
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(r.workTree, commonDir)
 	}
-	entries, err := parseConfigList(listing, r.workTree)
+	// A relative origin is relative to the top of the work tree, to which git changes directory
+	// before it reads the repository's configuration, not to the workspace root below it.
+	entries, err := parseConfigList(listing, topLevel)
 	if err != nil {
 		return nil, err
 	}
