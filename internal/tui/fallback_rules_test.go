@@ -33,15 +33,68 @@ func TestAllocateFallbackRulesTakeTwoRowsOnlyWhereFiveRemain(t *testing.T) {
 }
 
 func TestAllocateFallbackRulesAreDecidedAfterTheShrinking(t *testing.T) {
-	// Seven drawer rows, two banners, an attached line and a six-row input at 80x24:
-	// the input and banners shrink first, and the rules come only if five remain.
-	in := layoutIn{Width: 80, Height: 24, Banners: 2, InputLines: 6, Want: regionWant{Drawer: true, Attached: true}}
-	hs := allocate(in)
-	if hs.Body+hs.Rules < minBodyLines || hs.total() != 24 {
-		t.Fatalf("%+v", hs)
+	// Seven drawer rows, two banner rows, an attached line and a six-row input
+	// at 80x24 leave the tab five rows before the rules, so there are none; one
+	// row more still leaves none; two rows more draw both.
+	for _, tc := range []struct{ height, body, rules int }{{24, 5, 0}, {25, 6, 0}, {26, 5, 2}} {
+		in := layoutIn{Width: 80, Height: tc.height, Banners: 2, InputLines: 6, Want: regionWant{Drawer: true, Attached: true}}
+		hs := allocate(in)
+		if hs.Body != tc.body || hs.Rules != tc.rules || hs.total() != tc.height {
+			t.Errorf("height %d: %+v, want body %d and %d rules", tc.height, hs, tc.body, tc.rules)
+		}
+		if tc.height == 24 && (hs.Drawer != 7 || hs.Banners != 2 || hs.Attached != 1 || hs.Input != 6) {
+			t.Errorf("height 24: %+v is not the crowded layout", hs)
+		}
 	}
-	if hs.Rules != 0 && hs.Body < minBodyLines {
-		t.Fatalf("rules left the body under five: %+v", hs)
+}
+
+func frameRuleRows(rows []string) (at []int) {
+	for i, r := range rows {
+		if strings.HasPrefix(ansi.Strip(r), "──────") {
+			at = append(at, i)
+		}
+	}
+	return at
+}
+
+func TestFallbackRulesFrameWithBannersAndDrawer(t *testing.T) {
+	for _, tc := range []struct{ height, body, rules int }{{24, 5, 0}, {25, 6, 0}, {26, 5, 2}} {
+		asciiProfile(t)
+		a := chatApp(t)
+		a.terminalCapabilities = TerminalCapabilities{}
+		a.Update(tea.WindowSizeMsg{Width: 80, Height: tc.height})
+		a.state.Participants = map[string]ParticipantInfo{"alpha": {ID: "alpha", Identity: "unknown"}}
+		a.state.Status.RosterFileChanged = true
+		a.input.SetValue("i1\ni2\ni3\ni4\ni5\ni6\ni7")
+		a.updateInput(nil)
+		fitInput(&a.input, a.inputRows(), false)
+		a.want = regionWant{Drawer: true, Attached: true}
+		hs := a.layout()
+		if hs.Body != tc.body || hs.Rules != tc.rules {
+			t.Fatalf("height %d: %+v, want body %d and %d rules", tc.height, hs, tc.body, tc.rules)
+		}
+		rows := chatView(a)
+		if len(rows) != tc.height {
+			t.Fatalf("height %d: %d rows", tc.height, len(rows))
+		}
+		got := frameRuleRows(rows)
+		if tc.rules == 0 {
+			if len(got) != 0 {
+				t.Errorf("height %d: rule rows %v, want none", tc.height, got)
+			}
+			continue
+		}
+		if len(got) != 2 || got[0] != 2 {
+			t.Fatalf("height %d: rule rows %v", tc.height, got)
+		}
+		// the foot rule is below the banners and the drawer
+		below := hs.Attached + hs.Help + hs.List + hs.Refusal + hs.Input + hs.Status
+		if got[1] != tc.height-below-1 {
+			t.Errorf("height %d: foot rule at %d, want %d", tc.height, got[1], tc.height-below-1)
+		}
+		if got[1] <= hs.TabBar+1+hs.Body+hs.Banners+hs.Drawer-1 {
+			t.Errorf("height %d: foot rule at %d is not below the banners and drawer: %+v", tc.height, got[1], hs)
+		}
 	}
 }
 
@@ -76,8 +129,9 @@ func TestFallbackRulesFrameAt80x24And100x30(t *testing.T) {
 		if rows[at] != rule {
 			t.Errorf("%dx%d: row %d = %q, want the rule above the foot", w, h, at, rows[at])
 		}
-		if hs.Body != h-hs.TabBar-hs.Banners-hs.Drawer-hs.Refusal-hs.Input-hs.Status-2 {
-			t.Errorf("%dx%d: body %d is not two rows fewer", w, h, hs.Body)
+		without := allocate(layoutIn{Width: w, Height: h, BandOn: true})
+		if hs.Body != without.Body-2 {
+			t.Errorf("%dx%d: body %d is not two rows fewer than %d", w, h, hs.Body, without.Body)
 		}
 		if !strings.Contains(rows[len(rows)-1], "idle") {
 			t.Errorf("%dx%d: the last row is not the status line: %q", w, h, rows[len(rows)-1])
@@ -98,6 +152,15 @@ func TestFallbackRulesOtherTabsHaveTheTabBarAlone(t *testing.T) {
 	a.panel = []string{"one", "two"}
 	if rows := strings.Split(a.View(), "\n"); rows[1] != strings.Repeat("─", 80) {
 		t.Errorf("panel: row 1 = %q", rows[1])
+	}
+	c := chooserApp(t)
+	c.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if c.conv == nil || c.layout().Rules != 2 {
+		t.Fatalf("conversation list: %+v", c.layout())
+	}
+	rows := strings.Split(c.View(), "\n")
+	if !strings.Contains(rows[0], "[chat]") || rows[1] != strings.Repeat("─", 80) {
+		t.Errorf("conversation list: rows 0 and 1 = %q, %q", rows[0], rows[1])
 	}
 }
 
@@ -194,5 +257,86 @@ func TestFallbackRulesResizeKeepsTheAnchoredTurn(t *testing.T) {
 		if l.first != first || l.bottom {
 			t.Fatalf("at width %d the first row is %d (bottom %t), want %d away from the bottom", step.w, l.first, l.bottom, first)
 		}
+	}
+}
+
+func TestFallbackRulesHaveNoEscapeWithoutColour(t *testing.T) {
+	forceColourProfile(t, termenv.Ascii)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("TERM", "xterm-256color")
+	for name, caps := range map[string]TerminalCapabilities{
+		"colour off": {AltScreen: true},
+		"NO_COLOR":   DetectTerminalCapabilities(),
+	} {
+		a := chatApp(t)
+		a.terminalCapabilities = caps
+		a.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		threeTurns(a)
+		if a.layout().Rules != 2 {
+			t.Fatalf("%s: %+v", name, a.layout())
+		}
+		rows := chatView(a)
+		hs := a.layout()
+		foot := hs.List + hs.Attached + hs.Help + hs.Refusal + hs.Input + hs.Status
+		for _, i := range []int{2, len(rows) - foot - 1} {
+			if strings.Contains(rows[i], "\x1b") || rows[i] != strings.Repeat("─", 80) {
+				t.Errorf("%s: rule row %d = %q", name, i, rows[i])
+			}
+		}
+	}
+}
+
+func TestFallbackRulesAtSixteenColoursKeepOtherBackgrounds(t *testing.T) {
+	a := colourApplyRig(t, &applyEngine{})
+	forceColourProfile(t, termenv.ANSI)
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	hs := a.layout()
+	if a.bandOn() || hs.Rules != 2 {
+		t.Fatalf("band %v, %+v", a.bandOn(), hs)
+	}
+	rows := frameRows(a)
+	// the header, the rules and the status line have no background; the
+	// colour of the rule is the rule colour
+	for _, i := range []int{0, 1, len(rows) - 1} {
+		for _, c := range bandCells(t, rows[i]) {
+			if c.backgroundN != "" || c.otherBg {
+				t.Errorf("row %d carries a background: %q", i, rows[i])
+				break
+			}
+		}
+	}
+	if rows[1] != ruleRow(100, false, false) {
+		t.Errorf("rule %q is not in the rule colour", rows[1])
+	}
+	for _, text := range []string{"-two", "+TWO"} {
+		cells, at := cellsWithText(t, rowWith(t, rows[2:hs.Body+3], text), text)
+		for i := at; i < at+len(text); i++ {
+			if cells[i].backgroundN == "" {
+				t.Errorf("diff %q cell %d lost its background: %+v", text, i, cells[i])
+			}
+		}
+	}
+}
+
+func TestFallbackRulesAtSixteenColoursKeepTheSelection(t *testing.T) {
+	forceColourProfile(t, termenv.ANSI)
+	a := chatApp(t)
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	addTurn(a, "t1", 1, "approved", "q", "text")
+	approveBy(a, "t1", "alpha")
+	runCmd(t, a, openReasonForm(a, []string{"override turn t1?"}, &overridePrompt{turn: "t1"}))
+	if a.bandOn() || a.layout().Rules != 2 {
+		t.Fatalf("band %v, %+v", a.bandOn(), a.layout())
+	}
+	cursors := 0
+	for _, r := range frameRows(a) {
+		for _, c := range bandCells(t, r) {
+			if c.reverse {
+				cursors++
+			}
+		}
+	}
+	if cursors != 1 {
+		t.Errorf("%d selection cells, want 1", cursors)
 	}
 }
