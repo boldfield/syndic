@@ -1,5 +1,6 @@
 [chat]  transcript  participants
 conversation: new (created at the first submit) · workspace /work/space             0 earlier · 100%
+────────────────────────────────────────────────────────────────────────────────────────────────────
 
 › make the retry loop stop on cancel
 ✓ approved by codex after 2 revisions against abcdef123456 · 6 reviews
@@ -23,8 +24,7 @@ no approved answer (incomplete)
 × CANCELLED, not approved · 0 reviews
 no approved answer (cancelled)
   The engine is a separate process.
-
-
+────────────────────────────────────────────────────────────────────────────────────────────────────
 
 ┃
 review · idle                                                    ctrl+o: reviews  tab: switch  /help

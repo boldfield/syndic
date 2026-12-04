@@ -286,7 +286,7 @@ func TestRegionsAndTabs(t *testing.T) {
 	if !strings.HasPrefix(lines[0], "chat  [transcript]  participants") || !strings.HasSuffix(lines[0], "100%") {
 		t.Errorf("tab bar = %q", lines[0])
 	}
-	if !strings.Contains(lines[1], "no turn yet") {
+	if !strings.Contains(lines[2], "no turn yet") {
 		t.Errorf("tab region = %q", lines[1])
 	}
 	if !strings.HasPrefix(lines[22], defaultPrompt) {

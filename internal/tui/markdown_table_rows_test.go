@@ -421,7 +421,14 @@ func TestTableRowsFAsWrittenInPlainModes(t *testing.T) {
 	// the blank row after the answer.
 	check := func(what, v string, w int) {
 		t.Helper()
-		if strings.Contains(v, "─") || strings.Contains(v, "┼") {
+		// The frame's own fallback rules are full-width rows; none is the answer's.
+		var kept []string
+		for _, r := range strings.Split(v, "\n") {
+			if r != strings.Repeat("─", w) {
+				kept = append(kept, r)
+			}
+		}
+		if body := strings.Join(kept, "\n"); strings.Contains(body, "─") || strings.Contains(body, "┼") {
 			t.Errorf("%s: a rule row in the frame:\n%s", what, v)
 		}
 		var want []string

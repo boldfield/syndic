@@ -1,5 +1,6 @@
 [chat]  transcript  participants
 conversation: new (created at the first submit) · workspace /work/space
+────────────────────────────────────────────────────────────────────────────────
 
 › q
 ⠋ turn in progress: running, ○ auth, ⠋ rev-a, ⠋ rev-b, 99m0s
@@ -33,8 +34,7 @@ conversation: new (created at the first submit) · workspace /work/space
 
 
 
-
-
+────────────────────────────────────────────────────────────────────────────────
 
 ┃
 review · running · 99m0s                     ctrl+o: reviews  tab: switch  /help

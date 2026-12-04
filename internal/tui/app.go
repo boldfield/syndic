@@ -1777,6 +1777,7 @@ func (a *App) layout() heights {
 		Banners:    len(renderBanners(a.state)),
 		InputLines: rows,
 		Want:       a.regionWant(),
+		BandOn:     a.bandOn(),
 	})
 }
 
@@ -2237,8 +2238,18 @@ func (a *App) View() string {
 		// The chat's first row names the open conversation: a header row.
 		lines[0] = paintBand(lines[0], w)
 	}
+	rule := func() string { return ruleRow(w, a.plainMode(), a.terminalCapabilities.Dumb) }
 	output := []string{paint(ansi.Truncate(tabBar, w, ""))}
-	output = append(output, lines...)
+	if hs.Rules > 0 && a.tab == tabChat && len(a.panel) == 0 && a.conv == nil && len(lines) > 0 {
+		// The chat's first row is a header row: the rule goes under it.
+		output = append(output, lines[0], rule())
+		output = append(output, lines[1:]...)
+	} else {
+		if hs.Rules > 0 {
+			output = append(output, rule())
+		}
+		output = append(output, lines...)
+	}
 	output = append(output, banners...)
 
 	// Add drawer, list, attached, and help lines
@@ -2251,6 +2262,9 @@ func (a *App) View() string {
 		} else {
 			output = append(output, "")
 		}
+	}
+	if hs.Rules > 0 {
+		output = append(output, rule())
 	}
 	listLines := a.commandListLines(hs.List)
 	if a.fileListOpen() {
