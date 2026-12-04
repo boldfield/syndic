@@ -42,8 +42,9 @@ const (
 
 // bashArgs are the validated arguments of a bash call.
 type bashArgs struct {
-	Command  string `json:"command"`
-	TimeoutS *int   `json:"timeout_s"`
+	Command        string `json:"command"`
+	TimeoutS       *int   `json:"timeout_s"`
+	MaxOutputBytes *int   `json:"max_output_bytes"`
 }
 
 // execCallsRemaining is how many bash calls caller has left under
@@ -121,13 +122,14 @@ func (e *Engine) execOverlay(t *openTurn, caller string) ([]journal.StagingEntry
 }
 
 // execRunner is the runner of one call, over the run's backend and shell.
-func (e *Engine) execRunner(st *execState) *command.Runner {
+// Its output bound is the one in effect for the call.
+func (e *Engine) execRunner(st *execState, maxOutputBytes int) *command.Runner {
 	ex := e.roster.ExecSettings()
 	return &command.Runner{
 		Backend:  st.backend,
 		Shell:    command.Shell(st.shell),
 		Sequence: st.selfTest.Sequence,
-		Bounds:   command.Bounds{DefaultTimeoutS: ex.TimeoutS, MaxTimeoutS: ex.MaxTimeoutS, MaxOutputBytes: ex.MaxOutputBytes},
+		Bounds:   command.Bounds{DefaultTimeoutS: ex.TimeoutS, MaxTimeoutS: ex.MaxTimeoutS, MaxOutputBytes: maxOutputBytes},
 	}
 }
 
@@ -137,6 +139,25 @@ func (e *Engine) journalToolError(callID string, lim tools.CallLimit, code, form
 	res := tools.FitResult(lim, tools.Result{Content: []byte(fmt.Sprintf(format, args...)), ErrorCode: code}, "")
 	err := e.store.Tx(func(tx *journal.Tx) error {
 		_, err := tx.RecordToolResultWith(callID, journal.ToolCallError, res.Content, res.ErrorCode, lim.Members())
+		return err
+	})
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", callID, err)
+	}
+	return res, nil
+}
+
+// refuseBashOutput answers a bash call whose allowance is below the bound in
+// effect plus the rendering's framing (rule 2). The command was not run and
+// the tool not entered, so the result carries entered false with the limit
+// refused, and the call counts against no bound.
+func (e *Engine) refuseBashOutput(callID string, lim tools.CallLimit, outputBound int) (tools.Result, error) {
+	res := tools.Result{Content: []byte(tools.BashRefusalText(outputBound, lim.Effective())), ErrorCode: tools.ErrCodeContextLimit, Refused: true}
+	m := lim.Members()
+	notEntered := false
+	m.Entered = &notEntered
+	err := e.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.RecordToolResultWith(callID, journal.ToolCallError, res.Content, res.ErrorCode, m)
 		return err
 	})
 	if err != nil {
@@ -176,6 +197,14 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 	if t.execCalls == nil {
 		t.execCalls = map[string]int{}
 	}
+	// Rule 2's test comes after the checks above and before anything is
+	// counted or begun: a refusal by it counts against neither bound.
+	ex := e.roster.ExecSettings()
+	outputBound := command.Bounds{MaxOutputBytes: ex.MaxOutputBytes}.EffectiveMaxOutputBytes(args.MaxOutputBytes)
+	if lim.Effective() < outputBound+command.FramingBytes {
+		e.mu.Unlock()
+		return e.refuseBashOutput(call.ID, lim, outputBound)
+	}
 	// A call refused below as not offered still counts against the bound.
 	t.execCalls[caller]++
 	reason := e.execOffReason(t, caller)
@@ -184,7 +213,6 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 	}
 	st := e.execState
 	submitTime := t.submitTime
-	ex := e.roster.ExecSettings()
 	allow := e.roster.EffectiveNetworkAllow(t.eff.Preset)
 	e.mu.Unlock()
 	if reason != "" {
@@ -205,7 +233,7 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 	if err := recheck(); err != nil {
 		return tools.Result{}, err
 	}
-	runner := e.execRunner(st)
+	runner := e.execRunner(st, outputBound)
 	timeoutS, err := runner.Bounds.EffectiveTimeoutS(args.TimeoutS)
 	if err != nil {
 		return e.journalToolError(call.ID, lim, tools.ErrCodeBadArguments, "invalid arguments: %v", err)
@@ -325,14 +353,15 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 			return err
 		}
 		_, err = tx.RecordExecCall(journal.ExecCallInput{
-			ToolCallID:        call.ID,
-			Command:           []byte(args.Command),
-			TimeoutSEffective: timeoutS,
-			Shell:             st.shell,
-			View:              journal.ExecView{SnapshotVersion: view.SnapshotVersion, OverlaySHA256: view.OverlaySHA256, ModesSHA256: view.ModesSHA256},
-			RefereeDecisionID: d.ID,
-			SandboxBackend:    st.backend.Name(),
-			PolicyHash:        policyHash,
+			ToolCallID:              call.ID,
+			Command:                 []byte(args.Command),
+			TimeoutSEffective:       timeoutS,
+			MaxOutputBytesEffective: &outputBound,
+			Shell:                   st.shell,
+			View:                    journal.ExecView{SnapshotVersion: view.SnapshotVersion, OverlaySHA256: view.OverlaySHA256, ModesSHA256: view.ModesSHA256},
+			RefereeDecisionID:       d.ID,
+			SandboxBackend:          st.backend.Name(),
+			PolicyHash:              policyHash,
 		})
 		return err
 	})

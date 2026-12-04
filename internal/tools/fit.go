@@ -63,6 +63,13 @@ func FitStatus(lim CallLimit, res Result, status, size string) (Result, string) 
 	return fitted, status
 }
 
+// BashRefusalText is the fixed text of a bash call whose allowance is below
+// the whole rendering bound of the output it asks for (v18 delta section 3,
+// rule 2); outputBytes is the bound in effect.
+func BashRefusalText(outputBytes, allowance int) string {
+	return fmt.Sprintf("the command's output may be %d bytes and the allowance is %d; the command was not run; ask for less with max_output_bytes", outputBytes, allowance)
+}
+
 // StagingRefusalText is the fixed text of a staging call whose acknowledgement
 // is over an allowance-set limit (v18 delta section 3, rule 3).
 func StagingRefusalText(ackBytes, limit int) string {
