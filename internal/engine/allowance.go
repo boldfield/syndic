@@ -213,26 +213,45 @@ func residual(carriers []allowanceCarrier, delivered []toolCallOutcome) int {
 // limit statement counted as present, and the allowance line as a user
 // message of its own, with the author's definitions and output bound.
 func (e *Engine) authorNextCarrier(pb partBudget, participant string, req transport.CompleteRequest, res transport.CompleteResult, defs []transport.Tool, maxOut int) allowanceCarrier {
+	return e.loopNextCarrier(pb, participant, req, res, defs, maxOut, func(statement bool) []transport.Message {
+		line := transport.Message{Role: "user", Content: allowanceLine()}
+		if statement {
+			return []transport.Message{{Role: "user", Content: toolLimitStatement}, line}
+		}
+		return []transport.Message{line}
+	})
+}
+
+// allowanceLine is the allowance line as priced: allowanceLineBytes of text.
+func allowanceLine() string { return strings.Repeat("x", allowanceLineBytes) }
+
+// loopNextCarrier is a caller's own next request in its loop: the request the
+// step answered, the step's assistant message and one tool message per slot,
+// then what closing returns, which is what that role's continuation adds to
+// the tool messages. closing(true) is the last request, with the statement of
+// section 4 counted as present; closing(false) is the request the
+// hypothetical exchange extends, which carries the step's own line only.
+func (e *Engine) loopNextCarrier(pb partBudget, participant string, req transport.CompleteRequest, res transport.CompleteResult, defs []transport.Tool, maxOut int, closing func(statement bool) []transport.Message) allowanceCarrier {
 	return allowanceCarrier{
 		participant: participant,
 		name:        carrierNext,
 		pb:          pb,
 		maxOut:      maxOut,
 		render: func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {
-			msgs, _, err := e.toolStepMessages(req, res, toolStepOutcome{results: slots}, hypothetical == nil)
+			msgs, _, err := e.toolStepMessages(req, res, toolStepOutcome{results: slots}, false)
 			if err != nil {
 				return nil, nil, err
 			}
 			if hypothetical != nil {
 				// The statement follows the last exchange only; the step's own
 				// allowance line stays in the request the exchange extends.
-				msgs = append(msgs, transport.Message{Role: "user", Content: strings.Repeat("x", allowanceLineBytes)})
-				msgs, _, err = e.toolStepMessages(transport.CompleteRequest{Messages: msgs}, transport.CompleteResult{ToolCalls: []transport.ToolCall{hypotheticalCall()}}, toolStepOutcome{results: []toolCallOutcome{*hypothetical}}, true)
+				msgs = append(msgs, closing(false)...)
+				msgs, _, err = e.toolStepMessages(transport.CompleteRequest{Messages: msgs}, transport.CompleteResult{ToolCalls: []transport.ToolCall{hypotheticalCall()}}, toolStepOutcome{results: []toolCallOutcome{*hypothetical}}, false)
 				if err != nil {
 					return nil, nil, err
 				}
 			}
-			msgs = append(msgs, transport.Message{Role: "user", Content: strings.Repeat("x", allowanceLineBytes)})
+			msgs = append(msgs, closing(true)...)
 			return msgs, defs, nil
 		},
 	}

@@ -2,11 +2,13 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/observation"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/transport"
 )
 
@@ -60,9 +62,6 @@ func (e *Engine) authorStepCarriers(tx *journal.Tx, t *openTurn, pb partBudget, 
 // bound and bytes per token, not the reviewer's. Building it freezes no
 // candidate.
 func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBudget, authorMaxOut int, calls []journal.ToolCall) ([]allowanceCarrier, error) {
-	if t.mode == config.ModeDeliberate {
-		return nil, fmt.Errorf("engine: reviewer carriers of a deliberate turn are not built")
-	}
 	diffs, err := stagingDiffs(tx, t.id)
 	if err != nil {
 		return nil, err
@@ -102,21 +101,18 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 	next.round = t.accountRound()
 	next.candidateHash = standInHash
 	next.candidate = author.standIn(authorMaxOut)
+	deliberate := t.mode == config.ModeDeliberate
+	if deliberate {
+		// The integrator's one bound covers the answer and its disposition
+		// together, as the submission's projection splits it.
+		half := len(next.candidate) / 2
+		next.candidate, next.disposition = next.candidate[:half], next.candidate[half:]
+	}
 	next.pkt.diffs = diffs
 	// The review this request stands for is made after the candidate is
 	// frozen, so the reviewer's exec tool is offered in it.
 	next.candidateID = standInHash
 	// A delimiter absent from everything one render carries.
-	delimiterFor := func(rt *openTurn, extra ...string) string {
-		texts := []string{rt.input, rt.candidate, rt.pkt.diffs, rt.pkt.evidence}
-		for _, a := range rt.attachments {
-			texts = append(texts, a.Path, string(a.Content))
-		}
-		for _, f := range rt.promptEffects() {
-			texts = append(texts, f.ID, f.Server, f.Tool, string(f.Definition), string(f.Arguments))
-		}
-		return standInDelimiter(rt.history, append(texts, extra...)...)
-	}
 	reserve := e.roster.EffectiveReviewerReserveBytes()
 
 	var out []allowanceCarrier
@@ -158,15 +154,27 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 		reviewRender := func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {
 			rt := next
 			rt.pkt.evidence = evidence(slots, hypothetical)
-			msgs, err := rt.reviewerMessages(standInToken, delimiterFor(&rt, blockTexts...), blocks)
+			msgs, err := e.speculativeReview(&rt, id, delimiterFor(&rt, blockTexts...), blocks)
 			return msgs, defs, err
 		}
 		repairRender := func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {
 			rt := next
 			rt.pkt.evidence = evidence(slots, hypothetical)
 			output := rb.standIn(rmax)
-			msgs, err := rt.repairMessages(standInToken, delimiterFor(&rt, append(blockTexts, output)...), blocks, output, standInToken)
-			return msgs, nil, err
+			delimiter := delimiterFor(&rt, append(blockTexts, output)...)
+			msgs, err := rt.repairMessages(standInToken, delimiter, blocks, output, standInToken)
+			if err != nil {
+				return nil, nil, err
+			}
+			if deliberate {
+				// The repair carries the deliberate review's user message.
+				review, err := e.speculativeReview(&rt, id, delimiter, blocks)
+				if err != nil {
+					return nil, nil, err
+				}
+				msgs[1].Content = review[1].Content
+			}
+			return msgs, nil, nil
 		}
 		// One reserve in each of this reviewer's two carriers, where it has
 		// tools in this review.
@@ -184,4 +192,34 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 // slotEvidence is a slot's outcome as the author evidence frames a result.
 func slotEvidence(s toolCallOutcome) *evidenceResult {
 	return &evidenceResult{status: s.status, errorCode: s.errorCode, content: s.content, hasContent: s.status != journal.ToolCallAbandoned}
+}
+
+// delimiterFor is a delimiter absent from everything one render of rt
+// carries, and from extra.
+func delimiterFor(rt *openTurn, extra ...string) string {
+	texts := []string{rt.input, rt.candidate, rt.pkt.diffs, rt.pkt.evidence, rt.disposition}
+	texts = append(texts, rt.proposals...)
+	texts = append(texts, rt.critiques...)
+	for _, a := range rt.attachments {
+		texts = append(texts, a.Path, string(a.Content))
+	}
+	for _, f := range rt.promptEffects() {
+		texts = append(texts, f.ID, f.Server, f.Tool, string(f.Definition), string(f.Arguments))
+	}
+	return standInDelimiter(rt.history, append(texts, extra...)...)
+}
+
+// speculativeReview is required reviewer id's review or re-review of rt's
+// candidate, as the engine builds it: in a deliberate turn also with every
+// proposal, every critique and the disposition.
+func (e *Engine) speculativeReview(rt *openTurn, id, delimiter string, blocks []journal.ReviewerBlock) ([]transport.Message, error) {
+	if rt.mode != config.ModeDeliberate {
+		return rt.reviewerMessages(standInToken, delimiter, blocks)
+	}
+	own := slices.Index(rt.proposers, id)
+	rnd := standInReader(delimiter)
+	if rt.round == 0 {
+		return prompt.DeliberateReview(rt.reviewInput(standInToken, delimiter), rt.proposals, rt.critiques, rt.disposition, own, rnd)
+	}
+	return prompt.DeliberateReReview(rt.reviewerRevisionInput(standInToken, delimiter, blocks), rt.proposals, rt.critiques, rt.disposition, own, rnd)
 }
