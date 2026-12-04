@@ -42,6 +42,8 @@ type readShape struct {
 	command string
 	// flags are the flags the form may give, each at most once.
 	flags []string
+	// required are flags the form must give.
+	required []string
 	// options are the named options the form may give, each at most once, with the test of its
 	// value.
 	options map[string]func(string) bool
@@ -88,6 +90,20 @@ var readShapes = []readShape{
 		revisions: 1,
 	},
 	{
+		name: "the commits of a log", command: "log",
+		options:   map[string]func(string) bool{"--max-count": isDigits, "--skip": isDigits, "--format": exactly(logRecordFormat)},
+		revisions: 1,
+		// The path the log is limited to, literal, if any.
+		operands: func(o []string) bool { return len(o) <= 1 },
+	},
+	{
+		name: "the paths a commit changed", command: "diff-tree",
+		flags:     []string{"--no-commit-id", "--name-only", "--root", "--no-renames", "--relative", "-m", "-r", "-z"},
+		required:  []string{"--no-commit-id", "--name-only", "--no-renames", "-r", "-z"},
+		revisions: 1,
+		operands:  func(o []string) bool { return len(o) <= 1 },
+	},
+	{
 		name: "whether a commit is reachable", command: "for-each-ref",
 		options: map[string]func(string) bool{"--contains": isObjectID, "--count": isDigits, "--format": exactly("%(refname)")},
 		operands: func(o []string) bool {
@@ -119,6 +135,11 @@ func (s readShape) matches(c Command) bool {
 			return false
 		}
 		seen[f] = true
+	}
+	for _, f := range s.required {
+		if !seen[f] {
+			return false
+		}
 	}
 	for _, o := range c.Options {
 		test, ok := s.options[o.Name]
