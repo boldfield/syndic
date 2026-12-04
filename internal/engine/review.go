@@ -412,6 +412,9 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 	if err != nil {
 		return reviewerDispatch{}, err
 	}
+	if step != nil && step.out.limited {
+		defs, limited = nil, true
+	}
 
 	var d reviewerDispatch
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
@@ -573,7 +576,7 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 	}
 	e.mu.Unlock()
 
-	out, err := e.performToolStep(t, d.participant, d.req, d.attemptID, res, remaining, patterns, hook)
+	out, err := e.performToolStep(t, roleReviewer, d.participant, d.req, d.attemptID, res, remaining, patterns, hook)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -583,6 +586,8 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 		return
 	}
 	switch {
+	case err == nil && out.refusal != nil:
+		e.finishBudget(t, out.refusal)
 	case errors.Is(err, errToolStepIDs):
 		e.finishLocked(t, StateIncomplete, reasonReviewerFailed+id+":tool_call_ids")
 	case err != nil:

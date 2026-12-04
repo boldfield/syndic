@@ -98,7 +98,7 @@ func (e *Engine) runProposer(t *openTurn, i int, req transport.CompleteRequest) 
 	id := t.proposers[i]
 	res, fail := e.complete(t, id, req)
 	if e.completeProposal(t, i, req, res, fail) {
-		e.executePhaseStep(t, id, reasonProposalFailed, req, res, func(step *reviewerStep) {
+		e.executePhaseStep(t, roleProposer, id, reasonProposalFailed, req, res, func(step *reviewerStep) {
 			e.startProposerStep(t, i, step)
 		})
 		return
@@ -112,7 +112,7 @@ func (e *Engine) runProposer(t *openTurn, i int, req transport.CompleteRequest) 
 // the scheduler through next. The calls count against the participant's bound
 // for the phase, and no other participant sees them. A step that cannot run
 // ends the turn with reason, the phase's failure reason, and the participant.
-func (e *Engine) executePhaseStep(t *openTurn, id, reason string, req transport.CompleteRequest, res transport.CompleteResult, next func(*reviewerStep)) {
+func (e *Engine) executePhaseStep(t *openTurn, role carrierRole, id, reason string, req transport.CompleteRequest, res transport.CompleteResult, next func(*reviewerStep)) {
 	e.mu.Lock()
 	remaining := e.reviewerCallsRemaining(t, id)
 	hook := e.beforeEffect
@@ -122,7 +122,7 @@ func (e *Engine) executePhaseStep(t *openTurn, id, reason string, req transport.
 	}
 	e.mu.Unlock()
 
-	out, err := e.performToolStep(t, id, req, req.Envelope.AttemptID, res, remaining, patterns, hook)
+	out, err := e.performToolStep(t, role, id, req, req.Envelope.AttemptID, res, remaining, patterns, hook)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -131,6 +131,8 @@ func (e *Engine) executePhaseStep(t *openTurn, id, reason string, req transport.
 		return
 	}
 	switch {
+	case err == nil && out.refusal != nil:
+		e.finishBudget(t, out.refusal)
 	case errors.Is(err, errToolStepIDs):
 		e.finishLocked(t, StateIncomplete, reason+id+":tool_call_ids")
 	case err != nil:
@@ -199,6 +201,9 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 	defs, limited, err := e.reviewerToolDefs(t, id)
 	if err != nil {
 		return transport.CompleteRequest{}, err
+	}
+	if step != nil && step.out.limited {
+		defs, limited = nil, true
 	}
 	var first []transport.Message
 	if step == nil {
@@ -483,7 +488,7 @@ func (e *Engine) runCritic(t *openTurn, i int, req transport.CompleteRequest) {
 	id := t.proposers[i]
 	res, fail := e.complete(t, id, req)
 	if e.completeCritique(t, i, req, res, fail) {
-		e.executePhaseStep(t, id, reasonCritiqueFailed, req, res, func(step *reviewerStep) {
+		e.executePhaseStep(t, roleCritic, id, reasonCritiqueFailed, req, res, func(step *reviewerStep) {
 			e.startCriticStep(t, i, step)
 		})
 		return
@@ -505,6 +510,9 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 	defs, limited, err := e.reviewerToolDefs(t, id)
 	if err != nil {
 		return transport.CompleteRequest{}, err
+	}
+	if step != nil && step.out.limited {
+		defs, limited = nil, true
 	}
 	var first []transport.Message
 	var firstRequest string
