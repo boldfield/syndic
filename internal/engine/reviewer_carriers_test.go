@@ -13,6 +13,7 @@ import (
 	"github.com/boldfield/syndic/internal/manifest"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
 )
 
 // reviewerCarrierFixture is an engine and an open turn of an author and
@@ -374,5 +375,51 @@ func TestReviewerReserveIsOnceInEachOfTheReviewersOwnCarriers(t *testing.T) {
 	}
 	if d := allow(without) - allow(with); d != reserve {
 		t.Errorf("the reserve reduces the allowance by %d, want %d", d, reserve)
+	}
+}
+
+func TestRoundZeroReviewerRequestOffersExecAndHoldsTheReserve(t *testing.T) {
+	const reserve = 4096
+	f := newReviewerCarrierFixture(t, []string{tools.GroupExec}, reserve)
+	bpt, ctx := 4.0, 1000
+	for id, p := range f.e.built.Participants {
+		p.ToolCalls = transport.TriYes
+		f.e.built.Participants[id] = p
+	}
+	f.e.built.Referees = map[string]manifest.Referee{"ep": {
+		RunEndpoint: "ep", Model: "ref",
+		Participant: manifest.Participant{Usable: true, ContextBound: &ctx, BytesPerToken: &bpt, ToolCalls: transport.TriYes},
+	}}
+	f.e.adapters = map[string]transport.Adapter{manifest.RefereeLabel("ep", "ref"): fake.New(nil, fake.Options{})}
+	f.e.execState = &execState{}
+	cs := f.carriers(t)
+	for _, name := range []string{carrierReview, carrierReviewRepair} {
+		c := carrierNamed(t, cs, "r1", name)
+		if c.reserve != reserve {
+			t.Errorf("%s: reserve %d, want %d", name, c.reserve, reserve)
+		}
+	}
+	_, defs, err := carrierNamed(t, cs, "r1", carrierReview).render(stepSlots(f.calls, nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defs) == 0 {
+		t.Error("the reviewer's bash definition is missing in round 0")
+	}
+}
+
+func TestSpeculativeRequestRendersWhenStagingHoldsTheDelimiter(t *testing.T) {
+	f := newReviewerCarrierFixture(t, nil, 0)
+	err := f.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.StageWrite(f.turn, "a.txt", []byte(standInDelimiter(nil, f.t.input)))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{carrierReview, carrierReviewRepair} {
+		if _, _, err := carrierNamed(t, f.carriers(t), "r1", name).render(stepSlots(f.calls, nil), nil); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

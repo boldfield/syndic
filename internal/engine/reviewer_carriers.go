@@ -67,9 +67,13 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 	if err != nil {
 		return nil, err
 	}
-	inStep := map[string]bool{}
+	type callKey struct {
+		attempt string
+		index   int
+	}
+	inStep := map[callKey]bool{}
 	for _, c := range calls {
-		inStep[c.ID] = true
+		inStep[callKey{c.AttemptID, c.CallIndex}] = true
 	}
 	recorded, err := callsInPhase(tx, t.id, t.author, phaseAuthor)
 	if err != nil {
@@ -77,7 +81,7 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 	}
 	earlier := recorded[:0:0]
 	for _, c := range recorded {
-		if c.ID == "" || !inStep[c.ID] {
+		if !inStep[callKey{c.AttemptID, c.CallIndex}] {
 			earlier = append(earlier, c)
 		}
 	}
@@ -99,7 +103,20 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 	next.candidateHash = standInHash
 	next.candidate = author.standIn(authorMaxOut)
 	next.pkt.diffs = diffs
-	delim := standInDelimiter(t.history, t.input)
+	// The review this request stands for is made after the candidate is
+	// frozen, so the reviewer's exec tool is offered in it.
+	next.candidateID = standInHash
+	// A delimiter absent from everything one render carries.
+	delimiterFor := func(rt *openTurn, extra ...string) string {
+		texts := []string{rt.input, rt.candidate, rt.pkt.diffs, rt.pkt.evidence}
+		for _, a := range rt.attachments {
+			texts = append(texts, a.Path, string(a.Content))
+		}
+		for _, f := range rt.promptEffects() {
+			texts = append(texts, f.ID, f.Server, f.Tool, string(f.Definition), string(f.Arguments))
+		}
+		return standInDelimiter(rt.history, append(texts, extra...)...)
+	}
 	reserve := e.roster.EffectiveReviewerReserveBytes()
 
 	var out []allowanceCarrier
@@ -114,7 +131,11 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 				return nil, err
 			}
 		}
-		defs, _, err := e.roleToolDefs(t, t.eff.Preset.ReviewerTools, id, 1, false)
+		var blockTexts []string
+		for _, b := range blocks {
+			blockTexts = append(blockTexts, b.ReviewerBlockID, b.Severity, b.Evidence, b.Remedy)
+		}
+		defs, _, err := e.roleToolDefs(&next, t.eff.Preset.ReviewerTools, id, 1, false)
 		if err != nil {
 			return nil, err
 		}
@@ -137,13 +158,14 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 		reviewRender := func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {
 			rt := next
 			rt.pkt.evidence = evidence(slots, hypothetical)
-			msgs, err := rt.reviewerMessages(standInToken, delim, blocks)
+			msgs, err := rt.reviewerMessages(standInToken, delimiterFor(&rt, blockTexts...), blocks)
 			return msgs, defs, err
 		}
 		repairRender := func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {
 			rt := next
 			rt.pkt.evidence = evidence(slots, hypothetical)
-			msgs, err := rt.repairMessages(standInToken, delim, blocks, rb.standIn(rmax), standInToken)
+			output := rb.standIn(rmax)
+			msgs, err := rt.repairMessages(standInToken, delimiterFor(&rt, append(blockTexts, output)...), blocks, output, standInToken)
 			return msgs, nil, err
 		}
 		// One reserve in each of this reviewer's two carriers, where it has
