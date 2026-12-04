@@ -188,9 +188,16 @@ type BudgetNotice struct {
 
 // State holds what the UI knows about the engine.
 type State struct {
-	Hello               wire.HelloReply
-	Status              *wire.StatusReply
-	CurrentTurn         string
+	Hello       wire.HelloReply
+	Status      *wire.StatusReply
+	CurrentTurn string
+	// StreamTurn is the turn the event stream is on: the last turn a decoded
+	// event named before that turn's attempts, in the chat's scope or not. It is
+	// not CurrentTurn, which is what the chat shows as open and which a submit
+	// reply sets ahead of a replay still delivering older turns. Attempt and
+	// tool events carry no turn id, so an attempt belongs to the stream's turn.
+	// Only event frames set it; it clears when that turn goes terminal.
+	StreamTurn          string
 	LastSeq             int64
 	ConnState           ConnectionState
 	TurnState           map[string]string
@@ -327,6 +334,7 @@ func apply(s State, f wire.Frame) State {
 	case wire.EventKindTurnSubmitted:
 		var body wire.EvTurnSubmitted
 		if json.Unmarshal(f.Body, &body) == nil {
+			s.StreamTurn = body.TurnID
 			s = setTurnState(s, body.TurnID, "submitted")
 			s.TurnConversation = withTurnConversation(s.TurnConversation, body.TurnID, body.ConversationID)
 			if sc := s.Scope; sc != nil && ((sc.ConversationID != "" && body.ConversationID == sc.ConversationID) || sc.Submissions[body.SubmissionID]) {
@@ -354,6 +362,7 @@ func apply(s State, f wire.Frame) State {
 	case wire.EventKindTurnState:
 		var body wire.EvTurnState
 		if json.Unmarshal(f.Body, &body) == nil {
+			s.StreamTurn = body.TurnID
 			s = setTurnState(s, body.TurnID, body.State)
 			turns := copyMap(s.Turns)
 			if ti, ok := turns[body.TurnID]; ok {
@@ -412,10 +421,14 @@ func apply(s State, f wire.Frame) State {
 		var body wire.EvAttemptBegun
 		if json.Unmarshal(f.Body, &body) == nil {
 			deadline, _ := time.Parse(time.RFC3339, body.Deadline)
+			attemptTurn := s.StreamTurn
+			if attemptTurn == "" {
+				attemptTurn = s.CurrentTurn
+			}
 			attempts := copyMap(s.Attempts)
 			attempts[body.AttemptID] = AttemptInfo{
 				ID:              body.AttemptID,
-				TurnID:          s.CurrentTurn,
+				TurnID:          attemptTurn,
 				Participant:     body.Participant,
 				Phase:           body.Phase,
 				Epoch:           body.Epoch,
@@ -428,9 +441,9 @@ func apply(s State, f wire.Frame) State {
 			s.Attempts = attempts
 
 			// Update turn author/reviewers based on attempt phase
-			if s.CurrentTurn != "" {
+			if attemptTurn != "" {
 				turns := copyMap(s.Turns)
-				if ti, ok := turns[s.CurrentTurn]; ok {
+				if ti, ok := turns[attemptTurn]; ok {
 					// A deliberate turn's author attempt is its integration, which
 					// names the author whatever a queued participant suggested.
 					if body.Phase == "author" && (ti.Author == "" || ti.Phase != "" && ti.Author != body.Participant) {
@@ -450,7 +463,7 @@ func apply(s State, f wire.Frame) State {
 							ti.ReviewerStates = reviewerStates
 						}
 					}
-					turns[s.CurrentTurn] = ti
+					turns[attemptTurn] = ti
 				}
 				s.Turns = turns
 			}
@@ -487,6 +500,9 @@ func apply(s State, f wire.Frame) State {
 	case wire.EventKindMessageAppended:
 		var body wire.EvMessageAppended
 		if json.Unmarshal(f.Body, &body) == nil {
+			if body.TurnID != "" {
+				s.StreamTurn = body.TurnID
+			}
 			messages := copyMap(s.Messages)
 			messages[body.MsgID] = MessageInfo{
 				ID:      body.MsgID,
@@ -705,6 +721,9 @@ func setTurnState(s State, turnID, state string) State {
 	s.TurnState = ts
 	if isTerminalState(state) && s.CurrentTurn == turnID {
 		s.CurrentTurn = ""
+	}
+	if isTerminalState(state) && s.StreamTurn == turnID {
+		s.StreamTurn = ""
 	}
 	return s
 }

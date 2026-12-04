@@ -141,6 +141,9 @@ func applyEvidence(s State, turnID string, seq int64, kind string, body json.Raw
 		if turnID != "" {
 			return turnID
 		}
+		if s.StreamTurn != "" {
+			return s.StreamTurn
+		}
 		return s.CurrentTurn
 	}
 	switch kind {
