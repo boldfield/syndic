@@ -155,12 +155,13 @@ func isRepositoryURL(v string) bool {
 }
 
 // shortFlags are the short options the engine writes itself, for the commands whose output or
-// input has no long form: NUL-terminated output (-z) and the cat-file modes (-p -t -s -e).
-var shortFlags = map[string]bool{"-z": true, "-p": true, "-t": true, "-s": true, "-e": true}
+// input has no long form: NUL-terminated output (-z), recursion into trees (-r) and the cat-file
+// modes (-p -t -s -e).
+var shortFlags = map[string]bool{"-z": true, "-p": true, "-t": true, "-s": true, "-e": true, "-r": true}
 
 // commandShortFlags are short options with no long form that only one command takes: hash-object
-// writes the blob with -w.
-var commandShortFlags = map[string]map[string]bool{"hash-object": {"-w": true}}
+// writes the blob with -w, and diff-tree lists a merge's change against each parent with -m.
+var commandShortFlags = map[string]map[string]bool{"hash-object": {"-w": true}, "diff-tree": {"-m": true}}
 
 // pathspecCommands take revisions and then paths, so a revision must be followed by the
 // end-of-options marker: without it git reads a revision that is also a work-tree file name as

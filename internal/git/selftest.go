@@ -145,6 +145,23 @@ var readOperations = []readOperation{
 		}
 		return nil
 	}},
+	{"log, with and without a path", func(ctx context.Context, f *selfTestFixture) error {
+		all, err := f.r.Log(ctx, f.head, LogOptions{MaxCount: 10}, f.timeout)
+		if err != nil {
+			return err
+		}
+		if len(all.Commits) != 3 || all.Commits[0].ID != f.head || all.Commits[1].ID != f.c2 || all.Commits[2].ID != f.c1 {
+			return fmt.Errorf("logged %+v, want %s, %s, %s", all.Commits, f.head, f.c2, f.c1)
+		}
+		limited, err := f.r.Log(ctx, f.head, LogOptions{Path: "f2", Protected: func(p string) bool { return p == "f1" }}, f.timeout)
+		if err != nil {
+			return err
+		}
+		if len(limited.Commits) != 1 || limited.Commits[0].ID != f.c2 {
+			return fmt.Errorf("logged %+v for f2, want %s", limited.Commits, f.c2)
+		}
+		return nil
+	}},
 	{"a missing object is not fetched", func(ctx context.Context, f *selfTestFixture) error {
 		_, err := f.r.CommitsTouching(ctx, f.side, "s", 10, f.timeout)
 		if CodeOf(err) != CodeObjectUnavailable {
