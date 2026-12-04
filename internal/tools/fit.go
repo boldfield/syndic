@@ -62,3 +62,32 @@ func FitStatus(lim CallLimit, res Result, status, size string) (Result, string) 
 	}
 	return fitted, status
 }
+
+// StagingRefusalText is the fixed text of a staging call whose acknowledgement
+// is over an allowance-set limit (v18 delta section 3, rule 3).
+func StagingRefusalText(ackBytes, limit int) string {
+	return fmt.Sprintf("the acknowledgement is %d bytes and the allowance is %d; nothing was staged", ackBytes, limit)
+}
+
+// FitAcknowledgement compares the acknowledgement a staging call has
+// determined, as it will be rendered, with the call's limit before anything is
+// staged. It returns false with a nil result when the acknowledgement fits.
+// Otherwise the result is the fixed refusal: context_limit where the allowance
+// set the limit and too_large where the configured limit did. It is delivered
+// whatever the limit is and is not itself compared with it.
+func FitAcknowledgement(lim CallLimit, ack []byte) (Result, bool) {
+	limit := lim.Effective()
+	if len(ack) <= limit {
+		return Result{}, false
+	}
+	if lim.FromAllowance {
+		return Result{Content: []byte(StagingRefusalText(len(ack), limit)), ErrorCode: ErrCodeContextLimit}, true
+	}
+	return Result{Content: []byte(TooLargeText(limit)), ErrorCode: ErrCodeTooLarge}, true
+}
+
+// stagingRefusal carries FitAcknowledgement's refusal out of a staging
+// transaction, which it rolls back.
+type stagingRefusal struct{ res Result }
+
+func (*stagingRefusal) Error() string { return "acknowledgement over the limit; nothing was staged" }

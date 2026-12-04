@@ -289,3 +289,45 @@ func TestWriteBeneathRecordedFileThatBecameDirectoryIsRefused(t *testing.T) {
 		t.Fatalf("staged %v", f.staged())
 	}
 }
+
+// A staging call whose acknowledgement is over the limit in force stages
+// nothing and answers with the fixed refusal (v18 delta section 3, rule 3).
+func TestStagingAcknowledgementOverLimitStagesNothing(t *testing.T) {
+	f := newWriteFixture(t, map[string]string{"a.txt": "alpha"})
+	f.mustOK(f.writeFile("b.txt", "x"))
+	before := f.staged()
+
+	f.lim = CallLimit{Bytes: 8, FromAllowance: true}
+	for name, res := range map[string]Result{
+		"write":   f.writeFile("c.txt", "y"),
+		"edit":    f.edit("a.txt", "alpha", "beta"),
+		"unstage": f.unstage("b.txt"),
+	} {
+		f.wantCode(res, ErrCodeContextLimit)
+		if !strings.HasSuffix(string(res.Content), "; nothing was staged") || !strings.Contains(string(res.Content), "and the allowance is 8;") {
+			t.Fatalf("%s: got %q", name, res.Content)
+		}
+	}
+	after := f.staged()
+	if len(after) != len(before) || after["b.txt"] != before["b.txt"] {
+		t.Fatalf("staging changed: %v -> %v", before, after)
+	}
+
+	// Under the configured limit the fixed too_large text is given.
+	f.lim = CallLimit{Bytes: 16}
+	res := f.writeFile("c.txt", "y")
+	f.wantCode(res, ErrCodeTooLarge)
+	if string(res.Content) != TooLargeText(16) {
+		t.Fatalf("got %q", res.Content)
+	}
+	if len(f.staged()) != len(before) {
+		t.Fatalf("staging changed under the configured limit")
+	}
+
+	// Within the limit the change is made.
+	f.lim = CallLimit{Bytes: 1000, FromAllowance: true}
+	f.mustOK(f.unstage("b.txt"))
+	if len(f.staged()) != 0 {
+		t.Fatalf("unstage did not stage: %v", f.staged())
+	}
+}

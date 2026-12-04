@@ -41,7 +41,7 @@ type writeFileArgs struct {
 // WriteFile executes write_file for the accepted call callID and journals the
 // result text, or the error text.
 func (t *WriteTools) WriteFile(callID string, lim CallLimit, raw json.RawMessage) (Result, error) {
-	content, err := t.writeFile(raw)
+	content, err := t.writeFile(lim, raw)
 	return t.r.finish(callID, lim, content, err)
 }
 
@@ -69,7 +69,7 @@ func (t *WriteTools) observe(path string) (journal.Observation, error) {
 	return o, nil
 }
 
-func (t *WriteTools) writeFile(raw json.RawMessage) ([]byte, error) {
+func (t *WriteTools) writeFile(lim CallLimit, raw json.RawMessage) ([]byte, error) {
 	var args writeFileArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func (t *WriteTools) writeFile(raw json.RawMessage) ([]byte, error) {
 	if err := t.checkPlacement(path, staging); err != nil {
 		return nil, err
 	}
-	return t.stage(path, []byte(args.Content))
+	return t.stage(lim, path, []byte(args.Content))
 }
 
 // checkPlacement refuses a write that would make the overlaid tree
@@ -120,20 +120,35 @@ func (t *WriteTools) checkPlacement(path string, staging map[string]string) erro
 }
 
 // stage records content as the new content of path, whose base is already
-// observed, and returns the result text.
-func (t *WriteTools) stage(path string, content []byte) ([]byte, error) {
-	var e journal.StagingEntry
-	if err := t.r.j.Tx(func(tx *journal.Tx) (err error) {
-		e, err = tx.StageWrite(t.r.turnID, path, content)
-		return err
+// observed, and returns the result text. The acknowledgement is determined
+// inside the transaction, before it commits; one over the call's limit rolls
+// the transaction back, so nothing is staged (v18 delta section 3, rule 3).
+func (t *WriteTools) stage(lim CallLimit, path string, content []byte) ([]byte, error) {
+	var ack []byte
+	if err := t.r.j.Tx(func(tx *journal.Tx) error {
+		e, err := tx.StageWrite(t.r.turnID, path, content)
+		if err != nil {
+			return err
+		}
+		base := "created"
+		if e.BaseSHA256 != "" {
+			base = "base: " + e.BaseSHA256
+		}
+		ack = []byte(fmt.Sprintf("staged: %d bytes (%s)", len(content), base))
+		return refuseOversizeAck(lim, ack)
 	}); err != nil {
 		return nil, err
 	}
-	base := "created"
-	if e.BaseSHA256 != "" {
-		base = "base: " + e.BaseSHA256
+	return ack, nil
+}
+
+// refuseOversizeAck is the error that rolls a staging transaction back when
+// its acknowledgement is over the limit, and nil when it fits.
+func refuseOversizeAck(lim CallLimit, ack []byte) error {
+	if res, over := FitAcknowledgement(lim, ack); over {
+		return &stagingRefusal{res: res}
 	}
-	return []byte(fmt.Sprintf("staged: %d bytes (%s)", len(content), base)), nil
+	return nil
 }
 
 type editFileArgs struct {
@@ -145,11 +160,11 @@ type editFileArgs struct {
 // EditFile executes edit_file for the accepted call callID and journals the
 // result text, or the error text.
 func (t *WriteTools) EditFile(callID string, lim CallLimit, raw json.RawMessage) (Result, error) {
-	content, err := t.editFile(raw)
+	content, err := t.editFile(lim, raw)
 	return t.r.finish(callID, lim, content, err)
 }
 
-func (t *WriteTools) editFile(raw json.RawMessage) ([]byte, error) {
+func (t *WriteTools) editFile(lim CallLimit, raw json.RawMessage) ([]byte, error) {
 	var args editFileArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -182,7 +197,7 @@ func (t *WriteTools) editFile(raw json.RawMessage) ([]byte, error) {
 	case n > 1:
 		return nil, toolErrorf(ErrCodeAmbiguousMatch, "old text matches %d places in %q; nothing changed", n, path)
 	}
-	return t.stage(path, bytes.Replace(v.content, old, []byte(args.New), 1))
+	return t.stage(lim, path, bytes.Replace(v.content, old, []byte(args.New), 1))
 }
 
 type unstageArgs struct {
@@ -192,11 +207,11 @@ type unstageArgs struct {
 // Unstage executes unstage for the accepted call callID and journals the
 // result text, or the error text.
 func (t *WriteTools) Unstage(callID string, lim CallLimit, raw json.RawMessage) (Result, error) {
-	content, err := t.unstage(raw)
+	content, err := t.unstage(lim, raw)
 	return t.r.finish(callID, lim, content, err)
 }
 
-func (t *WriteTools) unstage(raw json.RawMessage) ([]byte, error) {
+func (t *WriteTools) unstage(lim CallLimit, raw json.RawMessage) ([]byte, error) {
 	var args unstageArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -205,12 +220,18 @@ func (t *WriteTools) unstage(raw json.RawMessage) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = t.r.j.Tx(func(tx *journal.Tx) error { return tx.Unstage(t.r.turnID, path) })
+	ack := []byte("unstaged: " + path)
+	err = t.r.j.Tx(func(tx *journal.Tx) error {
+		if err := tx.Unstage(t.r.turnID, path); err != nil {
+			return err
+		}
+		return refuseOversizeAck(lim, ack)
+	})
 	if errors.Is(err, journal.ErrNotStaged) {
 		return nil, toolErrorf(ErrCodeNotStaged, "%q has no staged change", path)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return []byte("unstaged: " + path), nil
+	return ack, nil
 }

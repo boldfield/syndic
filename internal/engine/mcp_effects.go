@@ -97,6 +97,19 @@ func (e *Engine) mcpStageResult(call journal.ToolCall, lim tools.CallLimit, msg 
 	return tools.Result{Content: body}, nil
 }
 
+// mcpStageRefusal journals the fixed refusal of a staging call whose
+// acknowledgement is over the limit in force: nothing was staged. The refusal
+// is delivered whatever the limit is.
+func (e *Engine) mcpStageRefusal(call journal.ToolCall, lim tools.CallLimit, res tools.Result) (tools.Result, error) {
+	if err := e.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallError, res.Content, res.ErrorCode, lim.Members())
+		return err
+	}); err != nil {
+		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
+	}
+	return res, nil
+}
+
 // mcpStageEffect is the effect of a call by the author to the effect tool en.
 func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
 	return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
@@ -129,14 +142,19 @@ func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.En
 			e.mu.Unlock()
 			return e.mcpToolError(call, lim, mcpErrEffectLimit, "no more effects may be staged: the bound of %d has been reached (mcp.max_effects)", limit)
 		}
+		id := fmt.Sprintf("e%d", t.effectSeq+1)
+		ack := fmt.Sprintf("Staged as %s. Nothing was sent: the call will run only if the candidate is approved and the human applies it. To remove it, call %s with effect_id %q.", id, tools.NameUnstageEffect, id)
+		if res, over := tools.FitAcknowledgement(lim, []byte(ack)); over {
+			e.mu.Unlock()
+			return e.mcpStageRefusal(call, lim, res)
+		}
 		t.effectSeq++
-		id := fmt.Sprintf("e%d", t.effectSeq)
 		t.effects = append(t.effects, stagedEffect{
 			ID: id, Server: en.Server, ServerIdentity: chk.offered.identity, Tool: en.Tool,
 			Pin: chk.offered.pin, Arguments: chk.canon, ArgumentsSHA256: hex.EncodeToString(sum[:]),
 		})
 		e.mu.Unlock()
-		return e.mcpStageResult(call, lim, fmt.Sprintf("Staged as %s. Nothing was sent: the call will run only if the candidate is approved and the human applies it. To remove it, call %s with effect_id %q.", id, tools.NameUnstageEffect, id))
+		return e.mcpStageResult(call, lim, ack)
 	}
 }
 
@@ -156,20 +174,26 @@ func (e *Engine) mcpUnstageEffect(t *openTurn, attemptID string, hook func(turnI
 		if err := json.Unmarshal(args, &in); err != nil {
 			return e.mcpToolError(call, lim, tools.ErrCodeBadArguments, "invalid arguments: %v", err)
 		}
+		ack := fmt.Sprintf("Effect %s is removed and will not run.", in.EffectID)
 		e.mu.Lock()
-		found := false
+		idx := -1
 		for i, s := range t.effects {
 			if s.ID == in.EffectID {
-				t.effects = append(t.effects[:i:i], t.effects[i+1:]...)
-				found = true
+				idx = i
 				break
 			}
 		}
-		e.mu.Unlock()
-		if !found {
+		if idx < 0 {
+			e.mu.Unlock()
 			return e.mcpToolError(call, lim, mcpErrNoSuchEffect, "no effect %q is staged", in.EffectID)
 		}
-		return e.mcpStageResult(call, lim, fmt.Sprintf("Effect %s is removed and will not run.", in.EffectID))
+		if res, over := tools.FitAcknowledgement(lim, []byte(ack)); over {
+			e.mu.Unlock()
+			return e.mcpStageRefusal(call, lim, res)
+		}
+		t.effects = append(t.effects[:idx:idx], t.effects[idx+1:]...)
+		e.mu.Unlock()
+		return e.mcpStageResult(call, lim, ack)
 	}
 }
 
