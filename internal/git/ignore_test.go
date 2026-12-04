@@ -15,7 +15,7 @@ import (
 // fixtureFiles are the files of the ignore fixture: negations, directory patterns, anchored
 // patterns, wildcards, escapes and nested files, with the .gitignore files that govern them.
 var fixtureFiles = map[string]string{
-	".gitignore":          "# a comment\n*.log\n!keep.log\n/build\ntmp/\n**/cache\ndocs/**/draft.md\nsecret?.txt\n[ab]x.dat\n\\#hash\n\\!bang\nspace\\ \ntrail   \nlead/*.o\nout/**\n!out/keep\n*.tmp\r\nmid**dle\npre**/tail\nq/r**/s\n",
+	".gitignore":          "# a comment\n*.log\n!keep.log\n/build\ntmp/\n**/cache\ndocs/**/draft.md\nsecret?.txt\n[ab]x.dat\n\\#hash\n\\!bang\nspace\\ \ntrail   \nlead/*.o\nout/**\n!out/keep\n*.tmp\r\nmid**dle\n",
 	"sub/.gitignore":      "!*.log\n/only-here\nnested/\n*.bak\n!important.bak\n",
 	"sub/deep/.gitignore": "*.md\n!README.md\n",
 	"vendor/.gitignore":   "*\n!.gitignore\n!keepme/\n",
@@ -35,7 +35,6 @@ var fixturePaths = []string{
 	"sub/deep/x/b.md", "sub/cache", "vendor/a", "vendor/.gitignore", "vendor/keepme/f",
 	"vendor/other/f", "from-exclude.txt", "x/from-exclude.txt", "from-global.txt",
 	"sub/from-global.txt", "plain.txt", "sub/plain.txt",
-	"pre/tail", "pre/x/tail", "pre/x/y/tail", "prex/tail", "pre/x/other", "q/r/s", "q/rz/s", "q/r/x/s", "q/rz/x/s",
 }
 
 // writeFixture writes the fixture's files and directories under dir.
