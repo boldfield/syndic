@@ -622,6 +622,10 @@ func TestReviewsDrawerKeysAndResize(t *testing.T) {
 		return a.input.Value(), a.input.Value() == "" && a.reviewsDrawer.IsOpen()
 	})
 	send(r, tea.KeyMsg{Type: tea.KeyCtrlD})
+	r.until(t, "exit armed with the drawer open", func(a *App) (string, bool) {
+		return "", a.exitArmed && a.reviewsDrawer.IsOpen()
+	})
+	send(r, tea.KeyMsg{Type: tea.KeyCtrlD})
 	app := r.tm.FinalModel(t, teatest.WithFinalTimeout(10*time.Second)).(*probe).app
 	if !app.reviewsDrawer.IsOpen() {
 		t.Error("the detach did not come through the open drawer")

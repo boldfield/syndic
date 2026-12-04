@@ -245,6 +245,7 @@ func TestV5CtrlDAndCtrlCDetachWithoutCancellingARunningTurn(t *testing.T) {
 			}
 
 			r.tm.Send(key.msg)
+			r.tm.Send(key.msg)
 			app := r.tm.FinalModel(t, teatest.WithFinalTimeout(10*time.Second)).(*probe).app
 			if app.CurrentTurn() != turn {
 				t.Errorf("CurrentTurn after the detach = %q, want %q", app.CurrentTurn(), turn)

@@ -168,8 +168,11 @@ func TestCtrlCClearsThenDetaches(t *testing.T) {
 	if got := a.input.Value(); got != "" {
 		t.Fatalf("input after ctrl+c = %q, want it cleared", got)
 	}
+	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlC}); isQuit(cmd) || !a.exitArmed {
+		t.Fatal("ctrl+c on an empty input did not arm the exit")
+	}
 	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlC}); !isQuit(cmd) {
-		t.Fatal("ctrl+c on an empty input did not detach")
+		t.Fatal("a second ctrl+c did not detach")
 	}
 }
 
@@ -184,8 +187,11 @@ func TestCtrlDDetachesOnlyOnEmptyInput(t *testing.T) {
 		t.Fatalf("input after ctrl+d = %q, want the character under the cursor deleted", got)
 	}
 	press(a, tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlD}); isQuit(cmd) || !a.exitArmed {
+		t.Fatal("ctrl+d on an empty input did not arm the exit")
+	}
 	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlD}); !isQuit(cmd) {
-		t.Fatal("ctrl+d on an empty input did not detach")
+		t.Fatal("a second ctrl+d did not detach")
 	}
 }
 
@@ -202,8 +208,11 @@ func TestCtrlCInAConfirmation(t *testing.T) {
 	if got := inputRegion(t, a); got[0] != "reason>" {
 		t.Errorf("input line = %q, want the reason prompt", got)
 	}
+	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlC}); isQuit(cmd) || !a.exitArmed {
+		t.Fatal("ctrl+c on an empty reason did not arm the exit")
+	}
 	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlC}); !isQuit(cmd) {
-		t.Fatal("ctrl+c on an empty reason did not detach")
+		t.Fatal("a second ctrl+c on an empty reason did not detach")
 	}
 }
 
@@ -249,14 +258,20 @@ func TestCtrlKeysInAQuestion(t *testing.T) {
 	if got := inputRegion(t, a); got[0] != "(y/n)>" {
 		t.Errorf("input line = %q, want the question's prompt", got)
 	}
+	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlC}); isQuit(cmd) || answered || a.question == nil {
+		t.Fatalf("first ctrl+c on an empty input: quit=%v answered=%v, want it armed", isQuit(cmd), answered)
+	}
 	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlC}); !isQuit(cmd) || answered {
-		t.Fatalf("ctrl+c on an empty input: quit=%v answered=%v, want a detach", isQuit(cmd), answered)
+		t.Fatalf("second ctrl+c on an empty input: quit=%v answered=%v, want a detach", isQuit(cmd), answered)
 	}
 
 	a = offlineApp(t)
 	open(a)
+	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlD}); isQuit(cmd) || answered || a.question == nil {
+		t.Fatalf("first ctrl+d on an empty input: quit=%v answered=%v, want it armed", isQuit(cmd), answered)
+	}
 	if cmd := press(a, tea.KeyMsg{Type: tea.KeyCtrlD}); !isQuit(cmd) || answered {
-		t.Fatalf("ctrl+d on an empty input: quit=%v answered=%v, want a detach", isQuit(cmd), answered)
+		t.Fatalf("second ctrl+d on an empty input: quit=%v answered=%v, want a detach", isQuit(cmd), answered)
 	}
 
 	// esc still answers no.
