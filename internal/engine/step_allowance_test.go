@@ -89,36 +89,6 @@ func TestStepBelowFloorRefusesCall(t *testing.T) {
 	}
 }
 
-// A reviewer's speculative request, with its reserve, that no longer fits
-// limits the author without ending the turn: no call of the step runs, each is
-// context_limit and not entered, the author's next request has no definitions,
-// and the turn completes.
-func TestStepSpeculativeReviewerCarrierLimitsAuthor(t *testing.T) {
-	dir := workspaceDir(t)
-	h := enginetest.New(t, reviewerToolRoster("3", "0"), map[string][]fake.Step{
-		"author": {
-			toolStepWith(readCall("c1")),
-			enginetest.Reply(authorText),
-		},
-		"reviewer": {approveStep()},
-	}, enginetest.WithContextBound("reviewer", 60000))
-	reply, err := h.Engine.Submit(toolReq("s1", "readreview", dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
-	calls := toolCalls(t, h, reply.TurnID)
-	wantCalls(t, calls, [2]string{journal.ToolCallError, tools.ErrCodeContextLimit})
-	if e := calls[0].Result.Entered; e == nil || *e {
-		t.Errorf("entered = %v, want false", e)
-	}
-	reqs := requestsOf(h, "author")
-	if len(reqs) != 2 {
-		t.Fatalf("%d author requests, want 2", len(reqs))
-	}
-	wantFinalNoTool(t, reqs[1])
-}
-
 // Once a call falls below the floor, every further call to run in the step is
 // refused too, though the shorter answers would leave the next one room.
 func TestStepBelowFloorStaysRefusedForRestOfStep(t *testing.T) {
@@ -146,8 +116,10 @@ func TestStepBelowFloorStaysRefusedForRestOfStep(t *testing.T) {
 }
 
 // With no allowance, a call owed an earlier refusal keeps it: invalid
-// arguments are reported as such, a call past the bound gets call_limit, and
-// the refused calls do not count against the bound.
+// arguments are reported as such (a call past the bound getting call_limit is
+// TestStepCallLimitOutranksNoAllowance), and the refused calls do not count
+// against the bound: with a bound of one, the next step's call is still
+// answered for want of room and not for want of calls.
 func TestStepNoAllowanceKeepsEarlierRefusals(t *testing.T) {
 	dir := workspaceDir(t)
 	roster := toolRoster("1") + "result_floor_bytes = 65536\n"

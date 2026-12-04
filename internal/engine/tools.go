@@ -316,6 +316,15 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 				}
 				continue
 			}
+			if out.used > 0 {
+				// An earlier call of the step may have grown a carrier (a staged
+				// change adds its diff to a reviewer's request): test them as
+				// they now are.
+				var err error
+				if carriers, err = step.carriers(recorded); err != nil {
+					return out, err
+				}
+			}
 			allowed, fits := allowanceIn(carriers, layout(i), i, step.resultBytes)
 			if !fits {
 				// The reservations stopped fitting: no further call runs.
