@@ -81,7 +81,8 @@ func (f *applyForm) highlighted() int {
 func applyFormLines(title, choices []string, hi, n int) []string {
 	switch {
 	case n >= len(choices)+1:
-		return append(append([]string{}, title...), choices...)
+		// A title that wraps keeps only the rows left after the choices.
+		return append(append([]string{}, title[:min(len(title), n-len(choices))]...), choices...)
 	case n >= len(choices) || len(choices) < 2:
 		return choices
 	case n == 2:
