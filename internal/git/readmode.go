@@ -145,6 +145,13 @@ var readShapes = []readShape{
 		revisions: 1,
 		operands:  func(o []string) bool { return len(o) > 0 },
 	},
+	{
+		name: "every entry of a commit's tree, with sizes", command: "ls-tree",
+		flags:     []string{"--full-tree", "-z", "-r", "--long"},
+		required:  []string{"--full-tree", "-z", "-r", "--long"},
+		revisions: 1,
+		operands:  func(o []string) bool { return len(o) <= 1 },
+	},
 	{name: "the size of an object", command: "cat-file", flags: []string{"-s"}, required: []string{"-s"}, revisions: 1},
 	{name: "the content of an object", command: "cat-file", flags: []string{"-p"}, required: []string{"-p"}, revisions: 1},
 }
