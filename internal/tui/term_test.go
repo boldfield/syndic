@@ -20,6 +20,7 @@ func TestDetectTerminalCapabilities(t *testing.T) {
 			want: TerminalCapabilities{
 				Color:     false,
 				AltScreen: false,
+				Dumb:      true,
 			},
 		},
 		{
@@ -29,6 +30,7 @@ func TestDetectTerminalCapabilities(t *testing.T) {
 			want: TerminalCapabilities{
 				Color:     false,
 				AltScreen: false,
+				Dumb:      true,
 			},
 		},
 		{

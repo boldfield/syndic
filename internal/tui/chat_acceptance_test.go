@@ -82,8 +82,13 @@ func TestChatAcceptanceBlankRowsBetweenTurns(t *testing.T) {
 	}
 	for i, q := range []string{"› first", "› second", "› third"} {
 		p := rowIndex(t, rows, 0, q)
-		if rows[p-1] != "" || (p > 1 && rows[p-2] == "") {
-			t.Errorf("%s: want exactly one blank row above, got %q", q, rows[max(p-2, 0):p])
+		// The first turn's row above its prompt is blank; every later turn's is the rule.
+		above := ""
+		if i > 0 {
+			above = strings.Repeat("─", a.width)
+		}
+		if rows[p-1] != above || (p > 1 && (rows[p-2] == "" || rows[p-2] == above)) {
+			t.Errorf("%s: want exactly one row %q above, got %q", q, above, rows[max(p-2, 0):p])
 		}
 		answer := []string{"one", "two", "three"}[i]
 		at := wantOrder(t, q, rows[p:], q, "✓ approved by", "  "+answer)
@@ -411,16 +416,16 @@ func TestChatAcceptanceBlankRowAnchorSurvivesResize(t *testing.T) {
 	}
 	chatScrollTo(a, blank)
 	want := window(a)
-	if want[0] != "" || want[1] != "› q2" {
-		t.Fatalf("first rows shown are %q, want the blank row then the prompt", want[:2])
+	if want[0] != strings.Repeat("─", 80) || want[1] != "› q2" {
+		t.Fatalf("first rows shown are %q, want the turn's rule row then the prompt", want[:2])
 	}
 	for _, w := range []int{100, 80} {
 		a.update(tea.WindowSizeMsg{Width: w, Height: 14})
 		if l := a.layoutChat(); l.first != blank || l.bottom {
-			t.Fatalf("at width %d the first row is %d (bottom %t), want the blank row %d", w, l.first, l.bottom, blank)
+			t.Fatalf("at width %d the first row is %d (bottom %t), want the turn's rule row %d", w, l.first, l.bottom, blank)
 		}
-		if got := window(a)[:2]; got[0] != want[0] || got[1] != want[1] {
-			t.Fatalf("at width %d the first rows shown are %q, want %q", w, got, want[:2])
+		if got := window(a)[:2]; got[0] != strings.Repeat("─", w) || got[1] != want[1] {
+			t.Fatalf("at width %d the first rows shown are %q, want the rule then %q", w, got, want[1])
 		}
 	}
 }
