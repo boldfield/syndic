@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -115,4 +117,94 @@ func TestStepSpeculativeReviewerCarrierLimitsAuthor(t *testing.T) {
 		t.Fatalf("%d author requests, want 2", len(reqs))
 	}
 	wantFinalNoTool(t, reqs[1])
+}
+
+// Once a call falls below the floor, every further call to run in the step is
+// refused too, though the shorter answers would leave the next one room.
+func TestStepBelowFloorStaysRefusedForRestOfStep(t *testing.T) {
+	dir := workspaceDir(t)
+	roster := toolRoster("10") + "result_floor_bytes = 65536\n"
+	h := enginetest.New(t, roster, map[string][]fake.Step{"author": {
+		toolStepWith(readCall("c1"), readCall("c2")),
+		enginetest.Reply("done"),
+	}}, enginetest.WithContextBound("author", 82366))
+	reply, err := h.Engine.Submit(toolReq("s1", "readsolo", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	calls := toolCalls(t, h, reply.TurnID)
+	for i, c := range calls {
+		if c.Result.Entered == nil || *c.Result.Entered {
+			t.Errorf("call %d entered = %v, want false", i, c.Result.Entered)
+		}
+	}
+	wantCalls(t, calls,
+		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
+		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
+	)
+}
+
+// With no allowance, a call owed an earlier refusal keeps it: invalid
+// arguments are reported as such, a call past the bound gets call_limit, and
+// the refused calls do not count against the bound.
+func TestStepNoAllowanceKeepsEarlierRefusals(t *testing.T) {
+	dir := workspaceDir(t)
+	roster := toolRoster("1") + "result_floor_bytes = 65536\n"
+	h := enginetest.New(t, roster, map[string][]fake.Step{"author": {
+		toolStepWith(
+			call("c1", tools.NameReadFile, `{"path":"a.txt","limit":"many"}`),
+			call("c2", "nosuchtool", `{}`),
+			readCall("c3"),
+			readCall("c4"),
+		),
+		toolStepWith(readCall("c5")),
+		enginetest.Reply("done"),
+	}}, enginetest.WithContextBound("author", 30000))
+	reply, err := h.Engine.Submit(toolReq("s1", "readsolo", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	wantCalls(t, toolCalls(t, h, reply.TurnID),
+		[2]string{journal.ToolCallError, tools.ErrCodeBadArguments},
+		[2]string{journal.ToolCallError, "not_offered"},
+		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
+		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
+		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
+	)
+}
+
+// A file read over an allowance-set limit is context_limit, recorded with the
+// allowance as its source; a read of a range that fits then succeeds.
+func TestStepReadOverAllowanceThenRangeFits(t *testing.T) {
+	dir := workspaceDir(t)
+	big := strings.Repeat("0123456789abcdef\n", 4000)
+	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roster := toolRoster("10") + "result_floor_bytes = 512\n"
+	h := enginetest.New(t, roster, map[string][]fake.Step{"author": {
+		toolStepWith(call("c1", tools.NameReadFile, `{"path":"big.txt"}`)),
+		toolStepWith(call("c2", tools.NameReadFile, `{"path":"big.txt","offset":1,"limit":20}`)),
+		enginetest.Reply("done"),
+	}}, enginetest.WithContextBound("author", 30000))
+	reply, err := h.Engine.Submit(toolReq("s1", "readsolo", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	calls := toolCalls(t, h, reply.TurnID)
+	wantCalls(t, calls,
+		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
+		[2]string{journal.ToolCallExecuted, ""},
+	)
+	for i, c := range calls {
+		if c.Result.LimitSource == nil || *c.Result.LimitSource != journal.LimitSourceAllowance {
+			t.Errorf("call %d limit source %v, want allowance", i, c.Result.LimitSource)
+		}
+	}
+	if m := toolMessages(h)["c1"]; !strings.Contains(m, "the result is 68000 bytes") {
+		t.Errorf("first result = %q, want its measured size", m)
+	}
 }

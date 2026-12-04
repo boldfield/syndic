@@ -279,6 +279,9 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 		return nil
 	}
 
+	// exhausted is the allowance that fell below the floor; once it does, every
+	// further call to run is refused, whatever the shorter answers leave.
+	exhausted := 0
 	for i, call := range recorded {
 		if out.ended != "" {
 			if err := abandon(call); err != nil {
@@ -307,6 +310,12 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 				}
 				continue
 			}
+			if exhausted > 0 {
+				if err := refuse(call, exhausted); err != nil {
+					return out, err
+				}
+				continue
+			}
 			allowed, fits := allowanceIn(carriers, layout(i), i, step.resultBytes)
 			if !fits {
 				// The reservations stopped fitting: no further call runs.
@@ -317,6 +326,7 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 				continue
 			}
 			if allowed < step.floor {
+				exhausted = max(allowed, 1)
 				if err := refuse(call, allowed); err != nil {
 					return out, err
 				}
