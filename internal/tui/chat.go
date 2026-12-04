@@ -17,6 +17,7 @@ type chatInput struct {
 	inputs               map[string]string               // what the user typed, for the turns this process submitted
 	content              *ContentCache                   // bodies of the inputs of the other turns
 	width                int                             // terminal width; user text is wrapped and indented to it when positive
+	dumb                 bool                            // TERM=dumb: the rule between turns is drawn with `-`
 	selectedDrawerTurnID string                          // ID of the selected turn in the drawer, or empty if drawer not open
 	missedTerminalEvents map[string]string               // turn ids -> outcome, for reconnect notices
 	missedTerminalTimes  map[string]string               // turn ids -> timestamp, for reconnect notices
@@ -174,13 +175,18 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 
 // turnRows is the rows of one turn: its lines, and for each line the item it belongs to.
 // The characters of an item are counted from its own start, so the rows of a turn do not
-// depend on the turns above it.
-func turnRows(s State, in chatInput, id string, isTrimmed bool, ai answerInput) (lines []string, rows []FollowRow) {
+// depend on the turns above it. first is whether the turn is the first of the chat's scope.
+func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answerInput) (lines []string, rows []FollowRow) {
 	isSelected := id == in.selectedDrawerTurnID
 	// A turn that is drawn dim keeps its dimming and its prompt is not bold.
 	styled := !ai.plainMode && !isSelected && !isTrimmed
-	// One blank row, the turn's first, separates it from what is above.
-	turn := []chatItem{{id: "blank", lines: []string{""}}}
+	// One row, the turn's first, separates it from what is above: a rule before every turn
+	// but the first, whose blank row sits under the header. It is the same item either way.
+	sep := ""
+	if !first && in.width > 0 {
+		sep = ruleRow(in.width, ai.plainMode, in.dumb)
+	}
+	turn := []chatItem{{id: "blank", lines: []string{sep}}}
 	text, ok := in.inputs[id]
 	if !ok && s.Turns[id].InputRef != "" && in.content != nil {
 		text, ok = bodyRaw(in.content, s.Turns[id].InputRef), true
@@ -287,6 +293,11 @@ func turnRows(s State, in chatInput, id string, isTrimmed bool, ai answerInput) 
 				continue
 			}
 			n := rowChars(l)
+			if it.id == "blank" {
+				// The rule between turns stands where the blank row stood: one item of one
+				// row whose position does not depend on the width it is drawn across.
+				n = 0
+			}
 			if n == 0 {
 				// A wrap never makes an empty row, so an empty row is a line break of
 				// the item's own text at every width. It holds that break as its one
