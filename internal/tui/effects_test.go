@@ -320,3 +320,19 @@ func TestOverrideOfTurnWithStagedEffectsSaysTheyWereNotApproved(t *testing.T) {
 		t.Errorf("override view:\n%s", v)
 	}
 }
+
+func TestReplayedOlderTurnCallsAreNotDrawnUnderTheRunningTurn(t *testing.T) {
+	s := emptyConversationState()
+	s.CurrentTurn = "N"
+	s = replayOlderThenOwn(s)
+	lines := toolProgressLines(s, "N", 0)
+	if len(lines) != 1 || !strings.Contains(lines[0], "read") {
+		t.Fatalf("progress for N should be its one call, got %q", lines)
+	}
+	if got := s.ToolCalls["cN"]; got.TurnID != "N" || got.AttemptID != "atN" {
+		t.Errorf("drawn call is %+v, want cN of attempt atN", got)
+	}
+	if old := toolProgressLines(s, "O", 0); len(old) != 1 {
+		t.Errorf("progress for O should be its own call, got %q", old)
+	}
+}
