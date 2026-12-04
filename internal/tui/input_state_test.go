@@ -125,7 +125,7 @@ func TestRestoredCursorRowIsDrawn(t *testing.T) {
 
 func TestSavedInputSize(t *testing.T) {
 	s := inputState{text: "héllo", tokens: []attachmentToken{{path: "ü/a"}, {path: "ü/a"}, {path: "b"}}}
-	if got, want := s.size(), len("héllo")+len("ü/a")*2+len("b"); got != want {
+	if got, want := s.size(), len("héllo")+len("ü/a")+len("b"); got != want {
 		t.Errorf("size = %d, want %d", got, want)
 	}
 	if (inputState{}).size() != 0 {

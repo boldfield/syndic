@@ -65,11 +65,15 @@ func (a *App) setInputText(text string, off int) {
 }
 
 // size is the saved input's weight for undo's bound: the bytes of its text
-// plus the bytes of its attachments' paths.
+// plus the bytes of its attachments' paths, each path once.
 func (s inputState) size() int {
 	n := len(s.text)
+	seen := make(map[string]bool, len(s.tokens))
 	for _, t := range s.tokens {
-		n += len(t.path)
+		if !seen[t.path] {
+			seen[t.path] = true
+			n += len(t.path)
+		}
 	}
 	return n
 }
