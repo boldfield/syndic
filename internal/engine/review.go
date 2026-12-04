@@ -475,7 +475,8 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 				return err
 			}
 			// The attempt id the verdict must echo is this attempt's, not
-			// the first attempt's the earlier messages name.
+			// the earlier attempt's the carried messages name.
+			msgs = withCurrentAttemptID(msgs, step.prior.Envelope.AttemptID, attemptID)
 			note := reviewerAttemptNote(attemptID)
 			if limited {
 				note = reviewerLimitStatement + "\n" + note
