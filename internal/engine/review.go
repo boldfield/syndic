@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"time"
 
@@ -311,7 +312,9 @@ func (e *Engine) runReviewers(t *openTurn) {
 			return
 		}
 		if err := e.schedule(t, id, func() { e.startReviewer(t, id) }); err != nil {
-			e.finishLocked(t, StateIncomplete, reasonReviewerFailed+id+":error")
+			failureReason := reasonReviewerFailed + id + ":error"
+			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+			e.finishLocked(t, StateIncomplete, failureReason)
 			return
 		}
 	}
@@ -327,7 +330,9 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 			e.releaseLocked(id)
 			return
 		}
-		e.finishLocked(t, StateIncomplete, reasonReviewerFailed+id+":error")
+		failureReason := reasonReviewerFailed + id + ":error"
+		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+		e.finishLocked(t, StateIncomplete, failureReason)
 		e.releaseLocked(id)
 		return
 	}
@@ -354,7 +359,9 @@ func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
 	}
 	err := e.schedule(t, d.participant, func() { e.startRepair(t, d, *repair) })
 	if err != nil {
-		e.finishLocked(t, StateIncomplete, fmt.Sprintf("%s%s:error", reasonReviewerFailed, d.participant))
+		failureReason := fmt.Sprintf("%s%s:error", reasonReviewerFailed, d.participant)
+		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+		e.finishLocked(t, StateIncomplete, failureReason)
 	}
 }
 
@@ -372,7 +379,9 @@ func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
-			e.finishLocked(t, StateIncomplete, fmt.Sprintf("%s%s:error", reasonReviewerFailed, orig.participant))
+			failureReason := fmt.Sprintf("%s%s:error", reasonReviewerFailed, orig.participant)
+			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		e.releaseLocked(orig.participant)
 		return
@@ -577,7 +586,9 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 	case errors.Is(err, errToolStepIDs):
 		e.finishLocked(t, StateIncomplete, reasonReviewerFailed+id+":tool_call_ids")
 	case err != nil:
-		e.finishLocked(t, StateIncomplete, reasonReviewerFailed+id+":error")
+		failureReason := reasonReviewerFailed + id + ":error"
+		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+		e.finishLocked(t, StateIncomplete, failureReason)
 	case out.ended != "":
 		e.finishLocked(t, StateIncomplete, reasonReviewerFailed+id+":tool_step:"+out.ended)
 	default:
@@ -588,7 +599,9 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 		e.releaseLocked(id)
 		step := &reviewerStep{prior: d.req, res: res, out: out, delimiter: d.delimiter}
 		if err := e.schedule(t, id, func() { e.startReviewerStep(t, id, step) }); err != nil {
-			e.finishLocked(t, StateIncomplete, reasonReviewerFailed+id+":error")
+			failureReason := reasonReviewerFailed + id + ":error"
+			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		return
 	}
@@ -610,7 +623,9 @@ func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 		} else if ok {
 			e.finishBudget(t, r)
 		} else {
-			e.finishLocked(t, StateIncomplete, reasonReviewerFailed+id+":error")
+			failureReason := reasonReviewerFailed + id + ":error"
+			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		e.releaseLocked(id)
 		return
@@ -972,7 +987,9 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		e.markExceeded(d.participant)
 	}
 	if err != nil {
-		e.finishLocked(t, StateIncomplete, fmt.Sprintf("%s%s:error", reasonReviewerFailed, d.participant))
+		failureReason := fmt.Sprintf("%s%s:error", reasonReviewerFailed, d.participant)
+		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+		e.finishLocked(t, StateIncomplete, failureReason)
 		return nil, false
 	}
 	if quarantined {
