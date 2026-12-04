@@ -363,6 +363,10 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 		case err != nil:
 			return out, err
 		default:
+			if res.Refused {
+				// Refused without entering: it counts against no bound.
+				out.used--
+			}
 			status := journal.ToolCallExecuted
 			if res.ErrorCode != "" {
 				status = journal.ToolCallError
