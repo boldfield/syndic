@@ -179,6 +179,25 @@ func TestCanaryRoutes(t *testing.T) {
 	}
 }
 
+func TestCanaryReasonIsTrueForEveryRoute(t *testing.T) {
+	routes := []Route{RouteSnapshotRead, RouteStagedWrite, RouteBase, RouteDiff, RouteHistory, RouteCommandOutput, RouteMCPResult}
+	for _, r := range routes {
+		s := NewURLScreener(0)
+		s.AddBytes(r, []byte(canaryText))
+		v := s.Screen("https://example.com/?q=" + canaryText)
+		if v.Allowed || v.Rule != RuleCanary {
+			t.Fatalf("route %d: verdict = %+v, want refused by %q", r, v, RuleCanary)
+		}
+		const want = "URL carries bytes from file content, command output or an earlier answer in this conversation"
+		if v.Reason != want {
+			t.Fatalf("route %d: reason = %q, want %q", r, v.Reason, want)
+		}
+		if strings.Contains(v.Reason, canaryText) {
+			t.Fatalf("route %d: reason leaks matched bytes: %q", r, v.Reason)
+		}
+	}
+}
+
 func TestCanaryEntriesAreSeparate(t *testing.T) {
 	s := NewURLScreener(0)
 	s.AddBytes(RouteSnapshotRead, []byte("abcdefgh"))
