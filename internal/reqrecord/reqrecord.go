@@ -11,7 +11,12 @@
 package reqrecord
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"hash"
+	"io"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/boldfield/syndic/internal/budget"
@@ -133,16 +138,27 @@ func (t *Text) String() string { return t.buf.String() }
 // Spans returns the recorded spans in order.
 func (t *Text) Spans() []Span { return append([]Span(nil), t.spans...) }
 
+// Item is one item of a request.
+type Item struct {
+	Class          string
+	SourceKind     string
+	SourceID       string // "" where there is none
+	Bytes          int
+	RenderedSHA256 string // 64 lower-case hexadecimal characters
+}
+
 // ClassTotal is one class's counted bytes in a request.
 type ClassTotal struct {
 	Class string
 	Bytes int
+	Items int // the number of items of the class
 }
 
 // Totals is what Fold returns.
 type Totals struct {
 	PromptBytes int          // budget.PromptBytesFor for the request
 	Classes     []ClassTotal // classes with at least one byte, in the order of Classes
+	Items       []Item       // the request's items in request order; an item's ordinal is its index plus one
 	Attribution string       // "exact" or "inexact"
 	Difference  int          // the class bytes summed, less PromptBytes
 }
@@ -152,71 +168,157 @@ const (
 	attributionInexact = "inexact"
 )
 
-// Fold attributes the counted bytes of a request to classes by its ledger.
-// It never fails: whatever the ledger says, the result reports it through
-// Attribution and Difference.
-func Fold(dialect string, msgs []transport.Message, tools []transport.Tool, ledger *Ledger) Totals {
-	bytesByClass := make(map[string]int, len(Classes))
-	known := make(map[string]bool, len(Classes))
-	for _, c := range Classes {
-		known[c] = true
+// itemKey says which item a run of counted bytes belongs to. unique is
+// non-zero for a run that is an item by itself.
+type itemKey struct {
+	class, kind, id string
+	appearance      int
+	unique          int
+}
+
+// itemState accumulates one item while the request is read in order.
+type itemState struct {
+	item Item
+	hash hash.Hash
+}
+
+// folder reads a request in order, run by run.
+type folder struct {
+	known  map[string]bool
+	states map[itemKey]*itemState
+	order  []*itemState
+	unique int
+}
+
+// put attributes the next counted bytes, in request order, to a key.
+func (f *folder) put(key itemKey, data string) {
+	if data == "" {
+		return
 	}
-	add := func(class string, n int) {
-		if n > 0 {
-			bytesByClass[class] = addSat(bytesByClass[class], n)
+	st := f.states[key]
+	if st == nil {
+		st = &itemState{
+			item: Item{Class: key.class, SourceKind: key.kind, SourceID: key.id},
+			hash: sha256.New(),
 		}
+		f.states[key] = st
+		f.order = append(f.order, st)
+	}
+	st.item.Bytes = addSat(st.item.Bytes, len(data))
+	_, _ = io.WriteString(st.hash, data)
+}
+
+// alone attributes bytes to an item of their own.
+func (f *folder) alone(class, kind string, data string) {
+	f.unique++
+	f.put(itemKey{class: class, kind: kind, unique: f.unique}, data)
+}
+
+// span attributes one span's bytes of content, clamped to it.
+func (f *folder) span(s Span, content string) {
+	if !f.known[s.Class] {
+		return
+	}
+	start, end := max(s.Start, 0), min(s.End, len(content))
+	if end <= start {
+		return
+	}
+	key := itemKey{class: s.Class, kind: s.SourceKind}
+	switch {
+	case s.SourceID != "":
+		key.id = s.SourceID
+	case s.SourceKind == SourceGenerated || s.SourceKind == SourceDefinitions:
+	case s.Appearance != 0:
+		key.appearance = s.Appearance
+	default:
+		f.unique++
+		key.unique = f.unique
+	}
+	f.put(key, content[start:end])
+}
+
+// Fold attributes the counted bytes of a request to classes by its ledger,
+// and divides them into items. It never fails: whatever the ledger says, the
+// result reports it through Attribution and Difference.
+func Fold(dialect string, msgs []transport.Message, tools []transport.Tool, ledger *Ledger) Totals {
+	f := &folder{
+		known:  make(map[string]bool, len(Classes)),
+		states: map[itemKey]*itemState{},
+	}
+	for _, c := range Classes {
+		f.known[c] = true
 	}
 	encodable := true
-
-	if ledger != nil {
-		for i, spans := range ledger.Content {
-			if i < 0 || i >= len(msgs) {
-				continue
-			}
-			size := len(msgs[i].Content)
-			for _, s := range spans {
-				if !known[s.Class] {
-					continue
-				}
-				start, end := max(s.Start, 0), min(s.End, size)
-				if end > start {
-					add(s.Class, end-start)
-				}
-			}
+	rowOf := func(callID string) string {
+		if ledger == nil {
+			return ""
+		}
+		return ledger.CallRows[callID]
+	}
+	// callRun attributes the bytes that count one call: to its row's item,
+	// or to an item of their own where it has no row.
+	callRun := func(callID, data string) {
+		if row := rowOf(callID); row != "" {
+			f.put(itemKey{class: ClassToolCalls, kind: SourceToolCall, id: row}, data)
+		} else {
+			f.alone(ClassToolCalls, SourceToolCall, data)
 		}
 	}
 
-	for _, msg := range msgs {
-		switch msg.Role {
-		case "tool":
-			add(ClassToolCalls, len(msg.ToolCallID))
-		case "assistant":
-			enc, ok := budget.EncodedCalls(dialect, msg.ToolCalls)
-			if !ok {
-				encodable = false
-				continue
+	for i, msg := range msgs {
+		if msg.Role == "tool" {
+			callRun(msg.ToolCallID, msg.ToolCallID)
+		}
+		if ledger != nil {
+			spans := append([]Span(nil), ledger.Content[i]...)
+			sort.SliceStable(spans, func(a, b int) bool { return spans[a].Start < spans[b].Start })
+			for _, s := range spans {
+				f.span(s, msg.Content)
 			}
-			if dialect == config.DialectResponsesV1 {
-				for _, each := range enc.Each {
-					add(ClassToolCalls, len(each))
-				}
-			} else {
-				add(ClassToolCalls, len(enc.Array))
+		}
+		if msg.Role != "assistant" {
+			continue
+		}
+		enc, ok := budget.EncodedCalls(dialect, msg.ToolCalls)
+		if !ok {
+			encodable = false
+			continue
+		}
+		chat := dialect != config.DialectResponsesV1 && len(msg.ToolCalls) > 0
+		generated := itemKey{class: ClassToolCalls, kind: SourceGenerated}
+		if chat {
+			f.put(generated, "[")
+		}
+		for j, each := range enc.Each {
+			if chat && j > 0 {
+				f.put(generated, ",")
 			}
+			callRun(msg.ToolCalls[j].ID, string(each))
+		}
+		if chat {
+			f.put(generated, "]")
 		}
 	}
 
 	if encoded, ok := budget.EncodedTools(dialect, tools); ok {
-		add(ClassToolDefinitions, len(encoded))
+		f.put(itemKey{class: ClassToolDefinitions, kind: SourceDefinitions}, string(encoded))
 	} else {
 		encodable = false
 	}
 
 	totals := Totals{PromptBytes: budget.PromptBytesFor(dialect, msgs, tools)}
+	bytesByClass := make(map[string]int, len(Classes))
+	itemsByClass := make(map[string]int, len(Classes))
+	for _, st := range f.order {
+		st.item.RenderedSHA256 = hex.EncodeToString(st.hash.Sum(nil))
+		totals.Items = append(totals.Items, st.item)
+		bytesByClass[st.item.Class] = addSat(bytesByClass[st.item.Class], st.item.Bytes)
+		itemsByClass[st.item.Class]++
+	}
 	sum := 0
 	for _, c := range Classes {
 		if n := bytesByClass[c]; n > 0 {
-			totals.Classes = append(totals.Classes, ClassTotal{Class: c, Bytes: n})
+			totals.Classes = append(totals.Classes, ClassTotal{Class: c, Bytes: n, Items: itemsByClass[c]})
 			sum = addSat(sum, n)
 		}
 	}
