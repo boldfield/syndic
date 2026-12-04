@@ -317,6 +317,7 @@ func (a *App) chatIn() chatInput {
 		inputs:               a.inputs,
 		content:              a.content,
 		width:                a.width,
+		dumb:                 a.terminalCapabilities.Dumb,
 		missedTerminalEvents: a.missedTerminalEvents,
 		missedTerminalTimes:  a.missedTerminalEventsTm,
 	}

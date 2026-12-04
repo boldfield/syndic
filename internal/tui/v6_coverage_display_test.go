@@ -213,6 +213,10 @@ func TestV6ColourOffDegradesLikeDumb(t *testing.T) {
 				t.Errorf("%s: view lacks %q:\n%s", name, want, v)
 			}
 		}
+		if caps.Dumb {
+			// The one difference: under TERM=dumb the rule between turns is drawn with `-`.
+			v = strings.ReplaceAll(v, ruleRow(80, true, true), ruleRow(80, true, false))
+		}
 		views[name] = [2]string{v, ""}
 
 		// No mouse.

@@ -32,11 +32,16 @@ func TestChatDrawsOneBlankRowBeforeEveryPrompt(t *testing.T) {
 	lines, rows, _, starts := chatRows(a.state, a.chatIn())
 	for i, q := range []string{"› first", "› second", "› third"} {
 		p := lineIndex(t, lines, q)
-		if lines[p-1] != "" || starts[i] != p-1 || rows[p-1].Item != "t"+string('1'+rune(i))+"/blank" {
-			t.Errorf("%s: row above is %q, turn starts at %d, want the turn's blank row at %d", q, lines[p-1], starts[i], p-1)
+		// The first turn's first row is blank; every later turn's is the rule between turns.
+		above := ""
+		if i > 0 {
+			above = strings.Repeat("─", a.width)
 		}
-		if i > 0 && lines[p-2] == "" {
-			t.Errorf("%s: more than one blank row above the prompt", q)
+		if ansi.Strip(lines[p-1]) != above || starts[i] != p-1 || rows[p-1].Item != "t"+string('1'+rune(i))+"/blank" {
+			t.Errorf("%s: row above is %q, turn starts at %d, want the turn's first row %q at %d", q, lines[p-1], starts[i], above, p-1)
+		}
+		if i > 0 && (lines[p-2] == "" || ansi.Strip(lines[p-2]) == above) {
+			t.Errorf("%s: more than one row between the turns", q)
 		}
 		if !strings.HasPrefix(ansi.Strip(lines[p+1]), "✓ approved by") {
 			t.Errorf("%s: row under the prompt is %q, want the outcome line", q, lines[p+1])
