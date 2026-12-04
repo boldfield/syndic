@@ -12,6 +12,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/manifest"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -306,6 +307,9 @@ func TestReservePastTheIntLimitSaturates(t *testing.T) {
 func TestSpeculativeRequestHoldsStagingAndWritesNoCandidate(t *testing.T) {
 	f := newReviewerCarrierFixture(t, []string{tools.GroupRead}, 0)
 	f.t.effects = []stagedEffect{{ID: "e1", Server: "srv", Tool: "send", Arguments: []byte(`{"to":"zed"}`)}}
+	f.t.mcp = &mcpTurn{offered: map[mcp.Tool]mcpOffered{
+		{Server: "srv", Tool: "send"}: {server: "srv", tool: "send", bytes: []byte(`{"name":"send","pinned":"send-definition"}`)},
+	}, names: map[string]*mcp.Mapping{}, namesUnrecorded: map[string]bool{}}
 	rc := carrierNamed(t, f.carriers(t), "r1", carrierReview)
 	msgs, defs, err := rc.render(stepSlots(f.calls, nil), nil)
 	if err != nil {
@@ -318,7 +322,7 @@ func TestSpeculativeRequestHoldsStagingAndWritesNoCandidate(t *testing.T) {
 	for _, m := range msgs {
 		all.WriteString(m.Content)
 	}
-	for _, want := range []string{"+2", "-two", "a.txt", "call 1: read_file (id ", `{"path":"a.txt"}`, "result (", `{"to":"zed"}`, "e1"} {
+	for _, want := range []string{"+2", "-two", "a.txt", "call 1: read_file (id ", `{"path":"a.txt"}`, "result (", `{"to":"zed"}`, "e1", "send-definition"} {
 		if !strings.Contains(all.String(), want) {
 			t.Errorf("request lacks %q", want)
 		}
