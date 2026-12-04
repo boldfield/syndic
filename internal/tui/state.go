@@ -118,7 +118,7 @@ type TurnInfo struct {
 	// The two round sources each count from the turn's start, so Round takes
 	// the larger rather than adding them: a record fetched between replayed
 	// events must not count a revision twice.
-	eventRounds     int   // revision_dispatched events applied
+	eventRounds     int   // transitions into revision_dispatched applied (the engine repeats the state for each tool step of a revision)
 	lastRevisionSeq int64 // seq of the last revision_dispatched applied; a resent frame is not counted again
 	recordRound     int   // the latest turn record's round count
 }
@@ -357,9 +357,14 @@ func apply(s State, f wire.Frame) State {
 			s = setTurnState(s, body.TurnID, body.State)
 			turns := copyMap(s.Turns)
 			if ti, ok := turns[body.TurnID]; ok {
+				prior := ti.State
 				ti.State = body.State
 				if body.State == "revision_dispatched" && f.Seq > ti.lastRevisionSeq {
-					ti.eventRounds++
+					// The engine repeats the state after each tool step of a
+					// revision; only the transition into it starts a round.
+					if prior != "revision_dispatched" {
+						ti.eventRounds++
+					}
 					ti.lastRevisionSeq = f.Seq
 					ti.Round = max(ti.eventRounds, ti.recordRound)
 				}
