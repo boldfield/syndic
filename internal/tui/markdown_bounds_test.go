@@ -16,6 +16,15 @@ const (
 	boundsMaxGrowth  = 3.0
 )
 
+// boundsMaxGrowthPerDrawn is the time allowed per unit of growth of the drawn
+// output, for the fixtures measured against what they draw. The larger render
+// of such a fixture draws about a megabyte, and on the CI runner it costs about
+// 1.5 times more per drawn byte than the smaller one: a memory effect of the
+// size crossing that is the same on every attempt, so a margin of 1.5 is too
+// small and 2 holds, while work that is not proportional to the output still
+// fails.
+const boundsMaxGrowthPerDrawn = 2.0
+
 // boundsAttempts is how many consecutive over-allowance comparisons fail a check.
 const boundsAttempts = 3
 
@@ -78,7 +87,7 @@ func measureBoundsAttempt(render renderFunc, byOutput bool, gen func(n int) (str
 	large, largeDrawn := least(2 * n)
 	limit := boundsMaxGrowth
 	if byOutput && smallDrawn > 0 {
-		limit = boundsMaxGrowth / 2 * max(2, float64(largeDrawn)/float64(smallDrawn))
+		limit = boundsMaxGrowthPerDrawn * max(2, float64(largeDrawn)/float64(smallDrawn))
 	}
 	return boundsAttempt{n: n, small: small, large: large, limit: limit}, nil
 }
@@ -108,8 +117,9 @@ func decideLinearTime(render renderFunc, byOutput bool, gen func(n int) (string,
 // the input's length in bytes (approximately), so doubling n doubles the input.
 //
 // byOutput is for the fixtures the addendum says render in time proportional
-// to what they draw: the allowance is then scaled the same way by the growth
-// of the drawn output, when that grows faster than the input.
+// to what they draw: the allowance is then boundsMaxGrowthPerDrawn times the
+// growth of the drawn output, when that grows faster than the input (at least
+// twice, as the input does).
 func checkLinearTime(t *testing.T, name string, byOutput bool, gen func(n int) string) {
 	t.Helper()
 	checkLinearTimeAt(t, name, byOutput, func(n int) (string, int) { return gen(n), 80 })
@@ -149,6 +159,45 @@ func TestLinearTimeDecisionRule(t *testing.T) {
 	err := decideLinearTime(quadratic, false, gen)
 	if err == nil {
 		t.Fatal("quadratic work passed")
+	}
+	if got := strings.Count(err.Error(), "attempt "); got != boundsAttempts {
+		t.Errorf("the failure reports %d attempts, want %d: %v", got, boundsAttempts, err)
+	}
+
+	// The drawn output grows four times when the input doubles: len(in)^2/1024
+	// bytes, precomputed for the two sizes the check measures.
+	drawnSmall, drawnLarge := strings.Repeat("y", 1024), strings.Repeat("y", 4096)
+	drawing := func(in string) string {
+		if len(in) <= 1024 {
+			return drawnSmall
+		}
+		return drawnLarge
+	}
+	// All of them take 5 ms at 1,024 drawn bytes.
+	const atSmall = 5 * time.Millisecond
+	// The CI runner's case: proportional to the drawn output, but 1.5 times
+	// dearer per byte at the larger size (a ratio of about 6, allowed 8).
+	dearerPerByte := func(in string, _ int) string {
+		out := drawing(in)
+		cost := time.Duration(len(out)) * atSmall / 1024
+		if len(out) > 1024 {
+			cost = cost * 3 / 2
+		}
+		spinFor(cost)
+		return out
+	}
+	if err := decideLinearTime(dearerPerByte, true, gen); err != nil {
+		t.Errorf("work proportional to the drawn output, dearer per byte at the larger size, failed: %v", err)
+	}
+	// Proportional to the square of the drawn output (a ratio of about 16).
+	drawnQuadratic := func(in string, _ int) string {
+		out := drawing(in)
+		spinFor(time.Duration(len(out)) * time.Duration(len(out)) * atSmall / (1024 * 1024))
+		return out
+	}
+	err = decideLinearTime(drawnQuadratic, true, gen)
+	if err == nil {
+		t.Fatal("work proportional to the square of the drawn output passed")
 	}
 	if got := strings.Count(err.Error(), "attempt "); got != boundsAttempts {
 		t.Errorf("the failure reports %d attempts, want %d: %v", got, boundsAttempts, err)
