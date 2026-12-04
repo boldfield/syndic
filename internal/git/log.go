@@ -184,12 +184,13 @@ func parseLogRecords(stdout string) ([]LogCommit, error) {
 }
 
 // touchesUnprotected reports whether the commit changed a path under path that no protected
-// pattern matches, and records in omitted each protected path it changed. A merge is listed by its
-// combined change (-c); one that lists none stays, as git's path-limited log listed it.
+// pattern matches, and records in omitted each protected path it changed. A merge is listed against
+// each parent (-m), so a merge that took a different protected change from each side is dropped;
+// one that lists no path stays, as git's path-limited log listed it.
 func (r *Runner) touchesUnprotected(ctx context.Context, id, path string, protected func(string) bool, omitted map[string]bool, timeout time.Duration) (bool, error) {
 	stdout, ok, stderr, err := r.out(ctx, Command{
 		Name:      "diff-tree",
-		Flags:     []string{"--no-commit-id", "--name-only", "--root", "--no-renames", "--relative", "-c", "-r", "-z"},
+		Flags:     []string{"--no-commit-id", "--name-only", "--root", "--no-renames", "--relative", "-m", "-r", "-z"},
 		Revisions: []string{id},
 		Operands:  []string{path},
 	}, timeout)
@@ -252,13 +253,15 @@ func RedactTrailerAddresses(message string) string {
 }
 
 // isTrailerBlock reports whether the lines of a last paragraph are a trailer block by the rule of
-// git-interpret-trailers: every line is a trailer or a continuation of one, or the block holds a
+// git-interpret-trailers, read from the bottom up so a continuation line belongs to the trailer
+// above it: every line is a trailer or a continuation of one, or the block holds a
 // line git itself writes (a "Signed-off-by:" trailer or a "(cherry picked from commit" line) and
 // at least a quarter of the lines are trailers.
 func isTrailerBlock(block []string) bool {
 	trailers, others, pending := 0, 0, 0
 	generated := false
-	for _, l := range block {
+	for i := len(block) - 1; i >= 0; i-- {
+		l := block[i]
 		switch {
 		case strings.HasPrefix(l, "(cherry picked from commit "):
 			generated = true

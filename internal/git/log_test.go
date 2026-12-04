@@ -185,7 +185,9 @@ func TestRedactTrailerAddresses(t *testing.T) {
 		"cherry-picked line and sign-off":        {"s\n\n(cherry picked from commit 0123456789abcdef)\nSigned-off-by: A <a@x.com>", "s\n\n(cherry picked from commit 0123456789abcdef)\nSigned-off-by: A"},
 		"a quarter of the lines with a sign-off": {"s\n\nprose one\nprose two\nSigned-off-by: A <a@x.com>", "s\n\nprose one\nprose two\nSigned-off-by: A"},
 		"a quarter of the lines without a git-written trailer": {"s\n\nprose one\nprose two\nCc: A <a@x.com>", "s\n\nprose one\nprose two\nCc: A <a@x.com>"},
-		"continuation line": {"s\n\nFixes: x\n  more <a@b.c>\nCc: A <a@b.c>", "s\n\nFixes: x\n  more <a@b.c>\nCc: A"},
+		"continuation after the last trailer":                  {"s\n\nCc: A <a@x.com>\n  continued", "s\n\nCc: A\n  continued"},
+		"leading continuation line":                            {"s\n\n  lead\nCc: A <a@x.com>", "s\n\n  lead\nCc: A <a@x.com>"},
+		"continuation line":                                    {"s\n\nFixes: x\n  more <a@b.c>\nCc: A <a@b.c>", "s\n\nFixes: x\n  more <a@b.c>\nCc: A"},
 	} {
 		if got := RedactTrailerAddresses(tc.in); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
@@ -327,5 +329,28 @@ func TestLogMergeThatChangedOnlyProtectedPathsIsDropped(t *testing.T) {
 	}
 	if res.OmittedPaths != 1 {
 		t.Fatalf("omitted %d paths, want 1", res.OmittedPaths)
+	}
+}
+
+func TestLogCleanMergeOfTwoProtectedChangesIsDropped(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	base := commitAs(t, dir, "base", "T", "t@example.com", map[string]string{"d/a.txt": "1", "d/s1.key": "0", "d/s2.key": "0"})
+	rawGit(t, dir, "checkout", "-q", "-b", "side")
+	commitAs(t, dir, "side", "T", "t@example.com", map[string]string{"d/s1.key": "side"})
+	rawGit(t, dir, "checkout", "-q", "main")
+	commitAs(t, dir, "main", "T", "t@example.com", map[string]string{"d/s2.key": "main"})
+	rawGit(t, dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "merge", "-q", "--no-edit", "side")
+	merge := rawGit(t, dir, "rev-parse", "HEAD")
+	adopt(t, r)
+	res, err := r.Log(context.Background(), merge, LogOptions{Path: "d", Protected: func(p string) bool { return strings.HasSuffix(p, ".key") }}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := logIDs(res), []string{base}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("log %v, want %v", got, want)
+	}
+	if res.OmittedPaths != 2 {
+		t.Fatalf("omitted %d paths, want 2", res.OmittedPaths)
 	}
 }
