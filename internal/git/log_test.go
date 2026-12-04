@@ -1,0 +1,296 @@
+package git
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// commitAs commits with the given message, author and an optional file change, and returns the id.
+func commitAs(t *testing.T, dir, message, authorName, authorEmail string, files map[string]string) string {
+	t.Helper()
+	for name, content := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rawGit(t, dir, "add", "--", name)
+	}
+	rawGit(t, dir, "-c", "user.name="+authorName, "-c", "user.email="+authorEmail, "commit", "-q", "--allow-empty", "-m", message)
+	return rawGit(t, dir, "rev-parse", "HEAD")
+}
+
+func logIDs(res LogResult) []string {
+	var ids []string
+	for _, c := range res.Commits {
+		ids = append(ids, c.ID)
+	}
+	return ids
+}
+
+func TestLogNewestFirstWithFields(t *testing.T) {
+	h := newHistory(t)
+	res, err := h.r.Log(context.Background(), h.c3, LogOptions{}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{h.c3, h.m, h.c2, h.f1, h.c1}
+	if got := logIDs(res); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("log %v, want %v", got, want)
+	}
+	c := res.Commits[1]
+	if len(c.Parents) != 2 || c.Parents[0] != h.c2 || c.Parents[1] != h.f1 {
+		t.Fatalf("merge's parents %v", c.Parents)
+	}
+	if c.AuthorName != "T" || c.AuthorEmail != "" || c.AuthorDate != "2026-01-01T00:00:00+00:00" && c.AuthorDate != "2026-01-01T00:00:00Z" || c.Message != "merge" {
+		t.Fatalf("commit %+v", c)
+	}
+	if len(res.Commits[4].Parents) != 0 {
+		t.Fatalf("root commit has parents %v", res.Commits[4].Parents)
+	}
+}
+
+func TestLogWithAndWithoutPath(t *testing.T) {
+	h := newHistory(t)
+	res, err := h.r.Log(context.Background(), h.c3, LogOptions{Path: "b.txt"}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := logIDs(res); fmt.Sprint(got) != fmt.Sprint([]string{h.c2}) {
+		t.Fatalf("log of b.txt %v, want %s", got, h.c2)
+	}
+	res, err = h.r.Log(context.Background(), h.c3, LogOptions{Path: "./f.txt"}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := logIDs(res); fmt.Sprint(got) != fmt.Sprint([]string{h.f1}) {
+		t.Fatalf("log of f.txt %v, want %s", got, h.f1)
+	}
+	if _, err := h.r.Log(context.Background(), h.c3, LogOptions{Path: "../x"}, testTimeout); CodeOf(err) != CodeBadPath {
+		t.Fatalf("path leaving the workspace: %v", err)
+	}
+}
+
+func TestLogPathIsLiteral(t *testing.T) {
+	h := newHistory(t)
+	res, err := h.r.Log(context.Background(), h.c3, LogOptions{Path: "*.txt"}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Commits) != 0 {
+		t.Fatalf("wildcard matched: %v", logIDs(res))
+	}
+	res, err = h.r.Log(context.Background(), h.c3, LogOptions{Path: ":(glob)**"}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Commits) != 0 {
+		t.Fatalf("pathspec magic matched: %v", logIDs(res))
+	}
+}
+
+func TestLogMaxCount(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	var ids []string
+	for i := 0; i < 105; i++ {
+		ids = append(ids, commitAs(t, dir, fmt.Sprintf("c%d", i), "T", "t@example.com", map[string]string{"f": fmt.Sprint(i)}))
+	}
+	adopt(t, r)
+	head := ids[len(ids)-1]
+	for _, tc := range []struct{ ask, want int }{{0, 20}, {1, 1}, {100, 100}} {
+		res, err := r.Log(context.Background(), head, LogOptions{MaxCount: tc.ask}, testTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Commits) != tc.want {
+			t.Fatalf("max_count %d returned %d, want %d", tc.ask, len(res.Commits), tc.want)
+		}
+		if res.Commits[0].ID != head {
+			t.Fatalf("first commit %s, want the head", res.Commits[0].ID)
+		}
+	}
+	res, err := r.Log(context.Background(), head, LogOptions{MaxCount: 100, Path: "f"}, testTimeout)
+	if err != nil || len(res.Commits) != 100 {
+		t.Fatalf("limited by path: %d commits, %v", len(res.Commits), err)
+	}
+	for _, bad := range []int{101, -1} {
+		if _, err := r.Log(context.Background(), head, LogOptions{MaxCount: bad}, testTimeout); err == nil {
+			t.Fatalf("max_count %d accepted", bad)
+		}
+	}
+}
+
+func TestLogRefusesAnUnresolvedRevision(t *testing.T) {
+	h := newHistory(t)
+	if _, err := h.r.Log(context.Background(), "HEAD", LogOptions{}, testTimeout); err == nil {
+		t.Fatal("the text HEAD was accepted in place of a commit id")
+	}
+}
+
+func TestLogAddressesOff(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	message := "subject\n\nBody mentions bob <bob@example.com> and stays.\n\nSigned-off-by: Alice A <alice@example.com>\nCo-authored-by: Carol <carol@example.com>\nReviewed-by: <dan@example.com>\nSee: https://example.com/a@b\nBug: 7"
+	id := commitAs(t, dir, message, "Author", "author@example.com", map[string]string{"f": "1"})
+	adopt(t, r)
+	res, err := r.Log(context.Background(), id, LogOptions{}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := res.Commits[0]
+	if c.AuthorEmail != "" || c.AuthorName != "Author" {
+		t.Fatalf("identity %+v", c)
+	}
+	want := "subject\n\nBody mentions bob <bob@example.com> and stays.\n\nSigned-off-by: Alice A\nCo-authored-by: Carol\nReviewed-by:\nSee: https://example.com/a@b\nBug: 7"
+	if c.Message != want {
+		t.Fatalf("message %q, want %q", c.Message, want)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", res), "committer") {
+		t.Fatal("a committer is returned")
+	}
+}
+
+func TestLogAddressesOn(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	message := "subject\n\nBody <bob@example.com>\n\nCo-authored-by: Carol <carol@example.com>"
+	id := commitAs(t, dir, message, "Author", "author@example.com", map[string]string{"f": "1"})
+	adopt(t, r)
+	res, err := r.Log(context.Background(), id, LogOptions{Emails: true}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := res.Commits[0]; c.AuthorEmail != "author@example.com" || c.Message != message {
+		t.Fatalf("commit %+v", c)
+	}
+}
+
+func TestRedactTrailerAddresses(t *testing.T) {
+	for name, tc := range map[string]struct{ in, want string }{
+		"no trailer block":                {"subject\n\nbody", "subject\n\nbody"},
+		"subject only":                    {"Signed-off-by: A <a@b.c>", "Signed-off-by: A <a@b.c>"},
+		"trailer":                         {"s\n\nSigned-off-by: A B <a@b.c>", "s\n\nSigned-off-by: A B"},
+		"address in an earlier paragraph": {"s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph", "s\n\nCo-authored-by: A <a@b.c>\n\nlast paragraph"},
+		"mixed last paragraph":            {"s\n\nprose <a@b.c>\nSigned-off-by: A <a@b.c>", "s\n\nprose <a@b.c>\nSigned-off-by: A <a@b.c>"},
+		"address not at the end":          {"s\n\nSigned-off-by: A <a@b.c> (note)", "s\n\nSigned-off-by: A <a@b.c> (note)"},
+		"no address":                      {"s\n\nSigned-off-by: A", "s\n\nSigned-off-by: A"},
+		"trailing newline":                {"s\n\nSigned-off-by: A <a@b.c>\n", "s\n\nSigned-off-by: A\n"},
+		"continuation line":               {"s\n\nFixes: x\n  more <a@b.c>\nCc: A <a@b.c>", "s\n\nFixes: x\n  more <a@b.c>\nCc: A"},
+	} {
+		if got := RedactTrailerAddresses(tc.in); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestLogProtectedPaths(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	c1 := commitAs(t, dir, "one", "T", "t@example.com", map[string]string{"d/a.txt": "1"})
+	c2 := commitAs(t, dir, "secret only", "T", "t@example.com", map[string]string{"d/secret.key": "s"})
+	c3 := commitAs(t, dir, "both", "T", "t@example.com", map[string]string{"d/a.txt": "2", "d/secret.key": "t"})
+	rawGit(t, dir, "mv", "d/secret.key", "d/moved.txt")
+	rawGit(t, dir, "commit", "-q", "-m", "rename out of protection")
+	c4 := rawGit(t, dir, "rev-parse", "HEAD")
+	adopt(t, r)
+	protected := func(p string) bool { return strings.HasSuffix(p, ".key") }
+
+	res, err := r.Log(context.Background(), c4, LogOptions{Path: "d", Protected: protected}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// c2 touched only a protected path and does not count; c4's rename also added an unprotected one.
+	if got, want := logIDs(res), []string{c4, c3, c1}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("log %v, want %v (c2 %s dropped)", got, want, c2)
+	}
+	if res.OmittedPaths != 1 {
+		t.Fatalf("omitted %d paths, want 1", res.OmittedPaths)
+	}
+	// Without a path no paths appear, and every commit is listed.
+	res, err = r.Log(context.Background(), c4, LogOptions{Protected: protected}, testTimeout)
+	if err != nil || len(res.Commits) != 4 || res.OmittedPaths != 0 {
+		t.Fatalf("unlimited log: %d commits, %d omitted, %v", len(res.Commits), res.OmittedPaths, err)
+	}
+	// A path that is protected is not_found.
+	if _, err := r.Log(context.Background(), c4, LogOptions{Path: "d/secret.key", Protected: protected}, testTimeout); CodeOf(err) != CodeNotFound {
+		t.Fatalf("protected path: %v", err)
+	}
+}
+
+func TestLogProtectedPathsFillTheCount(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	first := commitAs(t, dir, "first", "T", "t@example.com", map[string]string{"a.txt": "0"})
+	var head string
+	for i := 0; i < 120; i++ {
+		head = commitAs(t, dir, "secret", "T", "t@example.com", map[string]string{"s.key": fmt.Sprint(i)})
+	}
+	adopt(t, r)
+	res, err := r.Log(context.Background(), head, LogOptions{Path: ".", MaxCount: 2, Protected: func(p string) bool { return p == "s.key" }}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := logIDs(res); fmt.Sprint(got) != fmt.Sprint([]string{first}) {
+		t.Fatalf("log %v, want only %s", got, first)
+	}
+}
+
+func TestLogSubdirectoryWorkspaceRoot(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	outside := commitAs(t, dir, "outside only", "T", "t@example.com", map[string]string{"other/x": "1"})
+	inside := commitAs(t, dir, "inside", "T", "t@example.com", map[string]string{"ws/y": "1"})
+	sub, err := NewRunner(Config{Binary: r.binary, WorkTree: filepath.Join(dir, "ws"), Path: os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Close() })
+	// The configuration is captured from the repository's top, which is where git prints the origins
+	// of its files from; the subdirectory runner reads under it.
+	captured, err := r.Capture(context.Background(), testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.Adopt(captured); err != nil {
+		t.Fatal(err)
+	}
+	// A commit that touched only paths outside the workspace root is still listed when the log is
+	// not limited by path; limited by path it is not, and no path outside is reported.
+	res, err := sub.Log(context.Background(), inside, LogOptions{}, testTimeout)
+	if err != nil || fmt.Sprint(logIDs(res)) != fmt.Sprint([]string{inside, outside}) {
+		t.Fatalf("unlimited log %v, %v", logIDs(res), err)
+	}
+	var seen []string
+	res, err = sub.Log(context.Background(), inside, LogOptions{Path: ".", Protected: func(p string) bool { seen = append(seen, p); return false }}, testTimeout)
+	if err != nil || fmt.Sprint(logIDs(res)) != fmt.Sprint([]string{inside}) {
+		t.Fatalf("limited log %v, %v", logIDs(res), err)
+	}
+	if fmt.Sprint(seen) != "[y]" {
+		t.Fatalf("protected patterns saw %v, want [y]", seen)
+	}
+}
+
+func TestLogReplacementObjectsAreOff(t *testing.T) {
+	r, dir := realRunner(t)
+	rawGit(t, dir, "checkout", "-q", "-b", "main")
+	c1 := commitAs(t, dir, "real", "T", "t@example.com", map[string]string{"f": "1"})
+	c2 := commitAs(t, dir, "tip", "T", "t@example.com", map[string]string{"f": "2"})
+	rawGit(t, dir, "checkout", "-q", "-b", "other", c1)
+	fake := commitAs(t, dir, "fake", "T", "t@example.com", map[string]string{"g": "1"})
+	rawGit(t, dir, "replace", c1, fake)
+	rawGit(t, dir, "checkout", "-q", "main")
+	adopt(t, r)
+	res, err := r.Log(context.Background(), c2, LogOptions{}, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Commits[1]; got.ID != c1 || got.Message != "real" {
+		t.Fatalf("a replacement changed the log: %+v", got)
+	}
+}
