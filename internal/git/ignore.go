@@ -196,9 +196,11 @@ func (ig *Ignores) decide(path string, isDir bool) (ignored, decided bool) {
 			if p.dirOnly && !isDir {
 				continue
 			}
+			// A pattern with a slash matches the whole relative path, in its own positions, so a
+			// "**" that does not make a whole component is an ordinary "*" (gitignore(5)).
 			var m bool
 			if p.slash {
-				m = matchPathname(p.text, rel)
+				m = wildmatch(p.text, rel, true)
 			} else {
 				m = wildmatch(p.text, base, false)
 			}
@@ -265,8 +267,10 @@ func (r *Runner) ReadAboveIgnores(ctx context.Context, repo *Repository, tip str
 			return AboveIgnores{}, err
 		}
 		name := operands[i]
-		origin, id := OriginIndex, index[name]
-		if id == "" {
+		// An index entry decides, even one that is not a regular file and so is not read: only
+		// when the index has none is the tip's read.
+		origin, id, inIndex := OriginIndex, "", false
+		if id, inIndex = index[name]; !inIndex {
 			origin, id = OriginTip, tipBlobs[name]
 		}
 		if id == "" {
@@ -291,8 +295,9 @@ func ignoreFileName(dir string) string {
 // regularMode reports whether a tree or index mode is that of a regular file.
 func regularMode(mode string) bool { return mode == "100644" || mode == "100755" }
 
-// indexBlobs maps each of the paths the index holds, at stage 0 as a regular file, to its object
-// id. The paths are given relative to the workspace root and the keys are relative to the top.
+// indexBlobs maps each of the paths the index holds at stage 0 to its object id, or to the empty
+// string when the entry is not a regular file (a link or a submodule), whose bytes are not rules.
+// The paths are given relative to the workspace root and the keys are relative to the top.
 func (r *Runner) indexBlobs(ctx context.Context, paths []string, timeout time.Duration) (map[string]string, error) {
 	stdout, ok, stderr, err := r.out(ctx, Command{Name: "ls-files", Flags: []string{"--stage", "--full-name", "-z"}, Operands: paths}, timeout)
 	if err != nil {
@@ -311,7 +316,11 @@ func (r *Runner) indexBlobs(ctx context.Context, paths []string, timeout time.Du
 		if !found || len(fields) != 3 {
 			return nil, fmt.Errorf("git: unexpected ls-files output %q", rec)
 		}
-		if fields[2] == "0" && regularMode(fields[0]) {
+		if fields[2] != "0" {
+			continue
+		}
+		out[path] = ""
+		if regularMode(fields[0]) {
 			out[path] = fields[1]
 		}
 	}
@@ -368,22 +377,4 @@ func (r *Runner) readBlob(ctx context.Context, id string, count ByteCounter, tim
 		return nil, fmt.Errorf("git: reading %s failed: %s", id, strings.TrimSpace(stderr))
 	}
 	return []byte(stdout), nil
-}
-
-// matchPathname matches a pattern that has a slash against a path as git's match_pathname does:
-// the literal prefix, up to the first wildcard or escape, is compared byte for byte first, and
-// wildmatch sees only the rest. So a "**" right after the prefix begins the rest and is special.
-func matchPathname(pattern, rel string) bool {
-	prefix := strings.IndexAny(pattern, "*?[\\")
-	if prefix < 0 {
-		prefix = len(pattern)
-	}
-	if prefix > len(rel) || pattern[:prefix] != rel[:prefix] {
-		return false
-	}
-	pattern, rel = pattern[prefix:], rel[prefix:]
-	if pattern == "" && rel == "" {
-		return true
-	}
-	return wildmatch(pattern, rel, true)
 }

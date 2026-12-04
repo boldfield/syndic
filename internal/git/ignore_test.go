@@ -303,6 +303,60 @@ func TestIgnoreRuleAboveTheWorkspaceRootIsReadThroughGit(t *testing.T) {
 	}
 }
 
+func TestIgnoreIndexEntryThatIsNotARegularFileHidesTheTips(t *testing.T) {
+	r, tree := realRunner(t)
+	commitFile(t, tree, ".gitignore", "from-tip\n")
+	tip := commitFile(t, tree, "ws/f.txt", "x")
+	// The index's .gitignore is replaced by a link, which git does not read as rules.
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, []byte("elsewhere"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := rawGit(t, tree, "hash-object", "-w", "--", target)
+	rawGit(t, tree, "update-index", "--cacheinfo", "120000,"+link+",.gitignore")
+	if mode := rawGit(t, tree, "ls-files", "--stage", "--", ".gitignore"); !strings.HasPrefix(mode, "120000 ") {
+		t.Fatalf("index entry = %q", mode)
+	}
+	adopt(t, r)
+	wsRunner := runnerAt(t, filepath.Join(tree, "ws"))
+	ctx := context.Background()
+	repo, err := wsRunner.Locate(ctx, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counted int
+	above, err := wsRunner.ReadAboveIgnores(ctx, repo, tip, func(n int) error { counted += n; return nil }, testTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(above.Sources) != 0 || counted != 0 || !above.ReadThroughGit {
+		t.Fatalf("a link in the index fell back to the tip: %+v, counted %d", above.Sources, counted)
+	}
+}
+
+func TestDoubleStarAfterALiteralIsAnOrdinaryStar(t *testing.T) {
+	// gitignore(5): a "**" that does not make a whole path component is an ordinary "*", which
+	// does not cross a slash. Git 2.56 agrees; git 2.39 matches more, so these patterns are left
+	// out of the check-ignore comparison and asserted here.
+	ctx := context.Background()
+	ig, err := NewIgnores(ctx, []IgnoreSource{{Data: []byte("pre**/tail\nq/r**/s\n")}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		"pre/tail": true, "prex/tail": true, "pre/x/tail": false, "pre/x/y/tail": false,
+		"q/r/s": true, "q/rz/s": true, "q/r/x/s": false, "q/rz/x/s": false,
+	} {
+		got, err := ig.Ignored(ctx, path, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%q: ignored=%v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestIgnoreBoundsAndCancellation(t *testing.T) {
 	ctx := context.Background()
 	errBound := errors.New("view_too_large")
