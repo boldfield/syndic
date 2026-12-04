@@ -244,8 +244,9 @@ func TestResizeBelowMinimumAndBack(t *testing.T) {
 	send(p.rig, tea.WindowSizeMsg{Width: 80, Height: 24})
 	v := view(t, p.rig)
 	assertFits(t, "restored", v, 80, 24)
-	lines := strings.Split(v, "\n")
-	if len(lines) != 24 || lines[0] != "[chat]  transcript  participants" || !strings.HasPrefix(lines[22], defaultPrompt) || !strings.HasSuffix(lines[23], keyHint) {
+	// The band paints the header and the foot; the text under it is what is checked.
+	lines := strings.Split(ansi.Strip(v), "\n")
+	if len(lines) != 24 || strings.TrimRight(lines[0], " ") != "[chat]  transcript  participants" || !strings.HasPrefix(lines[22], defaultPrompt) || !strings.HasSuffix(lines[23], keyHint) {
 		t.Errorf("layout not restored:\n%s", v)
 	}
 }
