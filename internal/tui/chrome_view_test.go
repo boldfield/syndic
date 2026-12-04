@@ -107,6 +107,9 @@ func TestViewBandOtherTabsAndPanelsPaintTheTabBarOnly(t *testing.T) {
 		"participants": func(a *App) { a.tab = tabParticipants },
 		"changes":      func(a *App) { a.tab = tabChanges },
 		"panel":        func(a *App) { a.panel = []string{"one", "two", "three"} },
+		"question": func(a *App) {
+			a.ask(&question{lines: []string{"Send it?", "context line"}})
+		},
 		"conversations": func(a *App) {
 			a.conv = &convChooser{sel: -1, epoch: a.convEpoch}
 		},
@@ -222,15 +225,56 @@ func TestViewNoBandWhereItDoesNotApply(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a := mk(t)
 			for i, row := range frameRows(a) {
-				if strings.Contains(row, "48;2;28;33;43") || strings.Contains(row, "48;2;233;236;241") || strings.Contains(row, "48;5;") && rowHasChrome(t, row) {
-					t.Errorf("row %d carries chrome: %q", i, row)
+				cells := bandCells(t, row)
+				for _, c := range cells {
+					// the frame has no chrome cell, and in 16 colours or
+					// without colour no cell has a background at all
+					noBackgrounds := strings.HasPrefix(name, "16") || name == "colour off"
+					if c.chrome && chromeBackground() != "" || noBackgrounds && c.backgroundN != "" {
+						t.Errorf("row %d carries a background: %q", i, row)
+						break
+					}
 				}
 			}
 		})
 	}
 }
 
-func TestViewBandApplyFormIsFootAndDiffIsNot(t *testing.T) {
+// cellsWithText returns the cells of the row, and the first column at which
+// the text starts in the row's plain text.
+func cellsWithText(t *testing.T, row, text string) ([]bandCell, int) {
+	t.Helper()
+	i := strings.Index(ansi.Strip(row), text)
+	if i < 0 {
+		t.Fatalf("row %q lacks %q", ansi.Strip(row), text)
+	}
+	return bandCells(t, row), ansi.StringWidth(ansi.Strip(row)[:i])
+}
+
+// wantTextOnChrome fails unless every cell of the text carries chrome.
+func wantTextOnChrome(t *testing.T, name, row, text string) {
+	t.Helper()
+	cells, at := cellsWithText(t, row, text)
+	for i := at; i < at+ansi.StringWidth(text); i++ {
+		if !cells[i].chrome {
+			t.Errorf("%s: cell %d of %q has no chrome: %+v", name, i, text, cells[i])
+			return
+		}
+	}
+}
+
+func rowWith(t *testing.T, rows []string, text string) string {
+	t.Helper()
+	for _, r := range rows {
+		if strings.Contains(ansi.Strip(r), text) {
+			return r
+		}
+	}
+	t.Fatalf("no row holds %q", text)
+	return ""
+}
+
+func TestViewBandApplyForm(t *testing.T) {
 	a := colourApplyRig(t, &applyEngine{})
 	forceColourProfile(t, termenv.TrueColor)
 	a.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
@@ -242,8 +286,76 @@ func TestViewBandApplyFormIsFootAndDiffIsNot(t *testing.T) {
 	wantBand(t, "tab bar", rows[0], 100)
 	for i := len(rows) - hs.Refusal - hs.Input - 1; i < len(rows); i++ {
 		wantBand(t, "form or status row", rows[i], 100)
+		for j, c := range bandCells(t, rows[i]) {
+			if !c.chrome {
+				t.Errorf("form row %d cell %d has no chrome: %+v", i, j, c)
+				break
+			}
+		}
 	}
+	// the selected option
+	wantTextOnChrome(t, "selected option", rowWith(t, rows[len(rows)-hs.Input-1:], "Not now"), "Not now")
+	// the diff panel: no chrome, its own backgrounds kept
 	for i := 1; i <= hs.Body; i++ {
 		wantNoChrome(t, "tab row", rows[i])
 	}
+	for _, text := range []string{"-two", "+TWO"} {
+		cells, at := cellsWithText(t, rowWith(t, rows[1:hs.Body+1], text), text)
+		for i := at; i < at+len(text); i++ {
+			if !cells[i].otherBg || cells[i].chrome {
+				t.Errorf("diff %q cell %d lacks its own background: %+v", text, i, cells[i])
+			}
+		}
+	}
+}
+
+func TestViewBandReasonForm(t *testing.T) {
+	a := bandApp(t, 80, 30)
+	runCmd(t, a, openReasonForm(a, []string{"override turn t0?"}, &overridePrompt{turn: "t0"}))
+	if a.reasonForm == nil {
+		t.Fatal("no reason form")
+	}
+	hs := a.layout()
+	rows := frameRows(a)
+	wantBand(t, "tab bar", rows[0], 80)
+	cursors := 0
+	for i := len(rows) - hs.Refusal - hs.Input - 1; i < len(rows); i++ {
+		for j, c := range bandCells(t, rows[i]) {
+			switch {
+			case c.reverse:
+				cursors++
+				if c.chrome {
+					t.Errorf("row %d: cursor cell %d carries chrome", i, j)
+				}
+			case !c.chrome:
+				t.Errorf("row %d cell %d has no chrome: %+v", i, j, c)
+			}
+		}
+	}
+	if cursors != 1 {
+		t.Errorf("%d cursor cells, want 1", cursors)
+	}
+	wantTextOnChrome(t, "prompt", rowWith(t, rows, "reason>"), "reason>")
+}
+
+func TestViewBandFileList(t *testing.T) {
+	a := bandApp(t, 80, 30)
+	typeRunes(a, "review @ma")
+	answer(a, "ma", entries("main.go", "map.go", "math.go"), false, nil)
+	if !a.fileListOpen() {
+		t.Fatal("the file list is not open")
+	}
+	hs := a.layout()
+	if hs.List == 0 {
+		t.Fatalf("layout %+v has no list", hs)
+	}
+	rows := frameRows(a)
+	foot := hs.List + hs.Attached + hs.Help + hs.Refusal + hs.Input + 1
+	for i := len(rows) - foot; i < len(rows); i++ {
+		wantBand(t, "foot row", rows[i], 80)
+	}
+	for _, name := range []string{"main.go", "map.go", "math.go"} {
+		wantTextOnChrome(t, "file list row", rowWith(t, rows, name), name)
+	}
+	wantTextOnChrome(t, "selected row", rowWith(t, rows[len(rows)-foot:], "›"), "›")
 }
