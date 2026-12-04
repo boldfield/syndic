@@ -144,7 +144,7 @@ func (r *Runner) Status(ctx context.Context, repo *Repository, view WorkTreeView
 			mark(c.Path, StatusDeleted)
 		case ViewAdded:
 			// A path the index holds is not untracked: it is staged.
-			if _, ok := index[c.Path]; !ok && !conflicts[c.Path] {
+			if _, ok := index[c.Path]; !ok && !conflicts[c.Path] && !c.Ignored {
 				mark(c.Path, StatusUntracked)
 			}
 		}

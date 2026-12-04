@@ -263,3 +263,24 @@ func TestStatusStopsWhenTheViewIsTooLarge(t *testing.T) {
 		t.Fatalf("returned %v, want %s", err, CodeViewTooLarge)
 	}
 }
+
+func TestStatusDoesNotListAnIgnoredPathTheSnapshotRecordHolds(t *testing.T) {
+	r, repo, _ := viewFixture(t, map[string]string{".gitignore": "*.log\nbuild/\n", "a.txt": "a\n"})
+	view := newFakeView(t, map[string]string{
+		".gitignore": "*.log\nbuild/\n", "a.txt": "a\n", "noise.log": "n\n", "build/out": "o\n", "seen.txt": "s\n",
+	})
+	view.known = []string{"noise.log", "build/out", "seen.txt"}
+	// A known path is compared for git_diff whether or not it is ignored; status does not list it.
+	wantStatus(t, runStatus(t, r, repo, view, StatusOptions{}), "seen.txt untracked")
+	diff, err := r.DiffView(context.Background(), repo, view, ViewDiffOptions{From: runStatus(t, r, repo, view, StatusOptions{}).Tip, MaxEntries: 100, MaxBytes: 1 << 20}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range diff.Changes {
+		got = append(got, c.Path)
+	}
+	if strings.Join(got, ",") != "build/out,noise.log,seen.txt" {
+		t.Fatalf("git_diff changes %v, want the known ignored paths kept", got)
+	}
+}
