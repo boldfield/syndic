@@ -322,6 +322,14 @@ func TestV18LedgerNamesExist(t *testing.T) {
 		if len(found) == 0 && !strings.HasPrefix(cells[1], "Open:") {
 			t.Errorf("row %d names no test and is not open", rows)
 		}
+		if strings.Count(cells[1], "`")%2 != 0 {
+			t.Errorf("row %d has an unbalanced backtick in its tests cell", rows)
+		}
+		// Prose is allowed only as an "Open" statement; anything before it must be references.
+		tests, _, _ := strings.Cut(cells[1], "Open in part:")
+		if !strings.HasPrefix(cells[1], "Open:") && strings.Trim(ref.ReplaceAllString(tests, ""), ", ") != "" {
+			t.Errorf("row %d has text in its tests cell that is not a `pkg.TestName` reference: %q", rows, ref.ReplaceAllString(tests, ""))
+		}
 		for _, m := range found {
 			dir := m[1]
 			if cache[dir] == nil {
