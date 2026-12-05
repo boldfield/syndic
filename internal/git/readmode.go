@@ -107,6 +107,12 @@ var readShapes = []readShape{
 		operands:  func(o []string) bool { return len(o) <= 1 },
 	},
 	{
+		name: "the paths two trees differ in", command: "diff-tree",
+		flags:     []string{"--no-commit-id", "--name-only", "--no-renames", "-r", "-z"},
+		required:  []string{"--no-commit-id", "--name-only", "--no-renames", "-r", "-z"},
+		revisions: 2,
+	},
+	{
 		name: "the patch between two commits", command: "diff-tree",
 		flags:    []string{"--patch", "--no-commit-id", "--root", "--no-renames", "--relative", "--no-color", "-r"},
 		required: []string{"--patch", "--no-commit-id", "--no-renames", "--relative"},
