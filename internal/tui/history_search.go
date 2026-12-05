@@ -142,9 +142,9 @@ func (a *App) continueWalk(s *historySearch, accepted inputState) {
 		a.walk = &historyWalk{draft: s.draft, since: a.undo.next, lists: s.lists}
 	}
 	a.walk.pos = s.pos
-	if !sameInput(s.draft, accepted) {
-		a.undo.push(s.draft)
-	}
+	// Always a step, even where the entry equals the draft in text: undo then
+	// restores the draft with its cursor, and does not consume an earlier step.
+	a.undo.push(s.draft)
 	a.recalled = &accepted
 }
 

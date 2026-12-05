@@ -787,3 +787,14 @@ func TestSearchDrawerClickCancelsAndDrawerHasKeyboard(t *testing.T) {
 		t.Fatal("search started under the drawer")
 	}
 }
+
+func TestSearchAcceptSameTextIsStillOneStep(t *testing.T) {
+	a := searchApp(t, "abc")
+	typeKey(a, "abc")
+	tapKey(a, ctrlR)
+	typeKey(a, "b")
+	tapKey(a, keyOf(tea.KeyEnter))
+	undo(a)
+	wantInput(t, a, "abc")
+	wantCursor(t, a, 3)
+}
