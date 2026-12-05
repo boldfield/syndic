@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -184,5 +185,39 @@ func TestNewEndsTheListsStayClosedState(t *testing.T) {
 	a.openConversation("", nil)
 	if a.recalled != nil {
 		t.Fatal("recalled state survived a new conversation")
+	}
+}
+
+func TestReturnToDraftSelectsFirstCommandWhenNoneWasSelected(t *testing.T) {
+	a := historyWithHelp(t)
+	typeRunes(a, "/he")
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlN)
+	wantInput(t, a, "/he")
+	if !a.commandListOpen() || a.commandListSel() != 0 {
+		t.Fatalf("open=%v sel=%d, want open with the first entry selected", a.commandListOpen(), a.commandListSel())
+	}
+}
+
+func TestListsVisibleOnlyWhereTheyShouldBe(t *testing.T) {
+	a := historyWithHelp(t)
+	first := commandListMatches("/he")[0].usage
+	typeRunes(a, "/he")
+	if !strings.Contains(a.View(), first) {
+		t.Fatalf("typed /he: view lacks %q", first)
+	}
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlP)
+	wantInput(t, a, "/help")
+	for _, c := range commandListMatches("/he") {
+		if c.desc != "" && strings.Contains(a.View(), c.desc) {
+			t.Fatalf("recalled /help: view shows the list row for %q", c.name)
+		}
+	}
+	tapKey(a, ctrlN)
+	tapKey(a, ctrlN)
+	wantInput(t, a, "/he")
+	if !strings.Contains(a.View(), first) {
+		t.Fatalf("back at the draft: view lacks %q", first)
 	}
 }

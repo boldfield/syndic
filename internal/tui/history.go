@@ -46,6 +46,7 @@ type listSnapshot struct {
 	recalled      *inputState // the draft was a recalled entry not yet edited
 	cmdDismissed  bool
 	fileDismissed bool
+	cmdOpen       bool   // the command list was open
 	cmdName       string // the command selected, "" for none
 	filePath      string // the file selected, "" for none
 }
@@ -76,6 +77,7 @@ func (a *App) snapshotLists() listSnapshot {
 		s.recalled = &r
 	}
 	if matches := commandListMatches(text); a.commandListOpen() {
+		s.cmdOpen = true
 		if sel := a.commandListSel(); sel >= 0 && sel < len(matches) {
 			s.cmdName = matches[sel].name
 		}
@@ -94,7 +96,7 @@ func (a *App) restoreLists(s listSnapshot) {
 	a.list.dismissed, a.list.dismissedFor = s.cmdDismissed, text
 	a.files.dismissed, a.files.dismissedFor = s.fileDismissed, text
 	a.list.sel, a.list.selFor = -1, ""
-	if s.cmdName != "" {
+	if s.cmdOpen {
 		sel := 0
 		for i, e := range commandListMatches(text) {
 			if e.name == s.cmdName {
