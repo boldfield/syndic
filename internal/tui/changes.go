@@ -1265,11 +1265,13 @@ func middleEdits(a, b []string) []diffEdit {
 // answered by a, d or n.
 type applyForm struct {
 	turn      string
-	changeSet string    // "" for a turn with effects and no change set
-	huhForm   *huh.Form // nil in plain mode
-	choice    string    // the Huh selection, Not now until one is made
-	notice    string    // what the last refused choice said, kept on the form
-	own       []bool    // which panel lines are the TUI's own rows, drawn as they are
+	changeSet string              // "" for a turn with effects and no change set
+	huhForm   *huh.Form           // nil in plain mode
+	choice    string              // the Huh selection, Not now until one is made
+	sel       *huh.Select[string] // the select, whose hovered option is the highlight
+	order     []string            // the choices in the form's order
+	notice    string              // what the last refused choice said, kept on the form
+	own       []bool              // which panel lines are the TUI's own rows, drawn as they are
 }
 
 // changeSetID is the id of the turn's change set, or "" when it has none.
