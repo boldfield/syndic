@@ -22,10 +22,16 @@ func entries(paths ...string) []wire.FileEntry {
 	return out
 }
 
+// ask records a request for query as syncFileList would and returns its
+// generation.
+func ask(a *App, query string) int64 {
+	a.files.requested = query
+	return a.files.gen.Add(1)
+}
+
 // answer delivers the engine's reply for query as the App would have asked for it.
 func answer(a *App, query string, es []wire.FileEntry, truncated bool, err error) {
-	a.files.requested = query
-	a.Update(fileListMsg{query: query, entries: es, truncated: truncated, err: err})
+	a.Update(fileListMsg{gen: ask(a, query), query: query, entries: es, truncated: truncated, err: err})
 }
 
 func tapKey(a *App, msg tea.KeyMsg) { a.Update(msg) }
@@ -165,8 +171,8 @@ func TestStaleResultsAreNotShownOrChosen(t *testing.T) {
 func TestLateReplyForAnotherQueryIsDropped(t *testing.T) {
 	a := offlineApp(t)
 	typeRunes(a, "@ma")
-	a.files.requested = "max"
-	a.Update(fileListMsg{query: "ma", entries: entries("main.go")})
+	gen := ask(a, "max")
+	a.Update(fileListMsg{gen: gen, query: "ma", entries: entries("main.go")})
 	if a.files.have {
 		t.Fatal("a late reply was stored")
 	}

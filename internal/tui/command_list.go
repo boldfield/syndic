@@ -112,6 +112,9 @@ func (a *App) commandListOpen() bool {
 		return false
 	}
 	line := a.input.Value()
+	if a.onRecalled() {
+		return false
+	}
 	if a.list.dismissed && a.list.dismissedFor == line {
 		return false
 	}
