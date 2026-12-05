@@ -386,7 +386,10 @@ func budgetsProjection(input string, authorMax, reviewerMax, deliveryMax int, by
 	token := strings.Repeat("0", 32)
 	candidate := strings.Repeat("x", budget.StandInBytes(authorMax, bytesPerToken))
 	output := strings.Repeat("x", budget.StandInBytes(reviewerMax, bytesPerToken))
-	review := prompt.ReviewInput{Request: input, Candidate: candidate, CandidateHash: hash, AttemptID: token, Delimiter: token}
+	// The projection renders the stand-in account of v5 addendum 1, section 6:
+	// the preset grants nothing, so the lists are empty and the figures widest.
+	review := prompt.ReviewInput{Request: input, Candidate: candidate, CandidateHash: hash, AttemptID: token, Delimiter: token,
+		Account: &prompt.AuthorToolsAccount{Calls: 20, Bound: 20}}
 	reviewer, err := prompt.Reviewer(review)
 	if err != nil {
 		panic(err)
@@ -888,6 +891,7 @@ func budgetsReviewerNeed(input string, authorMax, reviewerMax int) int {
 		CandidateHash: hash,
 		AttemptID:     token,
 		Delimiter:     token,
+		Account:       &prompt.AuthorToolsAccount{Calls: 20, Bound: 20},
 	}
 	msgs, err := prompt.Reviewer(review)
 	if err != nil {

@@ -215,6 +215,11 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 	next.round = t.round + 1
 	next.candidateHash = standInHash
 	next.candidate = pb.standIn(authorMaxOut)
+	account, err := e.standInAccount(t.eff)
+	if err != nil {
+		return 0, err
+	}
+	next.account = account
 	delim := standInDelimiter(t.history, t.input)
 	for _, id := range t.required {
 		blocks, err := tx.ReviewerOpenBlocks(t.id, id)
@@ -249,6 +254,7 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 		}
 		if t.mode == config.ModeDeliberate {
 			repair[1].Content = msgs[1].Content
+			next.addDeliberateAccountNote(repair)
 		}
 		total = satAdd(total, satAdd(rb.estimatePlus(repair, nil, attBytes), maxOut))
 	}

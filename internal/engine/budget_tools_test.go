@@ -8,6 +8,7 @@ import (
 	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
@@ -106,13 +107,54 @@ func TestBudgetProjectionCountsRoleDefinitions(t *testing.T) {
 		return budgetOf(t, h, reply.TurnID)
 	}
 	bare, tooled := project(roster), project(withTools)
-	if got, want := tooled.Projected-bare.Projected, authorDefs+reviewerDefs; got != want {
-		t.Errorf("first round grew by %d, want %d (author %d + reviewer %d)", got, want, authorDefs, reviewerDefs)
+	// The author's granted tools are on the stand-in account every review and
+	// repair carries (v5 addendum 1, section 6), each on its longest line.
+	account := &prompt.AuthorToolsAccount{Calls: 20, Bound: 20}
+	for _, n := range []string{"read_file", "list_dir", "search_files", "write_file", "edit_file", "unstage"} {
+		account.Withdrawn = append(account.Withdrawn, prompt.AccountTool{Name: n, Reason: "search_provider_unsupported"})
+	}
+	bareAccount := &prompt.AuthorToolsAccount{Calls: 20, Bound: 20}
+	first, revision := accountEstimates(t, account)
+	bareFirst, bareRevision := accountEstimates(t, bareAccount)
+	if got, want := tooled.Projected-bare.Projected, authorDefs+reviewerDefs+first-bareFirst; got != want {
+		t.Errorf("first round grew by %d, want %d (author %d + reviewer %d + account %d)", got, want, authorDefs, reviewerDefs, first-bareFirst)
 	}
 	// One revision round adds one author revision and one review.
-	if got, want := tooled.WorstCaseProjected-bare.WorstCaseProjected, 2*(authorDefs+reviewerDefs); got != want {
+	if got, want := tooled.WorstCaseProjected-bare.WorstCaseProjected, 2*(authorDefs+reviewerDefs)+first-bareFirst+revision-bareRevision; got != want {
 		t.Errorf("worst case grew by %d, want %d", got, want)
 	}
+}
+
+// accountEstimates is the estimate of the review and its repair, and of the
+// re-review and its repair after one revision, each carrying account.
+func accountEstimates(t *testing.T, account *prompt.AuthorToolsAccount) (first, revision int) {
+	t.Helper()
+	zeros64, zeros32 := strings.Repeat("0", 64), strings.Repeat("0", 32)
+	candidate := strings.Repeat("x", budget.StandInBytes(4096, testBytesPerToken))
+	output := strings.Repeat("x", budget.StandInBytes(2048, testBytesPerToken))
+	in := prompt.ReviewInput{Request: testInput, Candidate: candidate, CandidateHash: zeros64, AttemptID: zeros32, Delimiter: zeros32, Account: account}
+	review, err := prompt.Reviewer(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repair, err := prompt.Repair(in, output, zeros32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rin := prompt.ReviewerRevisionInput{
+		Request: testInput, Candidate: candidate, CandidateHash: zeros64, AttemptID: zeros32, Delimiter: zeros32, Round: 1, HistoryDoc: history.New(),
+		OpenBlocks: []prompt.OpenBlockForRevision{{BlockID: "reviewer-0-" + output, Severity: "SEVERE", Evidence: "x", Remedy: "x"}},
+		Account:    account,
+	}
+	rereview, err := prompt.ReviewerRevision(rin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rerepair, err := prompt.RepairRevision(rin, output, zeros32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return estimate(review) + estimate(repair), estimate(rereview) + estimate(rerepair)
 }
 
 // reserve meters the definitions it is given by their estimate.
@@ -197,5 +239,49 @@ func TestBudgetDispatchesMeterWhatTheySend(t *testing.T) {
 	}
 	if phases["author"] != 1 || phases["review"] != 2 || phases[phaseDelivery] != 2 {
 		t.Fatalf("dispatches by phase = %v", phases)
+	}
+}
+
+// The bytes the stand-in account adds to a reviewer's request can take a
+// submit over the reviewer's bound: at a bound the request meets exactly with
+// the account and passes without it, the submit is refused with budget naming
+// the reviewer, and at the bound itself it is accepted.
+func TestBudgetRefusesSubmitTheAccountTakesOverTheReviewersBound(t *testing.T) {
+	const reviewerOut = 2048
+	zeros64, zeros32 := strings.Repeat("0", 64), strings.Repeat("0", 32)
+	candidate := strings.Repeat("x", budget.StandInBytes(4096, testBytesPerToken))
+	output := strings.Repeat("x", budget.StandInBytes(reviewerOut, testBytesPerToken))
+	admission := func(account *prompt.AuthorToolsAccount) int {
+		in := prompt.ReviewInput{Request: testInput, Candidate: candidate, CandidateHash: zeros64, AttemptID: zeros32, Delimiter: zeros32, Account: account}
+		review, err := prompt.Reviewer(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repair, err := prompt.Repair(in, output, zeros32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return max(budget.RequestAdmissionTokens(review, nil, testTokensPerByte, testOverheads), budget.RequestAdmissionTokens(repair, nil, testTokensPerByte, testOverheads)) + reviewerOut
+	}
+	with := admission(&prompt.AuthorToolsAccount{Calls: 20, Bound: 20})
+	without := admission(nil)
+	if without >= with {
+		t.Fatalf("the account adds nothing: %d with, %d without", with, without)
+	}
+
+	base := withBudgets(enginetest.RosterTOML, "context_margin = 0.0")
+	run := func(bound int) error {
+		h := enginetest.New(t, base, map[string][]fake.Step{"author": {enginetest.Reply(authorText)}},
+			enginetest.WithContextBound("reviewer", bound))
+		_, err := submitInput(t, h, "s1", testInput)
+		return err
+	}
+	we := wantBudgetError(t, run(with-1), "context")
+	if we.Participant == nil || *we.Participant != "reviewer" || we.Limit == nil || *we.Limit != int64(with-1) ||
+		we.Admission == nil || *we.Admission != int64(with) {
+		t.Fatalf("error = %+v", we)
+	}
+	if err := run(with); err != nil {
+		t.Fatalf("at the bound %d: %v", with, err)
 	}
 }

@@ -12,18 +12,21 @@ import (
 )
 
 // The reviewer's actual request, which holds no reserve, fails admission with a
-// candidate as long as the author's output bound: the author, limited because
-// every call of its step was refused, answers at that length and the request is
-// refused at dispatch with budget:context naming the reviewer, as before the
-// allowance. The reviewer has no tools, so its speculative request has no
-// reserve either; that the speculative request failed is not what the test
-// takes to show this, which it establishes for the actual request: the bound is
-// the least the submission's projection passes, and the reviewer's adapter is
-// never called.
+// candidate longer than the author's output bound: the step's calls run, as
+// the speculative request stands in for a candidate of the bound and fits, and
+// the request is refused at dispatch with budget:context naming the reviewer.
+// The bound is the least the submission's projection passes, and the
+// reviewer's adapter is never called. Since v5 addendum 1, section 6, the
+// projection carries the stand-in account, so a request refused at dispatch
+// at that bound is one whose candidate is over the bound.
 func TestStepReviewerActualRequestRefusedAtDispatchWithTheAuthorsBoundCandidate(t *testing.T) {
 	roster := strings.Replace(reviewerToolRoster("3", "0"), `reviewer_tools = ["read"]`, "", 1)
 	roster = strings.Replace(roster, "[tools]\n", "[presets.readreview.budgets]\nreviewer_max_output_tokens = 16\n\n[tools]\nresult_floor_bytes = 512\n", 1)
-	candidate := strings.Repeat("c", 4096*3)
+	// The projection holds the stand-in account of the author's tools (v5
+	// addendum 1, section 6), which the actual request's own account never
+	// exceeds; the fake author's answer is longer than its output bound by
+	// more than that, so the actual request is still the larger.
+	candidate := strings.Repeat("c", 4096*3+2048)
 	f := stepFixture{
 		roster: roster,
 		preset: "readreview",
@@ -46,14 +49,13 @@ func TestStepReviewerActualRequestRefusedAtDispatchWithTheAuthorsBoundCandidate(
 	if r.row.TerminalState != engine.StateIncomplete || r.row.TerminalReason != "budget:context:reviewer" {
 		t.Fatalf("turn ended %q %q, want incomplete budget:context:reviewer", r.row.TerminalState, r.row.TerminalReason)
 	}
+	// The speculative request stands in for the candidate at the author's
+	// bound and so fits at the bound the projection passes; the calls run.
 	for _, c := range r.calls(t) {
-		wantRefusedUnentered(t, c, false)
+		if c.Status != journal.ToolCallExecuted {
+			t.Errorf("call %s: status %q, want executed", c.Name, c.Status)
+		}
 	}
-	reqs := requestsOf(r.h, "author")
-	if len(reqs) != 2 {
-		t.Fatalf("%d author requests, want 2", len(reqs))
-	}
-	wantFinalNoTool(t, reqs[1])
 	if n := len(requestsOf(r.h, "reviewer")); n != 0 {
 		t.Errorf("the reviewer was sent %d requests, want none: its request was refused at dispatch", n)
 	}
