@@ -87,7 +87,10 @@ func TestBudgetProjectionMatchesBuilders(t *testing.T) {
 	zeros64, zeros32 := strings.Repeat("0", 64), strings.Repeat("0", 32)
 	candidate := strings.Repeat("x", budget.StandInBytes(authorOut, testBytesPerToken))
 	reviewerOutput := strings.Repeat("x", budget.StandInBytes(reviewerOut, testBytesPerToken))
-	in := prompt.ReviewInput{Request: testInput, Candidate: candidate, CandidateHash: zeros64, AttemptID: zeros32, Delimiter: zeros32}
+	// The request carries the stand-in account; the preset grants nothing, so
+	// its lists are empty and its figures the widest (v5 addendum 1, section 6).
+	in := prompt.ReviewInput{Request: testInput, Candidate: candidate, CandidateHash: zeros64, AttemptID: zeros32, Delimiter: zeros32,
+		Account: &prompt.AuthorToolsAccount{Calls: 20, Bound: 20}}
 	review, err := prompt.Reviewer(in)
 	if err != nil {
 		t.Fatal(err)
@@ -752,6 +755,7 @@ func roundCostFromBuilders(t *testing.T, round int) int {
 	in := prompt.ReviewerRevisionInput{
 		Request: testInput, Candidate: candidate, CandidateHash: zeros64, OpenBlocks: open,
 		AttemptID: zeros32, Delimiter: zeros32, Round: round, HistoryDoc: doc,
+		Account: &prompt.AuthorToolsAccount{Calls: 20, Bound: 20},
 	}
 	review, err := prompt.ReviewerRevision(in)
 	if err != nil {

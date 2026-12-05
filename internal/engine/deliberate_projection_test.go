@@ -79,10 +79,28 @@ func TestDeliberateProjectionCarriesPhaseTools(t *testing.T) {
 	}
 	reviewer := int64(definitionsEstimate(definitions(t, tools.GroupRead)))
 	author := int64(definitionsEstimate(definitions(t, tools.GroupRead, tools.GroupWrite)))
-	want := map[string]int64{"proposal": reviewer, "critique": reviewer, "review": reviewer, "integration": author}
+	// The review and its repair also carry the stand-in account of the
+	// granted tools, the same bytes in each, and a repair carries no definitions.
+	want := map[string]int64{"proposal": reviewer, "critique": reviewer, "integration": author}
+	var account int64
 	for i, p := range withTools.Phases {
-		if got := p.EstimatedTokens - plain.Phases[i].EstimatedTokens; got != want[p.Phase] {
-			t.Errorf("%s %s: definitions add %d tokens, want %d", p.Phase, p.Participant, got, want[p.Phase])
+		got := p.EstimatedTokens - plain.Phases[i].EstimatedTokens
+		switch p.Phase {
+		case "review_repair":
+			account = got
+			if got <= 0 {
+				t.Errorf("review_repair adds %d tokens, want the stand-in account's", got)
+			}
+		case "review":
+		default:
+			if got != want[p.Phase] {
+				t.Errorf("%s %s: definitions add %d tokens, want %d", p.Phase, p.Participant, got, want[p.Phase])
+			}
+		}
+	}
+	for i, p := range withTools.Phases {
+		if got := p.EstimatedTokens - plain.Phases[i].EstimatedTokens; p.Phase == "review" && got != reviewer+account {
+			t.Errorf("review %s: adds %d tokens, want definitions %d and account %d", p.Participant, got, reviewer, account)
 		}
 	}
 }
