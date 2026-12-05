@@ -31,11 +31,19 @@ type undoList struct {
 	// made none), and prev the same as the current key found it, so a run
 	// reaches only the key straight after it.
 	run, prev stepKind
+	// seq counts the steps pushed since the list was last discarded, kept or
+	// not, so the kept ones are the newest min(len(steps), seq).
+	seq int
+	// recall is set while the newest step is a run of recalls that a further
+	// recall continues.
+	recall bool
 }
 
 // push keeps s as a new step under the bounds. A step over the byte bound
 // empties the list and is not kept.
 func (u *undoList) push(s inputState) {
+	u.seq++
+	u.recall = false
 	n := s.size()
 	if n > maxUndoBytes {
 		u.steps, u.total = nil, 0
@@ -49,9 +57,20 @@ func (u *undoList) push(s inputState) {
 	}
 }
 
-// discardUndo drops every step and any run in progress.
+// dropSince discards the kept steps pushed after the list had seq pushes.
+func (u *undoList) dropSince(seq int) {
+	n := min(len(u.steps), u.seq-seq)
+	for _, s := range u.steps[len(u.steps)-n:] {
+		u.total -= s.size()
+	}
+	u.steps = u.steps[:len(u.steps)-n]
+}
+
+// discardUndo drops every step and any run in progress. Every place that does
+// is a place a walk ends.
 func (a *App) discardUndo() {
 	a.undo = undoList{}
+	a.walk = nil
 }
 
 // beginKeyUndo is called as a key starts: the run the last key made is now
@@ -97,6 +116,7 @@ func (a *App) undoKey() {
 	a.undo.steps = a.undo.steps[:n-1]
 	a.undo.total -= s.size()
 	a.restoreInput(s)
+	a.endWalk() // any undo that restores an input ends a walk
 }
 
 // stepKindOf is the kind of change a key that is not a paste makes.

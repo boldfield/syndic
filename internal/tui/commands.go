@@ -104,6 +104,8 @@ var keyHelp = []string{
 	"Ctrl+K, Ctrl+U, Ctrl+W    cut to line end, line start, word back",
 	"Ctrl+Y                    paste what was cut; cuts in a row add up",
 	"Ctrl+_                    undo the last change to the input",
+	"Ctrl+P                    first row: an older submission; else up a row",
+	"Ctrl+N                    last row: a newer one or the draft; else down",
 	"Ctrl+C                    clear the input; on an empty one, twice to detach",
 	"Ctrl+D                    on an empty one, press twice to detach, as /quit",
 	"Esc                       close this panel, a list or the drawer",
