@@ -613,6 +613,28 @@ func TestHistoryUndoRunOfRecalls(t *testing.T) {
 	}
 }
 
+// A draft equal to the newest entry: the first recall moves only the cursor
+// and makes no step, and undoing the run still restores the draft's cursor.
+func TestHistoryUndoRunFromDraftEqualToNewest(t *testing.T) {
+	a := offlineApp(t)
+	submitOffline(a, "older")
+	submitOffline(a, "same")
+	typeRunes(a, "same")
+	press(a, tea.KeyMsg{Type: tea.KeyLeft})
+	press(a, tea.KeyMsg{Type: tea.KeyLeft})
+	wantCursor(t, a, 2)
+	press(a, ctrlP)
+	wantInput(t, a, "same")
+	wantCursor(t, a, 4)
+	press(a, ctrlP)
+	wantInput(t, a, "older")
+	undo(a)
+	wantInput(t, a, "same")
+	wantCursor(t, a, 2)
+	undo(a)
+	wantInput(t, a, "")
+}
+
 func TestHistoryUndoTypedWordThenWalkAndBack(t *testing.T) {
 	a := offlineApp(t)
 	submitOffline(a, "older")

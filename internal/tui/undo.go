@@ -38,6 +38,10 @@ type undoList struct {
 	// a further recall begins no step. Keys that change neither the text nor
 	// the attachments leave it; any other step ends it.
 	recalling bool
+	// recallFrom is the input from before the first recall of a run that has
+	// made no step yet, because the recalls so far changed only the cursor.
+	// The step the run makes when it first changes the input keeps this.
+	recallFrom *inputState
 }
 
 // undoStep is one step: the input from before the change, numbered in the
@@ -50,7 +54,7 @@ type undoStep struct {
 // push keeps s as a new step under the bounds. A step over the byte bound
 // empties the list and is not kept.
 func (u *undoList) push(s inputState) {
-	u.recalling = false
+	u.recalling, u.recallFrom = false, nil
 	seq := u.next
 	u.next++
 	n := s.size()
@@ -73,7 +77,7 @@ func (u *undoList) dropSince(seq int) {
 		u.total -= u.steps[n-1].saved.size()
 		u.steps = u.steps[:n-1]
 	}
-	u.run, u.recalling = stepOne, false
+	u.run, u.recalling, u.recallFrom = stepOne, false, nil
 }
 
 // discardUndo drops every step and any run in progress. Every place that does
@@ -127,7 +131,7 @@ func (a *App) undoKey() {
 	s := a.undo.steps[n-1].saved
 	a.undo.steps = a.undo.steps[:n-1]
 	a.undo.total -= s.size()
-	a.undo.recalling = false
+	a.undo.recalling, a.undo.recallFrom = false, nil
 	a.restoreInput(s)
 	a.endWalk() // any undo that restores an input ends a walk
 }

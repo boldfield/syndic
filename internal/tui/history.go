@@ -81,11 +81,16 @@ func (a *App) recall(pos int) {
 		a.walk = &historyWalk{draft: a.saveInput(), since: a.undo.next}
 	}
 	a.walk.pos = pos
-	before := a.saveInput()
+	if !a.undo.recalling && a.undo.recallFrom == nil {
+		before := a.saveInput()
+		a.undo.recallFrom = &before
+	}
 	text := a.history.entries[pos]
 	a.replaceInput(text, len([]rune(text)))
-	if !a.undo.recalling && !sameInput(before, a.saveInput()) {
-		a.undo.push(before)
+	// A recall that changes only the cursor makes no step, but the run keeps
+	// the input from before it, so the step a later recall makes restores it.
+	if from := a.undo.recallFrom; from != nil && !sameInput(*from, a.saveInput()) {
+		a.undo.push(*from)
 		a.undo.recalling = true
 	}
 }
