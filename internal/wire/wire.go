@@ -574,10 +574,6 @@ type ApplyReply struct {
 	Paths        []ChangePath   `json:"paths"`
 	EffectsState string         `json:"effects_state,omitempty"`
 	Effects      []EffectResult `json:"effects,omitempty"`
-	// AuthorTools is the author's tool account for the turn's latest round,
-	// with its figures once the candidate has them; absent for a turn with no
-	// account (v5 addendum 1, section 4).
-	AuthorTools *AuthorTools `json:"author_tools,omitempty"`
 }
 
 // AuthorToolsInlineMax is the encoded size of the three lists above which an
@@ -1354,4 +1350,5 @@ var EventKinds = []string{
 	EventKindCritiquesDispatched,
 	EventKindCritiquesComplete,
 	EventKindIntegrationDispatched,
+	EventKindAuthorTools,
 }

@@ -57,6 +57,26 @@ func TestAuthorToolsEventAtTheFirstAuthorRequest(t *testing.T) {
 	}
 }
 
+// Each revision round emits its own event at its first author request, and
+// nothing else adds one.
+func TestAuthorToolsEventForEachRevisionRound(t *testing.T) {
+	roster := strings.Replace(toolRoster("5"), "max_rounds = 0", "max_rounds = 2", 1)
+	scripts := map[string][]fake.Step{
+		"author":   {enginetest.Reply(authorText), enginetest.Reply(revisedText)},
+		"reviewer": {blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+	}
+	h := enginetest.New(t, roster, scripts, refereeOpts()...)
+	reply, err := h.Engine.Submit(toolReq("s1", "readreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	evs := authorToolsEvents(t, h, reply.TurnID)
+	if len(evs) != 2 || evs[0].Round != 0 || evs[1].Round != 1 {
+		t.Fatalf("author_tools events %+v, want exactly one for round 0 and one for round 1", evs)
+	}
+}
+
 // A withdrawal emits the event again, in its own transaction, with the tool
 // moved to withdrawn.
 func TestAuthorToolsEventOnAWithdrawal(t *testing.T) {
