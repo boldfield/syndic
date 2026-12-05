@@ -159,6 +159,7 @@ type commitBuild struct {
 	c       *Captured
 	timeout time.Duration
 	index   string
+	scratch map[string]string // object-store variables while paths are only being classified
 
 	parent map[string]objectEntry
 	blobs  map[string]string
@@ -189,6 +190,11 @@ func (b *commitBuild) build(ctx context.Context, paths []CommitPath, ident commi
 			b.mode[p.Path] = p.Mode
 		}
 		candidates = append(candidates, p.Path)
+	}
+	// Until the remaining paths are known, blobs go to a scratch object directory in front of the
+	// repository's own, so a path left out leaves nothing in the repository.
+	if err := b.useScratch(ctx); err != nil {
+		return nil, err
 	}
 	for _, p := range candidates {
 		id, err := b.writeBlob(ctx, b.bytes[p])
@@ -237,6 +243,12 @@ func (b *commitBuild) build(ctx context.Context, paths []CommitPath, ident commi
 		return res, &refusal{code: CodeNothingToCommit, msg: "no path of the change set remains to be committed"}
 	}
 
+	b.scratch = nil
+	for _, p := range remaining {
+		if _, err := b.writeBlob(ctx, b.bytes[p]); err != nil {
+			return nil, err
+		}
+	}
 	if err := b.buildIndex(ctx, remaining); err != nil {
 		return nil, err
 	}
@@ -376,6 +388,9 @@ func (b *commitBuild) runWith(ctx context.Context, c Command, withIndex bool, ex
 	if withIndex {
 		env["GIT_INDEX_FILE"] = b.index
 	}
+	for k, v := range b.scratch {
+		env[k] = v
+	}
 	for k, v := range extra {
 		env[k] = v
 	}
@@ -392,7 +407,8 @@ func (b *commitBuild) runWith(ctx context.Context, c Command, withIndex bool, ex
 	return o.Stdout, nil
 }
 
-// writeBlob writes one blob from the bytes, with no filter and no conversion.
+// writeBlob writes one blob from the bytes, with no filter and no conversion, into whichever
+// object store the build is using.
 func (b *commitBuild) writeBlob(ctx context.Context, data []byte) (string, error) {
 	out, err := b.run(ctx, Command{Name: "hash-object", Flags: []string{"-w", "--stdin", "--no-filters"}, Stdin: data}, false)
 	if err != nil {
@@ -403,6 +419,26 @@ func (b *commitBuild) writeBlob(ctx context.Context, data []byte) (string, error
 		return "", fmt.Errorf("git: unexpected hash-object output %q", out)
 	}
 	return id, nil
+}
+
+// useScratch points the object store at an empty directory that has the repository's own as an
+// alternate: reads see every object, writes land only in the scratch directory.
+func (b *commitBuild) useScratch(ctx context.Context) error {
+	out, err := b.run(ctx, Command{Name: "rev-parse", Flags: []string{"--git-common-dir"}}, false)
+	if err != nil {
+		return err
+	}
+	real := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(real) {
+		real = filepath.Join(b.r.workTree, real)
+	}
+	real = filepath.Join(real, "objects")
+	dir := filepath.Join(filepath.Dir(b.index), "objects")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	b.scratch = map[string]string{"GIT_OBJECT_DIRECTORY": dir, "GIT_ALTERNATE_OBJECT_DIRECTORIES": real}
+	return nil
 }
 
 // buildIndex makes the engine's own index file hold the parent's tree with the given paths set to

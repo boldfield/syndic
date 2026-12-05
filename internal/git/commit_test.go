@@ -129,8 +129,6 @@ func TestBuildCommitMessageBytesAreUnchanged(t *testing.T) {
 		"",
 	} {
 		res := mustBuild(t, r, repo, CommitInput{Parent: tip, Message: []byte(msg), Paths: []CommitPath{reg("a.txt", "new\n")}})
-		obj := rawGit(t, repo.TopLevel, "cat-file", "commit", res.ID)
-		_ = obj
 		// Compare the raw bytes: rawGit trims.
 		raw := gitBytes(t, repo.TopLevel, "cat-file", "commit", res.ID)
 		_, body, _ := strings.Cut(string(raw), "\n\n")
@@ -486,4 +484,50 @@ func gitBytes(t *testing.T, dir string, args ...string) []byte {
 		t.Fatalf("git %v: %v", args, err)
 	}
 	return out
+}
+
+func objectExists(t *testing.T, dir, content string) bool {
+	t.Helper()
+	cmd := exec.Command("git", "hash-object", "--stdin")
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(content)
+	id, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := exec.Command("git", "cat-file", "-e", strings.TrimSpace(string(id)))
+	probe.Dir = dir
+	return probe.Run() == nil
+}
+
+func TestBuildCommitLeavesNoObjectForAPathLeftOut(t *testing.T) {
+	r, repo, tip := commitFixture(t, map[string]string{
+		".gitattributes": "*.bad text\n",
+		"a.txt":          "same\n",
+	})
+	res := mustBuild(t, r, repo, CommitInput{Parent: tip, Message: []byte("m\n"), Paths: []CommitPath{
+		reg("x.bad", "converted-bytes\r\n"), reg("b.txt", "kept-bytes\n"),
+	}})
+	if got := excludedMap(res)["x.bad"]; got != ReasonConverted {
+		t.Fatalf("x.bad: %v", got)
+	}
+	if objectExists(t, repo.TopLevel, "converted-bytes\r\n") {
+		t.Fatal("the bytes of a converted path were written to the repository")
+	}
+	if !objectExists(t, repo.TopLevel, "kept-bytes\n") {
+		t.Fatal("the bytes of a remaining path were not written")
+	}
+}
+
+func TestBuildCommitNothingToCommitLeavesNoObject(t *testing.T) {
+	r, repo, tip := commitFixture(t, map[string]string{".gitattributes": "*.bad text\n", "a.txt": "same\n"})
+	_, err := buildCommit(t, r, repo, CommitInput{Parent: tip, Message: []byte("m\n"), Paths: []CommitPath{
+		reg("a.txt", "same\n"), reg("x.bad", "only-converted\r\n"),
+	}})
+	if CodeOf(err) != CodeNothingToCommit {
+		t.Fatalf("error %v", err)
+	}
+	if objectExists(t, repo.TopLevel, "only-converted\r\n") {
+		t.Fatal("an object was left behind")
+	}
 }
