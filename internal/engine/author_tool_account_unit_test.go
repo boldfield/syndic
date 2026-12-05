@@ -71,7 +71,7 @@ func (f *offerFixture) record(t *testing.T, defs []transport.Tool) (err error, w
 	f.e.mu.Lock()
 	defer f.e.mu.Unlock()
 	err = sf.store.Tx(func(tx *journal.Tx) error {
-		return f.e.recordAuthorAccount(tx, f.t, defs, accountBuild)
+		return f.e.recordAuthorAccount(tx, func(string, string, any) error { return nil }, f.t, defs, accountBuild)
 	})
 	if rerr := sf.store.Tx(func(tx *journal.Tx) error {
 		_, written, _ = tx.AuthorToolAccount(sf.turn, 0)
@@ -96,7 +96,7 @@ func (f *offerFixture) recordedAccount(t *testing.T) *journal.AuthorToolAccount 
 		if err != nil {
 			return err
 		}
-		if err := f.e.recordAuthorAccount(tx, f.t, defs, accountBuild); err != nil {
+		if err := f.e.recordAuthorAccount(tx, func(string, string, any) error { return nil }, f.t, defs, accountBuild); err != nil {
 			return err
 		}
 		acct, _, err = tx.AuthorToolAccount(sf.turn, 0)

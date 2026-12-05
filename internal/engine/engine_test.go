@@ -246,6 +246,7 @@ func TestSoloHappyPath(t *testing.T) {
 	want := []string{
 		wire.EventKindTurnSubmitted,
 		wire.EventKindTurnState + ":" + engine.StateSubmitted,
+		wire.EventKindAuthorTools,
 		wire.EventKindMessageAppended,
 		wire.EventKindAttemptBegun,
 		wire.EventKindTurnState + ":" + engine.StateAuthorDispatched,

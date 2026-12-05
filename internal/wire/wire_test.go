@@ -394,6 +394,7 @@ func TestEventKindsConstant(t *testing.T) {
 		"critiques_dispatched",
 		"critiques_complete",
 		"integration_dispatched",
+		"author_tools",
 	}
 
 	// Check exact set match

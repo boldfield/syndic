@@ -82,12 +82,13 @@ func (w *Writer) Write(f Frame) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if _, err := w.w.Write(data); err != nil {
-		return err
-	}
-
+	// Observe before the write so a reader of the frame sees it counted.
 	if w.observer != nil {
 		w.observer(len(data))
+	}
+
+	if _, err := w.w.Write(data); err != nil {
+		return err
 	}
 
 	return nil
@@ -575,6 +576,66 @@ type ApplyReply struct {
 	Effects      []EffectResult `json:"effects,omitempty"`
 }
 
+// AuthorToolsInlineMax is the encoded size of the three lists above which an
+// account is carried by AccountRef and not inline.
+const AuthorToolsInlineMax = 16 << 10
+
+// AuthorToolOffered is one tool of an account's offered list.
+type AuthorToolOffered struct {
+	Name         string `json:"name"`
+	ProviderName string `json:"provider_name,omitempty"`
+	ByIndex      bool   `json:"by_index,omitempty"`
+}
+
+// AuthorToolReason is one tool of an account's withdrawn or withheld list.
+type AuthorToolReason struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// AuthorTools is the author's tool account for one round: the payload of the
+// author_tools event and the author_tools field of the turn record (v5
+// addendum 1, section 4). Line is the display state: withheld,
+// nothing_withheld or none. When the three lists encode to more than
+// AuthorToolsInlineMax bytes they are absent and AccountRef is the content
+// ref of the account's canonical bytes, fetched with the content request.
+// Calls, Bound and Limit are present once the candidate has them; the event
+// never carries them.
+type AuthorTools struct {
+	TurnID      string              `json:"turn_id"`
+	Round       int                 `json:"round"`
+	Participant string              `json:"participant"`
+	Line        string              `json:"line"`
+	Offered     []AuthorToolOffered `json:"offered"`
+	Withdrawn   []AuthorToolReason  `json:"withdrawn"`
+	Withheld    []AuthorToolReason  `json:"withheld"`
+	AccountRef  string              `json:"account_ref,omitempty"`
+	Calls       *int                `json:"calls,omitempty"`
+	Bound       *int                `json:"bound,omitempty"`
+	Limit       string              `json:"limit,omitempty"`
+}
+
+// MarshalJSON leaves the three lists out when AccountRef stands in place of them.
+func (a AuthorTools) MarshalJSON() ([]byte, error) {
+	type plain AuthorTools
+	if a.AccountRef == "" {
+		return json.Marshal(plain(a))
+	}
+	return json.Marshal(struct {
+		plain
+		Offered   omitted `json:"offered,omitempty"`
+		Withdrawn omitted `json:"withdrawn,omitempty"`
+		Withheld  omitted `json:"withheld,omitempty"`
+	}{plain: plain(a)})
+}
+
+// omitted is a field that is never encoded; it shadows a promoted field.
+type omitted *struct{}
+
+// EvAuthorTools is the author_tools event: the account of a round when its
+// first author request is dispatched and again after each withdrawal.
+type EvAuthorTools = AuthorTools
+
 // MaxInlineBytes is the most bytes of an effect's arguments, a definition or
 // a result a reply or event carries inline; more is a content reference
 // that the content request pages (v9 delta, section 10).
@@ -777,6 +838,10 @@ type TurnReply struct {
 	// in order; absent when the turn has no effect set (v9 delta, section 10).
 	EffectsState string         `json:"effects_state,omitempty"`
 	Effects      []EffectResult `json:"effects,omitempty"`
+	// AuthorTools is the author's tool account for the turn's latest round,
+	// with its figures once the candidate has them; absent for a turn with no
+	// account (v5 addendum 1, section 4).
+	AuthorTools *AuthorTools `json:"author_tools,omitempty"`
 }
 
 // ContentRef is the content ref of stored tool evidence with the given
@@ -1187,6 +1252,10 @@ const (
 	EventKindCritiquesDispatched   = "critiques_dispatched"
 	EventKindCritiquesComplete     = "critiques_complete"
 	EventKindIntegrationDispatched = "integration_dispatched"
+
+	// EventKindAuthorTools carries an author tool account (v5 addendum 1,
+	// section 4). A client that does not know the kind ignores it.
+	EventKindAuthorTools = "author_tools"
 )
 
 // EvidenceEventKinds are the event kinds an evidence request returns.
@@ -1281,4 +1350,5 @@ var EventKinds = []string{
 	EventKindCritiquesDispatched,
 	EventKindCritiquesComplete,
 	EventKindIntegrationDispatched,
+	EventKindAuthorTools,
 }
