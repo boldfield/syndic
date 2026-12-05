@@ -484,6 +484,9 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 			if err = tx.SetAttemptText(attemptID, res.Text); err != nil {
 				return err
 			}
+			if err = e.writeAuthorFigures(tx, t); err != nil {
+				return err
+			}
 			term, err = e.endIn(tx, emit, t, StateSoloComplete, reasonSoloOK)
 		} else {
 			term, err = e.endIn(tx, emit, t, StateIncomplete, reasonAuthorFailed+authorFailedStatus(res, gate))
