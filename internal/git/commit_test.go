@@ -364,6 +364,49 @@ func TestBuildCommitAutocrlfFromTheCapturedConfiguration(t *testing.T) {
 	}
 }
 
+// Automatic line-ending conversion leaves a path alone when the indexed blob, which is the
+// parent's, already holds CRLF text (git's convert.c, has_crlf_in_index); where the parent holds
+// LF, or binary content with CRLF, the path is still converted.
+func TestBuildCommitAutomaticConversionKeepsCRLFTheParentHolds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		attr   bool // *.txt text=auto, else core.autocrlf=true
+		parent string
+		want   ExclusionReason
+	}{
+		{"text=auto, parent CRLF", true, "x\r\n", ""},
+		{"text=auto, parent LF", true, "x\n", ReasonConverted},
+		{"autocrlf, parent CRLF", false, "x\r\n", ""},
+		{"autocrlf, parent LF", false, "x\n", ReasonConverted},
+		{"autocrlf, parent binary with CRLF", false, "x\x00\r\n", ReasonConverted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, repo, tip := commitFixture(t, map[string]string{"w.txt": tc.parent})
+			if tc.attr {
+				tip = commitAs(t, repo.TopLevel, "two", "T", "t@example.com", map[string]string{".gitattributes": "*.txt text=auto\n"})
+			} else {
+				rawGit(t, repo.TopLevel, "config", "core.autocrlf", "true")
+				adopt(t, r)
+			}
+			if got := gitBytes(t, repo.TopLevel, "cat-file", "-p", tip+":w.txt"); string(got) != tc.parent {
+				t.Fatalf("parent w.txt holds %q, want %q", got, tc.parent)
+			}
+			res, err := buildCommit(t, r, repo, CommitInput{Parent: tip, Message: []byte("m\n"), Paths: []CommitPath{reg("w.txt", "y\r\n"), reg("a.txt", "a\n")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := excludedMap(res)["w.txt"]; got != tc.want {
+				t.Fatalf("w.txt: %q, want %q", got, tc.want)
+			}
+			if tc.want == "" {
+				if got := gitBytes(t, repo.TopLevel, "cat-file", "-p", res.ID+":w.txt"); string(got) != "y\r\n" {
+					t.Fatalf("w.txt holds %q", got)
+				}
+			}
+		})
+	}
+}
+
 func TestBuildCommitAttributeFileOutsideTheTreeIsUsed(t *testing.T) {
 	attrs := filepath.Join(t.TempDir(), "attributes")
 	if err := os.WriteFile(attrs, []byte("*.secret filter=vault\n"), 0o644); err != nil {

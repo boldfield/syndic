@@ -218,7 +218,11 @@ func (b *commitBuild) build(ctx context.Context, paths []CommitPath, ident commi
 		}
 		var keep []string
 		for _, p := range active {
-			if b.c.converts(attrs[p], b.bytes[p]) {
+			conv, err := b.c.converts(attrs[p], b.bytes[p], func() (bool, error) { return b.parentHasCRLF(ctx, p) })
+			if err != nil {
+				return nil, err
+			}
+			if conv {
 				excluded = append(excluded, PathExclusion{Path: p, Reason: ReasonConverted})
 				continue
 			}
@@ -519,17 +523,34 @@ func relativeTo(dir, path string) string {
 	return strings.Repeat("../", len(d)-i) + strings.Join(p[i:], "/")
 }
 
+// parentHasCRLF is git's has_crlf_in_index (convert.c) for a path: the operator's index holds the
+// parent's entry at every remaining path, so the blob asked of is the parent's. It is text, not
+// binary, holding a carriage return followed by a line feed.
+func (b *commitBuild) parentHasCRLF(ctx context.Context, path string) (bool, error) {
+	e, ok := b.parent[path]
+	if !ok || e.typ != "blob" {
+		return false, nil
+	}
+	data, err := b.r.readBlob(ctx, e.id, nil, b.timeout)
+	if err != nil {
+		return false, err
+	}
+	return !looksBinary(data) && bytes.Contains(data, []byte("\r\n")), nil
+}
+
 // converts reports whether the repository would convert the bytes on commit, by the attributes
 // and the line-ending settings, with no program run (v14 section 5, "Deciding converted"): a
 // filter, ident or working-tree-encoding attribute, or line-ending conversion that applies and
-// bytes that hold a carriage return followed by a line feed.
-func (c *Captured) converts(attrs map[string]string, data []byte) bool {
+// bytes that hold a carriage return followed by a line feed. As in git (convert.c, crlf_to_git),
+// automatic conversion does not apply to binary content, nor to a path whose indexed blob already
+// holds CRLF text; indexCRLF reports the latter and is asked only when it decides the answer.
+func (c *Captured) converts(attrs map[string]string, data []byte, indexCRLF func() (bool, error)) (bool, error) {
 	set := func(name string) bool {
 		v, ok := attrs[name]
 		return ok && v != "unset" && v != "unspecified"
 	}
 	if set("filter") || set("ident") || set("working-tree-encoding") {
-		return true
+		return true, nil
 	}
 	action := ""
 	for _, name := range []string{"text", "crlf"} {
@@ -555,15 +576,19 @@ func (c *Captured) converts(attrs map[string]string, data []byte) bool {
 			action = "binary"
 		}
 	}
-	switch action {
-	case "binary":
-		return false
-	case "auto":
+	if action == "binary" || !bytes.Contains(data, []byte("\r\n")) {
+		return false, nil
+	}
+	if action == "auto" {
 		if looksBinary(data) {
-			return false
+			return false, nil
+		}
+		crlf, err := indexCRLF()
+		if err != nil || crlf {
+			return false, err
 		}
 	}
-	return bytes.Contains(data, []byte("\r\n"))
+	return true, nil
 }
 
 // looksBinary is git's test for content that automatic conversion leaves alone (convert.c,
