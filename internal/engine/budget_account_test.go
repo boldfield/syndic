@@ -109,13 +109,21 @@ func realAccounts(t *testing.T, f *offerFixture, bound int) []*prompt.AuthorTool
 	}
 	var out []*prompt.AuthorToolsAccount
 	for _, code := range prompt.AccountReasonCodes {
-		for place := range 4 {
+		for place := range 6 {
 			a := &prompt.AuthorToolsAccount{Bound: bound}
 			for i, g := range granted {
 				tool := accountToolOf(g)
 				list := place
 				if place == 3 {
 					list = i % 3
+				}
+				// The places 4 and 5 split the grants by kind: the built-ins
+				// withheld and the MCP tools offered, and the reverse.
+				if place >= 4 {
+					list = 0
+					if (tool.Server == "") == (place == 4) {
+						list = 2
+					}
 				}
 				switch list {
 				case 0:
@@ -229,11 +237,12 @@ func TestStandInAccountListsTheGrantedSetOnItsLongestLines(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"withdrawn 4\n",
+		"offered 1\n",
+		"withheld 3\n",
 		"read_file " + longest + "\n",
 		"list_dir " + longest + "\n",
 		"search_files " + longest + "\n",
-		strings.Repeat("s", 32) + "/" + strings.Repeat("T", 128) + " " + longest + "\n",
+		strings.Repeat("s", 32) + "/" + strings.Repeat("T", 128) + " as mcp_1_" + strings.Repeat("a", 40) + "\n",
 	} {
 		if !strings.Contains(body, line) {
 			t.Errorf("body lacks %q:\n%s", line, body)

@@ -932,33 +932,67 @@ func (e *Engine) standInAccount(eff config.Effective) (*prompt.AuthorToolsAccoun
 	}
 	// A provider name carries the tool's index, below the author's count of
 	// MCP tools, and up to 40 bytes of the tool's name.
-	var offered, reasoned []prompt.AccountTool
+	// Each tool takes the placement that gives it the longest line, offered or
+	// under a code; the tools that gain most from being offered are offered
+	// first, and every count of offered tools and every split of the rest
+	// between withdrawn and withheld that changes a count's digits is tried,
+	// so the body is the longest any placement of the granted set could give.
+	bound := e.maxCallsPerTurn()
+	type option struct {
+		offered, reasoned prompt.AccountTool
+		gain              int
+	}
+	options := make([]option, 0, len(granted))
 	for _, g := range granted {
 		tool := accountToolOf(g)
-		reasoned = append(reasoned, prompt.AccountTool{Name: tool.Name, Server: tool.Server, Tool: tool.Tool, Reason: longestCode})
+		reasoned := prompt.AccountTool{Name: tool.Name, Server: tool.Server, Tool: tool.Tool, Reason: longestCode}
 		if tool.Server != "" {
 			tool.ProviderName = "mcp_" + strconv.Itoa(mcpCount) + "_" + strings.Repeat("a", min(40, len(tool.Tool)))
 		}
-		offered = append(offered, tool)
-	}
-	bound := e.maxCallsPerTurn()
-	base := prompt.AuthorToolsAccount{Calls: bound, Bound: bound}
-	var best *prompt.AuthorToolsAccount
-	bestLen := -1
-	for _, a := range []prompt.AuthorToolsAccount{
-		{Offered: offered},
-		{Withdrawn: reasoned},
-		{Withheld: reasoned},
-	} {
-		a.Calls, a.Bound = base.Calls, base.Bound
-		body, err := prompt.RenderAuthorTools(a)
+		size := func(a prompt.AuthorToolsAccount) (int, error) {
+			body, err := prompt.RenderAuthorTools(a)
+			return len(body), err
+		}
+		on, err := size(prompt.AuthorToolsAccount{Offered: []prompt.AccountTool{tool}})
 		if err != nil {
 			return nil, err
 		}
-		if len(body) > bestLen {
-			bestLen = len(body)
-			a := a
-			best = &a
+		off, err := size(prompt.AuthorToolsAccount{Withdrawn: []prompt.AccountTool{reasoned}})
+		if err != nil {
+			return nil, err
+		}
+		options = append(options, option{offered: tool, reasoned: reasoned, gain: on - off})
+	}
+	slices.SortStableFunc(options, func(a, b option) int { return b.gain - a.gain })
+	var best *prompt.AuthorToolsAccount
+	bestLen := -1
+	for k := 0; k <= len(options); k++ {
+		rest := len(options) - k
+		splits := map[int]bool{0: true, rest: true}
+		for p := 1; p <= rest; p *= 10 {
+			splits[p] = true
+			splits[rest-p] = true
+		}
+		for w := range splits {
+			a := prompt.AuthorToolsAccount{Calls: bound, Bound: bound}
+			for i, o := range options {
+				switch {
+				case i < k:
+					a.Offered = append(a.Offered, o.offered)
+				case i < k+w:
+					a.Withdrawn = append(a.Withdrawn, o.reasoned)
+				default:
+					a.Withheld = append(a.Withheld, o.reasoned)
+				}
+			}
+			body, err := prompt.RenderAuthorTools(a)
+			if err != nil {
+				return nil, err
+			}
+			if len(body) > bestLen {
+				bestLen = len(body)
+				best = &a
+			}
 		}
 	}
 	return best, nil
