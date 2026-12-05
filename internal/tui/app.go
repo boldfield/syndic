@@ -58,6 +58,7 @@ type App struct {
 	undo          undoList      // the steps of undo for the main input
 	history       inputHistory  // the texts submitted from the main input in this process; never written to disk
 	walk          *historyWalk  // the walk through the history under way, or nil
+	recalled      *inputState   // the recalled entry no list opens on until the input differs from it, or nil
 	exitArmed     bool          // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
 	refusal       string        // the one-line message under the body: a refusal, or what a command did
 	panel         []string      // lines shown in place of the tab until dismissed: /help, /why, the release warning
@@ -662,6 +663,7 @@ func (a *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	w := a.input.Width()
 	wasLaidOut := a.chatLaidOut
 	defer func() {
+		a.endRecallIfEdited()
 		fitInput(&a.input, a.inputRows(), a.input.Width() != w)
 		// Any message can change what the chat draws, except one that only
 		// scrolls it: the wheel and the keys pgup, pgdown, home, end, up and
@@ -1252,6 +1254,7 @@ func (a *App) clearInput() {
 	a.input.Reset()
 	a.attached.clear()
 	a.inputOverflow = false
+	a.recalled = nil
 }
 
 // enter runs a command or submits the line. A command clears the line; a

@@ -41,6 +41,9 @@ type fileListState struct {
 	dismissed    bool
 	dismissedFor string       // the input the list was closed on
 	gen          atomic.Int64 // bumped for every request, so an older wait gives up
+	// wantPath is the entry to select when the answer for wantQuery arrives:
+	// the one selected when a walk began, put back when it returned to its draft.
+	wantPath, wantQuery string
 }
 
 // fileListMsg carries the engine's answer for one query.
@@ -87,7 +90,7 @@ func (a *App) fileListRoom() bool {
 // there is room, the list was not closed on this input, and the word is a
 // query.
 func (a *App) fileListActive() (fileWord, bool) {
-	if !a.fileListRoom() || a.commandListOpen() {
+	if !a.fileListRoom() || a.commandListOpen() || a.onRecalled() {
 		return fileWord{}, false
 	}
 	if a.files.dismissed && a.files.dismissedFor == a.input.Value() {
@@ -257,4 +260,13 @@ func (a *App) onFileList(msg fileListMsg) {
 	a.files.queryFor, a.files.have = msg.query, true
 	a.files.entries, a.files.truncated, a.files.err = msg.entries, msg.truncated, msg.err
 	a.files.sel = 0
+	if a.files.wantPath != "" && msg.query == a.files.wantQuery {
+		for i, e := range msg.entries {
+			if e.Path == a.files.wantPath {
+				a.files.sel = i
+				break
+			}
+		}
+	}
+	a.files.wantPath, a.files.wantQuery = "", ""
 }
