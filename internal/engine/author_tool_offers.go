@@ -84,7 +84,11 @@ func (e *Engine) authorToolOffers(t *openTurn) (authorToolOffers, error) {
 // entries resolve to. In a deliberate preset the author is the integrator and
 // only tools counts. unstage_effect is never in it.
 func (e *Engine) authorGrantedTools(t *openTurn) ([]string, error) {
-	groups := t.eff.Preset.Tools
+	return e.grantedToolsOf(t.eff.Preset.Tools)
+}
+
+// grantedToolsOf is the granted set the preset's tools entries give.
+func (e *Engine) grantedToolsOf(groups []string) ([]string, error) {
 	var builtin []string
 	for _, g := range groups {
 		if config.IsMCPGrant(g) {

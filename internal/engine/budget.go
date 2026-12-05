@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/boldfield/syndic/internal/budget"
@@ -337,6 +338,10 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 	author := consts[eff.Preset.Author]
 	authorOut := author.maxOutput(*eff.Budgets.AuthorMaxOutputTokens)
 	delim := standInDelimiter(doc, input)
+	account, err := e.standInAccount(eff)
+	if err != nil {
+		return budgetRecord{}, err
+	}
 	authorMsgs, err := prompt.AuthorWithHistory(doc, input, standInReader(delim))
 	if err != nil {
 		return budgetRecord{}, err
@@ -354,6 +359,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 			AttemptID:     standInToken,
 			Delimiter:     delim,
 			History:       doc,
+			Account:       account,
 		}
 		delivery := prompt.DeliveryInput{
 			TerminalState:  StateIncomplete,
@@ -400,7 +406,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 	// history. See revisionRoundCost for what a round is assumed to carry.
 	if eff.Preset.Mode != modeSolo {
 		for round := 1; round <= maxRounds; round++ {
-			cost, err := revisionRoundCost(eff, consts, defs, input, doc, delim, round, attBytes)
+			cost, err := revisionRoundCost(eff, consts, defs, input, doc, delim, account, round, attBytes)
 			if err != nil {
 				return budgetRecord{}, err
 			}
@@ -467,8 +473,9 @@ func longBlockID(rv partBudget, out int, participant string, i int) string {
 // hold N verdicts' worth of open blocks: N blocks, each carrying one output
 // bound of text between its evidence and remedy. Each of those requests also
 // carries the attachment block of attBytes bytes. delim is the stand-in
-// delimiter, one that does not occur in doc or input.
-func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs roleTools, input string, doc *history.Document, delim string, round, attBytes int) (int, error) {
+// delimiter, one that does not occur in doc or input. Each review and repair
+// carries the stand-in account.
+func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs roleTools, input string, doc *history.Document, delim string, account *prompt.AuthorToolsAccount, round, attBytes int) (int, error) {
 	if doc == nil {
 		doc = history.New()
 	}
@@ -514,6 +521,7 @@ func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs 
 			Delimiter:     delim,
 			Round:         round,
 			HistoryDoc:    doc,
+			Account:       account,
 		}
 		review, err := prompt.ReviewerRevision(in)
 		if err != nil {
@@ -790,6 +798,10 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 
 	delim := standInDelimiter(doc, input)
 	rnd := standInReader(delim)
+	account, err := e.standInAccount(eff)
+	if err != nil {
+		return budgetRecord{}, err
+	}
 	proposals := make([]string, len(proposers))
 	critiques := make([]string, len(proposers))
 	for i, id := range proposers {
@@ -842,6 +854,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		AttemptID:     standInToken,
 		Delimiter:     delim,
 		History:       doc,
+		Account:       account,
 	}
 	delivery := prompt.DeliveryInput{
 		TerminalState:  StateIncomplete,
@@ -864,8 +877,10 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		if err != nil {
 			return budgetRecord{}, err
 		}
-		// The repair carries the deliberate review's user message.
+		// The repair carries the deliberate review's user message and, as
+		// a real one does, v8's paragraph.
 		repair[1].Content = msgs[1].Content
+		repair[0].Content += "\n\n" + prompt.DeliberateAuthorToolsNote
 		if err := fits(phaseReviewRepair, rv, repair, nil, out, attBytes); err != nil {
 			return budgetRecord{}, err
 		}
@@ -890,4 +905,104 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		return budgetRecord{}, err
 	}
 	return budgetRecord{Projected: total, WorstCaseProjected: total, Limit: limit, Phases: phases}, nil
+}
+
+// standInAccount is the account every projected request that carries a
+// candidate holds (v5 addendum 1, section 6): the author's granted set from
+// the frozen roster and the effective settings, each tool on the longest line
+// it could take, under the header that makes the body longest, with the
+// widest counts and calls figures and limit not-reached. A preset that grants
+// the author nothing gives the empty account, which the request carries too.
+func (e *Engine) standInAccount(eff config.Effective) (*prompt.AuthorToolsAccount, error) {
+	granted, err := e.grantedToolsOf(eff.Preset.Tools)
+	if err != nil {
+		return nil, err
+	}
+	longestCode := ""
+	for _, c := range prompt.AccountReasonCodes {
+		if len(c) > len(longestCode) {
+			longestCode = c
+		}
+	}
+	// A provider name carries the tool's index in the author's mapping and
+	// up to 40 bytes of the tool's name. The mapping holds every MCP tool the
+	// author holds in any role: in a deliberate preset the integrator's
+	// reviewer tools too, so an index can pass the count of granted tools.
+	maxIndex := 0
+	if e.roster != nil {
+		author := eff.Preset.Author
+		if eff.Preset.Mode == config.ModeDeliberate {
+			author = eff.Preset.Integrator
+		}
+		maxIndex = max(0, len(mcpGrantsOf(e.roster, mcpRoleSets(eff.Preset, author)))-1)
+	}
+	// Each tool takes the placement that gives it the longest line, offered or
+	// under a code; the tools that gain most from being offered are offered
+	// first, and every count of offered tools and every split of the rest
+	// between withdrawn and withheld that changes a count's digits is tried,
+	// so the body is the longest any placement of the granted set could give.
+	// A line's length is what it adds to the empty body, whose counts are as
+	// wide as a list of one's.
+	bound := e.maxCallsPerTurn()
+	empty, err := prompt.RenderAuthorTools(prompt.AuthorToolsAccount{})
+	if err != nil {
+		return nil, err
+	}
+	type option struct {
+		offered, reasoned prompt.AccountTool
+		on, off           int
+	}
+	options := make([]option, 0, len(granted))
+	for _, g := range granted {
+		tool := accountToolOf(g)
+		reasoned := prompt.AccountTool{Name: tool.Name, Server: tool.Server, Tool: tool.Tool, Reason: longestCode}
+		if tool.Server != "" {
+			tool.ProviderName = "mcp_" + strconv.Itoa(maxIndex) + "_" + strings.Repeat("a", min(40, len(tool.Tool)))
+		}
+		on, err := prompt.RenderAuthorTools(prompt.AuthorToolsAccount{Offered: []prompt.AccountTool{tool}})
+		if err != nil {
+			return nil, err
+		}
+		off, err := prompt.RenderAuthorTools(prompt.AuthorToolsAccount{Withdrawn: []prompt.AccountTool{reasoned}})
+		if err != nil {
+			return nil, err
+		}
+		options = append(options, option{offered: tool, reasoned: reasoned, on: len(on) - len(empty), off: len(off) - len(empty)})
+	}
+	slices.SortStableFunc(options, func(a, b option) int { return (b.on - b.off) - (a.on - a.off) })
+	digits := func(n int) int { return len(strconv.Itoa(n)) }
+	lines := 0
+	for _, o := range options {
+		lines += o.off
+	}
+	bestK, bestW, bestLen := 0, 0, -1
+	for k := 0; k <= len(options); k++ {
+		if k > 0 {
+			lines += options[k-1].on - options[k-1].off
+		}
+		rest := len(options) - k
+		widths := []int{0, rest}
+		for p := 1; p <= rest; p *= 10 {
+			widths = append(widths, p, rest-p)
+		}
+		// Ties keep the first, so the stand-in is the same on every run.
+		slices.Sort(widths)
+		for _, w := range widths {
+			if n := lines + digits(k) + digits(w) + digits(rest-w); n > bestLen {
+				bestK, bestW, bestLen = k, w, n
+			}
+		}
+	}
+	best := &prompt.AuthorToolsAccount{Calls: bound, Bound: bound}
+	for i, o := range options {
+		switch {
+		case i < bestK:
+			best.Offered = append(best.Offered, o.offered)
+		case i < bestK+bestW:
+			best.Withdrawn = append(best.Withdrawn, o.reasoned)
+		default:
+			best.Withheld = append(best.Withheld, o.reasoned)
+		}
+	}
+	return best, nil
 }
