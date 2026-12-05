@@ -87,6 +87,7 @@ func (u *undoList) dropSince(seq int) {
 func (a *App) discardUndo() {
 	a.undo = undoList{}
 	a.endWalk()
+	a.search = nil
 }
 
 // beginKeyUndo is called as a key starts: the run the last key made is now

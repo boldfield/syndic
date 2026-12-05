@@ -190,6 +190,7 @@ func cmdConversations(a *App, _ []string) tea.Cmd {
 		a.refusal = "engine: not connected"
 		return nil
 	}
+	a.cancelSearch()
 	a.convEpoch++
 	a.conv = &convChooser{sel: -1, epoch: a.convEpoch}
 	gen, epoch, cl, ctx := a.gen, a.convEpoch, a.cl, a.ctx
