@@ -232,6 +232,9 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if err != nil {
 			return err
 		}
+		if err := e.writeAuthorFigures(tx, t); err != nil {
+			return err
+		}
 		if isDeliberate {
 			if err := e.bindDeliberation(tx, t, attemptID, candidateID, round+1, disposition, delibHash); err != nil {
 				return err
