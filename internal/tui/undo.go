@@ -80,9 +80,9 @@ func (a *App) recordStep(kind stepKind, edit func() tea.Cmd) tea.Cmd {
 		return cmd
 	}
 	a.undo.push(before)
-	if kind != stepOne {
-		a.undo.run = kind
-	}
+	// A step of its own ends any run, also where no key began it: the
+	// clipboard's text arrives between keys.
+	a.undo.run = kind
 	return cmd
 }
 

@@ -7,6 +7,9 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/boldfield/syndic/internal/client"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 var ctrlUnderscore = tea.KeyMsg{Type: tea.KeyCtrlUnderscore}
@@ -268,7 +271,7 @@ func TestUndoDiscardedByRefusedSubmissionAndReply(t *testing.T) {
 
 	b := undoApp(t)
 	typeRunes(b, "hello")
-	b.discardUndo()
+	press(b, tea.KeyMsg{Type: tea.KeyEnter}) // a refused attempt
 	typeRunes(b, " more")
 	b.onSubmit(submitMsg{turnID: "t1", sub: submission{input: "hello more"}})
 	typeRunes(b, "later")
@@ -287,8 +290,14 @@ func TestUndoDiscardedByConversationChange(t *testing.T) {
 			switch name {
 			case "new":
 				cmdNew(a, nil)
-			default:
-				a.openConversation("c1", nil)
+			case "switch":
+				a.onSwitch(switchMsg{gen: a.gen, conv: wire.ConversationReply{ID: "c1"}})
+			case "chooser":
+				a.conv = &convChooser{loaded: true}
+				press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+				if a.conv != nil {
+					t.Fatal("the chooser stayed open")
+				}
 			}
 			undo(a)
 			wantInput(t, a, "hello ")
@@ -336,16 +345,21 @@ func TestUndoApplyFormKeepsSteps(t *testing.T) {
 }
 
 func TestUndoPlainReasonPrompt(t *testing.T) {
-	a := undoApp(t)
+	a := offlineApp(t)
 	a.terminalCapabilities.Color = false
+	a.cl = &client.Client{}
+	addTurn(a, "t1", 1, "incomplete", "q", "")
 	typeRunes(a, "earlier")
-	openReasonForm(a, []string{"x"}, &overridePrompt{turn: "t1"})
-	if a.reasonForm != nil {
+	press(a, altEnter)
+	typeRunes(a, "/override")
+	a.clearInput()
+	typeRunes(a, "/override")
+	press(a, tea.KeyMsg{Type: tea.KeyEnter})
+	if a.confirm == nil || a.reasonForm != nil {
 		t.Fatal("expected the plain prompt")
 	}
 	undo(a)
-	wantInput(t, a, "earlier") // nothing to undo: the text is not reachable, and is not changed
-	a.clearInput()
+	wantInput(t, a, "") // the text before the prompt is out of reach
 	typeRunes(a, "reason")
 	undo(a)
 	wantInput(t, a, "")
@@ -357,10 +371,166 @@ func TestUndoPlainReasonPrompt(t *testing.T) {
 	wantInput(t, a, "reason")
 	a.cancelConfirm("")
 	undo(a)
-	wantInput(t, a, "")
-	openReasonForm(a, []string{"x"}, &overridePrompt{turn: "t1"})
+	wantInput(t, a, "") // the answer is out of reach
+}
+
+func TestUndoPlainReasonPromptKeepsNothingFromMainInput(t *testing.T) {
+	a := offlineApp(t)
+	a.terminalCapabilities.Color = false
+	a.cl = &client.Client{}
+	addTurn(a, "t1", 1, "incomplete", "q", "")
+	typeRunes(a, "/override")
+	press(a, tea.KeyMsg{Type: tea.KeyEnter})
+	typeRunes(a, "why")
+	a.cancelConfirm("")
+	typeRunes(a, "later")
 	undo(a)
 	wantInput(t, a, "")
+}
+
+func TestUndoClipboardDeliveryIsAStepOfItsOwn(t *testing.T) {
+	a := undoApp(t)
+	typeRunes(a, "x")
+	a.disarmOnInputChange(func() tea.Cmd { a.input.InsertString("CLIP"); return nil })
+	typeRunes(a, "y")
+	undo(a)
+	wantInput(t, a, "xCLIP")
+	undo(a)
+	wantInput(t, a, "x")
+	undo(a)
+	wantInput(t, a, "")
+
+	b := undoApp(t)
+	typeRunes(b, "x")
+	b.disarmOnInputChange(func() tea.Cmd { return nil })
+	if n := len(b.undo.steps); n != 1 {
+		t.Fatalf("a delivery that changed nothing left %d steps, want 1", n)
+	}
+	typeRunes(b, "y")
+	undo(b)
+	wantInput(t, b, "") // a delivery that changed nothing does not end the run
+}
+
+func TestUndoUnmarkedMultiRuneMessageJoinsTheRun(t *testing.T) {
+	a := undoApp(t)
+	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("bcd")})
+	press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	undo(a)
+	wantInput(t, a, "")
+}
+
+func TestUndoCommandCompletion(t *testing.T) {
+	a := undoApp(t)
+	typeRunes(a, "/re")
+	if !a.commandListOpen() {
+		t.Fatal("command list not open")
+	}
+	tapKey(a, keyOf(tea.KeyTab))
+	if a.input.Value() == "/re" {
+		t.Fatal("tab did not complete")
+	}
+	undo(a)
+	wantInput(t, a, "/re")
+	undo(a)
+	wantInput(t, a, "")
+}
+
+func TestUndoFileCompletionRemovesTokenAndAttachment(t *testing.T) {
+	a := undoApp(t)
+	typeRunes(a, "review @ma")
+	answer(a, "ma", entries("main.go"), false, nil)
+	tapKey(a, keyOf(tea.KeyTab))
+	wantInput(t, a, "review @main.go")
+	if v := a.View(); !strings.Contains(v, "attached: main.go") {
+		t.Fatalf("attached line missing:\n%s", v)
+	}
+	undo(a)
+	wantInput(t, a, "review @ma")
+	if len(a.attached.tokens) != 0 || len(a.attached.paths()) != 0 {
+		t.Fatalf("attachment survived: %v", a.attached.tokens)
+	}
+	if v := a.View(); strings.Contains(v, "attached:") {
+		t.Fatalf("attached line survived:\n%s", v)
+	}
+	if got := a.attached.paths(); len(got) != 0 { // what enter submits
+		t.Fatalf("submitted attachments %v", got)
+	}
+}
+
+func TestUndoTwoTokensForOnePath(t *testing.T) {
+	a := undoApp(t)
+	typeRunes(a, "a ")
+	a.insertAttachment("main.go", 10)
+	typeRunes(a, " b ")
+	a.insertAttachment("main.go", 10)
+	before := a.input.Value()
+	if len(a.attached.tokens) != 2 {
+		t.Fatalf("tokens = %d", len(a.attached.tokens))
+	}
+	press(a, tea.KeyMsg{Type: tea.KeyBackspace})
+	if len(a.attached.tokens) != 1 || len(a.attached.paths()) != 1 {
+		t.Fatalf("after delete: %d tokens, %v", len(a.attached.tokens), a.attached.paths())
+	}
+	undo(a)
+	wantInput(t, a, before)
+	if len(a.attached.tokens) != 2 || len(a.attached.paths()) != 1 {
+		t.Fatalf("after undo: %d tokens, %v", len(a.attached.tokens), a.attached.paths())
+	}
+	if v := a.View(); !strings.Contains(v, "attached: main.go") {
+		t.Fatalf("attached line missing:\n%s", v)
+	}
+	if got := a.attached.paths(); len(got) != 1 || got[0] != "main.go" { // what enter submits
+		t.Fatalf("submitted attachments %v", got)
+	}
+}
+
+func TestUndoRestoredInputIsShown(t *testing.T) {
+	a := undoApp(t)
+	a.Update(resizeMsg(80, 24))
+	typeRunes(a, "first ")
+	typeRunes(a, "second")
+	press(a, ctrl(tea.KeyCtrlU))
+	if got := strings.Join(inputRegion(t, a), "\n"); strings.Contains(got, "first") {
+		t.Fatalf("killed text still shown:\n%s", got)
+	}
+	undo(a)
+	if got := strings.Join(inputRegion(t, a), "\n"); !strings.Contains(got, "first second") {
+		t.Fatalf("restored input not shown:\n%s", got)
+	}
+}
+
+func TestUndoNothingWhileDrawerOrReasonFormHasTheKeyboard(t *testing.T) {
+	t.Run("drawer", func(t *testing.T) {
+		a := chatApp(t)
+		addTurn(a, "t1", 1, "complete", "q", "answer")
+		typeRunes(a, "text")
+		a.openDrawer(0)
+		if !a.reviewsDrawer.IsOpen() {
+			t.Fatal("drawer not open")
+		}
+		undo(a)
+		wantInput(t, a, "text")
+		if len(a.undo.steps) != 1 {
+			t.Fatalf("steps changed: %d", len(a.undo.steps))
+		}
+	})
+	t.Run("reason form", func(t *testing.T) {
+		a := offlineApp(t)
+		a.terminalCapabilities.Color = true
+		a.Update(resizeMsg(80, 24))
+		typeRunes(a, "text")
+		openReasonForm(a, []string{"panel"}, &overridePrompt{turn: "t1"})
+		if a.reasonForm == nil || a.reasonForm.huhForm == nil {
+			t.Fatal("no reason form")
+		}
+		before := a.reasonForm.reasonValue
+		undo(a)
+		wantInput(t, a, "text")
+		if a.reasonForm.reasonValue != before || len(a.undo.steps) != 1 {
+			t.Fatalf("form or steps changed: %q, %d", a.reasonForm.reasonValue, len(a.undo.steps))
+		}
+	})
 }
 
 func TestKeyHelpListsUndo(t *testing.T) {
