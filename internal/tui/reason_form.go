@@ -119,6 +119,7 @@ func openReasonForm(a *App, panelLines []string, confirm confirmPrompt) tea.Cmd 
 	a.refusal = ""
 	if a.plainMode() {
 		a.reasonForm = nil
+		a.discardUndo() // the answer line takes the input
 		a.setPrompt(reasonPrompt)
 		return nil
 	}

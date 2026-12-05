@@ -55,6 +55,7 @@ type App struct {
 	killBuf       string        // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
 	killRun       bool          // the last key was a kill, so the next kill joins killBuf
 	killPrev      bool          // killRun as the current key found it
+	undo          undoList      // the steps of undo for the main input
 	exitArmed     bool          // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
 	refusal       string        // the one-line message under the body: a refusal, or what a command did
 	panel         []string      // lines shown in place of the tab until dismissed: /help, /why, the release warning
@@ -799,7 +800,7 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 // own edit, as the text area's paste message cannot be built outside it.
 func (a *App) disarmOnInputChange(edit func() tea.Cmd) tea.Cmd {
 	before := a.input.Value()
-	cmd := edit()
+	cmd := a.recordStep(stepOne, edit)
 	if a.input.Value() != before {
 		a.exitArmed = false
 	}
@@ -815,6 +816,7 @@ func (a *App) chatKeptValidFor() bool {
 func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Only a kill sets killRun again, so any other key ends the run.
 	a.killPrev, a.killRun = a.killRun, false
+	a.beginKeyUndo()
 	if a.applyForm != nil {
 		// The form owns the keyboard: a, d, n and esc choose.
 		return a, a.applyFormKey(msg.String())
@@ -912,9 +914,11 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.Paste {
 		// A paste is text, whatever it contains: line breaks stay as typed.
-		return a, a.updateInputFn(func() tea.Cmd {
-			a.input.InsertString(normalizePaste(msg.Runes))
-			return nil
+		return a, a.recordStep(stepOne, func() tea.Cmd {
+			return a.updateInputFn(func() tea.Cmd {
+				a.input.InsertString(normalizePaste(msg.Runes))
+				return nil
+			})
 		})
 	}
 	if msg.String() == "?" && a.input.Value() == "" {
@@ -930,7 +934,7 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.moveCommandSel(1)
 			return a, nil
 		case "tab":
-			a.completeCommand()
+			a.recordStep(stepOne, func() tea.Cmd { a.completeCommand(); return nil })
 			return a, nil
 		case "esc":
 			a.closeCommandList()
@@ -946,7 +950,7 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.moveFileSel(1)
 			return a, nil
 		case "tab":
-			a.completeFile()
+			a.recordStep(stepOne, func() tea.Cmd { a.completeFile(); return nil })
 			return a, nil
 		case "esc":
 			a.closeFileList()
@@ -1075,7 +1079,7 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 		if k == "ctrl+d" {
 			return nil, false
 		}
-		a.clearInput()
+		a.recordStep(stepOne, func() tea.Cmd { a.clearInput(); return nil })
 		return nil, true
 	}
 	a.exitArmed = true
@@ -1088,14 +1092,29 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 func (a *App) updateInput(msg tea.Msg) tea.Cmd {
 	// What the input does with a message is its own: it draws no row of the chat.
 	a.chatInputOnly = !a.reviewsDrawer.IsOpen()
-	if k, ok := msg.(tea.KeyMsg); ok && !k.Paste {
-		if k.String() == "ctrl+y" {
-			return a.yank()
-		}
-		if forward, kill := killKeys[k.String()]; kill {
-			return a.kill(msg, forward)
-		}
+	k, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return a.passToInput(msg)
 	}
+	if k.Paste {
+		// A paste into a prompt's answer line: a step of its own.
+		return a.recordStep(stepOne, func() tea.Cmd { return a.passToInput(msg) })
+	}
+	switch k.String() {
+	case "ctrl+_":
+		a.undoKey()
+		return nil
+	case "ctrl+y":
+		return a.recordStep(stepOne, a.yank)
+	}
+	if forward, kill := killKeys[k.String()]; kill {
+		return a.recordStep(stepOne, func() tea.Cmd { return a.kill(msg, forward) })
+	}
+	return a.recordStep(stepKindOf(k), func() tea.Cmd { return a.passToInput(msg) })
+}
+
+// passToInput hands a message to the text area and keeps the tokens whole.
+func (a *App) passToInput(msg tea.Msg) tea.Cmd {
 	return a.updateInputFn(func() (cmd tea.Cmd) {
 		a.input, cmd = a.input.Update(msg)
 		return cmd
@@ -1237,6 +1256,7 @@ func (a *App) enter() tea.Cmd {
 	if strings.TrimSpace(line) == "" {
 		return nil
 	}
+	a.discardUndo() // a submission attempt, refused or not
 	a.refusal, a.panel, a.panelRow = "", nil, 0
 	if isCommand(line) {
 		a.clearInput()
@@ -1345,6 +1365,7 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 	a.state.TurnConversation = withTurnConversation(a.state.TurnConversation, msg.turnID, msg.conversationID)
 	a.convTurns++
 	a.clearInput()
+	a.discardUndo()
 	a.state.NextPreset = "" // /mode applies to one submit
 	if isTerminalState(a.state.TurnState[msg.turnID]) {
 		return nil
