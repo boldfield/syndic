@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -498,4 +500,290 @@ func TestKeyHelpListsCtrlR(t *testing.T) {
 		}
 	}
 	t.Fatal("keyHelp does not list Ctrl+R")
+}
+
+func TestSearchCombiningAccentDoesNotFindPrecomposed(t *testing.T) {
+	a := searchApp(t, "caf\u00e9 au lait")
+	tapKey(a, ctrlR)
+	typeKey(a, "e\u0301")
+	wantNotice(t, a, "(failing reverse-i-search)`e\u0301': ")
+	wantInput(t, a, "")
+}
+
+func TestSearchFailingLetterKeepsPreviewCursor(t *testing.T) {
+	a := searchApp(t, "ab xx ab")
+	tapKey(a, ctrlR)
+	typeKey(a, "ab")
+	wantCursor(t, a, 6)
+	typeKey(a, "z")
+	wantNotice(t, a, "(failing reverse-i-search)`abz': ")
+	wantInput(t, a, "ab xx ab")
+	wantCursor(t, a, 6)
+}
+
+func TestSearchSingleLetterGoesToOlderNotNewer(t *testing.T) {
+	a := searchApp(t, "xfoo old", "xbar mid", "xfoo new")
+	tapKey(a, ctrlR)
+	typeKey(a, "x")
+	wantInput(t, a, "xfoo new")
+	tapKey(a, ctrlR)
+	tapKey(a, ctrlR)
+	wantInput(t, a, "xfoo old")
+	// the preview is the oldest; "xb" is only in a newer entry, which is not
+	// searched, so the search fails and the preview stays
+	typeKey(a, "b")
+	wantInput(t, a, "xfoo old")
+	wantNotice(t, a, "(failing reverse-i-search)`xb': ")
+	tapKey(a, keyOf(tea.KeyBackspace))
+	// from "xfoo new" a single further letter finds the older entry only
+	b := searchApp(t, "fa old", "zz", "fb new")
+	tapKey(b, ctrlR)
+	typeKey(b, "f")
+	wantInput(t, b, "fb new")
+	typeKey(b, "a")
+	wantInput(t, b, "fa old")
+}
+
+func TestSearchAcceptedMultiRowPreviewWalksRowsThenOlder(t *testing.T) {
+	a := searchApp(t, "older", "first row\nsecond foo row")
+	tapKey(a, ctrlR)
+	typeKey(a, "foo")
+	tapKey(a, keyOf(tea.KeyEnter))
+	wantInput(t, a, "first row\nsecond foo row")
+	tapKey(a, ctrlP) // from the second row: to the first
+	wantInput(t, a, "first row\nsecond foo row")
+	tapKey(a, ctrlP)
+	wantInput(t, a, "older")
+}
+
+func TestSearchPreviewHoldingAtOpensNoList(t *testing.T) {
+	a := searchApp(t, "see @ma", "other")
+	tapKey(a, ctrlR)
+	typeKey(a, "@ma")
+	wantInput(t, a, "see @ma")
+	if a.fileListOpen() {
+		t.Fatal("file list open on a preview")
+	}
+	tapKey(a, keyOf(tea.KeyEnter))
+	if a.fileListOpen() {
+		t.Fatal("file list open after accepting")
+	}
+}
+
+func TestSearchCancelRestoresCommandSelectionAndWalk(t *testing.T) {
+	a := historyWithHelp(t)
+	typeRunes(a, "/r")
+	matches := commandListMatches("/r")
+	idx := slices.IndexFunc(matches, func(c commandEntry) bool { return c.name == "release" })
+	if idx < 1 {
+		t.Fatalf("/release is not a later entry of the /r list: %v", matches)
+	}
+	for range idx + 1 {
+		tapKey(a, keyOf(tea.KeyDown))
+	}
+	selected := func() string { return matches[a.commandListSel()].name }
+	if selected() != "release" {
+		t.Fatalf("selected %q before the search", selected())
+	}
+	tapKey(a, ctrlR)
+	typeKey(a, "p")
+	tapKey(a, keyOf(tea.KeyEsc))
+	wantInput(t, a, "/r")
+	if !a.commandListOpen() || selected() != "release" {
+		t.Fatalf("list open %v, selected %q", a.commandListOpen(), selected())
+	}
+	// the same after Ctrl+P and Ctrl+N back to the draft
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlN)
+	tapKey(a, ctrlR)
+	typeKey(a, "p")
+	tapKey(a, keyOf(tea.KeyEsc))
+	wantInput(t, a, "/r")
+	if !a.commandListOpen() || selected() != "release" {
+		t.Fatalf("after a walk: list open %v, selected %q", a.commandListOpen(), selected())
+	}
+}
+
+func TestSearchCancelledOnRecalledHelpLeavesWalk(t *testing.T) {
+	a := historyWithHelp(t)
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlP)
+	wantInput(t, a, "/help")
+	tapKey(a, ctrlR)
+	typeKey(a, "last")
+	tapKey(a, keyOf(tea.KeyEsc))
+	wantInput(t, a, "/help")
+	if a.commandListOpen() {
+		t.Fatal("list open on a recalled entry")
+	}
+	tapKey(a, ctrlP)
+	wantInput(t, a, "a prompt")
+	tapKey(a, ctrlN)
+	tapKey(a, ctrlN)
+	tapKey(a, ctrlN)
+	wantInput(t, a, "")
+}
+
+func TestSearchCancelRestoresFileSelection(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		a := offlineApp(t)
+		submitOffline(a, "older")
+		typeRunes(a, "see @ma")
+		answer(a, "ma", entries("main.go", "make.go", "map.go"), false, nil)
+		tapKey(a, keyOf(tea.KeyDown))
+		tapKey(a, keyOf(tea.KeyDown))
+		tapKey(a, keyOf(tea.KeyDown))
+		chosen := a.files.entries[a.fileListSel()].Path
+		if chosen == "main.go" {
+			t.Fatal("the first entry is selected; the test needs another")
+		}
+		tapKey(a, ctrlR)
+		typeKey(a, "old")
+		if a.fileListOpen() {
+			t.Fatal("file list open on a preview")
+		}
+		tapKey(a, keyOf(tea.KeyEsc))
+		wantInput(t, a, "see @ma")
+		fresh := entries("map.go", "make.go", "main.go")
+		want := chosen
+		if gone {
+			fresh = entries("map.go", "main.go")
+			want = "map.go"
+			if chosen == "map.go" {
+				fresh = entries("main.go", "make.go")
+				want = "main.go"
+			}
+		}
+		answer(a, "ma", fresh, false, nil)
+		if !a.fileListOpen() || a.files.entries[a.fileListSel()].Path != want {
+			t.Fatalf("gone=%v: selected %d of %v, want %s", gone, a.fileListSel(), a.files.entries, want)
+		}
+	}
+}
+
+func TestSearchDraftFileIsListedAfterEscAndSubmitted(t *testing.T) {
+	for name, k := range map[string]tea.KeyMsg{"esc": keyOf(tea.KeyEsc), "ctrl+g": ctrl(tea.KeyCtrlG), "ctrl+c": ctrl(tea.KeyCtrlC)} {
+		t.Run(name, func(t *testing.T) {
+			a := searchApp(t, "older")
+			typeKey(a, "dr ")
+			a.insertAttachment("main.go", 10)
+			tapKey(a, ctrlR)
+			typeKey(a, "old")
+			if len(a.attached.tokens) != 0 {
+				t.Fatal("attached while a preview is shown")
+			}
+			tapKey(a, k)
+			if len(a.attached.tokens) != 1 || !strings.Contains(ansi.Strip(a.View()), "main.go") {
+				t.Fatalf("file not listed after %s:\n%s", name, a.View())
+			}
+			if got := a.attached.paths(); !slices.Equal(got, []string{"main.go"}) {
+				t.Fatalf("a submit would send %v", got)
+			}
+		})
+	}
+}
+
+func TestSearchRefusedUnderEveryOtherOwner(t *testing.T) {
+	owners := map[string]func(t *testing.T, a *App){
+		"reason prompt": func(t *testing.T, a *App) {
+			runCmd(t, a, openReasonForm(a, []string{"release?"}, &overridePrompt{turn: "t1"}))
+		},
+		"chooser":    func(t *testing.T, a *App) { a.conv = &convChooser{sel: -1} },
+		"apply form": func(t *testing.T, a *App) { a.applyForm = &applyForm{turn: "t1", changeSet: "cs1"} },
+	}
+	for name, open := range owners {
+		t.Run(name, func(t *testing.T) {
+			a := chatApp(t)
+			a.history.add("entry")
+			open(t, a)
+			a.Update(ctrlR)
+			if a.search != nil {
+				t.Fatalf("search started under the %s", name)
+			}
+		})
+	}
+	t.Run("colour apply form", func(t *testing.T) {
+		a := colourApplyRig(t, &applyEngine{})
+		a.history.add("entry")
+		a.Update(ctrlR)
+		if a.search != nil {
+			t.Fatal("search started under the Huh form")
+		}
+	})
+	t.Run("confirmation", func(t *testing.T) {
+		a := chatApp(t)
+		a.history.add("entry")
+		a.confirm = &overridePrompt{turn: "t1"}
+		a.Update(ctrlR)
+		if a.search != nil {
+			t.Fatal("search started under a confirmation")
+		}
+	})
+}
+
+func TestSearchCancelledWhenApplyPromptArrives(t *testing.T) {
+	a, _ := applyRig(t, &applyEngine{})
+	a.history.add("entry")
+	typeRunes(a, "dr")
+	a.Update(ctrlR)
+	typeKey(a, "ent")
+	runCmd(t, a, a.openApplyForm())
+	if a.applyForm == nil {
+		t.Fatalf("no apply prompt; refusal %q", a.refusal)
+	}
+	if a.search != nil {
+		t.Fatal("search still active")
+	}
+	wantInput(t, a, "dr")
+}
+
+func TestSearchCancelledWhenConfirmationArrives(t *testing.T) {
+	a := chatApp(t)
+	a.history.add("entry")
+	typeRunes(a, "dr")
+	a.Update(ctrlR)
+	typeKey(a, "ent")
+	runCmd(t, a, openReasonForm(a, []string{"override turn t1?"}, &overridePrompt{turn: "t1"}))
+	if a.confirm == nil {
+		t.Fatal("no confirmation")
+	}
+	if a.search != nil {
+		t.Fatal("search still active")
+	}
+	wantInput(t, a, "dr")
+}
+
+func TestSearchPanelFromACommandReplyKeepsSearch(t *testing.T) {
+	a := searchApp(t, "entry")
+	tapKey(a, ctrlR)
+	typeKey(a, "ent")
+	a.Update(whyMsg{gen: a.gen, id: "t9", turn: &wire.TurnReply{State: "open"}})
+	if len(a.panel) == 0 {
+		t.Fatal("no panel opened")
+	}
+	if a.search == nil {
+		t.Fatal("search ended")
+	}
+	wantInput(t, a, "entry")
+}
+
+func TestSearchDrawerClickCancelsAndDrawerHasKeyboard(t *testing.T) {
+	a := mouseApp(t)
+	a.history.add("question t1")
+	typeRunes(a, "dr")
+	a.Update(ctrlR)
+	typeKey(a, "question")
+	x, y := where(t, a, "3 reviews")
+	click(a, x+2, y)
+	if a.search != nil {
+		t.Fatal("search still active")
+	}
+	if !a.reviewsDrawer.IsOpen() {
+		t.Fatal("drawer not open")
+	}
+	wantInput(t, a, "dr")
+	a.Update(ctrlR)
+	if a.search != nil {
+		t.Fatal("search started under the drawer")
+	}
 }

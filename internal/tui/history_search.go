@@ -231,7 +231,9 @@ func (a *App) acceptSearchOnPaste(pre inputState) {
 	s := a.search
 	a.search = nil
 	if s.pos < 0 {
-		// The draft was the preview: nothing is accepted.
+		// The draft was the preview: nothing is accepted. Only the recalled mark is
+		// restored, not the rest of the list snapshot: the text is edited by the
+		// paste anyway, so the dismissed flags and selection could not be seen.
 		a.recalled = s.lists.recalled
 		return
 	}
