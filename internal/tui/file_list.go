@@ -46,8 +46,10 @@ type fileListState struct {
 	wantPath, wantQuery string
 }
 
-// fileListMsg carries the engine's answer for one query.
+// fileListMsg carries the engine's answer for one query, with the generation
+// of the request it answers.
 type fileListMsg struct {
+	gen       int64
 	query     string
 	entries   []wire.FileEntry
 	truncated bool
@@ -229,7 +231,7 @@ func (a *App) syncFileList() tea.Cmd {
 			return nil
 		}
 		entries, truncated, err := fetchFiles(ctx, cl, workspace, query)
-		return fileListMsg{query: query, entries: entries, truncated: truncated, err: err}
+		return fileListMsg{gen: gen, query: query, entries: entries, truncated: truncated, err: err}
 	}
 }
 
@@ -251,10 +253,10 @@ func fetchFiles(ctx context.Context, cl *client.Client, workspace, query string)
 	return cl.AllFiles(ctx, workspace, query)
 }
 
-// onFileList stores the answer for the query last asked for; an answer for
-// any other query is late and dropped.
+// onFileList stores the answer to the request last made; an answer to an
+// earlier request, even one for the same query, is late and dropped.
 func (a *App) onFileList(msg fileListMsg) {
-	if msg.query != a.files.requested {
+	if msg.gen != a.files.gen.Load() || msg.query != a.files.requested {
 		return
 	}
 	a.files.queryFor, a.files.have = msg.query, true

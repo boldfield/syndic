@@ -147,6 +147,36 @@ func TestReturnToDraftKeepsFileSelection(t *testing.T) {
 	}
 }
 
+// An answer asked for before a walk, for the same query as the draft, arrives
+// after the walk has returned to the draft: it is dropped, and the fresh answer
+// keeps the selected file.
+func TestReturnToDraftDropsAnInFlightAnswerForTheSameQuery(t *testing.T) {
+	a := offlineApp(t)
+	submitOffline(a, "older")
+	typeRunes(a, "see @ma")
+	answer(a, "ma", entries("main.go", "make.go", "map.go"), false, nil)
+	tapKey(a, keyOf(tea.KeyDown))
+	tapKey(a, keyOf(tea.KeyDown))
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlN)
+	stale := ask(a, "ma") // the refetch after the first return, still on its way
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlN)
+	wantInput(t, a, "see @ma")
+	fresh := ask(a, "ma")
+	a.Update(fileListMsg{gen: stale, query: "ma", entries: entries("main.go", "make.go", "map.go")})
+	if a.files.have {
+		t.Fatal("an answer from before the walk was stored")
+	}
+	a.Update(fileListMsg{gen: fresh, query: "ma", entries: entries("make.go", "main.go", "map.go")})
+	if !a.fileListOpen() || a.files.entries[a.fileListSel()].Path != "map.go" {
+		t.Fatalf("selected %d of %v, want map.go", a.fileListSel(), a.files.entries)
+	}
+	if !strings.Contains(a.View(), "› "+padRight(formatAttachmentSize(300), 9)+"map.go") {
+		t.Fatalf("map.go is not shown selected:\n%s", a.View())
+	}
+}
+
 func TestCtrlCThenUndoOpensListsAgain(t *testing.T) {
 	a := historyWithHelp(t)
 	tapKey(a, ctrlP)

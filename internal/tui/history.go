@@ -84,6 +84,9 @@ func (a *App) snapshotLists() listSnapshot {
 	}
 	if a.fileListOpen() && len(a.files.entries) > 0 {
 		s.filePath = a.files.entries[a.fileListSel()].Path
+	} else if w, ok := a.fileWordAtCursor(); ok && a.files.wantPath != "" && w.query == a.files.wantQuery {
+		// the list is waiting for the answer that selects this file again
+		s.filePath = a.files.wantPath
 	}
 	return s
 }
@@ -107,6 +110,7 @@ func (a *App) restoreLists(s listSnapshot) {
 		a.list.sel, a.list.selFor = sel, text
 	}
 	a.files.requested, a.files.have = "", false
+	a.files.gen.Add(1) // an answer already on its way was worked out before the walk
 	a.files.wantPath, a.files.wantQuery = "", ""
 	if w, ok := a.fileWordAtCursor(); ok && s.filePath != "" {
 		a.files.wantPath, a.files.wantQuery = s.filePath, w.query
