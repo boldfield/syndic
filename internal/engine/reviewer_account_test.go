@@ -2,15 +2,18 @@ package engine_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
@@ -394,5 +397,178 @@ func TestReviewerAccountDelimiterRedrawnForToolName(t *testing.T) {
 	m := accountBlockPattern.FindStringSubmatch(requestText(req))
 	if m == nil || m[1] == delim || m[1] != m[3] {
 		t.Fatalf("the block's delimiter %v is the colliding one or unpaired", m)
+	}
+}
+
+// A tool-step continuation of a re-review, in v5's review and in v8's, holds
+// the block once, the same one as the re-review it continues, and v8's
+// paragraph exactly when the turn is deliberate.
+func TestReviewerAccountInReReviewToolStep(t *testing.T) {
+	rounds := 2
+	preset := "readreview"
+	h := enginetest.New(t, twoReviewerToolRoster(), map[string][]fake.Step{
+		"author": {
+			toolStepWith(readCall("c1")), enginetest.Reply(authorText),
+			toolStepWith(call("c2", tools.NameListDir, `{"path":"."}`)), enginetest.Reply(revisedText),
+		},
+		"r1": {blockStep("b1"), lookupStep(readCall("l1")), v2Verdict("1", "approve", "", "b1 withdrawn")},
+		"r2": {blockStep("b2"), v2Verdict("1", "approve", "", "b2 withdrawn")},
+	}, append(refereeOpts(), enginetest.WithToolCalls("r1", transport.TriYes), enginetest.WithToolCalls("r2", transport.TriYes))...)
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "question", Preset: &preset, Workspace: workspaceDir(t), MaxRounds: &rounds})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	r1 := requestsOf(h, "r1")
+	if len(r1) != 3 {
+		t.Fatalf("r1 %d requests, want 3", len(r1))
+	}
+	first := wantAccount(t, "r1 review", r1[0], false)
+	re := wantAccount(t, "r1 re-review", r1[1], false)
+	step := wantAccount(t, "r1 re-review continuation", r1[2], false)
+	if re != step || re == first {
+		t.Errorf("re-review %q, continuation %q, first review %q", re, step, first)
+	}
+}
+
+func TestReviewerAccountInDeliberateReReviewToolStep(t *testing.T) {
+	h := enginetest.New(t, deliberateToolRoster("5"), map[string][]fake.Step{
+		"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(deliberateEnvelope), toolStepWith(call("c2", tools.NameListDir, `{"path":"."}`)), enginetest.Reply(revisedEnvelope)},
+		"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), blockStep("b1"), lookupStep(readCall("l1")), v2Verdict("1", "approve", "", "b1 withdrawn")},
+	}, refereeOpts()...)
+	turnID := submitDeliberateTools(t, h, workspaceDir(t))
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	rev := requestsOf(h, "reviewer")
+	if len(rev) != 5 {
+		t.Fatalf("%d reviewer requests, want 5", len(rev))
+	}
+	final := wantAccount(t, "final review", rev[2], true)
+	re := wantAccount(t, "re-review", rev[3], true)
+	step := wantAccount(t, "re-review continuation", rev[4], true)
+	if re != step || re == final {
+		t.Errorf("re-review %q, continuation %q, final review %q", re, step, final)
+	}
+}
+
+// A candidate with no account row gets no block and no paragraph: the row is
+// removed while the author answers, and the reviewer's request is what it was
+// before the addendum.
+func TestReviewerAccountAbsentWithoutARow(t *testing.T) {
+	var h *enginetest.Harness
+	author := enginetest.ReplyFunc(func(transport.CompleteRequest) string {
+		for _, q := range []string{`DROP TRIGGER author_tool_accounts_delete_prevented`, `DELETE FROM author_tool_accounts`} {
+			if _, err := h.DB.Conn().Exec(q); err != nil {
+				t.Error(err)
+			}
+		}
+		return authorText
+	})
+	h = enginetest.New(t, reviewRoster("author", "reviewer"), map[string][]fake.Step{"author": {author}, "reviewer": {approveStep()}})
+	turnID := submitReview(t, h, "s1")
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) != 1 {
+		t.Fatalf("%d reviewer requests, want 1", len(reqs))
+	}
+	wantNoAccount(t, "reviewer request", reqs[0])
+}
+
+var providerNameInBlock = regexp.MustCompile(`docs/alpha as (\S+)`)
+
+// For a direct MCP tool the author called, the provider name in the block is
+// the name on that call's evidence; the candidate hash is that of the identity
+// built without the account; and the journaled request of the reviewer's first
+// dispatch holds the block.
+func TestReviewerAccountProviderNameHashAndJournaledRequest(t *testing.T) {
+	var first transport.CompleteRequest
+	var once sync.Once
+	reviewer := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		once.Do(func() { first = req })
+		return fake.VerdictApprove(req.Envelope.CandidateHash, req.Envelope.AttemptID)
+	})
+	c := mcpCallHarness{
+		reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+			return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: "the docs say alpha"}}
+		},
+		scripts: map[string][]fake.Step{
+			"author":   {toolStepWith(call("c0", "mcp_0_alpha", `{"q":"a"}`)), allowReply(), enginetest.Reply(authorText)},
+			"reviewer": {reviewer},
+		},
+	}
+	h, _ := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+
+	body := wantAccount(t, "reviewer request", first, false)
+	m := providerNameInBlock.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("the block does not list docs/alpha with its provider name:\n%s", body)
+	}
+	calls, err := h.Store.ToolCallsByTurn(reply.TurnID, "author")
+	if err != nil || len(calls) != 1 || calls[0].Result == nil {
+		t.Fatalf("calls = %+v, %v", calls, err)
+	}
+	if calls[0].Name != m[1] {
+		t.Errorf("the block names the tool %q, the call's evidence %q", m[1], calls[0].Name)
+	}
+	if text := first.Messages[len(first.Messages)-1].Content; !strings.Contains(text, calls[0].Name) {
+		t.Errorf("the evidence in the request does not name %q:\n%s", calls[0].Name, text)
+	}
+
+	// The hash is that of the identity built from the turn without the account.
+	cs, err := h.Store.ChangeSetForTurn(reply.TurnID)
+	if err != nil && !errors.Is(err, journal.ErrNoChangeSet) {
+		t.Fatal(err)
+	}
+	turn, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := h.Store.ListAttempts(reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finalAttempt string
+	for _, a := range attempts {
+		if a.Participant == "author" {
+			finalAttempt = a.ID
+		}
+	}
+	id := candidate.Identity{
+		ManifestHash:    *h.Engine.Hello().ManifestHash,
+		TurnID:          reply.TurnID,
+		AuthorAttemptID: finalAttempt,
+		Content:         []byte(authorText),
+		Evidence:        []candidate.EvidencePair{{CallID: calls[0].ID, ResultSHA256: calls[0].Result.ResultSHA256}},
+		ChangesHash:     cs.ChangesHash,
+	}
+	if turn.ContextHash != nil {
+		id.ContextHash = *turn.ContextHash
+	}
+	want, err := candidate.Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := frozenHash(t, h, reply.TurnID); got != want || first.Envelope.CandidateHash != want {
+		t.Errorf("candidate hash %q (request %q), without the account %q", got, first.Envelope.CandidateHash, want)
+	}
+
+	// The journaled request is the first dispatch's user message, block included.
+	var journaled string
+	for _, ev := range h.Events() {
+		if p, ok := ev.Payload.(*wire.EvMessageAppended); ok && ev.TurnID == reply.TurnID && p.Phase == "review" && p.Sender == "engine" {
+			data, _, _, err := h.Store.ContentRange("msg:"+p.MsgID, 0, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			journaled = string(data)
+			break
+		}
+	}
+	if journaled != first.Messages[len(first.Messages)-1].Content || !strings.Contains(journaled, " BEGIN AUTHOR TOOLS =====") {
+		t.Errorf("the journaled request is not the first dispatch's user message with the block:\n%s", journaled)
 	}
 }
