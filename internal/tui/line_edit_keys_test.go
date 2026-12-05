@@ -56,23 +56,12 @@ func TestSection31RowKeysMoveByWrappedRows(t *testing.T) {
 	typeRunes(a, "second")
 	press(a, ctrl(tea.KeyCtrlP))
 	typeRunes(a, "|")
-	if got := a.input.Value(); got != "first|\nsecond" && got != "first\nsecon|d" && got != "fir|st\nsecond" {
-		// The column carried up from the end of "second" is clamped to "first".
-		t.Fatalf("after Ctrl+P the input is %q, want the cursor on the first row", got)
+	if got := a.input.Value(); got != "first|\nsecond" {
+		t.Fatalf("after Ctrl+P the input is %q, want %q", got, "first|\nsecond")
 	}
 	press(a, ctrl(tea.KeyCtrlN))
 	typeRunes(a, "#")
-	got := a.input.Value()
-	if i := indexRune(got, '#'); i < len("first|\n") {
-		t.Fatalf("after Ctrl+N the input is %q, want the cursor on the second row", got)
+	if got := a.input.Value(); got != "first|\nsecond#" {
+		t.Fatalf("after Ctrl+N the input is %q, want %q", got, "first|\nsecond#")
 	}
-}
-
-func indexRune(s string, r rune) int {
-	for i, c := range s {
-		if c == r {
-			return i
-		}
-	}
-	return -1
 }

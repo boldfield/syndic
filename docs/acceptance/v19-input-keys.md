@@ -15,12 +15,14 @@ fake adapter or a fake engine; none contacts a real endpoint or needs a credenti
 The tests IK-08 added are `TestEveryKillKeyFollowedByCtrlYRestoresTheRemovedText`,
 `TestAltDeleteKillsAsAltDDoes`, `TestTwoKillsInARowAccumulateInTheRightOrder`,
 `TestCursorMovementBetweenTwoKillsMakesTheSecondReplaceTheFirst`,
-`TestKillBufferSurvivesASubmit` and `TestHelpAndReadmeStateTheSameKeyRules`, all in
+`TestKillBufferSurvivesASubmit`, `TestHelpAndReadmeStateTheSameKeyRules`,
+`TestSection31LineEditingKeysDoWhatTheyDid` and `TestSection31RowKeysMoveByWrappedRows`, all in
 `internal/tui`, and the ledger test itself. No behaviour changed in IK-08.
 
 Lines not covered, and lines that fail: none. Every line has at least one test named below.
 Line 21 ("every other key in the table of section 3.1 does what it did") is held by the
-existing tests of those keys, not by one test for each; line 82 holds on the changes tab by
+two Section31 tests above, which drive each of those keys, and by the existing tests of the
+kill and yank keys; line 82 holds on the changes tab by
 the tests named in its row, which assert the keys of v6 addendum 3 section 2 and nothing
 contrary.
 
