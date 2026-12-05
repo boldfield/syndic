@@ -82,12 +82,13 @@ func (w *Writer) Write(f Frame) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if _, err := w.w.Write(data); err != nil {
-		return err
-	}
-
+	// Observe before the write so a reader of the frame sees it counted.
 	if w.observer != nil {
 		w.observer(len(data))
+	}
+
+	if _, err := w.w.Write(data); err != nil {
+		return err
 	}
 
 	return nil
