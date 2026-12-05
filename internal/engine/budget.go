@@ -973,7 +973,13 @@ func (e *Engine) standInAccount(eff config.Effective) (*prompt.AuthorToolsAccoun
 			splits[p] = true
 			splits[rest-p] = true
 		}
+		// Ties keep the first, so the stand-in is the same on every run.
+		widths := make([]int, 0, len(splits))
 		for w := range splits {
+			widths = append(widths, w)
+		}
+		slices.Sort(widths)
+		for _, w := range widths {
 			a := prompt.AuthorToolsAccount{Calls: bound, Bound: bound}
 			for i, o := range options {
 				switch {
