@@ -201,23 +201,24 @@ func TestReturnToDraftSelectsFirstCommandWhenNoneWasSelected(t *testing.T) {
 
 func TestListsVisibleOnlyWhereTheyShouldBe(t *testing.T) {
 	a := historyWithHelp(t)
-	first := commandListMatches("/he")[0].usage
+	matches := commandListMatches("/he")
+	// The drawn row, marker and padding included, which the status line's
+	// permanent "/help" hint cannot match.
+	row := padRight(matches[0].usage, helpColumn) + matches[0].desc
 	typeRunes(a, "/he")
-	if !strings.Contains(a.View(), first) {
-		t.Fatalf("typed /he: view lacks %q", first)
+	if v := a.View(); !strings.Contains(v, "  "+row) || strings.Contains(v, "› ") {
+		t.Fatalf("typed /he: want the unselected row %q and no marker:\n%s", row, v)
 	}
 	tapKey(a, ctrlP)
 	tapKey(a, ctrlP)
 	wantInput(t, a, "/help")
-	for _, c := range commandListMatches("/he") {
-		if c.desc != "" && strings.Contains(a.View(), c.desc) {
-			t.Fatalf("recalled /help: view shows the list row for %q", c.name)
-		}
+	if v := a.View(); strings.Contains(v, "› ") || strings.Contains(v, row) {
+		t.Fatalf("recalled /help: view shows a list row:\n%s", v)
 	}
 	tapKey(a, ctrlN)
 	tapKey(a, ctrlN)
 	wantInput(t, a, "/he")
-	if !strings.Contains(a.View(), first) {
-		t.Fatalf("back at the draft: view lacks %q", first)
+	if !strings.Contains(a.View(), "› "+row) {
+		t.Fatalf("back at the draft: view lacks the selected row %q", "› "+row)
 	}
 }
