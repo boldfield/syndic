@@ -170,6 +170,7 @@ func (t *openTurn) reviewInput(attemptID, delimiter string) prompt.ReviewInput {
 		AuthorEvidence: t.pkt.evidence,
 		Attachments:    t.attachments,
 		Effects:        t.promptEffects(),
+		Account:        t.account,
 	}
 }
 
@@ -191,6 +192,7 @@ func (t *openTurn) reviewerRevisionInput(attemptID, delimiter string, blocks []j
 		AuthorEvidence: t.pkt.evidence,
 		Attachments:    t.attachments,
 		Effects:        t.promptEffects(),
+		Account:        t.account,
 	}
 }
 
