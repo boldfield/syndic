@@ -2,6 +2,7 @@ package acceptance
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +12,9 @@ import (
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/sandbox"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -95,17 +99,10 @@ func TestV18_JournalWrittenBeforeTheDeltaReplaysAndItsTurnReads(t *testing.T) {
 	c := s.Dial(t)
 	turnID, _ := s.tlRun(t, c, "s1", tlWorkspace(t))
 
-	conn := s.DB.Conn()
-	for _, stmt := range []string{
-		`DROP TRIGGER tool_results_update_prevented`,
-		`DROP TRIGGER events_update_prevented`,
+	rewriteJournal(t, s, []string{"tool_results_update_prevented", "events_update_prevented"},
 		`UPDATE tool_results SET entered = NULL, result_limit = NULL, limit_source = NULL`,
 		`UPDATE events SET data = json_remove(data, '$.entered', '$.result_limit', '$.limit_source') WHERE event_type = 'tool_result'`,
-	} {
-		if _, err := conn.Exec(stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
-		}
-	}
+	)
 
 	late := s.Dial(t)
 	if _, err := late.Subscribe(s.ctx(), 0); err != nil {
@@ -138,6 +135,134 @@ func TestV18_JournalWrittenBeforeTheDeltaReplaysAndItsTurnReads(t *testing.T) {
 	calls, err := s.Store.ToolCallsByTurn(turnID, "author")
 	if err != nil || len(calls) != 1 || calls[0].Result == nil || calls[0].Result.Entered != nil || calls[0].Result.ResultLimit != nil || calls[0].Result.LimitSource != nil {
 		t.Errorf("the old row reads back as %+v, %v", calls, err)
+	}
+}
+
+// rewriteJournal rewrites the suite's journal as the previous release wrote
+// it: the append-only triggers are dropped, which no engine does, and stmts
+// run. The connection is pinned and told to wait for the lock, so the
+// engine's own writes at the end of a turn cannot make a statement fail.
+func rewriteJournal(t *testing.T, s *suite, triggers []string, stmts ...string) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := s.DB.Conn().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	all := []string{`PRAGMA busy_timeout = 30000`}
+	for _, trigger := range triggers {
+		all = append(all, `DROP TRIGGER `+trigger)
+	}
+	all = append(all, stmts...)
+	for _, stmt := range all {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+}
+
+// bashTurn runs a turn in which the author calls bash once under a fake
+// sandbox backend, the referee allowing it, and returns the turn's id.
+func bashTurn(t *testing.T) (*suite, string) {
+	t.Helper()
+	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
+	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("out\n")}}})
+	shell := filepath.Join(t.TempDir(), "bash")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	roster := strings.Replace(tlRoster(0, 3, 3, `"read", "exec"`, ""), `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
+referee_model = "refmodel"`, 1)
+	s := newSuite(t, roster, map[string][]fake.Step{
+		"author": tlAcks(
+			tlStep(tlNote, tlCall("b1", tools.NameBash, `{"command":"echo out"}`)),
+			enginetest.Reply("allow the command reads files"),
+			enginetest.Reply(tlAnswer),
+		),
+		"reviewer": tlAcks(tlApprove()),
+	},
+		enginetest.WithToolCalls("author", transport.TriYes),
+		enginetest.WithModelToolCalls("local", "refmodel", transport.TriYes),
+		enginetest.WithExec(engine.ExecOptions{
+			Backend:  sandbox.NewFake(sandbox.Caps(sandbox.F, sandbox.N1, sandbox.N2, sandbox.P, sandbox.D), scripts...),
+			Shells:   []string{shell},
+			SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+			TempDir:  t.TempDir(),
+		}))
+	c := s.Dial(t)
+	turnID, turn := s.tlRun(t, c, "s1", tlWorkspace(t))
+	wantTurn(t, turn, engine.StateApproved, "all_approved")
+	return s, turnID
+}
+
+// A client that does not know max_output_bytes_effective attaches and follows
+// a turn with a bash command: it reads the exec_call event by the members it
+// knew, and the turn reply names no new member.
+func TestV18_ClientWithoutTheBashMemberFollowsABashTurn(t *testing.T) {
+	t.Parallel()
+	s, turnID := bashTurn(t)
+	type oldExecCall struct {
+		CallID string `json:"call_id"`
+	}
+	seen := 0
+	for _, ev := range s.Events() {
+		if ev.Kind != wire.EventKindExecCall {
+			continue
+		}
+		seen++
+		var old oldExecCall
+		if err := json.Unmarshal(ev.Body, &old); err != nil || old.CallID == "" {
+			t.Errorf("exec_call event %d, as a client without the member reads it: %+v, %v", ev.Seq, old, err)
+		}
+		if !bytes.Contains(ev.Body, []byte(`"max_output_bytes_effective"`)) {
+			t.Errorf("exec_call event %d lacks the member: %s", ev.Seq, ev.Body)
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("%d exec_call events, want 1", seen)
+	}
+	raw, err := json.Marshal(s.Turn(t, s.Dial(t), turnID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(`"max_output_bytes_effective"`)) {
+		t.Errorf("the turn reply names the member: %s", raw)
+	}
+}
+
+// A journal written before the delta with a bash command in it replays with no
+// max_output_bytes_effective on the command, and its turn displays.
+func TestV18_JournalWithABashCommandWrittenBeforeTheDeltaReplaysAndItsTurnReads(t *testing.T) {
+	t.Parallel()
+	s, turnID := bashTurn(t)
+	rewriteJournal(t, s, []string{"exec_calls_update_prevented", "events_update_prevented"},
+		`UPDATE exec_calls SET max_output_bytes_effective = NULL`,
+		`UPDATE events SET data = json_remove(data, '$.max_output_bytes_effective') WHERE event_type = 'exec_call'`,
+	)
+	late := s.Dial(t)
+	if _, err := late.Subscribe(s.ctx(), 0); err != nil {
+		t.Fatal(err)
+	}
+	for seen := 0; seen < 1; {
+		frame, err := late.NextEvent(s.ctx())
+		if err != nil {
+			t.Fatalf("replaying the journal: %v", err)
+		}
+		if frame.Kind != wire.EventKindExecCall {
+			continue
+		}
+		seen++
+		if bytes.Contains(frame.Body, []byte(`"max_output_bytes_effective"`)) {
+			t.Errorf("a replayed exec_call of the old journal carries the member: %s", frame.Body)
+		}
+	}
+	if reply := s.Turn(t, late, turnID); reply.State != engine.StateApproved {
+		t.Errorf("the old journal's turn reads %q, want approved", reply.State)
+	}
+	calls, err := s.Store.ExecCallsByTurn(turnID)
+	if err != nil || len(calls) != 1 || calls[0].MaxOutputBytesEffective != nil {
+		t.Errorf("the old command row reads back as %+v, %v", calls, err)
 	}
 }
 
