@@ -1,0 +1,17 @@
+===== 0123456789abcdef0123456789abcdef BEGIN AUTHOR TOOLS =====
+syndic-author-tools/v1
+offered 4
+docs/Alpha.v2 as mcp_0_Alpha_v2
+docs/search as mcp_1_search
+read_file
+web_fetch
+withdrawn 1
+bash containment_unverified
+withheld 3
+web_search no_search_provider
+wiki-1/get pin_mismatch
+write_file no_workspace
+calls 3/8
+limit not-reached
+===== 0123456789abcdef0123456789abcdef END AUTHOR TOOLS =====
+

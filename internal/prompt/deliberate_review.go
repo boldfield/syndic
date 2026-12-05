@@ -69,6 +69,9 @@ func DeliberateReview(in ReviewInput, proposals, critiques []string, disposition
 		return nil, err
 	}
 	msgs[1].Content = paragraphs(append([]string{msgs[1].Content}, extra...)...)
+	if in.Account != nil {
+		msgs[0].Content = paragraphs(msgs[0].Content, DeliberateAuthorToolsNote)
+	}
 	return msgs, nil
 }
 
@@ -115,5 +118,8 @@ func DeliberateReReview(in ReviewerRevisionInput, proposals, critiques []string,
 		return nil, err
 	}
 	msgs[1].Content = paragraphs(append([]string{msgs[1].Content}, extra...)...)
+	if in.Account != nil {
+		msgs[0].Content = paragraphs(msgs[0].Content, DeliberateAuthorToolsNote)
+	}
 	return msgs, nil
 }

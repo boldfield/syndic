@@ -109,6 +109,9 @@ type ReviewInput struct {
 	// Effects are the turn's staged effects, in call order; each is given in
 	// full after the candidate and adds no block when there are none.
 	Effects []Effect
+	// Account is the completed account of the author's tools for the candidate;
+	// nil adds no block and no paragraphs.
+	Account *AuthorToolsAccount
 }
 
 // reviewerPacketNote is appended to a reviewer system message when a change
@@ -219,6 +222,13 @@ func Reviewer(in ReviewInput) ([]transport.Message, error) {
 %s%s
 %s
 %s`, delimBeginReq, in.Request, delimEndReq, attBlock, historyBlock, delimBeginCand, in.Candidate, delimEndCand)
+	accountBlock, accountNote, err := authorToolsBlock(in.Delimiter, in.Account)
+	if err != nil {
+		return nil, err
+	}
+	if accountBlock != "" {
+		userContent += "\n\n" + strings.TrimSuffix(accountBlock, "\n\n")
+	}
 	if packet != "" {
 		userContent += "\n\n" + strings.TrimSuffix(packet, "\n\n")
 	}
@@ -229,6 +239,9 @@ func Reviewer(in ReviewInput) ([]transport.Message, error) {
 	if effects != "" {
 		userContent += "\n\n" + strings.TrimSuffix(effects, "\n\n")
 		systemContent += "\n\n" + effectsNote
+	}
+	if accountNote != "" {
+		systemContent += "\n\n" + accountNote
 	}
 
 	return []transport.Message{
@@ -260,6 +273,9 @@ func Repair(original ReviewInput, originalOutput string, repairAttemptID string)
 	}
 	if len(original.Effects) > 0 {
 		systemContent += "\n\n" + reviewerEffectsNote
+	}
+	if original.Account != nil {
+		systemContent += "\n\n" + authorToolsNote
 	}
 
 	repairInstruction := fmt.Sprintf("Your reply above did not contain a valid VERDICT v1 block, so it could not be counted. Send the same review again in the required format shown in the system message. Do not change your judgment: the same verdict, and for a block the same evidence and remedy. Changing it here is a protocol violation. Your earlier reply is kept in the transcript. The attempt ID to copy is now: %s.", repairAttemptID)
@@ -580,6 +596,8 @@ type ReviewerRevisionInput struct {
 	Attachments []Attachment
 	// Effects are as in ReviewInput.
 	Effects []Effect
+	// Account is as in ReviewInput.
+	Account *AuthorToolsAccount
 }
 
 // reviewerRevisionSystem builds the system message for a reviewer revision prompt.
@@ -660,6 +678,12 @@ func ReviewerRevision(in ReviewerRevisionInput) ([]transport.Message, error) {
 	userContent.WriteString(in.Candidate + "\n")
 	userContent.WriteString(delimEndCand + "\n\n")
 
+	accountBlock, accountNote, err := authorToolsBlock(in.Delimiter, in.Account)
+	if err != nil {
+		return nil, err
+	}
+	userContent.WriteString(accountBlock)
+
 	packet, note, err := packetBlocks(in.Delimiter, in.Diffs, in.AuthorEvidence)
 	if err != nil {
 		return nil, err
@@ -700,6 +724,9 @@ func ReviewerRevision(in ReviewerRevisionInput) ([]transport.Message, error) {
 	if effectsNote != "" {
 		systemContent += "\n\n" + effectsNote
 	}
+	if accountNote != "" {
+		systemContent += "\n\n" + accountNote
+	}
 
 	return []transport.Message{
 		{
@@ -734,6 +761,9 @@ func RepairRevision(original ReviewerRevisionInput, originalOutput string, repai
 	}
 	if len(original.Effects) > 0 {
 		system += "\n\n" + reviewerEffectsNote
+	}
+	if original.Account != nil {
+		system += "\n\n" + authorToolsNote
 	}
 	return []transport.Message{
 		{Role: "system", Content: system},
