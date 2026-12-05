@@ -237,10 +237,29 @@ func TestUndoLargePasteBounds(t *testing.T) {
 	})
 }
 
+// submittedBy presses Enter on the main input and returns the requests the
+// submission sends to a fake engine.
+func submittedBy(t *testing.T, a *App) []wire.SubmitRequest {
+	t.Helper()
+	var reqs []wire.SubmitRequest
+	a.onSubmitRequest = func(r wire.SubmitRequest) { reqs = append(reqs, r) }
+	a.cl = dialApplyEngine(t, &applyEngine{})
+	cmd := press(a, tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("Enter sent nothing; refusal %q", a.refusal)
+	}
+	cmd()
+	return reqs
+}
+
 func TestUndoCtrlCClear(t *testing.T) {
 	a := undoApp(t)
-	typeRunes(a, "draft")
-	a.attached.tokens = nil
+	typeRunes(a, "see ")
+	a.insertAttachment("main.go", 10)
+	typeRunes(a, " draft")
+	press(a, tea.KeyMsg{Type: tea.KeyLeft})
+	press(a, tea.KeyMsg{Type: tea.KeyLeft})
+	text, col := a.input.Value(), a.input.LineInfo().ColumnOffset
 	press(a, ctrl(tea.KeyCtrlC))
 	wantInput(t, a, "")
 	press(a, ctrl(tea.KeyCtrlC))
@@ -251,12 +270,18 @@ func TestUndoCtrlCClear(t *testing.T) {
 	undo(a)
 	wantInput(t, a, "")
 	undo(a)
-	wantInput(t, a, "draft")
+	wantInput(t, a, text)
+	if got := a.input.LineInfo().ColumnOffset; got != col {
+		t.Fatalf("cursor column = %d, want %d", got, col)
+	}
+	if len(a.attached.tokens) != 1 || len(a.attached.paths()) != 1 {
+		t.Fatalf("attachments not restored: %v", a.attached.tokens)
+	}
 	if a.killBuf != "" {
 		t.Fatalf("cleared text went to the kill buffer: %q", a.killBuf)
 	}
 	press(a, ctrl(tea.KeyCtrlY))
-	wantInput(t, a, "draft")
+	wantInput(t, a, text)
 }
 
 func TestUndoDiscardedByRefusedSubmissionAndReply(t *testing.T) {
@@ -293,10 +318,15 @@ func TestUndoDiscardedByConversationChange(t *testing.T) {
 			case "switch":
 				a.onSwitch(switchMsg{gen: a.gen, conv: wire.ConversationReply{ID: "c1"}})
 			case "chooser":
-				a.conv = &convChooser{loaded: true}
-				press(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
-				if a.conv != nil {
-					t.Fatal("the chooser stayed open")
+				a.cl = &client.Client{}
+				a.conv = &convChooser{loaded: true, items: []wire.ConversationSummary{{ID: "c1"}}, sel: 0}
+				cmd := press(a, tea.KeyMsg{Type: tea.KeyEnter})
+				if a.conv != nil || cmd == nil {
+					t.Fatal("the selection did not close the chooser and start the switch")
+				}
+				a.onSwitch(switchMsg{gen: a.gen, conv: wire.ConversationReply{ID: "c1"}})
+				if a.conversationID != "c1" {
+					t.Fatalf("conversation = %q, want c1", a.conversationID)
 				}
 			}
 			undo(a)
@@ -453,8 +483,9 @@ func TestUndoFileCompletionRemovesTokenAndAttachment(t *testing.T) {
 	if v := a.View(); strings.Contains(v, "attached:") {
 		t.Fatalf("attached line survived:\n%s", v)
 	}
-	if got := a.attached.paths(); len(got) != 0 { // what enter submits
-		t.Fatalf("submitted attachments %v", got)
+	typeRunes(a, " now")
+	if got := submittedBy(t, a); len(got) != 1 || len(got[0].Attachments) != 0 {
+		t.Fatalf("submitted requests %+v, want one with no attachments", got)
 	}
 }
 
@@ -480,8 +511,8 @@ func TestUndoTwoTokensForOnePath(t *testing.T) {
 	if v := a.View(); !strings.Contains(v, "attached: main.go") {
 		t.Fatalf("attached line missing:\n%s", v)
 	}
-	if got := a.attached.paths(); len(got) != 1 || got[0] != "main.go" { // what enter submits
-		t.Fatalf("submitted attachments %v", got)
+	if got := submittedBy(t, a); len(got) != 1 || len(got[0].Attachments) != 1 || got[0].Attachments[0] != "main.go" {
+		t.Fatalf("submitted requests %+v, want one with main.go once", got)
 	}
 }
 
