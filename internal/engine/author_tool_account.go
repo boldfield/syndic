@@ -125,6 +125,29 @@ func (e *Engine) writeAuthorAccount(tx *journal.Tx, t *openTurn, round int, offe
 	})
 }
 
+// writeAuthorFigures completes the account of the round the author's request
+// produced with the author's counter and its bound, in the transaction that
+// freezes the candidate or accepts a solo answer (v5 addendum 1, section 2,
+// "The figures"). The bound is the value the counter is tested against. A
+// turn with no account row for the round writes no figures. e.mu is held.
+func (e *Engine) writeAuthorFigures(tx *journal.Tx, t *openTurn) error {
+	round := t.accountRound()
+	_, ok, err := tx.AuthorToolAccount(t.id, round)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	calls := t.toolCallsUsed
+	bound := e.maxCallsPerTurn()
+	limit := journal.AuthorToolsLimitNotReached
+	if calls == bound {
+		limit = journal.AuthorToolsLimitReached
+	}
+	return tx.WriteAuthorToolFigures(t.id, round, journal.AuthorToolFigures{Calls: calls, Bound: bound, Limit: limit})
+}
+
 // withdrawFromAccount moves each tool of the round's account that the engine's
 // rules no longer offer to withdrawn, with its reason. As built that is bash
 // alone; an MCP tool never moves.
