@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -504,5 +505,125 @@ func TestKeyHelpListsHistoryKeys(t *testing.T) {
 	}
 	if !p || !n {
 		t.Fatal("keyHelp does not list Ctrl+P and Ctrl+N")
+	}
+}
+
+func TestHistoryEngineRefusedSubmissionIsKept(t *testing.T) {
+	a := undoApp(t)
+	a.cl = dialApplyEngine(t, &applyEngine{})
+	typeRunes(a, "refuse me")
+	cmd := enterKey(a)
+	if cmd == nil {
+		t.Fatalf("Enter sent nothing; refusal %q", a.refusal)
+	}
+	cmd()
+	a.Update(submitMsg{sub: submission{input: "refuse me"}, err: errors.New("engine refused")})
+	wantHistory(t, a, "refuse me")
+}
+
+func TestHistoryTrailingWhiteSpaceMakesTwoEntries(t *testing.T) {
+	a := offlineApp(t)
+	typeRunes(a, "hello")
+	enterKey(a)
+	a.clearInput()
+	typeRunes(a, "hello ")
+	enterKey(a)
+	wantHistory(t, a, "hello", "hello ")
+}
+
+func TestHistoryApplyFormEnterAddsNoneAndUndoStillWorks(t *testing.T) {
+	a := colourApplyRig(t, &applyEngine{})
+	before := slices.Clone(a.history.entries)
+	a.undo.push(a.saveInput())
+	a.setInputText("keep", 4)
+	selectChoice(t, a, applyChoiceDiscard)
+	wantHistory(t, a, before...)
+	wantInput(t, a, "keep")
+	undo(a)
+	wantInput(t, a, "")
+}
+
+func TestHistoryDraftEditedWalkAndBack(t *testing.T) {
+	a := historyApp(t, "one")
+	typeRunes(a, "abc")
+	older(a)
+	newer(a)
+	typeRunes(a, "d")
+	older(a)
+	newer(a)
+	wantInput(t, a, "abcd")
+	if got := inputOffset(a.input); got != 4 {
+		t.Fatalf("cursor = %d, want 4", got)
+	}
+
+	b := undoApp(t)
+	b.history.add("one")
+	b.history.add("review @main.go")
+	typeRunes(b, "review @ma")
+	answer(b, "ma", entries("main.go"), false, nil)
+	tapKey(b, keyOf(tea.KeyTab))
+	typeRunes(b, "d")
+	older(b)
+	newer(b)
+	wantInput(t, b, "review @main.god")
+	if v := b.View(); !strings.Contains(v, "attached: main.go") {
+		t.Fatalf("the draft lost its file:\n%s", v)
+	}
+}
+
+func TestHistoryTwoEntriesOlderRecalledEditedUndone(t *testing.T) {
+	a := historyApp(t, "e1", "e2")
+	older(a)
+	older(a)
+	wantInput(t, a, "e1")
+	typeRunes(a, "X")
+	undo(a)
+	wantInput(t, a, "e1")
+	if a.walk != nil {
+		t.Fatal("undo left the walk")
+	}
+	newer(a)
+	wantInput(t, a, "e1")
+	older(a)
+	wantInput(t, a, "e2")
+	newer(a)
+	wantInput(t, a, "e1")
+	if a.walk != nil {
+		t.Fatal("the walk did not end at the draft")
+	}
+}
+
+func TestHistoryThreeWrappedRows(t *testing.T) {
+	long := strings.Repeat("word ", 40)
+	a := historyApp(t, "old")
+	a.input.SetValue(long)
+	a.input.CursorEnd()
+	if got := a.input.LineInfo().RowOffset; got != 2 {
+		t.Skipf("the text wrapped onto %d rows, want 3", got+1)
+	}
+	older(a)
+	wantInput(t, a, long)
+	if got := a.input.LineInfo().RowOffset; got != 1 {
+		t.Fatalf("row = %d, want 1", got)
+	}
+	older(a)
+	wantInput(t, a, long)
+	if got := a.input.LineInfo().RowOffset; got != 0 {
+		t.Fatalf("row = %d, want 0", got)
+	}
+	older(a)
+	wantInput(t, a, "old")
+}
+
+func TestHistoryWalkIsRendered(t *testing.T) {
+	a := historyApp(t, "first entry text", "second entry text")
+	typeRunes(a, "my draft")
+	older(a)
+	if v := a.View(); !strings.Contains(v, "second entry text") {
+		t.Fatalf("the recalled entry is not drawn:\n%s", v)
+	}
+	newer(a)
+	if v := a.View(); !strings.Contains(v, "my draft") {
+		t.Fatalf("the draft is not drawn:\n%s", v)
 	}
 }
