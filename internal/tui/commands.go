@@ -103,6 +103,7 @@ var keyHelp = []string{
 	"Alt+Enter                 insert a newline; a multi-line paste is kept as typed",
 	"Ctrl+K, Ctrl+U, Ctrl+W    cut to line end, line start, word back",
 	"Ctrl+Y                    paste what was cut; cuts in a row add up",
+	"Ctrl+_                    undo the last change to the input",
 	"Ctrl+C                    clear the input; on an empty one, twice to detach",
 	"Ctrl+D                    on an empty one, press twice to detach, as /quit",
 	"Esc                       close this panel, a list or the drawer",
@@ -419,6 +420,7 @@ func (a *App) cancelConfirm(why string) {
 	a.panel = nil
 	a.setPrompt(defaultPrompt)
 	a.clearInput()
+	a.discardUndo()
 	a.refusal = why
 	a.nextQuestion()
 }
@@ -435,6 +437,7 @@ func (a *App) confirmEnter() tea.Cmd {
 		if reason == "" {
 			a.refusal = "reason required"
 			a.clearInput()
+			a.discardUndo()
 			return nil
 		}
 	}
