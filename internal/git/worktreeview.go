@@ -77,6 +77,10 @@ const (
 type ViewChange struct {
 	Path string
 	Kind ViewChangeKind
+	// Ignored is set on an added path of the required set that the walk did not reach, because
+	// git's ignore rules exclude it or a directory above it. git_diff reports it as it must;
+	// git_status does not list it.
+	Ignored bool
 }
 
 // IgnoreRecord is one file of ignore rules that a call read, for the result to say where the
@@ -171,6 +175,8 @@ type viewDiff struct {
 	required map[string]struct{}
 	changes  []ViewChange
 	records  []IgnoreRecord
+	// reached is the required files the walk found that the ignore rules do not exclude.
+	reached map[string]struct{}
 }
 
 // DiffView compares commit opts.From with the caller's view of the work tree (v14 section 3,
@@ -197,6 +203,7 @@ func (r *Runner) DiffView(ctx context.Context, repo *Repository, view WorkTreeVi
 		bounds:   viewBounds{maxEntries: opts.MaxEntries, maxBytes: opts.MaxBytes, seen: map[string]struct{}{}},
 		tree:     map[string]treeFile{},
 		required: map[string]struct{}{},
+		reached:  map[string]struct{}{},
 	}
 	path := "."
 	if opts.Path != "" {
@@ -219,6 +226,13 @@ func (r *Runner) DiffView(ctx context.Context, repo *Repository, view WorkTreeVi
 	}
 	if err := d.discover(ctx); err != nil {
 		return ViewDiffResult{}, err
+	}
+	for i, c := range d.changes {
+		if _, req := d.required[c.Path]; req && c.Kind == ViewAdded {
+			if _, ok := d.reached[c.Path]; !ok {
+				d.changes[i].Ignored = true
+			}
+		}
 	}
 	sort.Slice(d.changes, func(i, j int) bool { return d.changes[i].Path < d.changes[j].Path })
 	return ViewDiffResult{Changes: d.changes, Entries: d.bounds.entries, Bytes: d.bounds.bytes, IgnoreSources: d.records}, nil
@@ -737,6 +751,7 @@ func (w *walk) rootKind(ctx context.Context) (ViewKind, int64, error) {
 // file settles a file the walk found.
 func (w *walk) file(ctx context.Context, path string, size int64) error {
 	if _, ok := w.required[path]; ok {
+		w.reached[path] = struct{}{}
 		return nil
 	}
 	if err := w.bounds.entry(path); err != nil {
@@ -800,14 +815,17 @@ func (w *walk) dir(ctx context.Context, dir string) error {
 			return err
 		}
 		isDir := e.Kind == ViewDir
-		if !isDir {
-			if _, ok := w.required[p]; ok {
-				continue
-			}
-		}
-		if ignored, err := ig.Ignored(ctx, w.topPath(p), isDir); err != nil {
+		ignored, err := ig.Ignored(ctx, w.topPath(p), isDir)
+		if err != nil {
 			return err
-		} else if ignored {
+		}
+		if _, ok := w.required[p]; ok && !isDir {
+			if !ignored {
+				w.reached[p] = struct{}{}
+			}
+			continue
+		}
+		if ignored {
 			continue
 		}
 		if isDir {

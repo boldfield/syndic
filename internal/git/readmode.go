@@ -49,8 +49,10 @@ type readShape struct {
 	// value.
 	options map[string]func(string) bool
 	// revisions is the most revisions the form gives. Each is one object id or one full ref name,
-	// never a range.
+	// never a range, unless ranges is set.
 	revisions int
+	// ranges lets the one revision be two ids or full ref names joined by ".." or "...".
+	ranges bool
 	// operands tests the operands; nil allows none.
 	operands func([]string) bool
 	// beforeCapture marks the form that finds the repository, which runs before there is a
@@ -153,6 +155,16 @@ var readShapes = []readShape{
 		revisions: 1,
 		operands:  func(o []string) bool { return len(o) <= 1 },
 	},
+	{
+		name: "the upstream of a branch", command: "for-each-ref",
+		options:  map[string]func(string) bool{"--format": exactly(upstreamFormat)},
+		operands: func(o []string) bool { return len(o) == 1 && isRefName(o[0]) },
+	},
+	{
+		name: "the commits a branch is ahead of and behind its upstream", command: "rev-list",
+		flags: []string{"--left-right", "--count"}, required: []string{"--left-right", "--count"},
+		revisions: 1, ranges: true,
+	},
 	{name: "the size of an object", command: "cat-file", flags: []string{"-s"}, required: []string{"-s"}, revisions: 1},
 	{name: "the content of an object", command: "cat-file", flags: []string{"-p"}, required: []string{"-p"}, revisions: 1},
 }
@@ -182,7 +194,7 @@ func (s readShape) matches(c Command) bool {
 		seen[o.Name] = true
 	}
 	for _, v := range c.Revisions {
-		if !isObjectID(v) && !isRefName(v) {
+		if !isObjectID(v) && !isRefName(v) && (!s.ranges || !validRevision(v)) {
 			return false
 		}
 	}
