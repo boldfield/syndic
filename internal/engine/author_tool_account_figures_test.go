@@ -47,7 +47,7 @@ func TestAuthorFiguresSoloLimitReached(t *testing.T) {
 }
 
 // The counter at each round's freeze: round 0 made one call, and round 1 is
-// read at its own freeze, with no call of its own.
+// read at its own freeze, cumulative with the calls it made itself.
 func TestAuthorFiguresAcrossRounds(t *testing.T) {
 	roster := strings.Replace(toolRoster("5"), "max_rounds = 0", "max_rounds = 2", 1)
 	scripts := map[string][]fake.Step{

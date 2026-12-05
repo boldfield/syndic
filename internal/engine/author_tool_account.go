@@ -139,12 +139,13 @@ func (e *Engine) writeAuthorFigures(tx *journal.Tx, t *openTurn) error {
 	if !ok {
 		return nil
 	}
+	calls := t.toolCallsUsed
 	bound := e.maxCallsPerTurn()
 	limit := journal.AuthorToolsLimitNotReached
-	if t.toolCallsUsed == bound {
+	if calls == bound {
 		limit = journal.AuthorToolsLimitReached
 	}
-	return tx.WriteAuthorToolFigures(t.id, round, journal.AuthorToolFigures{Calls: t.toolCallsUsed, Bound: bound, Limit: limit})
+	return tx.WriteAuthorToolFigures(t.id, round, journal.AuthorToolFigures{Calls: calls, Bound: bound, Limit: limit})
 }
 
 // withdrawFromAccount moves each tool of the round's account that the engine's
