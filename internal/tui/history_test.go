@@ -627,3 +627,26 @@ func TestHistoryWalkIsRendered(t *testing.T) {
 		t.Fatalf("the draft is not drawn:\n%s", v)
 	}
 }
+
+func TestHistoryCtrlCOnARecalledEntryThenOlderShowsTheNewest(t *testing.T) {
+	a := historyApp(t, "first", "second")
+	older(a)
+	older(a)
+	wantInput(t, a, "first")
+	press(a, ctrl(tea.KeyCtrlC))
+	wantInput(t, a, "")
+	older(a)
+	wantInput(t, a, "second")
+}
+
+func TestHistoryUndoOfARecallThenOlderShowsTheNewest(t *testing.T) {
+	a := historyApp(t, "first", "second")
+	typeRunes(a, "draft")
+	older(a)
+	older(a)
+	wantInput(t, a, "first")
+	undo(a)
+	wantInput(t, a, "draft")
+	older(a)
+	wantInput(t, a, "second")
+}
