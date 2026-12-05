@@ -25,33 +25,64 @@ const (
 // undoList is the steps of undo, oldest first. Each keeps the input as it was
 // before the change, and total is the sum of their sizes.
 type undoList struct {
-	steps []inputState
+	steps []undoStep
 	total int
+	// next is the seq the next step pushed gets, so a walk can find the steps
+	// made since it began whatever the bounds have discarded.
+	next int
 	// run is the kind of run the last key continued or began (stepOne when it
 	// made none), and prev the same as the current key found it, so a run
 	// reaches only the key straight after it.
 	run, prev stepKind
+	// recalling is true while a run of recalls from the history is under way:
+	// a further recall begins no step. Keys that change neither the text nor
+	// the attachments leave it; any other step ends it.
+	recalling bool
+}
+
+// undoStep is one step: the input from before the change, numbered in the
+// order the steps were made.
+type undoStep struct {
+	saved inputState
+	seq   int
 }
 
 // push keeps s as a new step under the bounds. A step over the byte bound
 // empties the list and is not kept.
 func (u *undoList) push(s inputState) {
+	u.recalling = false
+	seq := u.next
+	u.next++
 	n := s.size()
 	if n > maxUndoBytes {
 		u.steps, u.total = nil, 0
 		return
 	}
-	u.steps = append(u.steps, s)
+	u.steps = append(u.steps, undoStep{saved: s, seq: seq})
 	u.total += n
 	for len(u.steps) > maxUndoSteps || u.total > maxUndoBytes {
-		u.total -= u.steps[0].size()
+		u.total -= u.steps[0].saved.size()
 		u.steps = u.steps[1:]
 	}
 }
 
-// discardUndo drops every step and any run in progress.
+// dropSince discards the steps numbered seq or later that are still kept, and
+// ends any run.
+func (u *undoList) dropSince(seq int) {
+	for n := len(u.steps); n > 0 && u.steps[n-1].seq >= seq; n-- {
+		u.total -= u.steps[n-1].saved.size()
+		u.steps = u.steps[:n-1]
+	}
+	u.run, u.recalling = stepOne, false
+}
+
+// discardUndo drops every step and any run in progress. Every place that does
+// so also ends a walk through the history: a submission attempt, a clear of
+// the input by the application, a change of conversation and a prompt taking
+// or giving back the input.
 func (a *App) discardUndo() {
 	a.undo = undoList{}
+	a.endWalk()
 }
 
 // beginKeyUndo is called as a key starts: the run the last key made is now
@@ -93,10 +124,12 @@ func (a *App) undoKey() {
 	if n == 0 {
 		return
 	}
-	s := a.undo.steps[n-1]
+	s := a.undo.steps[n-1].saved
 	a.undo.steps = a.undo.steps[:n-1]
 	a.undo.total -= s.size()
+	a.undo.recalling = false
 	a.restoreInput(s)
+	a.endWalk() // any undo that restores an input ends a walk
 }
 
 // stepKindOf is the kind of change a key that is not a paste makes.

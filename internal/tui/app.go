@@ -56,6 +56,8 @@ type App struct {
 	killRun       bool          // the last key was a kill, so the next kill joins killBuf
 	killPrev      bool          // killRun as the current key found it
 	undo          undoList      // the steps of undo for the main input
+	history       inputHistory  // the texts submitted from the main input in this process; never written to disk
+	walk          *historyWalk  // the walk through the history under way, or nil
 	exitArmed     bool          // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
 	refusal       string        // the one-line message under the body: a refusal, or what a command did
 	panel         []string      // lines shown in place of the tab until dismissed: /help, /why, the release warning
@@ -1080,6 +1082,7 @@ func (a *App) detachKey(k string) (cmd tea.Cmd, ok bool) {
 			return nil, false
 		}
 		a.recordStep(stepOne, func() tea.Cmd { a.clearInput(); return nil })
+		a.endWalk()
 		return nil, true
 	}
 	a.exitArmed = true
@@ -1104,6 +1107,11 @@ func (a *App) updateInput(msg tea.Msg) tea.Cmd {
 	case "ctrl+_":
 		a.undoKey()
 		return nil
+	case "ctrl+p", "ctrl+n":
+		// A confirmation or reason prompt's answer line only moves by row.
+		if a.confirm == nil && a.historyKey(k.String()) {
+			return nil
+		}
 	case "ctrl+y":
 		return a.recordStep(stepOne, a.yank)
 	}
@@ -1256,7 +1264,10 @@ func (a *App) enter() tea.Cmd {
 	if strings.TrimSpace(line) == "" {
 		return nil
 	}
-	a.discardUndo() // a submission attempt, refused or not
+	// A submission attempt, refused or not: the text is kept before it is
+	// looked at in any other way, and the steps of undo and any walk end.
+	a.history.add(line)
+	a.discardUndo()
 	a.refusal, a.panel, a.panelRow = "", nil, 0
 	if isCommand(line) {
 		a.clearInput()
