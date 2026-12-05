@@ -133,7 +133,8 @@ func (a *App) undoKey() {
 	a.undo.total -= s.size()
 	a.undo.recalling, a.undo.recallFrom = false, nil
 	a.restoreInput(s)
-	a.endWalk() // any undo that restores an input ends a walk
+	a.recalled = nil // an input restored by undo is not a recalled entry
+	a.endWalk()      // any undo that restores an input ends a walk
 }
 
 // stepKindOf is the kind of change a key that is not a paste makes.

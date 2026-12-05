@@ -37,6 +37,78 @@ type historyWalk struct {
 	pos   int // index in the history's entries of the entry recalled last
 	draft inputState
 	since int // seq of the first step of undo the walk may have made
+	lists listSnapshot
+}
+
+// listSnapshot is the state of the command list and the file list when a walk
+// began, put back when it returns to its draft.
+type listSnapshot struct {
+	recalled      *inputState // the draft was a recalled entry not yet edited
+	cmdDismissed  bool
+	fileDismissed bool
+	cmdName       string // the command selected, "" for none
+	filePath      string // the file selected, "" for none
+}
+
+// onRecalled reports whether the input is a recalled entry not yet edited,
+// where no list opens.
+func (a *App) onRecalled() bool {
+	return a.recalled != nil && sameInput(*a.recalled, a.saveInput())
+}
+
+// endRecallIfEdited ends the lists-stay-closed state once the text or the
+// attachments differ from the recalled entry.
+func (a *App) endRecallIfEdited() {
+	if a.recalled != nil && !a.onRecalled() {
+		a.recalled = nil
+	}
+}
+
+// snapshotLists captures the lists' state for a walk beginning now.
+func (a *App) snapshotLists() listSnapshot {
+	text := a.input.Value()
+	s := listSnapshot{
+		cmdDismissed:  a.list.dismissed && a.list.dismissedFor == text,
+		fileDismissed: a.files.dismissed && a.files.dismissedFor == text,
+	}
+	if a.recalled != nil {
+		r := *a.recalled
+		s.recalled = &r
+	}
+	if matches := commandListMatches(text); a.commandListOpen() {
+		if sel := a.commandListSel(); sel >= 0 && sel < len(matches) {
+			s.cmdName = matches[sel].name
+		}
+	}
+	if a.fileListOpen() && len(a.files.entries) > 0 {
+		s.filePath = a.files.entries[a.fileListSel()].Path
+	}
+	return s
+}
+
+// restoreLists puts the lists back as snapshotted, for the draft now in the
+// input. The entries of a file list are asked for afresh.
+func (a *App) restoreLists(s listSnapshot) {
+	text := a.input.Value()
+	a.recalled = s.recalled
+	a.list.dismissed, a.list.dismissedFor = s.cmdDismissed, text
+	a.files.dismissed, a.files.dismissedFor = s.fileDismissed, text
+	a.list.sel, a.list.selFor = -1, ""
+	if s.cmdName != "" {
+		sel := 0
+		for i, e := range commandListMatches(text) {
+			if e.name == s.cmdName {
+				sel = i
+				break
+			}
+		}
+		a.list.sel, a.list.selFor = sel, text
+	}
+	a.files.requested, a.files.have = "", false
+	a.files.wantPath, a.files.wantQuery = "", ""
+	if w, ok := a.fileWordAtCursor(); ok && s.filePath != "" {
+		a.files.wantPath, a.files.wantQuery = s.filePath, w.query
+	}
 }
 
 // endWalk ends a walk under way and forgets its draft.
@@ -78,7 +150,7 @@ func (a *App) historyKey(k string) (ok bool) {
 // of recalls is one step of undo, saving the input from before its first.
 func (a *App) recall(pos int) {
 	if a.walk == nil {
-		a.walk = &historyWalk{draft: a.saveInput(), since: a.undo.next}
+		a.walk = &historyWalk{draft: a.saveInput(), since: a.undo.next, lists: a.snapshotLists()}
 	}
 	a.walk.pos = pos
 	if !a.undo.recalling && a.undo.recallFrom == nil {
@@ -87,6 +159,8 @@ func (a *App) recall(pos int) {
 	}
 	text := a.history.entries[pos]
 	a.replaceInput(text, len([]rune(text)))
+	r := a.saveInput()
+	a.recalled = &r
 	// A recall that changes only the cursor makes no step, but the run keeps
 	// the input from before it, so the step a later recall makes restores it.
 	if from := a.undo.recallFrom; from != nil && !sameInput(*from, a.saveInput()) {
@@ -100,6 +174,7 @@ func (a *App) recall(pos int) {
 // it began are discarded.
 func (a *App) returnToDraft() {
 	a.restoreInput(a.walk.draft)
+	a.restoreLists(a.walk.lists)
 	a.undo.dropSince(a.walk.since)
 	a.endWalk()
 }

@@ -24,6 +24,7 @@ const engineMaxRounds = 5
 // belongs, and the status line still shows it.
 func (a *App) openConversation(id string, turnIDs []string) {
 	a.discardUndo()
+	a.recalled = nil
 	a.conversationID = id
 	a.convTurns = len(turnIDs)
 	a.openTurns = turnIDs

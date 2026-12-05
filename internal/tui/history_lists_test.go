@@ -1,0 +1,188 @@
+package tui
+
+import (
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func historyWithHelp(t *testing.T) *App {
+	t.Helper()
+	a := offlineApp(t)
+	submitOffline(a, "a prompt")
+	submitOffline(a, "/help")
+	submitOffline(a, "last prompt")
+	return a
+}
+
+func TestListsStayClosedOnRecalledEntriesUntilEdited(t *testing.T) {
+	a := historyWithHelp(t)
+	for range 3 {
+		tapKey(a, ctrlP)
+		if a.commandListOpen() {
+			t.Fatalf("command list open on recalled %q", a.input.Value())
+		}
+	}
+	tapKey(a, ctrlN)
+	wantInput(t, a, "/help")
+	tapKey(a, keyOf(tea.KeyBackspace))
+	wantInput(t, a, "/hel")
+	if !a.commandListOpen() {
+		t.Fatal("command list closed after the first edit")
+	}
+}
+
+func TestListsStayClosedOnNonEdits(t *testing.T) {
+	a := offlineApp(t)
+	submitOffline(a, "/help")
+	submitOffline(a, "see @ma")
+	tapKey(a, ctrlP)
+	tapKey(a, keyOf(tea.KeyLeft))
+	tapKey(a, keyOf(tea.KeyRight))
+	tapKey(a, keyOf(tea.KeyCtrlY))
+	tapKey(a, keyOf(tea.KeyCtrlD)) // at the end: removes nothing
+	tapKey(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("u"), Alt: true})
+	answer(a, "ma", entries("main.go"), false, nil)
+	wantInput(t, a, "see @ma")
+	if a.fileListOpen() || a.commandListOpen() {
+		t.Fatal("a list opened without an edit")
+	}
+	tapKey(a, keyOf(tea.KeyBackspace))
+	tapKey(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	answer(a, "ma", entries("main.go"), false, nil)
+	if !a.fileListOpen() {
+		t.Fatal("file list closed after an edit")
+	}
+	// A command line: the cursor moving opens nothing.
+	a.clearInput()
+	a.recalled = nil
+	submitOffline(a, "/help")
+	tapKey(a, ctrlP)
+	tapKey(a, keyOf(tea.KeyLeft))
+	if a.commandListOpen() {
+		t.Fatal("command list opened on a cursor move")
+	}
+}
+
+func TestListOpenOnTypedTextCtrlPWalksAndCtrlNReturns(t *testing.T) {
+	a := historyWithHelp(t)
+	typeRunes(a, "/he")
+	tapKey(a, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("")})
+	if !a.commandListOpen() {
+		t.Fatal("command list not open on /he")
+	}
+	tapKey(a, ctrlP)
+	wantInput(t, a, "last prompt")
+	if a.commandListOpen() {
+		t.Fatal("list open on recalled entry")
+	}
+	tapKey(a, ctrlN)
+	wantInput(t, a, "/he")
+	if !a.commandListOpen() {
+		t.Fatal("list closed after returning to the draft")
+	}
+}
+
+func TestReturnToDraftKeepsCommandSelectionAndEsc(t *testing.T) {
+	a := historyWithHelp(t)
+	typeRunes(a, "/r")
+	tapKey(a, keyOf(tea.KeyDown))
+	tapKey(a, keyOf(tea.KeyDown))
+	matches := commandListMatches("/r")
+	if len(matches) < 2 {
+		t.Skip("fewer than two /r commands")
+	}
+	want := matches[1].name
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlN)
+	wantInput(t, a, "/r")
+	if !a.commandListOpen() {
+		t.Fatal("list closed")
+	}
+	if got := matches[a.commandListSel()].name; got != want {
+		t.Fatalf("selected %q, want %q", got, want)
+	}
+
+	b := historyWithHelp(t)
+	typeRunes(b, "/he")
+	tapKey(b, keyOf(tea.KeyEsc))
+	tapKey(b, ctrlP)
+	tapKey(b, ctrlN)
+	wantInput(t, b, "/he")
+	if b.commandListOpen() {
+		t.Fatal("list reopened after Esc")
+	}
+}
+
+func TestReturnToDraftKeepsFileSelection(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		a := offlineApp(t)
+		submitOffline(a, "older")
+		typeRunes(a, "see @ma")
+		answer(a, "ma", entries("main.go", "make.go", "map.go"), false, nil)
+		tapKey(a, keyOf(tea.KeyDown))
+		tapKey(a, keyOf(tea.KeyDown))
+		tapKey(a, ctrlP)
+		tapKey(a, ctrlN)
+		wantInput(t, a, "see @ma")
+		fresh := entries("map.go", "main.go", "make.go")
+		if gone {
+			fresh = entries("main.go", "make.go")
+		}
+		answer(a, "ma", fresh, false, nil)
+		want := "map.go"
+		if gone {
+			want = "main.go"
+		}
+		if !a.fileListOpen() || a.files.entries[a.fileListSel()].Path != want {
+			t.Fatalf("gone=%v: selected %d of %v, want %s", gone, a.fileListSel(), a.files.entries, want)
+		}
+	}
+}
+
+func TestCtrlCThenUndoOpensListsAgain(t *testing.T) {
+	a := historyWithHelp(t)
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlN)
+	tapKey(a, ctrlN)
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlP)
+	wantInput(t, a, "/help")
+	tapKey(a, keyOf(tea.KeyCtrlC))
+	tapKey(a, ctrlUnderscore)
+	wantInput(t, a, "/help")
+	if !a.commandListOpen() {
+		t.Fatal("list closed on an input restored by undo")
+	}
+	tapKey(a, ctrlP)
+	wantInput(t, a, "last prompt")
+}
+
+func TestDraftThatWasRecalledStaysRecalled(t *testing.T) {
+	a := offlineApp(t)
+	submitOffline(a, "older")
+	// An input that is a recalled entry with no walk under way, as an accepted
+	// search leaves it.
+	a.replaceInput("/help", 5)
+	r := a.saveInput()
+	a.recalled = &r
+	tapKey(a, ctrlP)
+	wantInput(t, a, "older")
+	tapKey(a, ctrlN)
+	wantInput(t, a, "/help")
+	if a.commandListOpen() {
+		t.Fatal("list open on the unedited recalled draft")
+	}
+}
+
+func TestNewEndsTheListsStayClosedState(t *testing.T) {
+	a := historyWithHelp(t)
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlP)
+	tapKey(a, ctrlN)
+	a.openConversation("", nil)
+	if a.recalled != nil {
+		t.Fatal("recalled state survived a new conversation")
+	}
+}
