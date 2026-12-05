@@ -52,24 +52,25 @@ type App struct {
 	state         State
 	tab           tab
 	input         textarea.Model
-	killBuf       string        // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
-	killRun       bool          // the last key was a kill, so the next kill joins killBuf
-	killPrev      bool          // killRun as the current key found it
-	undo          undoList      // the steps of undo for the main input
-	history       inputHistory  // the texts submitted from the main input in this process; never written to disk
-	walk          *historyWalk  // the walk through the history under way, or nil
-	recalled      *inputState   // the recalled entry no list opens on until the input differs from it, or nil
-	exitArmed     bool          // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
-	refusal       string        // the one-line message under the body: a refusal, or what a command did
-	panel         []string      // lines shown in place of the tab until dismissed: /help, /why, the release warning
-	panelRow      int           // first visible line of the panel; PgUp and PgDn move it
-	conv          *convChooser  // the open /conversations list, or nil
-	convEpoch     int           // counts openings of the list, to drop late replies
-	question      *question     // the yes/no question being answered: a quick profile approval or provisional deadlines
-	questions     []*question   // questions waiting behind it, or behind confirm
-	confirm       confirmPrompt // a confirmation prompt waiting for its reason; it takes the next line typed
-	applyForm     *applyForm    // the /apply choice form, bound to one change set
-	reasonForm    *reasonForm   // a form prompting for a required reason (Huh or fallback)
+	killBuf       string         // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
+	killRun       bool           // the last key was a kill, so the next kill joins killBuf
+	killPrev      bool           // killRun as the current key found it
+	undo          undoList       // the steps of undo for the main input
+	history       inputHistory   // the texts submitted from the main input in this process; never written to disk
+	walk          *historyWalk   // the walk through the history under way, or nil
+	search        *historySearch // the Ctrl+R search under way, or nil
+	recalled      *inputState    // the recalled entry no list opens on until the input differs from it, or nil
+	exitArmed     bool           // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
+	refusal       string         // the one-line message under the body: a refusal, or what a command did
+	panel         []string       // lines shown in place of the tab until dismissed: /help, /why, the release warning
+	panelRow      int            // first visible line of the panel; PgUp and PgDn move it
+	conv          *convChooser   // the open /conversations list, or nil
+	convEpoch     int            // counts openings of the list, to drop late replies
+	question      *question      // the yes/no question being answered: a quick profile approval or provisional deadlines
+	questions     []*question    // questions waiting behind it, or behind confirm
+	confirm       confirmPrompt  // a confirmation prompt waiting for its reason; it takes the next line typed
+	applyForm     *applyForm     // the /apply choice form, bound to one change set
+	reasonForm    *reasonForm    // a form prompting for a required reason (Huh or fallback)
 
 	statusRefreshPending bool
 	statusDirty          bool // a trigger arrived while a refresh was in flight
@@ -804,7 +805,18 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 // own edit, as the text area's paste message cannot be built outside it.
 func (a *App) disarmOnInputChange(edit func() tea.Cmd) tea.Cmd {
 	before := a.input.Value()
-	cmd := a.recordStep(stepOne, edit)
+	var pre inputState
+	if a.search != nil {
+		pre = a.saveInput()
+	}
+	cmd := a.recordStep(stepOne, func() tea.Cmd {
+		cmd := edit()
+		if a.search != nil && a.input.Value() != before {
+			// The accepted entry is a step before the paste's own.
+			a.acceptSearchOnPaste(pre)
+		}
+		return cmd
+	})
 	if a.input.Value() != before {
 		a.exitArmed = false
 	}
@@ -915,6 +927,14 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m, cmd, ok := a.conversationKey(msg); ok {
 			return m, cmd
 		}
+	}
+	if a.search != nil {
+		if a.searchKey(msg) {
+			return a, nil
+		}
+	} else if msg.String() == "ctrl+r" {
+		a.startSearch()
+		return a, nil
 	}
 	if msg.Paste {
 		// A paste is text, whatever it contains: line breaks stay as typed.
@@ -1255,6 +1275,7 @@ func (a *App) clearInput() {
 	a.attached.clear()
 	a.inputOverflow = false
 	a.recalled = nil
+	a.search = nil
 }
 
 // enter runs a command or submits the line. A command clears the line; a
@@ -2282,6 +2303,9 @@ func (a *App) View() string {
 		notice := a.refusal
 		if a.exitArmed {
 			notice = exitNotice
+		}
+		if a.search != nil {
+			notice = a.search.notice()
 		}
 		inputLines = renderInput(a.input, ToSafeText([]byte(notice)), w, hs.Input)
 	}

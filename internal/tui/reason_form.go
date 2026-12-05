@@ -113,6 +113,7 @@ func (rf *reasonForm) Reason() string {
 // it (or below 80x24) is the single-line reason prompt. The panel carries the context and any
 // warning in both. The returned command starts the Huh form.
 func openReasonForm(a *App, panelLines []string, confirm confirmPrompt) tea.Cmd {
+	a.cancelSearch()
 	a.confirm = confirm
 	a.panel = panelLines
 	a.panelRow = 0

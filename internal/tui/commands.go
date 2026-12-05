@@ -106,6 +106,7 @@ var keyHelp = []string{
 	"Ctrl+_                    undo the last change to the input",
 	"Ctrl+P                    first row: recall the previous submission; else up",
 	"Ctrl+N                    last row: recall the next one or the draft; else down",
+	"Ctrl+R                    search the history backwards; Enter keeps the match",
 	"Ctrl+C                    clear the input; on an empty one, twice to detach",
 	"Ctrl+D                    on an empty one, press twice to detach, as /quit",
 	"Esc                       close this panel, a list or the drawer",
@@ -491,6 +492,7 @@ func (a *App) ask(q *question) {
 		a.questions = append(a.questions, q)
 		return
 	}
+	a.cancelSearch()
 	a.question = q
 	a.panel, a.panelRow = q.lines, 0
 	a.setPrompt(yesNoPrompt)

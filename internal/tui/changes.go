@@ -1517,6 +1517,7 @@ func (a *App) openApplyForm() tea.Cmd {
 		a.refusal = "effect set is " + ti.EffectsState + "; nothing to apply"
 		return nil
 	}
+	a.cancelSearch()
 	a.applyForm = &applyForm{turn: turn, changeSet: changeSetID(ti)}
 	a.refusal = ""
 	a.panelRow = 0

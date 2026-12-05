@@ -181,6 +181,7 @@ func (a *App) openDrawer(i int) tea.Cmd {
 	if i < 0 || i >= len(turns) || a.width < regionMinWidth || a.height < regionMinHeight {
 		return nil
 	}
+	a.cancelSearch()
 	a.updateDrawerTurns()
 	a.closeCommandList()
 	a.closeFileList()
