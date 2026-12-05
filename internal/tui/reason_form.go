@@ -74,7 +74,7 @@ func (rf *reasonForm) Update(msg tea.Msg) tea.Cmd {
 
 // view renders the form into the input region: the refusal row, then rows
 // lines, as renderInput does, so the panel and tab bar stay on screen.
-func (rf *reasonForm) view(width, rows int) string {
+func (rf *reasonForm) view(width, rows int, armed bool) string {
 	clip := lipgloss.NewStyle().MaxWidth(max(width, 1))
 	var lines []string
 	for _, l := range strings.Split(rf.huhForm.View(), "\n") {
@@ -83,6 +83,11 @@ func (rf *reasonForm) view(width, rows int) string {
 		}
 	}
 	rows = max(rows, 1) + 1
+	if armed {
+		// The notice is the first row and the field the second; a validation
+		// line may be cut.
+		lines = append([]string{ToSafeText([]byte(exitNotice))}, lines...)
+	}
 	lines = lines[:min(rows, len(lines))]
 	for len(lines) < rows {
 		lines = append(lines, "")

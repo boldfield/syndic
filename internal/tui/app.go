@@ -1796,8 +1796,12 @@ func (a *App) quit() tea.Cmd {
 func (a *App) layout() heights {
 	rows := inputLines(a.input)
 	if a.applyForm != nil && a.applyForm.huhForm != nil {
-		// The select shows its title and all three choices.
+		// The select shows its title and all three choices, and one more row
+		// for the notice while the exit is armed.
 		rows = max(rows, applyFormRows)
+		if a.exitArmed {
+			rows = max(rows, applyFormRows+1)
+		}
 	}
 	return allocate(layoutIn{
 		Height:     a.height,
@@ -2140,7 +2144,9 @@ func (a *App) View() string {
 	// When the terminal is too small, show a resize message
 	if a.isTerminalTooSmall() {
 		msg := "Terminal too small. Resize to 40×10."
-		if ansi.StringWidth(msg) > w {
+		if a.exitArmed {
+			msg = "Press again to detach"
+		} else if ansi.StringWidth(msg) > w {
 			msg = "Terminal too small."
 		}
 		return ansi.Truncate(msg, w, "")
@@ -2233,10 +2239,10 @@ func (a *App) View() string {
 	// Clip input lines to width
 	var inputLines string
 	if a.applyForm != nil && a.applyForm.huhForm != nil {
-		inputLines = a.applyForm.view(w, hs.Input)
+		inputLines = a.applyForm.view(w, hs.Input, a.exitArmed)
 	} else if a.reasonForm != nil && a.reasonForm.useHuh && a.reasonForm.huhForm != nil {
 		// Render Huh form for colour mode
-		inputLines = a.reasonForm.view(w, hs.Input)
+		inputLines = a.reasonForm.view(w, hs.Input, a.exitArmed)
 	} else {
 		notice := a.refusal
 		if a.exitArmed {

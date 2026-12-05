@@ -408,10 +408,11 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 	maxOut := budget.ClampOutput(*t.eff.Budgets.ReviewerMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
 
-	defs, limited, err := e.reviewerToolDefs(t, id)
+	defs, boundSpent, err := e.reviewerToolDefs(t, id)
 	if err != nil {
 		return reviewerDispatch{}, err
 	}
+	limited := boundSpent
 	if step != nil && step.out.limited {
 		defs, limited = nil, true
 	}
@@ -481,8 +482,13 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 			// the earlier attempt's the carried messages name.
 			msgs = withCurrentAttemptID(msgs, step.prior.Envelope.AttemptID, attemptID)
 			note := reviewerAttemptNote(attemptID)
-			if limited {
+			switch {
+			case boundSpent:
 				note = reviewerLimitStatement + "\n" + note
+			case step.out.limited:
+				note = reviewerAllowanceStatement + "\n" + note
+			case step.out.priced:
+				note += "\n" + allowanceLineFor(step.out.residual)
 			}
 			msgs = append(msgs, transport.Message{Role: "user", Content: note})
 			request += note

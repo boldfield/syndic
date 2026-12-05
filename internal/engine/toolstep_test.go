@@ -188,8 +188,8 @@ func TestSoloToolStepExecutesAndDispatchesResults(t *testing.T) {
 	}
 	first := requestsOf(h, "author")[0]
 	n := len(first.Messages)
-	if len(req.Messages) != n+5 {
-		t.Fatalf("second request has %d messages, want %d", len(req.Messages), n+5)
+	if len(req.Messages) != n+6 {
+		t.Fatalf("second request has %d messages, want %d (the step, four results and the allowance line)", len(req.Messages), n+6)
 	}
 	step := req.Messages[n]
 	if step.Role != "assistant" || step.Content != toolStepText || len(step.ToolCalls) != 4 {

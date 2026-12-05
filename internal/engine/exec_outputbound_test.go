@@ -223,16 +223,18 @@ func TestBashOutputBoundAllowanceTestWithoutArgument(t *testing.T) {
 }
 
 // With the bound on bash calls spent, a call whose allowance holds the floor
-// but not the bound in effect plus 1,024 gets exec_call_limit; below the floor
-// it gets rule 1's context_limit.
+// but not the bound in effect plus 1,024 gets exec_call_limit. (A call below
+// the floor gets rule 1's context_limit; a caller left with no allowance by a
+// step is limited, so it can no longer be asked for in a later step.)
 func TestBashOutputBoundCallLimitBeforeAllowanceTest(t *testing.T) {
 	// The first call spends the one bash call; its output grows the context, so
-	// the second call, asked for in the next step, has the smaller allowance.
+	// the second call, asked for in the same step, has the smaller allowance
+	// (a caller left with none is limited and asks for no further step).
 	first := `{"command":"echo a","max_output_bytes":1500}`
 	second := `{"command":"echo b"}`
 	big := sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte(strings.Repeat("a", 1500))}}}
 	run := func(b int) (stepRun, bool) {
-		r, _ := outputBoundSteps(t, b, "max_calls_per_turn = 5\n", "max_calls = 1\n", [][]string{{first}, {second}}, []int{1, 0}, []sandbox.FakeScript{big})
+		r, _ := outputBoundSteps(t, b, "max_calls_per_turn = 5\n", "max_calls = 1\n", [][]string{{first, second}}, []int{1}, []sandbox.FakeScript{big})
 		if !r.completed() {
 			return r, false
 		}
@@ -244,14 +246,13 @@ func TestBashOutputBoundCallLimitBeforeAllowanceTest(t *testing.T) {
 		return ran && r.calls(t)[1].Result.ErrorCode == "exec_call_limit"
 	}
 	least := firstBound(t, 3000, 128000, ok)
-	r, ran := run(least - 1)
-	if !ran {
-		t.Fatal("the first call did not run one bound lower")
-	}
+	r, _ := run(least)
 	c := r.calls(t)[1]
-	wantRefusedUnentered(t, c, true)
-	if lim := *c.Result.ResultLimit; lim >= 512 {
-		t.Errorf("rule 1 refused with an allowance of %d, want below the floor of 512", lim)
+	if c.Result.ErrorCode != "exec_call_limit" {
+		t.Errorf("the second call: %+v, want exec_call_limit", c.Result)
+	}
+	if lim := *c.Result.ResultLimit; lim < 512 {
+		t.Errorf("exec_call_limit with an allowance of %d, want at least the floor of 512", lim)
 	}
 	if n := len(execRecords(t, r)); n != 1 {
 		t.Errorf("%d command records, want the first call's only", n)

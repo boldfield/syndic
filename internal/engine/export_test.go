@@ -38,6 +38,13 @@ func (e *Engine) DropAccountTool(name string) {
 	}
 }
 
+// SetAllowanceHook installs a hook that is told, as a turn ends, whether the
+// author of the turn's latest loop was limited because its allowance ran out.
+// Call it before the first request.
+func (e *Engine) SetAllowanceHook(f func(limited bool)) {
+	e.allowanceHook = f
+}
+
 // SetExecBeforeRunHook installs a hook that runs after a bash call is
 // journaled and before its command is run. Call it before the first request.
 func (e *Engine) SetExecBeforeRunHook(f func()) {

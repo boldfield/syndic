@@ -233,6 +233,9 @@ func (e *Engine) commitTerminal(t *openTurn, term *terminal) {
 	}
 	if e.open == t {
 		e.open = nil
+		if e.allowanceHook != nil {
+			e.allowanceHook(t.allowanceLimited)
+		}
 		e.turnEnded(t)
 	}
 }

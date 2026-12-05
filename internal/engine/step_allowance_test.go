@@ -118,8 +118,7 @@ func TestStepBelowFloorStaysRefusedForRestOfStep(t *testing.T) {
 // With no allowance, a call owed an earlier refusal keeps it: invalid
 // arguments are reported as such (a call past the bound getting call_limit is
 // TestStepCallLimitOutranksNoAllowance), and the refused calls do not count
-// against the bound: with a bound of one, the next step's call is still
-// answered for want of room and not for want of calls.
+// against the bound. The author, with no allowance left, is then limited.
 func TestStepNoAllowanceKeepsEarlierRefusals(t *testing.T) {
 	dir := workspaceDir(t)
 	roster := toolRoster("1") + "result_floor_bytes = 65536\n"
@@ -130,7 +129,6 @@ func TestStepNoAllowanceKeepsEarlierRefusals(t *testing.T) {
 			readCall("c3"),
 			readCall("c4"),
 		),
-		toolStepWith(readCall("c5")),
 		enginetest.Reply("done"),
 	}}, enginetest.WithContextBound("author", 30000))
 	reply, err := h.Engine.Submit(toolReq("s1", "readsolo", dir))
@@ -141,7 +139,6 @@ func TestStepNoAllowanceKeepsEarlierRefusals(t *testing.T) {
 	wantCalls(t, toolCalls(t, h, reply.TurnID),
 		[2]string{journal.ToolCallError, tools.ErrCodeBadArguments},
 		[2]string{journal.ToolCallError, "not_offered"},
-		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
 		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
 		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
 	)

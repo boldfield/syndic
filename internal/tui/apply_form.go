@@ -47,18 +47,55 @@ func (f *applyForm) newHuhForm(stopped bool) tea.Cmd {
 		first = huh.NewOption("Continue with the next", applyChoiceContinue)
 		discard = huh.NewOption("Discard the rest", applyChoiceDiscard)
 	}
-	f.huhForm = huh.NewForm(huh.NewGroup(
-		huh.NewSelect[string]().
-			Title(safeLine(title)).
-			Options(first, discard, huh.NewOption("Not now", applyChoiceNotNow)).
-			Value(&f.choice),
-	)).WithTheme(formTheme()).WithShowHelp(false)
+	f.order = []string{first.Value, discard.Value, applyChoiceNotNow}
+	f.sel = huh.NewSelect[string]().
+		Title(safeLine(title)).
+		Options(first, discard, huh.NewOption("Not now", applyChoiceNotNow)).
+		Value(&f.choice)
+	f.huhForm = huh.NewForm(huh.NewGroup(f.sel)).WithTheme(formTheme()).WithShowHelp(false)
 	return f.huhForm.Init()
 }
 
+// highlighted is the index in the form's order of the highlighted choice.
+// Huh writes the bound value on Up and Down but not on end or G, so the
+// select's own hovered option is the one asked, and the bound value is made
+// to follow it.
+func (f *applyForm) highlighted() int {
+	if f.sel != nil {
+		if v, ok := f.sel.Hovered(); ok {
+			f.choice = v
+		}
+	}
+	for i, v := range f.order {
+		if v == f.choice {
+			return i
+		}
+	}
+	return len(f.order) - 1
+}
+
+// applyFormLines picks the lines the form draws in n rows from its title lines and
+// its choice lines: with four or more the title and the choices, with three
+// the choices, with two the highlighted choice and its neighbour, with one the
+// highlighted choice. Choices stay in the form's order.
+func applyFormLines(title, choices []string, hi, n int) []string {
+	switch {
+	case n >= len(choices)+1:
+		// A title that wraps keeps only the rows left after the choices.
+		return append(append([]string{}, title[:min(len(title), n-len(choices))]...), choices...)
+	case n >= len(choices) || len(choices) < 2:
+		return choices
+	case n == 2:
+		i := min(hi, len(choices)-2)
+		return choices[i : i+2]
+	}
+	return choices[hi : hi+1]
+}
+
 // view renders the select into the input region: the refusal row, then rows
-// lines, as renderInput does, so the panel and tab bar stay on screen.
-func (f *applyForm) view(width, rows int) string {
+// lines, as renderInput does, so the panel and tab bar stay on screen. While
+// the exit is armed the first row is the notice and the form has the rest.
+func (f *applyForm) view(width, rows int, armed bool) string {
 	clip := lipgloss.NewStyle().MaxWidth(max(width, 1))
 	var lines []string
 	for _, l := range strings.Split(f.huhForm.View(), "\n") {
@@ -66,21 +103,33 @@ func (f *applyForm) view(width, rows int) string {
 			lines = append(lines, l)
 		}
 	}
-	rows = max(rows, 1) + 1
-	lines = lines[:min(rows, len(lines))]
-	for len(lines) < rows {
-		lines = append(lines, "")
+	region := max(rows, 1) + 1
+	n := region
+	var out []string
+	if armed {
+		out = append(out, ToSafeText([]byte(exitNotice)))
+		n--
 	}
-	for i, l := range lines {
-		lines[i] = clip.Render(l)
+	if k := len(f.order); len(lines) >= k && k > 0 {
+		hi := min(f.highlighted(), k-1)
+		out = append(out, applyFormLines(lines[:len(lines)-k], lines[len(lines)-k:], hi, n)...)
+	} else {
+		out = append(out, lines[:min(n, len(lines))]...)
 	}
-	return strings.Join(lines, "\n")
+	for len(out) < region {
+		out = append(out, "")
+	}
+	for i, l := range out {
+		out[i] = clip.Render(l)
+	}
+	return strings.Join(out, "\n")
 }
 
 // update passes a message to the Huh select.
 func (f *applyForm) update(msg tea.Msg) tea.Cmd {
 	m, cmd := f.huhForm.Update(msg)
 	f.huhForm = m.(*huh.Form)
+	f.highlighted()
 	return cmd
 }
 

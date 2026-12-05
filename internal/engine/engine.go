@@ -249,6 +249,9 @@ type Engine struct {
 	// accountHook lets tests alter the offers the author's tool account is
 	// built from, so a test can force a tool with no reason.
 	accountHook func(*authorToolOffers)
+	// allowanceHook lets tests read whether the author of the latest loop
+	// was limited by allowance, when the turn ends.
+	allowanceHook func(limited bool)
 
 	// crashHook lets tests stop the engine between the terminal Tx and the
 	// Adapter.Cancel calls: when it returns true no call is made and nothing
