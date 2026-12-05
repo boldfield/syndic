@@ -566,18 +566,37 @@ func (c *Captured) converts(attrs map[string]string, data []byte) bool {
 	return bytes.Contains(data, []byte("\r\n"))
 }
 
-// looksBinary is git's test for content that automatic conversion leaves alone, as far as the
-// engine needs it: a NUL byte or a carriage return that no line feed follows.
+// looksBinary is git's test for content that automatic conversion leaves alone (convert.c,
+// gather_stats and convert_is_binary): a NUL byte, a carriage return that no line feed follows,
+// or control characters outnumbering the printable ones by enough.
 func looksBinary(data []byte) bool {
-	if bytes.IndexByte(data, 0) >= 0 {
-		return true
-	}
-	for i, ch := range data {
-		if ch == '\r' && (i+1 == len(data) || data[i+1] != '\n') {
+	var printable, nonprintable int
+	for i := 0; i < len(data); i++ {
+		ch := data[i]
+		switch {
+		case ch == '\r':
+			if i+1 < len(data) && data[i+1] == '\n' {
+				i++
+				continue
+			}
 			return true
+		case ch == '\n':
+		case ch == 0:
+			return true
+		case ch == 127:
+			nonprintable++
+		case ch < 32:
+			switch ch {
+			case '\b', '\t', 033, '\f':
+				printable++
+			default:
+				nonprintable++
+			}
+		default:
+			printable++
 		}
 	}
-	return false
+	return printable>>7 < nonprintable
 }
 
 // lastValue is the effective value of a key: the last entry git read. ok is false when there is

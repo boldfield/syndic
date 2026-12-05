@@ -348,7 +348,8 @@ func TestBuildCommitAutocrlfFromTheCapturedConfiguration(t *testing.T) {
 		{"input", "a\r\nb\r\n", ReasonConverted},
 		{"true", "a\nb\n", ""},
 		{"false", "a\r\nb\r\n", ""},
-		{"true", "bin\x00\r\n", ""}, // automatic detection leaves binary content alone
+		{"true", "bin\x00\r\n", ""},          // automatic detection leaves binary content alone
+		{"true", "\x01\x02\x03\x04\r\n", ""}, // control characters outnumbering printable ones: binary without a NUL
 	} {
 		r, repo, tip := commitFixture(t, map[string]string{"a.txt": "a\n"}, "core.autocrlf", tc.value)
 		res, err := buildCommit(t, r, repo, CommitInput{Parent: tip, Message: []byte("m\n"), Paths: []CommitPath{reg("a.txt", "x\n"), reg("n.txt", tc.data)}})
