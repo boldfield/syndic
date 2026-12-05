@@ -178,6 +178,14 @@ func TestHelpAndReadmeStateTheSameKeyRules(t *testing.T) {
 			}
 		}
 	}
+	for _, key := range []string{"Ctrl+A", "Ctrl+E", "Ctrl+B", "Ctrl+F", "Alt+B", "Alt+F", "Ctrl+T", "Alt+U", "Alt+L", "Alt+C"} {
+		if !strings.Contains(strings.Join(keyHelp, "\n"), key) {
+			t.Errorf("/help does not list %s", key)
+		}
+		if !strings.Contains(table, key) {
+			t.Errorf("the README's key table does not list %s", key)
+		}
+	}
 	if !strings.Contains(table, "Option or Alt as Meta") {
 		t.Error("the README's key table has no note on Option or Alt as Meta")
 	}
