@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -118,6 +119,7 @@ allowed_destinations = []
 `
 
 type options struct {
+	rand           io.Reader
 	skip           map[string]bool
 	outputBound    map[string]int
 	eligible       map[string]transport.Tri
@@ -264,6 +266,12 @@ func WithExec(x engine.ExecOptions) Option {
 // WithMCP sets the engine's seam to MCP servers.
 func WithMCP(m engine.MCPOptions) Option {
 	return func(o *options) { o.mcp = m }
+}
+
+// WithRand sets the reader the engine draws its delimiters from, in place of
+// crypto/rand.
+func WithRand(r io.Reader) Option {
+	return func(o *options) { o.rand = r }
 }
 
 // OnJournalOf builds the engine on prev's journal and hub, as an engine
@@ -472,6 +480,7 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 		Secrets:            o.secrets,
 		Exec:               o.exec,
 		MCP:                o.mcp,
+		Rand:               o.rand,
 		NewAdapter: func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error) {
 			if o.adapters != nil {
 				return o.adapters(p, ep)

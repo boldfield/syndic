@@ -101,7 +101,11 @@ type openTurn struct {
 	required      []string
 	candidate     string
 	candidateHash string
-	approved      map[string]bool
+	// account is the completed account of the author's tools for the current
+	// candidate, read from its journal row at the freeze; nil when the
+	// candidate has none (v5 addendum 1, section 3).
+	account  *prompt.AuthorToolsAccount
+	approved map[string]bool
 	// outputs is the Text of each accepted reviewer attempt of the current
 	// candidate, by attempt id, for the terminal delivery.
 	outputs map[string]string

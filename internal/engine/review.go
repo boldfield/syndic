@@ -80,6 +80,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 	failed := gate != nil || (isDeliberate && fail != nil)
 
 	var hash, candidateID string
+	var account *prompt.AuthorToolsAccount
 	var delibDoc, disposition []byte
 	var text string
 	var round, frozenVersion int
@@ -235,6 +236,9 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if err := e.writeAuthorFigures(tx, t); err != nil {
 			return err
 		}
+		if account, err = readReviewerAccount(tx, t); err != nil {
+			return err
+		}
 		if isDeliberate {
 			if err := e.bindDeliberation(tx, t, attemptID, candidateID, round+1, disposition, delibHash); err != nil {
 				return err
@@ -291,6 +295,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 	}
 	t.candidate = text
 	t.candidateHash = hash
+	t.account = account
 	t.candidateID = candidateID
 	t.frozenVersion = frozenVersion
 	t.changeLines = lines
@@ -739,6 +744,7 @@ func (e *Engine) beginRepair(tx *journal.Tx, emit hub.Emit, t *openTurn, origina
 	if user, ok := t.deliberateReviews[originalDispatch.participant]; ok {
 		// The repair carries the deliberate review's or re-review's user message.
 		msgs[1].Content = user
+		t.addDeliberateAccountNote(msgs)
 	}
 	// The repair carries the reviewer's own earlier lookups: whatever its
 	// original request held after the prompt, and so none of another
@@ -1177,4 +1183,13 @@ func attachmentsForCandidate(atts []journal.Attachment) []candidate.Attachment {
 		out[i] = candidate.Attachment{Path: a.Path, ContentSHA256: a.SHA256, ContentLen: a.ByteLen}
 	}
 	return out
+}
+
+// addDeliberateAccountNote adds v8's paragraph to the system message of a
+// deliberate reviewer's repair when the candidate has an account: the repair is
+// built from the ordinary builders, which know only the first paragraphs.
+func (t *openTurn) addDeliberateAccountNote(msgs []transport.Message) {
+	if t.account != nil {
+		msgs[0].Content += "\n\n" + prompt.DeliberateAuthorToolsNote
+	}
 }

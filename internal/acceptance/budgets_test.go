@@ -915,6 +915,8 @@ func budgetsRealReview(input, candidate string) []transport.Message {
 		CandidateHash: strings.Repeat("0", 64),
 		AttemptID:     strings.Repeat("0", 32),
 		Delimiter:     strings.Repeat("0", 32),
+		// The turn's author is granted nothing, and its account is empty.
+		Account: &prompt.AuthorToolsAccount{Bound: 20},
 	})
 	if err != nil {
 		panic(err)
