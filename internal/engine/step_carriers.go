@@ -148,6 +148,7 @@ func (e *Engine) reviewerLoopCarriers(tx *journal.Tx, t *openTurn, pb partBudget
 					return nil, nil, err
 				}
 				msgs[1].Content = review[1].Content
+				rt.addDeliberateAccountNote(msgs)
 			}
 			return withReviewerExchange(msgs, earlier), nil, nil
 		},

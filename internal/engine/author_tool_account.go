@@ -7,6 +7,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 )
@@ -298,4 +299,44 @@ func (e *Engine) mcpEntryOf(t *openTurn, identity string) (mcp.Entry, bool) {
 		}
 	}
 	return mcp.Entry{}, false
+}
+
+// readReviewerAccount reads the completed account of the candidate just
+// frozen from its journal row, as the prompt builders take it. A candidate
+// with no row gets nil.
+func readReviewerAccount(tx *journal.Tx, t *openTurn) (*prompt.AuthorToolsAccount, error) {
+	acct, ok, err := tx.AuthorToolAccount(t.id, t.accountRound())
+	if err != nil || !ok {
+		return nil, err
+	}
+	out := &prompt.AuthorToolsAccount{}
+	for _, o := range acct.Offered {
+		tool := accountToolOf(o.Name)
+		tool.ProviderName = o.ProviderName
+		out.Offered = append(out.Offered, tool)
+	}
+	for _, w := range acct.Withdrawn {
+		tool := accountToolOf(w.Name)
+		tool.Reason = w.Reason
+		out.Withdrawn = append(out.Withdrawn, tool)
+	}
+	for _, w := range acct.Withheld {
+		tool := accountToolOf(w.Name)
+		tool.Reason = w.Reason
+		out.Withheld = append(out.Withheld, tool)
+	}
+	if f := acct.Figures; f != nil {
+		out.Calls, out.Bound = f.Calls, f.Bound
+		out.LimitReached = f.Limit == journal.AuthorToolsLimitReached
+	}
+	return out, nil
+}
+
+// accountToolOf is the prompt's form of a tool written as its engine name or
+// as <server>/<tool>.
+func accountToolOf(name string) prompt.AccountTool {
+	if server, tool, ok := strings.Cut(name, "/"); ok {
+		return prompt.AccountTool{Server: server, Tool: tool}
+	}
+	return prompt.AccountTool{Name: name}
 }

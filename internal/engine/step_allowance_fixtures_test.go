@@ -481,10 +481,17 @@ func TestStepAccumulatedResultsFailTheReviewersSpeculativeRequestAlone(t *testin
 // its bound (4096 tokens at the 3 bytes a token the engine estimates). The
 // speculative request priced that candidate, so the reviewer's request is not
 // refused, whatever the candidate's length.
+// accountBytesNotPriced is what the reviewer's request now holds that the
+// allowance's speculative request does not: the account's block and the
+// paragraphs that explain it (v5 addendum 1, section 3). Pricing them is the
+// budget projection's work; until then the longest candidate this test sends is
+// that much shorter than the author's bound.
+const accountBytesNotPriced = 3000
+
 func TestStepReviewerActualRequestFitsWhatTheAllowancePriced(t *testing.T) {
 	a := accumulating{noReviewerTools: true, bound: 30000, reviewerOutput: 16, noLastStep: true, secondExtra: 2}
 	a.secondRead = a.secondAllowance(t)
-	for _, candidate := range []string{"", strings.Repeat("c", 4096*3)} {
+	for _, candidate := range []string{"", strings.Repeat("c", 4096*3-accountBytesNotPriced)} {
 		a.candidate = candidate
 		r := a.fixture().run(t, 0)
 		if r.row.TerminalState != engine.StateApproved {

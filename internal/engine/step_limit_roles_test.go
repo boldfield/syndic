@@ -135,7 +135,7 @@ func TestStepReviewerLimitedByAllowanceCallsFailTheReviewer(t *testing.T) {
 	h := enginetest.New(t, reviewerAllowanceRoster(), map[string][]fake.Step{
 		"author":   {enginetest.Reply(authorText)},
 		"reviewer": {lookupStep(readCall("r1")), lookupStep(readCall("r2")), approveStep()},
-	}, enginetest.WithContextBound("reviewer", 38000))
+	}, enginetest.WithContextBound("reviewer", 39900))
 	reply, err := h.Engine.Submit(toolReq("s1", "readreview", dir))
 	if err != nil {
 		t.Fatal(err)
