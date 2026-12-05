@@ -69,8 +69,8 @@ func TestAuthorAccountBuiltAtTheFirstRequest(t *testing.T) {
 	if len(acct.Withdrawn) != 0 || len(acct.Withheld) != 0 || acct.Line != journal.AuthorToolsLineNone || acct.Participant != "author" {
 		t.Errorf("account %+v: want nothing withdrawn or withheld, line none", acct)
 	}
-	if acct.Figures != nil {
-		t.Errorf("figures %+v written by this task", acct.Figures)
+	if want := (journal.AuthorToolFigures{Calls: 0, Bound: 5, Limit: journal.AuthorToolsLimitNotReached}); acct.Figures == nil || *acct.Figures != want {
+		t.Errorf("figures %+v, want %+v", acct.Figures, want)
 	}
 	if _, ok := accountOf(t, h, turn, 1); ok {
 		t.Error("an account for round 1 of a solo turn")
