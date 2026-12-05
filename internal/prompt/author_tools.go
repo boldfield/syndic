@@ -49,7 +49,10 @@ type AccountTool struct {
 	Server       string
 	Tool         string
 	ProviderName string
-	Reason       string
+	// ByIndex marks an MCP tool v13 defers: it is listed `by-index` in place
+	// of a provider name.
+	ByIndex bool
+	Reason  string
 }
 
 // AuthorToolsAccount is a completed account of the author's tools for one
@@ -115,6 +118,13 @@ func accountLines(tools []AccountTool, offered bool) ([]string, error) {
 					return nil, fmt.Errorf("account: engine tool %q has a provider name", name)
 				}
 				lines = append(lines, name)
+				continue
+			}
+			if t.ByIndex {
+				if t.ProviderName != "" {
+					return nil, fmt.Errorf("account: by-index tool %q has a provider name", name)
+				}
+				lines = append(lines, name+" by-index")
 				continue
 			}
 			if !accountProviderPattern.MatchString(t.ProviderName) {

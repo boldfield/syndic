@@ -1735,3 +1735,90 @@ func TestNonReadingSubscriberLargeEvents(t *testing.T) {
 		t.Fatalf("got all %d events, the subscriber never lagged", n)
 	}
 }
+
+// The turn record carries the latest round's author tool account, with its
+// figures; a large account is carried by account_ref that the content request
+// resolves, and the frame stays under the limit.
+func TestTurnRecordCarriesAuthorTools(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+
+	reply, err := c.Submit(ctx, soloReq("solo-tools"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, h, reply.TurnID)
+
+	turn, err := c.Turn(ctx, reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := turn.AuthorTools
+	if at == nil || at.TurnID != reply.TurnID || at.Round != 0 || at.Participant != "author" || at.AccountRef != "" ||
+		at.Offered == nil || at.Withdrawn == nil || at.Withheld == nil || at.Calls == nil || at.Bound == nil || at.Limit == "" {
+		t.Fatalf("author_tools = %+v", at)
+	}
+
+	long := strings.Repeat("t", 120)
+	var offered []journal.AuthorToolOffered
+	for i := 0; i < 200; i++ {
+		offered = append(offered, journal.AuthorToolOffered{Name: fmt.Sprintf("srv/%s%03d", long, i), ProviderName: fmt.Sprintf("mcp_1_%d", i)})
+	}
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		if err := tx.WriteAuthorToolAccount(journal.AuthorToolAccountInput{
+			TurnID: reply.TurnID, Round: 1, Participant: "author", Line: journal.AuthorToolsLineNone, Offered: offered,
+		}); err != nil {
+			return err
+		}
+		return tx.WriteAuthorToolFigures(reply.TurnID, 1, journal.AuthorToolFigures{Calls: 5, Bound: 5, Limit: journal.AuthorToolsLimitReached})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.resetFrames()
+	turn, err = c.Turn(ctx, reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at = turn.AuthorTools
+	if at == nil || at.Round != 1 || at.AccountRef == "" || at.Offered != nil || at.Withdrawn != nil || at.Withheld != nil ||
+		at.Line != journal.AuthorToolsLineNone || at.Limit != "reached" || *at.Calls != 5 {
+		t.Fatalf("author_tools = %+v", at)
+	}
+	if n := s.maxFrame(); n == 0 || n >= 64<<10 {
+		t.Errorf("largest frame = %d bytes", n)
+	}
+	body, err := c.Content(ctx, at.AccountRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if !strings.HasPrefix(text, "syndic-author-tools/v1\noffered 200\n") || strings.Contains(text, "calls ") || !strings.HasSuffix(text, "withdrawn 0\nwithheld 0\n") {
+		t.Errorf("account bytes %q", text[:120])
+	}
+}
+
+// A turn with no account carries no author_tools.
+func TestTurnRecordWithoutAccountOmitsAuthorTools(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	r := s.raw()
+	r.hello()
+	var turnID string
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		run, _, err := tx.CreateRun(json.RawMessage(`{}`))
+		if err != nil {
+			return err
+		}
+		turnID, err = tx.CreateTurn(run, "solo", nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.send("t", wire.RequestTurn, wire.TurnRequest{TurnID: turnID})
+	f := r.read()
+	if f.Type != "reply" || strings.Contains(string(f.Body), "author_tools") {
+		t.Fatalf("reply %s %s", f.Type, f.Body)
+	}
+}

@@ -1,15 +1,18 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // accountStage says what an author request does to the round's tool account.
@@ -39,7 +42,7 @@ func (t *openTurn) accountRound() int {
 // calls are spent (t.toolLimited). Any difference from the account, or a tool
 // without a reason, is an error that fails the dispatch and writes no row.
 // e.mu is held.
-func (e *Engine) recordAuthorAccount(tx *journal.Tx, t *openTurn, defs []transport.Tool, stage accountStage) error {
+func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn, defs []transport.Tool, stage accountStage) error {
 	offers, err := e.authorToolOffers(t)
 	if err != nil {
 		return err
@@ -64,9 +67,9 @@ func (e *Engine) recordAuthorAccount(tx *journal.Tx, t *openTurn, defs []transpo
 	}
 	round := t.accountRound()
 	if stage == accountBuild {
-		return e.writeAuthorAccount(tx, t, round, offers, identities)
+		return e.writeAuthorAccount(tx, emit, t, round, offers, identities)
 	}
-	return e.withdrawFromAccount(tx, t, round, offers, identities)
+	return e.withdrawFromAccount(tx, emit, t, round, offers, identities)
 }
 
 // advertisedIdentities resolves the definitions of a request to tool
@@ -93,7 +96,7 @@ func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]str
 	return out, nil
 }
 
-func (e *Engine) writeAuthorAccount(tx *journal.Tx, t *openTurn, round int, offers authorToolOffers, identities []string) error {
+func (e *Engine) writeAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn, round int, offers authorToolOffers, identities []string) error {
 	if err := checkOfferedAdvertised(offers.Offered, identities); err != nil {
 		return err
 	}
@@ -116,14 +119,17 @@ func (e *Engine) writeAuthorAccount(tx *journal.Tx, t *openTurn, round int, offe
 	if err != nil {
 		return err
 	}
-	return tx.WriteAuthorToolAccount(journal.AuthorToolAccountInput{
+	if err := tx.WriteAuthorToolAccount(journal.AuthorToolAccountInput{
 		TurnID:      t.id,
 		Round:       round,
 		Participant: t.author,
 		Line:        line,
 		Offered:     offered,
 		Withheld:    withheld,
-	})
+	}); err != nil {
+		return err
+	}
+	return emitAuthorTools(tx, emit, t.id, round)
 }
 
 // writeAuthorFigures completes the account of the round the author's request
@@ -152,7 +158,7 @@ func (e *Engine) writeAuthorFigures(tx *journal.Tx, t *openTurn) error {
 // withdrawFromAccount moves each tool of the round's account that the engine's
 // rules no longer offer to withdrawn, with its reason. As built that is bash
 // alone; an MCP tool never moves.
-func (e *Engine) withdrawFromAccount(tx *journal.Tx, t *openTurn, round int, offers authorToolOffers, identities []string) error {
+func (e *Engine) withdrawFromAccount(tx *journal.Tx, emit hub.Emit, t *openTurn, round int, offers authorToolOffers, identities []string) error {
 	acct, ok, err := tx.AuthorToolAccount(t.id, round)
 	if err != nil {
 		return err
@@ -160,6 +166,7 @@ func (e *Engine) withdrawFromAccount(tx *journal.Tx, t *openTurn, round int, off
 	if !ok {
 		return fmt.Errorf("turn %s round %d has no author tool account", t.id, round)
 	}
+	withdrew := false
 	for _, o := range acct.Offered {
 		if strings.Contains(o.Name, "/") || slices.Contains(offers.Offered, o.Name) {
 			continue
@@ -171,6 +178,7 @@ func (e *Engine) withdrawFromAccount(tx *journal.Tx, t *openTurn, round int, off
 		if err := tx.AddAuthorToolWithdrawal(t.id, round, o.Name, offers.Withheld[i].Reason); err != nil {
 			return err
 		}
+		withdrew = true
 	}
 	if acct, _, err = tx.AuthorToolAccount(t.id, round); err != nil {
 		return err
@@ -190,7 +198,97 @@ func (e *Engine) withdrawFromAccount(tx *journal.Tx, t *openTurn, round int, off
 	if err := checkPartition(offers.Granted, offered, withdrawn, withheld); err != nil {
 		return err
 	}
-	return checkOfferedAdvertised(offered, identities)
+	if err := checkOfferedAdvertised(offered, identities); err != nil {
+		return err
+	}
+	if !withdrew {
+		return nil
+	}
+	return emitAuthorTools(tx, emit, t.id, round)
+}
+
+// emitAuthorTools emits the author_tools event for the account of a turn and
+// round as the journal holds it, in the transaction that wrote it.
+func emitAuthorTools(tx *journal.Tx, emit hub.Emit, turnID string, round int) error {
+	acct, ok, err := tx.AuthorToolAccount(turnID, round)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("turn %s round %d has no author tool account", turnID, round)
+	}
+	body, err := AuthorToolsWire(tx, acct)
+	if err != nil {
+		return err
+	}
+	return emit(turnID, wire.EventKindAuthorTools, body)
+}
+
+// AuthorToolsWire is the wire form of an account: its lists inline, or, when
+// they encode to more than wire.AuthorToolsInlineMax bytes, a content ref to
+// the account's canonical bytes (the block body without its calls and limit
+// lines), stored as content.
+func AuthorToolsWire(tx *journal.Tx, acct *journal.AuthorToolAccount) (*wire.AuthorTools, error) {
+	out := &wire.AuthorTools{
+		TurnID:      acct.TurnID,
+		Round:       acct.Round,
+		Participant: acct.Participant,
+		Line:        acct.Line,
+		Offered:     make([]wire.AuthorToolOffered, 0, len(acct.Offered)),
+		Withdrawn:   make([]wire.AuthorToolReason, 0, len(acct.Withdrawn)),
+		Withheld:    make([]wire.AuthorToolReason, 0, len(acct.Withheld)),
+	}
+	for _, o := range acct.Offered {
+		out.Offered = append(out.Offered, wire.AuthorToolOffered{Name: o.Name, ProviderName: o.ProviderName, ByIndex: o.ByIndex})
+	}
+	for _, w := range acct.Withdrawn {
+		out.Withdrawn = append(out.Withdrawn, wire.AuthorToolReason{Name: w.Name, Reason: w.Reason})
+	}
+	for _, w := range acct.Withheld {
+		out.Withheld = append(out.Withheld, wire.AuthorToolReason{Name: w.Name, Reason: w.Reason})
+	}
+	if f := acct.Figures; f != nil {
+		calls, bound := f.Calls, f.Bound
+		out.Calls, out.Bound, out.Limit = &calls, &bound, f.Limit
+	}
+	lists, err := json.Marshal(struct {
+		Offered   []wire.AuthorToolOffered `json:"offered"`
+		Withdrawn []wire.AuthorToolReason  `json:"withdrawn"`
+		Withheld  []wire.AuthorToolReason  `json:"withheld"`
+	}{out.Offered, out.Withdrawn, out.Withheld})
+	if err != nil {
+		return nil, err
+	}
+	if len(lists) <= wire.AuthorToolsInlineMax {
+		return out, nil
+	}
+	canonical, err := canonicalAccountBytes(acct)
+	if err != nil {
+		return nil, err
+	}
+	sum, err := tx.StoreContent(canonical)
+	if err != nil {
+		return nil, err
+	}
+	out.AccountRef = wire.ContentRef(sum)
+	out.Offered, out.Withdrawn, out.Withheld = nil, nil, nil
+	return out, nil
+}
+
+// canonicalAccountBytes is the block body of v5 addendum 1, section 3 without
+// the calls and limit lines.
+func canonicalAccountBytes(acct *journal.AuthorToolAccount) ([]byte, error) {
+	a := accountForPrompt(acct)
+	a.Calls, a.Bound, a.LimitReached = 0, 0, false
+	body, err := prompt.RenderAuthorTools(*a)
+	if err != nil {
+		return nil, err
+	}
+	rest := strings.TrimSuffix(body, "calls 0/0\nlimit not-reached\n")
+	if rest == body {
+		return nil, fmt.Errorf("account body does not end with its figures")
+	}
+	return []byte(rest), nil
 }
 
 // checkPartition checks that every granted tool is in exactly one of the
@@ -309,10 +407,16 @@ func readReviewerAccount(tx *journal.Tx, t *openTurn) (*prompt.AuthorToolsAccoun
 	if err != nil || !ok {
 		return nil, err
 	}
+	return accountForPrompt(acct), nil
+}
+
+// accountForPrompt is the prompt's form of a journal account.
+func accountForPrompt(acct *journal.AuthorToolAccount) *prompt.AuthorToolsAccount {
 	out := &prompt.AuthorToolsAccount{}
 	for _, o := range acct.Offered {
 		tool := accountToolOf(o.Name)
 		tool.ProviderName = o.ProviderName
+		tool.ByIndex = o.ByIndex
 		out.Offered = append(out.Offered, tool)
 	}
 	for _, w := range acct.Withdrawn {
@@ -329,7 +433,7 @@ func readReviewerAccount(tx *journal.Tx, t *openTurn) (*prompt.AuthorToolsAccoun
 		out.Calls, out.Bound = f.Calls, f.Bound
 		out.LimitReached = f.Limit == journal.AuthorToolsLimitReached
 	}
-	return out, nil
+	return out
 }
 
 // accountToolOf is the prompt's form of a tool written as its engine name or

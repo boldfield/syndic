@@ -319,7 +319,7 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 				return err
 			}
 		}
-		if err := e.recordAuthorAccount(tx, t, defs, stage); err != nil {
+		if err := e.recordAuthorAccount(tx, emit, t, defs, stage); err != nil {
 			return err
 		}
 		estimated, err := e.reserve(tx, t, t.author, msgs, defs, maxOut)
