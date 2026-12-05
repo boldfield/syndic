@@ -213,8 +213,16 @@ The participants tab shows who is configured and what each is doing:
 | Esc | Close a panel, a list or the drawer. Answers no to a question. |
 | `y`, `n` | Answer a yes or no question. |
 | `a`, `d`, `n` | In the apply prompt: apply, discard, not now. |
-| Ctrl+C | Clear the input. On an empty input, detach. |
-| Ctrl+D | On an empty input, detach. |
+| Ctrl+K, Ctrl+U, Ctrl+W | Cut to the end of the line, to its start, or the word before the cursor. |
+| Ctrl+Y | Paste what was cut; cuts made in a row add up. |
+| Ctrl+_ | Undo the last change to the input. |
+| Ctrl+P | On the first row of the input, recall the previous submission; on any other row, move up. |
+| Ctrl+N | On the last row of the input, recall the next submission, or the draft after the newest; on any other row, move down. |
+| Ctrl+R | Search the history backwards; Enter keeps the match, Esc cancels. |
+| Ctrl+C | Clear the input. On an empty input, press twice to detach. |
+| Ctrl+D | On an empty input, press twice to detach, as `/quit` does at once. With text typed, delete the character under the cursor. |
+
+The `Alt` keys (Alt+Enter, Alt+B, Alt+F, Alt+D, Alt+Backspace, Alt+Delete, Alt+U, Alt+L, Alt+C) reach the TUI only when the terminal sends Option or Alt as Meta. On macOS that is a setting of the terminal program.
 
 Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, and the next `syndic` started in that directory reopens the conversation.
 
