@@ -630,7 +630,7 @@ func (a *App) scrollTranscriptRows(n int) {
 
 // Init starts the first connection, from the beginning of the journal.
 func (a *App) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, connectCmd(a.ctx, a.gen, a.socket, 0))
+	return tea.Batch(textarea.Blink, connectCmd(a.ctx, a.gen, a.socket, connectFirst, 0))
 }
 
 // Update handles one message, then starts any content fetch the answer tab
@@ -1427,6 +1427,8 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	// the first live seq, so the boundary event itself is not covered.
 	if a.isFirstConnect {
 		a.lastProcessedSeq = max(a.lastProcessedSeq, a.liveFromSeq-1)
+		// A reconnection before any frame arrives resumes here, not at 0.
+		a.state.LastSeq = max(a.state.LastSeq, msg.sinceSeq)
 		a.isFirstConnect = false
 	}
 	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl)}
@@ -1834,7 +1836,11 @@ func (a *App) reconnect() tea.Cmd {
 	a.state.ConnState = ConnStateReconnecting
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.tLoading, a.tReload = false, false
-	return connectCmd(a.ctx, a.gen, a.socket, a.state.LastSeq)
+	kind := connectResume
+	if a.isFirstConnect {
+		kind = connectFirst // nothing has been subscribed to yet
+	}
+	return connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq)
 }
 
 // quit leaves the engine alone: closing the socket never cancels a turn.
