@@ -163,9 +163,10 @@ func (e *Engine) executePhaseStep(t *openTurn, role carrierRole, id, reason stri
 // phase's prompt, first, journaled as firstRequest; one that follows a lookup
 // step carries the earlier messages of this participant's own attempt, the
 // step and its results, so nothing of an earlier phase and nothing of another
-// participant. limited adds the statement that no further lookups are
-// available, sent with no definitions.
-func (e *Engine) phaseRequest(first []transport.Message, firstRequest string, step *reviewerStep, limited bool) ([]transport.Message, string, error) {
+// participant. boundSpent adds the statement that no further lookups are
+// available, sent with no definitions; after a step, the allowance statement
+// or the allowance line follows instead where they apply.
+func (e *Engine) phaseRequest(first []transport.Message, firstRequest string, step *reviewerStep, boundSpent bool) ([]transport.Message, string, error) {
 	msgs, request := first, firstRequest
 	if step != nil {
 		var err error
@@ -173,9 +174,15 @@ func (e *Engine) phaseRequest(first []transport.Message, firstRequest string, st
 			return nil, "", err
 		}
 	}
-	if limited {
-		msgs = append(msgs[:len(msgs):len(msgs)], transport.Message{Role: "user", Content: proposalLimitStatement})
-		request += proposalLimitStatement + "\n"
+	var tail string
+	if step != nil {
+		tail = stepTail(step.out, boundSpent, proposalLimitStatement, proposalAllowanceStatement)
+	} else if boundSpent {
+		tail = proposalLimitStatement
+	}
+	if tail != "" {
+		msgs = append(msgs[:len(msgs):len(msgs)], transport.Message{Role: "user", Content: tail})
+		request += tail + "\n"
 	}
 	return msgs, request, nil
 }
@@ -198,12 +205,12 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.ProposerMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
-	defs, limited, err := e.reviewerToolDefs(t, id)
+	defs, boundSpent, err := e.reviewerToolDefs(t, id)
 	if err != nil {
 		return transport.CompleteRequest{}, err
 	}
 	if step != nil && step.out.limited {
-		defs, limited = nil, true
+		defs = nil
 	}
 	var first []transport.Message
 	if step == nil {
@@ -216,7 +223,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 			return transport.CompleteRequest{}, err
 		}
 	}
-	msgs, request, err := e.phaseRequest(first, t.input, step, limited)
+	msgs, request, err := e.phaseRequest(first, t.input, step, boundSpent)
 	if err != nil {
 		return transport.CompleteRequest{}, err
 	}
@@ -507,12 +514,12 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.CritiqueMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
-	defs, limited, err := e.reviewerToolDefs(t, id)
+	defs, boundSpent, err := e.reviewerToolDefs(t, id)
 	if err != nil {
 		return transport.CompleteRequest{}, err
 	}
 	if step != nil && step.out.limited {
-		defs, limited = nil, true
+		defs = nil
 	}
 	var first []transport.Message
 	var firstRequest string
@@ -525,7 +532,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 		}
 		firstRequest = first[len(first)-1].Content
 	}
-	msgs, request, err := e.phaseRequest(first, firstRequest, step, limited)
+	msgs, request, err := e.phaseRequest(first, firstRequest, step, boundSpent)
 	if err != nil {
 		return transport.CompleteRequest{}, err
 	}

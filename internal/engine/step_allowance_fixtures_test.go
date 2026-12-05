@@ -347,6 +347,12 @@ type accumulating struct {
 	reviewerOutput int
 	// lastStep is the number of calls of the third step; zero is one.
 	lastStep int
+	// noLastStep leaves out the third step: the second leaves the author
+	// limited, and its next request is the final one.
+	noLastStep bool
+	// secondExtra is the number of reads that follow the second step's own in
+	// the same step.
+	secondExtra int
 	// reviewerSteps are the reviewer's scripted answers.
 	reviewerSteps []fake.Step
 }
@@ -374,18 +380,26 @@ func (a accumulating) fixture() stepFixture {
 	for i := 1; i < a.lastStep; i++ {
 		lastCalls = append(lastCalls, readCall(fmt.Sprintf("c%d", i+3)))
 	}
+	secondCalls := []transport.ToolCall{readRange("c2", a.secondRead)}
+	for i := 0; i < a.secondExtra; i++ {
+		secondCalls = append(secondCalls, readCall(fmt.Sprintf("c%d", i+10)))
+	}
+	author := []fake.Step{
+		toolStepWith(readRange("c1", 2000)),
+		toolStepWith(secondCalls...),
+		toolStepWith(lastCalls...),
+		enginetest.Reply(candidate),
+	}
+	if a.noLastStep {
+		author = append(author[:2:2], author[3])
+	}
 	return stepFixture{
 		roster: roster,
 		preset: "readreview",
 		dir:    bigWorkspace,
 		scripts: func() map[string][]fake.Step {
 			return map[string][]fake.Step{
-				"author": {
-					toolStepWith(readRange("c1", 2000)),
-					toolStepWith(readRange("c2", a.secondRead)),
-					toolStepWith(lastCalls...),
-					enginetest.Reply(candidate),
-				},
+				"author":   author,
 				"reviewer": steps,
 			}
 		},
@@ -422,7 +436,7 @@ func (a accumulating) secondAllowance(t *testing.T) int {
 // completes. Without the turn's results and the reserve the same request
 // passes.
 func TestStepAccumulatedResultsFailTheReviewersSpeculativeRequestAlone(t *testing.T) {
-	a := accumulating{}
+	a := accumulating{noLastStep: true}
 	a.secondRead = a.secondAllowance(t)
 	r := a.fixture().run(t, 0)
 	if r.row.TerminalState != engine.StateApproved || r.row.TerminalReason != "all_approved" {
@@ -432,24 +446,25 @@ func TestStepAccumulatedResultsFailTheReviewersSpeculativeRequestAlone(t *testin
 	wantCalls(t, calls,
 		[2]string{journal.ToolCallExecuted, ""},
 		[2]string{journal.ToolCallExecuted, ""},
-		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
 	)
 	if n := calls[1].Result.ResultByteLen; n != int64(a.secondRead) {
 		t.Errorf("second read delivered %d bytes, want the whole %d", n, a.secondRead)
 	}
-	wantRefusedUnentered(t, calls[2], false)
 	reqs := requestsOf(r.h, "author")
-	if len(reqs) != 4 {
-		t.Fatalf("%d author requests, want 4", len(reqs))
+	if len(reqs) != 3 {
+		t.Fatalf("%d author requests, want 3", len(reqs))
 	}
-	wantFinalNoTool(t, reqs[3])
+	wantFinalNoTool(t, reqs[2])
+	if last := reqs[2].Messages[len(reqs[2].Messages)-1]; last.Content != "No further tool calls are available in this turn: no allowance remains for another result. Answer from what you have." {
+		t.Errorf("the final request ends with %q, want the allowance statement", last.Content)
+	}
 	if len(requestsOf(r.h, "reviewer")) != 1 {
 		t.Errorf("the reviewer was sent %d requests, want its one review", len(requestsOf(r.h, "reviewer")))
 	}
 
 	// Without the reserve the same results leave room for the next step: its
 	// call runs. (With no results either, the first step is the same case.)
-	b := a
+	b := accumulating{secondRead: a.secondRead}
 	b.reserveOff = true
 	rb := b.fixture().run(t, 0)
 	cb := rb.calls(t)
@@ -460,32 +475,29 @@ func TestStepAccumulatedResultsFailTheReviewersSpeculativeRequestAlone(t *testin
 
 // The reviewer's actual request holds no reserve, and a candidate as long as
 // the author's output bound fills it. The reviewer has no tools and a small
-// output bound, so its speculative request has no reserve either and the step
-// that fills it to the allowance leaves the actual request, with the refused
-// calls of the next step in its evidence, over it: the author answers at the
-// length of its bound (4096 tokens at the 3 bytes a token the engine
-// estimates) and the reviewer's request is refused at dispatch with
-// budget:context naming the reviewer, as today. A short candidate passes.
-func TestStepReviewerActualRequestOverTheBoundEndsBudgetContext(t *testing.T) {
-	a := accumulating{noReviewerTools: true, bound: 30000, reviewerOutput: 16, lastStep: 3}
+// output bound, so its speculative request has no reserve either; the step
+// that fills the allowance, with the refused calls after its own read in the
+// evidence, leaves the author limited, and the author answers at the length of
+// its bound (4096 tokens at the 3 bytes a token the engine estimates). The
+// speculative request priced that candidate, so the reviewer's request is not
+// refused, whatever the candidate's length.
+func TestStepReviewerActualRequestFitsWhatTheAllowancePriced(t *testing.T) {
+	a := accumulating{noReviewerTools: true, bound: 30000, reviewerOutput: 16, noLastStep: true, secondExtra: 2}
 	a.secondRead = a.secondAllowance(t)
-	short := a.fixture().run(t, 0)
-	if short.row.TerminalState != engine.StateApproved {
-		t.Fatalf("with a short candidate the turn ended %q %q", short.row.TerminalState, short.row.TerminalReason)
+	for _, candidate := range []string{"", strings.Repeat("c", 4096*3)} {
+		a.candidate = candidate
+		r := a.fixture().run(t, 0)
+		if r.row.TerminalState != engine.StateApproved {
+			t.Fatalf("with a candidate of %d bytes the turn ended %q %q", len(candidate), r.row.TerminalState, r.row.TerminalReason)
+		}
+		for _, c := range r.calls(t)[2:] {
+			wantRefusedUnentered(t, c, true)
+		}
+		wantFinalNoTool(t, requestsOf(r.h, "author")[2])
+		if n := len(requestsOf(r.h, "reviewer")); n != 1 {
+			t.Errorf("the reviewer was sent %d requests, want its one review", n)
+		}
 	}
-	for _, c := range short.calls(t)[2:] {
-		wantRefusedUnentered(t, c, false)
-	}
-
-	a.candidate = strings.Repeat("c", 4096*3)
-	long := a.fixture().run(t, 0)
-	if long.row.TerminalState != engine.StateIncomplete || long.row.TerminalReason != "budget:context:reviewer" {
-		t.Fatalf("with a long candidate the turn ended %q %q, want incomplete budget:context:reviewer", long.row.TerminalState, long.row.TerminalReason)
-	}
-	if n := len(requestsOf(long.h, "reviewer")); n != 0 {
-		t.Errorf("the reviewer was sent %d requests, want none", n)
-	}
-	wantFinalNoTool(t, requestsOf(long.h, "author")[3])
 }
 
 // A step of write_file then read_file whose skeleton fits, where the write's
@@ -560,7 +572,7 @@ func TestStepCallerRepairAloneFailsWithoutEndingTheTurn(t *testing.T) {
 				return map[string][]fake.Step{
 					"author": {
 						enginetest.Reply("p1"), enginetest.Reply("c1"),
-						toolStepWith(readRange("a1", first)), toolStepWith(readCall("a2")),
+						toolStepWith(readRange("a1", first)),
 						enginetest.Reply(deliberateEnvelope),
 					},
 					"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
@@ -583,16 +595,15 @@ func TestStepCallerRepairAloneFailsWithoutEndingTheTurn(t *testing.T) {
 		t.Fatalf("turn ended %q %q, want it to go on to approval", r.row.TerminalState, r.row.TerminalReason)
 	}
 	calls := r.calls(t)
-	wantCalls(t, calls, [2]string{journal.ToolCallExecuted, ""}, [2]string{journal.ToolCallError, tools.ErrCodeContextLimit})
+	wantCalls(t, calls, [2]string{journal.ToolCallExecuted, ""})
 	if n := calls[0].Result.ResultByteLen; n != int64(allowed) {
 		t.Errorf("the first read delivered %d bytes, want the whole allowance %d", n, allowed)
 	}
-	wantRefusedUnentered(t, calls[1], false)
 	reqs := requestsOf(r.h, "author")
-	if len(reqs) != 5 {
-		t.Fatalf("%d integrator requests, want 5", len(reqs))
+	if len(reqs) != 4 {
+		t.Fatalf("%d integrator requests, want 4", len(reqs))
 	}
-	if n := len(reqs[4].Tools); n != 0 {
+	if n := len(reqs[3].Tools); n != 0 {
 		t.Errorf("the request after the limited step offers %d tools, want none", n)
 	}
 }
@@ -601,7 +612,7 @@ func TestStepCallerRepairAloneFailsWithoutEndingTheTurn(t *testing.T) {
 // reserve, so its repair, which carries the stand-in of its output, is the
 // larger of its two carriers, and the turn goes on to approval.
 func TestStepReviewerRepairAloneFailsWithoutEndingTheTurn(t *testing.T) {
-	a := accumulating{noReviewerTools: true, bound: 60000}
+	a := accumulating{noReviewerTools: true, bound: 60000, noLastStep: true}
 	a.secondRead = a.secondAllowance(t)
 	r := a.fixture().run(t, 0)
 	if r.row.TerminalState != engine.StateApproved || r.row.TerminalReason != "all_approved" {
@@ -611,10 +622,8 @@ func TestStepReviewerRepairAloneFailsWithoutEndingTheTurn(t *testing.T) {
 	wantCalls(t, calls,
 		[2]string{journal.ToolCallExecuted, ""},
 		[2]string{journal.ToolCallExecuted, ""},
-		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
 	)
-	wantRefusedUnentered(t, calls[2], false)
-	wantFinalNoTool(t, requestsOf(r.h, "author")[3])
+	wantFinalNoTool(t, requestsOf(r.h, "author")[2])
 }
 
 // A reviewer's own lookup whose skeleton fails in its repair alone is refused
@@ -629,7 +638,7 @@ func TestStepReviewerLoopRepairAloneFailsWithoutEndingTheTurn(t *testing.T) {
 			scripts: func() map[string][]fake.Step {
 				return map[string][]fake.Step{
 					"author":   {enginetest.Reply(authorText)},
-					"reviewer": {lookupStep(readRange("r1", first)), lookupStep(readCall("r2")), approveStep()},
+					"reviewer": {lookupStep(readRange("r1", first)), approveStep()},
 				}
 			},
 			options: func(int) []enginetest.Option {
@@ -649,13 +658,12 @@ func TestStepReviewerLoopRepairAloneFailsWithoutEndingTheTurn(t *testing.T) {
 		t.Fatalf("turn ended %q %q, want it to go on to approval", r.row.TerminalState, r.row.TerminalReason)
 	}
 	calls := reviewerCallsOf(t, r.h, r.turn, "reviewer")
-	wantCalls(t, calls, [2]string{journal.ToolCallExecuted, ""}, [2]string{journal.ToolCallError, tools.ErrCodeContextLimit})
-	wantRefusedUnentered(t, calls[1], false)
+	wantCalls(t, calls, [2]string{journal.ToolCallExecuted, ""})
 	reqs := requestsOf(r.h, "reviewer")
-	if len(reqs) != 3 {
-		t.Fatalf("%d reviewer requests, want 3", len(reqs))
+	if len(reqs) != 2 {
+		t.Fatalf("%d reviewer requests, want 2", len(reqs))
 	}
-	if n := len(reqs[2].Tools); n != 0 {
+	if n := len(reqs[1].Tools); n != 0 {
 		t.Errorf("the request after the limited step offers %d tools, want none", n)
 	}
 }

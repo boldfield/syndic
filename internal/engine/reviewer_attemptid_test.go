@@ -44,7 +44,10 @@ func wantCurrentAttemptIDOnly(t *testing.T, req transport.CompleteRequest, earli
 			}
 		}
 	}
-	if last := req.Messages[len(req.Messages)-1]; last.Role != "user" || !strings.HasSuffix(last.Content, "now: "+cur+". It replaces any attempt ID given earlier.") {
+	// The allowance line, when there is one, follows the note on a line of its own.
+	last := req.Messages[len(req.Messages)-1]
+	body, _, _ := strings.Cut(last.Content, "\nallowance: about ")
+	if last.Role != "user" || !strings.HasSuffix(body, "now: "+cur+". It replaces any attempt ID given earlier.") {
 		t.Fatalf("last message is not the current attempt's note: %+v", last)
 	}
 	if notes == 0 {

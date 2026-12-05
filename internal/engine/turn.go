@@ -181,13 +181,21 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		msgs      []transport.Message
 		request   string
 	)
-	defs, limited, err := e.authorToolDefs(t)
+	defs, boundSpent, err := e.authorToolDefs(t)
+	limited := boundSpent
 	if out.limited {
-		// The step's reservations stopped fitting: no more tools are offered.
+		// The allowance ran out: no more tools are offered.
 		defs, limited = nil, true
+		t.allowanceLimited = true
 	}
 	if err == nil {
-		msgs, request, err = e.toolStepMessages(prior, res, out, limited)
+		msgs, request, err = e.toolStepMessages(prior, res, out, false)
+	}
+	if err == nil {
+		if tail := stepTail(out, boundSpent, toolLimitStatement, toolAllowanceStatement); tail != "" {
+			msgs = append(msgs, transport.Message{Role: "user", Content: tail})
+			request += tail + "\n"
+		}
 	}
 	if err == nil {
 		state := StateAuthorDispatched
@@ -275,6 +283,7 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 		msgs = append(msgs, transport.Message{Role: "user", Content: toolLimitStatement})
 	}
 	t.toolLimited = limited
+	t.allowanceLimited = false
 	return e.dispatchAuthorWith(t, msgs, defs, request, state, senderUser, t.revising, accountBuild)
 }
 
