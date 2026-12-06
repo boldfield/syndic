@@ -53,7 +53,18 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		}
 	}
 
-	if s.CurrentTurn == "" {
+	current := s.CurrentTurn
+	if current == "" && s.Status != nil {
+		// A turn open in another conversation is still a turn in progress: the
+		// status reply names it and its record carries the state.
+		for _, id := range s.Status.TurnsOpen {
+			if ti, ok := s.Turns[id]; ok && !isTerminalState(ti.State) {
+				current = id
+				break
+			}
+		}
+	}
+	if current == "" {
 		if s.Status != nil {
 			it.preset = presetWithReviewer(s, s.Status.DefaultPreset)
 			next()
@@ -61,7 +72,7 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		}
 		return it
 	}
-	ti, ok := s.Turns[s.CurrentTurn]
+	ti, ok := s.Turns[current]
 	if !ok {
 		return it
 	}
