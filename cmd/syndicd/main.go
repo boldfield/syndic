@@ -22,6 +22,7 @@ import (
 	"github.com/boldfield/syndic/internal/mcp/client"
 	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/server"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/openai"
 )
@@ -175,10 +176,8 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	serveCtx, cancelServe := context.WithCancel(context.Background())
 	defer cancelServe()
 
-	// SearchProviders is left unset: no web_search vendor has been chosen, so
-	// this build supports no provider and web_search is not offered whatever
-	// [tools.web.search] configures. The operator-selected integration is
-	// injected here, as a tools.SearchProvider, when one is chosen.
+	// SearchProviders holds the one web_search provider this build has,
+	// "brave"; web_search is not offered for any other provider name.
 	execOpts, err := execOptions(paths.Dir)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "exec options: %v\n", err)
@@ -191,13 +190,14 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	// need a login.
 	logins := client.NewLoginStore(absPath(*secretsDir))
 	eng, err := engine.New(engine.Options{
-		Exec:          execOpts,
-		Store:         store,
-		Hub:           eventHub,
-		RosterPath:    rosterAbs,
-		EngineVersion: version,
-		NewAdapter:    newAdapterFunc,
-		MCP:           newMCPOptions(config.NewEnvFileResolver(absPath(*secretsDir)), logins, mcpDeps),
+		Exec:            execOpts,
+		Store:           store,
+		Hub:             eventHub,
+		RosterPath:      rosterAbs,
+		EngineVersion:   version,
+		NewAdapter:      newAdapterFunc,
+		SearchProviders: searchProviders(),
+		MCP:             newMCPOptions(config.NewEnvFileResolver(absPath(*secretsDir)), logins, mcpDeps),
 
 		ProbeMissing:   *probeMissing,
 		ProbeRawDir:    *probeRawDir,
@@ -449,4 +449,9 @@ func absPath(p string) string {
 		return abs
 	}
 	return p
+}
+
+// searchProviders is the list of web_search providers this build has.
+func searchProviders() []tools.SearchProvider {
+	return []tools.SearchProvider{tools.BraveProvider{}}
 }
