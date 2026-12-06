@@ -13,6 +13,9 @@ import (
 // `chrome`).
 var chrome = lipgloss.AdaptiveColor{Light: "#e9ecf1", Dark: "#1c212b"}
 
+// drawer is the background of the reviews drawer (style table row `drawer`).
+var drawer = lipgloss.AdaptiveColor{Light: "#dfe4ec", Dark: "#232a37"}
+
 // colorProfile reports the Lip Gloss renderer's colour profile, read after the
 // overrides that turn colour off. Tests replace it to supply a profile.
 var colorProfile = lipgloss.ColorProfile
@@ -31,8 +34,14 @@ func (a *App) bandOn() bool {
 // the current colour profile and for the current light or dark terminal. It is
 // empty when the profile draws no colour.
 func chromeBackground() string {
+	return backgroundSequence(chrome)
+}
+
+// backgroundSequence is the escape sequence that sets color as the background
+// in the current colour profile; empty when the profile draws no colour.
+func backgroundSequence(color lipgloss.TerminalColor) string {
 	const probe = "x"
-	out := lipgloss.NewStyle().Background(chrome).Render(probe)
+	out := lipgloss.NewStyle().Background(color).Render(probe)
 	prefix, _, _ := strings.Cut(out, probe)
 	return prefix
 }
@@ -108,7 +117,14 @@ func (s *bandState) applySGR(params string) (clears, setsBackground bool) {
 // it. A row shorter than width is padded with spaces on chrome; a longer one
 // is not cut. The background ends with the row.
 func paintBand(row string, width int) string {
-	bg := chromeBackground()
+	return paintRow(row, width, chrome)
+}
+
+// paintRow is paintBand for any base colour: the precedence of a cell's own
+// background and reverse video, the re-setting of the base after a reset, and
+// the padding are the same.
+func paintRow(row string, width int, base lipgloss.TerminalColor) string {
+	bg := backgroundSequence(base)
 	var out strings.Builder
 	out.WriteString(bg)
 	var state bandState

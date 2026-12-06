@@ -174,7 +174,7 @@ func TestViewBandFootWithAndWithoutBanners(t *testing.T) {
 	}
 }
 
-func TestViewBandDrawerAndBannersUnpainted(t *testing.T) {
+func TestViewDrawerAndBannerRowsCarryNoChromeBase(t *testing.T) {
 	a := bandApp(t, 80, 40)
 	a.state.ConnState = ConnStateReconnecting
 	a.state.Status.RosterFileChanged = true

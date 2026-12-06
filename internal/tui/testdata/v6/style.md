@@ -21,10 +21,11 @@ colours). No meaning is carried by colour alone.
 | selection | `#1e2433` | `#e3e8f0` | highlighted row or turn (background) |
 | code | `#1a1d25` | `#eceef1` | inline code and code block background |
 | chrome | `#1c212b` | `#e9ecf1` | the header and the foot (background) |
+| drawer | `#232a37` | `#dfe4ec` | the reviews drawer (background) |
 | diff add | text approve on `#14261a` | approve on `#dafbe1` | added lines |
 | diff remove | text block on `#2a171b` | block on `#ffebe9` | removed lines |
 
-Every text colour above is at least 4.5:1 against its background.
+Every text colour above is at least 4.5:1 against the backgrounds that role is drawn on.
 
 ## Marks and prefixes
 

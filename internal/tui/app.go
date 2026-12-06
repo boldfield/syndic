@@ -2366,12 +2366,16 @@ func (a *App) View() string {
 	a.reviewsDrawer.SetDrawerHeight(hs.Drawer)
 	plainMode := a.plainMode()
 	drawerLines := strings.Split(a.reviewsDrawer.render(w, a.content, plainMode), "\n")
+	shown := min(a.reviewsDrawer.shownRows(plainMode), hs.Drawer)
 	for i := 0; i < hs.Drawer; i++ {
-		if i < len(drawerLines) {
-			output = append(output, ansi.Truncate(drawerLines[i], w, ""))
-		} else {
-			output = append(output, "")
+		row := ""
+		if i < len(drawerLines) && i < shown {
+			row = ansi.Truncate(drawerLines[i], w, "")
 		}
+		if band && i < shown {
+			row = paintRow(row, w, drawer)
+		}
+		output = append(output, row)
 	}
 	if hs.Rules > 0 {
 		output = append(output, rule())

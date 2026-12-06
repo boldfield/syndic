@@ -14,11 +14,11 @@ Illustrations supplied by the operator on 2026-11-21, showing the v6 TUI present
 | `participants-100x30.txt` | `832ef3c4386b87a50d35d34fc088e6f65dd5bbf67835629d5154cae0cf9e2cce` | Participants tab, 100×30 terminal, showing participant details, state, and identity warning banner |
 | `transcript-100x30.txt` | `41110be9edc9ad228521fcd18c0656a9e1fe355da2c28b0cbc4a9f1e08288269` | Transcript tab, 100×30 terminal, showing detailed turn history with rounds, attempts, and verdicts |
 | `changes-apply-100x30.txt` | `936ac66274edff5557727cc4198a1cd4461c77fe286b2edffd3b65856420d7d3` | Changes tab with apply prompt, 100×30 terminal, showing changeset appliability and confirmation prompt |
-| `style.md` | `0ad5fefc2599597548113c0f456961970c7643db150152072cce5d835948725e` | Style table specifying colours (dark/light pairs), marks, columns, heights, meter/pips/spinner format |
+| `style.md` | `d04099a7ca8d9a5c5626aaaa07cfa6eb3c62a56868194c2a19a5b13298063959` | Style table specifying colours (dark/light pairs), marks, columns, heights, meter/pips/spinner format |
 
 ## Disagreements with the ratified design
 
-Twenty-one disagreements found between the frames or the style table and the ratified design (`docs/design/v6-delta-tui-presentation.md`, and for items 13 to 21 `docs/design/v6-addendum-6-chrome-and-turn-rule.md`). In each, the design governs. Section numbers are the design's.
+Twenty-two disagreements found between the frames or the style table and the ratified design (`docs/design/v6-delta-tui-presentation.md`, for items 13 to 21 `docs/design/v6-addendum-6-chrome-and-turn-rule.md`, and for item 22 `docs/design/v6-addendum-7-drawer-background.md`). In each, the design governs. Section numbers are the design's.
 
 1. **`chat-idle-100x30.txt`, line 5.** Line 5 is `  approved by codex, muse against 5d20e9b1 · not in context`. Section 1 requires an outcome line to begin in column 0 with a one-character mark and a space (`✓` for approved), and section 2 requires every outcome line to end with `· <n> reviews`. The line has neither. It should read `✓ approved by codex, muse against 5d20e9b1 · not in context · <n> reviews`.
 
@@ -63,6 +63,8 @@ Twenty-one disagreements found between the frames or the style table and the rat
 21. **`chat-drawer-80x24.txt`, `chat-dumb-80x24.txt` and `chat-attach-100x30.txt`, line 3.** Each is scrolled (`↑ 3 earlier turns`, five turns with three shown, `↑ 4 earlier turns`), so the first prompt drawn is not the conversation's first turn, yet the row before it is blank. Addendum 6, section 3, and section 5 ("Scrolled so that the second turn is the first on screen, its row is still a rule") draw a rule row before every turn after the first, wherever the view starts. The frames are left as they are, as the hand edit below permits; the design governs.
 
 Hand edit, not a disagreement: on the operator's instruction the row before every turn's prompt after the first one drawn in `chat-idle-100x30.txt`, `chat-outcomes-100x30.txt`, `chat-drawer-80x24.txt` and `chat-dumb-80x24.txt` is a rule row (addendum 6, section 3), `─` across the frame's width and `-` in the `TERM=dumb` frame. `chat-attach-100x30.txt` shows one turn's start and is unchanged. Nothing else in those frames changed.
+
+22. **`chat-drawer-80x24.txt`, lines 14 to 20.** Addendum 7, section 1, draws every row of the reviews drawer that is shown on the `drawer` background where the colour profile is 256 colours or true colour. The frame is plain text and shows the drawer's rows with no background.
 
 Frame artifact, not a design disagreement: `transcript-100x30.txt` lines 13-15 show an overlapping second pane that cuts the tokens column to `2.  │`.
 
