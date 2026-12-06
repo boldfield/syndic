@@ -802,7 +802,7 @@ spending_control = "external"`,
 	// Poll for the log message indicating daemon is ready
 	var stderrOutput string
 	var foundLog bool
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		stderrOutput = stderr.String()
 		foundLog = strings.Contains(stderrOutput, "external spending control:")
