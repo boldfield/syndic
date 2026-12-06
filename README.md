@@ -317,7 +317,7 @@ A participant has no tools unless its preset grants them. `tools` grants to the 
 | `read` | `read_file`, `list_dir`, `search_files` | Author and reviewers |
 | `write` | `write_file`, `edit_file`, `unstage` | Author only; not in solo |
 | `exec` | `bash` | Author and reviewers; requires `read` |
-| `web` | `web_fetch` | Author and reviewers |
+| `web` | `web_fetch`, `web_search` | Author and reviewers |
 | `mcp:<server>` or `mcp:<server>/<tool>` | Tools of an MCP server | Read tools for anyone; effect tools for the author only, and not in solo |
 
 `exec`, `web` and MCP grants each need a referee: a model that checks every command, request or call before it is sent. Name it on the endpoint the participant uses. To try the tools with the quick-start roster, add one line to the `ollama` endpoint and add a preset:
@@ -376,6 +376,25 @@ The main settings, in `[tools.exec]`:
 `web_fetch` gets a public URL. Before a request is sent it is checked against fixed rules, which among other things look for content of files read during the turn inside the URL, and then by the referee. If the referee is unavailable or its reply is unclear, the request is refused. A redirect to another host is reported to the model and not followed.
 
 `tools.web.allowed_hosts` restricts fetches to the hosts you list. Without it, any public host that passes the checks may be fetched.
+
+### Searching the web
+
+`web_search` sends a query to Brave Search and gives the model Brave's reply. The same fixed checks and the same referee that stand before a fetch stand before a query. The query itself is sent to Brave, so what the model writes in it leaves your machine.
+
+It is offered only when the roster has a search table:
+
+```toml
+[tools.web.search]
+provider = "brave"
+host = "api.search.brave.com"
+auth = { source = "env", name = "BRAVE_SEARCH_API_KEY" }
+```
+
+The key is read from the environment, or from a file if you use `source = "file"`, when a query is about to be sent, and is never written to the journal. Where `tools.web.allowed_hosts` is set, it must allow `api.search.brave.com`.
+
+The model receives Brave's JSON reply as it came, ten results. A reply larger than `tools.max_result_bytes` is an error and not a cut result. When Brave refuses a query, the model is told `HTTP status <n> from the search provider`: 422 means Brave did not accept the key, and 429 means a rate limit or an exhausted quota.
+
+Without the table, or with a provider name other than `brave`, `web_search` is not offered, and the participants tab says why.
 
 ### MCP servers
 

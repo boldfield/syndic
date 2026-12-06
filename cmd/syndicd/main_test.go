@@ -1121,3 +1121,13 @@ func TestStartTwiceLeavesWorkingDirectoryClean(t *testing.T) {
 	requireEntries(t, filepath.Join(xdg, "syndic", "evidence-raw"), 1)
 	requireEntries(t, cwd, 0)
 }
+
+// The daemon injects the Brave web_search provider.
+func TestDaemonSearchProvidersIncludeBrave(t *testing.T) {
+	for _, p := range searchProviders() {
+		if p.Name() == "brave" {
+			return
+		}
+	}
+	t.Fatal("the daemon's search providers do not include brave")
+}

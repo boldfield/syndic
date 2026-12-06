@@ -41,8 +41,8 @@ const searchScheme = "https"
 // host under the address rule, and the pinned connection. The provider never
 // resolves a name, opens a connection or sees a query the checks refused.
 //
-// No vendor has been chosen. This package has no production provider; the
-// fake providers live in tests.
+// BraveProvider is the one provider this build has; the fake providers live
+// in tests.
 type SearchProvider interface {
 	// Name is the value [tools.web.search].provider selects this provider by.
 	Name() string
