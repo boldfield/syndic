@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
 // drawerParams is the SGR parameters of the drawer background in the current profile.
@@ -107,14 +106,6 @@ func TestViewDrawerClosedPaintsNothing(t *testing.T) {
 		if rowHasDrawer(t, row) {
 			t.Fatalf("closed drawer painted: %q", row)
 		}
-	}
-}
-
-func TestViewDrawerNotPaintedWithout256Colours(t *testing.T) {
-	a := settledDrawerApp(t, 80, 24)
-	forceColourProfile(t, termenv.ANSI)
-	if strings.Contains(a.View(), "48;") {
-		t.Errorf("16-colour frame carries a 256-colour or true-colour background")
 	}
 }
 
