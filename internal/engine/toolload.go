@@ -112,4 +112,9 @@ func (e *Engine) logToolLoadWarnings() {
 	for _, w := range e.toolLoadWarnings() {
 		log.Print(w)
 	}
+	if e.roster != nil {
+		for _, w := range e.roster.Warnings() {
+			log.Print(w)
+		}
+	}
 }

@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -68,5 +69,17 @@ func TestToolLoadWarnedRosterTurnRuns(t *testing.T) {
 	if warned.TerminalState != fitted.TerminalState || warned.TerminalReason != fitted.TerminalReason {
 		t.Fatalf("warned turn ended %q %q, unwarned %q %q",
 			warned.TerminalState, warned.TerminalReason, fitted.TerminalState, fitted.TerminalReason)
+	}
+}
+
+func TestRetryMaxZeroWarnedAtStart(t *testing.T) {
+	roster := enginetest.RosterTOML + "\n[retry]\nmax = 0\nmax_after_possible_work = 0\n"
+	_, logged := startLog(t, roster, nil)
+	if !strings.Contains(logged, "retry.max") || !strings.Contains(logged, "unreachable") {
+		t.Fatalf("start log lacks the retry.max = 0 warning: %q", logged)
+	}
+	_, logged = startLog(t, enginetest.RosterTOML, nil)
+	if strings.Contains(logged, "unreachable") {
+		t.Fatalf("default roster warned: %q", logged)
 	}
 }

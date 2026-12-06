@@ -27,6 +27,9 @@ func TestDeliberatePresetValidation(t *testing.T) {
 		want   string // empty: accepted
 	}{
 		{"valid", nil, ""},
+		{"min_reviewers zero", func(p *Preset) { p.MinReviewers = intp(0) }, "min_reviewers must be between 1 and"},
+		{"min_reviewers above count", func(p *Preset) { p.MinReviewers = intp(3) }, "min_reviewers must be between 1 and"},
+		{"min_reviewers equals count", func(p *Preset) { p.MinReviewers = intp(2) }, ""},
 		{"non-proposer reviewer accepted", func(p *Preset) { p.RequiredReviewers = []string{"b", "d"} }, ""},
 		{"one proposer", func(p *Preset) { p.Proposers = []string{"a"} }, "at least two proposers"},
 		{"duplicate proposer", func(p *Preset) { p.Proposers = []string{"a", "b", "b"} }, "listed twice"},

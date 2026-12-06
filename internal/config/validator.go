@@ -422,6 +422,7 @@ func (r *Roster) Validate() error {
 
 		if preset.Mode == ModeDeliberate {
 			errs = append(errs, r.validateDeliberatePreset(name, preset, seenParticipantIDs)...)
+			errs = append(errs, validateMinReviewers(name, preset)...)
 			continue
 		}
 		if preset.Proposers != nil || preset.Integrator != "" {
@@ -439,13 +440,7 @@ func (r *Roster) Validate() error {
 			errs = append(errs, fmt.Errorf("preset %q: review mode must have required reviewers", name))
 		}
 
-		if preset.MinReviewers != nil {
-			if preset.Mode == "solo" {
-				errs = append(errs, fmt.Errorf("preset %q: min_reviewers has no meaning in solo mode", name))
-			} else if n := len(preset.EffectiveRequiredReviewers()); *preset.MinReviewers < 1 || *preset.MinReviewers > n {
-				errs = append(errs, fmt.Errorf("preset %q: min_reviewers must be between 1 and the number of required reviewers (%d)", name, n))
-			}
-		}
+		errs = append(errs, validateMinReviewers(name, preset)...)
 		// Check solo preset must not have required reviewers
 		if preset.Mode == "solo" && len(preset.RequiredReviewers) > 0 {
 			errs = append(errs, fmt.Errorf("preset %q: solo mode must not have required reviewers", name))
@@ -1243,4 +1238,19 @@ func (r *Roster) validateRetrySuspend() []error {
 		errs = append(errs, fmt.Errorf("suspend.after must be at least 1"))
 	}
 	return errs
+}
+
+// validateMinReviewers checks a preset's min_reviewers: refused in solo mode,
+// otherwise between 1 and the number of required reviewers.
+func validateMinReviewers(name string, preset Preset) []error {
+	if preset.MinReviewers == nil {
+		return nil
+	}
+	if preset.Mode == "solo" {
+		return []error{fmt.Errorf("preset %q: min_reviewers has no meaning in solo mode", name)}
+	}
+	if n := len(preset.EffectiveRequiredReviewers()); *preset.MinReviewers < 1 || *preset.MinReviewers > n {
+		return []error{fmt.Errorf("preset %q: min_reviewers must be between 1 and the number of required reviewers (%d)", name, n)}
+	}
+	return nil
 }
