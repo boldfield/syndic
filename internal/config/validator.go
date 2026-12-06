@@ -439,6 +439,13 @@ func (r *Roster) Validate() error {
 			errs = append(errs, fmt.Errorf("preset %q: review mode must have required reviewers", name))
 		}
 
+		if preset.MinReviewers != nil {
+			if preset.Mode == "solo" {
+				errs = append(errs, fmt.Errorf("preset %q: min_reviewers has no meaning in solo mode", name))
+			} else if n := len(preset.EffectiveRequiredReviewers()); *preset.MinReviewers < 1 || *preset.MinReviewers > n {
+				errs = append(errs, fmt.Errorf("preset %q: min_reviewers must be between 1 and the number of required reviewers (%d)", name, n))
+			}
+		}
 		// Check solo preset must not have required reviewers
 		if preset.Mode == "solo" && len(preset.RequiredReviewers) > 0 {
 			errs = append(errs, fmt.Errorf("preset %q: solo mode must not have required reviewers", name))
@@ -607,6 +614,8 @@ func (r *Roster) Validate() error {
 	if r.Engine.StopGrace != nil && r.Engine.StopGrace.Duration <= 0 {
 		errs = append(errs, fmt.Errorf("engine.stop_grace must be positive"))
 	}
+
+	errs = append(errs, r.validateRetrySuspend()...)
 
 	// Validate Pools
 	for name, pool := range r.Pools {
@@ -1197,6 +1206,41 @@ func (r *Roster) validateReasoningEfforts() []error {
 		}
 		errs = append(errs, fmt.Errorf("endpoint %q model %q has differing reasoning efforts: %s",
 			k[0], k[1], strings.Join(parts, ", ")))
+	}
+	return errs
+}
+
+// validateRetrySuspend checks [retry] and [suspend] (v10 delta section 8).
+func (r *Roster) validateRetrySuspend() []error {
+	var errs []error
+	positive := func(key string, d *Duration) {
+		if d != nil && d.Duration <= 0 {
+			errs = append(errs, fmt.Errorf("%s must be positive", key))
+		}
+	}
+	positive("retry.base", r.Retry.Base)
+	positive("retry.max_delay", r.Retry.MaxDelay)
+	positive("retry.max_server_wait", r.Retry.MaxServerWait)
+	positive("suspend.check_interval", r.Suspend.CheckInterval)
+	positive("suspend.check_max_interval", r.Suspend.CheckMaxInterval)
+	if r.Retry.Base != nil && r.Retry.MaxDelay != nil && r.Retry.MaxDelay.Duration < r.Retry.Base.Duration {
+		errs = append(errs, fmt.Errorf("retry.max_delay must be at least retry.base"))
+	}
+	if r.Suspend.CheckInterval != nil && r.Suspend.CheckMaxInterval != nil && r.Suspend.CheckMaxInterval.Duration < r.Suspend.CheckInterval.Duration {
+		errs = append(errs, fmt.Errorf("suspend.check_max_interval must be at least suspend.check_interval"))
+	}
+	if r.Retry.Max != nil && *r.Retry.Max < 0 {
+		errs = append(errs, fmt.Errorf("retry.max must be at least 0"))
+	}
+	if w := r.Retry.MaxAfterPossibleWork; w != nil {
+		if *w < 0 {
+			errs = append(errs, fmt.Errorf("retry.max_after_possible_work must be at least 0"))
+		} else if r.Retry.Max != nil && *w > *r.Retry.Max {
+			errs = append(errs, fmt.Errorf("retry.max_after_possible_work must not exceed retry.max"))
+		}
+	}
+	if r.Suspend.After != nil && *r.Suspend.After < 1 {
+		errs = append(errs, fmt.Errorf("suspend.after must be at least 1"))
 	}
 	return errs
 }

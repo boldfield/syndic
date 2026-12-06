@@ -95,6 +95,22 @@ type EngineSettings struct {
 	StopGrace *Duration `toml:"stop_grace"`
 }
 
+// RetrySettings is [retry] (v10 delta section 8).
+type RetrySettings struct {
+	Max                  *int      `toml:"max"`
+	MaxAfterPossibleWork *int      `toml:"max_after_possible_work"`
+	Base                 *Duration `toml:"base"`
+	MaxDelay             *Duration `toml:"max_delay"`
+	MaxServerWait        *Duration `toml:"max_server_wait"`
+}
+
+// SuspendSettings is [suspend] (v10 delta section 8).
+type SuspendSettings struct {
+	After            *int      `toml:"after"`
+	CheckInterval    *Duration `toml:"check_interval"`
+	CheckMaxInterval *Duration `toml:"check_max_interval"`
+}
+
 type Pool struct {
 	Concurrency           *int      `toml:"concurrency"`
 	UncertainReleaseAfter *Duration `toml:"uncertain_release_after"`
@@ -281,6 +297,7 @@ type Preset struct {
 	Proposers         []string   `toml:"proposers"`  // deliberate only
 	Integrator        string     `toml:"integrator"` // deliberate only
 	RequiredReviewers []string   `toml:"required_reviewers"`
+	MinReviewers      *int       `toml:"min_reviewers"`       // absent: every required reviewer (v10 section 5)
 	Tools             []string   `toml:"tools"`               // subset of ["read", "web", "write"] for author
 	ReviewerTools     []string   `toml:"reviewer_tools"`      // subset of ["read", "web"] for reviewers
 	AllowWebWithRead  *bool      `toml:"allow_web_with_read"` // per-preset override for allow_web_with_read
@@ -637,6 +654,8 @@ type Roster struct {
 	Budgets       Budgets                 `toml:"budgets"`
 	Revision      Revision                `toml:"revision"`
 	Engine        EngineSettings          `toml:"engine"`
+	Retry         RetrySettings           `toml:"retry"`
+	Suspend       SuspendSettings         `toml:"suspend"`
 	Pools         map[string]Pool         `toml:"pools"`
 	Quick         map[string]QuickProfile `toml:"quick"`
 	Tools         *ToolsConfig            `toml:"tools"`
@@ -650,6 +669,16 @@ type Roster struct {
 func (r *Roster) String() string {
 	return fmt.Sprintf("Roster{DefaultPreset: %q, Participants: %d, Endpoints: %d, Presets: %d}",
 		r.DefaultPreset, len(r.Participants), len(r.Endpoints), len(r.Presets))
+}
+
+// Warnings returns the roster's non-fatal findings: settings that are valid
+// but probably not what the author meant.
+func (r *Roster) Warnings() []string {
+	var out []string
+	if r.Retry.Max != nil && *r.Retry.Max == 0 {
+		out = append(out, "retry.max = 0 disables retry entirely: an unreachable endpoint also gets no retry")
+	}
+	return out
 }
 
 // DefaultMaxReviewerCalls is tools.max_reviewer_calls when the roster sets none.
@@ -726,6 +755,35 @@ func (r *Roster) ApplyDefaults() {
 	if r.Engine.StopGrace == nil {
 		sg := 5 * time.Second
 		r.Engine.StopGrace = &Duration{sg}
+	}
+
+	// Retry and suspension defaults
+	if r.Retry.Max == nil {
+		v := 3
+		r.Retry.Max = &v
+	}
+	if r.Retry.MaxAfterPossibleWork == nil {
+		v := 1
+		r.Retry.MaxAfterPossibleWork = &v
+	}
+	if r.Retry.Base == nil {
+		r.Retry.Base = &Duration{time.Second}
+	}
+	if r.Retry.MaxDelay == nil {
+		r.Retry.MaxDelay = &Duration{60 * time.Second}
+	}
+	if r.Retry.MaxServerWait == nil {
+		r.Retry.MaxServerWait = &Duration{120 * time.Second}
+	}
+	if r.Suspend.After == nil {
+		v := 3
+		r.Suspend.After = &v
+	}
+	if r.Suspend.CheckInterval == nil {
+		r.Suspend.CheckInterval = &Duration{30 * time.Second}
+	}
+	if r.Suspend.CheckMaxInterval == nil {
+		r.Suspend.CheckMaxInterval = &Duration{10 * time.Minute}
 	}
 
 	// Revision defaults

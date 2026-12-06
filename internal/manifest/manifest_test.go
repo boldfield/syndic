@@ -2102,3 +2102,38 @@ func TestBuild_RefereeEarlierInputsMaxBytes(t *testing.T) {
 		t.Error("a roster with no referee records earlier_inputs_max_bytes")
 	}
 }
+
+func TestBuild_RetryMaxAffectsRosterHash(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	createTestProbeRun(t, store, "ep1", "m1", 0)
+	now := time.Now().Truncate(time.Second)
+
+	build := func(max int) Built {
+		roster := &config.Roster{
+			Participants:  []config.Participant{{ID: "p1", Endpoint: "ep1", Model: "m1"}},
+			Endpoints:     []config.EndpointProfile{{Name: "ep1", BaseURL: "http://test"}},
+			DefaultPreset: "default",
+			Presets:       map[string]config.Preset{"default": {Mode: "solo", Author: "p1"}},
+			Pools:         map[string]config.Pool{},
+		}
+		roster.ApplyDefaults()
+		roster.Retry.Max = &max
+		b, err := Build(Input{
+			Store: store, Roster: roster, RosterPath: "/path/to/roster.toml", RosterFile: []byte("content"),
+			EngineVersion: "1.0", StartedAt: now, AdapterVersion: func(p config.Participant) string { return "1.0" },
+		})
+		if err != nil {
+			t.Fatalf("Build failed: %v", err)
+		}
+		return b
+	}
+	a, again, other := build(3), build(3), build(4)
+	if a.RosterHash != again.RosterHash {
+		t.Error("the same roster built twice gave different hashes")
+	}
+	if a.RosterHash == other.RosterHash {
+		t.Error("rosters differing only in retry.max gave the same hash")
+	}
+}

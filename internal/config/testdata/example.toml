@@ -27,6 +27,20 @@ turn_max_estimated_tokens   = 2000000
 [engine]
 stop_grace = "5s"
 
+# retry: how a failed model call is retried
+[retry]
+max                     = 3
+max_after_possible_work = 1
+base                    = "1s"
+max_delay               = "60s"
+max_server_wait         = "120s"
+
+# suspend: when a failing endpoint is suspended and how it is checked again
+[suspend]
+after              = 3
+check_interval     = "30s"
+check_max_interval = "10m"
+
 # pools: resource pools for scheduling and capacity management
 [pools.default]
 concurrency             = 1
@@ -89,6 +103,7 @@ tokens_per_byte_max = 1.0
 mode = "review"
 author = "author"
 required_reviewers = ["reviewer"]
+min_reviewers = 1
 
 [presets.solo]
 mode = "solo"
