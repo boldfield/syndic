@@ -190,3 +190,16 @@ func TestHelpAndReadmeStateTheSameKeyRules(t *testing.T) {
 		t.Error("the README's key table has no note on Option or Alt as Meta")
 	}
 }
+
+// Every /help key line puts its description in the shared column.
+func TestHelpKeyLinesShareTheDescriptionColumn(t *testing.T) {
+	const column = 26
+	for _, l := range keyHelp {
+		if strings.HasPrefix(l, "Detaching") {
+			continue
+		}
+		if len(l) <= column || l[column-1] != ' ' || l[column] == ' ' {
+			t.Errorf("help line %q does not start its description at column %d", l, column+1)
+		}
+	}
+}
