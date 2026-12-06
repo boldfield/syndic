@@ -21,7 +21,7 @@ const (
 // LastResult is what a result sent under a stale generation leaves behind.
 type LastResult struct {
 	Class           string    `json:"class"`
-	TransportStatus int       `json:"transport_status"`
+	TransportStatus string    `json:"transport_status"`
 	At              time.Time `json:"at"`
 }
 

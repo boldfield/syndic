@@ -121,12 +121,12 @@ func TestHealthStreakAndLastResult(t *testing.T) {
 	cdTx(t, s, func(tx *journal.Tx) {
 		before, _ := tx.GetHealthRow("e", "m")
 		_ = tx.SetHealthStreak("e", "m", 2)
-		_ = tx.SetHealthLastResult("e", "m", journal.LastResult{Class: "server_fault", TransportStatus: 503, At: at})
+		_ = tx.SetHealthLastResult("e", "m", journal.LastResult{Class: "server_fault", TransportStatus: "http_503", At: at})
 		r, _ := tx.GetHealthRow("e", "m")
 		if r.Streak != 2 || r.Generation != before.Generation {
 			t.Fatalf("row = %+v", r)
 		}
-		if r.LastResult == nil || r.LastResult.Class != "server_fault" || r.LastResult.TransportStatus != 503 || !r.LastResult.At.Equal(at) {
+		if r.LastResult == nil || r.LastResult.Class != "server_fault" || r.LastResult.TransportStatus != "http_503" || !r.LastResult.At.Equal(at) {
 			t.Fatalf("last_result = %+v", r.LastResult)
 		}
 	})
