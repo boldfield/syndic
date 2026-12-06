@@ -630,7 +630,7 @@ func (a *App) scrollTranscriptRows(n int) {
 
 // Init starts the first connection, from the beginning of the journal.
 func (a *App) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, connectCmd(a.ctx, a.gen, a.socket, 0))
+	return tea.Batch(textarea.Blink, connectCmd(a.ctx, a.gen, a.socket, connectFirst, 0))
 }
 
 // Update handles one message, then starts any content fetch the answer tab
@@ -1427,6 +1427,8 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	// the first live seq, so the boundary event itself is not covered.
 	if a.isFirstConnect {
 		a.lastProcessedSeq = max(a.lastProcessedSeq, a.liveFromSeq-1)
+		// A reconnection before any frame arrives resumes here, not at 0.
+		a.state.LastSeq = max(a.state.LastSeq, msg.sinceSeq)
 		a.isFirstConnect = false
 	}
 	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl)}
@@ -1451,6 +1453,13 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		// record, read on this connection unless the scope's reads just began it.
 		if a.recSync[open].began < firstRead {
 			cmds = append(cmds, a.beginRead(open))
+		}
+	}
+	// An open turn of another conversation is drawn by the status line from its
+	// record, not from an event this connection may not replay.
+	for _, id := range msg.status.TurnsOpen {
+		if !a.state.inScope(id) && a.recSync[id].began < firstRead {
+			cmds = append(cmds, a.beginRead(id))
 		}
 	}
 	cmds = append(cmds, a.ensureTick(), a.syncTranscript(), a.reloadTranscript())
@@ -1834,7 +1843,11 @@ func (a *App) reconnect() tea.Cmd {
 	a.state.ConnState = ConnStateReconnecting
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.tLoading, a.tReload = false, false
-	return connectCmd(a.ctx, a.gen, a.socket, a.state.LastSeq)
+	kind := connectResume
+	if a.isFirstConnect {
+		kind = connectFirst // nothing has been subscribed to yet
+	}
+	return connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq)
 }
 
 // quit leaves the engine alone: closing the socket never cancels a turn.

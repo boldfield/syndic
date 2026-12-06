@@ -25,7 +25,28 @@ type connectedMsg struct {
 	cl          *client.Client
 	status      wire.StatusReply
 	liveFromSeq int64
+	sinceSeq    int64 // the since_seq the subscription used
 }
+
+// firstSubscriptionAtCurrentRun makes a process's first subscription start at
+// the current run (hello's run_first_seq - 1) instead of at the start of the
+// journal. It is off: state that only event frames fill (a turn's submit time
+// and seq, which order the answer and changes tabs; TurnConversation, which
+// names the owner of a busy refusal) has no other source for a turn submitted
+// before that start. See the pull request for FX-42.
+const firstSubscriptionAtCurrentRun = false
+
+// connectKind says which subscription a connection asks for.
+type connectKind int
+
+const (
+	// connectFirst is the process's first connection: it starts at the current
+	// run, not at the start of the journal.
+	connectFirst connectKind = iota
+	// connectResume is a reconnection: it resumes after the last seq the
+	// process has.
+	connectResume
+)
 
 // eventMsg carries the next frame of a connection's event stream, or the
 // error that ended it.
@@ -48,14 +69,14 @@ type submitMsg struct {
 type tickMsg struct{}
 
 // connectCmd dials until it succeeds, then fetches status and subscribes after
-// sinceSeq. It touches no shared state; everything it learns travels in the
-// returned message.
-func connectCmd(ctx context.Context, gen int, socket string, sinceSeq int64) tea.Cmd {
+// the seq the kind of connection calls for: for connectResume, lastSeq. It
+// touches no shared state; everything it learns travels in the returned message.
+func connectCmd(ctx context.Context, gen int, socket string, kind connectKind, lastSeq int64) tea.Cmd {
 	return func() tea.Msg {
 		backoff := minBackoff
 		for {
-			if cl, status, liveFromSeq, err := connectOnce(ctx, socket, sinceSeq); err == nil {
-				return connectedMsg{gen: gen, cl: cl, status: status, liveFromSeq: liveFromSeq}
+			if cl, status, liveFromSeq, sinceSeq, err := connectOnce(ctx, socket, kind, lastSeq); err == nil {
+				return connectedMsg{gen: gen, cl: cl, status: status, liveFromSeq: liveFromSeq, sinceSeq: sinceSeq}
 			}
 			select {
 			case <-ctx.Done():
@@ -67,10 +88,14 @@ func connectCmd(ctx context.Context, gen int, socket string, sinceSeq int64) tea
 	}
 }
 
-func connectOnce(ctx context.Context, socket string, sinceSeq int64) (*client.Client, wire.StatusReply, int64, error) {
+func connectOnce(ctx context.Context, socket string, kind connectKind, lastSeq int64) (*client.Client, wire.StatusReply, int64, int64, error) {
 	cl, err := client.Dial(ctx, socket, "syndic-tui", "0")
 	if err != nil {
-		return nil, wire.StatusReply{}, 0, err
+		return nil, wire.StatusReply{}, 0, 0, err
+	}
+	sinceSeq := lastSeq
+	if kind == connectFirst && firstSubscriptionAtCurrentRun {
+		sinceSeq = max(0, cl.Hello().RunFirstSeq-1)
 	}
 	status, err := cl.Status(ctx)
 	var liveFromSeq int64
@@ -79,9 +104,9 @@ func connectOnce(ctx context.Context, socket string, sinceSeq int64) (*client.Cl
 	}
 	if err != nil {
 		_ = cl.Close()
-		return nil, wire.StatusReply{}, 0, err
+		return nil, wire.StatusReply{}, 0, 0, err
 	}
-	return cl, status, liveFromSeq, nil
+	return cl, status, liveFromSeq, sinceSeq, nil
 }
 
 // readCmd waits for the connection's next event.
