@@ -728,7 +728,7 @@ func TestReviewsDrawerRoundsAndScrollEndToEnd(t *testing.T) {
 	send(r, tea.KeyMsg{Type: tea.KeyCtrlO})
 	untilView(t, r, "Reviews · Turn 1 · [*1* 2]") // the drawer opens at its last row
 	send(r, tea.KeyMsg{Type: tea.KeyHome})
-	v := untilView(t, r, "Reviews · Turn 1 · [*1* 2]", "b1: opened", "e00")
+	v := untilView(t, r, "Reviews · Turn 1 · [*1* 2]", "b1: opened", "e00 e01")
 	if strings.Contains(v, "b1: withdrawn") || strings.Contains(v, "remedy-tail") {
 		t.Fatalf("round 1 shows round 2's state, or content past the drawer:\n%s", v)
 	}
@@ -736,11 +736,11 @@ func TestReviewsDrawerRoundsAndScrollEndToEnd(t *testing.T) {
 	// PgDn reaches the remedy below the evidence; PgUp returns to the top.
 	send(r, tea.KeyMsg{Type: tea.KeyPgDown})
 	v = untilView(t, r, "remedy-tail")
-	if strings.Contains(v, "e00") {
+	if strings.Contains(v, "e00 e01") {
 		t.Fatalf("PgDn did not scroll the first rows away:\n%s", v)
 	}
 	send(r, tea.KeyMsg{Type: tea.KeyPgUp})
-	v = untilView(t, r, "Reviews · Turn 1 · [*1* 2]", "e00")
+	v = untilView(t, r, "Reviews · Turn 1 · [*1* 2]", "e00 e01")
 	if strings.Contains(v, "remedy-tail") {
 		t.Fatalf("PgUp left the remedy on screen:\n%s", v)
 	}
