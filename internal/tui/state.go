@@ -114,6 +114,7 @@ type TurnInfo struct {
 	Budget          *wire.BudgetRecord      // the turn record's budget figures, once the record says
 	Attachments     []wire.AttachmentRecord // the attachments the engine admitted, once the record says
 	WebFileAllowed  bool                    // the record states web and file content were combined
+	AuthorTools     *wire.AuthorTools       // the author's tool account for the latest round, from the event or the record, the later replacing the earlier
 
 	// The two round sources each count from the turn's start, so Round takes
 	// the larger rather than adding them: a record fetched between replayed
@@ -528,6 +529,9 @@ func apply(s State, f wire.Frame) State {
 			}
 			s.Turns = turns
 		}
+
+	case wire.EventKindAuthorTools:
+		s = applyAuthorTools(s, f.Body)
 
 	case wire.EventKindBlockOpened:
 		var body wire.EvBlockOpened
@@ -952,6 +956,9 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	}
 	if turn.WebFileAllowed {
 		ti.WebFileAllowed = true
+	}
+	if turn.AuthorTools != nil {
+		ti.AuthorTools = mergeAuthorTools(ti.AuthorTools, *turn.AuthorTools)
 	}
 	if turn.ContextFromTurn != nil {
 		ti.ContextFrom = *turn.ContextFromTurn
