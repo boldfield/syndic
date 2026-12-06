@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -50,19 +51,33 @@ func waitEvents(h *enginetest.Harness) []*wire.EvAttemptWait {
 	return out
 }
 
+// awaitEvents blocks until n events of the kind have been emitted, on the
+// hub's subscription rather than by polling.
+func awaitEvents(t *testing.T, h *enginetest.Harness, kind string, n int) {
+	t.Helper()
+	sub, _, err := h.Hub.Subscribe(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for seen := 0; seen < n; {
+		ev, err := sub.Next(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %d %s events: %v", n, kind, err)
+		}
+		if ev.Kind == kind {
+			seen++
+		}
+	}
+}
+
 // awaitWaits blocks until n attempt_wait events have been emitted.
 func awaitWaits(t *testing.T, h *enginetest.Harness, n int) []*wire.EvAttemptWait {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if w := waitEvents(h); len(w) >= n {
-			return w
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d attempt_wait events, want %d", len(waitEvents(h)), n)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	awaitEvents(t, h, wire.EventKindAttemptWait, n)
+	return waitEvents(h)
 }
 
 func authorCalls(h *enginetest.Harness) int { return len(h.Adapters["author"].Calls()) }
@@ -89,7 +104,6 @@ func TestRetryAfterWaitsWithoutADispatch(t *testing.T) {
 		t.Fatalf("%d dispatch rows while waiting, want 1", n)
 	}
 	h.Clock.Advance(1999 * time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
 	if n := authorCalls(h); n != 1 {
 		t.Fatalf("calls = %d before 2 s, want 1", n)
 	}
@@ -315,12 +329,9 @@ func TestRetryWaitFreesThePoolSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitWaits(t, h, 1)
-	deadline := time.Now().Add(10 * time.Second)
-	for len(h.Adapters["r2"].Calls()) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("r2 was not dispatched while r1 waited")
-		}
-		time.Sleep(time.Millisecond)
+	awaitEvents(t, h, wire.EventKindAttemptCompleted, 2) // the author and r2; r1 is waiting
+	if len(h.Adapters["r2"].Calls()) == 0 {
+		t.Fatal("r2 was not dispatched while r1 waited")
 	}
 	if n := len(h.Adapters["r1"].Calls()); n != 1 {
 		t.Fatalf("r1 calls = %d while waiting, want 1", n)
@@ -330,4 +341,29 @@ func TestRetryWaitFreesThePoolSlot(t *testing.T) {
 	if n := len(h.Adapters["r1"].Calls()); n != 2 {
 		t.Fatalf("r1 calls = %d, want 2", n)
 	}
+}
+
+// A result with only the unreachable transport status is retried as the
+// unreachable class: recorded on its dispatch row and named in the event.
+func TestClasslessUnreachableIsRecordedAsUnreachable(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {transportStep(transport.TransportStatusUnreachable, transport.StatusError), enginetest.Reply("fine")}},
+		enginetest.WithRand(constReader(0)))
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := awaitWaits(t, h, 1)[0]
+	if w.Class != "unreachable" {
+		t.Fatalf("attempt_wait class = %q", w.Class)
+	}
+	a := attemptRow(t, h, reply.TurnID)
+	var class string
+	if err := h.DB.Conn().QueryRow(`SELECT failure_class FROM attempt_dispatches WHERE attempt_id = ? AND dispatch_index = 0`, a.ID).Scan(&class); err != nil {
+		t.Fatal(err)
+	}
+	if class != "unreachable" {
+		t.Fatalf("dispatch failure_class = %q", class)
+	}
+	h.Clock.Advance(time.Duration(w.DelayMs) * time.Millisecond)
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 }

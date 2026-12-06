@@ -122,11 +122,15 @@ func (e *Engine) planRetry(t *openTurn, req transport.CompleteRequest, f *failur
 // changed, when the Tx failed. e.mu is held.
 func (e *Engine) enterWait(t *openTurn, participant string, req transport.CompleteRequest, f *failure, p retryPlan) bool {
 	id := req.Envelope.AttemptID
+	if f.class == transport.FailureClassNone {
+		// A classless unreachable result is retried as the unreachable class.
+		g := *f
+		g.class = transport.FailureClassUnreachable
+		f = &g
+	}
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if f.class != transport.FailureClassNone {
-			if err := recordSendResult(tx, id, f); err != nil {
-				return err
-			}
+		if err := recordSendResult(tx, id, f); err != nil {
+			return err
 		}
 		if err := tx.MarkAttemptWaiting(id, p.due); err != nil {
 			return err

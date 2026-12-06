@@ -193,15 +193,19 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRequest, f *failure, retries, afterFault int) bool {
 	e.mu.Lock()
 	p, ok := e.planRetry(t, req, f, retries, afterFault)
+	done := make(chan struct{})
 	if ok {
-		ok = e.enterWait(t, participant, req, f, p)
+		// The timer exists before attempt_wait is observable, so a clock
+		// advanced on seeing the event cannot pass it.
+		stop := e.clock.AfterFunc(p.delay, func() { close(done) })
+		if ok = e.enterWait(t, participant, req, f, p); !ok {
+			stop()
+		}
 	}
 	e.mu.Unlock()
 	if !ok {
 		return false
 	}
-	done := make(chan struct{})
-	e.clock.AfterFunc(p.delay, func() { close(done) })
 	<-done
 
 	e.mu.Lock()
