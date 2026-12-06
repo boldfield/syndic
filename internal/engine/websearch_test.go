@@ -1094,3 +1094,31 @@ func TestWebSearchReviewerRefereePayloadOmitsAuthorCalls(t *testing.T) {
 		t.Fatalf("lookups %d dials %d provider requests %d, want two of each", lookups, dials, len(sh.server.requests()))
 	}
 }
+
+const braveTable = `
+[tools.web.search]
+provider = "brave"
+host = "api.search.brave.com"
+auth = { source = "env", name = "BRAVE_SEARCH_API_KEY" }
+`
+
+// With the Brave provider injected, a roster naming brave offers web_search
+// with no withheld reason; another provider name, or no table, gives the
+// reason of the unsupported or missing provider.
+func TestWebSearchBraveOfferedAndOtherReasons(t *testing.T) {
+	brave := newSearchHarness(t, searchRoster(braveTable), nil, enginetest.WithSearchProvider(tools.BraveProvider{}))
+	if got := searchOffOf(t, brave.Harness, "author"); got != "" {
+		t.Fatalf("search_off = %q, want offered", got)
+	}
+	if reason := brave.Engine.SearchOffReason(); reason != "" {
+		t.Fatalf("SearchOffReason = %q, want none", reason)
+	}
+	other := newSearchHarness(t, searchRoster(strings.Replace(braveTable, `"brave"`, `"other"`, 1)), nil, enginetest.WithSearchProvider(tools.BraveProvider{}))
+	if got := searchOffOf(t, other.Harness, "author"); got != "search_provider_unsupported:other" {
+		t.Fatalf("search_off = %q", got)
+	}
+	none := newSearchHarness(t, searchRoster(""), nil, enginetest.WithSearchProvider(tools.BraveProvider{}))
+	if got := searchOffOf(t, none.Harness, "author"); got != "no_search_provider" {
+		t.Fatalf("search_off = %q", got)
+	}
+}

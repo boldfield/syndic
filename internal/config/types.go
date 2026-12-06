@@ -412,10 +412,10 @@ type WebConfig struct {
 // with, and Host would pass the pre-send checks and the allowlist. The query
 // is sent to Host whatever else is set: the provider receives it.
 //
-// No vendor has been chosen. The engine takes its provider implementations
-// through an injection seam (engine.Options.SearchProviders) and the daemon
-// injects none, so in this build a configured table alone leaves web_search
-// unoffered; the participants reply names the reason.
+// The engine takes its provider implementations through an injection seam
+// (engine.Options.SearchProviders) and the daemon injects one, "brave", so in
+// this build any other provider name leaves web_search unoffered; the
+// participants reply names the reason.
 type SearchConfig struct {
 	// Provider names the provider implementation to use. It must match the
 	// name of an injected provider; an unknown name leaves web_search

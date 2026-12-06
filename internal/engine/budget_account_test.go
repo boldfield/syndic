@@ -65,7 +65,16 @@ func accountRequests(t *testing.T, acct *prompt.AuthorToolsAccount) map[string]i
 	}
 	out["deliberate review repair"] = accountSize(repair)
 	msgs, err = prompt.DeliberateReReview(revision, []string{"p"}, []string{"c"}, "d", 0, standInReader(delim))
-	must("deliberate re-review", msgs, err)
+	reDeliberate := must("deliberate re-review", msgs, err)
+	reRepair, err := prompt.RepairRevision(revision, "out", standInToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reRepair[1].Content = reDeliberate[1].Content
+	if acct != nil {
+		reRepair[0].Content += "\n\n" + prompt.DeliberateAuthorToolsNote
+	}
+	out["deliberate re-review repair"] = accountSize(reRepair)
 	return out
 }
 

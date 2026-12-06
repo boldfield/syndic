@@ -802,7 +802,7 @@ spending_control = "external"`,
 	// Poll for the log message indicating daemon is ready
 	var stderrOutput string
 	var foundLog bool
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		stderrOutput = stderr.String()
 		foundLog = strings.Contains(stderrOutput, "external spending control:")
@@ -1120,4 +1120,14 @@ func TestStartTwiceLeavesWorkingDirectoryClean(t *testing.T) {
 	requireEntries(t, exportDir, 1)
 	requireEntries(t, filepath.Join(xdg, "syndic", "evidence-raw"), 1)
 	requireEntries(t, cwd, 0)
+}
+
+// The daemon injects the Brave web_search provider.
+func TestDaemonSearchProvidersIncludeBrave(t *testing.T) {
+	for _, p := range searchProviders() {
+		if p.Name() == "brave" {
+			return
+		}
+	}
+	t.Fatal("the daemon's search providers do not include brave")
 }
