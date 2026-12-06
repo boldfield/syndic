@@ -420,6 +420,7 @@ func (r *Roster) Validate() error {
 			errs = append(errs, fmt.Errorf("preset %q has unknown mode: %q", name, preset.Mode))
 		}
 
+		errs = append(errs, validateMinReviewers(name, preset)...)
 		if preset.Mode == ModeDeliberate {
 			errs = append(errs, r.validateDeliberatePreset(name, preset, seenParticipantIDs)...)
 			continue
@@ -607,6 +608,7 @@ func (r *Roster) Validate() error {
 	if r.Engine.StopGrace != nil && r.Engine.StopGrace.Duration <= 0 {
 		errs = append(errs, fmt.Errorf("engine.stop_grace must be positive"))
 	}
+	errs = append(errs, r.validateRetrySuspend()...)
 
 	// Validate Pools
 	for name, pool := range r.Pools {
@@ -1055,6 +1057,62 @@ func (r *Roster) checkRoleEligible(preset, label, id string, role Role) []error 
 		}
 	}
 	return nil
+}
+
+// validateMinReviewers applies v10 delta section 5: min_reviewers is from 1
+// to the number of required reviewers, and has no meaning in a solo preset.
+func validateMinReviewers(name string, preset Preset) []error {
+	if preset.MinReviewers == nil {
+		return nil
+	}
+	if preset.Mode == "solo" {
+		return []error{fmt.Errorf("preset %q: min_reviewers has no meaning in a solo preset", name)}
+	}
+	n := len(preset.EffectiveRequiredReviewers())
+	if m := *preset.MinReviewers; m < 1 || m > n {
+		return []error{fmt.Errorf("preset %q: min_reviewers is %d; it must be from 1 to the %d required reviewers", name, m, n)}
+	}
+	return nil
+}
+
+// validateRetrySuspend applies the bounds of v10 delta section 8 to [retry]
+// and [suspend]. A bound between two values is checked once both are known.
+func (r *Roster) validateRetrySuspend() []error {
+	var errs []error
+	for _, d := range []struct {
+		key string
+		v   *Duration
+	}{
+		{"retry.base", r.Retry.Base},
+		{"retry.max_delay", r.Retry.MaxDelay},
+		{"retry.max_server_wait", r.Retry.MaxServerWait},
+		{"suspend.check_interval", r.Suspend.CheckInterval},
+		{"suspend.check_max_interval", r.Suspend.CheckMaxInterval},
+	} {
+		if d.v != nil && d.v.Duration <= 0 {
+			errs = append(errs, fmt.Errorf("%s must be positive", d.key))
+		}
+	}
+	if r.Retry.Base != nil && r.Retry.MaxDelay != nil && r.Retry.MaxDelay.Duration < r.Retry.Base.Duration {
+		errs = append(errs, fmt.Errorf("retry.max_delay must be at least retry.base"))
+	}
+	if r.Suspend.CheckInterval != nil && r.Suspend.CheckMaxInterval != nil && r.Suspend.CheckMaxInterval.Duration < r.Suspend.CheckInterval.Duration {
+		errs = append(errs, fmt.Errorf("suspend.check_max_interval must be at least suspend.check_interval"))
+	}
+	if r.Retry.Max != nil && *r.Retry.Max < 0 {
+		errs = append(errs, fmt.Errorf("retry.max must be at least 0"))
+	}
+	if w := r.Retry.MaxAfterPossibleWork; w != nil {
+		if *w < 0 {
+			errs = append(errs, fmt.Errorf("retry.max_after_possible_work must be at least 0"))
+		} else if r.Retry.Max != nil && *r.Retry.Max >= 0 && *w > *r.Retry.Max {
+			errs = append(errs, fmt.Errorf("retry.max_after_possible_work must not exceed retry.max"))
+		}
+	}
+	if r.Suspend.After != nil && *r.Suspend.After < 1 {
+		errs = append(errs, fmt.Errorf("suspend.after must be at least 1"))
+	}
+	return errs
 }
 
 // validateDeliberatePreset applies the deliberate-mode rules of v8 section 1.
