@@ -527,7 +527,7 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 		// hold shows on the caller.
 		var uncertain *failure
 		if fail != nil && fail.hold {
-			uncertain = &failure{hold: true}
+			uncertain = &failure{hold: true, class: fail.class, serverWait: fail.serverWait}
 		}
 		if held, err = e.failedIn(tx, emit, caller, attemptID, uncertain); err != nil {
 			return err

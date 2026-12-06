@@ -41,6 +41,9 @@ type failure struct {
 	hold bool
 	// state is the participant state the failure sets, if any.
 	state string
+	// class and serverWait are the adapter's, recorded on the dispatch row.
+	class      transport.FailureClass
+	serverWait transport.ServerWait
 }
 
 // participantState is the state the participant reports once the attempt
@@ -58,8 +61,25 @@ func (f *failure) participantState() string {
 	return f.state
 }
 
-// failureRules is the mapping from a transport status to its failure. Statuses
-// not listed here and not "ok" are treated like an http_<code>.
+// classRules is the mapping from a failure class to its failure. Only
+// uncertain holds capacity; unreachable keeps its single retry until the retry
+// policy replaces it.
+var classRules = map[transport.FailureClass]failure{
+	transport.FailureClassUncertain:       {attemptStatus: transport.StatusInterrupted, hold: true},
+	transport.FailureClassUnreachable:     {attemptStatus: transport.StatusError, retry: true, state: stateUnreachable},
+	transport.FailureClassLocal:           {attemptStatus: transport.StatusError},
+	transport.FailureClassQuota:           {attemptStatus: transport.StatusError},
+	transport.FailureClassRejectedConfig:  {attemptStatus: transport.StatusError},
+	transport.FailureClassRejectedRequest: {attemptStatus: transport.StatusError},
+	transport.FailureClassBadResponse:     {attemptStatus: transport.StatusError},
+	transport.FailureClassThrottled:       {attemptStatus: transport.StatusError},
+	transport.FailureClassServerFault:     {attemptStatus: transport.StatusError},
+}
+
+// failureRules is the mapping from a transport status to its failure, for a
+// result that carries no class. Statuses not listed here and not "ok" are
+// treated like an http_<code>. For a classed result it only supplies the
+// participant state the status sets.
 var failureRules = map[string]failure{
 	transport.TransportStatusUnreachable:      {attemptStatus: transport.StatusError, retry: true, state: stateUnreachable},
 	transport.TransportStatusReset:            {attemptStatus: transport.StatusInterrupted, hold: true},
@@ -71,30 +91,49 @@ var failureRules = map[string]failure{
 }
 
 // classifyDispatch maps what Complete returned to a failure. It returns nil
-// for a transport-ok result, whose completion status is handled as usual.
+// for a transport-ok result, whose completion status is handled as usual. The
+// result's class decides the outcome; a result with no class falls back to its
+// transport status.
 func classifyDispatch(res transport.CompleteResult, goErr error) *failure {
-	if goErr != nil {
-		if errors.Is(goErr, transport.ErrNotSent) {
-			return &failure{attemptStatus: transport.StatusError, transportStatus: statusNotSentPrefix + goErr.Error()}
-		}
-		return &failure{attemptStatus: transport.StatusInterrupted, transportStatus: statusAdapterErrPrefix + goErr.Error(), hold: true}
-	}
 	ts := res.TransportStatus
-	if ts == "" || ts == transport.TransportStatusOK {
-		return nil
+	if goErr != nil {
+		ts = statusAdapterErrPrefix + goErr.Error()
+		if errors.Is(goErr, transport.ErrNotSent) {
+			ts = statusNotSentPrefix + goErr.Error()
+		}
+	} else if ts == "" || ts == transport.TransportStatusOK {
+		if res.FailureClass == transport.FailureClassNone {
+			return nil
+		}
 	}
-	// A cancel the engine did not make is as uncertain as a reset. callOnce
-	// keeps the engine's own cancels away from here.
-	if ts == transport.TransportStatusCancelled {
-		ts = statusReset
-	}
-	f, ok := failureRules[ts]
-	if !ok {
-		// http_<code> and anything unknown: the attempt failed, nothing is
-		// known to be running.
-		f = failure{attemptStatus: transport.StatusError}
+	var f failure
+	if cf, ok := classRules[res.FailureClass]; ok {
+		f = cf
+		if sr, ok := failureRules[res.TransportStatus]; ok && f.state == "" && goErr == nil {
+			f.state = sr.state
+		}
+	} else if goErr != nil {
+		if errors.Is(goErr, transport.ErrNotSent) {
+			f = failure{attemptStatus: transport.StatusError}
+		} else {
+			f = failure{attemptStatus: transport.StatusInterrupted, hold: true}
+		}
+	} else {
+		// A cancel the engine did not make is as uncertain as a reset.
+		// callOnce keeps the engine's own cancels away from here.
+		if ts == transport.TransportStatusCancelled {
+			ts = statusReset
+		}
+		rule, ok := failureRules[ts]
+		if !ok {
+			// http_<code> and anything unknown: the attempt failed, nothing
+			// is known to be running.
+			rule = failure{attemptStatus: transport.StatusError}
+		}
+		f = rule
 	}
 	f.transportStatus = ts
+	f.class, f.serverWait = res.FailureClass, res.ServerWait
 	return &f
 }
 
@@ -113,9 +152,6 @@ func (f *failure) applyTo(req transport.CompleteRequest, res transport.CompleteR
 // the attempt (ours reports true) keeps the adapter's own status.
 func callOnce(a transport.Adapter, req transport.CompleteRequest, ours func() bool) (transport.CompleteResult, *failure) {
 	res, err := a.Complete(context.Background(), req)
-	if err != nil {
-		res = transport.CompleteResult{}
-	}
 	if err == nil && res.TransportStatus == transport.TransportStatusCancelled && ours() {
 		return res, nil
 	}
@@ -191,10 +227,40 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 // failedIn opens the capacity hold a failure needs, in the Tx that records
 // the attempt's output. It returns nil when none is needed.
 func (e *Engine) failedIn(tx *journal.Tx, emit hub.Emit, participant, attemptID string, f *failure) (*hold, error) {
+	if f != nil && f.class != transport.FailureClassNone {
+		if err := recordSendResult(tx, attemptID, f); err != nil {
+			return nil, err
+		}
+	}
 	if f == nil || !f.hold {
 		return nil, nil
 	}
 	return e.holdIn(tx, emit, attemptID, participant, e.clock.Now().UTC())
+}
+
+// recordSendResult records the result's class and server-stated wait on the
+// attempt's latest dispatch row.
+func recordSendResult(tx *journal.Tx, attemptID string, f *failure) error {
+	row, err := tx.GetAttempt(attemptID)
+	if err != nil || row == nil {
+		return err
+	}
+	index := 0
+	if row.RetryCount != nil {
+		index = *row.RetryCount
+	}
+	if _, found, err := tx.GetDispatch(attemptID, index); err != nil || !found {
+		return err
+	}
+	r := journal.SendResult{FailureClass: string(f.class)}
+	switch f.serverWait.Kind {
+	case transport.ServerWaitDuration:
+		ms := f.serverWait.Millis
+		r.ServerWaitMs = &ms
+	case transport.ServerWaitUnbounded:
+		r.ServerWaitUnbounded = true
+	}
+	return tx.RecordSendResult(attemptID, index, r)
 }
 
 // failedCommitted applies a committed failure to memory: the hold counts
