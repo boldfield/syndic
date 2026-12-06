@@ -289,7 +289,7 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 		}
 		if !accepted {
 			quarantined = true
-			if exceeded, err = e.settleQuarantined(tx, emit, t.id, d.attemptID, res); err != nil {
+			if exceeded, err = e.settleQuarantined(tx, emit, t.id, d.attemptID, res, fail); err != nil {
 				return err
 			}
 			return emitCompleted(emit, t.id, d.attemptID, res, nil)

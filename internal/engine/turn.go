@@ -427,7 +427,7 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 			// A late result for a superseded epoch or a terminal turn is
 			// quarantined and nothing further happens.
 			quarantined = true
-			exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res)
+			exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res, fail)
 			return err
 		}
 

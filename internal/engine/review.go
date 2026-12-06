@@ -100,7 +100,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		}
 		if !accepted {
 			quarantined = true
-			exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res)
+			exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res, fail)
 			return err
 		}
 		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true); err != nil {
@@ -844,7 +844,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		}
 		if !accepted {
 			quarantined = true
-			if exceeded, err = e.settleQuarantined(tx, emit, t.id, d.attemptID, res); err != nil {
+			if exceeded, err = e.settleQuarantined(tx, emit, t.id, d.attemptID, res, fail); err != nil {
 				return err
 			}
 			// The slot's release reports the participant idle.

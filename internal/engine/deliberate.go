@@ -343,7 +343,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 		}
 		if !accepted {
 			quarantined = true
-			if exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res); err != nil {
+			if exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res, fail); err != nil {
 				return err
 			}
 			return emitCompleted(emit, t.id, attemptID, res, nil)
@@ -648,7 +648,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		}
 		if !accepted {
 			quarantined = true
-			if exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res); err != nil {
+			if exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res, fail); err != nil {
 				return err
 			}
 			return emitCompleted(emit, t.id, attemptID, res, nil)
