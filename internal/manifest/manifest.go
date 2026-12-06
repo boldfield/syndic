@@ -650,6 +650,15 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 			eMap["referee_command_template_hash"] = referee.CommandTemplateHash()
 			eMap["referee_mcp_template_hash"] = referee.MCPTemplateHash()
 		}
+		if e.RateLimitScope != nil {
+			eMap["rate_limit_scope"] = *e.RateLimitScope
+		}
+		if e.RateLimitPerModel {
+			eMap["rate_limit_per_model"] = true
+		}
+		if e.BadGateway != "" {
+			eMap["bad_gateway"] = e.BadGateway
+		}
 		if e.RefereeEndpoint != "" {
 			eMap["referee_endpoint"] = e.RefereeEndpoint
 		}

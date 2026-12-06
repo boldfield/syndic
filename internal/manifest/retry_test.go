@@ -141,3 +141,35 @@ func TestRetrySuspendFrozenInManifest(t *testing.T) {
 		t.Error("changing min_reviewers left the manifest hash unchanged")
 	}
 }
+
+// The endpoint scope settings are frozen in the manifest.
+func TestEndpointScopeFrozenInManifest(t *testing.T) {
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	createTestProbeRun(t, store, "ep1", "m1", 0)
+
+	_, base := retryManifest(t, store, retryRosterTOML, nil)
+	scope := "org"
+	m, h := retryManifest(t, store, retryRosterTOML, func(r *config.Roster) {
+		r.Endpoints[0].RateLimitScope = &scope
+		r.Endpoints[0].RateLimitPerModel = true
+		r.Endpoints[0].BadGateway = config.BadGatewayServerFault
+	})
+	if h == base {
+		t.Error("scope settings left the manifest hash unchanged")
+	}
+	ep := m["roster"].(map[string]any)["endpoints"].([]any)[0].(map[string]any)
+	if ep["rate_limit_scope"] != "org" || ep["rate_limit_per_model"] != true || ep["bad_gateway"] != "server_fault" {
+		t.Errorf("frozen endpoint = %v", ep)
+	}
+	for name, mutate := range map[string]func(*config.Roster){
+		"rate_limit_scope":     func(r *config.Roster) { r.Endpoints[0].RateLimitScope = &scope },
+		"rate_limit_per_model": func(r *config.Roster) { r.Endpoints[0].RateLimitPerModel = true },
+		"bad_gateway":          func(r *config.Roster) { r.Endpoints[0].BadGateway = config.BadGatewayServerFault },
+	} {
+		if _, h := retryManifest(t, store, retryRosterTOML, mutate); h == base {
+			t.Errorf("changing %s left the manifest hash unchanged", name)
+		}
+	}
+}
