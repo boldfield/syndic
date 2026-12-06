@@ -443,13 +443,26 @@ func (d *ReviewsDrawer) render(w int, cc *ContentCache, plainMode bool) string {
 	lines := append([]string{header}, body...)
 
 	if !plainMode && d.animating && d.drawerHeight > 0 {
-		visible := int(d.animPos*float64(d.drawerHeight) + 0.5)
+		visible := d.shownRows()
 		if visible < len(lines) {
 			lines = lines[:visible]
 		}
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// shownRows is the number of the first rows of the drawer's allotment that a
+// frame shows: none when the drawer is not visible, all of them at rest, and
+// while it slides the share its animation has reached.
+func (d *ReviewsDrawer) shownRows() int {
+	if !d.Visible() {
+		return 0
+	}
+	if d.animating && d.drawerHeight > 0 {
+		return int(d.animPos*float64(d.drawerHeight) + 0.5)
+	}
+	return d.drawerHeight
 }
 
 // lines is the drawer's whole content at width w: the header line, then the rows.
