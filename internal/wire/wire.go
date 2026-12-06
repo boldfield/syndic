@@ -1039,6 +1039,17 @@ type EvAttemptUnknown struct {
 	AttemptID string `json:"attempt_id"`
 }
 
+// EvAttemptWait reports a retried result: the attempt waits delay_ms for retry
+// n. ServerWaitMs is the wait the server stated, when it stated one.
+type EvAttemptWait struct {
+	AttemptID       string `json:"attempt_id"`
+	N               int    `json:"n"`
+	Class           string `json:"class"`
+	TransportStatus string `json:"transport_status"`
+	DelayMs         int64  `json:"delay_ms"`
+	ServerWaitMs    *int64 `json:"server_wait_ms,omitempty"`
+}
+
 type EvMessageAppended struct {
 	MsgID   string `json:"msg_id"`
 	TurnID  string `json:"turn_id"`
@@ -1191,6 +1202,7 @@ const (
 	EventKindAttemptBegun           = "attempt_begun"
 	EventKindAttemptCompleted       = "attempt_completed"
 	EventKindAttemptUnknown         = "attempt_unknown"
+	EventKindAttemptWait            = "attempt_wait"
 	EventKindMessageAppended        = "message_appended"
 	EventKindCandidateFrozen        = "candidate_frozen"
 	EventKindVerdictRecorded        = "verdict_recorded"
@@ -1303,6 +1315,7 @@ var EventKinds = []string{
 	EventKindAttemptBegun,
 	EventKindAttemptCompleted,
 	EventKindAttemptUnknown,
+	EventKindAttemptWait,
 	EventKindMessageAppended,
 	EventKindCandidateFrozen,
 	EventKindVerdictRecorded,

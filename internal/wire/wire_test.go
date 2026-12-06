@@ -354,6 +354,7 @@ func TestEventKindsConstant(t *testing.T) {
 		"attempt_begun",
 		"attempt_completed",
 		"attempt_unknown",
+		"attempt_wait",
 		"message_appended",
 		"candidate_frozen",
 		"verdict_recorded",

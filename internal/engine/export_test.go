@@ -9,7 +9,6 @@ import (
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
 	"slices"
-	"time"
 )
 
 // SetPayloadHook installs a hook that may replace any event payload, so a
@@ -57,15 +56,6 @@ func (e *Engine) SetExecBeforeRunHook(f func()) {
 // before the first request.
 func (e *Engine) SetCrashHook(f func() bool) {
 	e.crashHook = f
-}
-
-// SetRetryDelay shortens or lengthens the wait before an unreachable
-// attempt's retry for engines built afterwards, and returns a function that
-// restores it.
-func SetRetryDelay(d time.Duration) (restore func()) {
-	old := retryDelay
-	retryDelay = d
-	return func() { retryDelay = old }
 }
 
 // DisableDelivery stops engines built afterwards from sending terminal

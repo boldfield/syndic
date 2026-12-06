@@ -17,11 +17,10 @@ func transportStep(status string, completion transport.CompletionStatus) fake.St
 	return fake.Step{Kind: fake.StepKindReply, Status: completion, TransportStatus: status}
 }
 
-// shortRetry makes the unreachable retry wait a millisecond of fake time. It
-// must run before enginetest.New.
-func shortRetry(t *testing.T) {
-	t.Helper()
-	t.Cleanup(engine.SetRetryDelay(time.Millisecond))
+// retryRoster is the test roster with a [retry] table whose base is base and
+// whose max_delay is at least base, plus any extra lines.
+func retryRoster(base, extra string) string {
+	return enginetest.RosterTOML + "\n[retry]\nbase = \"" + base + "\"\nmax_delay = \"" + base + "\"\n" + extra + "\n"
 }
 
 // advanceUntilCalls moves the fake clock a millisecond at a time until the
@@ -266,8 +265,7 @@ func TestUnreachableRetriedOnce(t *testing.T) {
 	t.Cleanup(engine.DisableDelivery())
 	for _, role := range failRoles {
 		t.Run(role.name, func(t *testing.T) {
-			shortRetry(t)
-			h := enginetest.New(t, enginetest.RosterTOML, role.scripts(transportStep(transport.TransportStatusUnreachable, transport.StatusError)))
+			h := enginetest.New(t, retryRoster("1ms", ""), role.scripts(transportStep(transport.TransportStatusUnreachable, transport.StatusError)))
 			turnID := role.submit(t, h, "s1")
 			advanceUntilCalls(t, h, role.participant, 2)
 			wantEnd(t, h, turnID, role.okState, role.okReason)
@@ -301,11 +299,10 @@ func TestUnreachableTwice(t *testing.T) {
 	t.Cleanup(engine.DisableDelivery())
 	for _, role := range failRoles {
 		t.Run(role.name, func(t *testing.T) {
-			shortRetry(t)
 			unreachable := transportStep(transport.TransportStatusUnreachable, transport.StatusError)
 			scripts := role.scripts(unreachable)
 			scripts[role.participant] = append([]fake.Step{unreachable}, scripts[role.participant]...)
-			h := enginetest.New(t, enginetest.RosterTOML, scripts)
+			h := enginetest.New(t, retryRoster("1ms", "max = 1"), scripts)
 			start := h.Clock.Now()
 			turnID := role.submit(t, h, "s1")
 			advanceUntilCalls(t, h, role.participant, 2)
@@ -339,8 +336,7 @@ func TestUnreachableTwice(t *testing.T) {
 }
 
 func TestUnreachableThenResetHoldsCapacity(t *testing.T) {
-	shortRetry(t)
-	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {
+	h := enginetest.New(t, retryRoster("1ms", ""), map[string][]fake.Step{"author": {
 		transportStep(transport.TransportStatusUnreachable, transport.StatusError),
 		transportStep(transport.TransportStatusReset, transport.StatusInterrupted),
 	}})
@@ -358,8 +354,7 @@ func TestUnreachableThenResetHoldsCapacity(t *testing.T) {
 
 func TestUnreachableNotRetriedWithoutRoom(t *testing.T) {
 	// A delay longer than the 900s turn deadline leaves no room.
-	t.Cleanup(engine.SetRetryDelay(20 * time.Minute))
-	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {
+	h := enginetest.New(t, retryRoster("20m", ""), map[string][]fake.Step{"author": {
 		transportStep(transport.TransportStatusUnreachable, transport.StatusError),
 		enginetest.Reply("never asked"),
 	}})
@@ -384,8 +379,7 @@ func TestUnreachableNotRetriedWithoutRoom(t *testing.T) {
 }
 
 func TestUnreachableNotRetriedAfterCancel(t *testing.T) {
-	shortRetry(t)
-	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {
+	h := enginetest.New(t, retryRoster("1ms", ""), map[string][]fake.Step{"author": {
 		transportStep(transport.TransportStatusUnreachable, transport.StatusError),
 		enginetest.Reply("never asked"),
 	}})

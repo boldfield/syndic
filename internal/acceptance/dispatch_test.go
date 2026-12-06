@@ -36,9 +36,17 @@ func init() {
 }
 
 // unreachableDelay is how long the engine waits, on its clock, before the one
-// retry of an unreachable attempt. It is the engine's own default; the
-// acceptance suite cannot set it.
+// retry of an unreachable attempt: the retry.base of dispatchRoster, with no
+// jitter added.
 const unreachableDelay = 500 * time.Millisecond
+
+// dispatchRoster allows one retry, after unreachableDelay.
+const dispatchRoster = enginetest.RosterTOML + "\n[retry]\nmax = 1\nbase = \"500ms\"\nmax_delay = \"500ms\"\n"
+
+// noJitter is a random source that adds no jitter to a retry delay.
+type noJitter struct{}
+
+func (noJitter) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
 // failStep is a scripted reply that reports a transport failure.
 func failStep(transportStatus string, status transport.CompletionStatus) fake.Step {
@@ -72,10 +80,10 @@ func repeat(n int) []fake.Step {
 // is normal afterwards.
 func dispatchSuite(t *testing.T, steps ...fake.Step) *suite {
 	t.Helper()
-	return newSuite(t, enginetest.RosterTOML, map[string][]fake.Step{
+	return newSuite(t, dispatchRoster, map[string][]fake.Step{
 		"author":   repeat(8),
 		"reviewer": append(append([]fake.Step(nil), steps...), repeat(8)...),
-	})
+	}, enginetest.WithRand(noJitter{}))
 }
 
 // reviewAttempt returns the turn's one review attempt of the reviewer.
