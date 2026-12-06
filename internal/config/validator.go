@@ -609,6 +609,7 @@ func (r *Roster) Validate() error {
 		errs = append(errs, fmt.Errorf("engine.stop_grace must be positive"))
 	}
 	errs = append(errs, r.validateRetrySuspend()...)
+	errs = append(errs, r.validateScopes()...)
 
 	// Validate Pools
 	for name, pool := range r.Pools {

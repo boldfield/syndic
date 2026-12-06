@@ -151,6 +151,9 @@ type EndpointProfile struct {
 	RefereeEndpoint   string               `toml:"referee_endpoint"` // optional local endpoint for referee
 	BadGateway        string               `toml:"bad_gateway"`      // "uncertain" (default) or "server_fault"
 
+	RateLimitScope    *string `toml:"rate_limit_scope"`     // non-empty name when set; see ScopeKey
+	RateLimitPerModel bool    `toml:"rate_limit_per_model"` // default false
+
 	RefereeReasoningEffort string `toml:"referee_reasoning_effort"` // responses_v1 only; see ReasoningEfforts
 
 	// ResolvedReasoningEfforts is the resolved effort of each model named for
