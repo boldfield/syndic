@@ -595,3 +595,236 @@ func (tx *Tx) GetProbeAttempt(attemptID string) (pa ProbeAttempt, found bool, er
 func (tx *Tx) CompleteProbeAttempt(attemptID, status, transportStatus string) error {
 	return tx.CompleteAttempt(attemptID, "", 0, "", status, "", transportStatus)
 }
+
+// Attempt states the failure-handling journal adds to v4's. The stored value
+// of an in-flight attempt is v4's "pending".
+const (
+	AttemptInFlight = "pending"
+	AttemptWaiting  = "waiting"
+)
+
+// SendResult is what a send's dispatch row records about its result.
+type SendResult struct {
+	// FailureClass is the class of the result (v10 section 1).
+	FailureClass string
+	// ServerWaitMs is the wait the server stated; nil when it stated none.
+	ServerWaitMs *int64
+	// ServerWaitUnbounded marks a stated wait that has no end.
+	ServerWaitUnbounded bool
+}
+
+// Dispatch is a row of attempt_dispatches.
+type Dispatch struct {
+	AttemptID                string
+	Index                    int
+	DispatchedAt             time.Time
+	FailureClass             string
+	ServerWaitMs             *int64
+	ServerWaitUnbounded      bool
+	HealthGenerationMember   *int64
+	HealthGenerationEndpoint *int64
+	ReservedTokens           *int64
+	UsagePrompt              *int64
+	UsageCompletion          *int64
+	// Settlement is the number of tokens charged for the send; nil until
+	// settled, 0 for a reservation credited back in full.
+	Settlement *int64
+	SettledAt  *time.Time
+}
+
+func requireOneRow(res sql.Result, what string) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if n != 1 {
+		return fmt.Errorf("%s: no such dispatch", what)
+	}
+	return nil
+}
+
+// RecordSendReservation records the reservation and the health generations a
+// send was made under on its dispatch row.
+func (tx *Tx) RecordSendReservation(attemptID string, dispatchIndex int, reservedTokens, generationMember, generationEndpoint int64) error {
+	res, err := tx.tx.Exec(`
+		UPDATE attempt_dispatches
+		SET reserved_tokens = ?, health_generation_member = ?, health_generation_endpoint = ?
+		WHERE attempt_id = ? AND dispatch_index = ?
+	`, reservedTokens, generationMember, generationEndpoint, attemptID, dispatchIndex)
+	if err != nil {
+		return fmt.Errorf("record send reservation: %w", err)
+	}
+	return requireOneRow(res, "record send reservation")
+}
+
+// RecordSendResult records a send's failure class and server-stated wait on
+// its dispatch row.
+func (tx *Tx) RecordSendResult(attemptID string, dispatchIndex int, r SendResult) error {
+	if r.FailureClass == "" {
+		return fmt.Errorf("record send result: empty failure class")
+	}
+	if r.ServerWaitUnbounded && r.ServerWaitMs != nil {
+		return fmt.Errorf("record send result: a wait is bounded or unbounded, not both")
+	}
+	res, err := tx.tx.Exec(`
+		UPDATE attempt_dispatches
+		SET failure_class = ?, server_wait_ms = ?, server_wait_unbounded = ?
+		WHERE attempt_id = ? AND dispatch_index = ?
+	`, r.FailureClass, r.ServerWaitMs, r.ServerWaitUnbounded, attemptID, dispatchIndex)
+	if err != nil {
+		return fmt.Errorf("record send result: %w", err)
+	}
+	return requireOneRow(res, "record send result")
+}
+
+// SettleDispatch settles a send's reservation: charge tokens are charged, 0
+// crediting the reservation back in full, with the usage the result reported
+// (nil when none). It returns whether the row changed. An unsettled row is
+// settled; a settled row is left unchanged by the same values or by a lower
+// charge, and a higher charge raises it, as a late result may (v10 section 2).
+func (tx *Tx) SettleDispatch(attemptID string, dispatchIndex int, charge int64, usagePrompt, usageCompletion *int64) (bool, error) {
+	if charge < 0 {
+		return false, fmt.Errorf("settle dispatch: negative charge %d", charge)
+	}
+	var settlement sql.NullInt64
+	if err := tx.tx.QueryRow(`
+		SELECT settlement FROM attempt_dispatches WHERE attempt_id = ? AND dispatch_index = ?
+	`, attemptID, dispatchIndex).Scan(&settlement); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("settle dispatch: no such dispatch")
+		}
+		return false, fmt.Errorf("settle dispatch: %w", err)
+	}
+	if settlement.Valid && charge <= settlement.Int64 {
+		return false, nil
+	}
+	settledAt := time.Now().UTC().Format(time.RFC3339)
+	if _, err := tx.tx.Exec(`
+		UPDATE attempt_dispatches
+		SET settlement = ?, settled_at = ?,
+			usage_prompt = COALESCE(?, usage_prompt), usage_completion = COALESCE(?, usage_completion)
+		WHERE attempt_id = ? AND dispatch_index = ?
+	`, charge, settledAt, usagePrompt, usageCompletion, attemptID, dispatchIndex); err != nil {
+		return false, fmt.Errorf("settle dispatch: %w", err)
+	}
+	return true, nil
+}
+
+// GetDispatch returns a send's dispatch row. found is false when there is none.
+func (tx *Tx) GetDispatch(attemptID string, dispatchIndex int) (d Dispatch, found bool, err error) {
+	var dispatchedAt string
+	var class, settledAt sql.NullString
+	var wait, gm, ge, reserved, up, uc, settlement sql.NullInt64
+	err = tx.tx.QueryRow(`
+		SELECT attempt_id, dispatch_index, dispatched_at, failure_class, server_wait_ms, server_wait_unbounded,
+			health_generation_member, health_generation_endpoint, reserved_tokens,
+			usage_prompt, usage_completion, settlement, settled_at
+		FROM attempt_dispatches WHERE attempt_id = ? AND dispatch_index = ?
+	`, attemptID, dispatchIndex).Scan(&d.AttemptID, &d.Index, &dispatchedAt, &class, &wait, &d.ServerWaitUnbounded,
+		&gm, &ge, &reserved, &up, &uc, &settlement, &settledAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Dispatch{}, false, nil
+	}
+	if err != nil {
+		return Dispatch{}, false, fmt.Errorf("query dispatch: %w", err)
+	}
+	if d.DispatchedAt, err = parseTime(dispatchedAt); err != nil {
+		return Dispatch{}, false, fmt.Errorf("parse dispatched_at: %w", err)
+	}
+	d.FailureClass = class.String
+	ptr := func(n sql.NullInt64) *int64 {
+		if !n.Valid {
+			return nil
+		}
+		v := n.Int64
+		return &v
+	}
+	d.ServerWaitMs, d.HealthGenerationMember, d.HealthGenerationEndpoint = ptr(wait), ptr(gm), ptr(ge)
+	d.ReservedTokens, d.UsagePrompt, d.UsageCompletion, d.Settlement = ptr(reserved), ptr(up), ptr(uc), ptr(settlement)
+	if settledAt.Valid {
+		at, err := parseTime(settledAt.String)
+		if err != nil {
+			return Dispatch{}, false, fmt.Errorf("parse settled_at: %w", err)
+		}
+		d.SettledAt = &at
+	}
+	return d, true, nil
+}
+
+// MarkAttemptWaiting moves an in-flight attempt, or one already waiting (a
+// later time replaces the earlier), to waiting, not to be sent before
+// notBefore. It adds no dispatch row and leaves retry_count alone.
+func (tx *Tx) MarkAttemptWaiting(attemptID string, notBefore time.Time) error {
+	res, err := tx.tx.Exec(`
+		UPDATE attempts SET state = 'waiting', not_before = ?
+		WHERE id = ? AND state IN ('pending', 'waiting')
+	`, notBefore.UTC().Format(time.RFC3339Nano), attemptID)
+	if err != nil {
+		return fmt.Errorf("mark attempt waiting: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("mark attempt waiting: attempt %s is not in flight or waiting", attemptID)
+	}
+	return nil
+}
+
+// MarkAttemptInFlight moves a waiting attempt back to in flight and clears its
+// not_before.
+func (tx *Tx) MarkAttemptInFlight(attemptID string) error {
+	res, err := tx.tx.Exec(`
+		UPDATE attempts SET state = 'pending', not_before = NULL
+		WHERE id = ? AND state = 'waiting'
+	`, attemptID)
+	if err != nil {
+		return fmt.Errorf("mark attempt in flight: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("mark attempt in flight: attempt %s is not waiting", attemptID)
+	}
+	return nil
+}
+
+// AttemptNotBefore returns the time a waiting attempt will not be sent before.
+// ok is false when the attempt has none.
+func (tx *Tx) AttemptNotBefore(attemptID string) (t time.Time, ok bool, err error) {
+	var s sql.NullString
+	if err := tx.tx.QueryRow(`SELECT not_before FROM attempts WHERE id = ?`, attemptID).Scan(&s); err != nil {
+		return time.Time{}, false, fmt.Errorf("query not_before: %w", err)
+	}
+	if !s.Valid {
+		return time.Time{}, false, nil
+	}
+	t, err = parseTime(s.String)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("parse not_before: %w", err)
+	}
+	return t, true, nil
+}
+
+func (tx *Tx) attemptsInState(state string) ([]string, error) {
+	rows, err := tx.tx.Query(`SELECT id FROM attempts WHERE state = ? ORDER BY journal_seq, id`, state)
+	if err != nil {
+		return nil, fmt.Errorf("query %s attempts: %w", state, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan attempt id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// WaitingAttempts lists the attempts found waiting, as the engine does at start.
+func (tx *Tx) WaitingAttempts() ([]string, error) {
+	return tx.attemptsInState(AttemptWaiting)
+}
+
+// InFlightAttempts lists the attempts found in flight, as the engine does at
+// start: v4's pending attempts.
+func (tx *Tx) InFlightAttempts() ([]string, error) {
+	return tx.attemptsInState(AttemptInFlight)
+}
