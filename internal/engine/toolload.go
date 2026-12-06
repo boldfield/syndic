@@ -107,9 +107,13 @@ func (e *Engine) toolLoadWarnings() []string {
 	return out
 }
 
-// logToolLoadWarnings writes each warning to the start log, once per start.
+// logToolLoadWarnings writes each warning, and each the roster itself gives,
+// to the start log, once per start.
 func (e *Engine) logToolLoadWarnings() {
 	for _, w := range e.toolLoadWarnings() {
+		log.Print(w)
+	}
+	for _, w := range e.roster.Warnings() {
 		log.Print(w)
 	}
 }

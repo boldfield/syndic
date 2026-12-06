@@ -95,6 +95,24 @@ type EngineSettings struct {
 	StopGrace *Duration `toml:"stop_grace"`
 }
 
+// Retry bounds the retries of one transport attempt (v10 delta, sections 2
+// and 8).
+type Retry struct {
+	Max                  *int      `toml:"max"`                     // default 3
+	MaxAfterPossibleWork *int      `toml:"max_after_possible_work"` // default 1, or 0 when max is 0
+	Base                 *Duration `toml:"base"`                    // default 1s
+	MaxDelay             *Duration `toml:"max_delay"`               // default 60s
+	MaxServerWait        *Duration `toml:"max_server_wait"`         // default 120s
+}
+
+// Suspend governs when a member or endpoint is suspended and how often a
+// suspended one is checked (v10 delta, sections 4 and 8).
+type Suspend struct {
+	After            *int      `toml:"after"`              // default 3
+	CheckInterval    *Duration `toml:"check_interval"`     // default 30s
+	CheckMaxInterval *Duration `toml:"check_max_interval"` // default 10m
+}
+
 type Pool struct {
 	Concurrency           *int      `toml:"concurrency"`
 	UncertainReleaseAfter *Duration `toml:"uncertain_release_after"`
@@ -288,6 +306,18 @@ type Preset struct {
 	Deadlines         *Deadlines `toml:"deadlines"`
 	Budgets           *Budgets   `toml:"budgets"`
 	Revision          *Revision  `toml:"revision"`
+	// MinReviewers is the fewest required reviewers that may approve once
+	// others are excused (v10 delta, section 5); absent, every one of them.
+	MinReviewers *int `toml:"min_reviewers"`
+}
+
+// EffectiveMinReviewers is min_reviewers, or, when absent, the number of
+// required reviewers.
+func (p Preset) EffectiveMinReviewers() int {
+	if p.MinReviewers != nil {
+		return *p.MinReviewers
+	}
+	return len(p.EffectiveRequiredReviewers())
 }
 
 // EffectiveRequiredReviewers is the explicit required_reviewers, or, when
@@ -637,6 +667,8 @@ type Roster struct {
 	Budgets       Budgets                 `toml:"budgets"`
 	Revision      Revision                `toml:"revision"`
 	Engine        EngineSettings          `toml:"engine"`
+	Retry         Retry                   `toml:"retry"`
+	Suspend       Suspend                 `toml:"suspend"`
 	Pools         map[string]Pool         `toml:"pools"`
 	Quick         map[string]QuickProfile `toml:"quick"`
 	Tools         *ToolsConfig            `toml:"tools"`
@@ -650,6 +682,40 @@ type Roster struct {
 func (r *Roster) String() string {
 	return fmt.Sprintf("Roster{DefaultPreset: %q, Participants: %d, Endpoints: %d, Presets: %d}",
 		r.DefaultPreset, len(r.Participants), len(r.Endpoints), len(r.Presets))
+}
+
+// applyRetrySuspendDefaults fills the absent [retry] and [suspend] values.
+// max_after_possible_work defaults to 1, or to retry.max when that is less,
+// so a roster that sets only retry.max = 0 is valid.
+func (r *Roster) applyRetrySuspendDefaults() {
+	setInt := func(p **int, v int) {
+		if *p == nil {
+			*p = &v
+		}
+	}
+	setDuration := func(p **Duration, v time.Duration) {
+		if *p == nil {
+			*p = &Duration{v}
+		}
+	}
+	setInt(&r.Retry.Max, 3)
+	setInt(&r.Retry.MaxAfterPossibleWork, max(0, min(1, *r.Retry.Max)))
+	setDuration(&r.Retry.Base, time.Second)
+	setDuration(&r.Retry.MaxDelay, 60*time.Second)
+	setDuration(&r.Retry.MaxServerWait, 120*time.Second)
+	setInt(&r.Suspend.After, 3)
+	setDuration(&r.Suspend.CheckInterval, 30*time.Second)
+	setDuration(&r.Suspend.CheckMaxInterval, 10*time.Minute)
+}
+
+// Warnings returns what the roster accepts but an operator should know, one
+// line each.
+func (r *Roster) Warnings() []string {
+	var out []string
+	if r.Retry.Max != nil && *r.Retry.Max == 0 {
+		out = append(out, "retry: retry.max is 0, so no failed attempt is retried; unreachable then also gets no retry")
+	}
+	return out
 }
 
 // DefaultMaxReviewerCalls is tools.max_reviewer_calls when the roster sets none.
@@ -727,6 +793,8 @@ func (r *Roster) ApplyDefaults() {
 		sg := 5 * time.Second
 		r.Engine.StopGrace = &Duration{sg}
 	}
+
+	r.applyRetrySuspendDefaults()
 
 	// Revision defaults
 	if r.Revision.MaxRounds == nil {

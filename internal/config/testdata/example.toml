@@ -27,6 +27,26 @@ turn_max_estimated_tokens   = 2000000
 [engine]
 stop_grace = "5s"
 
+# retry: how often one model call is retried after it fails
+# - max: retries of a failed call; 0 retries nothing, unreachable included
+# - max_after_possible_work: retries of a call the server may have acted on
+# - base, max_delay: the first wait between retries and the longest
+# - max_server_wait: the longest wait a server may ask for and still be retried
+[retry]
+max                     = 3
+max_after_possible_work = 1
+base                    = "1s"
+max_delay               = "60s"
+max_server_wait         = "120s"
+
+# suspend: when a member or endpoint is suspended and how often it is checked
+# - after: failures in a row that suspend it
+# - check_interval, check_max_interval: the first wait between checks and the longest
+[suspend]
+after              = 3
+check_interval     = "30s"
+check_max_interval = "10m"
+
 # pools: resource pools for scheduling and capacity management
 [pools.default]
 concurrency             = 1
@@ -89,6 +109,9 @@ tokens_per_byte_max = 1.0
 mode = "review"
 author = "author"
 required_reviewers = ["reviewer"]
+# min_reviewers: the fewest required reviewers that may approve when others
+# cannot review; absent, every one. Not allowed in a solo preset.
+min_reviewers = 1
 
 [presets.solo]
 mode = "solo"

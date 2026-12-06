@@ -741,6 +741,11 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		if preset.AllowWebWithRead != nil {
 			pMap["allow_web_with_read"] = *preset.AllowWebWithRead
 		}
+		// Absent, min_reviewers is the number of required reviewers, which
+		// the manifest already holds.
+		if preset.MinReviewers != nil {
+			pMap["min_reviewers"] = *preset.MinReviewers
+		}
 		presets[name] = pMap
 	}
 	roMap["presets"] = presets
@@ -809,6 +814,40 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		engine["stop_grace"] = roster.Engine.StopGrace.String()
 	}
 	roMap["engine"] = engine
+
+	retry := make(map[string]interface{})
+	if roster.Retry.Max != nil {
+		retry["max"] = *roster.Retry.Max
+	}
+	if roster.Retry.MaxAfterPossibleWork != nil {
+		retry["max_after_possible_work"] = *roster.Retry.MaxAfterPossibleWork
+	}
+	if roster.Retry.Base != nil {
+		retry["base"] = roster.Retry.Base.String()
+	}
+	if roster.Retry.MaxDelay != nil {
+		retry["max_delay"] = roster.Retry.MaxDelay.String()
+	}
+	if roster.Retry.MaxServerWait != nil {
+		retry["max_server_wait"] = roster.Retry.MaxServerWait.String()
+	}
+	if len(retry) > 0 {
+		roMap["retry"] = retry
+	}
+
+	suspend := make(map[string]interface{})
+	if roster.Suspend.After != nil {
+		suspend["after"] = *roster.Suspend.After
+	}
+	if roster.Suspend.CheckInterval != nil {
+		suspend["check_interval"] = roster.Suspend.CheckInterval.String()
+	}
+	if roster.Suspend.CheckMaxInterval != nil {
+		suspend["check_max_interval"] = roster.Suspend.CheckMaxInterval.String()
+	}
+	if len(suspend) > 0 {
+		roMap["suspend"] = suspend
+	}
 
 	pools := make(map[string]map[string]interface{})
 	for name, pool := range roster.Pools {

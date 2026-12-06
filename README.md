@@ -447,18 +447,35 @@ The daemon reads the roster when it starts. To change it, edit the file and rest
 | `default_preset` | The preset used when nothing else selects one. Must be a review preset. |
 | `[[endpoints]]` | A model server: `base_url`, `auth`, the `models` it may be asked for, its `referee_model`, and what you declare about it: `declared_location` (`local`, `lan`, `corporate`, `cloud`), `declared_execution` (`local`, `remote`, `unknown`), `declared_billing` (`none`, `flat`, `metered`, `unknown`) and `network_dependency` (`none`, `vpn`, `other`). |
 | `[[participants]]` | A model on an endpoint: `id`, `model`, `route = "api"`, `endpoint`, `eligible_roles`, `pool`, `context_tokens`. |
-| `[presets.<name>]` | A mode, its participants and their tool grants. `[presets.<name>.deadlines]`, `.budgets` and `.revision` override the tables below for that preset. |
+| `[presets.<name>]` | A mode, its participants and their tool grants, and `min_reviewers`, described below. `[presets.<name>.deadlines]`, `.budgets` and `.revision` override the tables below for that preset. |
 | `[quick.<name>]` | A shortcut for a preset, with `drafts` and an optional `[quick.<name>.budgets]`. |
 | `[policy]` | `local_only`, and `allowed_destinations` for endpoints declared `corporate` or `cloud`. |
 | `[deadlines]` | `attempt`, the limit on one model call (`"300s"`); `turn`, the limit on a whole turn (`"900s"`); `delivery`, the limit on each final delivery of the outcome to a participant (`"60s"`); `provisional`, see below (`true`). |
 | `[budgets]` | Output token limits per role, such as `author_max_output_tokens` and `reviewer_max_output_tokens`, and `turn_max_estimated_tokens`, the tokens one turn may use (2,000,000). |
 | `[revision]` | `max_rounds`, the revisions allowed per turn (2), and `max_rounds_ceiling`, the most `/rounds` may ask for (5). |
+| `[retry]` | How often a failed model call is retried, and how long to wait between tries. Settings are listed below. |
+| `[suspend]` | When a participant or endpoint that keeps failing is suspended, and how often a suspended one is checked. Settings are listed below. |
 | `[pools.<name>]` | `concurrency`: how many requests run at once against the participants in the pool (1). |
 | `[tools]` | `protected_paths`, `file_egress_destinations`, call and size limits, and the `[tools.web]` and `[tools.exec]` tables. |
 | `[mcp]` | Limits shared by all MCP servers, listed below, and one `[mcp.<server>]` table per server. |
 | `[mcp.<server>]` | One MCP server and its `[mcp.<server>.tools]`. Settings are listed below. |
 
 **Provisional deadlines.** `deadlines.provisional` defaults to `true`, which marks the deadlines as untuned. The daemon starts normally, but it refuses a prompt until the client confirms. The terminal client asks once per process, and the status strip shows `deadlines: provisional`. Set `provisional = false` in `[deadlines]`, or in a preset's `deadlines` table, once you have chosen deadlines that suit your models. Without that, the first prompt of every client session starts with this question.
+
+**Retry and suspension settings.** Durations must be positive.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `retry.max` | `3` | How many times a failed model call is retried. With `0` nothing is retried, not even a call whose server could not be reached, and the daemon writes a warning to its log when it starts. |
+| `retry.max_after_possible_work` | `1` | How many of those retries may follow a server error, because the server may already have done, and charged for, the failed call. It must be from `0` to `retry.max`; when `retry.max` is `0` and this key is absent, it is `0`. |
+| `retry.base` | `"1s"` | The wait before the first retry. Each later wait is twice the one before, unless the server asks for a wait of its own. |
+| `retry.max_delay` | `"60s"` | The longest wait between two tries. It must be at least `retry.base`. |
+| `retry.max_server_wait` | `"120s"` | The longest wait a server may ask for before a retry. When a server asks for a longer one, the call fails at once instead of waiting. |
+| `suspend.after` | `3` | How many calls in a row that still failed after their retries suspend a participant or an endpoint. It must be at least `1`. |
+| `suspend.check_interval` | `"30s"` | The wait before a suspended participant or endpoint is first checked again. |
+| `suspend.check_max_interval` | `"10m"` | The longest wait between two checks. The wait doubles after each failed check until it reaches this. It must be at least `suspend.check_interval`. |
+
+**Fewest reviewers.** `min_reviewers` in a review or deliberate preset is the fewest required reviewers that may approve a turn when the others cannot review, because they are suspended or their calls keep failing. It must be from `1` to the number of required reviewers. Without it, every required reviewer must review. A reviewer with a block or a revision request still open is never left out, and an approval by fewer than every reviewer is always shown as a reduced review. A solo preset has no reviewers, so `min_reviewers` is an error there.
 
 **MCP server settings.** Every `[mcp.<server>]` table accepts these:
 
