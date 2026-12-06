@@ -236,6 +236,7 @@ func TestAuthorToolsReferenceFrames(t *testing.T) {
 	asciiProfile(t)
 	build := func(caps TerminalCapabilities) *App {
 		a := runningApp(t, caps, 80, 24)
+		a.workDir = "/work/space"
 		a.drafts = ptr(true)
 		a.state.Attempts["au"] = AttemptInfo{ID: "au", TurnID: "t1", Phase: "author", Status: "complete"}
 		a.content.Store("text:au", "draft body", nil)
@@ -250,6 +251,7 @@ func TestAuthorToolsReferenceFrames(t *testing.T) {
 	assertGolden(t, "author-tools-plain-80x24", build(TerminalCapabilities{}).View())
 
 	a := chatApp(t)
+	a.workDir = "/work/space"
 	addTurn(a, "t1", 1, "approved", "which tides?", "It cannot be looked up.")
 	approveBy(a, "t1", "alpha")
 	setAccount(a, accountOf("t1", "withheld", reasons("web_fetch", "referee_budget_unknown", "web_search", "no_search_provider"), nil))
@@ -260,6 +262,7 @@ func TestAuthorToolsReferenceFrames(t *testing.T) {
 	assertGolden(t, "author-tools-raw-80x24", a.View())
 
 	n := chatApp(t)
+	n.workDir = "/work/space"
 	addTurn(n, "t1", 1, "approved", "old question", "old answer")
 	approveBy(n, "t1", "alpha")
 	addTurn(n, "t2", 2, "approved", "new question", "new answer")
