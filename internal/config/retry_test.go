@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -77,5 +79,33 @@ func TestRetrySuspendDefaultsAndWarning(t *testing.T) {
 	r.Retry.Max = intp(0)
 	if w := r.Warnings(); len(w) != 1 || !strings.Contains(w[0], "unreachable") {
 		t.Errorf("Warnings = %v, want the unreachable warning", w)
+	}
+}
+
+func TestRetryMaxZeroAloneAccepted(t *testing.T) {
+	src, err := os.ReadFile("testdata/example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "roster.toml")
+	body := strings.Replace(string(src), "[retry]\nmax                     = 3\nmax_after_possible_work = 1\n", "[retry]\nmax = 0\n", 1)
+	if body == string(src) {
+		t.Fatal("example roster's [retry] table not found")
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("retry.max = 0 alone refused: %v", err)
+	}
+	if *r.Retry.MaxAfterPossibleWork != 0 {
+		t.Errorf("max_after_possible_work = %d, want 0", *r.Retry.MaxAfterPossibleWork)
+	}
+	if len(r.Warnings()) != 1 {
+		t.Errorf("Warnings = %v, want the unreachable warning", r.Warnings())
 	}
 }

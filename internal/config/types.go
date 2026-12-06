@@ -763,7 +763,12 @@ func (r *Roster) ApplyDefaults() {
 		r.Retry.Max = &v
 	}
 	if r.Retry.MaxAfterPossibleWork == nil {
+		// Absent, it defaults to 1 but never above retry.max, so a roster
+		// that sets only retry.max = 0 is accepted rather than refused.
 		v := 1
+		if *r.Retry.Max == 0 {
+			v = 0
+		}
 		r.Retry.MaxAfterPossibleWork = &v
 	}
 	if r.Retry.Base == nil {
