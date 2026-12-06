@@ -213,6 +213,14 @@ The participants tab shows who is configured and what each is doing:
 | Esc | Close a panel, a list or the drawer. Answers no to a question. |
 | `y`, `n` | Answer a yes or no question. |
 | `a`, `d`, `n` | In the apply prompt: apply, discard, not now. |
+| Ctrl+A, Ctrl+E | Move to the start, to the end of the line. |
+| Ctrl+B, Ctrl+F, Left, Right | Move back, forward one character. |
+| Alt+B, Alt+F | Move back, forward one word. |
+| Ctrl+H | Delete the character before the cursor. |
+| Alt+D, Alt+Delete | Cut the word after the cursor. |
+| Alt+Backspace | Cut the word before the cursor. |
+| Ctrl+T | Transpose the characters around the cursor. |
+| Alt+U, Alt+L, Alt+C | Upper-case, lower-case, capitalise the word. |
 | Ctrl+K, Ctrl+U, Ctrl+W | Cut to the end of the line, to its start, or the word before the cursor. |
 | Ctrl+Y | Paste what was cut; cuts made in a row add up. |
 | Ctrl+_ | Undo the last change to the input. |
@@ -221,6 +229,8 @@ The participants tab shows who is configured and what each is doing:
 | Ctrl+R | Search the history backwards; Enter keeps the match, Esc cancels. |
 | Ctrl+C | Clear the input. On an empty input, press twice to detach. |
 | Ctrl+D | On an empty input, press twice to detach, as `/quit` does at once. With text typed, delete the character under the cursor. |
+
+Up and Down scroll the active tab and do not move the cursor in the input; Ctrl+P and Ctrl+N move it by row.
 
 The `Alt` keys (Alt+Enter, Alt+B, Alt+F, Alt+D, Alt+Backspace, Alt+Delete, Alt+U, Alt+L, Alt+C) reach the TUI only when the terminal sends Option or Alt as Meta. On macOS that is a setting of the terminal program.
 

@@ -178,7 +178,28 @@ func TestHelpAndReadmeStateTheSameKeyRules(t *testing.T) {
 			}
 		}
 	}
+	for _, key := range []string{"Ctrl+A", "Ctrl+E", "Ctrl+B", "Ctrl+F", "Alt+B", "Alt+F", "Ctrl+T", "Alt+U", "Alt+L", "Alt+C"} {
+		if !strings.Contains(strings.Join(keyHelp, "\n"), key) {
+			t.Errorf("/help does not list %s", key)
+		}
+		if !strings.Contains(table, key) {
+			t.Errorf("the README's key table does not list %s", key)
+		}
+	}
 	if !strings.Contains(table, "Option or Alt as Meta") {
 		t.Error("the README's key table has no note on Option or Alt as Meta")
+	}
+}
+
+// Every /help key line puts its description in the shared column.
+func TestHelpKeyLinesShareTheDescriptionColumn(t *testing.T) {
+	const column = 26
+	for _, l := range keyHelp {
+		if strings.HasPrefix(l, "Detaching") {
+			continue
+		}
+		if len(l) <= column || l[column-1] != ' ' || l[column] == ' ' {
+			t.Errorf("help line %q does not start its description at column %d", l, column+1)
+		}
 	}
 }
