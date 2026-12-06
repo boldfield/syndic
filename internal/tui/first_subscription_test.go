@@ -173,7 +173,12 @@ func openElsewhere(t *testing.T, fed bool) *App {
 	cl := dialApplyEngine(t, &applyEngine{})
 	status := wire.StatusReply{DefaultPreset: "review", TurnsOpen: []string{"o1"}, Revision: wire.Revision{Default: 2, Ceiling: 5}}
 	a.Update(connectedMsg{gen: a.gen, cl: cl, status: status})
-	a.Update(turnMsg{gen: a.gen, id: "o1", turn: &wire.TurnReply{State: "reviewing", Mode: "review", Preset: "review"}})
+	// The connection itself begins the read of o1's record; answer that read.
+	rs := a.recSync["o1"]
+	if rs.status != readPending || rs.began == 0 {
+		t.Fatalf("record read of the open turn o1 = %+v, want one begun on connect", rs)
+	}
+	a.Update(turnMsg{gen: a.gen, id: "o1", seq: rs.began, turn: &wire.TurnReply{State: "reviewing", Mode: "review", Preset: "review"}})
 	return a
 }
 

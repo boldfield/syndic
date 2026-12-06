@@ -1455,6 +1455,13 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, a.beginRead(open))
 		}
 	}
+	// An open turn of another conversation is drawn by the status line from its
+	// record, not from an event this connection may not replay.
+	for _, id := range msg.status.TurnsOpen {
+		if !a.state.inScope(id) && a.recSync[id].began < firstRead {
+			cmds = append(cmds, a.beginRead(id))
+		}
+	}
 	cmds = append(cmds, a.ensureTick(), a.syncTranscript(), a.reloadTranscript())
 	return a, tea.Batch(cmds...)
 }
