@@ -683,7 +683,12 @@ func (e *Engine) finishBudget(t *openTurn, r *budgetRefusal) {
 }
 
 // settleQuarantined stores the usage of a quarantined result and charges it.
-func (e *Engine) settleQuarantined(tx *journal.Tx, emit hub.Emit, turnID, attemptID string, res transport.CompleteResult) (bool, error) {
+func (e *Engine) settleQuarantined(tx *journal.Tx, emit hub.Emit, turnID, attemptID string, res transport.CompleteResult, fail *failure) (bool, error) {
+	if fail != nil && fail.class != transport.FailureClassNone {
+		if err := recordSendResult(tx, attemptID, fail); err != nil {
+			return false, err
+		}
+	}
 	if res.Usage != nil {
 		if err := tx.SetAttemptUsage(attemptID, res.Usage.Prompt, res.Usage.Completion); err != nil {
 			return false, err

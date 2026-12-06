@@ -492,7 +492,7 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 			// quarantined, and authorizes nothing.
 			quarantined = true
 			out.cause = refereeCauseLate
-			if exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res); err != nil {
+			if exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res, fail); err != nil {
 				return err
 			}
 			return record(tx, emit, out)
@@ -526,8 +526,8 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 		// The failure's state is the referee's, not the caller's: only the
 		// hold shows on the caller.
 		var uncertain *failure
-		if fail != nil && fail.hold {
-			uncertain = &failure{hold: true}
+		if fail != nil {
+			uncertain = &failure{hold: fail.hold, class: fail.class, serverWait: fail.serverWait}
 		}
 		if held, err = e.failedIn(tx, emit, caller, attemptID, uncertain); err != nil {
 			return err

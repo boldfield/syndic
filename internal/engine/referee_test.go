@@ -857,3 +857,25 @@ func TestParticipantsFileWebExposureMCPBesideUnofferedWeb(t *testing.T) {
 	}
 	t.Fatal("author missing from status")
 }
+
+// A referee result with a class that opens no hold still records the class and
+// the server's stated wait on the referee attempt's dispatch row.
+func TestRefereeRecordsNonUncertainClass(t *testing.T) {
+	step := classStep(transport.FailureClassQuota, "http_402", transport.StatusError)
+	run := runReferee(t, refereeRoster(""), refereeOpts(), []fake.Step{step}, nil, []webCall{{tools.NameWebFetch, "https://example.com/"}})
+	waitFor(t, "the decision", func() bool { return run.done(1) })
+	if run.errs[0] != nil || run.outs[0].Allow {
+		t.Fatalf("outcome %+v, err %v", run.outs[0], run.errs[0])
+	}
+	if holds, err := run.h.Store.UnreleasedHolds(); err != nil || len(holds) != 0 {
+		t.Fatalf("holds %+v, err %v: a quota result opens none", holds, err)
+	}
+	var class string
+	var wait int64
+	if err := run.h.DB.Conn().QueryRow(`SELECT failure_class, server_wait_ms FROM attempt_dispatches WHERE attempt_id = ?`, run.outs[0].AttemptID).Scan(&class, &wait); err != nil {
+		t.Fatal(err)
+	}
+	if class != "quota" || wait != 1500 {
+		t.Fatalf("dispatch row = %q, %d", class, wait)
+	}
+}

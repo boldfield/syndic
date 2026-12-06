@@ -90,6 +90,9 @@ func TestClassifyDispatch(t *testing.T) {
 		{"http_503", transport.CompleteResult{TransportStatus: "http_503"}, nil, want{attempt: transport.StatusError, status: "http_503"}},
 		{"http_404", transport.CompleteResult{TransportStatus: "http_404"}, nil, want{attempt: transport.StatusError, status: "http_404"}},
 		{"not sent", transport.CompleteResult{}, fmt.Errorf("resolve: %w", transport.ErrNotSent), want{attempt: transport.StatusError, status: "not_sent:resolve: request not sent"}},
+		{"class uncertain", transport.CompleteResult{TransportStatus: "http_504", FailureClass: transport.FailureClassUncertain}, nil, want{attempt: transport.StatusInterrupted, status: "http_504", hold: true}},
+		{"class quota", transport.CompleteResult{TransportStatus: "http_402", FailureClass: transport.FailureClassQuota}, nil, want{attempt: transport.StatusError, status: "http_402"}},
+		{"class with go error", transport.CompleteResult{FailureClass: transport.FailureClassBadResponse}, errBoom, want{attempt: transport.StatusError, status: "adapter_error:boom"}},
 		{"go error", transport.CompleteResult{}, errBoom, want{attempt: transport.StatusInterrupted, status: "adapter_error:boom", hold: true}},
 	}
 	for _, tc := range cases {
