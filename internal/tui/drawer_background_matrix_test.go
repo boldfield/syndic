@@ -463,3 +463,89 @@ func TestViewDrawerResizeBetweenWidths(t *testing.T) {
 		wantShownRows(t, fmt.Sprintf("width %d", w), a, w, a.layout().Drawer)
 	}
 }
+
+// drawerTexts is the text of each row of the drawer's allotment, styles removed and
+// trailing spaces ignored.
+func drawerTexts(a *App) []string {
+	first := drawerFirst(a)
+	var out []string
+	for _, r := range frameRows(a)[first : first+a.layout().Drawer] {
+		out = append(out, strings.TrimRight(ansi.Strip(r), " "))
+	}
+	return out
+}
+
+func drawerReviewItem(blocks int) wire.ReviewItem {
+	it := wire.ReviewItem{Participant: "alpha", Kind: "approve"}
+	for i := 0; i < blocks; i++ {
+		it.Blocks = append(it.Blocks, wire.ReviewBlock{BlockID: fmt.Sprintf("b%d", i), State: "ok"})
+	}
+	return it
+}
+
+func TestViewDrawerNewLinesCountUnchangedByPainting(t *testing.T) {
+	for _, w := range []int{80, 100, 190} {
+		a := restDrawer(t, w, 24, "long")
+		d := a.reviewsDrawer
+		d.Home(w, a.content)
+		frameRows(a) // a layout while scrolled away
+		d.UpdateReviews(d.selectedTurnID(), []wire.ReviewItem{drawerReviewItem(48)})
+		painted := drawerTexts(a)
+		if !strings.Contains(painted[0], "new lines") {
+			t.Fatalf("width %d: header has no new-line count: %q", w, painted[0])
+		}
+		wantShownRows(t, fmt.Sprintf("width %d new lines", w), a, w, a.layout().Drawer)
+		forceColourProfile(t, termenv.ANSI)
+		plain := drawerTexts(a)
+		forceColourProfile(t, termenv.TrueColor)
+		for i := range painted {
+			if painted[i] != plain[i] {
+				t.Errorf("width %d row %d: painted %q, unpainted %q", w, i, painted[i], plain[i])
+			}
+		}
+	}
+}
+
+func TestViewDrawerVisibleRowsAcrossResizes(t *testing.T) {
+	// following at the bottom: the last row of the content stays the last row shown
+	a := restDrawer(t, 100, 24, "long")
+	for _, w := range []int{100, 190, 100} {
+		a.Update(tea.WindowSizeMsg{Width: w, Height: 24})
+		rows := drawerTexts(a)
+		lines := a.reviewsDrawer.lines(w, a.content)
+		if got, want := rows[len(rows)-1], strings.TrimRight(ansi.Strip(lines[len(lines)-1]), " "); got != want {
+			t.Errorf("following, width %d: last row %q, want %q", w, got, want)
+		}
+		if !a.reviewsDrawer.AtBottom() {
+			t.Errorf("following, width %d: not at the bottom", w)
+		}
+	}
+
+	// scrolled away: the row at the top of the view stays where it was
+	a = restDrawer(t, 100, 24, "long")
+	d := a.reviewsDrawer
+	d.Home(100, a.content)
+	d.Scroll(7, 100, a.content)
+	frameRows(a)
+	top := drawerTexts(a)[1]
+	for _, w := range []int{100, 190, 100} {
+		a.Update(tea.WindowSizeMsg{Width: w, Height: 24})
+		rows := drawerTexts(a)
+		if d.AtBottom() {
+			t.Errorf("scrolled away, width %d: back at the bottom", w)
+		}
+		if rows[1] != top {
+			t.Errorf("scrolled away, width %d: top row %q, want %q", w, rows[1], top)
+		}
+		wantShownRows(t, fmt.Sprintf("scrolled width %d", w), a, w, a.layout().Drawer)
+	}
+
+	// scrolled to the last row of a short content: clamped, not blank
+	a = restDrawer(t, 100, 24, "two rows")
+	for _, w := range []int{100, 190, 100} {
+		a.Update(tea.WindowSizeMsg{Width: w, Height: 24})
+		if rows := drawerTexts(a); rows[0] == "" || rows[1] == "" {
+			t.Errorf("short content, width %d: rows %q", w, rows)
+		}
+	}
+}
