@@ -137,6 +137,9 @@ func chatRefs(s State, in chatInput) []string {
 	var refs []string
 	for _, id := range chatTurns(s) {
 		refs = append(refs, answerRefs(s, id, in.answer(id))...)
+		if ref := authorToolsRef(s.Turns[id]); ref != "" {
+			refs = append(refs, ref)
+		}
 		if _, ok := in.inputs[id]; !ok && s.Turns[id].InputRef != "" {
 			refs = append(refs, s.Turns[id].InputRef)
 		}
@@ -242,6 +245,9 @@ func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answer
 	turn = append(turn, chatItem{id: "input", lines: input, undrawn: inputUndrawn})
 	if att := attachmentLines(s.Turns[id], in.width); len(att) > 0 {
 		turn = append(turn, chatItem{id: "attachments", lines: att})
+	}
+	if at := authorToolsLines(s.Turns[id], in.content, in.width, ai.plainMode); len(at) > 0 {
+		turn = append(turn, chatItem{id: "author-tools", lines: at})
 	}
 	answer := answerItems(s, id, ai)
 	if len(answer) == 0 {
