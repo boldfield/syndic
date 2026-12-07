@@ -42,6 +42,9 @@ type openTurn struct {
 	// waking maps a waiting attempt to the channel its wait selects on; the
 	// turn's end closes it so the attempt ends without waiting for its time.
 	waking map[string]chan struct{}
+	// waitEnded holds the waiting attempts the checks before a retry ended
+	// while their turn stayed open: their result is a superseded one.
+	waitEnded map[string]bool
 
 	reviewersBegun int
 

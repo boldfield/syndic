@@ -233,6 +233,8 @@ type presend struct {
 	req         transport.CompleteRequest
 
 	outcome sendOutcome
+	// waitEnded is set when a check ended the waiting row itself.
+	waitEnded bool
 	// term, state and reason are set when a check ended the turn in its Tx.
 	term          *terminal
 	state, reason string
@@ -277,6 +279,7 @@ func (e *Engine) checkAttemptLive(c *presend, tx *journal.Tx, _ hub.Emit) (bool,
 			if err := tx.EndWaitingAttempt(id); err != nil {
 				return false, err
 			}
+			c.waitEnded = true
 		}
 	}
 	return !live, nil
@@ -384,6 +387,12 @@ func (e *Engine) sendRetry(t *openTurn, participant string, req transport.Comple
 	if err != nil {
 		return sendEnded
 	}
+	if c.waitEnded {
+		if t.waitEnded == nil {
+			t.waitEnded = map[string]bool{}
+		}
+		t.waitEnded[id] = true
+	}
 	if c.term != nil || c.reason != "" {
 		e.commitTerminal(t, c.term)
 		e.deliverTerminal(t, c.state, c.reason)
@@ -395,4 +404,15 @@ func (e *Engine) sendRetry(t *openTurn, participant string, req transport.Comple
 	e.calling[id] = true
 	e.markRunning(participant)
 	return sendDone
+}
+
+// acceptResult accepts an attempt's result as tx.AcceptResult does for an
+// open turn, except that the result of an attempt the checks before its retry
+// already ended is never accepted: it is a superseded one, and the caller
+// handles it as v4 handles a late result. e.mu is held.
+func (e *Engine) acceptResult(tx *journal.Tx, t *openTurn, attemptID string, epoch int, out journal.AttemptOutput) (bool, error) {
+	if t.waitEnded[attemptID] {
+		return false, nil
+	}
+	return tx.AcceptResult(attemptID, epoch, "", out)
 }

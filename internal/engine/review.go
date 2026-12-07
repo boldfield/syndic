@@ -94,7 +94,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		hash, candidateID, round, frozenVersion, lines = "", "", 0, 0, nil
 		quarantined, ended, exceeded, term, held = false, false, false, nil, nil
 		endReason, repair = "", false
-		accepted, err := tx.AcceptResult(attemptID, req.Envelope.Epoch, "", outputOf(res))
+		accepted, err := e.acceptResult(tx, t, attemptID, req.Envelope.Epoch, outputOf(res))
 		if err != nil {
 			return err
 		}
@@ -838,7 +838,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		quarantined, approvedNow, revise, endState, endReason, kind = false, false, false, "", "", ""
 		repair, step, exceeded, term, held = false, false, false, nil, nil
 		evidenceResults, acceptedEvidence = nil, ""
-		accepted, err := tx.AcceptResult(d.attemptID, d.req.Envelope.Epoch, "", outputOf(res))
+		accepted, err := e.acceptResult(tx, t, d.attemptID, d.req.Envelope.Epoch, outputOf(res))
 		if err != nil {
 			return err
 		}

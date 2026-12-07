@@ -412,7 +412,7 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 	var held *hold
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		quarantined, exceeded, term, held, step = false, false, nil, nil, false
-		accepted, err := tx.AcceptResult(attemptID, req.Envelope.Epoch, "", journal.AttemptOutput{
+		accepted, err := e.acceptResult(tx, t, attemptID, req.Envelope.Epoch, journal.AttemptOutput{
 			RawScrubbed:     res.RawOutput,
 			ScrubCount:      res.ScrubCount,
 			Identity:        identityString(res.Identity),

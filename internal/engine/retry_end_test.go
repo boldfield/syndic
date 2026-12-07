@@ -217,12 +217,32 @@ func TestPresendTurnClosed(t *testing.T) {
 }
 
 // An attempt cancelled while its turn is still open ends in the pre-send
-// check's own Tx.
+// check's own Tx, and its turn stays open.
 func TestPresendAttemptCancelled(t *testing.T) {
 	h, turnID, a := presendRun(t, func(h *enginetest.Harness, _, id string) { h.Engine.MarkCancelled(id) })
+	wantEndedTurnOpen(t, h, turnID, a)
+}
+
+// wantEndedTurnOpen checks an attempt the pre-send checks ended while its
+// turn stayed open: once its result is handled and its slot given back, it
+// was not sent and the turn is still open. It then cancels the turn, which
+// still ends as a cancel.
+func wantEndedTurnOpen(t *testing.T, h *enginetest.Harness, turnID string, a *journal.AttemptRow) {
+	t.Helper()
 	waitFor(t, "attempt ended", func() bool { return getAttempt(t, h, a.ID).State == "completed" })
+	waitFor(t, "slot given back", func() bool { return h.Engine.Inflight("author") == 0 })
 	wantNotSent(t, h, a)
-	waitEnded(t, h, turnID)
+	row, err := h.Store.GetTurn(turnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.TerminalState != "" {
+		t.Fatalf("turn ended %q %q, want open", row.TerminalState, row.TerminalReason)
+	}
+	if err := h.Engine.Cancel(turnID); err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, turnID, engine.StateCancelled, "cancelled")
 }
 
 // A passed turn deadline ends the turn deadline:turn; a passed attempt
@@ -342,7 +362,8 @@ func TestPresendTurnClosedByTimer(t *testing.T) {
 }
 
 // An attempt whose epoch was superseded between the slot grant and the send
-// ends in the pre-send Tx with no dispatch row and no hold.
+// ends in the pre-send Tx with no dispatch row and no hold, as a superseded
+// attempt: the turn of the current epoch stays open.
 func TestPresendEpochSuperseded(t *testing.T) {
 	h, turnID, a := presendRun(t, func(h *enginetest.Harness, turnID, _ string) {
 		err := h.Store.Tx(func(tx *journal.Tx) error {
@@ -353,7 +374,5 @@ func TestPresendEpochSuperseded(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	waitFor(t, "attempt ended", func() bool { return getAttempt(t, h, a.ID).State == "completed" })
-	wantNotSent(t, h, a)
-	waitEnded(t, h, turnID)
+	wantEndedTurnOpen(t, h, turnID, a)
 }

@@ -316,3 +316,10 @@ func (e *Engine) ReleaseSlot(participant string) {
 	defer e.mu.Unlock()
 	e.releaseLocked(participant)
 }
+
+// Inflight is the number of slots the participant holds.
+func (e *Engine) Inflight(participant string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.inflight[participant]
+}

@@ -337,7 +337,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 	var endReason string
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		quarantined, exceeded, complete, term, held, endReason, step = false, false, false, nil, nil, "", false
-		accepted, err := tx.AcceptResult(attemptID, req.Envelope.Epoch, "", outputOf(res))
+		accepted, err := e.acceptResult(tx, t, attemptID, req.Envelope.Epoch, outputOf(res))
 		if err != nil {
 			return err
 		}
@@ -642,7 +642,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 	var held *hold
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		quarantined, exceeded, complete, term, held, step = false, false, false, nil, nil, false
-		accepted, err := tx.AcceptResult(attemptID, req.Envelope.Epoch, "", outputOf(res))
+		accepted, err := e.acceptResult(tx, t, attemptID, req.Envelope.Epoch, outputOf(res))
 		if err != nil {
 			return err
 		}
