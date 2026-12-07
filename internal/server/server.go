@@ -68,6 +68,9 @@ type Options struct {
 	// after it has passed the stopping test, and the change goes on when it
 	// returns.
 	AfterNameStoppingTest func(requestID string)
+	// AfterNameRead is called with the request id of a change just after it
+	// has read the conversation's name, before it asks the journal to change it.
+	AfterNameRead func(requestID string)
 	// WithholdNameReply is asked, with the request id, once a
 	// conversation_name request has been carried through and is about to be
 	// answered, whether its answer is to be kept from the client. An answer
@@ -83,6 +86,7 @@ type Server struct {
 	hub           *hub.Hub
 	frameObserver func(encodedLen int)
 	afterNameStop func(requestID string)
+	afterNameRead func(requestID string)
 	withholdName  func(requestID string) bool
 	turnStates    turnStates
 
@@ -101,6 +105,7 @@ func New(o Options) *Server {
 		hub:           o.Hub,
 		frameObserver: o.FrameObserver,
 		afterNameStop: o.AfterNameStoppingTest,
+		afterNameRead: o.AfterNameRead,
 		withholdName:  o.WithholdNameReply,
 		conns:         make(map[*connection]bool),
 	}

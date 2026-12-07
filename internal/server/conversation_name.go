@@ -59,6 +59,9 @@ func (c *connection) handleConversationName(frame wire.Frame) {
 		name = &text
 	}
 
+	if hook := c.server.afterNameRead; hook != nil {
+		hook(frame.ID)
+	}
 	change, err := c.server.store.ChangeConversationName(id, name, func(seq int64) bool {
 		return replyFits(frame.ID, wire.ConversationNameReply{ID: id, Name: name, Seq: seq})
 	})
@@ -70,12 +73,9 @@ func (c *connection) handleConversationName(frame wire.Frame) {
 		c.nameError(frame.ID, &wire.Error{Code: wire.ErrorCodeFrame})
 		return
 	}
-	// A change that stores nothing is one that leaves the name as it is.
-	now := journal.ConversationName{Name: current.Name, Seq: change.Seq}
-	if change.Written {
-		now.Name = name
-	}
-	c.sendNameReply(frame.ID, id, now)
+	// Written or not, the journal's own comparison made the name now the one
+	// asked for; the earlier read may be stale.
+	c.sendNameReply(frame.ID, id, journal.ConversationName{Name: name, Seq: change.Seq})
 }
 
 // sendNameReply sends the reply of a request that stores nothing more. A reply

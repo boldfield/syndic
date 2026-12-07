@@ -617,3 +617,31 @@ func TestConversationNameWithheldReply(t *testing.T) {
 	// row was written.
 	r.wantNameReply(ids[0], str("kept"), 1)
 }
+
+// A change that stores nothing is answered with the name now stored, even
+// when another identical change was written after this one read the name.
+func TestConversationNameConcurrentIdenticalChanges(t *testing.T) {
+	h := newHarness(t)
+	ids := seedConversations(t, h.Store, 1, 1)
+	read := make(chan string, 2)
+	release := map[string]chan struct{}{"a": make(chan struct{}), "b": make(chan struct{})}
+	s := serveWith(t, h.Engine, h.Store, h.Hub, func(o *server.Options) {
+		o.AfterNameRead = func(id string) {
+			read <- id
+			<-release[id]
+		}
+	})
+	r := s.raw()
+	r.hello()
+	body := `{"id":` + jsonString(ids[0]) + `,"name":"same"}`
+	r.sendRaw(`"a"`, wire.RequestConversationName, body)
+	r.sendRaw(`"b"`, wire.RequestConversationName, body)
+	<-read
+	<-read
+	// Both have read no name. One writes; the other then stores nothing.
+	close(release["a"])
+	r.wantNameReply(ids[0], str("same"), 1)
+	close(release["b"])
+	r.wantNameReply(ids[0], str("same"), 1)
+	wantStoredName(t, h.Store, ids[0], str("same"), 1)
+}
