@@ -43,6 +43,9 @@ func (e *Engine) startIntegration(t *openTurn) {
 func (e *Engine) startIntegrator(t *openTurn) {
 	req, attemptID, err := e.dispatchIntegrator(t)
 	if err != nil {
+		if e.requeueCooling(t, t.author, err, func() { e.startIntegrator(t) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
@@ -147,6 +150,9 @@ func (e *Engine) repairIntegration(t *openTurn) {
 func (e *Engine) startIntegrationRepair(t *openTurn, r integrationRepair) {
 	req, attemptID, err := e.dispatchIntegrationRepair(t, r)
 	if err != nil {
+		if e.requeueCooling(t, t.author, err, func() { e.startIntegrationRepair(t, r) }) {
+			return
+		}
 		if ref, ok := asRefusal(err); ok {
 			e.finishBudget(t, ref)
 		} else {
@@ -170,6 +176,9 @@ func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (tr
 
 	var req transport.CompleteRequest
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if err := e.refuseCooling(tx, t.author); err != nil {
+			return err
+		}
 		turn, err := tx.GetTurn(t.id)
 		if err != nil {
 			return err

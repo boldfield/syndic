@@ -320,7 +320,7 @@ func TestRetryCannotFit(t *testing.T) {
 // With a pool concurrency of 1, another member of the pool is dispatched while
 // the first waits: a waiting attempt holds no slot.
 func TestRetryWaitFreesThePoolSlot(t *testing.T) {
-	roster := schedRoster("300s", "900s", []reviewer{{"r1", "p"}, {"r2", "p"}}, map[string]int{"p": 1}, "")
+	roster := twoScopeReviewers()
 	scripts := approvers("r1", "r2")
 	scripts["r1"] = []fake.Step{throttledAfter(5000), approveStep()}
 	h := enginetest.New(t, roster, scripts, enginetest.WithRand(constReader(0)))

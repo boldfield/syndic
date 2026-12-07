@@ -333,6 +333,9 @@ func (e *Engine) runReviewers(t *openTurn) {
 func (e *Engine) startReviewer(t *openTurn, id string) {
 	d, err := e.beginReviewer(t, id, t.reviewersBegun+1 == len(t.required))
 	if err != nil {
+		if e.requeueCooling(t, id, err, func() { e.startReviewer(t, id) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 			e.releaseLocked(id)
@@ -379,11 +382,17 @@ func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
 func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string) {
 	var rd *reviewerDispatch
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if err := e.refuseCooling(tx, orig.participant); err != nil {
+			return err
+		}
 		var err error
 		rd, err = e.beginRepair(tx, emit, t, orig, original)
 		return err
 	})
 	if err != nil {
+		if e.requeueCooling(t, orig.participant, err, func() { e.startRepair(t, orig, original) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
@@ -427,6 +436,9 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 
 	var d reviewerDispatch
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if err := e.refuseCooling(tx, id); err != nil {
+			return err
+		}
 		turn, err := tx.GetTurn(t.id)
 		if err != nil {
 			return err
@@ -636,6 +648,9 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 	d, err := e.dispatchReviewer(t, id, step, false)
 	if err != nil {
+		if e.requeueCooling(t, id, err, func() { e.startReviewerStep(t, id, step) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok && r.kind == budgetContext {
 			e.launchCancels(e.endLocked(t, StateIncomplete, reasonReviewerFailed+id+":context_admission", func(tx *journal.Tx, emit hub.Emit) error {
 				return emit(t.id, wire.EventKindBudget, r.event(t.id))
