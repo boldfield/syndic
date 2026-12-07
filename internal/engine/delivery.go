@@ -281,6 +281,13 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 		}
 		if attempt.State != attemptPending {
 			late = true
+			// A response received as the deadline ended the attempt still
+			// has its effect on cooldown.
+			if fail != nil && fail.class != transport.FailureClassNone {
+				if err := e.recordCooldownIn(tx, emit, d.attemptID, fail, nil); err != nil {
+					return err
+				}
+			}
 			return e.releaseLateIn(tx, emit, d.attemptID, res)
 		}
 		accepted, err := tx.AcceptResult(d.attemptID, d.req.Envelope.Epoch, t.deliveryState, outputOf(res))

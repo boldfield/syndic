@@ -597,3 +597,29 @@ func TestSubmitAcceptedWhileDeliveryRuns(t *testing.T) {
 		t.Fatalf("delivery state = %s, want it still running", a.State)
 	}
 }
+
+// A throttled response that arrives after the delivery's deadline ended the
+// attempt is late, and its cooldown is still recorded.
+func TestDeliveryLateThrottledRecordsCooldown(t *testing.T) {
+	t.Cleanup(engine.EnableDelivery())
+	late := throttledAfter(60_000)
+	late.Delay = 400 * time.Millisecond
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), late},
+		"r1":     {approveStep(), ack()},
+	}
+	h := enginetest.New(t, reviewRoster("author", "r1"), scripts, enginetest.ClockStart(farFuture), enginetest.CancelUnconfirmed())
+	turnID := submitReview(t, h, "s1")
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	waitFor(t, "author delivery begun", func() bool { return len(deliveryCalls(h, "author")) == 1 })
+	attemptID := deliveryCalls(h, "author")[0].Envelope.AttemptID
+	h.Clock.Advance(61 * time.Second)
+	waitFor(t, "delivery interrupted", func() bool {
+		a := getAttempt(t, h, attemptID)
+		return a.State == "completed" && a.Status != nil && *a.Status == "interrupted"
+	})
+	waitFor(t, "late cooldown recorded", func() bool { return len(storedCooldowns(t, h)) == 1 })
+	if ev := cooldownEvents(h); len(ev) != 1 || ev[0].Cause != "throttled" {
+		t.Fatalf("cooldown events = %+v", ev)
+	}
+}

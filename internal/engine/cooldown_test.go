@@ -143,22 +143,57 @@ func TestCooldownWithoutAStatedWait(t *testing.T) {
 	}
 }
 
-// A request the engine cancels before any response is received records
-// nothing.
+// A request the engine cancels before any response is received has no class
+// and records nothing.
 func TestCooldownNothingWhenCancelledWithNoResponse(t *testing.T) {
-	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {throttledAfter(5000)}})
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {{Kind: fake.StepKindHang}}}, enginetest.ClockStart(farFuture), enginetest.CancelUnconfirmed())
 	reply, err := h.Engine.Submit(soloReq("s1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitWaits(t, h, 1)
-	// The cooldown of the first response is the only one: cancelling the turn
-	// while it waits sends nothing and records nothing more.
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
 	if err := h.Engine.Cancel(reply.TurnID); err != nil {
 		t.Fatal(err)
 	}
-	if rows := storedCooldowns(t, h); len(rows) != 1 {
-		t.Fatalf("cooldowns = %+v, want only the throttled one", rows)
+	waitFor(t, "adapter Cancel", func() bool { return len(h.Adapters["author"].CancelCalls()) == 1 })
+	if rows := storedCooldowns(t, h); len(rows) != 0 {
+		t.Fatalf("cooldowns = %+v, want none", rows)
+	}
+	if ev := cooldownEvents(h); len(ev) != 0 {
+		t.Fatalf("cooldown events = %+v", ev)
+	}
+}
+
+// A 429 with Retry-After whose headers are received as the engine cancels the
+// turn is quarantined for the turn and its cooldown is recorded.
+func TestCooldownRecordedForQuarantinedResult(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {throttledAfter(60_000)}},
+		enginetest.ClockStart(farFuture), enginetest.CancelUnconfirmed(), enginetest.WithRand(constReader(0)))
+	release := h.Hold("author")
+	start := h.Clock.Now().UTC()
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	attemptID := attemptsOf(h, reply.TurnID, "author")[0]
+	if err := h.Engine.Cancel(reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	if rows := storedCooldowns(t, h); len(rows) != 0 {
+		t.Fatalf("cooldowns before the response = %+v", rows)
+	}
+	release()
+	waitFor(t, "cooldown recorded", func() bool { return len(storedCooldowns(t, h)) == 1 })
+	if !getAttempt(t, h, attemptID).Quarantined {
+		t.Fatal("the result is not quarantined")
+	}
+	c := storedCooldowns(t, h)[0]
+	if c.Cause != "throttled" || !c.NotBefore.Equal(start.Add(60*time.Second)) {
+		t.Fatalf("cooldown = %+v", c)
+	}
+	if ev := cooldownEvents(h); len(ev) != 1 {
+		t.Fatalf("cooldown events = %+v", ev)
 	}
 }
 
@@ -166,6 +201,21 @@ func twoEndpointRoster(extraLocal, extraLocal2 string) string {
 	r := restartRoster([]rpart{author(), {id: "r1", endpoint: "local2", model: "llama3", pool: "default"}}, nil)
 	r = strings.Replace(r, "name = \"local\"\n", "name = \"local\"\n"+extraLocal, 1)
 	return strings.Replace(r, "name = \"local2\"\n", "name = \"local2\"\n"+extraLocal2, 1)
+}
+
+const (
+	authA = "auth = { source = \"env\", name = \"KEY_A\" }\n"
+	authB = "auth = { source = \"env\", name = \"KEY_B\" }\n"
+)
+
+// sameOriginRoster has both endpoints at the origin of the first, with the
+// given credential lines.
+func sameOriginRoster(authLocal, authLocal2 string) string {
+	r := twoEndpointRoster(authLocal, authLocal2)
+	i := strings.Index(r, "name = \"local2\"")
+	j := strings.Index(r[i:], "base_url")
+	k := strings.Index(r[i+j:], "\n")
+	return r[:i+j] + `base_url = "http://localhost:11434"` + r[i+j+k:]
 }
 
 // Endpoints with different derived scopes do not share a cooldown;
@@ -177,7 +227,9 @@ func TestCooldownScopes(t *testing.T) {
 		wantLocal2  bool
 		wantInModel bool
 	}{
-		{"different scopes", twoEndpointRoster("", ""), false, false},
+		{"different origins", twoEndpointRoster("", ""), false, false},
+		{"same origin and credential", sameOriginRoster(authA, authA), true, false},
+		{"same origin, different credentials", sameOriginRoster(authA, authB), false, false},
 		{"joined by name", twoEndpointRoster("rate_limit_scope = \"x\"\n", "rate_limit_scope = \"x\"\n"), true, false},
 	}
 	for _, tc := range cases {
@@ -288,5 +340,29 @@ func TestCooldownRestart(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the unmatched record was dropped")
+	}
+}
+
+// A cooldown earned under a scope name still stops the endpoint after the
+// name is removed or changed.
+func TestCooldownEarnedUnderANameSurvivesItsRemoval(t *testing.T) {
+	for _, tc := range []struct{ name, extra string }{{"removed", ""}, {"changed", "rate_limit_scope = \"y\"\n"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := enginetest.New(t, twoEndpointRoster("rate_limit_scope = \"x\"\n", ""), map[string][]fake.Step{"author": {throttledAfter(60_000)}})
+			if _, err := h.Engine.Submit(soloReq("s1")); err != nil {
+				t.Fatal(err)
+			}
+			awaitEvents(t, h, wire.EventKindCooldown, 1)
+			if c := storedCooldowns(t, h)[0]; c.ScopeKey != "name:x" {
+				t.Fatalf("scope key = %q", c.ScopeKey)
+			}
+			s := restart(t, h, twoEndpointRoster(tc.extra, ""), nil)
+			if ev := lastStarted(t, h); len(ev.Cooldowns) != 1 || len(ev.UnmatchedCooldowns) != 0 {
+				t.Fatalf("engine_started cooldowns %+v unmatched %+v", ev.Cooldowns, ev.UnmatchedCooldowns)
+			}
+			if _, ok, err := s.CoolingUntil("local", "llama2"); err != nil || !ok {
+				t.Fatalf("not cooling: %v %v", ok, err)
+			}
+		})
 	}
 }
