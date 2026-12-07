@@ -26,6 +26,7 @@ func (a *App) openConversation(id string, turnIDs []string) {
 	a.discardUndo()
 	a.recalled = nil
 	a.conversationID = id
+	a.convName = nil
 	a.convTurns = len(turnIDs)
 	a.openTurns = turnIDs
 	scope := &TurnScope{ConversationID: id, Turns: map[string]bool{}, Submissions: map[string]bool{}}
@@ -171,6 +172,7 @@ func (a *App) onSwitch(msg switchMsg) (tea.Model, tea.Cmd) {
 	// Every record of the scope is read at each opening, whether or not it was
 	// merged before: a change set merged earlier is unsettled until this read lands.
 	cmds = append(cmds, a.beginScopeReads()...)
+	cmds = append(cmds, readNameCmd(a.ctx, a.cl, msg.conv.ID))
 	a.say(fmt.Sprintf("switched to conversation %s, %d turns", shortID(msg.conv.ID), len(ids)) + a.runningElsewhere())
 	return a, tea.Batch(cmds...)
 }
