@@ -39,10 +39,12 @@ var commands = map[string]commandHandler{
 	"budget":        cmdBudget,
 	"apply":         cmdApply,
 	"discard":       cmdDiscard,
+	"name":          cmdNameUnrecognised,
 }
 
 // commandHelp is one line per command, in the order /help lists them.
 var commandHelp = []string{
+	"/name [<text>|--clear]    show, set or remove this conversation's name",
 	"/new                      start a new conversation; a running turn continues",
 	"/conversations            list conversations; other directories dimmed",
 	"/switch <id>              open the conversation with this id or unique prefix",
@@ -128,6 +130,11 @@ func isCommand(line string) bool { return strings.HasPrefix(line, "/") }
 
 // dispatch runs the command named by line, which starts with "/".
 func dispatch(a *App, line string) tea.Cmd {
+	// /name takes its argument from the input as it stands, before any
+	// splitting into words.
+	if arg, ok := nameArgument(line); ok {
+		return cmdName(a, arg)
+	}
 	fields := strings.Fields(line)
 	name := "/"
 	if len(fields) > 0 {

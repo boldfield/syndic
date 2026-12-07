@@ -66,6 +66,7 @@ type App struct {
 	panelRow      int              // first visible line of the panel; PgUp and PgDn move it
 	nameSeqs      map[string]int64 // the highest seq seen in a conversation_name reply, per conversation
 	convName      *string          // the open conversation's name, when it is known
+	convNameKnown bool             // a reply has set convName for the open conversation
 	conv          *convChooser     // the open /conversations list, or nil
 	convEpoch     int              // counts openings of the list, to drop late replies
 	question      *question        // the yes/no question being answered: a quick profile approval or provisional deadlines
@@ -773,6 +774,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onApplyDone(msg)
 	case whyMsg:
 		return a.onWhy(msg)
+	case nameReplyMsg:
+		return a.onNameReply(msg)
 	case conversationNameMsg:
 		return a.onConversationName(msg)
 	case switchMsg:
