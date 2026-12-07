@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -269,5 +271,67 @@ func TestPresendPoolRefusalRequeues(t *testing.T) {
 	wantEnd(t, h, turnID, engine.StateSoloComplete, "solo_ok")
 	if n := dispatchRows(t, h, a.ID); n != 2 {
 		t.Fatalf("%d dispatch rows, want 2", n)
+	}
+}
+
+// A turn whose budget was exhausted by another attempt's settlement while the
+// retry waited ends incomplete budget:turn in the pre-send Tx, with the budget
+// event, no retry dispatch row and no hold. The context refusal of that check
+// cannot be reached here: the retry carries the messages and the output bound
+// of the first send, which the dispatch already admitted.
+func TestPresendBudgetExhausted(t *testing.T) {
+	h, turnID, a := presendRun(t, func(h *enginetest.Harness, turnID, _ string) {
+		err := h.Store.Tx(func(tx *journal.Tx) error {
+			turn, err := tx.GetTurn(turnID)
+			if err != nil {
+				return err
+			}
+			rec := map[string]any{}
+			if len(turn.BudgetJSON) > 0 {
+				if err := json.Unmarshal(turn.BudgetJSON, &rec); err != nil {
+					return err
+				}
+			}
+			rec["limit"], rec["charged"], rec["exhausted"] = 100, 200, true
+			data, err := json.Marshal(rec)
+			if err != nil {
+				return err
+			}
+			return tx.SetTurnBudget(turnID, data)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	wantEnd(t, h, turnID, engine.StateIncomplete, "budget:turn")
+	wantNotSent(t, h, a)
+	found := false
+	for _, ev := range h.Events() {
+		if ev.TurnID == turnID && ev.Kind == wire.EventKindBudget {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no budget event")
+	}
+}
+
+// An orderly Stop while an attempt waits ends it before Stop returns, with its
+// last transport status, no hold, no unknown mark and no retry.
+func TestStopWhileWaiting(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {throttledAfter(60000), enginetest.Reply("never asked")}},
+		enginetest.WithRand(constReader(0)))
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWaits(t, h, 1)
+	a := attemptRow(t, h, reply.TurnID)
+	if err := h.Engine.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wantNotSent(t, h, a)
+	if hasUnknown(h, a.ID) {
+		t.Fatal("a waiting attempt was marked unknown")
 	}
 }
