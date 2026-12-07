@@ -177,7 +177,7 @@ func (c *Client) shutdown(err error) {
 	c.mu.Unlock()
 
 	for _, ch := range pending {
-		ch <- result{err: err}
+		ch <- result{err: &noReplyError{cause: err}}
 	}
 
 	c.eventMu.Lock()
@@ -604,7 +604,7 @@ func (c *Client) nextID() string {
 
 func (c *Client) doRequest(ctx context.Context, typ string, body any) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, &givenUpError{cause: err}
 	}
 
 	id := c.nextID()
@@ -612,12 +612,19 @@ func (c *Client) doRequest(ctx context.Context, typ string, body any) ([]byte, e
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
+	return c.send(ctx, id, req)
+}
 
+// send registers the request, takes the write slot, writes the frame and
+// waits for its outcome; the error says which of the outcomes in outcome.go's
+// sense it was. A request the caller gives up while it waits for the slot is
+// never written afterwards.
+func (c *Client) send(ctx context.Context, id string, req wire.Frame) ([]byte, error) {
 	ch := make(chan result, 1)
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return nil, ErrClosed
+		return nil, &noReplyError{cause: ErrClosed}
 	}
 	c.pending[id] = ch
 	c.mu.Unlock()
@@ -626,14 +633,19 @@ func (c *Client) doRequest(ctx context.Context, typ string, body any) ([]byte, e
 	select {
 	case c.writeSem <- struct{}{}:
 	case <-ctx.Done():
-		c.abandon(id, ch)
-		return nil, ctx.Err()
+		return c.giveUp(ctx, id, ch, false)
 	case <-c.done:
-		c.abandon(id, ch)
-		return nil, ErrClosed
+		// shutdown has completed, or is completing, our entry.
+		res := <-ch
+		return res.body, res.err
+	}
+	if ctx.Err() != nil {
+		<-c.writeSem
+		return c.giveUp(ctx, id, ch, false)
 	}
 	// The write runs in its own goroutine, which keeps the slot until it ends,
 	// so frames stay serialised even when this call gives up on a blocked write.
+	// From here the frame may reach the engine.
 	werr := make(chan error, 1)
 	go func() {
 		err := c.writer.Write(req)
@@ -641,37 +653,39 @@ func (c *Client) doRequest(ctx context.Context, typ string, body any) ([]byte, e
 		werr <- err
 	}()
 	select {
-	case err = <-werr:
+	case err := <-werr:
+		if err != nil {
+			wrapped := fmt.Errorf("%w: write request: %v", ErrClosed, err)
+			c.shutdown(wrapped)
+			// shutdown completed our entry (or readLoop did); take its result.
+			return nil, (<-ch).err
+		}
 	case <-ctx.Done():
-		c.abandon(id, ch)
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		wrapped := fmt.Errorf("%w: write request: %v", ErrClosed, err)
-		c.shutdown(wrapped)
-		// shutdown completed our entry (or readLoop did); take its result.
-		return nil, (<-ch).err
+		return c.giveUp(ctx, id, ch, true)
 	}
 
 	select {
 	case res := <-ch:
 		return res.body, res.err
 	case <-ctx.Done():
-		c.abandon(id, ch)
-		return nil, ctx.Err()
+		return c.giveUp(ctx, id, ch, true)
 	}
 }
 
-// abandon drops a registered request whose caller gave up.
-func (c *Client) abandon(id string, ch chan result) {
+// giveUp ends the wait of a request whose caller gave up. A result already
+// matched to the request is handed over: giving up does not discard it.
+// Otherwise the entry is dropped, so a late reply reaches nobody, and the
+// error says whether the frame may have been sent.
+func (c *Client) giveUp(ctx context.Context, id string, ch chan result, mayHaveBeenSent bool) ([]byte, error) {
 	c.mu.Lock()
 	_, still := c.pending[id]
 	delete(c.pending, id)
 	c.mu.Unlock()
 	if !still {
-		// Completed concurrently; the buffered result is ours to drop.
-		<-ch
+		res := <-ch
+		return res.body, res.err
 	}
+	return nil, &givenUpError{sent: mayHaveBeenSent, cause: ctx.Err()}
 }
 
 // complete hands res to the request registered under id, if any.
@@ -715,7 +729,7 @@ func (c *Client) readLoop() {
 			c.pending = make(map[string]chan result)
 			c.mu.Unlock()
 			for _, ch := range pending {
-				ch <- result{err: &errBody}
+				ch <- result{err: &noticeError{notice: &errBody}}
 			}
 			c.pushEvent(frame)
 		}
