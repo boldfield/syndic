@@ -52,25 +52,27 @@ type App struct {
 	state         State
 	tab           tab
 	input         textarea.Model
-	killBuf       string         // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
-	killRun       bool           // the last key was a kill, so the next kill joins killBuf
-	killPrev      bool           // killRun as the current key found it
-	undo          undoList       // the steps of undo for the main input
-	history       inputHistory   // the texts submitted from the main input in this process; never written to disk
-	walk          *historyWalk   // the walk through the history under way, or nil
-	search        *historySearch // the Ctrl+R search under way, or nil
-	recalled      *inputState    // the recalled entry no list opens on until the input differs from it, or nil
-	exitArmed     bool           // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
-	refusal       string         // the one-line message under the body: a refusal, or what a command did
-	panel         []string       // lines shown in place of the tab until dismissed: /help, /why, the release warning
-	panelRow      int            // first visible line of the panel; PgUp and PgDn move it
-	conv          *convChooser   // the open /conversations list, or nil
-	convEpoch     int            // counts openings of the list, to drop late replies
-	question      *question      // the yes/no question being answered: a quick profile approval or provisional deadlines
-	questions     []*question    // questions waiting behind it, or behind confirm
-	confirm       confirmPrompt  // a confirmation prompt waiting for its reason; it takes the next line typed
-	applyForm     *applyForm     // the /apply choice form, bound to one change set
-	reasonForm    *reasonForm    // a form prompting for a required reason (Huh or fallback)
+	killBuf       string           // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
+	killRun       bool             // the last key was a kill, so the next kill joins killBuf
+	killPrev      bool             // killRun as the current key found it
+	undo          undoList         // the steps of undo for the main input
+	history       inputHistory     // the texts submitted from the main input in this process; never written to disk
+	walk          *historyWalk     // the walk through the history under way, or nil
+	search        *historySearch   // the Ctrl+R search under way, or nil
+	recalled      *inputState      // the recalled entry no list opens on until the input differs from it, or nil
+	exitArmed     bool             // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
+	refusal       string           // the one-line message under the body: a refusal, or what a command did
+	panel         []string         // lines shown in place of the tab until dismissed: /help, /why, the release warning
+	panelRow      int              // first visible line of the panel; PgUp and PgDn move it
+	nameSeqs      map[string]int64 // the highest seq seen in a conversation_name reply, per conversation
+	convName      *string          // the open conversation's name, when it is known
+	conv          *convChooser     // the open /conversations list, or nil
+	convEpoch     int              // counts openings of the list, to drop late replies
+	question      *question        // the yes/no question being answered: a quick profile approval or provisional deadlines
+	questions     []*question      // questions waiting behind it, or behind confirm
+	confirm       confirmPrompt    // a confirmation prompt waiting for its reason; it takes the next line typed
+	applyForm     *applyForm       // the /apply choice form, bound to one change set
+	reasonForm    *reasonForm      // a form prompting for a required reason (Huh or fallback)
 
 	statusRefreshPending bool
 	statusDirty          bool // a trigger arrived while a refresh was in flight
@@ -771,6 +773,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onApplyDone(msg)
 	case whyMsg:
 		return a.onWhy(msg)
+	case conversationNameMsg:
+		return a.onConversationName(msg)
 	case switchMsg:
 		return a.onSwitch(msg)
 	case conversationsMsg:
@@ -1431,7 +1435,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		a.state.LastSeq = max(a.state.LastSeq, msg.sinceSeq)
 		a.isFirstConnect = false
 	}
-	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl)}
+	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID)}
 	open := ""
 	for _, id := range msg.status.TurnsOpen {
 		if a.state.inScope(id) {
@@ -2288,12 +2292,11 @@ func (a *App) View() string {
 		}
 		// The first line of the chat names the open conversation, and at its
 		// right how many turns are above the view and where the view stands.
-		header := a.conversationHeader()
 		info := fmt.Sprintf("%d earlier · %d%%", turnsAbove(chat.starts, total, start), scrollPercent(total, answerHeight, start))
 		if !chat.bottom && chat.count > 0 {
 			info = fmt.Sprintf("↓ %d new lines · %s", chat.count, info)
 		}
-		lines = append([]string{withScrollInfo(header, w, info)}, lines[:answerHeight]...)
+		lines = append([]string{a.conversationLine(w, info)}, lines[:answerHeight]...)
 	}
 	for len(lines) < bodyHeight {
 		lines = append(lines, "")
