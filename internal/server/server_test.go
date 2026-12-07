@@ -74,13 +74,19 @@ func (s *serving) maxFrame() int64 { return s.frames.Load() }
 // test ends.
 func serve(t *testing.T, eng server.Engine, store *journal.Store, h *hub.Hub) *serving {
 	t.Helper()
+	return serveWith(t, eng, store, h, nil)
+}
+
+// serveWith is serve with a change to the server's options before it starts.
+func serveWith(t *testing.T, eng server.Engine, store *journal.Store, h *hub.Hub, tune func(*server.Options)) *serving {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "srv")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	s := &serving{t: t, paths: lockfile.Paths{Dir: dir, Socket: filepath.Join(dir, "engine.sock"), Lock: filepath.Join(dir, "engine.lock")}}
-	s.srv = server.New(server.Options{
+	opts := server.Options{
 		Paths:  s.paths,
 		Engine: eng,
 		Store:  store,
@@ -94,7 +100,11 @@ func serve(t *testing.T, eng server.Engine, store *journal.Store, h *hub.Hub) *s
 				}
 			}
 		},
-	})
+	}
+	if tune != nil {
+		tune(&opts)
+	}
+	s.srv = server.New(opts)
 	if err := s.srv.Listen(); err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
