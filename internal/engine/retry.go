@@ -266,6 +266,18 @@ func (e *Engine) checkAttemptLive(c *presend, tx *journal.Tx, _ hub.Emit) (bool,
 	}
 	if !live {
 		c.outcome = sendEnded
+		// The attempt ends here, still waiting when only its epoch or a
+		// cancellation says so, with its last transport status and no hold.
+		// A turn that ended already ended the row in its own Tx.
+		row, err := tx.GetAttempt(id)
+		if err != nil {
+			return false, err
+		}
+		if row != nil && row.State == journal.AttemptWaiting {
+			if err := tx.EndWaitingAttempt(id); err != nil {
+				return false, err
+			}
+		}
 	}
 	return !live, nil
 }

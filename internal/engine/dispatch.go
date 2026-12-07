@@ -235,6 +235,9 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 		if !open || !e.waitForSlot(t, participant) {
 			return false
 		}
+		if hook := e.beforeSendHook; hook != nil {
+			hook(id)
+		}
 		e.mu.Lock()
 		switch e.sendRetry(t, participant, req) {
 		case sendDone:

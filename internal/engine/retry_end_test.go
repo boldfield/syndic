@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -21,17 +22,6 @@ func hasUnknown(h *enginetest.Harness, attemptID string) bool {
 	return false
 }
 
-// awaitAttemptState waits for the turn's attempt to reach the state.
-func awaitAttemptState(t *testing.T, h *enginetest.Harness, turnID, state string) *journal.AttemptRow {
-	t.Helper()
-	var a *journal.AttemptRow
-	waitFor(t, "attempt "+state, func() bool {
-		a = attemptRow(t, h, turnID)
-		return a.State == state
-	})
-	return a
-}
-
 // Cancelling a turn while an attempt is waiting ends the attempt at once with
 // its last transport status: no hold, no dispatch row for a retry, and the
 // retry is never sent.
@@ -47,8 +37,9 @@ func TestCancelWhileWaitingOpensNoHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateCancelled, "cancelled")
-	a := awaitAttemptState(t, h, reply.TurnID, "completed")
-	if a.Status == nil || *a.Status != "error" || a.TransportStatus == nil || *a.TransportStatus != "http_429" {
+	// Ended in the cancelling Tx itself, not eventually.
+	a := attemptRow(t, h, reply.TurnID)
+	if a.State != "completed" || a.Status == nil || *a.Status != "error" || a.TransportStatus == nil || *a.TransportStatus != "http_429" {
 		t.Fatalf("attempt status %v transport_status %v", a.Status, a.TransportStatus)
 	}
 	if _, found := getHold(t, h, a.ID); found {
@@ -164,4 +155,119 @@ func TestRestartWaitingAndInFlight(t *testing.T) {
 			t.Fatal("an in-flight attempt was not marked unknown")
 		}
 	})
+}
+
+// presendRun submits a solo turn whose author is throttled for 5 s, runs act
+// in the hook between the retry's slot grant and its send, then advances the
+// clock past the wait. It returns the turn and its attempt.
+func presendRun(t *testing.T, act func(h *enginetest.Harness, turnID, attemptID string)) (*enginetest.Harness, string, *journal.AttemptRow) {
+	t.Helper()
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {throttledAfter(5000), enginetest.Reply("fine")}},
+		enginetest.WithRand(constReader(0)))
+	var turnID string
+	var mu sync.Mutex
+	ready := make(chan struct{})
+	h.Engine.SetBeforeSendHook(func(id string) {
+		<-ready
+		mu.Lock()
+		defer mu.Unlock()
+		act(h, turnID, id)
+	})
+	mu.Lock()
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnID = reply.TurnID
+	mu.Unlock()
+	close(ready)
+	awaitWaits(t, h, 1)
+	h.Clock.Advance(5 * time.Second)
+	return h, turnID, attemptRow(t, h, turnID)
+}
+
+// wantNotSent checks the attempt ended with its last transport status, no
+// retry dispatch row and no hold, and was never sent again.
+func wantNotSent(t *testing.T, h *enginetest.Harness, a *journal.AttemptRow) {
+	t.Helper()
+	got := getAttempt(t, h, a.ID)
+	if got.State != "completed" || got.Status == nil || *got.Status != "error" || got.TransportStatus == nil || *got.TransportStatus != "http_429" {
+		t.Fatalf("attempt = state %q status %v transport_status %v", got.State, got.Status, got.TransportStatus)
+	}
+	if n := dispatchRows(t, h, a.ID); n != 1 {
+		t.Fatalf("%d dispatch rows, want 1", n)
+	}
+	if _, found := getHold(t, h, a.ID); found {
+		t.Fatal("a waiting attempt opened a hold")
+	}
+	if n := authorCalls(h); n != 1 {
+		t.Fatalf("calls = %d, want 1", n)
+	}
+}
+
+// A turn that closed between the slot grant and the send: the pre-send checks
+// find it closed, the attempt ends, nothing is sent and no hold opens.
+func TestPresendTurnClosed(t *testing.T) {
+	h, turnID, a := presendRun(t, func(h *enginetest.Harness, turnID, _ string) {
+		if err := h.Engine.Cancel(turnID); err != nil {
+			t.Error(err)
+		}
+	})
+	wantEnd(t, h, turnID, engine.StateCancelled, "cancelled")
+	wantNotSent(t, h, a)
+}
+
+// An attempt cancelled while its turn is still open ends in the pre-send
+// check's own Tx.
+func TestPresendAttemptCancelled(t *testing.T) {
+	h, turnID, a := presendRun(t, func(h *enginetest.Harness, _, id string) { h.Engine.MarkCancelled(id) })
+	waitFor(t, "attempt ended", func() bool { return getAttempt(t, h, a.ID).State == "completed" })
+	wantNotSent(t, h, a)
+	waitEnded(t, h, turnID)
+}
+
+// A passed turn deadline ends the turn deadline:turn; a passed attempt
+// deadline ends it deadline:attempt:<id>. The clock jumps without firing the
+// scheduler's timers, so it is the pre-send check that decides.
+func TestPresendDeadlines(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		jump time.Duration
+		want func(id string) string
+	}{
+		{"turn", 1000 * time.Second, func(string) string { return "deadline:turn" }},
+		{"attempt", 301 * time.Second, func(id string) string { return "deadline:attempt:" + id }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, turnID, a := presendRun(t, func(h *enginetest.Harness, _, _ string) { h.Clock.Jump(tc.jump) })
+			wantEnd(t, h, turnID, engine.StateIncomplete, tc.want(a.ID))
+			wantNotSent(t, h, a)
+		})
+	}
+}
+
+// A slot the pool does not admit leaves the attempt queued with its slot
+// given back; it is sent once a slot frees.
+func TestPresendPoolRefusalRequeues(t *testing.T) {
+	var once sync.Once
+	h, turnID, a := presendRun(t, func(h *enginetest.Harness, _, _ string) {
+		once.Do(func() { h.Engine.TakeSlot("author") })
+	})
+	waitFor(t, "author queued", func() bool {
+		n := 0
+		for _, ev := range h.Events() {
+			if p, ok := ev.Payload.(*wire.EvParticipantState); ok && p.Participant == "author" && p.State == "queued" {
+				n++
+			}
+		}
+		return n >= 1
+	})
+	if n := authorCalls(h); n != 1 {
+		t.Fatalf("calls = %d, want 1 while refused", n)
+	}
+	h.Engine.ReleaseSlot("author")
+	wantEnd(t, h, turnID, engine.StateSoloComplete, "solo_ok")
+	if n := dispatchRows(t, h, a.ID); n != 2 {
+		t.Fatalf("%d dispatch rows, want 2", n)
+	}
 }
