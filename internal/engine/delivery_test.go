@@ -448,6 +448,15 @@ func TestDeliveryCompletionsDistinguishSuccessFromFailure(t *testing.T) {
 	}
 }
 
+// wantNoReservation fails when a refused delivery's dispatch row carries a
+// reservation: a send the budget refused never reserved.
+func wantNoReservation(t *testing.T, h *enginetest.Harness, attemptID string) {
+	t.Helper()
+	if d := dispatchOf(t, h, attemptID, 0); d.ReservedTokens != nil {
+		t.Fatalf("refused delivery dispatch has reservation %d", *d.ReservedTokens)
+	}
+}
+
 func TestDeliveryNotSentWhenItDoesNotFitContext(t *testing.T) {
 	t.Cleanup(engine.EnableDelivery())
 	big := strings.Repeat("long dissent. ", 1500)
@@ -468,6 +477,7 @@ func TestDeliveryNotSentWhenItDoesNotFitContext(t *testing.T) {
 			if a.Status == nil || *a.Status != "error" || a.TransportStatus == nil || *a.TransportStatus != "not_sent:budget" {
 				t.Fatalf("author delivery = %+v", a)
 			}
+			wantNoReservation(t, h, a.ID)
 		default:
 			if a.Status == nil || *a.Status != "complete" {
 				t.Fatalf("%s delivery = %+v", a.Participant, a)
@@ -520,6 +530,7 @@ func TestDeliveryNotSentWhenTurnBudgetExhausted(t *testing.T) {
 		if a.Status == nil || *a.Status != "error" || a.TransportStatus == nil || *a.TransportStatus != "not_sent:budget" {
 			t.Fatalf("delivery = %+v", a)
 		}
+		wantNoReservation(t, h, a.ID)
 	}
 	for _, id := range []string{"author", "r1"} {
 		if n := len(deliveryCalls(h, id)); n != 0 {

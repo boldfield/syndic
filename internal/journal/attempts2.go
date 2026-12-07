@@ -77,10 +77,17 @@ func (tx *Tx) BeginAttemptWith(p AttemptParams) (string, error) {
 		return "", fmt.Errorf("insert attempt: %w", err)
 	}
 
+	// The reservation is written only once it is known: here when the caller
+	// has already reserved, otherwise by SetAttemptEstimate after the grant. A
+	// send the budget refuses keeps a null reservation.
+	var reserved any
+	if p.EstimatedPromptTokens > 0 {
+		reserved = int64(p.EstimatedPromptTokens) + int64(p.MaxOutputTokens)
+	}
 	if _, err := tx.tx.Exec(`
 		INSERT INTO attempt_dispatches (attempt_id, dispatch_index, dispatched_at, reserved_tokens)
 		VALUES (?, 0, ?, ?)
-	`, attemptID, dispatchedAt, int64(p.EstimatedPromptTokens)+int64(p.MaxOutputTokens)); err != nil {
+	`, attemptID, dispatchedAt, reserved); err != nil {
 		return "", fmt.Errorf("insert attempt dispatch: %w", err)
 	}
 

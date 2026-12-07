@@ -185,31 +185,40 @@ func TestSendUncertainChargedMaxOfReservationAndReported(t *testing.T) {
 	}
 }
 
-// A late result for a settled send raises its charge once; a lower one, or the
-// same one again, changes nothing.
+// A late result for a settled send, run through the engine's settlement,
+// raises the send's charge and the turn's total once; a lower one, or the same
+// one again, changes neither.
 func TestSendLateResultOnlyRaisesTheCharge(t *testing.T) {
 	h, turnID, d := uncertainRun(t, nil, 0)
 	id := d.AttemptID
-	late := func(prompt, completion int) (changed bool, charged int) {
-		err := h.Store.Tx(func(tx *journal.Tx) error {
-			var err error
-			up, uc := int64(prompt), int64(completion)
-			changed, err = tx.SettleDispatch(id, 0, int64(prompt+completion), &up, &uc)
-			return err
-		})
-		if err != nil {
+	reserved := *d.ReservedTokens
+	if i(d.Settlement) != reserved {
+		t.Fatalf("premise: settlement = %v, want the reservation %d", d.Settlement, reserved)
+	}
+	before := budgetOf(t, h, turnID)
+	late := func(prompt, completion int) (journal.Dispatch, recordView) {
+		t.Helper()
+		if err := h.Engine.SettleLateForTest(turnID, id, &transport.Usage{Prompt: prompt, Completion: completion}); err != nil {
 			t.Fatal(err)
 		}
-		return changed, budgetOf(t, h, turnID).Charged
+		return dispatchOf(t, h, id, 0), budgetOf(t, h, turnID)
 	}
-	if changed, _ := late(1, 1); changed {
-		t.Fatal("a lower late result changed the charge")
+	row, rec := late(1, 1)
+	if i(row.Settlement) != reserved || rec.Charged != before.Charged || rec.Reserved != before.Reserved {
+		t.Fatalf("a lower late result changed the charge: row %+v, budget %+v (was %+v)", row, rec, before)
 	}
-	if changed, _ := late(9000, 1000); !changed {
-		t.Fatal("a higher late result did not raise the charge")
+	row, rec = late(9000, 1000)
+	if i(row.Settlement) != 10000 || rec.Charged != before.Charged-int(reserved)+10000 || rec.Reserved != before.Reserved {
+		t.Fatalf("a higher late result: row %+v, budget %+v (was %+v)", row, rec, before)
 	}
-	if changed, _ := late(9000, 1000); changed {
-		t.Fatal("the same late result changed the charge again")
+	raised := rec
+	row, rec = late(9000, 1000)
+	if i(row.Settlement) != 10000 || rec != raised {
+		t.Fatalf("the same late result again: row %+v, budget %+v (was %+v)", row, rec, raised)
+	}
+	row, rec = late(5, 5)
+	if i(row.Settlement) != 10000 || rec != raised {
+		t.Fatalf("a lower late result after the raise: row %+v, budget %+v", row, rec)
 	}
 }
 
@@ -268,5 +277,50 @@ func TestSendProbeReservesNothing(t *testing.T) {
 	if n := env.count(`SELECT COUNT(*) FROM attempt_dispatches d JOIN attempts a ON a.id = d.attempt_id
 		WHERE a.phase = 'probe' AND d.reserved_tokens IS NOT NULL`); n != 0 {
 		t.Fatalf("%d probe dispatch rows carry a reservation", n)
+	}
+}
+
+// A reviewer's retry whose reservation is refused ends the turn budget:turn;
+// it is not an excusal and the review does not go on without that reviewer.
+func TestSendReviewerRetryRefusedEndsTheTurn(t *testing.T) {
+	scripts := map[string][]fake.Step{
+		"author":   {enginetest.Reply(authorText)},
+		"reviewer": {httpStep(500), approveStep()},
+	}
+	h := enginetest.New(t, retryRoster("1ms", ""), scripts)
+	release := h.Hold("reviewer")
+	turnID := submitReview(t, h, "s1")
+	awaitEvents(t, h, wire.EventKindAttemptBegun, 2)
+	err := h.Store.Tx(func(tx *journal.Tx) error {
+		turn, err := tx.GetTurn(turnID)
+		if err != nil {
+			return err
+		}
+		rec := map[string]any{}
+		if err := json.Unmarshal(turn.BudgetJSON, &rec); err != nil {
+			return err
+		}
+		// Room for the first send's reservation, not for a second.
+		rec["limit"] = int(rec["charged"].(float64)) + 1
+		data, err := json.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		return tx.SetTurnBudget(turnID, data)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	advanceUntilCalls(t, h, "reviewer", 1)
+	for range 50 {
+		h.Clock.Advance(1e6)
+	}
+	wantEnd(t, h, turnID, engine.StateIncomplete, "budget:turn")
+	if n := len(h.Adapters["reviewer"].Calls()); n != 1 {
+		t.Fatalf("reviewer calls = %d, want the retry not sent", n)
+	}
+	if rows := verdictRows(t, h, turnID); len(rows) != 0 {
+		t.Fatalf("verdicts = %+v, want the review not to go on", rows)
 	}
 }
