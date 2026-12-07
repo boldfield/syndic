@@ -604,11 +604,8 @@ func TestTMUX_EndToEnd(t *testing.T) {
 	host.waitPane("s1", "the TUI prompt", tmuxPaneWait, func(p string) bool { return regexp.MustCompile(`(?m)^┃`).MatchString(p) }, daemon)
 	host.typeLine("s1", "first question")
 	pane := host.waitPane("s1", "the approved answer", tmuxPaneWait, func(p string) bool {
-		return strings.Contains(p, "approved by")
+		return strings.Contains(p, "approved by") && strings.Contains(p, "Stub answer to: first question")
 	}, daemon)
-	if !strings.Contains(pane, "Stub answer to: first question") {
-		t.Errorf("the answer text is not on screen:\n%s", pane)
-	}
 	checkWidth(t, pane)
 	t.Logf("pane after the first approved turn:\n%s", pane)
 
