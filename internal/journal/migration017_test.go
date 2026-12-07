@@ -75,8 +75,8 @@ func TestMigration017UpgradeRetainsToolCalls(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	c := db.Conn()
 	var version int
-	if err := c.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != 32 {
-		t.Fatalf("version = %d, %v; want 32", version, err)
+	if err := c.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != 33 {
+		t.Fatalf("version = %d, %v; want 33", version, err)
 	}
 	rows, err := c.Query(`PRAGMA foreign_key_check`)
 	if err != nil {
