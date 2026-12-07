@@ -25,6 +25,9 @@ type queuedDispatch struct {
 	t           *openTurn
 	participant string
 	start       func()
+	// dropped, when set, runs instead of start if the turn ended while the
+	// dispatch queued, with Engine.mu held.
+	dropped func()
 }
 
 // poolOf returns the pool a participant dispatches through.
@@ -125,6 +128,9 @@ func (e *Engine) kick(name string) {
 		p.queue = p.queue[1:]
 		delete(e.queued, head.participant)
 		if e.open != head.t && !head.t.delivering {
+			if head.dropped != nil {
+				head.dropped()
+			}
 			continue
 		}
 		p.running++
@@ -141,6 +147,9 @@ func (e *Engine) dropQueued(t *openTurn) {
 		for _, q := range p.queue {
 			if q.t == t {
 				delete(e.queued, q.participant)
+				if q.dropped != nil {
+					q.dropped()
+				}
 				continue
 			}
 			kept = append(kept, q)

@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
@@ -19,15 +18,10 @@ const (
 )
 
 const (
-	statusNotSentPrefix     = "not_sent:"
-	statusAdapterErrPrefix  = "adapter_error:"
-	statusReset             = transport.TransportStatusReset
-	defaultUnreachableDelay = 500 * time.Millisecond
+	statusNotSentPrefix    = "not_sent:"
+	statusAdapterErrPrefix = "adapter_error:"
+	statusReset            = transport.TransportStatusReset
 )
-
-// retryDelay is how long an unreachable attempt waits, on the engine's Clock,
-// before its one retry. Tests shorten it.
-var retryDelay = defaultUnreachableDelay
 
 // failure is what a failed Complete does to its attempt and turn.
 type failure struct {
@@ -35,8 +29,10 @@ type failure struct {
 	// transportStatus is also the <status> of the turn's terminal reason.
 	attemptStatus   transport.CompletionStatus
 	transportStatus string
-	// retry: no request reached the server, so one retry is allowed.
+	// retry: the class is one the retry policy retries, unless noRetry.
 	retry bool
+	// noRetry: the response forbade a retry (x-should-retry: false).
+	noRetry bool
 	// hold: the request may have reached the server, so capacity is held.
 	hold bool
 	// state is the participant state the failure sets, if any.
@@ -62,8 +58,8 @@ func (f *failure) participantState() string {
 }
 
 // classRules is the mapping from a failure class to its failure. Only
-// uncertain holds capacity; unreachable keeps its single retry until the retry
-// policy replaces it.
+// uncertain holds capacity; unreachable, throttled and server_fault are
+// retried.
 var classRules = map[transport.FailureClass]failure{
 	transport.FailureClassUncertain:       {attemptStatus: transport.StatusInterrupted, hold: true},
 	transport.FailureClassUnreachable:     {attemptStatus: transport.StatusError, retry: true, state: stateUnreachable},
@@ -72,8 +68,8 @@ var classRules = map[transport.FailureClass]failure{
 	transport.FailureClassRejectedConfig:  {attemptStatus: transport.StatusError},
 	transport.FailureClassRejectedRequest: {attemptStatus: transport.StatusError},
 	transport.FailureClassBadResponse:     {attemptStatus: transport.StatusError},
-	transport.FailureClassThrottled:       {attemptStatus: transport.StatusError},
-	transport.FailureClassServerFault:     {attemptStatus: transport.StatusError},
+	transport.FailureClassThrottled:       {attemptStatus: transport.StatusError, retry: true},
+	transport.FailureClassServerFault:     {attemptStatus: transport.StatusError, retry: true},
 }
 
 // failureRules is the mapping from a transport status to its failure, for a
@@ -133,7 +129,7 @@ func classifyDispatch(res transport.CompleteResult, goErr error) *failure {
 		f = rule
 	}
 	f.transportStatus = ts
-	f.class, f.serverWait = res.FailureClass, res.ServerWait
+	f.class, f.serverWait, f.noRetry = res.FailureClass, res.ServerWait, res.NoRetry
 	return &f
 }
 
@@ -162,53 +158,10 @@ func callOnce(a transport.Adapter, req transport.CompleteRequest, ours func() bo
 	return res, f
 }
 
-// retryRoom reports whether the turn is still open and the delay fits before
-// both deadlines, plus the attempt is still pending. e.mu is held.
-func (e *Engine) retryRoom(t *openTurn, req transport.CompleteRequest, delay time.Duration) bool {
-	if e.open != t {
-		return false
-	}
-	if _, pending := t.pending[req.Envelope.AttemptID]; !pending {
-		return false
-	}
-	due := e.clock.Now().Add(delay)
-	return due.Before(t.turnDeadline) && due.Before(req.Deadline)
-}
-
-// waitToRetry waits retryDelay on the engine's Clock when a retry still fits.
-func (e *Engine) waitToRetry(t *openTurn, req transport.CompleteRequest) bool {
-	e.mu.Lock()
-	ok := e.retryRoom(t, req, e.retryDelay)
-	e.mu.Unlock()
-	if !ok {
-		return false
-	}
-	done := make(chan struct{})
-	e.clock.AfterFunc(e.retryDelay, func() { close(done) })
-	<-done
-	return true
-}
-
-// recordRetry journals the retry once the wait is over, only if it can still
-// be dispatched, so a journaled retry is always a dispatched one.
-func (e *Engine) recordRetry(t *openTurn, req transport.CompleteRequest) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if !e.retryRoom(t, req, 0) {
-		return false
-	}
-	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		_, err := tx.RecordRetryDispatch(req.Envelope.AttemptID)
-		return err
-	})
-	// A failed journal write skips the retry on purpose: a retry that is not
-	// journaled must not be dispatched, so the turn ends with the first result.
-	return err == nil
-}
-
-// complete calls the participant's adapter, retrying once when no request
-// reached the server, and classifies the outcome. The failure is nil for a
-// transport-ok result.
+// complete calls the participant's adapter and classifies the outcome. A
+// failure of a retried class waits without a pool slot and is sent again,
+// within the counts and delays of the retry policy. The failure is nil for a
+// transport-ok result. It returns with the pool slot held, as it was called.
 func (e *Engine) complete(t *openTurn, participant string, req transport.CompleteRequest) (transport.CompleteResult, *failure) {
 	a := e.adapterFor(participant)
 	ours := func() bool {
@@ -217,11 +170,56 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 		return e.cancelled[req.Envelope.AttemptID]
 	}
 	res, f := callOnce(a, req, ours)
-	if f != nil && f.retry && e.waitToRetry(t, req) && e.recordRetry(t, req) {
+	var retries, afterFault int
+	for f != nil {
+		e.returned(req.Envelope.AttemptID)
+		if !e.retry(t, participant, req, f, retries, afterFault) {
+			return res, f
+		}
+		retries++
+		if f.class == transport.FailureClassServerFault {
+			afterFault++
+		}
 		res, f = callOnce(a, req, ours)
 	}
 	e.returned(req.Envelope.AttemptID)
 	return res, f
+}
+
+// retry waits out the delay of the failed send and sends again, when the
+// failure is retried and a retry is allowed. It reports whether the attempt
+// was sent again; the caller's slot is held on return either way, and on false the
+// failure stands.
+func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRequest, f *failure, retries, afterFault int) bool {
+	e.mu.Lock()
+	p, ok := e.planRetry(t, req, f, retries, afterFault)
+	done := make(chan struct{})
+	if ok {
+		// The timer exists before attempt_wait is observable, so a clock
+		// advanced on seeing the event cannot pass it.
+		stop := e.clock.AfterFunc(p.delay, func() { close(done) })
+		if ok = e.enterWait(t, participant, req, f, p); !ok {
+			stop()
+		}
+	}
+	e.mu.Unlock()
+	if !ok {
+		return false
+	}
+	<-done
+
+	e.mu.Lock()
+	fits := e.retryFits(t, req)
+	if !fits {
+		e.takeSlot(participant)
+	}
+	e.mu.Unlock()
+	if !fits || !e.waitForSlot(t, participant) {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.resend(t, participant, req)
 }
 
 // failedIn opens the capacity hold a failure needs, in the Tx that records

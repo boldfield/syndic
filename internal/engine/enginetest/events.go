@@ -28,6 +28,7 @@ var payloads = map[string]func() any{
 	wire.EventKindAttemptBegun:           func() any { return new(wire.EvAttemptBegun) },
 	wire.EventKindAttemptCompleted:       func() any { return new(wire.EvAttemptCompleted) },
 	wire.EventKindAttemptUnknown:         func() any { return new(wire.EvAttemptUnknown) },
+	wire.EventKindAttemptWait:            func() any { return new(wire.EvAttemptWait) },
 	wire.EventKindMessageAppended:        func() any { return new(wire.EvMessageAppended) },
 	wire.EventKindCandidateFrozen:        func() any { return new(wire.EvCandidateFrozen) },
 	wire.EventKindVerdictRecorded:        func() any { return new(wire.EvVerdictRecorded) },

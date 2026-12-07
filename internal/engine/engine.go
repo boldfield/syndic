@@ -210,8 +210,7 @@ type Engine struct {
 	version         string
 	clock           Clock
 	rand            io.Reader
-	retryDelay      time.Duration // the package-level retryDelay when the engine was built
-	noDelivery      bool          // the package-level deliveryOff when the engine was built
+	noDelivery      bool // the package-level deliveryOff when the engine was built
 	probeMissing    bool
 	probeTimeout    time.Duration
 	probeRawDir     string
@@ -342,7 +341,6 @@ func New(o Options) (*Engine, error) {
 		version:         o.EngineVersion,
 		clock:           o.Clock,
 		rand:            o.Rand,
-		retryDelay:      retryDelay,
 		noDelivery:      deliveryOff,
 		probeMissing:    o.ProbeMissing,
 		probeTimeout:    probeTimeoutOf(o.ProbeTimeout),
