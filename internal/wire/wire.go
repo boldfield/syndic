@@ -946,6 +946,23 @@ type ConversationRequest struct {
 	ID string `json:"id"`
 }
 
+// ConversationNameRequest is what a client sends to read (Name nil), set or
+// remove (Name empty after trimming) a conversation's name. The engine reads
+// the body from its own bytes, not through this type.
+type ConversationNameRequest struct {
+	ID   string  `json:"id"`
+	Name *string `json:"name,omitempty"`
+}
+
+// ConversationNameReply is the reply to both a read and a change: the
+// conversation's name now (null when it has none, always present) and the seq
+// of the newest change of its name, 0 when it was never changed.
+type ConversationNameReply struct {
+	ID   string  `json:"id"`
+	Name *string `json:"name"`
+	Seq  int64   `json:"seq"`
+}
+
 type ConversationTurnSummary struct {
 	ID          string `json:"id"`
 	State       string `json:"state"`
@@ -1153,6 +1170,9 @@ const (
 	RequestDiscard       = "discard"
 	RequestEvidence      = "evidence"
 	RequestDeliberation  = "deliberation"
+	// RequestConversationName reads, sets or removes a conversation's name
+	// (v21 section 2).
+	RequestConversationName = "conversation_name"
 )
 
 // String constants for error codes

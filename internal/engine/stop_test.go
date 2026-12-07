@@ -555,3 +555,17 @@ func TestStopWithQueuedDeliveryStartedInSamePool(t *testing.T) {
 		t.Fatal("no hold for the cancelled delivery")
 	}
 }
+
+func TestRefuseIfStoppingFollowsLifecycleState(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	if err := h.Engine.RefuseIfStopping(); err != nil {
+		t.Fatalf("before Stop: %v", err)
+	}
+	if err := h.Engine.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var we *wire.Error
+	if err := h.Engine.RefuseIfStopping(); !errors.As(err, &we) || we.Code != wire.ErrorCodeStopping {
+		t.Fatalf("after Stop: %v, want stopping", err)
+	}
+}

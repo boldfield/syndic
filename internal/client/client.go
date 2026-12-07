@@ -419,6 +419,30 @@ func (c *Client) Conversation(ctx context.Context, idPrefix string) (wire.Conver
 	return reply, nil
 }
 
+// ConversationName reads the name of the conversation whose whole id is id.
+func (c *Client) ConversationName(ctx context.Context, id string) (wire.ConversationNameReply, error) {
+	return c.conversationName(ctx, wire.ConversationNameRequest{ID: id})
+}
+
+// SetConversationName sets the name of the conversation whose whole id is id
+// to name exactly as given, or removes it when name is empty after the
+// engine's rules; the engine judges the text.
+func (c *Client) SetConversationName(ctx context.Context, id, name string) (wire.ConversationNameReply, error) {
+	return c.conversationName(ctx, wire.ConversationNameRequest{ID: id, Name: &name})
+}
+
+func (c *Client) conversationName(ctx context.Context, req wire.ConversationNameRequest) (wire.ConversationNameReply, error) {
+	var reply wire.ConversationNameReply
+	body, err := c.doRequest(ctx, wire.RequestConversationName, req)
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal conversation_name reply: %w", err)
+	}
+	return reply, nil
+}
+
 func (c *Client) Reviews(ctx context.Context, turnID string, cursor *string, limit *int) (*wire.ReviewsReply, error) {
 	var reply wire.ReviewsReply
 	req := wire.ReviewsRequest{TurnID: turnID}

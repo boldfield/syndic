@@ -51,6 +51,7 @@ type Engine interface {
 	Release(wire.ReleaseRequest) (wire.ReleaseReply, error)
 	EnumerateFiles(req engine.FilesRequest, maxBody int) (engine.FilesPage, error)
 	Stopping() <-chan struct{}
+	RefuseIfStopping() error
 }
 
 // Options configures a Server.
@@ -60,6 +61,21 @@ type Options struct {
 	Store         *journal.Store
 	Hub           *hub.Hub
 	FrameObserver func(encodedLen int) // optional test hook
+
+	// Test seams of conversation_name; both are optional.
+	//
+	// AfterNameStoppingTest is called with the request id of a change just
+	// after it has passed the stopping test, and the change goes on when it
+	// returns.
+	AfterNameStoppingTest func(requestID string)
+	// AfterNameRead is called with the request id of a change just after it
+	// has read the conversation's name, before it asks the journal to change it.
+	AfterNameRead func(requestID string)
+	// WithholdNameReply is asked, with the request id, once a
+	// conversation_name request has been carried through and is about to be
+	// answered, whether its answer is to be kept from the client. An answer
+	// that is withheld is never sent; the connection ends without it.
+	WithholdNameReply func(requestID string) bool
 }
 
 // Server serves the control socket protocol.
@@ -69,6 +85,9 @@ type Server struct {
 	store         *journal.Store
 	hub           *hub.Hub
 	frameObserver func(encodedLen int)
+	afterNameStop func(requestID string)
+	afterNameRead func(requestID string)
+	withholdName  func(requestID string) bool
 	turnStates    turnStates
 
 	mu       sync.Mutex
@@ -85,6 +104,9 @@ func New(o Options) *Server {
 		store:         o.Store,
 		hub:           o.Hub,
 		frameObserver: o.FrameObserver,
+		afterNameStop: o.AfterNameStoppingTest,
+		afterNameRead: o.AfterNameRead,
+		withholdName:  o.WithholdNameReply,
 		conns:         make(map[*connection]bool),
 	}
 }
@@ -822,6 +844,8 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		reply, err := getConversation(c.server.store, c.server.openTurnState, frame.ID, req.ID)
 		c.respond(frame.ID, "conversation", reply, err)
+	case wire.RequestConversationName:
+		c.handleConversationName(frame)
 	case wire.RequestReviews:
 		var req wire.ReviewsRequest
 		if !c.decode(frame, &req, "turn_id") {

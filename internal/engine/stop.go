@@ -232,3 +232,15 @@ func (e *Engine) stopDeliveriesIn(tx *journal.Tx, emit hub.Emit, term *terminal)
 func (e *Engine) Stopping() <-chan struct{} {
 	return e.stoppingCh
 }
+
+// RefuseIfStopping answers stopping once the engine's lifecycle state is
+// stopping, as a submit is refused. A request that passes it is carried on
+// with whatever the state becomes.
+func (e *Engine) RefuseIfStopping() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stopping {
+		return refusal(wire.ErrorCodeStopping)
+	}
+	return nil
+}
