@@ -40,6 +40,9 @@ type failure struct {
 	// class and serverWait are the adapter's, recorded on the dispatch row.
 	class      transport.FailureClass
 	serverWait transport.ServerWait
+	// cooldownRecorded: the Tx that entered the retry wait recorded the
+	// result's cooldown, so a later handling of the same result records none.
+	cooldownRecorded bool
 }
 
 // participantState is the state the participant reports once the attempt
@@ -255,12 +258,16 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 }
 
 // failedIn opens the capacity hold a failure needs, in the Tx that records
-// the attempt's output. It returns nil when none is needed.
-func (e *Engine) failedIn(tx *journal.Tx, emit hub.Emit, participant, attemptID string, f *failure) (*hold, error) {
+// the attempt's output, and records the cooldown the result requires. It
+// returns nil when no hold is needed.
+func (e *Engine) failedIn(tx *journal.Tx, emit hub.Emit, participant, attemptID string, res transport.CompleteResult, f *failure) (*hold, error) {
 	if f != nil && f.class != transport.FailureClassNone {
 		if err := recordSendResult(tx, attemptID, f); err != nil {
 			return nil, err
 		}
+	}
+	if err := e.recordCooldownIn(tx, emit, attemptID, cooldownOf(res, f), nil); err != nil {
+		return nil, err
 	}
 	if f == nil || !f.hold {
 		return nil, nil

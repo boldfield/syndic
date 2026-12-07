@@ -1031,6 +1031,29 @@ type EvEngineStarted struct {
 	UncertainCapacity []string `json:"uncertain_capacity"`
 	OrphanedHolds     []Hold   `json:"orphaned_holds"`
 	Unprobed          []string `json:"unprobed"`
+	// Cooldowns are the records read from the journal that stop an endpoint of
+	// the roster; UnmatchedCooldowns those that match none.
+	Cooldowns          []CooldownRecord `json:"cooldowns,omitempty"`
+	UnmatchedCooldowns []CooldownRecord `json:"unmatched_cooldowns,omitempty"`
+}
+
+// CooldownRecord is one cooldowns row as an event lists it.
+type CooldownRecord struct {
+	ScopeKey  string  `json:"scope_key"`
+	Identity  string  `json:"identity"`
+	Model     string  `json:"model"`
+	NotBefore *string `json:"not_before,omitempty"`
+	Unbounded bool    `json:"unbounded,omitempty"`
+	Cause     string  `json:"cause"`
+}
+
+// EvCooldown reports a cooldown recorded or extended for a rate-limit scope.
+type EvCooldown struct {
+	ScopeKey  string  `json:"scope_key"`
+	Model     string  `json:"model"`
+	NotBefore *string `json:"not_before,omitempty"`
+	Unbounded bool    `json:"unbounded,omitempty"`
+	Cause     string  `json:"cause"`
 }
 
 type EvEngineStopping struct {
@@ -1260,6 +1283,7 @@ const (
 	EventKindAttemptCompleted       = "attempt_completed"
 	EventKindAttemptUnknown         = "attempt_unknown"
 	EventKindAttemptWait            = "attempt_wait"
+	EventKindCooldown               = "cooldown"
 	EventKindMessageAppended        = "message_appended"
 	EventKindCandidateFrozen        = "candidate_frozen"
 	EventKindVerdictRecorded        = "verdict_recorded"
@@ -1373,6 +1397,7 @@ var EventKinds = []string{
 	EventKindAttemptCompleted,
 	EventKindAttemptUnknown,
 	EventKindAttemptWait,
+	EventKindCooldown,
 	EventKindMessageAppended,
 	EventKindCandidateFrozen,
 	EventKindVerdictRecorded,

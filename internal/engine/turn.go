@@ -464,7 +464,7 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 				return err
 			}
 		}
-		if held, err = e.failedIn(tx, emit, t.author, attemptID, fail); err != nil {
+		if held, err = e.failedIn(tx, emit, t.author, attemptID, res, fail); err != nil {
 			return err
 		}
 		if isToolStep {
