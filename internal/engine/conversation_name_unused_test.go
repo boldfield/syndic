@@ -2,11 +2,11 @@ package engine_test
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -18,11 +18,13 @@ func TestConversationNameIsNotReadForHistory(t *testing.T) {
 	type outcome struct {
 		doc, contextHash, requests string
 	}
+	rosterDir := t.TempDir()
 	run := func(name *string) outcome {
+		defer journal.SetIDReaderForTest(&counterReader{})()
 		h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{
 			"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText)},
 			"reviewer": {approveStep(), approveStep()},
-		}, enginetest.WithRand(constReader(0)))
+		}, enginetest.WithRand(constReader(0)), enginetest.WithRosterDir(rosterDir))
 		first, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?"})
 		if err != nil {
 			t.Fatal(err)
@@ -56,25 +58,15 @@ func TestConversationNameIsNotReadForHistory(t *testing.T) {
 		var requests strings.Builder
 		for _, id := range []string{"author", "reviewer"} {
 			for i, call := range h.Adapters[id].Calls() {
-				fmt.Fprintf(&requests, "%s #%d model=%s tools=%v\n", id, i, call.Request.Model, call.Request.Tools)
-				for _, m := range call.Request.Messages {
-					fmt.Fprintf(&requests, "%s|%s|%s\n", m.Role, m.Content, m.ToolCallID)
-				}
+				r := call.Request
+				fmt.Fprintf(&requests, "%s #%d %#v %q %#v %d %#v %v\n", id, i, r.Envelope, r.Model, r.Messages, r.MaxOutputTokens, r.Tools, r.Deadline)
 			}
 		}
-		// Turn ids are random per run, and the hash covers them: they are the
-		// one thing that may differ, so they are replaced before comparing,
-		// and the hash is taken again of the document that results.
-		normalize := func(s string) string {
-			s = strings.ReplaceAll(s, first.TurnID, "TURN-1")
-			return strings.ReplaceAll(s, second.TurnID, "TURN-2")
-		}
-		// A reviewer's request carries the candidate hash (which covers the turn ids) and a random attempt id.
-		hashes := regexp.MustCompile(`[0-9a-f]{32,64}`)
-		doc := normalize(string(raw))
-		return outcome{doc, sha256Hex(doc), hashes.ReplaceAllString(normalize(requests.String()), "HASH")}
+		return outcome{string(raw), *row.ContextHash, requests.String()}
 	}
 	name := "a \"name\" with \\ and  "
+	// Identifiers are drawn from the same stream in both runs, so the two
+	// fixtures are the same bytes in every input but the name.
 	plain := run(nil)
 	named := run(&name)
 	if !strings.Contains(plain.requests, "author #1") || !strings.Contains(plain.requests, "reviewer #1") {
@@ -86,4 +78,15 @@ func TestConversationNameIsNotReadForHistory(t *testing.T) {
 	if plain.requests != named.requests {
 		t.Fatalf("naming the conversation changed a request:\n%s\n---\n%s", plain.requests, named.requests)
 	}
+}
+
+// counterReader yields the same bytes every time it is made: a count in each byte.
+type counterReader struct{ n byte }
+
+func (c *counterReader) Read(p []byte) (int, error) {
+	for i := range p {
+		c.n++
+		p[i] = c.n
+	}
+	return len(p), nil
 }

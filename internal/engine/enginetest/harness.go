@@ -119,6 +119,7 @@ allowed_destinations = []
 `
 
 type options struct {
+	rosterDir      string
 	rand           io.Reader
 	skip           map[string]bool
 	outputBound    map[string]int
@@ -268,6 +269,12 @@ func WithMCP(m engine.MCPOptions) Option {
 	return func(o *options) { o.mcp = m }
 }
 
+// WithRosterDir puts the roster file in dir, so that the roster path, which the
+// manifest records, is the same in two harnesses.
+func WithRosterDir(dir string) Option {
+	return func(o *options) { o.rosterDir = dir }
+}
+
 // WithRand sets the reader the engine draws its delimiters from, in place of
 // crypto/rand.
 func WithRand(r io.Reader) Option {
@@ -413,7 +420,11 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 	}
 
 	dir := t.TempDir()
-	rosterPath := filepath.Join(dir, "roster.toml")
+	rosterDir := dir
+	if o.rosterDir != "" {
+		rosterDir = o.rosterDir
+	}
+	rosterPath := filepath.Join(rosterDir, "roster.toml")
 	if err := os.WriteFile(rosterPath, []byte(rosterTOML), 0o600); err != nil {
 		t.Fatalf("write roster: %v", err)
 	}
