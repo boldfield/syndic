@@ -16,6 +16,11 @@ const tickInterval = time.Second
 type pool struct {
 	running int
 	queue   []*queuedDispatch
+	// wakeAt and stopWake are the timer that wakes the queue when the
+	// cooldown that passed a queued dispatch over ends; stopWake is nil
+	// when none is armed.
+	wakeAt   time.Time
+	stopWake func() bool
 }
 
 // queuedDispatch is a dispatch waiting for a slot. start runs with Engine.mu
@@ -28,6 +33,10 @@ type queuedDispatch struct {
 	// dropped, when set, runs instead of start if the turn ended while the
 	// dispatch queued, with Engine.mu held.
 	dropped func()
+	// retry marks the dispatch of a waiting attempt's retry. The queue does
+	// not pass it over for a cooldown: the check before the send decides
+	// whether it waits again or cannot fit (v10 section 2).
+	retry bool
 }
 
 // poolOf returns the pool a participant dispatches through.
@@ -56,7 +65,7 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	name := e.poolOf(participant)
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
-	if e.occupied(name) < concurrency && len(p.queue) == 0 {
+	if e.occupied(name) < concurrency && !e.sendableQueued(p) && !e.coolingNow(participant) {
 		p.running++
 		e.inflight[participant]++
 		start()
@@ -70,7 +79,72 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	}
 	e.queued[participant] = true
 	p.queue = append(p.queue, &queuedDispatch{t: t, participant: participant, start: start})
+	e.armWake(name, p)
 	return nil
+}
+
+// scopeCooling is the cooldown in force for a send to the participant's
+// model on its endpoint. ok is false when nothing stops the send. e.mu is
+// held.
+func (e *Engine) scopeCooling(participant string) (c journal.Cooldown, ok bool) {
+	if e.roster == nil {
+		return journal.Cooldown{}, false
+	}
+	pc := e.participantConfig(participant)
+	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		var err error
+		c, ok, err = e.coolingUntil(tx, pc.Endpoint, pc.Model)
+		return err
+	})
+	return c, ok
+}
+
+// coolingNow reports whether the participant's scope is cooling. e.mu is held.
+func (e *Engine) coolingNow(participant string) bool {
+	_, ok := e.scopeCooling(participant)
+	return ok
+}
+
+// sendableQueued reports whether a dispatch queued in the pool may be sent
+// now, so that a new one must go behind it. e.mu is held.
+func (e *Engine) sendableQueued(p *pool) bool {
+	for _, q := range p.queue {
+		if q.retry || q.t.delivering || !e.coolingNow(q.participant) {
+			return true
+		}
+	}
+	return false
+}
+
+// armWake arms the timer that wakes the pool's queue when the earliest
+// cooldown that passed a queued dispatch over ends. An unbounded cooldown
+// arms none: it ends when the operator clears it. e.mu is held.
+func (e *Engine) armWake(name string, p *pool) {
+	var at time.Time
+	for _, q := range p.queue {
+		if q.retry || q.t.delivering {
+			continue
+		}
+		if c, ok := e.scopeCooling(q.participant); ok && !c.Unbounded && (at.IsZero() || c.NotBefore.Before(at)) {
+			at = c.NotBefore
+		}
+	}
+	if at.IsZero() || (p.stopWake != nil && p.wakeAt.Equal(at)) {
+		return
+	}
+	if p.stopWake != nil {
+		p.stopWake()
+	}
+	p.wakeAt = at
+	p.stopWake = e.clock.AfterFunc(max(at.Sub(e.clock.Now()), 0), func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if p.stopWake == nil || !p.wakeAt.Equal(at) {
+			return
+		}
+		p.stopWake = nil
+		e.kick(name)
+	})
 }
 
 // lastInflight reports whether the dispatch completing now is the participant's
@@ -114,18 +188,34 @@ func (e *Engine) releaseLocked(participant string) {
 	e.syncParticipant(participant)
 }
 
-// kick starts the head of the pool's queue while slots remain. e.mu is held.
+// kick starts the first queued dispatch that may be sent while slots remain.
+// A dispatch whose scope is cooling is passed over, so a cooling member never
+// blocks another of its pool. e.mu is held.
 func (e *Engine) kick(name string) {
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
-	for e.occupied(name) < concurrency && len(p.queue) > 0 {
-		head := p.queue[0]
-		// A turn whose deadline has passed ends here; dropping its queue
-		// takes head out and reports it idle.
-		if e.open == head.t && e.turnExpired(head.t) && e.open != head.t {
+	for e.occupied(name) < concurrency {
+		idx := -1
+		for i := 0; i < len(p.queue) && idx < 0; i++ {
+			q := p.queue[i]
+			// A turn whose deadline has passed ends here; dropping its
+			// queue takes q out and reports it idle.
+			if e.open == q.t && e.turnExpired(q.t) {
+				idx = -2
+				break
+			}
+			if e.open != q.t && !q.t.delivering || q.retry || q.t.delivering || !e.coolingNow(q.participant) {
+				idx = i
+			}
+		}
+		if idx == -2 {
 			continue
 		}
-		p.queue = p.queue[1:]
+		if idx < 0 {
+			break
+		}
+		head := p.queue[idx]
+		p.queue = append(p.queue[:idx], p.queue[idx+1:]...)
 		delete(e.queued, head.participant)
 		if e.open != head.t && !head.t.delivering {
 			if head.dropped != nil {
@@ -137,6 +227,7 @@ func (e *Engine) kick(name string) {
 		e.inflight[head.participant]++
 		head.start()
 	}
+	e.armWake(name, p)
 }
 
 // dropQueued removes the turn's queued dispatches. They never start; the
