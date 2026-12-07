@@ -186,7 +186,21 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 		res, f = callOnce(a, req, ours)
 	}
 	e.returned(req.Envelope.AttemptID)
+	if f == nil && res.ServerWait.Kind != transport.ServerWaitAbsent {
+		e.recordOKWait(req.Envelope.AttemptID, res.ServerWait)
+	}
 	return res, f
+}
+
+// recordOKWait records the cooldown a transport-ok result that states a wait
+// requires. It is recorded whatever becomes of the result (accepted,
+// quarantined or late), so it does not wait for the result's own Tx.
+func (e *Engine) recordOKWait(attemptID string, w transport.ServerWait) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		return e.recordCooldownIn(tx, emit, attemptID, &failure{serverWait: w}, nil)
+	})
 }
 
 // retry waits out the delay of the failed send and sends again, when the

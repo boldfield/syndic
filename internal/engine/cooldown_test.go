@@ -366,3 +366,47 @@ func TestCooldownEarnedUnderANameSurvivesItsRemoval(t *testing.T) {
 		})
 	}
 }
+
+// A turn cancelled while it waits for a retry keeps the cooldown the throttled
+// result recorded.
+func TestCooldownSurvivesCancelDuringTheWait(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {throttledAfter(5000), enginetest.Reply("fine")}},
+		enginetest.WithRand(constReader(0)))
+	start := h.Clock.Now().UTC()
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWaits(t, h, 1)
+	if err := h.Engine.Cancel(reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateCancelled, "cancelled")
+	rows := storedCooldowns(t, h)
+	if len(rows) != 1 || !rows[0].NotBefore.Equal(start.Add(5*time.Second)) {
+		t.Fatalf("cooldowns = %+v, want one until %v", rows, start.Add(5*time.Second))
+	}
+	if got, ok, err := h.Engine.CoolingUntil("local", "llama2"); err != nil || !ok || !got.NotBefore.Equal(rows[0].NotBefore) {
+		t.Fatalf("coolingUntil = %+v %v %v", got, ok, err)
+	}
+}
+
+// A completed result that states a wait records a cooldown.
+func TestCooldownFromSuccessfulResultWithWait(t *testing.T) {
+	step := enginetest.Reply("fine")
+	step.ServerWait = transport.ServerWait{Kind: transport.ServerWaitDuration, Millis: 5000}
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {step}}, enginetest.WithRand(constReader(0)))
+	start := h.Clock.Now().UTC()
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	rows := storedCooldowns(t, h)
+	if len(rows) != 1 || !rows[0].NotBefore.Equal(start.Add(5*time.Second)) || rows[0].Unbounded {
+		t.Fatalf("cooldowns = %+v", rows)
+	}
+	if ev := cooldownEvents(h); len(ev) != 1 {
+		t.Fatalf("cooldown events = %+v", ev)
+	}
+}
