@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
@@ -729,7 +730,15 @@ func TestConversationReplyIsUnchangedByAName(t *testing.T) {
 		t.Helper()
 		s.resetFrames()
 		r.sendRaw(`"n"`, wire.RequestConversation, `{"id":`+jsonString(id)+`}`)
-		f := r.read()
+		// The engine reads every turn of a list this long; give it longer
+		// than the usual deadline on a loaded or race-instrumented host.
+		if err := r.c.SetReadDeadline(time.Now().Add(2 * time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		f, err := r.r.Read()
+		if err != nil {
+			t.Fatalf("read frame: %v", err)
+		}
 		if f.Type != "reply" {
 			t.Fatalf("frame = %s %s", f.Type, f.Body)
 		}
@@ -745,10 +754,10 @@ func TestConversationReplyIsUnchangedByAName(t *testing.T) {
 	total := 2
 	addTurns((wire.MaxFrameBytes - two) / each)
 	total += (wire.MaxFrameBytes - two) / each
-	if _, size := read(); size > wire.MaxFrameBytes || size+each <= wire.MaxFrameBytes {
+	before, size := read()
+	if size > wire.MaxFrameBytes || size+each <= wire.MaxFrameBytes {
 		t.Fatalf("the reply of %d turns weighs %d bytes, want it just within %d", total, size, wire.MaxFrameBytes)
 	}
-	before, _ := read()
 	if _, err := c.SetConversationName(ctxT(t), id, "q\"uote <tag> \u00e9 \\"); err != nil {
 		t.Fatal(err)
 	}
