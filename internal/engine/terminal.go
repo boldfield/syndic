@@ -167,6 +167,14 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 	now := e.clock.Now().UTC()
 	cancelling := map[string]bool{}
 	for _, a := range attempts {
+		if a.State == journal.AttemptWaiting {
+			// Nothing is at the server: it ends with its last transport
+			// status, holds nothing and is not cancelled.
+			if err := tx.EndWaitingAttempt(a.ID); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if a.State != "pending" {
 			continue
 		}
@@ -306,6 +314,12 @@ func (e *Engine) holdPendingIn(tx *journal.Tx, emit hub.Emit, term *terminal, at
 	now := e.clock.Now().UTC()
 	cancelling := map[string]bool{}
 	for _, a := range attempts {
+		if a.State == journal.AttemptWaiting && a.Phase == phase {
+			if err := tx.EndWaitingAttempt(a.ID); err != nil {
+				return err
+			}
+			continue
+		}
 		if a.State != "pending" || a.Phase != phase {
 			continue
 		}

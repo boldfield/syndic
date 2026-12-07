@@ -5,6 +5,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
@@ -135,6 +136,9 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 		if err := tx.MarkAttemptWaiting(id, p.due); err != nil {
 			return err
 		}
+		if err := tx.SetWaitStatus(id, f.transportStatus); err != nil {
+			return err
+		}
 		return emit(t.id, wire.EventKindAttemptWait, wire.EvAttemptWait{
 			AttemptID:       id,
 			N:               p.n,
@@ -151,17 +155,14 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 	return true
 }
 
-// retryFits reports whether a retry sent now still has a turn, a pending
-// attempt and room before both deadlines. e.mu is held.
-func (e *Engine) retryFits(t *openTurn, req transport.CompleteRequest) bool {
+// retryOpen reports whether the attempt's turn is still open with the attempt
+// pending, which is all that is worth queueing for a slot. e.mu is held.
+func (e *Engine) retryOpen(t *openTurn, req transport.CompleteRequest) bool {
 	if e.open != t {
 		return false
 	}
-	if _, pending := t.pending[req.Envelope.AttemptID]; !pending {
-		return false
-	}
-	now := e.clock.Now()
-	return now.Before(t.turnDeadline) && now.Before(req.Deadline)
+	_, pending := t.pending[req.Envelope.AttemptID]
+	return pending
 }
 
 // waitForSlot queues the waiting attempt for a pool slot like a new dispatch
@@ -212,16 +213,171 @@ func (e *Engine) takeSlot(participant string) {
 	e.inflight[participant]++
 }
 
-// resend writes the retry's dispatch row, increments retry_count and moves the
-// attempt back to in flight, in one Tx. It reports false, with nothing
-// written, when the retry no longer fits or the Tx failed: a journaled retry
-// is a dispatched one. e.mu is held.
-func (e *Engine) resend(t *openTurn, participant string, req transport.CompleteRequest) bool {
-	if !e.retryFits(t, req) {
-		return false
+// sendOutcome is what the checks before a retry decided.
+type sendOutcome int
+
+const (
+	// sendDone: every check passed and the dispatch row was written.
+	sendDone sendOutcome = iota
+	// sendEnded: the attempt ends without a dispatch row, with no hold; the
+	// turn may have been ended by the check.
+	sendEnded
+	// sendQueued: the pool does not admit it; it stays queued.
+	sendQueued
+)
+
+// presend is the state of the checks run immediately before a retry is sent.
+type presend struct {
+	t           *openTurn
+	participant string
+	req         transport.CompleteRequest
+
+	outcome sendOutcome
+	// waitEnded is set when a check ended the waiting row itself.
+	waitEnded bool
+	// term, state and reason are set when a check ended the turn in its Tx.
+	term          *terminal
+	state, reason string
+}
+
+// presendCheck is one check before a retry is sent. It reports whether it
+// decided, in which case the checks after it do not run. The list is ordered
+// (v10 section 2, "When the wait ends"): a check is added at its place.
+type presendCheck func(e *Engine, c *presend, tx *journal.Tx, emit hub.Emit) (decided bool, err error)
+
+// presendChecks is the order of the checks. e.mu is held while they run.
+var presendChecks = []presendCheck{
+	(*Engine).checkAttemptLive,
+	(*Engine).checkDeadlines,
+	(*Engine).checkPoolAdmits,
+	(*Engine).checkReservation,
+}
+
+// checkAttemptLive: the turn is open, the attempt's epoch is current and
+// nothing has cancelled it. Otherwise the attempt ends as a cancelled or
+// superseded one, with no dispatch row and no hold.
+func (e *Engine) checkAttemptLive(c *presend, tx *journal.Tx, _ hub.Emit) (bool, error) {
+	id := c.req.Envelope.AttemptID
+	live := e.retryOpen(c.t, c.req) && !e.cancelled[id]
+	if live {
+		turn, err := tx.GetTurn(c.t.id)
+		if err != nil {
+			return false, err
+		}
+		live = turn.TerminalState == "" && turn.Epoch == c.req.Envelope.Epoch
 	}
+	if !live {
+		c.outcome = sendEnded
+		// The attempt ends here, still waiting when only its epoch or a
+		// cancellation says so, with its last transport status and no hold.
+		// A turn that ended already ended the row in its own Tx.
+		row, err := tx.GetAttempt(id)
+		if err != nil {
+			return false, err
+		}
+		if row != nil && row.State == journal.AttemptWaiting {
+			if err := tx.EndWaitingAttempt(id); err != nil {
+				return false, err
+			}
+			c.waitEnded = true
+		}
+	}
+	return !live, nil
+}
+
+// checkDeadlines: neither the turn's deadline nor the attempt's has passed.
+// Otherwise the turn ends with v4's deadline outcome.
+func (e *Engine) checkDeadlines(c *presend, tx *journal.Tx, emit hub.Emit) (bool, error) {
+	now := e.clock.Now()
+	reason := ""
+	switch {
+	case !now.Before(c.t.turnDeadline):
+		reason = reasonDeadlineTurn
+	case !now.Before(c.req.Deadline):
+		reason = attemptDeadlineReason(c.t, c.req.Envelope.AttemptID)
+	default:
+		return false, nil
+	}
+	return true, e.endCheck(c, tx, emit, reason, nil)
+}
+
+// checkPoolAdmits: the slot the attempt took is within its pool's
+// concurrency, holds included. Otherwise it stays queued.
+func (e *Engine) checkPoolAdmits(c *presend, _ *journal.Tx, _ hub.Emit) (bool, error) {
+	name := e.poolOf(c.participant)
+	concurrency, _ := e.roster.PoolFor(name)
+	if e.occupied(name) <= concurrency {
+		return false, nil
+	}
+	c.outcome = sendQueued
+	return true, nil
+}
+
+// checkReservation: the send's reservation is granted. The attempt's earlier
+// reservation of the same size is still held and is replaced by the retry's,
+// so what can newly refuse is the participant's context bound and a turn
+// whose budget is already exhausted. Otherwise v4's budget path ends the
+// turn. A reservation of the send's own, made in this Tx and settled with its
+// result (v10 section 2, "Reservations"), is I-15's.
+func (e *Engine) checkReservation(c *presend, tx *journal.Tx, emit hub.Emit) (bool, error) {
+	pb, missing := e.budgetFor(c.t.eff, c.participant)
+	if missing != "" {
+		return false, nil
+	}
+	var refusal *budgetRefusal
+	if adm := pb.admission(c.req.Messages, c.req.Tools); !budget.Fits(adm, c.req.MaxOutputTokens, pb.usable()) {
+		refusal = &budgetRefusal{kind: budgetContext, participant: c.participant, admission: satAdd(adm, c.req.MaxOutputTokens), limit: pb.usable()}
+	} else {
+		turn, err := tx.GetTurn(c.t.id)
+		if err != nil {
+			return false, err
+		}
+		rec, ok, err := readBudget(turn)
+		if err != nil {
+			return false, err
+		}
+		if !ok || !rec.Exhausted {
+			return false, nil
+		}
+		refusal = &budgetRefusal{kind: budgetTurn, estimated: rec.Charged, limit: rec.Limit}
+	}
+	return true, e.endCheck(c, tx, emit, refusal.reason(), func() error {
+		return emit(c.t.id, wire.EventKindBudget, refusal.event(c.t.id))
+	})
+}
+
+// endCheck ends the turn as incomplete with reason in the checks' Tx, after
+// pre when given. The attempt is waiting, so the terminal path holds nothing
+// for it.
+func (e *Engine) endCheck(c *presend, tx *journal.Tx, emit hub.Emit, reason string, pre func() error) error {
+	if pre != nil {
+		if err := pre(); err != nil {
+			return err
+		}
+	}
+	term, err := e.endIn(tx, emit, c.t, StateIncomplete, reason)
+	if err != nil {
+		return err
+	}
+	c.outcome, c.term, c.state, c.reason = sendEnded, term, StateIncomplete, reason
+	return nil
+}
+
+// sendRetry runs the checks and, when all pass, writes the retry's dispatch
+// row, increments retry_count and moves the attempt back to in flight, in one
+// Tx. A check that fails decides and nothing is written for the send: a
+// journaled retry is a dispatched one. It reports sendEnded too when the Tx
+// failed. e.mu is held.
+func (e *Engine) sendRetry(t *openTurn, participant string, req transport.CompleteRequest) sendOutcome {
 	id := req.Envelope.AttemptID
+	c := &presend{t: t, participant: participant, req: req}
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		*c = presend{t: t, participant: participant, req: req}
+		for _, check := range presendChecks {
+			if decided, err := check(e, c, tx, emit); err != nil || decided {
+				return err
+			}
+		}
 		if err := tx.MarkAttemptInFlight(id); err != nil {
 			return err
 		}
@@ -229,9 +385,34 @@ func (e *Engine) resend(t *openTurn, participant string, req transport.CompleteR
 		return err
 	})
 	if err != nil {
-		return false
+		return sendEnded
+	}
+	if c.waitEnded {
+		if t.waitEnded == nil {
+			t.waitEnded = map[string]bool{}
+		}
+		t.waitEnded[id] = true
+	}
+	if c.term != nil || c.reason != "" {
+		e.commitTerminal(t, c.term)
+		e.deliverTerminal(t, c.state, c.reason)
+		e.launchCancels(c.term)
+	}
+	if c.outcome != sendDone {
+		return c.outcome
 	}
 	e.calling[id] = true
 	e.markRunning(participant)
-	return true
+	return sendDone
+}
+
+// acceptResult accepts an attempt's result as tx.AcceptResult does for an
+// open turn, except that the result of an attempt the checks before its retry
+// already ended is never accepted: it is a superseded one, and the caller
+// handles it as v4 handles a late result. e.mu is held.
+func (e *Engine) acceptResult(tx *journal.Tx, t *openTurn, attemptID string, epoch int, out journal.AttemptOutput) (bool, error) {
+	if t.waitEnded[attemptID] {
+		return false, nil
+	}
+	return tx.AcceptResult(attemptID, epoch, "", out)
 }

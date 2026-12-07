@@ -252,6 +252,9 @@ type Engine struct {
 	// was limited by allowance, when the turn ends.
 	allowanceHook func(limited bool)
 
+	// beforeSendHook lets tests act between a retry's slot being granted and
+	// the checks that precede its send. e.mu is not held.
+	beforeSendHook func(attemptID string)
 	// crashHook lets tests stop the engine between the terminal Tx and the
 	// Adapter.Cancel calls: when it returns true no call is made and nothing
 	// further is written. It is set before any request.
@@ -524,6 +527,19 @@ func (e *Engine) Start() error {
 			}
 
 			recoveredAttempts++
+		}
+
+		// A waiting attempt has nothing at the server: it ends with its last
+		// transport status, opens no hold and is not marked unknown. An
+		// in-flight one was handled above, as v4 has it.
+		waitingAttempts, err := tx.WaitingAttempts()
+		if err != nil {
+			return fmt.Errorf("get waiting attempts: %w", err)
+		}
+		for _, attemptID := range waitingAttempts {
+			if err := tx.EndWaitingAttempt(attemptID); err != nil {
+				return fmt.Errorf("end waiting attempt %s: %w", attemptID, err)
+			}
 		}
 
 		// End non-terminal turns with engine_restart reason
