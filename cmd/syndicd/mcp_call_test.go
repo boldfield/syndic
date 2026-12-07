@@ -75,6 +75,14 @@ reviewer_tools = ["mcp:docs"]
 `
 }
 
+// patientRoster is roster with the docs server's timeout raised from five
+// seconds to sixty, for a test whose calls must reach the server and that does
+// not test the timeout: the timeout also bounds the journal write before the
+// send, which a loaded machine can stall for longer than five seconds.
+func patientRoster(roster string) string {
+	return strings.Replace(roster, "timeout_s = 5\n", "timeout_s = 60\n", 1)
+}
+
 func startCall(t *testing.T, srv *mcptest.Server, roster string, opts engine.MCPOptions, scripts map[string][]fake.Step) *enginetest.Harness {
 	t.Helper()
 	h := enginetest.New(t, roster, scripts, enginetest.WithToolCalls("author", transport.TriYes),
@@ -192,7 +200,7 @@ func TestDaemonRemoteCallSendsOnce(t *testing.T) {
 			})
 			hs := srv.HTTP(t)
 			opts := newMCPOptions(noSecrets{}, nil, nil)
-			h := startCall(t, srv, callRoster(hs.URL, protocolLine(rev)), opts, map[string][]fake.Step{
+			h := startCall(t, srv, patientRoster(callRoster(hs.URL, protocolLine(rev))), opts, map[string][]fake.Step{
 				"author": {callStep(toolCall("c1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(), enginetest.Reply(callAuthorText)},
 			})
 			turn := submitPreset(t, h, "mcpsolo")
@@ -200,7 +208,7 @@ func TestDaemonRemoteCallSendsOnce(t *testing.T) {
 				t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
 			}
 			if n := countMethod(srv, "tools/call"); n != 1 {
-				t.Fatalf("server received %d tools/call, want 1", n)
+				t.Fatalf("server received %d tools/call, want 1; journaled %+v", n, journaledMCPCalls(t, h, turn))
 			}
 			rows := journaledMCPCalls(t, h, turn)
 			if len(rows) != 1 || rows[0].ServerIdentity == "" || rows[0].Revision != rev || rows[0].State != journal.MCPStateResult {
@@ -226,7 +234,7 @@ func TestDaemonLegacySessionsAreOwnedAndClosed(t *testing.T) {
 	})
 	hs := srv.HTTP(t)
 	opts := newMCPOptions(noSecrets{}, nil, nil)
-	h := startCall(t, srv, callRoster(hs.URL, protocolLine(mcptest.Legacy)), opts, map[string][]fake.Step{
+	h := startCall(t, srv, patientRoster(callRoster(hs.URL, protocolLine(mcptest.Legacy))), opts, map[string][]fake.Step{
 		"author":   {callStep(toolCall("a1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(), enginetest.Reply(callAuthorText), allowStep()},
 		"reviewer": {callStep(toolCall("r1", "mcp_0_alpha", `{"q":"c"}`)), approveVerdict()},
 	})
@@ -235,7 +243,7 @@ func TestDaemonLegacySessionsAreOwnedAndClosed(t *testing.T) {
 		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
 	}
 	if n := countMethod(srv, "tools/call"); n != 2 {
-		t.Fatalf("server received %d tools/call, want 2", n)
+		t.Fatalf("server received %d tools/call, want 2; journaled %+v", n, journaledMCPCalls(t, h, turn))
 	}
 	// Each listing is a session of its own, one page long, and each owner
 	// has one more.
