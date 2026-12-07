@@ -20,6 +20,9 @@ type ConversationRow struct {
 	TurnCount       int
 	Running         bool
 	Preview         string
+	// Name is the name of the newest conversation_names row by seq; nil when
+	// the conversation has no row or its newest row removed the name.
+	Name *string
 }
 
 // TurnInConversation represents a turn in a conversation with its state.
@@ -74,10 +77,11 @@ var convColumns = `
 	COALESCE((SELECT t3.input FROM turns t3 WHERE t3.conversation_id = c.id
 		ORDER BY t3.rowid ASC LIMIT 1), (` + turnInputMessage("content", `(
 		SELECT t3.id FROM turns t3 WHERE t3.conversation_id = c.id
-		ORDER BY t3.rowid ASC LIMIT 1)`) + `))`
+		ORDER BY t3.rowid ASC LIMIT 1)`) + `)),
+	(SELECT cn.name FROM conversation_names cn WHERE cn.conversation_id = c.id ORDER BY cn.seq DESC LIMIT 1)`
 
 // scanConvRow scans a conversation row from the query result using a Scan function.
-// Expects: id, created_at, workspace, last_submitted_at, turn_count, running, preview
+// Expects: id, created_at, workspace, last_submitted_at, turn_count, running, preview, name
 // extra receives any additional trailing columns.
 func scanConvRow(scan func(...any) error, extra ...any) (*ConversationRow, error) {
 	var c ConversationRow
@@ -86,7 +90,7 @@ func scanConvRow(scan func(...any) error, extra ...any) (*ConversationRow, error
 	var running sql.NullInt64
 	var preview sql.NullString
 
-	dest := append([]any{&c.ID, &createdAtStr, &c.Workspace, &lastSubmittedAtStr, &c.TurnCount, &running, &preview}, extra...)
+	dest := append([]any{&c.ID, &createdAtStr, &c.Workspace, &lastSubmittedAtStr, &c.TurnCount, &running, &preview, &c.Name}, extra...)
 	if err := scan(dest...); err != nil {
 		return nil, err
 	}

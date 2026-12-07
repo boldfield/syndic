@@ -30,8 +30,8 @@ func TestMigration004FreshVersion(t *testing.T) {
 	if err := db.Conn().QueryRow("SELECT MAX(version) FROM schema_version").Scan(&v); err != nil {
 		t.Fatal(err)
 	}
-	if v != 32 {
-		t.Errorf("version = %d, want 32", v)
+	if v != 33 {
+		t.Errorf("version = %d, want 33", v)
 	}
 }
 
