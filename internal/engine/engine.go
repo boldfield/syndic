@@ -526,6 +526,19 @@ func (e *Engine) Start() error {
 			recoveredAttempts++
 		}
 
+		// A waiting attempt has nothing at the server: it ends with its last
+		// transport status, opens no hold and is not marked unknown. An
+		// in-flight one was handled above, as v4 has it.
+		waitingAttempts, err := tx.WaitingAttempts()
+		if err != nil {
+			return fmt.Errorf("get waiting attempts: %w", err)
+		}
+		for _, attemptID := range waitingAttempts {
+			if err := tx.EndWaitingAttempt(attemptID); err != nil {
+				return fmt.Errorf("end waiting attempt %s: %w", attemptID, err)
+			}
+		}
+
 		// End non-terminal turns with engine_restart reason
 		pendingTurns, err := tx.PendingTurnsWithoutTerminal()
 		if err != nil {

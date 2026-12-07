@@ -768,6 +768,38 @@ func (tx *Tx) MarkAttemptWaiting(attemptID string, notBefore time.Time) error {
 	return nil
 }
 
+// SetWaitStatus records the transport status of the result a waiting attempt
+// is retrying after, so that ending the attempt keeps it.
+func (tx *Tx) SetWaitStatus(attemptID, transportStatus string) error {
+	res, err := tx.tx.Exec(`
+		UPDATE attempts SET transport_status = ? WHERE id = ? AND state = 'waiting'
+	`, transportStatus, attemptID)
+	if err != nil {
+		return fmt.Errorf("set wait status: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("set wait status: attempt %s is not waiting", attemptID)
+	}
+	return nil
+}
+
+// EndWaitingAttempt ends a waiting attempt with status error and the
+// transport status SetWaitStatus recorded. Nothing is at the server, so it
+// opens no hold and is not marked unknown.
+func (tx *Tx) EndWaitingAttempt(attemptID string) error {
+	res, err := tx.tx.Exec(`
+		UPDATE attempts SET state = 'completed', status = 'error', not_before = NULL
+		WHERE id = ? AND state = 'waiting'
+	`, attemptID)
+	if err != nil {
+		return fmt.Errorf("end waiting attempt: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("end waiting attempt: attempt %s is not waiting", attemptID)
+	}
+	return nil
+}
+
 // MarkAttemptInFlight moves a waiting attempt back to in flight and clears its
 // not_before.
 func (tx *Tx) MarkAttemptInFlight(attemptID string) error {
