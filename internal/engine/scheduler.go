@@ -227,6 +227,10 @@ func (e *Engine) turnEnded(t *openTurn) {
 	for id := range t.stopAttempt {
 		e.attemptDone(t, id)
 	}
+	for id, wake := range t.waking {
+		close(wake)
+		delete(t.waking, id)
+	}
 	e.dropQueued(t)
 	e.closeTurnEnd(t)
 	if end := e.mcp.EndTurn; end != nil {
@@ -252,19 +256,23 @@ func (e *Engine) onAttemptDeadline(t *openTurn, attemptID string) {
 	if _, pending := t.pending[attemptID]; !pending {
 		return
 	}
+	e.finishLocked(t, StateIncomplete, attemptDeadlineReason(t, attemptID))
+}
+
+// attemptDeadlineReason is the reason a turn ends with when the attempt's
+// deadline passes: the failure of the proposal, critique or integration the
+// attempt is, or deadline:attempt:<attempt_id>.
+func attemptDeadlineReason(t *openTurn, attemptID string) string {
 	if id, ok := t.proposalAttempts[attemptID]; ok {
-		e.finishLocked(t, StateIncomplete, reasonProposalFailed+id)
-		return
+		return reasonProposalFailed + id
 	}
 	if id, ok := t.critiqueAttempts[attemptID]; ok {
-		e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+id)
-		return
+		return reasonCritiqueFailed + id
 	}
 	if attemptID == t.integrationAttempt {
-		e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
-		return
+		return reasonIntegrationFailed + t.author
 	}
-	e.finishLocked(t, StateIncomplete, reasonDeadlineAttempt+attemptID)
+	return reasonDeadlineAttempt + attemptID
 }
 
 // onTick reports the remaining time of the turn and of each running attempt,

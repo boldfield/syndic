@@ -39,6 +39,9 @@ type openTurn struct {
 	stopTick    func() bool
 	stopAttempt map[string]func() bool
 	pending     map[string]time.Time // attempt id to its deadline
+	// waking maps a waiting attempt to the channel its wait selects on; the
+	// turn's end closes it so the attempt ends without waiting for its time.
+	waking map[string]chan struct{}
 
 	reviewersBegun int
 

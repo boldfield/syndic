@@ -287,3 +287,32 @@ func (e *Engine) SetMaxResultBytes(n int) {
 	}
 	e.roster.Tools.MaxResultBytes = &n
 }
+
+// SetBeforeSendHook installs a hook that runs after a retrying attempt holds a
+// pool slot and before the checks that precede its send. Call it before the
+// first request.
+func (e *Engine) SetBeforeSendHook(f func(attemptID string)) {
+	e.beforeSendHook = f
+}
+
+// MarkCancelled records the attempt as cancelled, as the terminal path does,
+// without ending its turn.
+func (e *Engine) MarkCancelled(attemptID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cancelled[attemptID] = true
+}
+
+// TakeSlot takes a slot in the participant's pool, as a send does.
+func (e *Engine) TakeSlot(participant string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.takeSlot(participant)
+}
+
+// ReleaseSlot gives back a slot taken by TakeSlot.
+func (e *Engine) ReleaseSlot(participant string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.releaseLocked(participant)
+}

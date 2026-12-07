@@ -191,35 +191,67 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 // was sent again; the caller's slot is held on return either way, and on false the
 // failure stands.
 func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRequest, f *failure, retries, afterFault int) bool {
+	id := req.Envelope.AttemptID
 	e.mu.Lock()
 	p, ok := e.planRetry(t, req, f, retries, afterFault)
 	done := make(chan struct{})
+	wake := make(chan struct{})
+	var stop func() bool
 	if ok {
 		// The timer exists before attempt_wait is observable, so a clock
 		// advanced on seeing the event cannot pass it.
-		stop := e.clock.AfterFunc(p.delay, func() { close(done) })
+		stop = e.clock.AfterFunc(p.delay, func() { close(done) })
+		if t.waking == nil {
+			t.waking = map[string]chan struct{}{}
+		}
+		t.waking[id] = wake
 		if ok = e.enterWait(t, participant, req, f, p); !ok {
 			stop()
+			delete(t.waking, id)
 		}
 	}
 	e.mu.Unlock()
 	if !ok {
 		return false
 	}
-	<-done
-
-	e.mu.Lock()
-	fits := e.retryFits(t, req)
-	if !fits {
-		e.takeSlot(participant)
+	// The turn's end wakes the wait: nothing is at the server, so the
+	// attempt ends at once.
+	select {
+	case <-done:
+	case <-wake:
+		stop()
 	}
+	e.mu.Lock()
+	delete(t.waking, id)
 	e.mu.Unlock()
-	if !fits || !e.waitForSlot(t, participant) {
-		return false
+
+	for {
+		e.mu.Lock()
+		open := e.retryOpen(t, req)
+		if !open {
+			e.takeSlot(participant)
+		}
+		e.mu.Unlock()
+		if !open || !e.waitForSlot(t, participant) {
+			return false
+		}
+		if hook := e.beforeSendHook; hook != nil {
+			hook(id)
+		}
+		e.mu.Lock()
+		switch e.sendRetry(t, participant, req) {
+		case sendDone:
+			e.mu.Unlock()
+			return true
+		case sendQueued:
+			// Only an attempt that is sent holds a slot.
+			e.releaseLocked(participant)
+			e.mu.Unlock()
+		default:
+			e.mu.Unlock()
+			return false
+		}
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.resend(t, participant, req)
 }
 
 // failedIn opens the capacity hold a failure needs, in the Tx that records

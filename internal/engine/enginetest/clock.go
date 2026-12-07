@@ -93,6 +93,14 @@ func (c *FakeClock) Advance(d time.Duration) {
 	}
 }
 
+// Jump moves the clock forward by d without running any timer, so that a
+// check of the time sees a deadline passed before its timer has fired.
+func (c *FakeClock) Jump(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 // WaitTimer blocks until a timer scheduled for the delay d is pending, or ctx
 // ends. It is how a test learns that the engine is waiting on the clock (a
 // retry delay, say) before it advances the clock, without polling.
