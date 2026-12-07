@@ -637,6 +637,9 @@ func (c *Client) send(ctx context.Context, id string, req wire.Frame) ([]byte, e
 	case c.writeSem <- struct{}{}:
 	case <-ctx.Done():
 		return c.giveUp(ctx, id, ch, false)
+	case res := <-ch:
+		// A notice to the whole connection ended the wait; nothing is sent.
+		return res.body, res.err
 	case <-c.done:
 		// shutdown has completed, or is completing, our entry.
 		res := <-ch
@@ -678,6 +681,10 @@ func (c *Client) send(ctx context.Context, id string, req wire.Frame) ([]byte, e
 		}
 	case <-ctx.Done():
 		return c.giveUp(ctx, id, ch, true)
+	case res := <-ch:
+		// The outcome was decided while the write was blocked; the write
+		// goroutine still releases the slot when it ends.
+		return res.body, res.err
 	}
 
 	select {

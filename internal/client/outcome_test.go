@@ -400,3 +400,31 @@ func TestOldWayRequestOverTheBoundClosesConnection(t *testing.T) {
 		t.Fatal("connection must be closed")
 	}
 }
+
+func TestNoticeEndsWaitsOfBlockedWriteAndWriteSlot(t *testing.T) {
+	c, _, w, writing := newPipeClient(t)
+	// Nothing reads the pipe, so the first write blocks and holds the slot.
+	first := callAsync(c, context.Background(), wire.RequestStatus)
+	<-writing
+	second := callAsync(c, context.Background(), wire.RequestTurn)
+	for {
+		c.mu.Lock()
+		n := len(c.pending)
+		c.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		runtime.Gosched()
+	}
+	notice, _ := wire.NewError("", &wire.Error{Code: "stopping"})
+	if err := w.Write(notice); err != nil {
+		t.Fatal(err)
+	}
+	for name, ch := range map[string]chan callResult{"blocked write": first, "slot wait": second} {
+		r := <-ch
+		var we *wire.Error
+		if !errors.Is(r.err, ErrNoReply) || !errors.As(r.err, &we) || we.Code != "stopping" {
+			t.Fatalf("%s: want no reply wrapping the notice, got %v", name, r.err)
+		}
+	}
+}
