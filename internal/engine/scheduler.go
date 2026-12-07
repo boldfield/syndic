@@ -204,7 +204,7 @@ func (e *Engine) kick(name string) {
 			q := p.queue[i]
 			// A turn whose deadline has passed ends here; dropping its
 			// queue takes q out and reports it idle.
-			if e.open == q.t && e.turnExpired(q.t) {
+			if e.open == q.t && e.turnExpired(q.t) && e.open != q.t {
 				idx = -2
 				break
 			}
