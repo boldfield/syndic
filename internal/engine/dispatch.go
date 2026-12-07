@@ -40,6 +40,9 @@ type failure struct {
 	// class and serverWait are the adapter's, recorded on the dispatch row.
 	class      transport.FailureClass
 	serverWait transport.ServerWait
+	// cooldownRecorded: the Tx that entered the retry wait recorded the
+	// result's cooldown, so a later handling of the same result records none.
+	cooldownRecorded bool
 }
 
 // participantState is the state the participant reports once the attempt

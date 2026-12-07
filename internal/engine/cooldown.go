@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"io"
+	"math"
 	"time"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -40,24 +42,65 @@ func cooldownOf(res transport.CompleteResult, fail *failure) *failure {
 	return &failure{serverWait: res.ServerWait}
 }
 
-// cooldownDelay is the wait v10 section 2 computes for a result: the server's
-// wait, or the backoff of retry n, and the jitter either way. It is never
-// capped by max_server_wait. unbounded is set for a wait that cannot be held.
-// ok is false when the result states no wait and is not throttled. e.mu is
-// held.
-func (e *Engine) cooldownDelay(f *failure, n int) (delay time.Duration, unbounded, ok bool) {
+// maxCooldownYear is the last year a cooldown's not_before can be written in
+// the journal. A wait that ends later cannot be held, and records an
+// unbounded cooldown: it is never replaced by a shorter one.
+const maxCooldownYear = 9999
+
+// cooldownUntil is the not_before of the cooldown a result observed at now
+// requires: now plus the wait v10 section 2 computes for it, the server's
+// wait or the backoff of retry n, and the jitter either way. It is never
+// capped by max_server_wait, and a stated wait is kept exactly however long
+// it is. unbounded is set for a wait that cannot be held. ok is false when
+// the result states no wait and is not throttled. e.mu is held.
+func (e *Engine) cooldownUntil(now time.Time, f *failure, n int) (notBefore time.Time, unbounded, ok bool) {
+	var delay time.Duration
 	switch {
 	case f.serverWait.Kind == transport.ServerWaitUnbounded:
-		return 0, true, true
+		return time.Time{}, true, true
 	case f.serverWait.Kind == transport.ServerWaitDuration && f.serverWait.Millis >= 0:
-		delay = time.Duration(f.serverWait.Millis) * time.Millisecond
+		ms := f.serverWait.Millis
+		if ms > maxJitteredMillis {
+			// The wait and its jitter do not fit a time.Duration; they are
+			// added in milliseconds.
+			ms, ok = addJitterMillis(e.rand, ms)
+			if !ok {
+				return time.Time{}, true, true
+			}
+			notBefore = addMillis(now, ms)
+			if notBefore.Year() > maxCooldownYear {
+				return time.Time{}, true, true
+			}
+			return notBefore, false, true
+		}
+		delay = time.Duration(ms) * time.Millisecond
 	case f.class == transport.FailureClassThrottled:
 		_, _, base, maxDelay, _ := e.retryBounds()
 		delay = backoff(base, maxDelay, n)
 	default:
-		return 0, false, false
+		return time.Time{}, false, false
 	}
-	return delay + jitterOf(e.rand, delay).Truncate(time.Millisecond), false, true
+	return now.Add(delay + jitterOf(e.rand, delay).Truncate(time.Millisecond)), false, true
+}
+
+// maxJitteredMillis is the longest wait in milliseconds that, with its
+// jitter of up to a quarter, still fits a time.Duration.
+const maxJitteredMillis = int64(math.MaxInt64/time.Millisecond) / 5 * 4
+
+// addJitterMillis is ms with its jitter added, in milliseconds. ok is false
+// when the sum does not fit a signed 64-bit count.
+func addJitterMillis(r io.Reader, ms int64) (int64, bool) {
+	j := int64(float64(ms) * jitterFrac(r))
+	if j < 0 || ms > math.MaxInt64-j {
+		return 0, false
+	}
+	return ms + j, true
+}
+
+// addMillis is t plus ms milliseconds, for any non-negative ms, without the
+// bound of a time.Duration.
+func addMillis(t time.Time, ms int64) time.Time {
+	return time.Unix(t.Unix()+ms/1000, int64(t.Nanosecond())+ms%1000*int64(time.Millisecond)).In(t.Location())
 }
 
 // scopeOf is the endpoint name and model a result of the attempt is held
@@ -76,10 +119,11 @@ func (e *Engine) scopeOf(row *journal.AttemptRow) (endpoint, model string) {
 // recordCooldownIn records the cooldown a result requires, in the Tx that
 // records the result, and emits cooldown when one is recorded or extended. A
 // result that requires none, or whose endpoint is not in the roster, records
-// nothing. delay, when not nil, is the wait already computed for the result
-// (the retry's). e.mu is held.
-func (e *Engine) recordCooldownIn(tx *journal.Tx, emit hub.Emit, attemptID string, f *failure, delay *time.Duration) error {
-	if !f.statesCooldown() || e.roster == nil {
+// nothing, and so does one whose cooldown the Tx that entered its retry wait
+// already recorded. due, when not nil, is the end of the wait already
+// computed for the result (the retry's). e.mu is held.
+func (e *Engine) recordCooldownIn(tx *journal.Tx, emit hub.Emit, attemptID string, f *failure, due *time.Time) error {
+	if !f.statesCooldown() || f.cooldownRecorded || e.roster == nil {
 		return nil
 	}
 	row, err := tx.GetAttempt(attemptID)
@@ -90,13 +134,14 @@ func (e *Engine) recordCooldownIn(tx *journal.Tx, emit hub.Emit, attemptID strin
 	if row.RetryCount != nil {
 		n = *row.RetryCount + 1
 	}
+	now := e.clock.Now().UTC()
 	var unbounded bool
-	var d time.Duration
-	if delay != nil {
-		d = *delay
+	var notBefore time.Time
+	if due != nil {
+		notBefore = *due
 	} else {
 		var ok bool
-		if d, unbounded, ok = e.cooldownDelay(f, n); !ok {
+		if notBefore, unbounded, ok = e.cooldownUntil(now, f, n); !ok {
 			return nil
 		}
 	}
@@ -105,12 +150,11 @@ func (e *Engine) recordCooldownIn(tx *journal.Tx, emit hub.Emit, attemptID strin
 	if !found {
 		return nil
 	}
-	now := e.clock.Now().UTC()
 	c := journal.Cooldown{
 		ScopeKey:   config.ScopeKey(ep),
 		Identity:   config.DerivedIdentity(ep),
 		Model:      journal.WholeScopeModel,
-		NotBefore:  now.Add(d),
+		NotBefore:  notBefore,
 		Unbounded:  unbounded,
 		Cause:      string(f.class),
 		ObservedAt: now,

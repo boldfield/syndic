@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -399,10 +400,16 @@ func TestCooldownSurvivesCancelDuringTheWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitWaits(t, h, 1)
+	// The clock moves before the cancel, so a cooldown recorded again at the
+	// cancel would end later.
+	h.Clock.Advance(2 * time.Second)
 	if err := h.Engine.Cancel(reply.TurnID); err != nil {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateCancelled, "cancelled")
+	if ev := cooldownEvents(h); len(ev) != 1 {
+		t.Fatalf("cooldown events = %+v, want one", ev)
+	}
 	rows := storedCooldowns(t, h)
 	if len(rows) != 1 || !rows[0].NotBefore.Equal(start.Add(5*time.Second)) {
 		t.Fatalf("cooldowns = %+v, want one until %v", rows, start.Add(5*time.Second))
@@ -454,5 +461,87 @@ func TestCooldownFromRefereeResultWithWait(t *testing.T) {
 	}
 	if _, ok, err := run.h.Engine.CoolingUntil("local", "llama2"); err != nil || ok {
 		t.Fatalf("the caller's model is cooling: %v %v", ok, err)
+	}
+}
+
+// A waiting attempt the checks before its retry end, after the clock has
+// moved, records its cooldown once: when its result was observed. The stale
+// result its end hands back records none again.
+func TestCooldownNotRecordedAgainWhenPresendEndsTheWait(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		act  func(h *enginetest.Harness, id string)
+		end  func(t *testing.T, h *enginetest.Harness, turnID string, a *journal.AttemptRow)
+	}{
+		{"attempt cancelled", func(h *enginetest.Harness, id string) { h.Engine.MarkCancelled(id) }, wantEndedTurnOpen},
+		{"attempt deadline", func(h *enginetest.Harness, _ string) { h.Clock.Jump(301 * time.Second) },
+			func(t *testing.T, h *enginetest.Harness, turnID string, a *journal.AttemptRow) {
+				wantEnd(t, h, turnID, engine.StateIncomplete, "deadline:attempt:"+a.ID)
+			}},
+		{"turn deadline", func(h *enginetest.Harness, _ string) { h.Clock.Jump(1000 * time.Second) },
+			func(t *testing.T, h *enginetest.Harness, turnID string, _ *journal.AttemptRow) {
+				wantEnd(t, h, turnID, engine.StateIncomplete, "deadline:turn")
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The checks run once the clock has reached the end of the wait,
+			// which is the not_before the result recorded.
+			var due time.Time
+			h, turnID, a := presendRun(t, func(h *enginetest.Harness, _, id string) {
+				due = h.Clock.Now().UTC()
+				tc.act(h, id)
+			})
+			tc.end(t, h, turnID, a)
+			waitFor(t, "slot given back", func() bool { return h.Engine.Inflight("author") == 0 })
+			ev := cooldownEvents(h)
+			if len(ev) != 1 || ev[0].NotBefore == nil {
+				t.Fatalf("cooldown events = %+v, want one", ev)
+			}
+			got, err := time.Parse(time.RFC3339Nano, *ev[0].NotBefore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Equal(due) {
+				t.Fatalf("not_before = %v, want %v", got, due)
+			}
+		})
+	}
+}
+
+// A stated wait too long for a time.Duration is kept exactly; one whose end
+// cannot be written is unbounded.
+func TestCooldownLongerThanADuration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ms        int64
+		unbounded bool
+	}{
+		{"317 years", 10_000_000_000_000, false},
+		{"the largest wait", math.MaxInt64, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {okAfter(tc.ms)}}, enginetest.WithRand(constReader(0)))
+			start := h.Clock.Now().UTC()
+			reply, err := h.Engine.Submit(soloReq("s1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+			rows := storedCooldowns(t, h)
+			if len(rows) != 1 {
+				t.Fatalf("cooldowns = %+v, want one", rows)
+			}
+			c := rows[0]
+			if tc.unbounded {
+				if !c.Unbounded || c.Cause != "unrepresentable_wait" {
+					t.Fatalf("cooldown = %+v, want unbounded", c)
+				}
+				return
+			}
+			want := time.UnixMilli(start.UnixMilli() + tc.ms).UTC()
+			if c.Unbounded || !c.NotBefore.Equal(want) {
+				t.Fatalf("cooldown = %+v, want not_before %v", c, want)
+			}
+		})
 	}
 }
