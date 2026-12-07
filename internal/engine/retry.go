@@ -5,7 +5,6 @@ import (
 	"io"
 	"time"
 
-	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
@@ -121,7 +120,7 @@ func (e *Engine) planRetry(t *openTurn, req transport.CompleteRequest, f *failur
 // enterWait records the retried result and moves the attempt to waiting in
 // one Tx, then gives back the pool slot. It reports false, with nothing
 // changed, when the Tx failed. e.mu is held.
-func (e *Engine) enterWait(t *openTurn, participant string, req transport.CompleteRequest, f *failure, p retryPlan) bool {
+func (e *Engine) enterWait(t *openTurn, participant string, req transport.CompleteRequest, usage *transport.Usage, f *failure, p retryPlan) bool {
 	id := req.Envelope.AttemptID
 	if f.class == transport.FailureClassNone {
 		// A classless unreachable result is retried as the unreachable class.
@@ -129,8 +128,14 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 		g.class = transport.FailureClassUnreachable
 		f = &g
 	}
+	exceeded := false
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		exceeded = false
 		if err := recordSendResult(tx, id, f); err != nil {
+			return err
+		}
+		var err error
+		if exceeded, err = e.settle(tx, emit, t.id, id, usage, true, f); err != nil {
 			return err
 		}
 		if err := tx.MarkAttemptWaiting(id, p.due); err != nil {
@@ -150,6 +155,9 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 	})
 	if err != nil {
 		return false
+	}
+	if exceeded {
+		e.markExceeded(participant)
 	}
 	e.releaseLocked(participant)
 	return true
@@ -313,33 +321,23 @@ func (e *Engine) checkPoolAdmits(c *presend, _ *journal.Tx, _ hub.Emit) (bool, e
 	return true, nil
 }
 
-// checkReservation: the send's reservation is granted. The attempt's earlier
-// reservation of the same size is still held and is replaced by the retry's,
-// so what can newly refuse is the participant's context bound and a turn
-// whose budget is already exhausted. Otherwise v4's budget path ends the
-// turn. A reservation of the send's own, made in this Tx and settled with its
-// result (v10 section 2, "Reservations"), is I-15's.
+// checkReservation: the send's reservation is granted. The retry reserves the
+// request's estimate plus MaxOutputTokens by itself; the earlier send's
+// reservation was settled in the Tx that recorded its result (v10 section 2,
+// "Reservations"). Otherwise v4's budget path ends the turn, never an
+// excusal.
 func (e *Engine) checkReservation(c *presend, tx *journal.Tx, emit hub.Emit) (bool, error) {
 	pb, missing := e.budgetFor(c.t.eff, c.participant)
 	if missing != "" {
 		return false, nil
 	}
-	var refusal *budgetRefusal
-	if adm := pb.admission(c.req.Messages, c.req.Tools); !budget.Fits(adm, c.req.MaxOutputTokens, pb.usable()) {
-		refusal = &budgetRefusal{kind: budgetContext, participant: c.participant, admission: satAdd(adm, c.req.MaxOutputTokens), limit: pb.usable()}
-	} else {
-		turn, err := tx.GetTurn(c.t.id)
-		if err != nil {
-			return false, err
-		}
-		rec, ok, err := readBudget(turn)
-		if err != nil {
-			return false, err
-		}
-		if !ok || !rec.Exhausted {
-			return false, nil
-		}
-		refusal = &budgetRefusal{kind: budgetTurn, estimated: rec.Charged, limit: rec.Limit}
+	_, err := reserveWith(tx, c.t, pb, c.req.Messages, c.req.Tools, c.req.MaxOutputTokens)
+	if err == nil {
+		return false, nil
+	}
+	refusal, ok := asRefusal(err)
+	if !ok {
+		return false, err
 	}
 	return true, e.endCheck(c, tx, emit, refusal.reason(), func() error {
 		return emit(c.t.id, wire.EventKindBudget, refusal.event(c.t.id))
@@ -381,8 +379,19 @@ func (e *Engine) sendRetry(t *openTurn, participant string, req transport.Comple
 		if err := tx.MarkAttemptInFlight(id); err != nil {
 			return err
 		}
-		_, err := tx.RecordRetryDispatch(id)
-		return err
+		index, err := tx.RecordRetryDispatch(id)
+		if err != nil {
+			return err
+		}
+		row, err := tx.GetAttempt(id)
+		if err != nil || row == nil {
+			return err
+		}
+		reserved := satAdd(req.MaxOutputTokens, 0)
+		if row.EstimatedPromptTokens != nil {
+			reserved = satAdd(reserved, *row.EstimatedPromptTokens)
+		}
+		return tx.SetSendReservation(id, index, int64(reserved))
 	})
 	if err != nil {
 		return sendEnded

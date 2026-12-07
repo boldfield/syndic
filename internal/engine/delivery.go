@@ -294,7 +294,7 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 			}
 			return emitCompleted(emit, t.id, d.attemptID, res, nil)
 		}
-		if exceeded, err = e.settle(tx, emit, t.id, d.attemptID, res.Usage, true); err != nil {
+		if exceeded, err = e.settle(tx, emit, t.id, d.attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
 		if err := recordCompletion(tx, emit, t.id, d.participant, d.attemptID, res, nil, fail, e.lastInflight(d.participant)); err != nil {
@@ -346,7 +346,7 @@ func (e *Engine) onDeliveryDeadline(t *openTurn, d reviewerDispatch) {
 			// was quarantined by AcceptResult; nothing more to record.
 			return err
 		}
-		if exceeded, err = e.settle(tx, emit, t.id, d.attemptID, nil, true); err != nil {
+		if exceeded, err = e.settle(tx, emit, t.id, d.attemptID, nil, true, fail); err != nil {
 			return err
 		}
 		if err := recordCompletion(tx, emit, t.id, d.participant, d.attemptID, res, nil, fail, false); err != nil {

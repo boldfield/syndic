@@ -506,7 +506,7 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 			prompt, completion := int64(res.Usage.Prompt), int64(res.Usage.Completion)
 			usage = &wire.ReportedUsage{PromptTokens: &prompt, CompletionTokens: &completion}
 		}
-		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true); err != nil {
+		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
 		if gate != nil {
