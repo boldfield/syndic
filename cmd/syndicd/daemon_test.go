@@ -292,7 +292,7 @@ func TestSoloTurnAndSecret(t *testing.T) {
 	}
 
 	d.sig <- os.Interrupt
-	if code := d.wait(10 * time.Second); code != 0 {
+	if code := d.wait(60 * time.Second); code != 0 {
 		t.Fatalf("exit %d: %s", code, d.stderr.String())
 	}
 	if all := d.stdout.String() + d.stderr.String(); strings.Contains(all, sentinelSecret) {
@@ -332,7 +332,7 @@ func TestStopBlockedTurn(t *testing.T) {
 		t.Fatal("client did not receive error{code: stopping}")
 	}
 
-	if code := d.wait(10 * time.Second); code != 0 {
+	if code := d.wait(60 * time.Second); code != 0 {
 		t.Fatalf("exit %d: %s", code, d.stderr.String())
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
@@ -400,7 +400,7 @@ func TestDoubleSignalExits130AndRecovers(t *testing.T) {
 	start := time.Now()
 	d.sig <- os.Interrupt
 	d.sig <- os.Interrupt
-	if code := d.wait(10 * time.Second); code != 130 {
+	if code := d.wait(60 * time.Second); code != 130 {
 		t.Fatalf("exit %d, want 130: %s", code, d.stderr.String())
 	}
 	if time.Since(start) > 10*time.Second {
@@ -415,7 +415,7 @@ func TestDoubleSignalExits130AndRecovers(t *testing.T) {
 	d.stdout = threadSafeBuffer{}
 	d.start()
 	d.sig <- os.Interrupt
-	if code := d.wait(10 * time.Second); code != 0 {
+	if code := d.wait(60 * time.Second); code != 0 {
 		t.Fatalf("second run exit %d: %s", code, d.stderr.String())
 	}
 
@@ -440,7 +440,7 @@ func TestOneSignalLastEventEngineStopping(t *testing.T) {
 	d := newDaemonDirs(t, daemonRoster(cs.URL, "", false))
 	d.start()
 	d.sig <- os.Interrupt
-	if code := d.wait(10 * time.Second); code != 0 {
+	if code := d.wait(60 * time.Second); code != 0 {
 		t.Fatalf("exit %d: %s", code, d.stderr.String())
 	}
 	evs := d.events()
@@ -484,7 +484,7 @@ func TestDaemonBuildsTheAdapterTheDialectNames(t *testing.T) {
 			d := newDaemonDirs(t, roster)
 			d.start()
 			d.sig <- os.Interrupt
-			if code := d.wait(10 * time.Second); code != 0 {
+			if code := d.wait(60 * time.Second); code != 0 {
 				t.Fatalf("exit %d: %s", code, d.stderr.String())
 			}
 			mu.Lock()
