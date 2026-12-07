@@ -332,3 +332,14 @@ func (e *Engine) SettleLateForTest(turnID, attemptID string, usage *transport.Us
 		return err
 	})
 }
+
+// CoolingUntil is coolingUntil in a Tx of its own.
+func (e *Engine) CoolingUntil(endpoint, model string) (c journal.Cooldown, ok bool, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	err = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		c, ok, err = e.coolingUntil(tx, endpoint, model)
+		return err
+	})
+	return
+}

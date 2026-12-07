@@ -354,7 +354,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 		if err := recordCompletion(tx, emit, t.id, id, attemptID, res, gate, fail, e.lastInflight(id)); err != nil {
 			return err
 		}
-		if held, err = e.failedIn(tx, emit, id, attemptID, fail); err != nil {
+		if held, err = e.failedIn(tx, emit, id, attemptID, res, fail); err != nil {
 			return err
 		}
 		if isStep {
@@ -659,7 +659,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		if err := recordCompletion(tx, emit, t.id, id, attemptID, res, gate, fail, e.lastInflight(id)); err != nil {
 			return err
 		}
-		if held, err = e.failedIn(tx, emit, id, attemptID, fail); err != nil {
+		if held, err = e.failedIn(tx, emit, id, attemptID, res, fail); err != nil {
 			return err
 		}
 		if isStep {

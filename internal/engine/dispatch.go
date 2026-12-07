@@ -255,12 +255,16 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 }
 
 // failedIn opens the capacity hold a failure needs, in the Tx that records
-// the attempt's output. It returns nil when none is needed.
-func (e *Engine) failedIn(tx *journal.Tx, emit hub.Emit, participant, attemptID string, f *failure) (*hold, error) {
+// the attempt's output, and records the cooldown the result requires. It
+// returns nil when no hold is needed.
+func (e *Engine) failedIn(tx *journal.Tx, emit hub.Emit, participant, attemptID string, res transport.CompleteResult, f *failure) (*hold, error) {
 	if f != nil && f.class != transport.FailureClassNone {
 		if err := recordSendResult(tx, attemptID, f); err != nil {
 			return nil, err
 		}
+	}
+	if err := e.recordCooldownIn(tx, emit, attemptID, cooldownOf(res, f), nil); err != nil {
+		return nil, err
 	}
 	if f == nil || !f.hold {
 		return nil, nil

@@ -40,15 +40,22 @@ func (c Cooldown) expired(now time.Time) bool {
 // RecordCooldown stores c. It replaces the row with the same scope key,
 // identity and model only if c is later; an empty Model is the whole scope.
 func (tx *Tx) RecordCooldown(c Cooldown) error {
+	_, err := tx.RecordCooldownReport(c)
+	return err
+}
+
+// RecordCooldownReport is RecordCooldown and reports whether a row was
+// written, that is, whether c was recorded or extended an existing row.
+func (tx *Tx) RecordCooldownReport(c Cooldown) (bool, error) {
 	if c.Model == "" {
 		c.Model = WholeScopeModel
 	}
 	existing, ok, err := tx.getCooldown(c.ScopeKey, c.Identity, c.Model)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if ok && !c.later(existing) {
-		return nil
+		return false, nil
 	}
 	_, err = tx.tx.Exec(`INSERT INTO cooldowns (scope_key, identity, model, not_before, unbounded, cause, observed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -58,9 +65,9 @@ func (tx *Tx) RecordCooldown(c Cooldown) error {
 		c.ScopeKey, c.Identity, c.Model, c.NotBefore.UTC().Format(cooldownTimeFormat), c.Unbounded, c.Cause,
 		c.ObservedAt.UTC().Format(cooldownTimeFormat))
 	if err != nil {
-		return fmt.Errorf("record cooldown: %w", err)
+		return false, fmt.Errorf("record cooldown: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 func (tx *Tx) getCooldown(scopeKey, identity, model string) (Cooldown, bool, error) {
