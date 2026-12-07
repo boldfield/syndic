@@ -1187,6 +1187,14 @@ const (
 	ErrorCodeWorkspaceMissing    = "workspace_missing"
 	ErrorCodeNotAppliable        = "not_appliable"
 	ErrorCodeAttachment          = "attachment"
+	ErrorCodeInvalidName         = "invalid_name"
+)
+
+// The reasons of an invalid_name error (v21 section 2, "The text").
+const (
+	NameReasonMalformed        = "malformed"
+	NameReasonControlCharacter = "control_character"
+	NameReasonTooLong          = "too_long"
 )
 
 // String constants for event kinds
