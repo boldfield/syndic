@@ -348,7 +348,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 			}
 			return emitCompleted(emit, t.id, attemptID, res, nil)
 		}
-		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true); err != nil {
+		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
 		if err := recordCompletion(tx, emit, t.id, id, attemptID, res, gate, fail, e.lastInflight(id)); err != nil {
@@ -653,7 +653,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 			}
 			return emitCompleted(emit, t.id, attemptID, res, nil)
 		}
-		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true); err != nil {
+		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
 		if err := recordCompletion(tx, emit, t.id, id, attemptID, res, gate, fail, e.lastInflight(id)); err != nil {

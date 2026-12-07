@@ -323,3 +323,12 @@ func (e *Engine) Inflight(participant string) int {
 	defer e.mu.Unlock()
 	return e.inflight[participant]
 }
+
+// SettleLateForTest settles a late result carrying usage for an attempt's
+// current send, as a quarantined result is, in one Tx.
+func (e *Engine) SettleLateForTest(turnID, attemptID string, usage *transport.Usage) error {
+	return e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		_, err := e.settle(tx, emit, turnID, attemptID, usage, false, nil)
+		return err
+	})
+}

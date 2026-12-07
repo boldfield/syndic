@@ -77,10 +77,17 @@ func (tx *Tx) BeginAttemptWith(p AttemptParams) (string, error) {
 		return "", fmt.Errorf("insert attempt: %w", err)
 	}
 
+	// The reservation is written only once it is known: here when the caller
+	// has already reserved, otherwise by SetAttemptEstimate after the grant. A
+	// send the budget refuses keeps a null reservation.
+	var reserved any
+	if p.EstimatedPromptTokens > 0 {
+		reserved = int64(p.EstimatedPromptTokens) + int64(p.MaxOutputTokens)
+	}
 	if _, err := tx.tx.Exec(`
-		INSERT INTO attempt_dispatches (attempt_id, dispatch_index, dispatched_at)
-		VALUES (?, 0, ?)
-	`, attemptID, dispatchedAt); err != nil {
+		INSERT INTO attempt_dispatches (attempt_id, dispatch_index, dispatched_at, reserved_tokens)
+		VALUES (?, 0, ?, ?)
+	`, attemptID, dispatchedAt, reserved); err != nil {
 		return "", fmt.Errorf("insert attempt dispatch: %w", err)
 	}
 
@@ -410,6 +417,14 @@ func (tx *Tx) SetAttemptEstimate(attemptID string, estimatedPromptTokens int) er
 	`, estimatedPromptTokens, attemptID); err != nil {
 		return fmt.Errorf("update estimated prompt tokens: %w", err)
 	}
+	// The first send's reservation is the estimate plus the output bound.
+	if _, err := tx.tx.Exec(`
+		UPDATE attempt_dispatches
+		SET reserved_tokens = ? + (SELECT COALESCE(max_output_tokens, 0) FROM attempts WHERE id = ?)
+		WHERE attempt_id = ? AND dispatch_index = 0
+	`, estimatedPromptTokens, attemptID, attemptID); err != nil {
+		return fmt.Errorf("update first send reservation: %w", err)
+	}
 	return nil
 }
 
@@ -655,6 +670,18 @@ func (tx *Tx) RecordSendReservation(attemptID string, dispatchIndex int, reserve
 		return fmt.Errorf("record send reservation: %w", err)
 	}
 	return requireOneRow(res, "record send reservation")
+}
+
+// SetSendReservation records the tokens a send reserved on its dispatch row,
+// for a send whose row was written by RecordRetryDispatch.
+func (tx *Tx) SetSendReservation(attemptID string, dispatchIndex int, reservedTokens int64) error {
+	res, err := tx.tx.Exec(`
+		UPDATE attempt_dispatches SET reserved_tokens = ? WHERE attempt_id = ? AND dispatch_index = ?
+	`, reservedTokens, attemptID, dispatchIndex)
+	if err != nil {
+		return fmt.Errorf("set send reservation: %w", err)
+	}
+	return requireOneRow(res, "set send reservation")
 }
 
 // RecordSendResult records a send's failure class and server-stated wait on

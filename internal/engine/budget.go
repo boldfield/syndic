@@ -589,11 +589,47 @@ func reserveWith(tx *journal.Tx, t *openTurn, pb partBudget, msgs []transport.Me
 	return est, writeBudget(tx, t.id, rec)
 }
 
-// settle reconciles an attempt's reservation with what its completion
-// reported, in the Tx that records the completion. It reports whether the
-// attempt's prompt exceeded its estimate, for the caller to mark once the Tx
-// has committed.
-func (e *Engine) settle(tx *journal.Tx, emit hub.Emit, turnID, attemptID string, usage *transport.Usage, accepted bool) (exceeded bool, err error) {
+// sendCharge is what a send is charged for its result (v10 section 2,
+// "Reservations"). accepted is false for a quarantined result, which is never
+// refunded. A result that is not a failure, and a failure that carries no
+// class, keep v4's reading: the reported usage, or the reservation when none
+// was reported.
+func sendCharge(f *failure, usage *transport.Usage, reservation int, accepted bool) int {
+	reported := 0
+	if usage != nil {
+		reported = satAdd(usage.Prompt, usage.Completion)
+	}
+	atLeast := max(reservation, reported)
+	if !accepted {
+		return atLeast
+	}
+	if f != nil {
+		switch f.class {
+		case transport.FailureClassServerFault, transport.FailureClassBadResponse, transport.FailureClassUncertain:
+			return atLeast
+		case transport.FailureClassLocal, transport.FailureClassUnreachable, transport.FailureClassThrottled,
+			transport.FailureClassQuota, transport.FailureClassRejectedConfig, transport.FailureClassRejectedRequest:
+			return reported
+		case transport.FailureClassNone:
+			if f.hold {
+				return atLeast
+			}
+		}
+	}
+	if usage == nil {
+		return reservation
+	}
+	return reported
+}
+
+// settle settles the attempt's latest send in the Tx that records its result:
+// the send's dispatch row gets its charge and usage, and the turn's running
+// total moves from the send's reservation to the charge. A send already
+// settled is only raised, to max(charge, reported), and never lowered, so a
+// late result applied twice changes nothing. Budget exhaustion is handled in
+// the same Tx. It reports whether the attempt's prompt exceeded its estimate,
+// for the caller to mark once the Tx has committed.
+func (e *Engine) settle(tx *journal.Tx, emit hub.Emit, turnID, attemptID string, usage *transport.Usage, accepted bool, f *failure) (exceeded bool, err error) {
 	attempt, err := tx.GetAttempt(attemptID)
 	if err != nil {
 		return false, err
@@ -602,8 +638,8 @@ func (e *Engine) settle(tx *journal.Tx, emit hub.Emit, turnID, attemptID string,
 	if err != nil {
 		return false, err
 	}
-	rec, ok, err := readBudget(turn)
-	if err != nil || !ok {
+	rec, hasBudget, err := readBudget(turn)
+	if err != nil {
 		return false, err
 	}
 
@@ -615,16 +651,35 @@ func (e *Engine) settle(tx *journal.Tx, emit hub.Emit, turnID, attemptID string,
 	if attempt.MaxOutputTokens != nil {
 		reservation = satAdd(reservation, *attempt.MaxOutputTokens)
 	}
+	index := 0
+	if attempt.RetryCount != nil {
+		index = *attempt.RetryCount
+	}
+	d, found, err := tx.GetDispatch(attemptID, index)
+	if err != nil {
+		return false, err
+	}
+	if found && d.ReservedTokens != nil {
+		reservation = int(*d.ReservedTokens)
+	}
 
-	charge := reservation
-	if usage != nil {
-		reported := satAdd(usage.Prompt, usage.Completion)
-		switch {
-		case accepted:
-			charge = reported
-		case reported > reservation:
-			charge = reported
+	// before is what the turn's total holds for this send: its reservation
+	// until it is settled, then its charge. A late result for a settled send
+	// only raises it, to max(charge, reported); one that does not changes
+	// nothing.
+	before := reservation
+	settled := found && d.Settlement != nil
+	charge := sendCharge(f, usage, reservation, accepted)
+	if settled {
+		before = int(*d.Settlement)
+		if usage == nil || satAdd(usage.Prompt, usage.Completion) <= before {
+			return false, nil
 		}
+		charge = satAdd(usage.Prompt, usage.Completion)
+	}
+	var up, uc *int64
+	if usage != nil {
+		up, uc = i64Ptr(usage.Prompt), i64Ptr(usage.Completion)
 		if usage.Prompt > est {
 			exceeded = true
 			if err := emit(turnID, wire.EventKindBudgetEstimateExceeded, wire.EvBudgetEstimateExceeded{
@@ -637,12 +692,21 @@ func (e *Engine) settle(tx *journal.Tx, emit hub.Emit, turnID, attemptID string,
 			}
 		}
 	}
-
-	rec.Reserved -= reservation
-	if rec.Reserved < 0 {
-		rec.Reserved = 0
+	if found {
+		if _, err := tx.SettleDispatch(attemptID, index, int64(charge), up, uc); err != nil {
+			return false, err
+		}
 	}
-	rec.Charged = satAdd(rec.Charged-reservation, charge)
+	if !hasBudget {
+		return exceeded, nil
+	}
+	if !settled {
+		rec.Reserved -= reservation
+		if rec.Reserved < 0 {
+			rec.Reserved = 0
+		}
+	}
+	rec.Charged = max(satAdd(rec.Charged-before, charge), 0)
 	if !rec.Exhausted && rec.Charged > rec.Limit {
 		rec.Exhausted = true
 		if err := emit(turnID, wire.EventKindBudgetExhausted, wire.EvBudgetExhausted{
@@ -694,7 +758,7 @@ func (e *Engine) settleQuarantined(tx *journal.Tx, emit hub.Emit, turnID, attemp
 			return false, err
 		}
 	}
-	exceeded, err := e.settle(tx, emit, turnID, attemptID, res.Usage, false)
+	exceeded, err := e.settle(tx, emit, turnID, attemptID, res.Usage, false, fail)
 	if err != nil {
 		return false, err
 	}

@@ -173,7 +173,7 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 	var retries, afterFault int
 	for f != nil {
 		e.returned(req.Envelope.AttemptID)
-		if !e.retry(t, participant, req, f, retries, afterFault) {
+		if !e.retry(t, participant, req, res.Usage, f, retries, afterFault) {
 			return res, f
 		}
 		retries++
@@ -190,7 +190,7 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 // failure is retried and a retry is allowed. It reports whether the attempt
 // was sent again; the caller's slot is held on return either way, and on false the
 // failure stands.
-func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRequest, f *failure, retries, afterFault int) bool {
+func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRequest, usage *transport.Usage, f *failure, retries, afterFault int) bool {
 	id := req.Envelope.AttemptID
 	e.mu.Lock()
 	p, ok := e.planRetry(t, req, f, retries, afterFault)
@@ -205,7 +205,7 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			t.waking = map[string]chan struct{}{}
 		}
 		t.waking[id] = wake
-		if ok = e.enterWait(t, participant, req, f, p); !ok {
+		if ok = e.enterWait(t, participant, req, usage, f, p); !ok {
 			stop()
 			delete(t.waking, id)
 		}
