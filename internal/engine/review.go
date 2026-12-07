@@ -103,7 +103,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 			exceeded, err = e.settleQuarantined(tx, emit, t.id, attemptID, res, fail)
 			return err
 		}
-		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true); err != nil {
+		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
 		if err := recordCompletion(tx, emit, t.id, t.author, attemptID, res, gate, fail, e.lastInflight(t.author)); err != nil {
@@ -850,7 +850,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 			// The slot's release reports the participant idle.
 			return emitCompleted(emit, t.id, d.attemptID, res, nil)
 		}
-		if exceeded, err = e.settle(tx, emit, t.id, d.attemptID, res.Usage, true); err != nil {
+		if exceeded, err = e.settle(tx, emit, t.id, d.attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
 		if err := recordCompletion(tx, emit, t.id, d.participant, d.attemptID, res, gate, fail, e.lastInflight(d.participant)); err != nil {

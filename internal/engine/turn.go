@@ -439,7 +439,7 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 			promptTokens, completionTokens := int64(res.Usage.Prompt), int64(res.Usage.Completion)
 			usage = &wire.ReportedUsage{PromptTokens: &promptTokens, CompletionTokens: &completionTokens}
 		}
-		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true); err != nil {
+		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
 		if gate != nil {
