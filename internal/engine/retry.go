@@ -67,12 +67,17 @@ func backoff(base, maxDelay time.Duration, n int) time.Duration {
 // jitterOf is a random addition in [0, 25%] of d, from the engine's random
 // source. A source that fails adds nothing.
 func jitterOf(r io.Reader, d time.Duration) time.Duration {
+	return time.Duration(float64(d) * jitterFrac(r))
+}
+
+// jitterFrac is the fraction of a delay jitter adds, in [0, 0.25], from the
+// random source. A source that fails gives zero.
+func jitterFrac(r io.Reader) float64 {
 	var b [8]byte
 	if _, err := io.ReadFull(r, b[:]); err != nil {
 		return 0
 	}
-	frac := float64(binary.BigEndian.Uint64(b[:])>>11) / float64(uint64(1)<<53)
-	return time.Duration(float64(d) * 0.25 * frac)
+	return 0.25 * float64(binary.BigEndian.Uint64(b[:])>>11) / float64(uint64(1)<<53)
 }
 
 // planRetry decides whether the failed send is retried, after retries sends
@@ -122,6 +127,7 @@ func (e *Engine) planRetry(t *openTurn, req transport.CompleteRequest, f *failur
 // changed, when the Tx failed. e.mu is held.
 func (e *Engine) enterWait(t *openTurn, participant string, req transport.CompleteRequest, usage *transport.Usage, f *failure, p retryPlan) bool {
 	id := req.Envelope.AttemptID
+	orig := f
 	if f.class == transport.FailureClassNone {
 		// A classless unreachable result is retried as the unreachable class.
 		g := *f
@@ -132,6 +138,9 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		exceeded = false
 		if err := recordSendResult(tx, id, f); err != nil {
+			return err
+		}
+		if err := e.recordCooldownIn(tx, emit, id, f, &p.due); err != nil {
 			return err
 		}
 		var err error
@@ -156,6 +165,7 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 	if err != nil {
 		return false
 	}
+	orig.cooldownRecorded = true
 	if exceeded {
 		e.markExceeded(participant)
 	}

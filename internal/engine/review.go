@@ -109,7 +109,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if err := recordCompletion(tx, emit, t.id, t.author, attemptID, res, gate, fail, e.lastInflight(t.author)); err != nil {
 			return err
 		}
-		if held, err = e.failedIn(tx, emit, t.author, attemptID, fail); err != nil {
+		if held, err = e.failedIn(tx, emit, t.author, attemptID, res, fail); err != nil {
 			return err
 		}
 		if isToolStep {
@@ -859,7 +859,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		if err := tx.SetAttemptText(d.attemptID, res.Text); err != nil {
 			return err
 		}
-		if held, err = e.failedIn(tx, emit, d.participant, d.attemptID, fail); err != nil {
+		if held, err = e.failedIn(tx, emit, d.participant, d.attemptID, res, fail); err != nil {
 			return err
 		}
 		if isToolStep {
