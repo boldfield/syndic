@@ -26,10 +26,22 @@ func NewStore(db *DB) *Store {
 	return &Store{db: db, nextSeq: maxSeq}
 }
 
+// idReader is where generateID draws its bytes; tests replace it to make
+// identifiers repeatable.
+var idReader io.Reader = rand.Reader
+
+// SetIDReaderForTest makes the identifiers this package generates come from r
+// and returns a function that restores the default. Only tests call it.
+func SetIDReaderForTest(r io.Reader) (restore func()) {
+	prev := idReader
+	idReader = r
+	return func() { idReader = prev }
+}
+
 func generateID() (string, error) {
 	const idLen = 16
 	b := make([]byte, idLen)
-	if _, err := io.ReadFull(rand.Reader, b); err != nil {
+	if _, err := io.ReadFull(idReader, b); err != nil {
 		return "", fmt.Errorf("generate random bytes: %w", err)
 	}
 	return hex.EncodeToString(b), nil
