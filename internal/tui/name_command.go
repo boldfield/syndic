@@ -125,6 +125,8 @@ func (a *App) onNameReply(msg nameReplyMsg) (tea.Model, tea.Cmd) {
 		switch client.OutcomeOf(msg.err) {
 		case client.OutcomeReply:
 			a.say("/name: " + who + ": " + formatRefusal(msg.err))
+		case client.OutcomeNeverSent:
+			a.say("/name: " + who + ": the request was not sent; nothing was changed")
 		default:
 			if msg.action != nameShow {
 				a.say("/name: " + who + ": not known whether the name was changed")

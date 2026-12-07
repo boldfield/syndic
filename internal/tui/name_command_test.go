@@ -42,9 +42,11 @@ func openedConversation(t *testing.T, r *convRig, input string) string {
 
 func TestNameCommandRecognition(t *testing.T) {
 	a := nameApp(t)
-	for _, line := range []string{"/name\nx", "/name\tx", "/namex", "/name\n"} {
+	for _, line := range []string{"/name\nx", "/namex", "/name\n"} {
 		a.refusal = ""
-		if cmd := dispatch(a, line); cmd != nil || !strings.HasPrefix(a.refusal, "unknown command: ") {
+		a.input.SetValue(line)
+		_, cmd := a.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if cmd != nil || !strings.HasPrefix(a.refusal, "unknown command: ") {
 			t.Fatalf("%q: cmd %v, refusal %q, want an unknown command", line, cmd, a.refusal)
 		}
 	}
@@ -137,9 +139,7 @@ func TestNameCommandWithoutTheFeature(t *testing.T) {
 	d.until("the switch", func(string) bool { return d.app.conversationID == reply.ConversationID })
 	for _, line := range []string{"/name x", "/name", "/name --clear"} {
 		d.app.refusal, d.app.panel = "", nil
-		if cmd := dispatch(d.app, line); cmd != nil {
-			t.Fatalf("%q built a request", line)
-		}
+		d.typeLine(line)
 		if got := nameNotice(d.app); !strings.Contains(got, "engine does not support") {
 			t.Fatalf("%q said %q", line, got)
 		}
@@ -231,9 +231,125 @@ func TestNameCommandLineBreakIsRefusedByTheEngine(t *testing.T) {
 	r := startConvRig(t, 1)
 	id := openedConversation(t, r, "hello")
 	enterName(r, "/name abc\n")
-	r.until("the engine's refusal", func(string) bool { return strings.Contains(nameNotice(r.app), "conversation "+id[:8]+": ") })
+	r.until("the engine's refusal", func(string) bool {
+		return strings.Contains(nameNotice(r.app), "conversation "+id[:8]+": ") && strings.Contains(nameNotice(r.app), "invalid_name")
+	})
 	if got := storedName(t, r, id); got != "<none>" {
 		t.Fatalf("a name was stored: %q", got)
+	}
+}
+
+// pasteAndEnter pastes text as a bracketed paste and presses Enter.
+func pasteAndEnter(r *convRig, text string) {
+	r.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text), Paste: true})
+	r.send(tea.KeyMsg{Type: tea.KeyEnter})
+}
+
+func TestNamePastedLineBreakIsRefusedByTheEngine(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	pasteAndEnter(r, "/name abc\n")
+	r.until("the engine's refusal", func(string) bool {
+		return strings.Contains(nameNotice(r.app), "conversation "+id[:8]+": ") && strings.Contains(nameNotice(r.app), "invalid_name")
+	})
+	if got := storedName(t, r, id); got != "<none>" {
+		t.Fatalf("a name was stored: %q", got)
+	}
+}
+
+// A tab in a pasted line is put in the input as spaces; all of them are the
+// name.
+func TestNamePastedTabIsStoredAsTheSpacesTheInputPut(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	pasteAndEnter(r, "/name a\tb")
+	var want string
+	r.until("the name stored", func(string) bool {
+		want = storedName(t, r, id)
+		return want != "<none>"
+	})
+	if !strings.HasPrefix(want, "a ") || !strings.HasSuffix(want, " b") || strings.Trim(want[1:len(want)-1], " ") != "" || strings.ContainsAny(want, "\t") {
+		t.Fatalf("stored %q, want a, the spaces the input put for the tab, and b", want)
+	}
+	if len(want) < 4 {
+		t.Fatalf("stored %q: the tab's spaces were lost", want)
+	}
+}
+
+func TestHelpAndCommandListHaveName(t *testing.T) {
+	found := false
+	for _, e := range commandEntries() {
+		found = found || strings.HasPrefix(e.usage, "/name")
+	}
+	if !found {
+		t.Fatal("the command table lacks /name")
+	}
+}
+
+// originate presses Enter on a /name line and runs the request it makes, as
+// the engine answers it, but does not deliver the reply to the App.
+func originate(t *testing.T, r *convRig, line string) tea.Msg {
+	t.Helper()
+	r.app.input.SetValue(line)
+	_, cmd := r.app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatalf("%q made no request", line)
+	}
+	msg, ok := cmd().(nameReplyMsg)
+	if !ok || msg.err != nil {
+		t.Fatalf("%q: reply %#v", line, msg)
+	}
+	return msg
+}
+
+func TestNameReplyAfterNewAndSwitchChangesNothing(t *testing.T) {
+	r := startConvRig(t, 2)
+	a := openedConversation(t, r, "alpha")
+	b := submitElsewhere(t, r, "/ws/here", "beta")
+	reply := originate(t, r, "/name x")
+	r.command("/new", "new conversation")
+	r.command("/switch "+b[:8], "switched to conversation "+b[:8])
+	r.until("B's read", func(string) bool { _, ok := r.app.nameSeqs[b]; return ok })
+	r.app.refusal, r.app.panel = "", nil
+	before := r.app.View()
+	r.app.Update(reply)
+	if after := r.app.View(); after != before || r.app.refusal != "" {
+		t.Fatalf("A's reply changed the screen:\n%s\n---\n%s", before, after)
+	}
+	if got := storedName(t, r, a); got != "x" {
+		t.Fatalf("stored %q", got)
+	}
+}
+
+func TestNameTwoRenamesAnsweredInOppositeOrder(t *testing.T) {
+	r := startConvRig(t, 1)
+	openedConversation(t, r, "hello")
+	first := originate(t, r, "/name first")
+	second := originate(t, r, "/name second")
+	r.app.Update(second)
+	r.app.Update(first)
+	if got := conversationLine(r.app); !strings.Contains(got, " second,") || strings.Contains(got, "first") {
+		t.Fatalf("line %q", got)
+	}
+}
+
+func TestNameReadAnsweredAfterRenameAndReopen(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	r.typeLine("/name old")
+	r.until("old", func(string) bool { return strings.Contains(conversationLine(r.app), " old,") })
+	read := originate(t, r, "/name")
+	rename := originate(t, r, "/name new")
+	r.command("/new", "new conversation")
+	r.app.Update(rename) // A is not open
+	if strings.Contains(r.app.View(), "new,") {
+		t.Fatal("a rename of a conversation that is not open was shown")
+	}
+	r.typeLine("/switch " + id[:8])
+	r.until("the reopening shows new", func(string) bool { return strings.Contains(conversationLine(r.app), " new,") })
+	r.app.Update(read) // the old read, late
+	if got := conversationLine(r.app); !strings.Contains(got, " new,") || strings.Contains(got, "old") {
+		t.Fatalf("line %q", got)
 	}
 }
 
