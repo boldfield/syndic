@@ -1844,3 +1844,34 @@ func TestNewBoundedContentInlineBound(t *testing.T) {
 		t.Fatalf("over the bound the content is a reference: %+v", big)
 	}
 }
+
+func TestListedNameKeepsMissingNullAndText(t *testing.T) {
+	var items []ConversationSummary
+	in := `[{"id":"a"},{"id":"b","name":null},{"id":"c","name":"x\"y"}]`
+	if err := json.Unmarshal([]byte(in), &items); err != nil {
+		t.Fatal(err)
+	}
+	if items[0].Name.Listed {
+		t.Fatalf("missing member read as listed: %+v", items[0].Name)
+	}
+	if !items[1].Name.Listed || items[1].Name.Text != nil {
+		t.Fatalf("null member = %+v, want listed with no text", items[1].Name)
+	}
+	if !items[2].Name.Listed || items[2].Name.Text == nil || *items[2].Name.Text != `x"y` {
+		t.Fatalf("text member = %+v", items[2].Name)
+	}
+	out, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back []map[string]json.RawMessage
+	if err := json.Unmarshal(out, &back); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := back[0]["name"]; ok {
+		t.Fatalf("missing name was sent: %s", out)
+	}
+	if string(back[1]["name"]) != "null" || string(back[2]["name"]) != `"x\"y"` {
+		t.Fatalf("names sent = %s", out)
+	}
+}

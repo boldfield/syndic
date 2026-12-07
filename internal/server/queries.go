@@ -530,6 +530,32 @@ func replyFits(id string, body any) bool {
 	return err == nil && len(data)+1 <= wire.MaxFrameBytes
 }
 
+// dropNamesThatDoNotFit leaves the name off an item that, alone on its page,
+// fits a frame without it and not with it, so that the list does not fail
+// where it worked before names. The cursor measured is the one the item's page
+// would carry: the item's own, or next for the last item.
+func dropNamesThatDoNotFit(id string, items []wire.ConversationSummary, itemCursors []string, next string) {
+	for i := range items {
+		cursor := next
+		if i < len(items)-1 {
+			cursor = itemCursors[i]
+		}
+		alone := &wire.ConversationsReply{Items: items[i : i+1]}
+		if cursor != "" {
+			alone.NextCursor = &cursor
+		}
+		if replyFits(id, alone) {
+			continue
+		}
+		bare := items[i]
+		bare.Name = wire.ListedName{}
+		alone.Items = []wire.ConversationSummary{bare}
+		if replyFits(id, alone) {
+			items[i] = bare
+		}
+	}
+}
+
 // fitConversationsPage keeps the longest prefix of items whose reply fits in
 // one frame. A page that is cut resumes after the last kept item, through
 // itemCursors[i]; one that is not keeps next. A first item that does not fit
@@ -580,8 +606,10 @@ func listConversations(store *journal.Store, id string, workspace *string, curso
 			TurnCount:       c.TurnCount,
 			Running:         c.Running,
 			Preview:         c.Preview,
+			Name:            wire.ListedName{Listed: true, Text: c.Name},
 		}
 	}
+	dropNamesThatDoNotFit(id, items, page.ItemCursors, page.NextCursor)
 	return fitConversationsPage(id, items, page.ItemCursors, page.NextCursor)
 }
 
