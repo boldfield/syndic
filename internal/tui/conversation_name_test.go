@@ -1,10 +1,16 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/server"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -26,15 +32,20 @@ func nameApp(t *testing.T) *App {
 	return a
 }
 
-// widthFor is the width at which the line without a name and its right-hand
-// part just fit, with one cell between.
-func widthFor(a *App) int {
-	info := "0 earlier · 0%"
-	return ansi.StringWidth(a.conversationHeader()) + 1 + ansi.StringWidth(info)
+// nameless is the conversation line the View draws at width w with no name,
+// and the right-hand part it holds.
+func namelessAt(t *testing.T, w int) (line, right string) {
+	t.Helper()
+	a := nameApp(t)
+	a.Update(resizeMsg(w, 24))
+	line = conversationLine(a)
+	return line, strings.TrimSpace(strings.TrimPrefix(line, ansi.Strip(a.conversationHeader())))
 }
 
+// lineAt is the conversation line the View draws at width w.
 func lineAt(a *App, w int) string {
-	return ansi.Strip(a.conversationLine(w, "0 earlier · 0%"))
+	a.Update(resizeMsg(w, 24))
+	return conversationLine(a)
 }
 
 func TestNameShownAfterIdForOpenConversation(t *testing.T) {
@@ -46,86 +57,106 @@ func TestNameShownAfterIdForOpenConversation(t *testing.T) {
 }
 
 func TestNameNeverDisplacesTheRightHandPart(t *testing.T) {
-	a := nameApp(t)
-	w := widthFor(a)
-	a.Update(nameReply(nameConvA, "a long name for it", 1))
-	got := lineAt(a, w)
-	if got != lineAt(&App{conversationID: nameConvA, convTurns: 2, workDir: "/ws"}, w) {
-		t.Fatalf("line %q at the width the nameless line just fits", got)
+	_, right := namelessAt(t, 200)
+	w := ansi.StringWidth(nameApp(t).conversationHeader()) + 1 + ansi.StringWidth(right)
+	bare, _ := namelessAt(t, w)
+	if !strings.HasSuffix(bare, right) || ansi.StringWidth(bare) != w {
+		t.Fatalf("the nameless line %q does not just fit width %d", bare, w)
 	}
-	if !strings.HasSuffix(got, "0 earlier · 0%") || strings.Contains(got, "plan") || ansi.StringWidth(got) != w {
-		t.Fatalf("line %q", got)
+	a := nameApp(t)
+	a.Update(nameReply(nameConvA, "a long name for it", 1))
+	if got := lineAt(a, w); got != bare {
+		t.Fatalf("line %q at the width the nameless line just fits, want %q", got, bare)
 	}
 }
 
 func TestNameIsCutWithEllipsisKeepingTheRest(t *testing.T) {
+	_, right := namelessAt(t, 200)
+	w := ansi.StringWidth(nameApp(t).conversationHeader()) + 1 + ansi.StringWidth(right) + 6
 	a := nameApp(t)
-	w := widthFor(a) + 6
 	a.Update(nameReply(nameConvA, "abcdefghijkl", 1))
 	got := lineAt(a, w)
-	want := "conversation 01234567 abcd…, 2 turns · workspace /ws 0 earlier · 0%"
+	want := "conversation 01234567 abcd…, 2 turns · workspace /ws " + right
 	if got != want || ansi.StringWidth(got) != w {
 		t.Fatalf("line %q, want %q", got, want)
+	}
+	// Room for the name's separator and nothing after it: no name, as today.
+	bare, _ := namelessAt(t, w-5)
+	if got := lineAt(a, w-5); got != bare {
+		t.Fatalf("line %q with no room for the ellipsis, want %q", got, bare)
 	}
 }
 
 func TestNameWithEscapeIsDrawnAsSafeText(t *testing.T) {
 	a := nameApp(t)
 	a.Update(nameReply(nameConvA, "x\x1b[31my\nz", 1))
-	got := a.conversationLine(200, "i")
-	if strings.ContainsAny(got, "\x1b\n") {
-		t.Fatalf("raw control in %q", got)
+	a.Update(resizeMsg(200, 24))
+	v := a.View()
+	if strings.Contains(v, "\x1b[31m") {
+		t.Fatalf("raw escape in the view %q", v)
 	}
-	if !strings.Contains(got, `x\x1b[31my\x0az`) {
+	if got := conversationLine(a); !strings.Contains(got, `x\x1b[31my\x0az`) {
 		t.Fatalf("line %q lacks the escaped name", got)
 	}
 }
 
+// A late lower-seq reply does not bring the old name back, in the open
+// conversation or after leaving by /switch and returning by /switch.
 func TestLowerSeqDoesNotBringAnOldNameBack(t *testing.T) {
-	a := nameApp(t)
-	a.Update(nameReply(nameConvA, "new", 5))
-	a.Update(nameReply(nameConvA, "old", 3))
-	if a.convName == nil || *a.convName != "new" {
-		t.Fatalf("name %v after a lower seq", a.convName)
+	r := startConvRig(t, 2)
+	a := submitElsewhere(t, r, "/ws/here", "alpha")
+	b := submitElsewhere(t, r, "/ws/here", "beta")
+	r.command("/switch "+a[:8], "switched to conversation "+a[:8])
+	r.app.Update(nameReply(a, "new", 5))
+	r.app.Update(nameReply(a, "old", 3))
+	if got := conversationLine(r.app); !strings.Contains(got, "conversation "+a[:8]+" new,") {
+		t.Fatalf("line %q after a lower seq", got)
 	}
-	// Leave and return: the held seq stays, and the open name is read afresh.
-	a.openConversation("", nil)
-	a.openConversation("bbbbbbbbbbbb", nil)
-	a.openConversation(nameConvA, nil)
-	a.Update(nameReply(nameConvA, "old", 3))
-	if a.convName != nil {
-		t.Fatalf("old name %q came back after leaving and returning", *a.convName)
+	r.command("/switch "+b[:8], "switched to conversation "+b[:8])
+	r.command("/switch "+a[:8], "switched to conversation "+a[:8])
+	r.app.Update(nameReply(a, "old", 3))
+	if got := conversationLine(r.app); strings.Contains(got, "old") {
+		t.Fatalf("line %q: the old name came back after leaving and returning", got)
 	}
-	a.Update(nameReply(nameConvA, "new", 5))
-	if a.convName == nil || *a.convName != "new" {
-		t.Fatalf("name %v after an equal seq", a.convName)
+	r.app.Update(nameReply(a, "new", 5))
+	if got := conversationLine(r.app); !strings.Contains(got, "conversation "+a[:8]+" new,") {
+		t.Fatalf("line %q after an equal seq", got)
 	}
 }
 
+// A reply for A that arrives after /new, and after /switch to B, changes
+// nothing on screen: no name, no notice; its seq is still kept.
 func TestReplyForAnotherConversationChangesNothingButKeepsSeq(t *testing.T) {
-	a := nameApp(t)
-	a.Update(nameReply(nameConvA, "mine", 1))
-	a.openConversation("", nil) // /new
-	a.Update(nameReply(nameConvA, "late", 2))
-	if a.convName != nil || strings.Contains(a.conversationLine(200, "i"), "late") {
-		t.Fatalf("a reply after /new showed %v", a.convName)
+	r := startConvRig(t, 2)
+	a := submitElsewhere(t, r, "/ws/here", "alpha")
+	b := submitElsewhere(t, r, "/ws/here", "beta")
+	r.command("/switch "+a[:8], "switched to conversation "+a[:8])
+	r.app.Update(nameReply(a, "mine", 1))
+	r.command("/new", "new conversation; the next submit creates it")
+	before := r.app.View()
+	r.app.Update(nameReply(a, "late", 2))
+	if after := r.app.View(); after != before || strings.Contains(after, "late") {
+		t.Fatalf("a reply after /new changed the screen:\n%s\n---\n%s", before, after)
 	}
-	a.openConversation("bbbbbbbbbbbb", nil) // /switch to B
-	a.Update(nameReply(nameConvA, "later", 4))
-	if a.convName != nil || a.refusal != "" {
-		t.Fatalf("a reply for A while B is open: name %v, notice %q", a.convName, a.refusal)
+	r.command("/switch "+b[:8], "switched to conversation "+b[:8])
+	before = r.app.View()
+	r.app.Update(nameReply(a, "later", 4))
+	if after := r.app.View(); after != before || strings.Contains(after, "later") {
+		t.Fatalf("a reply for A while B is open changed the screen:\n%s\n---\n%s", before, after)
 	}
-	if a.nameSeqs[nameConvA] != 4 {
-		t.Fatalf("seq kept %d, want 4", a.nameSeqs[nameConvA])
+	if r.app.nameSeqs[a] != 4 {
+		t.Fatalf("seq kept %d, want 4", r.app.nameSeqs[a])
 	}
 }
 
 func TestNoNameBetweenNewAndFirstSubmit(t *testing.T) {
-	a := nameApp(t)
-	a.Update(nameReply(nameConvA, "plan", 1))
-	a.openConversation("", nil)
-	if a.convName != nil || strings.Contains(a.conversationLine(200, "i"), "plan") {
-		t.Fatal("a name after /new")
+	r := startConvRig(t, 2)
+	a := submitElsewhere(t, r, "/ws/here", "alpha")
+	r.command("/switch "+a[:8], "switched to conversation "+a[:8])
+	r.app.Update(nameReply(a, "plan", 1))
+	r.command("/new", "new conversation; the next submit creates it")
+	if v := r.app.View(); strings.Contains(v, "plan") {
+		t.Fatalf("a name after /new:\n%s", v)
 	}
 }
 
@@ -141,4 +172,129 @@ func TestOpeningReadsTheName(t *testing.T) {
 	r.until("the name on the conversation line", func(string) bool {
 		return strings.Contains(conversationLine(r.app), "conversation "+id[:8]+" Named,")
 	})
+}
+
+// namedElsewhere makes a conversation in this workspace and names it.
+func namedElsewhere(t *testing.T, r *convRig, input, name string) string {
+	t.Helper()
+	id := submitElsewhere(t, r, "/ws/here", input)
+	if _, err := r.app.cl.SetConversationName(r.app.ctx, id, name); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func wantNameOnLine(r *convRig, id, name string) {
+	r.t.Helper()
+	r.until("the name "+name+" on the conversation line", func(string) bool {
+		return strings.Contains(conversationLine(r.app), "conversation "+id[:8]+" "+name+",")
+	})
+}
+
+// The read follows an opening from the conversation list, by Enter.
+func TestOpeningFromTheListReadsTheName(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := namedElsewhere(t, r, "hello", "Listed")
+	r.command("/conversations", "conversations in /ws/here", "hello")
+	for r.app.conv.visible()[r.app.conv.sel].ID != id {
+		r.send(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	r.send(tea.KeyMsg{Type: tea.KeyEnter})
+	wantNameOnLine(r, id, "Listed")
+}
+
+// The read follows the opening at start.
+func TestStartReadsTheName(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := namedElsewhere(t, r, "hello", "Started")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	d := &driver{t: t, app: NewApp(ctx, r.paths.Socket, WithWorkDir("/ws/here"), WithConversation(id, nil)), msgs: make(chan tea.Msg, 1024)}
+	d.app.Update(resizeMsg(80, 24))
+	d.run(d.app.Init())
+	d.until("the name on the conversation line", func(string) bool {
+		return strings.Contains(conversationLine(d.app), "conversation "+id[:8]+" Started,")
+	})
+}
+
+// The read follows a reconnect, with the name changed meanwhile.
+func TestReconnectReadsTheName(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := namedElsewhere(t, r, "hello", "Before")
+	r.typeLine("/switch " + id[:8])
+	wantNameOnLine(r, id, "Before")
+	if _, err := r.app.cl.SetConversationName(r.app.ctx, id, "After"); err != nil {
+		t.Fatal(err)
+	}
+	r.typeLine("/resume")
+	wantNameOnLine(r, id, "After")
+	if r.app.gen != 1 {
+		t.Fatalf("gen = %d, want one reconnect", r.app.gen)
+	}
+}
+
+// Without conversation_names in hello, no read of the name is sent.
+func TestNoReadWithoutTheFeature(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{
+		"author": {enginetest.Reply("a"), enginetest.Reply("b"), enginetest.Reply("c")}, "reviewer": {approve(), approve(), approve()},
+	})
+	paths := newPaths(t)
+	srv := server.New(server.Options{Paths: paths, Engine: noFeaturesEngine{h.Engine}, Store: h.Store, Hub: h.Hub})
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	sctx, scancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(sctx); close(done) }()
+	t.Cleanup(func() { scancel(); <-done; _ = srv.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	d := &driver{t: t, app: NewApp(ctx, paths.Socket, WithWorkDir("/ws/here"), WithConversation("", nil)), msgs: make(chan tea.Msg, 1024)}
+	d.app.Update(resizeMsg(80, 24))
+	d.run(d.app.Init())
+	d.until("connected", func(string) bool { return d.app.state.ConnState == ConnStateConnected })
+
+	other := dial(t, paths)
+	reply, err := other.Submit(ctx, wire.SubmitRequest{SubmissionID: "nofeat", Input: "hi", Workspace: "/ws/here"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.WaitTurnState(reply.TurnID, engine.StateApproved)
+	if _, err := other.SetConversationName(ctx, reply.ConversationID, "Hidden"); err != nil {
+		t.Fatal(err)
+	}
+	if d.app.cl.HelloHasFeature(wire.FeatureConversationNames) {
+		t.Fatal("the connection has conversation_names")
+	}
+	d.typeLine("/switch " + reply.ConversationID[:8])
+	d.until("the switch", func(string) bool { return d.app.conversationID == reply.ConversationID })
+	if cmd := readNameCmd(ctx, d.app.cl, reply.ConversationID); cmd != nil {
+		t.Fatal("a read of the name was built without the feature")
+	}
+	// Let anything in flight land: the opening's batch has been run by send.
+	for {
+		select {
+		case m := <-d.msgs:
+			d.send(m)
+			continue
+		default:
+		}
+		break
+	}
+	if _, ok := d.app.nameSeqs[reply.ConversationID]; ok {
+		t.Fatal("a name reply arrived without the feature")
+	}
+	if got := conversationLine(d.app); strings.Contains(got, "Hidden") {
+		t.Fatalf("line %q shows a name", got)
+	}
+}
+
+// noFeaturesEngine answers hello as an engine that has no feature to name.
+type noFeaturesEngine struct{ server.Engine }
+
+func (n noFeaturesEngine) Hello() wire.HelloReply {
+	h := n.Engine.Hello()
+	h.Features = nil
+	return h
 }
