@@ -65,7 +65,7 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	name := e.poolOf(participant)
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
-	if e.occupied(name) < concurrency && !e.sendableQueued(p) && !e.coolingNow(participant) {
+	if e.occupied(name) < concurrency && !e.sendableQueued(p) && (t.delivering || !e.coolingNow(participant)) {
 		p.running++
 		e.inflight[participant]++
 		start()
@@ -85,7 +85,11 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 
 // scopeCooling is the cooldown in force for a send to the participant's
 // model on its endpoint. ok is false when nothing stops the send. e.mu is
-// held.
+// held, and every cooldown is recorded and every attempt begun with it held,
+// so what is read here still holds in the Tx that begins the attempt when
+// start runs in the same critical section. An unreadable journal reads as
+// not cooling: the begin Tx that follows meets the same failure and ends the
+// dispatch.
 func (e *Engine) scopeCooling(participant string) (c journal.Cooldown, ok bool) {
 	if e.roster == nil {
 		return journal.Cooldown{}, false

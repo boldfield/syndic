@@ -8,6 +8,8 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -137,5 +139,75 @@ func TestQueueSkipsACoolingMember(t *testing.T) {
 	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
 	if n := len(h.Adapters["r1"].Calls()); n != 1 {
 		t.Fatalf("r1 calls = %d, want 1", n)
+	}
+}
+
+// A delivery is not held by a cooldown of its scope: that belongs to a later
+// task, and it is sent as before.
+func TestDeliveryIsNotQueuedBehindACoolingScope(t *testing.T) {
+	t.Cleanup(engine.EnableDelivery())
+	roster := restartRoster([]rpart{author(), {id: "r1", endpoint: "local2", model: "llama3", pool: "p"}},
+		map[string]string{"p": "concurrency = 1\n"})
+	var h *enginetest.Harness
+	cool := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		extendCooldown(t, h, h.Clock.Now().UTC().Add(time.Hour))
+		return fake.VerdictApprove(req.Envelope.CandidateHash, req.Envelope.AttemptID)
+	})
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), ack()},
+		"r1":     {cool, ack()},
+	}
+	h = enginetest.New(t, roster, scripts)
+	turnID := submitReview(t, h, "s1")
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	waitFor(t, "author delivery", func() bool { return len(deliveryCalls(h, "author")) == 1 })
+}
+
+// A repair is not sent before the cooldown in force for its scope has passed.
+func TestRepairWaitsForTheCooldown(t *testing.T) {
+	var h *enginetest.Harness
+	malformed := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		extendCooldown(t, h, h.Clock.Now().UTC().Add(10*time.Second))
+		return fake.VerdictProseApprove()
+	})
+	h = enginetest.New(t, enginetest.RosterTOML, reviewScriptsMultiple(malformed, approveStep()))
+	turnID := submitReview(t, h, "s1")
+	waitFor(t, "first reviewer attempt", func() bool { return len(h.Adapters["reviewer"].Calls()) == 1 })
+	settle(t, h)
+	h.Clock.Advance(9 * time.Second)
+	settle(t, h)
+	if n := len(h.Adapters["reviewer"].Calls()); n != 1 {
+		t.Fatalf("reviewer calls = %d while cooling, want 1", n)
+	}
+	h.Clock.Advance(time.Second)
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	if n := len(h.Adapters["reviewer"].Calls()); n != 2 {
+		t.Fatalf("reviewer calls = %d, want 2", n)
+	}
+}
+
+// The continuation after a tool step is not sent before the cooldown the
+// step's own result stated has passed.
+func TestToolContinuationWaitsForTheCooldown(t *testing.T) {
+	dir := workspaceDir(t)
+	step := toolStepWith(call("c1", tools.NameListDir, `{"path":"."}`))
+	step.ServerWait = transport.ServerWait{Kind: transport.ServerWaitDuration, Millis: 10_000}
+	h := enginetest.New(t, toolRoster("3"), map[string][]fake.Step{"author": {step, enginetest.Reply("final answer")}},
+		enginetest.WithRand(constReader(0)))
+	reply, err := h.Engine.Submit(toolReq("s1", "readsolo", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "tool step sent", func() bool { return authorCalls(h) == 1 })
+	settle(t, h)
+	h.Clock.Advance(9 * time.Second)
+	settle(t, h)
+	if n := authorCalls(h); n != 1 {
+		t.Fatalf("author calls = %d while cooling, want 1", n)
+	}
+	h.Clock.Advance(2 * time.Second)
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	if n := authorCalls(h); n != 2 {
+		t.Fatalf("author calls = %d, want 2", n)
 	}
 }
