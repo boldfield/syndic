@@ -27,7 +27,10 @@ type Client struct {
 	// anything but the write itself, so Close can always unblock it.
 	// It is a one-slot semaphore so waiting for it can honour a context.
 	writeSem chan struct{}
-	writer   *wire.Writer
+
+	// afterWrite, when set by a test, runs once a request's write has completed.
+	afterWrite func()
+	writer     *wire.Writer
 
 	// mu guards closed, closeErr and pending. A pending request is completed
 	// by whoever removes it from the map, so each is completed exactly once.
@@ -643,6 +646,16 @@ func (c *Client) send(ctx context.Context, id string, req wire.Frame) ([]byte, e
 		<-c.writeSem
 		return c.giveUp(ctx, id, ch, false)
 	}
+	// A notice to the whole connection may have ended this request's wait
+	// while it waited for the slot; its outcome is decided and nothing is sent.
+	c.mu.Lock()
+	_, still := c.pending[id]
+	c.mu.Unlock()
+	if !still {
+		<-c.writeSem
+		res := <-ch
+		return res.body, res.err
+	}
 	// The write runs in its own goroutine, which keeps the slot until it ends,
 	// so frames stay serialised even when this call gives up on a blocked write.
 	// From here the frame may reach the engine.
@@ -659,6 +672,9 @@ func (c *Client) send(ctx context.Context, id string, req wire.Frame) ([]byte, e
 			c.shutdown(wrapped)
 			// shutdown completed our entry (or readLoop did); take its result.
 			return nil, (<-ch).err
+		}
+		if c.afterWrite != nil {
+			c.afterWrite()
 		}
 	case <-ctx.Done():
 		return c.giveUp(ctx, id, ch, true)

@@ -1,12 +1,12 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 
-	"context"
 	"github.com/boldfield/syndic/internal/wire"
 )
 

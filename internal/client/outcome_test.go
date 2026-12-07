@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,17 @@ func TestGivenUpWhileWaitingForWriteSlotIsNeverSent(t *testing.T) {
 
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	second := callAsync(c, ctx2, wire.RequestTurn)
+	// Wait until the second call is registered, so it is waiting for the slot
+	// the first write holds, not turned away at the door.
+	for {
+		c.mu.Lock()
+		n := len(c.pending)
+		c.mu.Unlock()
+		if n == 2 {
+			break
+		}
+		runtime.Gosched()
+	}
 	cancel2()
 	r := <-second
 	if !errors.Is(r.err, ErrNeverSent) || OutcomeOf(r.err) != OutcomeNeverSent || !errors.Is(r.err, context.Canceled) {
@@ -177,13 +189,15 @@ func TestGivenUpWhileWriteUnderWayIsPossiblySentAndNotSentAgain(t *testing.T) {
 func TestGivenUpAfterWriteCompletedIsPossiblySentAndNotSentAgain(t *testing.T) {
 	c, srv, _, _ := newPipeClient(t)
 	ctx, cancel := context.WithCancel(context.Background())
+	// The caller gives up at the moment its write has completed.
+	c.afterWrite = cancel
 	first := callAsync(c, ctx, wire.RequestStatus)
 	f1 := readFrame(t, srv)
-	cancel()
 	r := <-first
 	if OutcomeOf(r.err) != OutcomePossiblySent {
 		t.Fatalf("want possibly sent, got %v", r.err)
 	}
+	c.afterWrite = nil
 	callAsync(c, context.Background(), wire.RequestTurn)
 	f2 := readFrame(t, srv)
 	if f2.ID == f1.ID || f2.Type != wire.RequestTurn {
