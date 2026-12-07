@@ -470,6 +470,12 @@ func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Refer
 // called, and the outcome has step set and carries the calls. e.mu is held.
 func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Referee, req transport.CompleteRequest, attemptID string, res transport.CompleteResult, fail *failure, record func(*journal.Tx, hub.Emit, refereeOutcome) error) (refereeOutcome, error) {
 	gate := transport.CheckResult(req, res, ref.Expected)
+	if fail != nil {
+		// What the result limited is the referee's endpoint, not the caller's.
+		f := *fail
+		f.endpoint, f.model = ref.RunEndpoint, ref.Model
+		fail = &f
+	}
 	var out refereeOutcome
 	var held *hold
 	quarantined := false
@@ -527,7 +533,7 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 		// hold shows on the caller.
 		var uncertain *failure
 		if fail != nil {
-			uncertain = &failure{hold: fail.hold, class: fail.class, serverWait: fail.serverWait}
+			uncertain = &failure{hold: fail.hold, class: fail.class, serverWait: fail.serverWait, endpoint: fail.endpoint, model: fail.model}
 		}
 		if held, err = e.failedIn(tx, emit, caller, attemptID, uncertain); err != nil {
 			return err

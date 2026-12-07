@@ -134,6 +134,9 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 		if err := recordSendResult(tx, id, f); err != nil {
 			return err
 		}
+		if err := e.recordCooldownIn(tx, emit, id, f, &p.delay); err != nil {
+			return err
+		}
 		var err error
 		if exceeded, err = e.settle(tx, emit, t.id, id, usage, true, f); err != nil {
 			return err

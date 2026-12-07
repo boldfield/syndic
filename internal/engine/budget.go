@@ -752,6 +752,9 @@ func (e *Engine) settleQuarantined(tx *journal.Tx, emit hub.Emit, turnID, attemp
 		if err := recordSendResult(tx, attemptID, fail); err != nil {
 			return false, err
 		}
+		if err := e.recordCooldownIn(tx, emit, attemptID, fail, nil); err != nil {
+			return false, err
+		}
 	}
 	if res.Usage != nil {
 		if err := tx.SetAttemptUsage(attemptID, res.Usage.Prompt, res.Usage.Completion); err != nil {

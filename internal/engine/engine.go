@@ -783,14 +783,21 @@ func (e *Engine) Start() error {
 			return fmt.Errorf("map holds: %w", err)
 		}
 
+		cooldowns, unmatchedCooldowns, err := startCooldowns(tx, roster, e.clock.Now().UTC())
+		if err != nil {
+			return fmt.Errorf("read cooldowns: %w", err)
+		}
+
 		return emit("", wire.EventKindEngineStarted, wire.EvEngineStarted{
-			RunID:             runID,
-			ManifestHash:      manifestHash,
-			RosterHash:        built.RosterHash,
-			RecoveredAttempts: recoveredAttempts,
-			UncertainCapacity: uncertainCapacity,
-			OrphanedHolds:     orphanedHolds,
-			Unprobed:          unprobed,
+			RunID:              runID,
+			ManifestHash:       manifestHash,
+			RosterHash:         built.RosterHash,
+			RecoveredAttempts:  recoveredAttempts,
+			UncertainCapacity:  uncertainCapacity,
+			OrphanedHolds:      orphanedHolds,
+			Unprobed:           unprobed,
+			Cooldowns:          cooldowns,
+			UnmatchedCooldowns: unmatchedCooldowns,
 		})
 	})
 	if err != nil {

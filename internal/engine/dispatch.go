@@ -40,6 +40,9 @@ type failure struct {
 	// class and serverWait are the adapter's, recorded on the dispatch row.
 	class      transport.FailureClass
 	serverWait transport.ServerWait
+	// endpoint and model, when set, are what the result limited, where that
+	// is not the attempt's participant's (a referee's).
+	endpoint, model string
 }
 
 // participantState is the state the participant reports once the attempt
@@ -259,6 +262,9 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 func (e *Engine) failedIn(tx *journal.Tx, emit hub.Emit, participant, attemptID string, f *failure) (*hold, error) {
 	if f != nil && f.class != transport.FailureClassNone {
 		if err := recordSendResult(tx, attemptID, f); err != nil {
+			return nil, err
+		}
+		if err := e.recordCooldownIn(tx, emit, attemptID, f, nil); err != nil {
 			return nil, err
 		}
 	}

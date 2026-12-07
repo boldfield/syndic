@@ -1,0 +1,292 @@
+package engine_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+func cooldownEvents(h *enginetest.Harness) []*wire.EvCooldown {
+	var out []*wire.EvCooldown
+	for _, ev := range h.Events() {
+		if c, ok := ev.Payload.(*wire.EvCooldown); ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func storedCooldowns(t *testing.T, h *enginetest.Harness) []journal.Cooldown {
+	t.Helper()
+	var out []journal.Cooldown
+	err := h.Store.Tx(func(tx *journal.Tx) error {
+		var err error
+		out, err = tx.ListCooldowns(h.Clock.Now())
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// A throttled result records a cooldown whether or not a retry follows, and
+// the cooldown is the full wait, never capped.
+func TestCooldownRecordedWhateverBecomesOfTheRetry(t *testing.T) {
+	turnShort := strings.Replace(strings.Replace(enginetest.RosterTOML, `turn        = "900s"`, `turn        = "100s"`, 1), `attempt     = "300s"`, `attempt     = "100s"`, 1)
+	cases := []struct {
+		name   string
+		roster string
+		step   fake.Step
+		wait   time.Duration
+	}{
+		{"a retry follows", enginetest.RosterTOML, throttledAfter(2000), 2 * time.Second},
+		{"retry.max is zero", enginetest.RosterTOML + "\n[retry]\nmax = 0\n", throttledAfter(2000), 2 * time.Second},
+		{"wait above max_server_wait", enginetest.RosterTOML, throttledAfter(121_000), 121 * time.Second},
+		{"no room before the deadline", turnShort + "\n[retry]\nmax_server_wait = \"1000s\"\n", throttledAfter(100_000), 100 * time.Second},
+		{"a two day wait", enginetest.RosterTOML, throttledAfter(48 * 3600 * 1000), 48 * time.Hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := enginetest.New(t, tc.roster, map[string][]fake.Step{"author": {tc.step, enginetest.Reply("fine")}},
+				enginetest.WithRand(constReader(0)))
+			start := h.Clock.Now().UTC()
+			if _, err := h.Engine.Submit(soloReq("s1")); err != nil {
+				t.Fatal(err)
+			}
+			awaitEvents(t, h, wire.EventKindCooldown, 1)
+			rows := storedCooldowns(t, h)
+			if len(rows) != 1 {
+				t.Fatalf("%d cooldowns, want 1", len(rows))
+			}
+			c := rows[0]
+			if c.Unbounded || !c.NotBefore.Equal(start.Add(tc.wait)) || c.Model != journal.WholeScopeModel || c.Cause != "throttled" {
+				t.Fatalf("cooldown = %+v, want not_before %v", c, start.Add(tc.wait))
+			}
+			ev := cooldownEvents(h)
+			if len(ev) != 1 || ev[0].NotBefore == nil || ev[0].Unbounded || ev[0].ScopeKey != c.ScopeKey {
+				t.Fatalf("cooldown events = %+v", ev)
+			}
+			if got, ok, err := h.Engine.CoolingUntil("local", "llama2"); err != nil || !ok || !got.NotBefore.Equal(c.NotBefore) {
+				t.Fatalf("coolingUntil = %+v %v %v", got, ok, err)
+			}
+		})
+	}
+}
+
+// The jitter of the wait is in the cooldown.
+func TestCooldownIncludesJitter(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML+"\n[retry]\nmax = 0\n", map[string][]fake.Step{"author": {throttledAfter(2000)}},
+		enginetest.WithRand(constReader(0xff)))
+	start := h.Clock.Now().UTC()
+	if _, err := h.Engine.Submit(soloReq("s1")); err != nil {
+		t.Fatal(err)
+	}
+	awaitEvents(t, h, wire.EventKindCooldown, 1)
+	c := storedCooldowns(t, h)[0]
+	if d := c.NotBefore.Sub(start); d < 2*time.Second || d > 2500*time.Millisecond {
+		t.Fatalf("cooldown lasts %v, want within [2s, 2.5s]", d)
+	}
+}
+
+// An unbounded wait records an unbounded cooldown.
+func TestCooldownUnbounded(t *testing.T) {
+	step := httpStep(429)
+	step.ServerWait = transport.ServerWait{Kind: transport.ServerWaitUnbounded}
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {step}})
+	if _, err := h.Engine.Submit(soloReq("s1")); err != nil {
+		t.Fatal(err)
+	}
+	awaitEvents(t, h, wire.EventKindCooldown, 1)
+	c := storedCooldowns(t, h)[0]
+	if !c.Unbounded || c.Cause != "unrepresentable_wait" {
+		t.Fatalf("cooldown = %+v", c)
+	}
+	if ev := cooldownEvents(h)[0]; !ev.Unbounded || ev.NotBefore != nil || ev.Cause != "unrepresentable_wait" {
+		t.Fatalf("event = %+v", ev)
+	}
+	h.Clock.Advance(1000 * time.Hour)
+	if _, ok, _ := h.Engine.CoolingUntil("local", "llama2"); !ok {
+		t.Fatal("an unbounded cooldown ended")
+	}
+}
+
+// A throttled result with no stated wait records the backoff; a result that is
+// neither throttled nor states a wait records nothing.
+func TestCooldownWithoutAStatedWait(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML+"\n[retry]\nmax = 0\n", map[string][]fake.Step{"author": {httpStep(429)}},
+		enginetest.WithRand(constReader(0)))
+	start := h.Clock.Now().UTC()
+	if _, err := h.Engine.Submit(soloReq("s1")); err != nil {
+		t.Fatal(err)
+	}
+	awaitEvents(t, h, wire.EventKindCooldown, 1)
+	if c := storedCooldowns(t, h)[0]; !c.NotBefore.Equal(start.Add(time.Second)) {
+		t.Fatalf("cooldown = %+v, want one second on", c)
+	}
+
+	h = enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {httpStep(400)}})
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "author_failed:http_400")
+	if rows := storedCooldowns(t, h); len(rows) != 0 {
+		t.Fatalf("cooldowns = %+v", rows)
+	}
+}
+
+// A request the engine cancels before any response is received records
+// nothing.
+func TestCooldownNothingWhenCancelledWithNoResponse(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {throttledAfter(5000)}})
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWaits(t, h, 1)
+	// The cooldown of the first response is the only one: cancelling the turn
+	// while it waits sends nothing and records nothing more.
+	if err := h.Engine.Cancel(reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	if rows := storedCooldowns(t, h); len(rows) != 1 {
+		t.Fatalf("cooldowns = %+v, want only the throttled one", rows)
+	}
+}
+
+func twoEndpointRoster(extraLocal, extraLocal2 string) string {
+	r := restartRoster([]rpart{author(), {id: "r1", endpoint: "local2", model: "llama3", pool: "default"}}, nil)
+	r = strings.Replace(r, "name = \"local\"\n", "name = \"local\"\n"+extraLocal, 1)
+	return strings.Replace(r, "name = \"local2\"\n", "name = \"local2\"\n"+extraLocal2, 1)
+}
+
+// Endpoints with different derived scopes do not share a cooldown;
+// rate_limit_scope joins them.
+func TestCooldownScopes(t *testing.T) {
+	cases := []struct {
+		name        string
+		roster      string
+		wantLocal2  bool
+		wantInModel bool
+	}{
+		{"different scopes", twoEndpointRoster("", ""), false, false},
+		{"joined by name", twoEndpointRoster("rate_limit_scope = \"x\"\n", "rate_limit_scope = \"x\"\n"), true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := enginetest.New(t, tc.roster, map[string][]fake.Step{"author": {throttledAfter(60_000)}})
+			if _, err := h.Engine.Submit(soloReq("s1")); err != nil {
+				t.Fatal(err)
+			}
+			awaitEvents(t, h, wire.EventKindCooldown, 1)
+			if _, ok, err := h.Engine.CoolingUntil("local", "llama2"); err != nil || !ok {
+				t.Fatalf("local not cooling: %v %v", ok, err)
+			}
+			if _, ok, err := h.Engine.CoolingUntil("local2", "llama3"); err != nil || ok != tc.wantLocal2 {
+				t.Fatalf("local2 cooling = %v (%v), want %v", ok, err, tc.wantLocal2)
+			}
+		})
+	}
+}
+
+// rate_limit_per_model confines a cooldown to its model, and a whole-scope
+// record and a model record together give the later time.
+func TestCooldownPerModel(t *testing.T) {
+	h := enginetest.New(t, twoEndpointRoster("rate_limit_per_model = true\n", ""), map[string][]fake.Step{"author": {throttledAfter(60_000)}},
+		enginetest.WithRand(constReader(0)))
+	if _, err := h.Engine.Submit(soloReq("s1")); err != nil {
+		t.Fatal(err)
+	}
+	awaitEvents(t, h, wire.EventKindCooldown, 1)
+	if ev := cooldownEvents(h)[0]; ev.Model != "llama2" {
+		t.Fatalf("event model = %q", ev.Model)
+	}
+	if _, ok, _ := h.Engine.CoolingUntil("local", "llama2"); !ok {
+		t.Fatal("the limited model is not cooling")
+	}
+	if _, ok, _ := h.Engine.CoolingUntil("local", "llama3"); ok {
+		t.Fatal("another model is cooling")
+	}
+	// A whole-scope record that ends earlier combines with the model's as the
+	// later time.
+	now := h.Clock.Now().UTC()
+	var whole journal.Cooldown
+	err := h.Store.Tx(func(tx *journal.Tx) error {
+		rows, err := tx.ListCooldowns(now)
+		if err != nil {
+			return err
+		}
+		whole = rows[0]
+		whole.Model = journal.WholeScopeModel
+		whole.NotBefore = now.Add(10 * time.Second)
+		return tx.RecordCooldown(whole)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := h.Engine.CoolingUntil("local", "llama2")
+	if err != nil || !ok || !got.NotBefore.Equal(now.Add(60*time.Second)) {
+		t.Fatalf("coolingUntil = %+v %v %v, want the later 60 s", got, ok, err)
+	}
+	if got, ok, _ := h.Engine.CoolingUntil("local", "llama3"); !ok || !got.NotBefore.Equal(now.Add(10*time.Second)) {
+		t.Fatalf("other model = %+v %v, want the whole-scope 10 s", got, ok)
+	}
+}
+
+// A cooldown survives a restart, still stops an endpoint that is given a
+// scope name, and one that matches no endpoint is listed as unmatched.
+func TestCooldownRestart(t *testing.T) {
+	roster := twoEndpointRoster("", "")
+	h := enginetest.New(t, roster, map[string][]fake.Step{"author": {throttledAfter(60_000)}})
+	if _, err := h.Engine.Submit(soloReq("s1")); err != nil {
+		t.Fatal(err)
+	}
+	awaitEvents(t, h, wire.EventKindCooldown, 1)
+
+	// Under a name the derived record still matches by its identity.
+	named := twoEndpointRoster("rate_limit_scope = \"x\"\n", "")
+	s := restart(t, h, named, nil)
+	ev := lastStarted(t, h)
+	if len(ev.Cooldowns) != 1 || len(ev.UnmatchedCooldowns) != 0 {
+		t.Fatalf("engine_started cooldowns %+v unmatched %+v", ev.Cooldowns, ev.UnmatchedCooldowns)
+	}
+	if _, ok, err := s.CoolingUntil("local", "llama2"); err != nil || !ok {
+		t.Fatalf("not cooling under a name: %v %v", ok, err)
+	}
+	// A cooldown earned under the name stops it after the name is changed.
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		return tx.RecordCooldown(journal.Cooldown{ScopeKey: "name:x", Identity: "origin:http://localhost:11434|cred:", NotBefore: h.Clock.Now().Add(time.Hour), Cause: "throttled", ObservedAt: h.Clock.Now()})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A record of another scope entirely matches no endpoint.
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		return tx.RecordCooldown(journal.Cooldown{ScopeKey: "name:gone", Identity: "origin:http://elsewhere|cred:", NotBefore: h.Clock.Now().Add(time.Hour), Cause: "throttled", ObservedAt: h.Clock.Now()})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s2 := restart(t, h, twoEndpointRoster("rate_limit_scope = \"y\"\n", ""), nil)
+	ev = lastStarted(t, h)
+	if len(ev.UnmatchedCooldowns) != 1 || ev.UnmatchedCooldowns[0].ScopeKey != "name:gone" || len(ev.Cooldowns) != 2 {
+		t.Fatalf("engine_started cooldowns %+v unmatched %+v", ev.Cooldowns, ev.UnmatchedCooldowns)
+	}
+	if _, ok, err := s2.CoolingUntil("local", "llama2"); err != nil || !ok {
+		t.Fatalf("not cooling after the name changed: %v %v", ok, err)
+	}
+	// The unmatched record is kept.
+	found := false
+	for _, c := range storedCooldowns(t, h) {
+		found = found || c.ScopeKey == "name:gone"
+	}
+	if !found {
+		t.Fatal("the unmatched record was dropped")
+	}
+}
