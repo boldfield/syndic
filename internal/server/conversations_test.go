@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -302,4 +303,183 @@ func TestConversationRefusedWhenOneItemExceedsFrame(t *testing.T) {
 
 	_, err := c.Conversations(ctxT(t), nil, "", 10)
 	wantCode(t, err, wire.ErrorCodeFrame)
+}
+
+// listRaw sends one conversations request as id "n" and returns the reply's
+// items as raw members and the reply's next_cursor.
+func listRaw(t *testing.T, r *rawConn, cursor string) ([]map[string]json.RawMessage, string) {
+	t.Helper()
+	body := `{}`
+	if cursor != "" {
+		body = `{"cursor":` + jsonString(cursor) + `}`
+	}
+	r.sendRaw(`"n"`, wire.RequestConversations, body)
+	f := r.read()
+	if f.Type != "reply" {
+		t.Fatalf("frame = %s %s, want a reply", f.Type, f.Body)
+	}
+	var reply struct {
+		Items      []map[string]json.RawMessage `json:"items"`
+		NextCursor string                       `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(f.Body, &reply); err != nil {
+		t.Fatal(err)
+	}
+	return reply.Items, reply.NextCursor
+}
+
+func TestConversationListCarriesNameOrNull(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+	ids := seedConversations(t, h.Store, 2, 1)
+
+	if !c.HelloHasFeature(wire.FeatureConversationNames) {
+		t.Fatalf("hello features = %v, want conversation_names", c.Hello().Features)
+	}
+	if c.HelloHasFeature("no_such_feature") {
+		t.Fatal("hello has a feature it was not given")
+	}
+	if _, err := c.SetConversationName(ctx, ids[0], `a "named" one`); err != nil {
+		t.Fatal(err)
+	}
+	names := func() map[string]wire.ListedName {
+		page, err := c.Conversations(ctx, nil, "", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]wire.ListedName{}
+		for _, it := range page.Items {
+			if it.Preview != "" {
+				t.Fatalf("preview of an empty conversation = %q", it.Preview)
+			}
+			got[it.ID] = it.Name
+		}
+		return got
+	}
+	got := names()
+	if n := got[ids[0]]; !n.Listed || n.Text == nil || *n.Text != `a "named" one` {
+		t.Fatalf("named item = %+v", n)
+	}
+	if n := got[ids[1]]; !n.Listed || n.Text != nil {
+		t.Fatalf("unnamed item = %+v, want null", n)
+	}
+	if _, err := c.SetConversationName(ctx, ids[0], "  "); err != nil {
+		t.Fatal(err)
+	}
+	if n := names()[ids[0]]; !n.Listed || n.Text != nil {
+		t.Fatalf("item after removal = %+v, want null", n)
+	}
+}
+
+// A conversation whose frame is one byte over the bound only because of its
+// name is listed without the member, with a cursor or without, and its name
+// stays readable through conversation_name.
+func TestConversationListLeavesNameOffAnItemOnlyItsNameOverfills(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+
+	// Measure the frame of one named item at a small padding, then size a
+	// second conversation so that its frame with the name is one byte over.
+	const smallPad = 100
+	name := strings.Repeat("n", 50)
+	probe := seedConversations(t, h.Store, 1, smallPad)[0]
+	if _, err := c.SetConversationName(ctx, probe, name); err != nil {
+		t.Fatal(err)
+	}
+	r := s.raw()
+	r.hello()
+	s.resetFrames()
+	items, _ := listRaw(t, r, "")
+	if len(items) != 1 || string(items[0]["name"]) != `"`+name+`"` {
+		t.Fatalf("probe items = %v", items)
+	}
+	small := int(s.maxFrame())
+
+	big := seedConversations(t, h.Store, 1, smallPad+wire.MaxFrameBytes+1-small)[0]
+	if _, err := c.SetConversationName(ctx, big, name); err != nil {
+		t.Fatal(err)
+	}
+
+	// Walk with the probe conversation too: the big item is first or second,
+	// alone on its page either way, and with a cursor when the probe follows it.
+	seen := map[string]map[string]json.RawMessage{}
+	cursor := ""
+	for pages := 0; ; pages++ {
+		if pages > 5 {
+			t.Fatal("paging does not terminate")
+		}
+		s.resetFrames()
+		page, next := listRaw(t, r, cursor)
+		if s.maxFrame() > wire.MaxFrameBytes {
+			t.Fatalf("frame of %d bytes exceeds the bound", s.maxFrame())
+		}
+		for _, it := range page {
+			var id string
+			_ = json.Unmarshal(it["id"], &id)
+			seen[id] = it
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if len(seen) != 2 {
+		t.Fatalf("saw %d conversations, want 2", len(seen))
+	}
+	if _, ok := seen[big]["name"]; ok {
+		t.Fatal("the item that only its name overfills was sent with name")
+	}
+	if len(seen[big]["preview"]) == 0 {
+		t.Fatal("the item sent without name lacks its preview")
+	}
+	if string(seen[probe]["name"]) != `"`+name+`"` {
+		t.Fatalf("the item that fits keeps its name, got %s", seen[probe]["name"])
+	}
+
+	// The client keeps "does not say" apart from "no name", and the name is
+	// still readable with conversation_name.
+	page, err := c.Conversations(ctx, nil, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range page.Items {
+		if it.ID == big && it.Name.Listed {
+			t.Fatalf("client reads the missing member as %+v", it.Name)
+		}
+	}
+	reply, err := c.ConversationName(ctx, big)
+	if err != nil || reply.Name == nil || *reply.Name != name {
+		t.Fatalf("conversation_name = %+v, %v", reply, err)
+	}
+}
+
+// The conversation{id} reply is the same bytes before and after the
+// conversation is named, with a name that needs escaping in JSON.
+func TestConversationReplyIsUnchangedByAName(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	r := s.raw()
+	r.hello()
+	id := seedConversations(t, h.Store, 1, 1)[0]
+
+	read := func() string {
+		r.sendRaw(`"n"`, wire.RequestConversation, `{"id":`+jsonString(id)+`}`)
+		f := r.read()
+		if f.Type != "reply" {
+			t.Fatalf("frame = %s %s", f.Type, f.Body)
+		}
+		return string(f.Body)
+	}
+	before := read()
+	if _, err := c.SetConversationName(ctxT(t), id, "q\"uote <tag> \u00e9 \\"); err != nil {
+		t.Fatal(err)
+	}
+	if after := read(); after != before {
+		t.Fatalf("reply changed by naming:\n%s\n%s", before, after)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -143,6 +144,11 @@ func Dial(ctx context.Context, socketPath, clientName, clientVersion string) (*C
 	go c.readLoop()
 
 	return c, nil
+}
+
+// HelloHasFeature reports whether this connection's hello carried the feature.
+func (c *Client) HelloHasFeature(name string) bool {
+	return slices.Contains(c.hello.Features, name)
 }
 
 func (c *Client) Hello() wire.HelloReply {

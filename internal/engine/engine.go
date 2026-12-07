@@ -847,6 +847,7 @@ func (e *Engine) Hello() wire.HelloReply {
 		RosterHash:    e.built.RosterHash,
 		ManifestHash:  manifestHash,
 		State:         e.runState,
+		Features:      []string{wire.FeatureConversationNames},
 	}
 }
 
