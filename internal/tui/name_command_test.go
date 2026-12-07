@@ -139,7 +139,10 @@ func TestNameCommandWithoutTheFeature(t *testing.T) {
 	d.until("the switch", func(string) bool { return d.app.conversationID == reply.ConversationID })
 	for _, line := range []string{"/name x", "/name", "/name --clear"} {
 		d.app.refusal, d.app.panel = "", nil
-		d.typeLine(line)
+		d.app.input.SetValue(line)
+		if _, cmd := d.app.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil {
+			t.Fatalf("%q sent a request", line)
+		}
 		if got := nameNotice(d.app); !strings.Contains(got, "engine does not support") {
 			t.Fatalf("%q said %q", line, got)
 		}
@@ -164,45 +167,81 @@ func enterName(r *convRig, line string) {
 	r.send(tea.KeyMsg{Type: tea.KeyEnter})
 }
 
+// sizedAttempt runs the command with an argument heavy with characters JSON
+// escapes, sized to the byte for the id its request carries: 99, or 100 once a
+// competing call has taken 99. Other calls the App makes may take ids while it
+// runs; it reports false, having asserted nothing, when one did, which the ids
+// before and after the command show.
+func sizedAttempt(t *testing.T, competing bool) bool {
+	t.Helper()
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	var size int
+	for {
+		got, s := probeRequest(t, r.app, id, `""""`)
+		if len(got) > 2 {
+			return false
+		}
+		if got == "97" {
+			size = s
+			break
+		}
+	}
+	// 98 is taken now.
+	probeRequest(t, r.app, id, "")
+	if competing {
+		probeRequest(t, r.app, id, "")
+	}
+	delta := wire.MaxFrameBytes - size
+	name := strings.Repeat(`"`, 4+delta/2) + strings.Repeat("a", delta%2)
+	r.app.input.SetValue("/name " + name)
+	_, cmd := r.app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg, ok := cmd().(nameReplyMsg)
+	if !ok {
+		t.Fatal("the command did not answer with a name reply")
+	}
+	wantNext := "100"
+	if competing {
+		wantNext = "101"
+	}
+	if next, _ := probeRequest(t, r.app, id, ""); next != wantNext {
+		return false
+	}
+	if competing != msg.tooLarge {
+		if competing {
+			// One byte over must not be sent.
+			t.Fatalf("a request one byte over was sent: %#v", msg)
+		}
+		t.Fatalf("a request that fits was not sent: %#v", msg)
+	}
+	r.app.Update(msg)
+	if competing {
+		if got := storedName(t, r, id); got != "<none>" {
+			t.Fatalf("a name was stored: %q", got)
+		}
+		if !strings.Contains(nameNotice(r.app), "too long to send") {
+			t.Fatalf("notice %q", nameNotice(r.app))
+		}
+		return true
+	}
+	// It exactly fits: the engine received it and judged the text.
+	if !strings.Contains(nameNotice(r.app), "conversation "+id[:8]+": ") {
+		t.Fatalf("notice %q lacks the engine's answer", nameNotice(r.app))
+	}
+	return true
+}
+
 // The request that exactly fits reaches the engine and one byte over is not
-// sent, with the same argument, heavy with characters JSON escapes, and the
-// id of two digits in one run and three in the other, a competing call
-// having taken the last two-digit id.
+// sent, with the same argument, and the id of two digits in one run and three
+// in the other, a competing call having taken the last two-digit id.
 func TestNameCommandSizesTheRequestWithItsId(t *testing.T) {
 	for _, competing := range []bool{false, true} {
-		r := startConvRig(t, 1)
-		id := openedConversation(t, r, "hello")
-		var size int
-		for {
-			got, s := probeRequest(t, r.app, id, `""""`)
-			if len(got) > 2 {
-				t.Fatalf("ids ran past 99 (%s) before the probe", got)
-			}
-			if got == "97" {
-				size = s
-				break
-			}
+		done := false
+		for attempt := 0; attempt < 20 && !done; attempt++ {
+			done = sizedAttempt(t, competing)
 		}
-		// 98 is taken now, so the command's request carries 99, or 100 once
-		// a competing call has taken 99.
-		if _, _ = probeRequest(t, r.app, id, ""); competing {
-			probeRequest(t, r.app, id, "")
-		}
-		delta := wire.MaxFrameBytes - size
-		name := strings.Repeat(`"`, 4+delta/2) + strings.Repeat("a", delta%2)
-		enterName(r, "/name "+name)
-		if competing {
-			// One byte over: nothing is sent.
-			r.until("the name too long to send", func(string) bool { return strings.Contains(nameNotice(r.app), "too long to send") })
-			if got := storedName(t, r, id); got != "<none>" {
-				t.Fatalf("a name was stored: %q", got)
-			}
-		} else {
-			// It exactly fits: the engine received it and judged the text.
-			r.until("the engine's answer", func(string) bool { return strings.Contains(nameNotice(r.app), "conversation "+id[:8]+": ") })
-			if strings.Contains(nameNotice(r.app), "too long to send") {
-				t.Fatalf("a request that fits was not sent: %s", nameNotice(r.app))
-			}
+		if !done {
+			t.Fatalf("competing=%v: another call took request ids on every attempt", competing)
 		}
 	}
 }
@@ -240,8 +279,13 @@ func TestNameCommandLineBreakIsRefusedByTheEngine(t *testing.T) {
 }
 
 // pasteAndEnter pastes text as a bracketed paste and presses Enter.
-func pasteAndEnter(r *convRig, text string) {
+// paste puts text in the input as a bracketed paste; pressing Enter is separate.
+func paste(r *convRig, text string) {
 	r.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text), Paste: true})
+}
+
+func pasteAndEnter(r *convRig, text string) {
+	paste(r, text)
 	r.send(tea.KeyMsg{Type: tea.KeyEnter})
 }
 
@@ -262,17 +306,16 @@ func TestNamePastedLineBreakIsRefusedByTheEngine(t *testing.T) {
 func TestNamePastedTabIsStoredAsTheSpacesTheInputPut(t *testing.T) {
 	r := startConvRig(t, 1)
 	id := openedConversation(t, r, "hello")
-	pasteAndEnter(r, "/name a\tb")
-	var want string
-	r.until("the name stored", func(string) bool {
-		want = storedName(t, r, id)
-		return want != "<none>"
-	})
-	if !strings.HasPrefix(want, "a ") || !strings.HasSuffix(want, " b") || strings.Trim(want[1:len(want)-1], " ") != "" || strings.ContainsAny(want, "\t") {
-		t.Fatalf("stored %q, want a, the spaces the input put for the tab, and b", want)
+	paste(r, "/name a\tb")
+	line := r.app.input.Value()
+	if strings.Contains(line, "\t") || !strings.HasPrefix(line, "/name a ") || !strings.HasSuffix(line, " b") {
+		t.Fatalf("the input holds %q", line)
 	}
-	if len(want) < 4 {
-		t.Fatalf("stored %q: the tab's spaces were lost", want)
+	want := strings.TrimPrefix(line, "/name ")
+	r.send(tea.KeyMsg{Type: tea.KeyEnter})
+	r.until("the name stored", func(string) bool { return storedName(t, r, id) != "<none>" })
+	if got := storedName(t, r, id); got != want {
+		t.Fatalf("stored %q, want %q: every space the input put for the tab", got, want)
 	}
 }
 
@@ -308,14 +351,19 @@ func TestNameReplyAfterNewAndSwitchChangesNothing(t *testing.T) {
 	b := submitElsewhere(t, r, "/ws/here", "beta")
 	reply := originate(t, r, "/name x")
 	r.command("/new", "new conversation")
+	unchanged := func(when string) {
+		t.Helper()
+		r.app.refusal, r.app.panel = "", nil
+		before := r.app.View()
+		r.app.Update(reply)
+		if after := r.app.View(); after != before || r.app.refusal != "" {
+			t.Fatalf("A's reply %s changed the screen:\n%s\n---\n%s", when, before, after)
+		}
+	}
+	unchanged("after /new")
 	r.command("/switch "+b[:8], "switched to conversation "+b[:8])
 	r.until("B's read", func(string) bool { _, ok := r.app.nameSeqs[b]; return ok })
-	r.app.refusal, r.app.panel = "", nil
-	before := r.app.View()
-	r.app.Update(reply)
-	if after := r.app.View(); after != before || r.app.refusal != "" {
-		t.Fatalf("A's reply changed the screen:\n%s\n---\n%s", before, after)
-	}
+	unchanged("after /switch to B")
 	if got := storedName(t, r, a); got != "x" {
 		t.Fatalf("stored %q", got)
 	}
@@ -408,23 +456,49 @@ func TestNameReadReplyAfterRenameAndReopenIsNotShown(t *testing.T) {
 	}
 }
 
+// A rename of A is sent, the operator leaves and reopens A, and the
+// reopening's read is answered with the old name, which is shown; then the
+// rename is answered and the new name is shown.
 func TestNameRenameAnsweredAfterReopeningShowsTheNewName(t *testing.T) {
-	a := nameApp(t)
-	a.openConversation("", nil)
-	a.openConversation(nameConvA, nil)
-	a.Update(nameReply(nameConvA, "old", 1))
-	a.Update(replyFor(nameConvA, nameSet, "new", 2))
-	if got := conversationLine(a); !strings.Contains(got, " new,") {
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	r.typeLine("/name old")
+	r.until("old", func(string) bool { return strings.Contains(conversationLine(r.app), " old,") })
+	r.app.input.SetValue("/name new")
+	_, rename := r.app.Update(tea.KeyMsg{Type: tea.KeyEnter}) // sent when it is run, below
+	if rename == nil {
+		t.Fatal("the rename made no request")
+	}
+	r.command("/new", "new conversation")
+	r.typeLine("/switch " + id[:8])
+	r.until("the reopening shows old", func(string) bool { return strings.Contains(conversationLine(r.app), " old,") })
+	msg, ok := rename().(nameReplyMsg)
+	if !ok || msg.err != nil {
+		t.Fatalf("the rename: %#v", msg)
+	}
+	r.app.Update(msg)
+	if got := conversationLine(r.app); !strings.Contains(got, " new,") || strings.Contains(got, "old") {
 		t.Fatalf("line %q", got)
 	}
 }
 
+// A bare /name answered with a lower seq than the one held reports the held
+// name.
 func TestNameBareReadWithLowerSeqReportsTheHeldName(t *testing.T) {
-	a := nameApp(t)
-	a.Update(nameReply(nameConvA, "held", 5))
-	a.Update(replyFor(nameConvA, nameShow, "older", 3))
-	if got := nameNotice(a); !strings.Contains(got, "held") || strings.Contains(got, "older") {
+	r := startConvRig(t, 1)
+	openedConversation(t, r, "hello")
+	r.typeLine("/name old")
+	r.until("old", func(string) bool { return strings.Contains(conversationLine(r.app), " old,") })
+	read := originate(t, r, "/name") // answered "old", not yet delivered
+	r.typeLine("/name new")
+	r.until("new", func(string) bool { return strings.Contains(conversationLine(r.app), " new,") })
+	r.app.refusal, r.app.panel = "", nil
+	r.app.Update(read)
+	if got := nameNotice(r.app); !strings.Contains(got, "is named new") || strings.Contains(got, "old") {
 		t.Fatalf("notice %q", got)
+	}
+	if got := conversationLine(r.app); !strings.Contains(got, " new,") {
+		t.Fatalf("line %q", got)
 	}
 }
 
