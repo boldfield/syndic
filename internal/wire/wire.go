@@ -261,7 +261,14 @@ type HelloReply struct {
 	RosterHash    string  `json:"roster_hash"`
 	ManifestHash  *string `json:"manifest_hash"`
 	State         string  `json:"state"`
+	// Features names what the engine has beyond the base protocol; omitted
+	// when empty.
+	Features []string `json:"features,omitempty"`
 }
+
+// FeatureConversationNames is the hello feature of the conversation_name
+// request and of name on the items of conversations.
+const FeatureConversationNames = "conversation_names"
 
 type StatusRequest struct{}
 
@@ -935,6 +942,28 @@ type ConversationSummary struct {
 	TurnCount       int     `json:"turn_count"`
 	Running         bool    `json:"running"`
 	Preview         string  `json:"preview"`
+	// Name is what the list says of the conversation's name: not at all (the
+	// member is missing), none (null), or the text.
+	Name ListedName `json:"name,omitzero"`
+}
+
+// ListedName keeps apart the three things an item of conversations can say of
+// a name: the member is missing (the zero value, "the list does not say"), it
+// is null (Listed, Text nil: "no name"), or it is the text.
+type ListedName struct {
+	Listed bool
+	Text   *string
+}
+
+// IsZero reports a missing member, which omitzero leaves off the item.
+func (n ListedName) IsZero() bool { return !n.Listed }
+
+func (n ListedName) MarshalJSON() ([]byte, error) { return json.Marshal(n.Text) }
+
+func (n *ListedName) UnmarshalJSON(data []byte) error {
+	n.Listed = true
+	n.Text = nil
+	return json.Unmarshal(data, &n.Text)
 }
 
 type ConversationsReply struct {
