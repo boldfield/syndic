@@ -18,8 +18,8 @@ func TestFindMember(t *testing.T) {
 		{"two", `{"name":"a","x":[1,{"name":2}],"name":"b"}`, 2, `"a"`},
 		{"case differs", `{"Name":"a"}`, 0, ""},
 		{"name and Name", `{"Name":"a", "name" : "b" }`, 1, `"b"`},
-		{"escaped key", `{"name":"a"}`, 1, `"a"`},
-		{"escaped and plain", `{"name":"a","name":"b"}`, 2, `"a"`},
+		{"escaped key", `{"\u006eame":"a"}`, 1, `"a"`},
+		{"escaped and plain", `{"\u006eame":"a","name":"b"}`, 2, `"a"`},
 		{"null value", `{"name":null}`, 1, `null`},
 		{"number value", `{"name": 12 }`, 1, `12`},
 		{"object value", `{"name":{"a":"}"}}`, 1, `{"a":"}"}`},
@@ -60,8 +60,9 @@ func TestJudgeName(t *testing.T) {
 		{"inner line feed", `"a\nb"`, "", false, NameReasonControlCharacter},
 		{"inner escape", `"a\u001bb"`, "", false, NameReasonControlCharacter},
 		{"delete", `"a\u007fb"`, "", false, NameReasonControlCharacter},
-		{"U+2028", "\"a b\"", "", false, NameReasonControlCharacter},
-		{"U+2029 escaped", `"a b"`, "", false, NameReasonControlCharacter},
+		{"U+2028 escaped", `"a\u2028b"`, "", false, NameReasonControlCharacter},
+		{"U+2028 literal", "\"a\u2028b\"", "", false, NameReasonControlCharacter},
+		{"U+2029 escaped", `"a\u2029b"`, "", false, NameReasonControlCharacter},
 		{"U+202E", "\"a\u202eb\"", "", false, NameReasonControlCharacter},
 		{"U+061C", "\"a\u061cb\"", "", false, NameReasonControlCharacter},
 		{"U+2066", "\"\u2066a\"", "", false, NameReasonControlCharacter},
@@ -79,9 +80,10 @@ func TestJudgeName(t *testing.T) {
 		{"lone high then text", `"\ud800a"`, "", false, NameReasonMalformed},
 		{"lone low surrogate", `"\udc00"`, "", false, NameReasonMalformed},
 		{"reversed pair", `"\udc00\ud800"`, "", false, NameReasonMalformed},
-		{"proper pair", `"😀"`, "\U0001F600", false, ""},
+		{"proper pair", `"\ud83d\ude00"`, "\U0001F600", false, ""},
+		{"proper pair literal", "\"\U0001F600\"", "\U0001F600", false, ""},
 		{"U+FFFD itself", "\"a�b\"", "a�b", false, ""},
-		{"U+FFFD escaped", `"a�b"`, "a�b", false, ""},
+		{"U+FFFD escaped", `"a\ufffdb"`, "a\ufffdb", false, ""},
 		{"null", `null`, "", false, NameReasonMalformed},
 		{"number", `12`, "", false, NameReasonMalformed},
 		{"object", `{}`, "", false, NameReasonMalformed},
@@ -90,7 +92,9 @@ func TestJudgeName(t *testing.T) {
 		{"short unicode escape", `"\u12"`, "", false, NameReasonMalformed},
 		{"malformed before control", "\"\t\xff\"", "", false, NameReasonMalformed},
 		{"control before length", `"` + strings.Repeat("a", 100) + `\n"`, "", false, NameReasonControlCharacter},
-		{"NBSP is kept", "\" a \"", " a ", false, ""},
+		{"NBSP is kept", "\"\u00a0a\u00a0\"", "\u00a0a\u00a0", false, ""},
+		{"escaped NBSP is kept", `"\u00a0a\u00a0"`, "\u00a0a\u00a0", false, ""},
+		{"escaped space is trimmed", `"\u0020a\u0020"`, "a", false, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
