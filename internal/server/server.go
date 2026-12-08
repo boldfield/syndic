@@ -846,6 +846,17 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "conversation", reply, err)
 	case wire.RequestConversationName:
 		c.handleConversationName(frame)
+	case wire.RequestConversationSelect:
+		var req wire.ConversationSelectRequest
+		if !c.decode(frame, &req, "selector", "workspace") {
+			return
+		}
+		if req.Selector == "" || req.Workspace == "" {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
+		reply, err := selectConversation(c.server.store, frame.ID, req.Selector, req.Workspace)
+		c.respond(frame.ID, "conversation_select", reply, err)
 	case wire.RequestReviews:
 		var req wire.ReviewsRequest
 		if !c.decode(frame, &req, "turn_id") {

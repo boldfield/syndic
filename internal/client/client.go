@@ -452,6 +452,23 @@ func (c *Client) conversationName(ctx context.Context, req wire.ConversationName
 	return reply, nil
 }
 
+// PrepareConversationSelect makes the conversation_select request for selector,
+// looked up from workspace, ready to send, so that a caller can size it first
+// with Fits. Send returns the body of the reply; DecodeConversationSelect reads
+// the id from it.
+func (c *Client) PrepareConversationSelect(selector, workspace string) (*PreparedRequest, error) {
+	return c.Prepare(wire.RequestConversationSelect, wire.ConversationSelectRequest{Selector: selector, Workspace: workspace})
+}
+
+// DecodeConversationSelect reads the reply body of a conversation_select request.
+func DecodeConversationSelect(body []byte) (wire.ConversationSelectReply, error) {
+	var reply wire.ConversationSelectReply
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal conversation_select reply: %w", err)
+	}
+	return reply, nil
+}
+
 func (c *Client) Reviews(ctx context.Context, turnID string, cursor *string, limit *int) (*wire.ReviewsReply, error) {
 	var reply wire.ReviewsReply
 	req := wire.ReviewsRequest{TurnID: turnID}
