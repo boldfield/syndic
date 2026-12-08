@@ -934,6 +934,9 @@ func (a *Adapter) finish(result transport.CompleteResult, in transport.ClassifyI
 		in.TransportStatus = result.TransportStatus
 	}
 	result.FailureClass = transport.Classify(in)
+	if in.Received {
+		result.HTTPStatus = in.HTTPStatus
+	}
 	if h != nil {
 		result.ServerWait = readServerWait(in.HTTPStatus, h, time.Now())
 		result.NoRetry = readNoRetry(h)

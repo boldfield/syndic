@@ -1,0 +1,277 @@
+package engine
+
+import (
+	"strings"
+	"time"
+
+	"github.com/boldfield/syndic/internal/hub"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// Health causes (v10 section 4, "Cause and what the client sees").
+const (
+	causeUnreachable      = "unreachable"
+	causeThrottled        = "throttled"
+	causeServerError      = "server_error"
+	causeUncertain        = "uncertain"
+	causeBadResponse      = "bad_response"
+	causeQuota            = "quota"
+	causeUnauthorized     = "unauthorized"
+	causeModelUnavailable = "model_unavailable"
+)
+
+// effectKind is what a result does to one health row.
+type effectKind int
+
+const (
+	effectNone effectKind = iota
+	// effectSuccess: the row's streak resets.
+	effectSuccess
+	// effectFailure: the row's streak counts one more.
+	effectFailure
+	// effectSuspend: the row is suspended at once.
+	effectSuspend
+)
+
+// healthEffect is a result's effect on one row, with the cause it gives a
+// failure or a suspension.
+type healthEffect struct {
+	kind  effectKind
+	cause string
+}
+
+// beginAttempt begins an attempt and records the generations of its two health
+// rows on its first dispatch row. e.mu is held.
+func (e *Engine) beginAttempt(tx *journal.Tx, p journal.AttemptParams) (string, error) {
+	id, err := tx.BeginAttemptWith(p)
+	if err != nil {
+		return "", err
+	}
+	return id, e.recordSendGenerations(tx, id, 0)
+}
+
+// recordSendGenerations records, on the attempt's dispatch row, the present
+// generation of the member row and of the endpoint row the send is governed
+// by, creating either row when it does not exist. A roster-less engine or an
+// attempt whose endpoint is unknown records none. e.mu is held.
+func (e *Engine) recordSendGenerations(tx *journal.Tx, attemptID string, index int) error {
+	if e.roster == nil {
+		return nil
+	}
+	row, err := tx.GetAttempt(attemptID)
+	if err != nil || row == nil {
+		return err
+	}
+	endpoint, model := e.scopeOf(row)
+	if endpoint == "" {
+		return nil
+	}
+	member, err := tx.GetHealthRow(endpoint, model)
+	if err != nil {
+		return err
+	}
+	whole, err := tx.GetHealthRow(endpoint, "")
+	if err != nil {
+		return err
+	}
+	return tx.SetSendHealthGenerations(attemptID, index, member.Generation, whole.Generation)
+}
+
+// effectiveClass is the class a result is judged by: the adapter's, or for a
+// result that carries none the one its transport status implies. Empty means
+// the result is not a failure of the endpoint.
+func effectiveClass(f *failure) transport.FailureClass {
+	if f.class != transport.FailureClassNone {
+		return f.class
+	}
+	ts := f.transportStatus
+	switch {
+	case strings.HasPrefix(ts, statusNotSentPrefix):
+		return transport.FailureClassLocal
+	case strings.HasPrefix(ts, statusAdapterErrPrefix):
+		return transport.FailureClassUncertain
+	}
+	switch ts {
+	case transport.TransportStatusUnreachable:
+		return transport.FailureClassUnreachable
+	case transport.TransportStatusUnauthorized, transport.TransportStatusModelUnavailable:
+		return transport.FailureClassRejectedConfig
+	case transport.TransportStatusReset, transport.TransportStatusTimeout:
+		return transport.FailureClassUncertain
+	case transport.TransportStatusMalformedBody:
+		return transport.FailureClassBadResponse
+	}
+	return transport.FailureClassNone
+}
+
+// healthEffects is the table of v10 section 4, "Which row a result touches":
+// what the result does to the endpoint row and to the member row.
+func healthEffects(res transport.CompleteResult, f *failure) (endpoint, member healthEffect) {
+	success := healthEffect{kind: effectSuccess}
+	if f == nil {
+		if res.TransportStatus == transport.TransportStatusCancelled {
+			return
+		}
+		return success, success
+	}
+	switch class := effectiveClass(f); class {
+	case transport.FailureClassUnreachable:
+		endpoint = healthEffect{effectFailure, causeUnreachable}
+	case transport.FailureClassQuota:
+		endpoint = healthEffect{effectSuspend, causeQuota}
+	case transport.FailureClassRejectedConfig:
+		switch {
+		case f.httpStatus == 403:
+			endpoint, member = success, healthEffect{effectSuspend, causeUnauthorized}
+		case f.httpStatus == 401 || (f.httpStatus == 0 && f.transportStatus == transport.TransportStatusUnauthorized):
+			endpoint = healthEffect{effectSuspend, causeUnauthorized}
+		default:
+			endpoint, member = success, healthEffect{effectSuspend, causeModelUnavailable}
+		}
+	case transport.FailureClassRejectedRequest:
+		return success, success
+	case transport.FailureClassThrottled, transport.FailureClassServerFault,
+		transport.FailureClassUncertain, transport.FailureClassBadResponse:
+		member = healthEffect{effectFailure, map[transport.FailureClass]string{
+			transport.FailureClassThrottled:   causeThrottled,
+			transport.FailureClassServerFault: causeServerError,
+			transport.FailureClassUncertain:   causeUncertain,
+			transport.FailureClassBadResponse: causeBadResponse,
+		}[class]}
+		// Only an uncertain result may have no response behind it.
+		if class != transport.FailureClassUncertain || f.httpStatus != 0 {
+			endpoint = success
+		}
+	}
+	return
+}
+
+// recordHealthIn applies the final result of an attempt to its member row and
+// its endpoint row, in the Tx that records the result. A result applies to a
+// row's state and streak only if it was sent under the row's present
+// generation; any other is written to the row's last_result. An attempt that
+// ended early without a result of its own counts for nothing. e.mu is held.
+func (e *Engine) recordHealthIn(tx *journal.Tx, emit hub.Emit, attemptID string, res transport.CompleteResult, f *failure) error {
+	if e.roster == nil || (f != nil && f.early) {
+		return nil
+	}
+	endpointEffect, memberEffect := healthEffects(res, f)
+	if endpointEffect.kind == effectNone && memberEffect.kind == effectNone {
+		return nil
+	}
+	row, err := tx.GetAttempt(attemptID)
+	if err != nil || row == nil {
+		return err
+	}
+	index := 0
+	if row.RetryCount != nil {
+		index = *row.RetryCount
+	}
+	d, found, err := tx.GetDispatch(attemptID, index)
+	if err != nil || !found {
+		return err
+	}
+	endpoint, model := e.scopeOf(row)
+	last := journal.LastResult{TransportStatus: res.TransportStatus, At: e.clock.Now().UTC()}
+	if last.TransportStatus == "" {
+		last.TransportStatus = transport.TransportStatusOK
+	}
+	if f != nil {
+		last.Class, last.TransportStatus = string(effectiveClass(f)), f.transportStatus
+	}
+	for _, t := range []struct {
+		model  string
+		gen    *int64
+		effect healthEffect
+	}{
+		{"", d.HealthGenerationEndpoint, endpointEffect},
+		{model, d.HealthGenerationMember, memberEffect},
+	} {
+		if t.effect.kind == effectNone || t.gen == nil {
+			continue
+		}
+		if err := e.applyHealth(tx, emit, endpoint, t.model, *t.gen, t.effect, last); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyHealth applies one effect to one row sent under generation gen.
+func (e *Engine) applyHealth(tx *journal.Tx, emit hub.Emit, endpoint, model string, gen int64, eff healthEffect, last journal.LastResult) error {
+	row, err := tx.GetHealthRow(endpoint, model)
+	if err != nil {
+		return err
+	}
+	if row.Generation != gen {
+		return tx.SetHealthLastResult(endpoint, model, last)
+	}
+	if row.State != journal.HealthHealthy {
+		return nil
+	}
+	streak := row.Streak
+	suspend := eff.kind == effectSuspend
+	switch eff.kind {
+	case effectSuccess:
+		streak = 0
+	case effectFailure:
+		streak++
+		suspend = streak >= e.suspendAfter()
+	}
+	if streak != row.Streak {
+		if err := tx.SetHealthStreak(endpoint, model, streak); err != nil {
+			return err
+		}
+		row.Streak = streak
+	} else if !suspend {
+		return nil
+	}
+	if suspend {
+		now := e.clock.Now().UTC()
+		interval := e.suspendInterval()
+		if row, err = tx.SetHealthState(endpoint, model, journal.HealthSuspended, eff.cause, now, interval, now.Add(interval)); err != nil {
+			return err
+		}
+		row.Streak = streak
+	}
+	return emitMemberHealth(emit, row)
+}
+
+// suspendAfter is suspend.after, with its default. e.mu is held.
+func (e *Engine) suspendAfter() int {
+	if e.roster != nil && e.roster.Suspend.After != nil {
+		return *e.roster.Suspend.After
+	}
+	return 3
+}
+
+// suspendInterval is suspend.check_interval, with its default. e.mu is held.
+func (e *Engine) suspendInterval() time.Duration {
+	if e.roster != nil && e.roster.Suspend.CheckInterval != nil {
+		return e.roster.Suspend.CheckInterval.Duration
+	}
+	return 30 * time.Second
+}
+
+// emitMemberHealth emits member_health for a row as it now stands.
+func emitMemberHealth(emit hub.Emit, r journal.HealthRow) error {
+	ev := wire.EvMemberHealth{
+		EndpointName: r.EndpointName,
+		Model:        r.Model,
+		State:        r.State,
+		Cause:        r.Cause,
+		Streak:       r.Streak,
+		Generation:   r.Generation,
+	}
+	if !r.Since.IsZero() {
+		s := r.Since.UTC().Format(cooldownTime)
+		ev.Since = &s
+	}
+	if !r.NextCheck.IsZero() {
+		s := r.NextCheck.UTC().Format(cooldownTime)
+		ev.NextCheck = &s
+	}
+	return emit("", wire.EventKindMemberHealth, ev)
+}

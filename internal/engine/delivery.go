@@ -149,7 +149,7 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 		if err != nil {
 			return err
 		}
-		attemptID, err := tx.BeginAttemptWith(journal.AttemptParams{
+		attemptID, err := e.beginAttempt(tx, journal.AttemptParams{
 			TurnID:          t.id,
 			Participant:     id,
 			Phase:           phaseDelivery,
@@ -284,6 +284,9 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 			// A response received as the deadline ended the attempt still
 			// has its effect on cooldown.
 			if err := e.recordCooldownIn(tx, emit, d.attemptID, cooldownOf(res, fail), nil); err != nil {
+				return err
+			}
+			if err := e.recordHealthIn(tx, emit, d.attemptID, res, fail); err != nil {
 				return err
 			}
 			return e.releaseLateIn(tx, emit, d.attemptID, res)

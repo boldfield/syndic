@@ -108,8 +108,13 @@ func addMillis(t time.Time, ms int64) time.Time {
 // against: the referee's for a referee attempt, else the participant's.
 // e.mu is held.
 func (e *Engine) scopeOf(row *journal.AttemptRow) (endpoint, model string) {
-	p := e.participantConfig(row.Participant)
-	if row.Phase == phaseReferee {
+	return e.scopeFor(row.Participant, row.Phase)
+}
+
+// scopeFor is scopeOf for an attempt not yet written. e.mu is held.
+func (e *Engine) scopeFor(participant, phase string) (endpoint, model string) {
+	p := e.participantConfig(participant)
+	if phase == phaseReferee {
 		if ref, _, ok := e.refereeOf(p.Endpoint); ok {
 			return ref.RunEndpoint, ref.Model
 		}

@@ -404,7 +404,7 @@ func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Refer
 		if err != nil {
 			return err
 		}
-		attemptID, err = tx.BeginAttemptWith(journal.AttemptParams{
+		attemptID, err = e.beginAttempt(tx, journal.AttemptParams{
 			TurnID:                t.id,
 			Participant:           caller,
 			Phase:                 phaseReferee,
@@ -527,7 +527,8 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 		// hold shows on the caller.
 		var uncertain *failure
 		if fail != nil {
-			uncertain = &failure{hold: fail.hold, class: fail.class, serverWait: fail.serverWait, cooldownRecorded: fail.cooldownRecorded}
+			uncertain = &failure{hold: fail.hold, class: fail.class, serverWait: fail.serverWait, cooldownRecorded: fail.cooldownRecorded,
+				transportStatus: fail.transportStatus, httpStatus: fail.httpStatus, early: fail.early}
 		}
 		if held, err = e.failedIn(tx, emit, caller, attemptID, res, uncertain); err != nil {
 			return err

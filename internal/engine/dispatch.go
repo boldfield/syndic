@@ -44,6 +44,12 @@ type failure struct {
 	// cooldownRecorded: the Tx that entered the retry wait recorded the
 	// result's cooldown, so a later handling of the same result records none.
 	cooldownRecorded bool
+	// httpStatus is the status of the response received; zero when none was.
+	httpStatus int
+	// early: the attempt ended while it waited to be sent again, without a
+	// result of its own; this failure is the last send's, and counts for
+	// nothing in health.
+	early bool
 }
 
 // participantState is the state the participant reports once the attempt
@@ -134,6 +140,7 @@ func classifyDispatch(res transport.CompleteResult, goErr error) *failure {
 	}
 	f.transportStatus = ts
 	f.class, f.serverWait, f.noRetry = res.FailureClass, res.ServerWait, res.NoRetry
+	f.httpStatus = res.HTTPStatus
 	return &f
 }
 
@@ -233,6 +240,7 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 		}
 		e.mu.Unlock()
 		if !open || !e.waitForSlot(t, participant) {
+			f.early = true
 			return false
 		}
 		if hook := e.beforeSendHook; hook != nil {
@@ -256,7 +264,9 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			e.releaseLocked(participant)
 			e.mu.Unlock()
 		default:
-			// sendFinal and sendEnded: the failure stands.
+			// sendFinal and sendEnded: the failure stands; after sendEnded
+			// it is not the attempt's own result.
+			f.early = outcome == sendEnded
 			e.mu.Unlock()
 			return false
 		}
@@ -295,6 +305,9 @@ func (e *Engine) failedIn(tx *journal.Tx, emit hub.Emit, participant, attemptID 
 		}
 	}
 	if err := e.recordCooldownIn(tx, emit, attemptID, cooldownOf(res, f), nil); err != nil {
+		return nil, err
+	}
+	if err := e.recordHealthIn(tx, emit, attemptID, res, f); err != nil {
 		return nil, err
 	}
 	if f == nil || !f.hold {
