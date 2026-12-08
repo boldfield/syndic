@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/tui"
 	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
@@ -65,7 +66,7 @@ type startupFlags struct {
 func parseStartupFlags(fs *flag.FlagSet, args []string) (startupFlags, error) {
 	var f startupFlags
 	fs.BoolVar(&f.newConversation, "new", false, "start with an empty conversation")
-	fs.StringVar(&f.conversation, "conversation", "", "open the conversation with this id, or any unique prefix of it")
+	fs.StringVar(&f.conversation, "conversation", "", "open the conversation with this id, any unique prefix of it, or this name")
 	fs.Var(&f.rounds, "rounds", "revisions allowed per turn in this process, 0 to 5")
 	fs.BoolVar(&f.notify, "notify", false, "ring the terminal on a live terminal event")
 	fs.BoolVar(&f.mouse, "mouse", false, "enable mouse input for tabs and drawer")
@@ -131,7 +132,52 @@ func selectConversation(ctx context.Context, api conversationAPI, f startupFlags
 	return selectLatest(ctx, api, workspace)
 }
 
+// selectorAPI is the part of the engine client that looks a name up. A
+// connection whose hello lacks conversation_select reads the text as an id.
+type selectorAPI interface {
+	HelloHasFeature(name string) bool
+	PrepareConversationSelect(selector, workspace string) (*client.PreparedRequest, error)
+}
+
+// errSelectorTooLong is a selector whose lookup request does not fit a frame.
+// It is a selection error: the command exits 2, and the text is not printed.
+var errSelectorTooLong = fmt.Errorf("the selector is too long to send: %w", errSelection)
+
+// lookUp asks the engine which conversation text is, from workspace, and
+// returns its full id. not_found and ambiguous are reported as the read of a
+// prefix reports them; any other failure is a failure of the lookup.
+func lookUp(ctx context.Context, sel selectorAPI, text, workspace string) (string, error) {
+	prepared, err := sel.PrepareConversationSelect(text, workspace)
+	if err != nil {
+		return "", fmt.Errorf("conversation lookup: %w", err)
+	}
+	if !prepared.Fits() {
+		prepared.Drop()
+		return "", errSelectorTooLong
+	}
+	body, err := prepared.Send(ctx)
+	if err == nil {
+		var reply wire.ConversationSelectReply
+		reply, err = client.DecodeConversationSelect(body)
+		if err == nil {
+			return reply.ID, nil
+		}
+	}
+	var we *wire.Error
+	if errors.As(err, &we) && (we.Code == wire.ErrorCodeNotFound || we.Code == wire.ErrorCodeAmbiguous) {
+		return "", fmt.Errorf("conversation %q: %s: %w", text, we.Code, errSelection)
+	}
+	return "", fmt.Errorf("conversation lookup: %w", err)
+}
+
 func selectByPrefix(ctx context.Context, api conversationAPI, prefix, workspace string) (*openConversation, error) {
+	if sel, ok := api.(selectorAPI); ok && sel.HelloHasFeature(wire.FeatureConversationSelect) {
+		id, err := lookUp(ctx, sel, prefix, workspace)
+		if err != nil {
+			return nil, err
+		}
+		prefix = id
+	}
 	conv, err := api.Conversation(ctx, prefix)
 	if err != nil {
 		var we *wire.Error

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/client"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -297,5 +300,54 @@ func TestListConversationsPrintsNameInQuotes(t *testing.T) {
 	}
 	if got := strings.Split(strings.TrimSpace(out.String()), "\n"); !slices.Equal(got, want) {
 		t.Errorf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// namedConv creates a conversation of workspace w in the engine's journal and names it.
+func namedConv(t *testing.T, h *enginetest.Harness, w, name string) string {
+	t.Helper()
+	var id string
+	err := h.Store.Tx(func(tx *journal.Tx) (err error) {
+		id, err = tx.CreateConversation(&w)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "" {
+		if _, err := h.Store.ChangeConversationName(id, &name, func(int64) bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
+}
+
+func startupWith(t *testing.T, h *enginetest.Harness, selector string) (*openConversation, error) {
+	t.Helper()
+	cl, err := client.Dial(context.Background(), serveRun(t, h), "syndic-tui", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cl.Close() })
+	return selectConversation(context.Background(), cl, startupFlags{conversation: selector}, "/w/here")
+}
+
+func TestConversationFlagTakesAName(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	a := namedConv(t, h, "/w/here", "fix")
+	namedConv(t, h, "/w/elsewhere", "far")
+	repaired := namedConv(t, h, "/w/here", "x�")
+	for sel, want := range map[string]string{"fix": a, a: a, "x\xff": repaired, "x�": repaired} {
+		open, err := startupWith(t, h, sel)
+		if err != nil || open.id != want {
+			t.Errorf("selector %q: %+v, %v; want %s", sel, open, err, want)
+		}
+	}
+	if _, err := startupWith(t, h, "far"); !errors.Is(err, errSelection) || !strings.Contains(err.Error(), "not_found") {
+		t.Errorf("a name of another workspace: %v, want not_found", err)
+	}
+	namedConv(t, h, "/w/here", "fix")
+	if _, err := startupWith(t, h, "fix"); !errors.Is(err, errSelection) || !strings.Contains(err.Error(), "ambiguous") {
+		t.Errorf("two named fix: %v, want ambiguous", err)
 	}
 }

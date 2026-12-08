@@ -297,6 +297,7 @@ type Runner struct {
 	mu            sync.Mutex
 	captured      *Captured // set by Adopt
 	operationFile string    // the file that replaces the system and user configuration
+	points        transactionPoints
 }
 
 // NewRunner makes a Runner and the directories it owns.
