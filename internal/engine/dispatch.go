@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
@@ -197,17 +198,13 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 	id := req.Envelope.AttemptID
 	e.mu.Lock()
 	p, ok := e.planRetry(t, req, f, retries, afterFault)
-	done := make(chan struct{})
-	wake := make(chan struct{})
+	var wake chan struct{}
+	var done <-chan struct{}
 	var stop func() bool
 	if ok {
 		// The timer exists before attempt_wait is observable, so a clock
 		// advanced on seeing the event cannot pass it.
-		stop = e.clock.AfterFunc(p.delay, func() { close(done) })
-		if t.waking == nil {
-			t.waking = map[string]chan struct{}{}
-		}
-		t.waking[id] = wake
+		wake, done, stop = e.armWait(t, id, p.delay)
 		if ok = e.enterWait(t, participant, req, usage, f, p); !ok {
 			stop()
 			delete(t.waking, id)
@@ -217,18 +214,18 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 	if !ok {
 		return false
 	}
-	// The turn's end wakes the wait: nothing is at the server, so the
-	// attempt ends at once.
-	select {
-	case <-done:
-	case <-wake:
-		stop()
-	}
-	e.mu.Lock()
-	delete(t.waking, id)
-	e.mu.Unlock()
-
 	for {
+		// The turn's end wakes the wait: nothing is at the server, so the
+		// attempt ends at once.
+		select {
+		case <-done:
+		case <-wake:
+			stop()
+		}
+		e.mu.Lock()
+		delete(t.waking, id)
+		e.mu.Unlock()
+
 		e.mu.Lock()
 		open := e.retryOpen(t, req)
 		if !open {
@@ -242,7 +239,8 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			hook(id)
 		}
 		e.mu.Lock()
-		switch e.sendRetry(t, participant, req) {
+		outcome, until := e.sendRetry(t, participant, req, f, p.n)
+		switch outcome {
 		case sendDone:
 			e.mu.Unlock()
 			return true
@@ -250,11 +248,41 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			// Only an attempt that is sent holds a slot.
 			e.releaseLocked(participant)
 			e.mu.Unlock()
+			// It queues again for a slot at once.
+			wake, done, stop = nil, closedChan, func() bool { return false }
+		case sendWaiting:
+			// A cooldown holds it until it ends; the slot is given up.
+			wake, done, stop = e.armWait(t, id, until.Sub(e.clock.Now()))
+			e.releaseLocked(participant)
+			e.mu.Unlock()
 		default:
+			// sendFinal and sendEnded: the failure stands.
 			e.mu.Unlock()
 			return false
 		}
 	}
+}
+
+// closedChan is a channel that is already closed, for a wait with nothing to
+// wait for.
+var closedChan = func() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
+
+// armWait starts the timer of a waiting attempt's wait of d and registers the
+// channel the turn's end closes to wake it. e.mu is held.
+func (e *Engine) armWait(t *openTurn, id string, d time.Duration) (wake chan struct{}, done <-chan struct{}, stop func() bool) {
+	d = max(d, 0)
+	fired := make(chan struct{})
+	wake = make(chan struct{})
+	stop = e.clock.AfterFunc(d, func() { close(fired) })
+	if t.waking == nil {
+		t.waking = map[string]chan struct{}{}
+	}
+	t.waking[id] = wake
+	return wake, fired, stop
 }
 
 // failedIn opens the capacity hold a failure needs, in the Tx that records

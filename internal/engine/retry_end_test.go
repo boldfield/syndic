@@ -81,7 +81,7 @@ func TestCancelInFlightOpensAHold(t *testing.T) {
 // A retry queued for a pool slot when its attempt's deadline passes ends the
 // turn with v4's deadline reason, is never sent and opens no hold.
 func TestRetryQueuedDeadlinePassed(t *testing.T) {
-	roster := schedRoster("300s", "900s", []reviewer{{"r1", "p"}, {"r2", "p"}}, map[string]int{"p": 1}, "")
+	roster := twoScopeReviewers()
 	scripts := approvers("r1", "r2")
 	scripts["r1"] = []fake.Step{throttledAfter(5000), approveStep()}
 	h := enginetest.New(t, roster, scripts, enginetest.WithRand(constReader(0)))

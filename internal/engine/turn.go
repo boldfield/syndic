@@ -40,6 +40,9 @@ func (e *Engine) runTurn(t *openTurn) {
 func (e *Engine) startAuthor(t *openTurn) {
 	req, attemptID, err := e.dispatchAuthor(t)
 	if err != nil {
+		if e.requeueCooling(t, t.author, err, func() { e.startAuthor(t) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 			e.releaseLocked(t.author)
@@ -211,6 +214,9 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		}
 	}
 	if err != nil {
+		if e.requeueCooling(t, t.author, err, func() { e.startAuthorStep(t, prior, res, out) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
@@ -310,6 +316,9 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 	var req transport.CompleteRequest
 	var attemptID string
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if err := e.refuseCooling(tx, t.author); err != nil {
+			return err
+		}
 		turn, err := tx.GetTurn(t.id)
 		if err != nil {
 			return err
