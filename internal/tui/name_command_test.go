@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/server"
@@ -508,5 +509,135 @@ func TestNameRefusalIsShownWhereverTheOperatorIsAndSaysWhich(t *testing.T) {
 	a.Update(nameReplyMsg{conv: nameConvA, action: nameSet, err: &wire.Error{Code: "bad_request"}})
 	if got := nameNotice(a); !strings.Contains(got, "conversation "+nameConvA[:8]) || !strings.Contains(got, "bad_request") {
 		t.Fatalf("notice %q", got)
+	}
+}
+
+// runCmds runs cmd and every command a batch holds, returning what they sent.
+func runCmds(cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		var out []tea.Msg
+		for _, c := range batch {
+			out = append(out, runCmds(c)...)
+		}
+		return out
+	}
+	return []tea.Msg{msg}
+}
+
+func nameReads(msgs []tea.Msg) (n int) {
+	for _, m := range msgs {
+		if _, ok := m.(conversationNameMsg); ok {
+			n++
+		}
+	}
+	return n
+}
+
+func unknownChange(conv string, old *client.Client) nameReplyMsg {
+	return nameReplyMsg{conv: conv, action: nameSet, cl: old, err: client.ErrNoReply}
+}
+
+func TestNameChangeWithNoAnswerIsNotKnownAndReadOnceReconnected(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	old := r.app.cl
+	r.app.cl = nil // the TUI began to reconnect before the completion was handled
+	_, cmd := r.app.Update(unknownChange(id, old))
+	if cmd != nil || !strings.Contains(nameNotice(r.app), "not known whether the name was changed") ||
+		!strings.Contains(nameNotice(r.app), "may still take effect") {
+		t.Fatalf("cmd %v, notice %q", cmd, nameNotice(r.app))
+	}
+	cl := dial(t, r.paths)
+	status, err := cl.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cmd = r.app.Update(connectedMsg{gen: r.app.gen, cl: cl, status: status})
+	if n := nameReads(runCmds(cmd)); n != 1 {
+		t.Fatalf("%d reads of the name, want the reopening's alone", n)
+	}
+	// Another conversation's change is read as well.
+	r.app.cl = nil
+	r.app.Update(unknownChange("other-conversation", old))
+	cl2 := dial(t, r.paths)
+	_, cmd = r.app.Update(connectedMsg{gen: r.app.gen, cl: cl2, status: status})
+	if n := nameReads(runCmds(cmd)); n != 2 {
+		t.Fatalf("%d reads, want the reopening's and the other conversation's", n)
+	}
+	// The change is never sent again.
+	if got := storedName(t, r, id); got != "<none>" {
+		t.Fatalf("name %q", got)
+	}
+}
+
+func TestNameChangeCompletedAfterReconnectIsReadAtOnce(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	old := dial(t, r.paths)
+	_, cmd := r.app.Update(unknownChange(id, old))
+	if n := nameReads(runCmds(cmd)); n != 1 {
+		t.Fatalf("%d reads, want 1", n)
+	}
+	if !strings.Contains(nameNotice(r.app), "may still take effect") {
+		t.Fatalf("notice %q", nameNotice(r.app))
+	}
+}
+
+func TestNameChangeNeverSentChangedNothing(t *testing.T) {
+	a := nameApp(t)
+	_, cmd := a.Update(nameReplyMsg{conv: a.conversationID, action: nameSet, err: client.ErrNeverSent})
+	if cmd != nil || len(a.nameUnknown) != 0 || !strings.Contains(nameNotice(a), "nothing was changed") ||
+		strings.Contains(nameNotice(a), "not known") {
+		t.Fatalf("cmd %v, notice %q", cmd, nameNotice(a))
+	}
+}
+
+func TestNameRefusalHandledAfterReconnectBeganIsThatRefusal(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	old := r.app.cl
+	r.app.cl = nil
+	refusal := &wire.Error{Code: "stopping"}
+	_, cmd := r.app.Update(nameReplyMsg{conv: id, action: nameSet, cl: old, err: refusal})
+	if cmd != nil || len(r.app.nameUnknown) != 0 || !strings.Contains(nameNotice(r.app), "stopping") ||
+		strings.Contains(nameNotice(r.app), "not known") {
+		t.Fatalf("cmd %v, notice %q", cmd, nameNotice(r.app))
+	}
+}
+
+func TestNameChangeWithNoAnswerAgainstEngineWithoutTheFeature(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{
+		"author": {enginetest.Reply("a")}, "reviewer": {approve()},
+	})
+	paths := newPaths(t)
+	srv := server.New(server.Options{Paths: paths, Engine: noFeaturesEngine{h.Engine}, Store: h.Store, Hub: h.Hub})
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	sctx, scancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(sctx); close(done) }()
+	t.Cleanup(func() { scancel(); <-done; _ = srv.Close() })
+	a := nameApp(t)
+	name := "keep"
+	a.convName, a.convNameKnown = &name, true
+	a.cl = nil
+	a.Update(unknownChange(a.conversationID, nil))
+	cl := dial(t, paths)
+	status, err := cl.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cmd := a.Update(connectedMsg{gen: a.gen, cl: cl, status: status})
+	if n := nameReads(runCmds(cmd)); n != 0 {
+		t.Fatalf("%d reads against an engine without the feature", n)
+	}
+	got := nameNotice(a)
+	if !strings.Contains(got, "could not read the name") || !strings.Contains(got, "could not be refreshed") || *a.convName != "keep" {
+		t.Fatalf("notice %q, name %q", got, *a.convName)
 	}
 }
