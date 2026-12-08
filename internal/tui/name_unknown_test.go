@@ -124,6 +124,9 @@ type nameRig struct {
 	stop  func()
 	held  []connectedMsg
 	reads int // replies to a read of a name the App has handled
+	// connecting is set while connect waits: a new connection is then
+	// handled at once, not kept.
+	connecting bool
 }
 
 // stopsQuietly is an engine whose stop does not end its server: a connection
@@ -179,7 +182,8 @@ func (r *nameRig) open(prior string) string {
 }
 
 // pump hands the App the messages that arrive until cond holds; a new
-// connection is kept in r.held, to be handled by connect.
+// connection is kept in r.held, to be handled by connect, unless connect is
+// waiting.
 func (r *nameRig) pump(what string, cond func() bool) {
 	r.t.Helper()
 	deadline := time.After(40 * time.Second)
@@ -188,8 +192,14 @@ func (r *nameRig) pump(what string, cond func() bool) {
 		case m := <-r.msgs:
 			switch m := m.(type) {
 			case connectedMsg:
-				r.held = append(r.held, m)
-				continue
+				if !r.connecting {
+					r.held = append(r.held, m)
+					continue
+				}
+				// The connection handled had ended: a connection made before
+				// a restart is to the server that stopped. Its reads are made
+				// again on this one.
+				r.reads = 0
 			case conversationNameMsg:
 				r.reads++
 			}
@@ -207,7 +217,7 @@ func (r *nameRig) waitHeld() {
 }
 
 // connect lets the App handle the connections it made, and waits for the
-// replies of wantReads reads of a name.
+// replies of wantReads reads of a name on a connection that stays up.
 func (r *nameRig) connect(wantReads int) {
 	r.t.Helper()
 	held := r.held
@@ -215,6 +225,8 @@ func (r *nameRig) connect(wantReads int) {
 	for _, m := range held {
 		r.send(m)
 	}
+	r.connecting = true
+	defer func() { r.connecting = false }()
 	r.pump("the reads of the name", func() bool { return r.reads >= wantReads && r.app.state.ConnState == ConnStateConnected })
 }
 
