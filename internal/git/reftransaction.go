@@ -238,7 +238,9 @@ func (r *Runner) RunRefTransaction(ctx context.Context, plan RefPlan, timeout ti
 		if errors.Is(err, ErrNotInteractive) || errors.Is(err, ErrArgument) || ctx.Err() != nil {
 			return TransactionResult{}, err
 		}
-		return TransactionResult{Ending: EndingRefused, Failure: processFailure(err), Err: err}, nil
+		res := TransactionResult{Ending: EndingRefused, Failure: processFailure(err), Err: err}
+		(&refTransaction{}).finalize(&res)
+		return res, nil
 	}
 	t := &refTransaction{r: r, sess: sess, plan: plan, points: r.testPoints()}
 	defer t.abandon()
@@ -289,7 +291,7 @@ func (t *refTransaction) finalize(res *TransactionResult) {
 	res.Interrupted, res.ContainmentUnconfirmed = t.interrupted, t.unconfirmed
 	reads := append(append([]CheckRead(nil), res.Check...), res.Compared...)
 	configRefused, differs := res.Failure == FailureConfigRefused, res.Failure == FailureCheckDiffers
-	interrupted := res.Failure == FailureInterrupted
+	interrupted := res.Failure == FailureInterrupted || t.interrupted
 	for _, read := range reads {
 		res.Interrupted = res.Interrupted || read.Interrupted
 		res.ContainmentUnconfirmed = res.ContainmentUnconfirmed || read.Unconfirmed
@@ -407,6 +409,11 @@ func (t *refTransaction) run(ctx context.Context, timeout time.Duration) (Transa
 		if ctx.Err() != nil {
 			return TransactionResult{}, ctx.Err()
 		}
+		// End the process first: how it ends is part of the classification.
+		_ = t.sess.CloseInput()
+		if _, eerr := t.end(); eerr != nil && ctx.Err() != nil {
+			return TransactionResult{}, ctx.Err()
+		}
 		return t.refused(failure, msg, cerr, check)
 	}
 	if t.points.afterCheck != nil {
@@ -469,6 +476,9 @@ func (r *Runner) checkRefs(ctx context.Context, plan RefPlan, timeout time.Durat
 	}
 	reads = append(reads, read)
 	switch {
+	case read.Unconfirmed:
+		// A process not confirmed gone: nothing more is started, whatever the read showed.
+		return reads, FailureCheckFailed, "", read.Err
 	case read.Result == ReadExpected:
 		return reads, FailureNone, "", nil
 	case read.Result == ReadDiffers:

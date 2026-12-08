@@ -302,6 +302,42 @@ func TestContainmentUnconfirmedIsTheFirstEnding(t *testing.T) {
 			t.Fatalf("result %+v", res)
 		}
 	})
+	t.Run("a read of the check that shows the expected state", func(t *testing.T) {
+		x := newTxRepo(t)
+		sess := &scriptedSession{replies: happyReplies()}
+		x.r.starter = &readsStarter{sess: sess, override: func(Process) (Outcome, bool) {
+			return Outcome{ExitCode: 0, Stdout: []byte("refs/heads/main\n"), ContainmentUnconfirmed: true}, true
+		}}
+		res := x.run(t, x.movePlan())
+		if res.Ending != EndingContainmentUnverified || res.OrderBegun || res.Acknowledged {
+			t.Fatalf("result %+v", res)
+		}
+		for _, l := range sess.sent {
+			if l == "prepare" || l == "commit" {
+				t.Errorf("sent %q after a check read not confirmed gone", l)
+			}
+		}
+	})
+	t.Run("ending the process of a refused check", func(t *testing.T) {
+		x := newTxRepo(t)
+		sess := &scriptedSession{replies: happyReplies(), outcome: Outcome{ContainmentUnconfirmed: true}}
+		scripted(t, x, sess)
+		rawGit(t, x.dir, "symbolic-ref", "HEAD", "refs/heads/other")
+		res := x.run(t, x.movePlan())
+		if res.Ending != EndingContainmentUnverified || res.Reason != "" {
+			t.Fatalf("result %+v", res)
+		}
+	})
+	t.Run("a signal ending the process of a refused check", func(t *testing.T) {
+		x := newTxRepo(t)
+		sess := &scriptedSession{replies: happyReplies(), outcome: Outcome{ExitCode: -1}}
+		scripted(t, x, sess)
+		rawGit(t, x.dir, "symbolic-ref", "HEAD", "refs/heads/other")
+		res := x.run(t, x.movePlan())
+		if res.Ending != EndingRefused || res.Reason != ReasonInterrupted || !res.Interrupted {
+			t.Fatalf("result %+v", res)
+		}
+	})
 	t.Run("a read after a failed preparation stops the reads", func(t *testing.T) {
 		x := newTxRepo(t)
 		n := 0
