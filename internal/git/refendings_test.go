@@ -1053,18 +1053,18 @@ func TestALockFileAlreadyPresent(t *testing.T) {
 }
 
 // Preparation fails for a cause that is neither a difference nor a lock: the commit object, or
-// for /branch the tip's object, removed from the repository after the check. git_failed.
+// for /branch the tip's object, removed from the repository. git_failed. The object is removed
+// before the transaction starts: a recent git refuses an update whose object is missing
+// as it queues the update, an older one at preparation, and either way no acknowledgement of
+// preparation is read.
 func TestAnObjectRemovedFailsPreparation(t *testing.T) {
 	for _, c := range everyPlan() {
 		t.Run(c.name, func(t *testing.T) {
 			x, plan := c.setUp(t)
-			p := &points{at: map[string]func(Session){"check": func(Session) {
-				id := plan.Commit
-				if err := os.Remove(filepath.Join(x.dir, ".git", "objects", id[:2], id[2:])); err != nil {
-					t.Errorf("removing %s: %v", id, err)
-				}
-			}}}
-			p.install(x)
+			id := plan.Commit
+			if err := os.Remove(filepath.Join(x.dir, ".git", "objects", id[:2], id[2:])); err != nil {
+				t.Fatalf("removing %s: %v", id, err)
+			}
 			res := x.run(t, plan)
 			if res.Ending != EndingRefused || res.Failure != FailurePrepareFailed || res.Reason != ReasonGitFailed {
 				t.Fatalf("result %+v", res)
