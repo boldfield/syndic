@@ -101,9 +101,9 @@ func TestCooldownExtendedPastADeadlineEndsTheAttempt(t *testing.T) {
 	if n := len(waitEvents(h)); n != 1 {
 		t.Fatalf("%d attempt_wait events, want 1", n)
 	}
-	if h.Engine.Inflight("author") != 0 {
-		t.Fatal("slot not given back")
-	}
+	// The turn ends before the attempt's slot is given back, in a later
+	// critical section.
+	waitFor(t, "slot given back", func() bool { return h.Engine.Inflight("author") == 0 })
 }
 
 // A queued dispatch to a cooling member does not stop the dispatch queued
@@ -174,6 +174,8 @@ func TestRepairWaitsForTheCooldown(t *testing.T) {
 	h = enginetest.New(t, enginetest.RosterTOML, reviewScriptsMultiple(malformed, approveStep()))
 	turnID := submitReview(t, h, "s1")
 	waitFor(t, "first reviewer attempt", func() bool { return len(h.Adapters["reviewer"].Calls()) == 1 })
+	// The repair is queued, and its wake timer armed, in one critical section.
+	waitParticipantState(t, h, "reviewer", engine.ParticipantQueued)
 	settle(t, h)
 	h.Clock.Advance(9 * time.Second)
 	settle(t, h)
@@ -200,6 +202,10 @@ func TestToolContinuationWaitsForTheCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "tool step sent", func() bool { return authorCalls(h) == 1 })
+	// The step's cooldown is recorded when its result is accepted, relative to
+	// the clock's now; the continuation is then queued and its wake timer
+	// armed in one critical section. Wait for that before moving the clock.
+	waitParticipantState(t, h, "author", engine.ParticipantQueued)
 	settle(t, h)
 	h.Clock.Advance(9 * time.Second)
 	settle(t, h)
