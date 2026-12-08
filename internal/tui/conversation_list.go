@@ -18,7 +18,7 @@ type convChooser struct {
 	loaded    bool   // the list has arrived, empty or not
 	err       error  // why it could not be read
 	filtering bool   // letters edit the filter
-	filter    string // case-insensitive substring of id, preview or workspace
+	filter    string // case-insensitive substring of id, name, preview or workspace
 	sel       int    // index into visible(), -1 for none
 }
 
@@ -40,12 +40,25 @@ func (c *convChooser) visible() []wire.ConversationSummary {
 		if it.Workspace != nil {
 			ws = *it.Workspace
 		}
-		hay := strings.ToLower(it.ID + "\n" + safeLine(it.Preview) + "\n" + safeLine(ws))
+		hay := it.ID + "\n" + safeLine(it.Preview) + "\n" + safeLine(ws)
+		if name := listedName(it); name != "" {
+			hay += "\n" + safeLine(name)
+		}
+		hay = strings.ToLower(hay)
 		if strings.Contains(hay, needle) {
 			out = append(out, it)
 		}
 	}
 	return out
+}
+
+// listedName is the name the list's item carries, or "" for an item with a null
+// name or with no name member: the list does not look a name up.
+func listedName(c wire.ConversationSummary) string {
+	if c.Name.Text == nil {
+		return ""
+	}
+	return *c.Name.Text
 }
 
 // firstSelectable is the index of the first row that can be chosen, or -1.
@@ -140,7 +153,7 @@ func (a *App) enterConversationSelection() tea.Cmd {
 }
 
 // conversationRow is one conversation on one line: id prefix, last activity,
-// turn count, preview, and for another directory's the workspace.
+// turn count, name or else preview, and for another directory's the workspace.
 func (a *App) conversationRow(c wire.ConversationSummary) string {
 	mark := " "
 	if c.ID == a.conversationID {
@@ -150,7 +163,11 @@ func (a *App) conversationRow(c wire.ConversationSummary) string {
 	if c.Running {
 		running = ", running"
 	}
-	line := fmt.Sprintf("%s %-8s  %s  %d turns%s  %s", mark, shortID(c.ID), activity(c.LastSubmittedAt), c.TurnCount, running, safeLine(c.Preview))
+	label := c.Preview
+	if c.Name.Text != nil {
+		label = *c.Name.Text
+	}
+	line := fmt.Sprintf("%s %-8s  %s  %d turns%s  %s", mark, shortID(c.ID), activity(c.LastSubmittedAt), c.TurnCount, running, safeLine(label))
 	if !a.selectable(c) {
 		line += "  [" + safeLine(*c.Workspace) + "]"
 	}

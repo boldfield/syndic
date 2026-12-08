@@ -195,7 +195,7 @@ func wantNameOnLine(r *convRig, id, name string) {
 func TestOpeningFromTheListReadsTheName(t *testing.T) {
 	r := startConvRig(t, 1)
 	id := namedElsewhere(t, r, "hello", "Listed")
-	r.command("/conversations", "conversations in /ws/here", "hello")
+	r.command("/conversations", "conversations in /ws/here", "Listed")
 	for r.app.conv.visible()[r.app.conv.sel].ID != id {
 		r.send(tea.KeyMsg{Type: tea.KeyDown})
 	}
@@ -297,4 +297,28 @@ func (n noFeaturesEngine) Hello() wire.HelloReply {
 	h := n.Engine.Hello()
 	h.Features = nil
 	return h
+}
+
+// Through the engine: the list shows a named conversation by its name and the
+// filter finds it by the name.
+func TestListShowsNameFromEngineAndFilterFindsIt(t *testing.T) {
+	r := startConvRig(t, 2)
+	named := namedElsewhere(t, r, "hello", "Roadmap")
+	plain := submitElsewhere(t, r, "/ws/here", "other question")
+	r.command("/conversations", "conversations in /ws/here", "Roadmap", "other question")
+	if !r.app.conv.loaded || r.app.conv.err != nil {
+		t.Fatalf("list not loaded: %+v", r.app.conv)
+	}
+	if v := r.app.View(); strings.Contains(v, "hello") {
+		t.Errorf("the named row still shows its preview:\n%s", v)
+	}
+	r.send(runesKey("/"))
+	for _, c := range "roadmap" {
+		r.send(runesKey(string(c)))
+	}
+	if got := r.app.conv.visible(); len(got) != 1 || got[0].ID != named {
+		t.Errorf("filter keeps %v, want only %s (not %s)", got, named, plain)
+	}
+	r.send(tea.KeyMsg{Type: tea.KeyEnter})
+	wantNameOnLine(r, named, "Roadmap")
 }
