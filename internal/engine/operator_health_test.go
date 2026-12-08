@@ -7,6 +7,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -161,8 +162,7 @@ func TestPlainResumeDoesNotEndACooldown(t *testing.T) {
 	if reply.CooldownsCleared != 0 || cooldownCount(t, h) != 1 {
 		t.Fatalf("plain resume cleared a cooldown: %+v", reply)
 	}
-	// A transport-ok result from an earlier send does not end it either: the
-	// row is in trial, the send is refused while the cooldown stands.
+	// An unbounded cooldown does not end with time.
 	h.Clock.Advance(48 * time.Hour)
 	if cooldownCount(t, h) != 1 {
 		t.Fatal("an unbounded cooldown ended with time")
@@ -285,5 +285,47 @@ func TestSuspendEndpointStopsEveryModelAndOnlyResumeEndsIt(t *testing.T) {
 	}
 	if got := healthStateOf(t, h, "author"); got != "trial" {
 		t.Fatalf("author shows %q", got)
+	}
+}
+
+func TestRefereeMemberIsResolvedByItsRunEndpoint(t *testing.T) {
+	h := enginetest.New(t, remoteRefereeRoster(), nil)
+	// The referee runs on lan; the caller's endpoint, cloud, is not its member.
+	_, err := h.Engine.Suspend(wire.SuspendRequest{Member: &wire.MemberRef{Endpoint: "cloud", Model: "refmodel"}, Reason: "x"})
+	_ = wantRefusal(t, err, wire.ErrorCodeNoSuchMember)
+	_, err = h.Engine.Resume(wire.ResumeRequest{Member: &wire.MemberRef{Endpoint: "cloud", Model: "refmodel"}})
+	_ = wantRefusal(t, err, wire.ErrorCodeNoSuchMember)
+	reply, err := h.Engine.Suspend(wire.SuspendRequest{Member: &wire.MemberRef{Endpoint: "lan", Model: "refmodel"}, Reason: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Rows) == 0 || reply.Rows[0].Endpoint != "lan" {
+		t.Fatalf("rows = %+v", reply.Rows)
+	}
+}
+
+func TestASuccessfulSendDoesNotEndACooldown(t *testing.T) {
+	h := newOperatorHarness(t)
+	until := h.Clock.Now().UTC().Add(time.Hour)
+	// A record for another model of the endpoint does not stop the author.
+	putCooldown(t, h, journal.Cooldown{ScopeKey: localKey, Identity: localKey, Model: "llama3", NotBefore: until})
+	soloTurns(t, h, 1)
+	if n := len(requestsOf(h, "author")); n != 1 {
+		t.Fatalf("%d requests sent, want 1", n)
+	}
+	if cooldownCount(t, h) != 1 {
+		t.Fatal("a transport-ok result ended a cooldown")
+	}
+}
+
+func TestAPassingCheckDoesNotEndACooldown(t *testing.T) {
+	h := enginetest.New(t, noRetryRoster, authorScript(statusStep(401, "unauthorized", transport.FailureClassRejectedConfig)),
+		enginetest.WithModelsChecks(okCheck()))
+	soloTurns(t, h, 1)
+	putCooldown(t, h, journal.Cooldown{ScopeKey: localKey, Identity: localKey, Model: "llama3", NotBefore: h.Clock.Now().UTC().Add(24 * time.Hour)})
+	advanceWhenArmed(t, h, 30*time.Second)
+	waitFor(t, "trial", func() bool { return healthRow(t, h, "local", "*").State == journal.HealthTrial })
+	if cooldownCount(t, h) != 1 {
+		t.Fatal("a passing check ended a cooldown")
 	}
 }

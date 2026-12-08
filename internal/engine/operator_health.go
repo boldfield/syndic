@@ -40,8 +40,11 @@ func (e *Engine) resolveMember(participant *string, member *wire.MemberRef) (ope
 			return operatorTarget{endpoint: member.Endpoint, model: member.Model, member: true, endpt: true}, nil
 		}
 	}
-	if ref, _, ok := e.refereeOf(member.Endpoint); ok && ref.Model == member.Model {
-		return operatorTarget{endpoint: member.Endpoint, model: member.Model, member: true, endpt: true}, nil
+	// A referee is governed by the endpoint it runs on, not its callers'.
+	for _, ref := range e.built.Referees {
+		if ref.RunEndpoint == member.Endpoint && ref.Model == member.Model {
+			return operatorTarget{endpoint: member.Endpoint, model: member.Model, member: true, endpt: true}, nil
+		}
 	}
 	return operatorTarget{}, refusal(wire.ErrorCodeNoSuchMember)
 }
