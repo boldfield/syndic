@@ -638,3 +638,52 @@ func TestDeliveryLateResultRecordsCooldown(t *testing.T) {
 		})
 	}
 }
+
+func TestDeliveryDeadlineTouchesNoHealthRowAndALateResultCountsOnce(t *testing.T) {
+	cases := []struct {
+		name       string
+		step       fake.Step
+		wantStreak int
+	}{
+		{"no result", fake.Step{Kind: fake.StepKindHang}, 0},
+		{"late server fault", lateFault(), 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(engine.EnableDelivery())
+			scripts := map[string][]fake.Step{
+				"author": {enginetest.Reply(authorText), tc.step},
+				"r1":     {approveStep(), ack()},
+			}
+			h := enginetest.New(t, reviewRoster("author", "r1"), scripts, enginetest.ClockStart(farFuture), enginetest.CancelUnconfirmed())
+			turnID := submitReview(t, h, "s1")
+			wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+			waitFor(t, "author delivery begun", func() bool { return len(deliveryCalls(h, "author")) == 1 })
+			attemptID := deliveryCalls(h, "author")[0].Envelope.AttemptID
+			h.Clock.Advance(61 * time.Second)
+			waitFor(t, "delivery interrupted", func() bool {
+				a := getAttempt(t, h, attemptID)
+				return a.State == "completed" && a.Status != nil && *a.Status == "interrupted"
+			})
+			if m := healthRow(t, h, "local", "llama2"); m.State != journal.HealthHealthy || m.Streak != 0 {
+				t.Fatalf("member row after the deadline = %+v", m)
+			}
+			if tc.wantStreak > 0 {
+				waitFor(t, "late result counted", func() bool { return healthRow(t, h, "local", "llama2").Streak == tc.wantStreak })
+			}
+			time.Sleep(100 * time.Millisecond)
+			if m := healthRow(t, h, "local", "llama2"); m.State != journal.HealthHealthy || m.Streak != tc.wantStreak {
+				t.Fatalf("member row = %+v, want streak %d", m, tc.wantStreak)
+			}
+			if ep := healthRow(t, h, "local", "*"); ep.State != journal.HealthHealthy || ep.Streak != 0 {
+				t.Fatalf("endpoint row = %+v", ep)
+			}
+		})
+	}
+}
+
+func lateFault() fake.Step {
+	s := statusStep(500, "http_500", transport.FailureClassServerFault)
+	s.Delay = 400 * time.Millisecond
+	return s
+}

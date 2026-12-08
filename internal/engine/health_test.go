@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -278,5 +279,34 @@ func TestDispatchRowRecordsTheGenerations(t *testing.T) {
 	if d.HealthGenerationMember == nil || *d.HealthGenerationMember != m.Generation ||
 		d.HealthGenerationEndpoint == nil || *d.HealthGenerationEndpoint != ep.Generation {
 		t.Fatalf("dispatch generations %v %v, rows %d %d", d.HealthGenerationMember, d.HealthGenerationEndpoint, m.Generation, ep.Generation)
+	}
+}
+
+// A final failure received after the turn was cancelled is quarantined for the
+// turn and still counts once for the member row.
+func TestAQuarantinedFailureCountsOnce(t *testing.T) {
+	h := enginetest.New(t, noRetryRoster, authorScript(statusStep(500, "http_500", transport.FailureClassServerFault)),
+		enginetest.ClockStart(farFuture), enginetest.CancelUnconfirmed())
+	release := h.Hold("author")
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	attemptID := attemptsOf(h, reply.TurnID, "author")[0]
+	if err := h.Engine.Cancel(reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	if m := healthRow(t, h, "local", "llama2"); m.Streak != 0 {
+		t.Fatalf("streak before the response = %d", m.Streak)
+	}
+	release()
+	waitFor(t, "quarantined failure counted", func() bool { return healthRow(t, h, "local", "llama2").Streak == 1 })
+	if !getAttempt(t, h, attemptID).Quarantined {
+		t.Fatal("the result is not quarantined")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if m := healthRow(t, h, "local", "llama2"); m.State != journal.HealthHealthy || m.Streak != 1 {
+		t.Fatalf("member row = %+v, want streak 1", m)
 	}
 }

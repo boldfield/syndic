@@ -342,6 +342,7 @@ func (e *Engine) onDeliveryDeadline(t *openTurn, d reviewerDispatch) {
 	}
 	res := transport.CompleteResult{Envelope: d.req.Envelope, Status: transport.StatusInterrupted, TransportStatus: transport.TransportStatusTimeout}
 	fail := classifyDispatch(res, nil)
+	fail.deadline = true
 	res = fail.applyTo(d.req, res)
 
 	var term *terminal

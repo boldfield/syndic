@@ -50,6 +50,10 @@ type failure struct {
 	// result of its own; this failure is the last send's, and counts for
 	// nothing in health.
 	early bool
+	// deadline: the engine's own delivery deadline ended the attempt; the
+	// failure is synthesized, counts for nothing in health, and the real
+	// result, if it arrives late, counts once.
+	deadline bool
 }
 
 // participantState is the state the participant reports once the attempt

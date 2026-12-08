@@ -154,7 +154,7 @@ func healthEffects(res transport.CompleteResult, f *failure) (endpoint, member h
 // generation; any other is written to the row's last_result. An attempt that
 // ended early without a result of its own counts for nothing. e.mu is held.
 func (e *Engine) recordHealthIn(tx *journal.Tx, emit hub.Emit, attemptID string, res transport.CompleteResult, f *failure) error {
-	if e.roster == nil || (f != nil && f.early) {
+	if e.roster == nil || (f != nil && (f.early || f.deadline)) {
 		return nil
 	}
 	endpointEffect, memberEffect := healthEffects(res, f)
