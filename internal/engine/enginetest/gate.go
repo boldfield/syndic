@@ -29,6 +29,12 @@ func (a *gatedAdapter) hold() (release func()) {
 	return func() { once.Do(func() { close(gate) }) }
 }
 
+func (a *gatedAdapter) pending() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.gate != nil
+}
+
 func (a *gatedAdapter) Probe(ctx context.Context, endpoint, model string, opts transport.ProbeOptions) (transport.CapabilityRecord, error) {
 	return a.inner.Probe(ctx, endpoint, model, opts)
 }

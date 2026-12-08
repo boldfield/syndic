@@ -533,7 +533,7 @@ func TestADeliveryDeadlineWakesADispatchQueuedBehindItsTrial(t *testing.T) {
 	})
 	releaseReview := h.Hold("r1")
 	first := submitReview(t, h, "s1")
-	waitFor(t, "r1's review in flight", func() bool { return h.Engine.Inflight("r1") == 1 })
+	waitFor(t, "r1's review in flight", func() bool { return h.Engine.Inflight("r1") == 1 && !h.HoldPending("r1") })
 	waitFor(t, "r2's review done", func() bool { return len(h.Adapters["r2"].Calls()) == 1 && h.Engine.Inflight("r2") == 0 })
 	// The deliveries to the reviewers are gated before their adapters, so
 	// Cancel cannot end their Complete calls.
