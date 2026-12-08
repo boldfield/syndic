@@ -50,7 +50,7 @@ func (e *Engine) startAuthor(t *openTurn) {
 		}
 		// Nothing was written for the dispatch; end the turn so the engine
 		// does not stay busy.
-		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
+		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+failStatus(err))
 		e.releaseLocked(t.author)
 		return
 	}
@@ -220,7 +220,7 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
-			e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
+			e.finishLocked(t, StateIncomplete, reasonAuthorFailed+failStatus(err))
 		}
 		e.releaseLocked(t.author)
 		return
@@ -316,7 +316,7 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 	var req transport.CompleteRequest
 	var attemptID string
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if err := e.refuseCooling(tx, t.author); err != nil {
+		if err := e.refuseSend(tx, t.author); err != nil {
 			return err
 		}
 		turn, err := tx.GetTurn(t.id)
@@ -465,15 +465,10 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 		}); err != nil {
 			return err
 		}
-		if e.lastInflight(t.author) {
-			if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{
-				Participant: t.author,
-				State:       fail.participantState(),
-			}); err != nil {
-				return err
-			}
-		}
 		if held, err = e.failedIn(tx, emit, t.author, attemptID, res, fail); err != nil {
+			return err
+		}
+		if err := e.announceRest(tx, emit, t.author, fail, e.lastInflight(t.author)); err != nil {
 			return err
 		}
 		if isToolStep {
