@@ -248,6 +248,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 	defer func() {
 		res.FailureClass = derive(step.HTTPStatus, step.FailureClass, res.TransportStatus, err)
 		res.ServerWait, res.NoRetry = step.ServerWait, step.NoRetry
+		res.HTTPStatus = step.HTTPStatus
 		if res.Usage == nil {
 			res.Usage = step.Usage
 		}

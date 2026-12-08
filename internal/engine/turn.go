@@ -349,7 +349,7 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 		}); err != nil {
 			return err
 		}
-		attemptID, err = tx.BeginAttemptWith(journal.AttemptParams{
+		attemptID, err = e.beginAttempt(tx, journal.AttemptParams{
 			TurnID:                t.id,
 			Participant:           t.author,
 			Phase:                 phaseAuthor,

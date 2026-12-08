@@ -672,6 +672,19 @@ func (tx *Tx) RecordSendReservation(attemptID string, dispatchIndex int, reserve
 	return requireOneRow(res, "record send reservation")
 }
 
+// SetSendHealthGenerations records the generations of a send's member row and
+// endpoint row on its dispatch row.
+func (tx *Tx) SetSendHealthGenerations(attemptID string, dispatchIndex int, generationMember, generationEndpoint int64) error {
+	res, err := tx.tx.Exec(`
+		UPDATE attempt_dispatches SET health_generation_member = ?, health_generation_endpoint = ?
+		WHERE attempt_id = ? AND dispatch_index = ?
+	`, generationMember, generationEndpoint, attemptID, dispatchIndex)
+	if err != nil {
+		return fmt.Errorf("set send health generations: %w", err)
+	}
+	return requireOneRow(res, "set send health generations")
+}
+
 // SetSendReservation records the tokens a send reserved on its dispatch row,
 // for a send whose row was written by RecordRetryDispatch.
 func (tx *Tx) SetSendReservation(attemptID string, dispatchIndex int, reservedTokens int64) error {

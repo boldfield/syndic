@@ -149,7 +149,7 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 		if err != nil {
 			return err
 		}
-		attemptID, err := tx.BeginAttemptWith(journal.AttemptParams{
+		attemptID, err := e.beginAttempt(tx, journal.AttemptParams{
 			TurnID:          t.id,
 			Participant:     id,
 			Phase:           phaseDelivery,
@@ -286,6 +286,9 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 			if err := e.recordCooldownIn(tx, emit, d.attemptID, cooldownOf(res, fail), nil); err != nil {
 				return err
 			}
+			if err := e.recordHealthIn(tx, emit, d.attemptID, res, fail); err != nil {
+				return err
+			}
 			return e.releaseLateIn(tx, emit, d.attemptID, res)
 		}
 		accepted, err := tx.AcceptResult(d.attemptID, d.req.Envelope.Epoch, t.deliveryState, outputOf(res))
@@ -339,6 +342,7 @@ func (e *Engine) onDeliveryDeadline(t *openTurn, d reviewerDispatch) {
 	}
 	res := transport.CompleteResult{Envelope: d.req.Envelope, Status: transport.StatusInterrupted, TransportStatus: transport.TransportStatusTimeout}
 	fail := classifyDispatch(res, nil)
+	fail.deadline = true
 	res = fail.applyTo(d.req, res)
 
 	var term *terminal

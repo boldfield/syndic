@@ -186,6 +186,8 @@ type CompleteResult struct {
 	FailureClass FailureClass
 	ServerWait   ServerWait
 	NoRetry      bool
+	// HTTPStatus is the status of the response received; zero when none was.
+	HTTPStatus int
 }
 
 // RefereeResult is the output of a referee decision on a tool call.

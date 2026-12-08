@@ -450,6 +450,9 @@ func (e *Engine) sendRetry(t *openTurn, participant string, req transport.Comple
 		if err != nil {
 			return err
 		}
+		if err := e.recordSendGenerations(tx, id, index); err != nil {
+			return err
+		}
 		if c.reserved == nil {
 			return nil
 		}
