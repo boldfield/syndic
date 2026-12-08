@@ -9,6 +9,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -115,42 +116,51 @@ func TestConversationSelectByName(t *testing.T) {
 func TestConversationSelectByIDAndPrefix(t *testing.T) {
 	h := newHarness(t)
 	ws := selectWorkspace
-	ids := make([]string, 0, 17)
-	for range 17 {
+	// Conversations are made until a first one has a proper prefix no other
+	// id shares, and two ids share a first character: both are certain with
+	// 17 hex ids, and the loop only ends with them.
+	var ids []string
+	a, unique, shared := "", "", ""
+	for len(ids) < 200 {
 		ids = append(ids, selectConversationIn(t, h.Store, &ws))
+		a, unique, shared = "", "", ""
+		for _, cand := range ids {
+			for n := 1; n < len(cand); n++ {
+				count := 0
+				for _, id := range ids {
+					if strings.HasPrefix(id, cand[:n]) {
+						count++
+					}
+				}
+				if count == 1 {
+					a, unique = cand, cand[:n]
+					break
+				}
+			}
+			if a != "" {
+				break
+			}
+		}
+		seen := map[string]int{}
+		for _, id := range ids {
+			seen[id[:1]]++
+			if seen[id[:1]] == 2 {
+				shared = id[:1]
+			}
+		}
+		if a != "" && shared != "" {
+			break
+		}
+	}
+	if a == "" || shared == "" {
+		t.Fatalf("no fixture with a unique proper prefix and a shared first character in %d ids", len(ids))
 	}
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	c := s.dial()
 
-	a := ids[0]
-	unique := ""
-	for n := 1; n <= len(a); n++ {
-		shared := 0
-		for _, id := range ids {
-			if strings.HasPrefix(id, a[:n]) {
-				shared++
-			}
-		}
-		if shared == 1 {
-			unique = a[:n]
-			break
-		}
-	}
-	if unique == "" || unique == a {
-		t.Skipf("no proper unique prefix of %s", a)
-	}
 	for _, from := range []string{selectWorkspace, selectElsewhere} {
 		wantSelected(t, c, a, from, a)
 		wantSelected(t, c, unique, from, a)
-	}
-	// 17 hex ids force two to share a first character.
-	var shared string
-	seen := map[string]int{}
-	for _, id := range ids {
-		seen[id[:1]]++
-		if seen[id[:1]] == 2 {
-			shared = id[:1]
-		}
 	}
 	wantNotSelected(t, c, shared, selectWorkspace, wire.ErrorCodeAmbiguous)
 	wantNotSelected(t, c, "zzzz-no-such", selectWorkspace, "not_found")
@@ -199,15 +209,21 @@ func TestConversationSelectWorkspaces(t *testing.T) {
 }
 
 func TestConversationSelectNameAgainstIDs(t *testing.T) {
-	h := newHarness(t)
 	ws := selectWorkspace
+	// A fresh store for each attempt, so the two ids are the only ones and
+	// the six-character prefix of A is of A alone.
+	var h *enginetest.Harness
 	var a, b string
-	for {
+	for range 100 {
+		h = newHarness(t)
 		a = selectConversationIn(t, h.Store, &ws)
 		b = selectConversationIn(t, h.Store, &ws)
 		if a[:6] != b[:6] {
 			break
 		}
+	}
+	if a[:6] == b[:6] {
+		t.Fatal("no two ids with different six-character prefixes")
 	}
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	c := s.dial()
