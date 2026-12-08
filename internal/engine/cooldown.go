@@ -261,13 +261,14 @@ func (e *Engine) refuseCooling(tx *journal.Tx, participant string) error {
 	return nil
 }
 
-// requeueCooling puts a dispatch whose begin Tx refused it for a cooldown
+// requeueCooling puts a dispatch whose begin Tx refused it for a cooldown or
+// for a trial another attempt owns
 // back at the head of its pool's queue, with start to run it again, and gives
 // back the slot it took without journaling anything for it. The queue passes
 // it over until the cooldown ends and its timer wakes the queue. It reports
 // false, doing nothing, for any other error. e.mu is held.
 func (e *Engine) requeueCooling(t *openTurn, participant string, err error, start func()) bool {
-	if !errors.Is(err, errScopeCooling) {
+	if !errors.Is(err, errScopeCooling) && !errors.Is(err, errTrialBusy) {
 		return false
 	}
 	name := e.poolOf(participant)

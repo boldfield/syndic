@@ -302,6 +302,10 @@ type Engine struct {
 	cancelling        map[string]int    // Adapter.Cancel calls pending, per participant
 	pstate            map[string]string // cancelling or unknown last reported, per participant
 	suspensionPending bool              // a row became suspended; flushSuspended has yet to end what it stopped
+	trialPending      bool              // a row left or entered trial; the queues and waiting retries run their checks again
+	trialSig          chan struct{}     // closed when trialPending is settled; woken retries wait on it
+	throttlePending   bool              // a row was suspended as throttled; its move to trial has yet to be timed
+	stopThrottle      func() bool       // stops the timer of the next throttled row's move to trial
 	deliveries        map[string]*openTurn
 	probed            map[string]bool               // participants whose usable record was written by this start's probes
 	probeFailed       map[string]probeFailureDetail // start-time probe failures, by participant id or referee label
@@ -790,6 +794,13 @@ func (e *Engine) Start() error {
 			return fmt.Errorf("read cooldowns: %w", err)
 		}
 
+		// No attempt survives a restart, so no trial owner does; every
+		// other part of a row does.
+		suspendedRows, err := startHealthRows(tx)
+		if err != nil {
+			return fmt.Errorf("read health rows: %w", err)
+		}
+
 		return emit("", wire.EventKindEngineStarted, wire.EvEngineStarted{
 			RunID:              runID,
 			ManifestHash:       manifestHash,
@@ -800,6 +811,7 @@ func (e *Engine) Start() error {
 			Unprobed:           unprobed,
 			Cooldowns:          cooldowns,
 			UnmatchedCooldowns: unmatchedCooldowns,
+			SuspendedRows:      suspendedRows,
 		})
 	})
 	if err != nil {
@@ -816,6 +828,9 @@ func (e *Engine) Start() error {
 	e.manifestHash = manifestHash
 	e.startedAt = startedAt
 	e.logToolLoadWarnings()
+	// A throttled row whose cooldown passed while the engine was down is
+	// ready for its trial.
+	e.promoteThrottled()
 
 	// Load all unreleased holds into memory and arm their timers
 	err = e.loadHoldsIntoMemory()

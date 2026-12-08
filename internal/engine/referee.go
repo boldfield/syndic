@@ -581,7 +581,7 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 	delete(t.pending, attemptID)
 	// A result that suspended a row ends what the suspension stopped; the
 	// referee's request gives back no slot, so no release does it.
-	e.flushSuspended()
+	e.settleHealth()
 	if err != nil {
 		// No decision was recorded and none is returned: the call must not run.
 		return refereeOutcome{attemptID: attemptID}, err

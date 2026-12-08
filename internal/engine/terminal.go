@@ -170,6 +170,12 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 	now := e.clock.Now().UTC()
 	cancelling := map[string]bool{}
 	for _, a := range attempts {
+		// An attempt that ends without a result leaves its trials untouched.
+		if a.State == journal.AttemptWaiting || a.State == "pending" {
+			if err := e.releaseTrials(tx, a.ID); err != nil {
+				return nil, err
+			}
+		}
 		if a.State == journal.AttemptWaiting {
 			// Nothing is at the server: it ends with its last transport
 			// status, holds nothing and is not cancelled.
