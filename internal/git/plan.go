@@ -99,10 +99,14 @@ func ResolvePlan(c *Captured, repo *Repository, state State, defaultRemote strin
 
 	p.Remote = defaultRemote
 	p.DestinationRef = state.Branch
+	// Git has an upstream only when both branch.<name>.remote and branch.<name>.merge are set; the
+	// first merge value is the upstream's branch. A remote of "." is the repository itself.
 	if remote := lastValue(c, "branch."+short+".remote"); remote != "" && remote != "." {
-		p.Remote, p.HasUpstream = remote, true
-		if merge := lastValue(c, "branch."+short+".merge"); strings.HasPrefix(merge, "refs/heads/") && refPattern.MatchString(merge) && !strings.Contains(merge, "..") {
-			p.DestinationRef = merge
+		if merge := firstValue(c, "branch."+short+".merge"); merge != "" {
+			if !strings.HasPrefix(merge, "refs/heads/") || !refPattern.MatchString(merge) || strings.Contains(merge, "..") {
+				return Plan{}, &RefusedError{Code: CodeConfigRefused, Key: "branch." + short + ".merge"}
+			}
+			p.Remote, p.HasUpstream, p.DestinationRef = remote, true, merge
 		}
 	}
 	prefix := "remote." + p.Remote + "."
@@ -114,24 +118,34 @@ func ResolvePlan(c *Captured, repo *Repository, state State, defaultRemote strin
 	if mirror(c, prefix+"mirror") {
 		return Plan{}, &refusal{code: CodeMirrorRemote, msg: "remote " + p.Remote + " is configured as a mirror"}
 	}
-	// With pushurl set, git pushes to those and to no other; without it, to every url.
-	pushSources := pushURLs
-	if len(pushSources) == 0 {
-		pushSources = urls
+	// With pushurl set, git pushes to those and to no other. Without it, git pushes to the urls
+	// that pushInsteadOf rewrites, when there are any, else to every url.
+	var pushList []string
+	if len(pushURLs) > 0 {
+		for _, u := range pushURLs {
+			r, _ := c.ResolvedURLRewrite(u, false)
+			pushList = append(pushList, r)
+		}
+	} else {
+		for _, u := range urls {
+			if r, changed, key := c.rewrite(u, true); changed && strings.HasSuffix(key, ".pushinsteadof") {
+				pushList = append(pushList, r)
+			}
+		}
+		if len(pushList) == 0 {
+			for _, u := range urls {
+				r, _ := c.ResolvedURLRewrite(u, false)
+				pushList = append(pushList, r)
+			}
+		}
 	}
-	if len(pushSources) > 1 {
+	if len(pushList) > 1 {
 		return Plan{}, &refusal{code: CodeMultiplePushURLs, msg: "remote " + p.Remote + " has more than one push URL"}
 	}
 
-	// git fetches from the first url. A pushurl is rewritten by insteadOf only; a url used for
-	// pushing is rewritten by pushInsteadOf when any matches, else by insteadOf.
+	// git fetches from the first url.
 	fetchURL, _ := c.ResolvedURLRewrite(urls[0], false)
-	var pushURL string
-	if len(pushURLs) > 0 {
-		pushURL, _ = c.ResolvedURLRewrite(pushURLs[0], false)
-	} else {
-		pushURL, _ = c.ResolvedURLRewrite(urls[0], true)
-	}
+	pushURL := pushList[0]
 	if err := c.CheckResolvedURL(fetchURL, false); err != nil {
 		return Plan{}, err
 	}
@@ -165,18 +179,23 @@ func lastValue(c *Captured, key string) string {
 	return v[len(v)-1]
 }
 
-// values are the values of a key in the order git reads them. An empty value resets a list.
+// firstValue is the first value of a key; "" when it has none.
+func firstValue(c *Captured, key string) string {
+	v := values(c, key)
+	if len(v) == 0 {
+		return ""
+	}
+	return v[0]
+}
+
+// values are the values of a key in the order git reads them. An empty value is a value; it does
+// not reset the list. An entry written without "=" has none.
 func values(c *Captured, key string) []string {
 	var out []string
 	for _, e := range c.Entries {
-		if !strings.EqualFold(e.Key, key) && !sameKey(e.Key, key) {
-			continue
+		if e.HasValue && sameKey(e.Key, key) {
+			out = append(out, e.Value)
 		}
-		if !e.HasValue || e.Value == "" {
-			out = out[:0]
-			continue
-		}
-		out = append(out, e.Value)
 	}
 	return out
 }
@@ -184,13 +203,16 @@ func values(c *Captured, key string) []string {
 // sameKey compares keys as git does: the section and the variable without regard to case, the
 // subsection exactly.
 func sameKey(a, b string) bool {
-	sa, va, oka := splitKey(a)
-	sb, vb, okb := splitKey(b)
-	if !oka || !okb {
+	fa, la := strings.Index(a, "."), strings.LastIndex(a, ".")
+	fb, lb := strings.Index(b, "."), strings.LastIndex(b, ".")
+	if fa < 0 || fb < 0 {
 		return strings.EqualFold(a, b)
 	}
-	return sa == sb && strings.EqualFold(va, vb) &&
-		strings.EqualFold(a[:strings.Index(a, ".")], b[:strings.Index(b, ".")])
+	if (fa == la) != (fb == lb) {
+		return false
+	}
+	return strings.EqualFold(a[:fa], b[:fb]) && strings.EqualFold(a[la+1:], b[lb+1:]) &&
+		a[fa+1:la+1] == b[fb+1:lb+1]
 }
 
 // mirror reports whether a boolean key is true at its last setting; a key written without "="

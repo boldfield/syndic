@@ -242,3 +242,61 @@ func TestDetachedAndUnbornHaveNoPlan(t *testing.T) {
 	_, err := ResolvePlan(c, &Repository{}, State{UnbornBranch: true, Branch: "refs/heads/main"}, "origin")
 	wantCode(t, err, CodeUnbornBranch)
 }
+
+func TestPlanSubsectionsAreCaseSensitive(t *testing.T) {
+	f := newConfigFixture(t, "")
+	_, err := planOf(t, f, "[remote \"Origin\"]\n\turl = https://example.com/r.git\n", mainState, "origin")
+	wantCode(t, err, CodeNoRemote)
+
+	f = newConfigFixture(t, "")
+	_, err = planOf(t, f, "[remote \"Origin\"]\n\turl = https://example.com/a.git\n[remote \"origin\"]\n\turl = https://example.com/r.git\n\tpushurl = https://example.com/r.git\n", mainState, "origin")
+	if err != nil {
+		t.Errorf("differently cased remotes were combined: %v", err)
+	}
+
+	f = newConfigFixture(t, "")
+	p, err := planOf(t, f, "[remote \"origin\"]\n\turl = https://example.com/r.git\n[branch \"Main\"]\n\tremote = other\n\tmerge = refs/heads/trunk\n", mainState, "origin")
+	if err != nil || p.HasUpstream || p.Remote != "origin" {
+		t.Errorf("plan = %+v, err = %v", p, err)
+	}
+}
+
+func TestPlanKeepsEmptyURLValues(t *testing.T) {
+	f := newConfigFixture(t, "")
+	_, err := planOf(t, f, "[remote \"origin\"]\n\turl = https://example.com/a.git\n\turl =\n\turl = https://example.com/b.git\n", mainState, "origin")
+	wantCode(t, err, CodeMultiplePushURLs)
+}
+
+func TestPlanUpstreamNeedsRemoteAndMerge(t *testing.T) {
+	f := newConfigFixture(t, "")
+	p, err := planOf(t, f, "[remote \"origin\"]\n\turl = https://example.com/r.git\n[remote \"up\"]\n\turl = https://example.com/u.git\n[branch \"main\"]\n\tremote = up\n", mainState, "origin")
+	if err != nil || p.HasUpstream || p.Remote != "origin" || p.DestinationRef != "refs/heads/main" {
+		t.Errorf("plan = %+v, err = %v", p, err)
+	}
+}
+
+func TestPlanUpstreamUsesTheFirstMergeValue(t *testing.T) {
+	f := newConfigFixture(t, "")
+	p, err := planOf(t, f, "[remote \"up\"]\n\turl = https://example.com/u.git\n[branch \"main\"]\n\tremote = up\n\tmerge = refs/heads/first\n\tmerge = refs/heads/second\n", mainState, "origin")
+	if err != nil || p.DestinationRef != "refs/heads/first" {
+		t.Errorf("plan = %+v, err = %v", p, err)
+	}
+}
+
+func TestPlanRefusesAMergeThatIsNotABranch(t *testing.T) {
+	f := newConfigFixture(t, "")
+	_, err := planOf(t, f, "[remote \"up\"]\n\turl = https://example.com/u.git\n[branch \"main\"]\n\tremote = up\n\tmerge = trunk\n", mainState, "origin")
+	var re *RefusedError
+	if !errors.As(err, &re) || re.Code != CodeConfigRefused || re.Key != "branch.main.merge" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestPlanPushInsteadOfCountsOnlyTheUrlsItRewrites(t *testing.T) {
+	f := newConfigFixture(t, "")
+	_, err := planOf(t, f, "[remote \"origin\"]\n\turl = https://a.example.com/r.git\n\turl = https://b.example.com/r.git\n[url \"ssh://git@a.example.com/\"]\n\tpushInsteadOf = https://a.example.com/\n", mainState, "origin")
+	var se *SplitEndpointsError
+	if !errors.As(err, &se) {
+		t.Errorf("err = %v, want split_endpoints", err)
+	}
+}
