@@ -315,6 +315,65 @@ func (tx *Tx) GetConversation(idPrefix string) (*ConversationRow, error) {
 	}
 }
 
+// SelectConversation resolves the text an operator gave to one conversation id
+// (v21 section 2, "A name selects a conversation"), from one committed read.
+// A conversation whose id is exactly selector is the answer. Otherwise the
+// candidates are every conversation whose id begins with selector, in any
+// workspace, and every conversation whose name now is exactly selector and
+// whose workspace is workspace or null; one found both ways counts once. None
+// is ErrNoSuchContent and more than one ErrAmbiguousConversationID. Names are
+// compared byte for byte.
+func (s *Store) SelectConversation(selector, workspace string) (string, error) {
+	var id string
+	err := s.Tx(func(tx *Tx) error {
+		var txErr error
+		id, txErr = tx.SelectConversation(selector, workspace)
+		return txErr
+	})
+	return id, err
+}
+
+// SelectConversation is Store.SelectConversation inside the caller's transaction.
+func (tx *Tx) SelectConversation(selector, workspace string) (string, error) {
+	var exact string
+	err := tx.tx.QueryRow(`SELECT id FROM conversations WHERE id = ?`, selector).Scan(&exact)
+	if err == nil {
+		return exact, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("query conversation: %w", err)
+	}
+	// substr is used, not LIKE, as in GetConversation; = on text is bytewise.
+	rows, err := tx.tx.Query(`SELECT c.id FROM conversations c
+		WHERE substr(c.id, 1, length(?1)) = ?1
+		OR ((c.workspace IS NULL OR c.workspace = ?2)
+			AND (SELECT cn.name FROM conversation_names cn WHERE cn.conversation_id = c.id ORDER BY cn.seq DESC LIMIT 1) = CAST(?1 AS TEXT))
+		LIMIT 2`, selector, workspace)
+	if err != nil {
+		return "", fmt.Errorf("query conversations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", fmt.Errorf("scan conversation: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("scan conversations: %w", err)
+	}
+	switch len(ids) {
+	case 0:
+		return "", fmt.Errorf("conversation not found: %w", ErrNoSuchContent)
+	case 1:
+		return ids[0], nil
+	default:
+		return "", fmt.Errorf("ambiguous conversation selector %q: %w", selector, ErrAmbiguousConversationID)
+	}
+}
+
 // GetConversationTurns returns all turns in a conversation ordered by submission time (oldest first).
 func (s *Store) GetConversationTurns(conversationID string) ([]TurnInConversation, error) {
 	var turns []TurnInConversation

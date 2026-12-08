@@ -539,7 +539,7 @@ func TestConversationListLeavesNameOffAnItemOnlyItsNameOverfills(t *testing.T) {
 		{"null, a cursor follows", nil, true},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			res, s, c, _ := overfillScenario(t, tc.name, tc.withCursor)
+			res, s, c, h := overfillScenario(t, tc.name, tc.withCursor)
 			page, item := res.pageOf(t, res.big)
 			if _, ok := item["name"]; ok {
 				t.Fatalf("the item that only its name overfills was sent with name %s", item["name"])
@@ -586,6 +586,25 @@ func TestConversationListLeavesNameOffAnItemOnlyItsNameOverfills(t *testing.T) {
 				t.Fatalf("conversation_name = %v, want %v", reply.Name, tc.name)
 			}
 			_ = s
+			// Against an engine that also has conversation_select, a lookup
+			// by that name from the conversation's own workspace finds it.
+			if tc.name != nil {
+				var ws string
+				if err := json.Unmarshal(item["workspace"], &ws); err != nil {
+					t.Fatal(err)
+				}
+				// The line's precondition: no other conversation holds the
+				// name, and no id is or begins with it.
+				ids := make([]string, 0, len(list.Items))
+				for _, it := range list.Items {
+					ids = append(ids, it.ID)
+					if it.ID != res.big {
+						nameConversation(t, h.Store, it.ID, nil)
+					}
+				}
+				requireNoIDStartsWith(t, ids, *tc.name)
+				wantSelected(t, c, *tc.name, ws, res.big)
+			}
 		})
 	}
 }
