@@ -305,6 +305,7 @@ type Engine struct {
 	trialPending      bool              // a row left or entered trial; the queues and waiting retries run their checks again
 	trialSig          chan struct{}     // closed when trialPending is settled; woken retries wait on it
 	throttlePending   bool              // a row was suspended as throttled; its move to trial has yet to be timed
+	healthWake        chan struct{}     // wakes the health-check loop to look at the rows again
 	stopThrottle      func() bool       // stops the timer of the next throttled row's move to trial
 	deliveries        map[string]*openTurn
 	probed            map[string]bool               // participants whose usable record was written by this start's probes
@@ -384,6 +385,7 @@ func New(o Options) (*Engine, error) {
 		deliveries:      make(map[string]*openTurn),
 		probed:          make(map[string]bool),
 		stoppingCh:      make(chan struct{}),
+		healthWake:      make(chan struct{}, 1),
 	}
 	e.cancelersOut = sync.NewCond(&e.mu)
 	for _, p := range o.SearchProviders {
@@ -831,6 +833,7 @@ func (e *Engine) Start() error {
 	// A throttled row whose cooldown passed while the engine was down is
 	// ready for its trial.
 	e.promoteThrottled()
+	go e.runHealthChecks()
 
 	// Load all unreleased holds into memory and arm their timers
 	err = e.loadHoldsIntoMemory()
