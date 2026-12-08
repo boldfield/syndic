@@ -165,6 +165,10 @@ func (l *IndexLock) readEntries(ctx context.Context, paths []string, timeout tim
 		}
 	}
 	out := map[string][]indexRecord{}
+	// Operands overlap (a leading component lists what lies beneath it), so a record can come back in
+	// more than one batch; only a record's first appearance counts, and records of different stages
+	// differ and stay.
+	listed := map[string]bool{}
 	for rest := operands; len(rest) > 0; {
 		n := min(len(rest), maxTreeOperands)
 		stdout, ok, stderr, err := l.r.out(ctx, Command{Name: "ls-files", Flags: []string{"--stage", "--full-name", "-z"}, Operands: rest[:n]}, timeout)
@@ -178,6 +182,10 @@ func (l *IndexLock) readEntries(ctx context.Context, paths []string, timeout tim
 			if rec == "" {
 				continue
 			}
+			if listed[rec] {
+				continue
+			}
+			listed[rec] = true
 			meta, path, found := strings.Cut(rec, "\t")
 			fields := strings.Fields(meta)
 			if !found || len(fields) != 3 {
@@ -270,6 +278,18 @@ func (l *IndexLock) WriteIndex(ctx context.Context, entries []IndexEntry, timeou
 	}
 	if err != nil {
 		return err
+	}
+	if copied {
+		// Git trusts an entry's cached stat data only when it is older than the index file, and
+		// smudges it when it is not. The copy keeps the original's time so that update-index judges
+		// the entries as git would have judged them on the index itself.
+		fi, err := os.Stat(l.index)
+		if err != nil {
+			return err
+		}
+		if err := os.Chtimes(prepared, fi.ModTime(), fi.ModTime()); err != nil {
+			return err
+		}
 	}
 	if !copied {
 		// No index yet: git makes one where there is no file, and an empty file is not an index.

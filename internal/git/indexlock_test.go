@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func lockFixture(t *testing.T, files map[string]string) (*Runner, *Repository, string, string) {
@@ -337,8 +339,50 @@ func TestWriteIndexRefusesWhatIsNotARegularEntry(t *testing.T) {
 		{Path: "a.txt", Mode: ModeRegular, Blob: "--cacheinfo"},
 		{Path: "../a.txt", Mode: ModeRegular, Blob: strings.Repeat("a", 40)},
 	} {
-		if err := l.WriteIndex(context.Background(), []IndexEntry{e}, testTimeout); !errors.Is(err, ErrArgument) && err == nil {
-			t.Fatalf("%v accepted", e)
+		if err := l.WriteIndex(context.Background(), []IndexEntry{e}, testTimeout); !errors.Is(err, ErrArgument) {
+			var ref *refusal
+			if !errors.As(err, &ref) || ref.code != CodeBadPath {
+				t.Fatalf("%v: %v, want ErrArgument or a bad_path refusal", e, err)
+			}
 		}
+	}
+}
+
+func TestWriteIndexKeepsAnOperatorModificationMadeInTheTickOfTheirLastIndexWrite(t *testing.T) {
+	r, repo, dir, tip := lockFixture(t, map[string]string{"a.txt": "one\n"})
+	_ = tip
+	writeIndexWork(t, dir, "op.txt", "aaaa\n")
+	rawGit(t, dir, "add", "--", "op.txt")
+	// The operator rewrites the file, same size, in the very tick the index was written.
+	past := time.Date(2020, 1, 2, 3, 4, 5, 6, time.UTC)
+	writeIndexWork(t, dir, "op.txt", "bbbb\n")
+	for _, p := range []string{filepath.Join(dir, "op.txt"), filepath.Join(repo.GitDir, "index")} {
+		if err := os.Chtimes(p, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeIndexWork(t, dir, "a.txt", "ONE\n")
+	blob := blobOf(t, dir, "ONE\n")
+	l := takeLock(t, r, repo)
+	if err := l.WriteIndex(context.Background(), []IndexEntry{{Path: "a.txt", Mode: ModeRegular, Blob: blob}}, testTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if status := rawGit(t, dir, "status", "--porcelain"); !strings.Contains(status, "AM op.txt") {
+		t.Fatalf("status:\n%s", status)
+	}
+}
+
+func TestStagedPathsAcrossTheOperandBatchBoundary(t *testing.T) {
+	files := map[string]string{}
+	var paths []string
+	for i := 0; i < maxTreeOperands+1; i++ {
+		p := fmt.Sprintf("a/f%03d", i)
+		files[p] = "x\n"
+		paths = append(paths, p)
+	}
+	r, repo, _, tip := lockFixture(t, files)
+	l := takeLock(t, r, repo)
+	if got := staged(t, l, tip, paths...); len(got) != 0 {
+		t.Fatalf("staged = %v", got)
 	}
 }
