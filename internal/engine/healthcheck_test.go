@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -282,6 +283,7 @@ func TestHealthChecksRunOneAtATimeThroughNoSlotAndReserveNothing(t *testing.T) {
 		h.Engine.TakeSlot("reviewer")
 	}
 	before, _ := h.Store.UnreleasedHolds()
+	reservedBefore := reservations(t, h)
 	advanceWhenArmed(t, h, 30*time.Second)
 	waitStarted(t, p)
 	// The first check is out; the second row is due too and must wait.
@@ -293,6 +295,9 @@ func TestHealthChecksRunOneAtATimeThroughNoSlotAndReserveNothing(t *testing.T) {
 	}
 	if holds, _ := h.Store.UnreleasedHolds(); len(holds) != len(before) {
 		t.Fatalf("holds during a check = %d, before = %d", len(holds), len(before))
+	}
+	if got := reservations(t, h); got != reservedBefore {
+		t.Fatalf("budget reservations during a check = %q, before = %q", got, reservedBefore)
 	}
 	select {
 	case <-p.started:
@@ -311,6 +316,20 @@ func TestHealthChecksRunOneAtATimeThroughNoSlotAndReserveNothing(t *testing.T) {
 	if holds, _ := h.Store.UnreleasedHolds(); len(holds) != len(before) {
 		t.Fatalf("holds after the checks = %d, before = %d", len(holds), len(before))
 	}
+	if got := reservations(t, h); got != reservedBefore {
+		t.Fatalf("budget reservations after the checks = %q, before = %q", got, reservedBefore)
+	}
+}
+
+// reservations summarises every budget reservation the journal holds: the
+// dispatch rows and the tokens reserved on them.
+func reservations(t *testing.T, h *enginetest.Harness) string {
+	t.Helper()
+	var n, tokens int64
+	if err := h.DB.Conn().QueryRow(`SELECT COUNT(*), COALESCE(SUM(reserved_tokens), 0) FROM attempt_dispatches`).Scan(&n, &tokens); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%d dispatches, %d tokens", n, tokens)
 }
 
 // A check in flight when the engine stops is cancelled, Stop returns, and
