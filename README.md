@@ -242,7 +242,7 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 |---|---|
 | `/new` | Start a new conversation. |
 | `/conversations` | Choose among this directory's conversations. |
-| `/switch <id>` | Open the conversation with this id or unique prefix. |
+| `/switch <id or name>` | Open the conversation with this id, a unique prefix of it, or this name. |
 | `/trim <turn>` | Leave the turns before this one out of later history, after a confirmation. |
 | `/mode <preset>` | Use this preset for the next prompt only. |
 | `/quick <name>\|off` | Select or deselect a quick profile for this client. |

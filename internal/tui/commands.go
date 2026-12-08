@@ -47,7 +47,7 @@ var commandHelp = []string{
 	"/name [<text>|--clear]    show, set or remove this conversation's name",
 	"/new                      start a new conversation; a running turn continues",
 	"/conversations            list conversations; other directories dimmed",
-	"/switch <id>              open the conversation with this id or unique prefix",
+	"/switch <id or name>      open a conversation by id, prefix or name",
 	"/trim <turn>              leave the turns before this one out of later history",
 	"/rounds [n]               show, or set for this process, the revisions per turn",
 	"/budget                   tokens reserved, charged and the limit of the turn",
@@ -72,7 +72,7 @@ var commandHelp = []string{
 // flagHelp is one line per flag, in the order /help lists them.
 var flagHelp = []string{
 	"--new                     start with an empty conversation",
-	"--conversation <id>       open the conversation with this id or unique prefix",
+	"--conversation <id>       open a conversation by id, prefix or name",
 	"--rounds [n]              revisions allowed per turn, 0 to 5",
 	"--notify                  ring the terminal on a live terminal event",
 	"--mouse                   enable mouse input for tabs and drawer",
@@ -136,6 +136,9 @@ func dispatch(a *App, line string) tea.Cmd {
 		return cmdName(a, arg)
 	}
 	fields := strings.Fields(line)
+	if len(fields) > 0 && fields[0] == "/switch" {
+		return cmdSwitchLine(a, strings.TrimPrefix(line, "/switch"))
+	}
 	name := "/"
 	if len(fields) > 0 {
 		name = fields[0]

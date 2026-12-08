@@ -2,10 +2,12 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/wire"
@@ -85,29 +87,95 @@ func cmdNew(a *App, _ []string) tea.Cmd {
 
 // switchMsg carries the conversation /switch resolved, or why it cannot be opened.
 type switchMsg struct {
-	gen  int
-	conv wire.ConversationReply
-	err  error
+	gen      int
+	conv     wire.ConversationReply
+	err      error
+	lookup   bool // the error is a failure of the conversation_select lookup
+	tooLarge bool // the lookup request did not fit a frame and was not sent
 }
 
+const switchUsage = "usage: /switch <id or name>"
+
+// cmdSwitch opens the conversation with this whole id, as a row of the
+// conversation list does: the direct path, which sends no conversation_select.
 func cmdSwitch(a *App, args []string) tea.Cmd {
 	if len(args) != 1 {
-		a.refusal = "usage: /switch <id>"
+		a.refusal = switchUsage
 		return nil
 	}
+	return a.switchTo(args[0], false)
+}
+
+// cmdSwitchLine is /switch as typed. rest is what follows the command word.
+// With a connection whose hello has conversation_select the selector is rest
+// with the white space at both ends removed, and what is between is kept;
+// otherwise the command line is read as it always was, as words.
+func cmdSwitchLine(a *App, rest string) tea.Cmd {
+	words := strings.Fields(rest)
+	if a.cl != nil && a.cl.HelloHasFeature(wire.FeatureConversationSelect) {
+		selector := strings.TrimFunc(rest, unicode.IsSpace)
+		if selector == "" {
+			a.refusal = switchUsage
+			return nil
+		}
+		return a.switchTo(selector, true)
+	}
+	return cmdSwitch(a, words)
+}
+
+func (a *App) switchTo(text string, lookup bool) tea.Cmd {
 	if a.cl == nil {
 		a.refusal = "engine: not connected"
 		return nil
 	}
-	gen, cl, ctx, prefix, ws := a.gen, a.cl, a.ctx, args[0], a.workDir
+	gen, cl, ctx, ws := a.gen, a.cl, a.ctx, a.workDir
 	return func() tea.Msg {
-		conv, err := resolveConversation(ctx, cl, prefix, ws)
+		if lookup {
+			id, err := lookUpConversation(ctx, cl, text, ws)
+			if err != nil {
+				return switchMsg{gen: gen, err: err, lookup: !errors.Is(err, errSelectorTooLong) && !isSelectionRefusal(err), tooLarge: errors.Is(err, errSelectorTooLong)}
+			}
+			text = id
+		}
+		conv, err := resolveConversation(ctx, cl, text, ws)
 		return switchMsg{gen: gen, conv: conv, err: err}
 	}
 }
 
-// resolveConversation resolves prefix, any unique prefix of a conversation
-// id, as --conversation does: an unknown or ambiguous prefix, or a
+var errSelectorTooLong = errors.New("the selector is too long to send")
+
+// isSelectionRefusal reports the two answers a lookup gives that are reported
+// as the read that resolves a prefix reports them.
+func isSelectionRefusal(err error) bool {
+	var we *wire.Error
+	return errors.As(err, &we) && (we.Code == wire.ErrorCodeNotFound || we.Code == wire.ErrorCodeAmbiguous)
+}
+
+// lookUpConversation sends conversation_select for selector, looked up from
+// workspace, and returns the full id. A request that does not fit a frame is
+// not sent and the connection is left open.
+func lookUpConversation(ctx context.Context, cl *client.Client, selector, workspace string) (string, error) {
+	prepared, err := cl.PrepareConversationSelect(selector, workspace)
+	if err != nil {
+		return "", err
+	}
+	if !prepared.Fits() {
+		prepared.Drop()
+		return "", errSelectorTooLong
+	}
+	body, err := prepared.Send(ctx)
+	if err != nil {
+		return "", err
+	}
+	reply, err := client.DecodeConversationSelect(body)
+	if err != nil {
+		return "", err
+	}
+	return reply.ID, nil
+}
+
+// resolveConversation reads the conversation whose id, or unique prefix of
+// one, is text, as --conversation does: an unknown or ambiguous prefix, or a
 // conversation whose workspace is another directory, is refused. A null
 // workspace matches any directory.
 func resolveConversation(ctx context.Context, cl *client.Client, prefix, workspace string) (wire.ConversationReply, error) {
@@ -158,7 +226,14 @@ func (a *App) onSwitch(msg switchMsg) (tea.Model, tea.Cmd) {
 	if msg.gen != a.gen {
 		return a, nil
 	}
-	if msg.err != nil {
+	switch {
+	case msg.tooLarge:
+		a.say("switch: the selector is too long to send; not switched")
+		return a, nil
+	case msg.lookup:
+		a.say("switch: the lookup failed: " + formatRefusal(msg.err) + "; not switched")
+		return a, nil
+	case msg.err != nil:
 		a.say("switch: " + formatRefusal(msg.err) + "; not switched")
 		return a, nil
 	}
