@@ -84,7 +84,7 @@ var readShapes = []readShape{
 	{name: "whether an object is present", command: "cat-file", flags: []string{"-e"}, revisions: 1},
 	{name: "expand an abbreviated id", command: "rev-parse", options: map[string]func(string) bool{"--disambiguate": abbreviationHex.MatchString}},
 	{
-		name: "the branch HEAD names", command: "symbolic-ref", flags: []string{"--quiet"},
+		name: "the branch HEAD names", command: "symbolic-ref", flags: []string{"--quiet", "--no-recurse"},
 		operands: func(o []string) bool { return slices.Equal(o, []string{"HEAD"}) },
 	},
 	{
