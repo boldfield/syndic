@@ -1051,6 +1051,8 @@ type EvEngineStarted struct {
 	// the roster; UnmatchedCooldowns those that match none.
 	Cooldowns          []CooldownRecord `json:"cooldowns,omitempty"`
 	UnmatchedCooldowns []CooldownRecord `json:"unmatched_cooldowns,omitempty"`
+	// SuspendedRows are the member_health rows that are not healthy.
+	SuspendedRows []EvMemberHealth `json:"suspended_rows,omitempty"`
 }
 
 // CooldownRecord is one cooldowns row as an event lists it.

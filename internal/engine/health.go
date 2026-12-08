@@ -54,6 +54,177 @@ func (e *Engine) beginAttempt(tx *journal.Tx, p journal.AttemptParams) (string, 
 	return id, e.recordSendGenerations(tx, id, 0)
 }
 
+// errTrialBusy refuses a send that needs a row in trial owned by another
+// attempt.
+var errTrialBusy = errors.New("engine: a trial the send needs is owned by another attempt")
+
+// beginSend is beginAttempt for a send that waits for a trial: ownership of
+// every row of the attempt that is in trial is taken in the same Tx, both rows
+// or neither, or the Tx fails with errTrialBusy. e.mu is held.
+func (e *Engine) beginSend(tx *journal.Tx, p journal.AttemptParams) (string, error) {
+	id, err := e.beginAttempt(tx, p)
+	if err != nil {
+		return "", err
+	}
+	return id, e.takeTrials(tx, id, true)
+}
+
+// trialRows are the rows of the attempt's scope that are in trial, the
+// endpoint row first. e.mu is held.
+func (e *Engine) trialRows(tx *journal.Tx, attemptID string) ([]journal.HealthRow, error) {
+	if e.roster == nil {
+		return nil, nil
+	}
+	row, err := tx.GetAttempt(attemptID)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	endpoint, model := e.scopeOf(row)
+	if _, found := e.findEndpoint(endpoint); !found {
+		return nil, nil
+	}
+	var out []journal.HealthRow
+	for _, m := range []string{"", model} {
+		r, err := tx.GetHealthRow(endpoint, m)
+		if err != nil {
+			return nil, err
+		}
+		if r.State == journal.HealthTrial {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// takeTrials checks that every row of the attempt's scope that is in trial is
+// free or the attempt's own, else returns errTrialBusy, and when take is set
+// writes the attempt as owner of each free one. Nothing is written unless
+// every row can be taken. e.mu is held.
+func (e *Engine) takeTrials(tx *journal.Tx, attemptID string, take bool) error {
+	rows, err := e.trialRows(tx, attemptID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.TrialOwner != "" && r.TrialOwner != attemptID {
+			return errTrialBusy
+		}
+	}
+	if !take {
+		return nil
+	}
+	for _, r := range rows {
+		if r.TrialOwner == attemptID {
+			continue
+		}
+		if err := tx.SetHealthTrialOwner(r.EndpointName, r.Model, attemptID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// releaseTrials clears the ownership the attempt holds, when its trial ends
+// with a row untouched or the attempt ends without a result. e.mu is held.
+func (e *Engine) releaseTrials(tx *journal.Tx, attemptID string) error {
+	rows, err := tx.ListHealthRows()
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.State != journal.HealthTrial || r.TrialOwner != attemptID {
+			continue
+		}
+		if err := tx.SetHealthTrialOwner(r.EndpointName, r.Model, ""); err != nil {
+			return err
+		}
+		e.trialPending = true
+	}
+	return nil
+}
+
+// trialBusy reports whether a send for the participant needs a trial another
+// attempt owns, so that a dispatch queued for it is passed over. An unreadable
+// row reads as free: the begin Tx meets the failure. e.mu is held.
+func (e *Engine) trialBusy(participant string) bool {
+	if e.roster == nil {
+		return false
+	}
+	pc := e.participantConfig(participant)
+	if _, found := e.findEndpoint(pc.Endpoint); !found {
+		return false
+	}
+	busy := false
+	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		for _, m := range []string{"", pc.Model} {
+			r, err := tx.GetHealthRow(pc.Endpoint, m)
+			if err != nil {
+				return err
+			}
+			if r.State == journal.HealthTrial && r.TrialOwner != "" {
+				busy = true
+			}
+		}
+		return nil
+	})
+	return busy
+}
+
+// sendBlocked reports whether a send for the participant must wait: its scope
+// is cooling or a trial it needs is owned. e.mu is held.
+func (e *Engine) sendBlocked(participant string) bool {
+	return e.coolingNow(participant) || e.trialBusy(participant)
+}
+
+// trialSignal is the channel closed when trials have changed. e.mu is held.
+func (e *Engine) trialSignal() <-chan struct{} {
+	if e.trialSig == nil {
+		e.trialSig = make(chan struct{})
+	}
+	return e.trialSig
+}
+
+// settleTrials runs the checks of every queued dispatch again, and wakes
+// every retry waiting behind a trial, once trials have changed. e.mu is held.
+func (e *Engine) settleTrials() {
+	if !e.trialPending {
+		return
+	}
+	e.trialPending = false
+	if e.trialSig != nil {
+		close(e.trialSig)
+		e.trialSig = nil
+	}
+	if e.roster == nil {
+		return
+	}
+	names := make([]string, 0, len(e.pools))
+	for name := range e.pools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		e.kick(name)
+	}
+}
+
+// startHealthRows clears every trial owner and returns the rows that are not
+// healthy, as engine_started lists them.
+func startHealthRows(tx *journal.Tx) ([]wire.EvMemberHealth, error) {
+	if err := tx.ClearAllTrialOwners(); err != nil {
+		return nil, err
+	}
+	rows, err := tx.ListUnhealthyRows()
+	if err != nil {
+		return nil, err
+	}
+	var out []wire.EvMemberHealth
+	for _, r := range rows {
+		out = append(out, memberHealthEvent(r))
+	}
+	return out, nil
+}
+
 // recordSendGenerations records, on the attempt's dispatch row, the present
 // generation of the member row and of the endpoint row the send is governed
 // by, creating either row when it does not exist. A roster-less engine or an
@@ -156,12 +327,16 @@ func healthEffects(res transport.CompleteResult, f *failure) (endpoint, member h
 // generation; any other is written to the row's last_result. An attempt that
 // ended early without a result of its own counts for nothing. e.mu is held.
 func (e *Engine) recordHealthIn(tx *journal.Tx, emit hub.Emit, attemptID string, res transport.CompleteResult, f *failure) error {
-	if e.roster == nil || (f != nil && (f.early || f.deadline)) {
+	if e.roster == nil {
 		return nil
+	}
+	// An attempt that counts for nothing leaves the rows it owns untouched.
+	if f != nil && (f.early || f.deadline) {
+		return e.releaseTrials(tx, attemptID)
 	}
 	endpointEffect, memberEffect := healthEffects(res, f)
 	if endpointEffect.kind == effectNone && memberEffect.kind == effectNone {
-		return nil
+		return e.releaseTrials(tx, attemptID)
 	}
 	row, err := tx.GetAttempt(attemptID)
 	if err != nil || row == nil {
@@ -194,21 +369,29 @@ func (e *Engine) recordHealthIn(tx *journal.Tx, emit hub.Emit, attemptID string,
 		if t.effect.kind == effectNone || t.gen == nil {
 			continue
 		}
-		if err := e.applyHealth(tx, emit, endpoint, t.model, *t.gen, t.effect, last); err != nil {
+		if err := e.applyHealth(tx, emit, attemptID, endpoint, t.model, *t.gen, t.effect, last); err != nil {
 			return err
 		}
 	}
-	return nil
+	// A row the result left untouched stays in trial with no owner.
+	return e.releaseTrials(tx, attemptID)
 }
 
 // applyHealth applies one effect to one row sent under generation gen.
-func (e *Engine) applyHealth(tx *journal.Tx, emit hub.Emit, endpoint, model string, gen int64, eff healthEffect, last journal.LastResult) error {
+func (e *Engine) applyHealth(tx *journal.Tx, emit hub.Emit, attemptID, endpoint, model string, gen int64, eff healthEffect, last journal.LastResult) error {
 	row, err := tx.GetHealthRow(endpoint, model)
 	if err != nil {
 		return err
 	}
 	if row.Generation != gen {
 		return tx.SetHealthLastResult(endpoint, model, last)
+	}
+	if row.State == journal.HealthTrial {
+		// Only the attempt that owns the trial judges it.
+		if row.TrialOwner != attemptID {
+			return nil
+		}
+		return e.judgeTrial(tx, emit, row, eff)
 	}
 	if row.State != journal.HealthHealthy {
 		return nil
@@ -232,6 +415,7 @@ func (e *Engine) applyHealth(tx *journal.Tx, emit hub.Emit, endpoint, model stri
 	}
 	if suspend {
 		e.suspensionPending = true
+		e.throttlePending = e.throttlePending || eff.cause == causeThrottled
 		now := e.clock.Now().UTC()
 		interval := e.suspendInterval()
 		if row, err = tx.SetHealthState(endpoint, model, journal.HealthSuspended, eff.cause, now, interval, now.Add(interval)); err != nil {
@@ -246,6 +430,126 @@ func (e *Engine) applyHealth(tx *journal.Tx, emit hub.Emit, endpoint, model stri
 		return nil
 	}
 	return e.announceHealth(tx, emit, endpoint, model)
+}
+
+// judgeTrial applies the final result of the attempt that owns a row's trial:
+// a success restores the row with streak 0; a failure, or a result that
+// suspends it at once, suspends it again with its check interval doubled up
+// to suspend.check_max_interval. e.mu is held.
+func (e *Engine) judgeTrial(tx *journal.Tx, emit hub.Emit, row journal.HealthRow, eff healthEffect) error {
+	now := e.clock.Now().UTC()
+	var err error
+	if eff.kind == effectSuccess {
+		if row, err = tx.SetHealthState(row.EndpointName, row.Model, journal.HealthHealthy, "", time.Time{}, 0, time.Time{}); err != nil {
+			return err
+		}
+		if row.Streak != 0 {
+			if err := tx.SetHealthStreak(row.EndpointName, row.Model, 0); err != nil {
+				return err
+			}
+			row.Streak = 0
+		}
+	} else {
+		interval := row.CheckInterval
+		if interval <= 0 {
+			interval = e.suspendInterval()
+		}
+		interval = min(interval*2, e.suspendMaxInterval())
+		e.suspensionPending = true
+		e.throttlePending = e.throttlePending || eff.cause == causeThrottled
+		if row, err = tx.SetHealthState(row.EndpointName, row.Model, journal.HealthSuspended, eff.cause, now, interval, now.Add(interval)); err != nil {
+			return err
+		}
+	}
+	e.trialPending = true
+	if err := emitMemberHealth(emit, row); err != nil {
+		return err
+	}
+	return e.announceHealth(tx, emit, row.EndpointName, wholeToEmpty(row.Model))
+}
+
+// wholeToEmpty is the model argument announceHealth takes for a row: empty
+// for the endpoint row.
+func wholeToEmpty(model string) string {
+	if model == journal.WholeEndpointModel {
+		return ""
+	}
+	return model
+}
+
+// suspendMaxInterval is suspend.check_max_interval, with its default. e.mu is
+// held.
+func (e *Engine) suspendMaxInterval() time.Duration {
+	if e.roster != nil && e.roster.Suspend.CheckMaxInterval != nil {
+		return e.roster.Suspend.CheckMaxInterval.Duration
+	}
+	return 10 * time.Minute
+}
+
+// promoteThrottled moves every row suspended as throttled whose cooldown has
+// passed to trial, with no check sent, and times the move of the rest. A row
+// under an unbounded cooldown stays suspended until the cooldown is cleared.
+// e.mu is held.
+func (e *Engine) promoteThrottled() {
+	e.throttlePending = false
+	if e.roster == nil {
+		return
+	}
+	var next time.Time
+	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		next = time.Time{}
+		rows, err := tx.ListUnhealthyRows()
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.State != journal.HealthSuspended || r.Cause != causeThrottled {
+				continue
+			}
+			if _, found := e.findEndpoint(r.EndpointName); !found {
+				continue
+			}
+			cd, cooling, err := e.coolingUntil(tx, r.EndpointName, wholeToEmpty(r.Model))
+			if err != nil {
+				return err
+			}
+			if cooling {
+				if !cd.Unbounded && (next.IsZero() || cd.NotBefore.Before(next)) {
+					next = cd.NotBefore
+				}
+				continue
+			}
+			moved, err := tx.SetHealthState(r.EndpointName, r.Model, journal.HealthTrial, r.Cause, r.Since, r.CheckInterval, r.NextCheck)
+			if err != nil {
+				return err
+			}
+			if err := emitMemberHealth(emit, moved); err != nil {
+				return err
+			}
+			if err := e.announceHealth(tx, emit, moved.EndpointName, wholeToEmpty(moved.Model)); err != nil {
+				return err
+			}
+			e.trialPending = true
+		}
+		return nil
+	})
+	if e.stopThrottle != nil {
+		e.stopThrottle()
+		e.stopThrottle = nil
+	}
+	if err != nil || next.IsZero() {
+		return
+	}
+	e.stopThrottle = e.clock.AfterFunc(max(next.Sub(e.clock.Now()), 0), func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.stopThrottle == nil {
+			return
+		}
+		e.stopThrottle = nil
+		e.promoteThrottled()
+		e.settleTrials()
+	})
 }
 
 // suspendAfter is suspend.after, with its default. e.mu is held.
@@ -266,6 +570,11 @@ func (e *Engine) suspendInterval() time.Duration {
 
 // emitMemberHealth emits member_health for a row as it now stands.
 func emitMemberHealth(emit hub.Emit, r journal.HealthRow) error {
+	return emit("", wire.EventKindMemberHealth, memberHealthEvent(r))
+}
+
+// memberHealthEvent is the event body for a row as it now stands.
+func memberHealthEvent(r journal.HealthRow) wire.EvMemberHealth {
 	ev := wire.EvMemberHealth{
 		EndpointName: r.EndpointName,
 		Model:        r.Model,
@@ -282,7 +591,7 @@ func emitMemberHealth(emit hub.Emit, r journal.HealthRow) error {
 		s := r.NextCheck.UTC().Format(cooldownTime)
 		ev.NextCheck = &s
 	}
-	return emit("", wire.EventKindMemberHealth, ev)
+	return ev
 }
 
 // causeOperator is the cause of an operator's suspension.
@@ -504,6 +813,17 @@ func (e *Engine) scopeSuspended(participant string) bool {
 		return err
 	})
 	return suspended
+}
+
+// settleHealth runs what a change of health rows leaves to do: it ends what a
+// suspension stopped, times the move to trial of a row suspended as
+// throttled, and runs the checks again for what a trial blocked. e.mu is held.
+func (e *Engine) settleHealth() {
+	e.flushSuspended()
+	if e.throttlePending {
+		e.promoteThrottled()
+	}
+	e.settleTrials()
 }
 
 // flushSuspended ends what a suspension stopped. Every queued dispatch for a

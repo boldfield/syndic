@@ -709,6 +709,18 @@ func (h *Harness) Hold(participantID string) (release func()) {
 	return release
 }
 
+// HoldPending reports whether the gate the participant's last Hold installed
+// is still waiting for a Complete call to take it. A test that holds the same
+// participant twice waits for the first gate to be taken before the second
+// Hold, which would otherwise replace it.
+func (h *Harness) HoldPending(participantID string) bool {
+	g, ok := h.gated[participantID]
+	if !ok {
+		h.T.Fatalf("no adapter for participant %q", participantID)
+	}
+	return g.pending()
+}
+
 // ReleaseBlockingCancel releases blocking Cancel calls on all adapters.
 // Only call this if BlockingCancel() was used.
 func (h *Harness) ReleaseBlockingCancel() {

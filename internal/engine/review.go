@@ -469,7 +469,7 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 				return err
 			}
 		}
-		attemptID, err := e.beginAttempt(tx, journal.AttemptParams{
+		attemptID, err := e.beginSend(tx, journal.AttemptParams{
 			TurnID:          t.id,
 			Participant:     id,
 			Phase:           phaseReview,
@@ -738,7 +738,7 @@ func (e *Engine) beginRepair(tx *journal.Tx, emit hub.Emit, t *openTurn, origina
 		delimiter = *originalAttempt.Delimiter
 	}
 
-	repairAttemptID, err := e.beginAttempt(tx, journal.AttemptParams{
+	repairAttemptID, err := e.beginSend(tx, journal.AttemptParams{
 		TurnID:          t.id,
 		Participant:     originalDispatch.participant,
 		Phase:           phaseReview,

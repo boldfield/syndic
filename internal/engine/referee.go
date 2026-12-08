@@ -47,10 +47,11 @@ const (
 // Causes of a deny that the referee's reply does not itself give, beside the
 // journal's referee causes.
 const (
-	refereeCausePoolHeld  = "pool_held" // uncertain-capacity holds leave the pool no slot for a dispatch
-	refereeCauseSuspended = "suspended" // the referee's member row or endpoint row is suspended; nothing was dispatched
-	refereeCauseLate      = "late"      // the result was late or quarantined, and authorizes nothing
-	refereeCauseGate      = "gate"      // the result failed the identity or completion checks
+	refereeCausePoolHeld  = "pool_held"  // uncertain-capacity holds leave the pool no slot for a dispatch
+	refereeCauseSuspended = "suspended"  // the referee's member row or endpoint row is suspended; nothing was dispatched
+	refereeCauseTrialBusy = "trial_busy" // a trial the referee's rows are in is owned by another attempt; nothing was dispatched
+	refereeCauseLate      = "late"       // the result was late or quarantined, and authorizes nothing
+	refereeCauseGate      = "gate"       // the result failed the identity or completion checks
 )
 
 // Reasons web is not offered for an endpoint's callers.
@@ -306,6 +307,11 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 			err := e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, out) })
 			return out, err
 		}
+		if errors.Is(err, errTrialBusy) {
+			out := refereeOutcome{reason: "the referee's trial is owned by another attempt", cause: refereeCauseTrialBusy}
+			err := e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, out) })
+			return out, err
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 			return refereeOutcome{}, &refereeBudgetEnded{refusal: r}
@@ -415,7 +421,7 @@ func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Refer
 		if err != nil {
 			return err
 		}
-		attemptID, err = e.beginAttempt(tx, journal.AttemptParams{
+		attemptID, err = e.beginSend(tx, journal.AttemptParams{
 			TurnID:                t.id,
 			Participant:           caller,
 			Phase:                 phaseReferee,
@@ -581,7 +587,7 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 	delete(t.pending, attemptID)
 	// A result that suspended a row ends what the suspension stopped; the
 	// referee's request gives back no slot, so no release does it.
-	e.flushSuspended()
+	e.settleHealth()
 	if err != nil {
 		// No decision was recorded and none is returned: the call must not run.
 		return refereeOutcome{attemptID: attemptID}, err

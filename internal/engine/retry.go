@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"time"
 
@@ -249,6 +250,10 @@ const (
 	// sendFinal: the cooldown leaves no room before a deadline; the retry
 	// cannot fit and the failure stands as the attempt's final one.
 	sendFinal
+	// sendTrial: a trial the send needs is owned by another attempt; it stays
+	// queued behind the trial, holding no slot, and its checks run again from
+	// the top when trials change.
+	sendTrial
 )
 
 // presend is the state of the checks run immediately before a retry is sent.
@@ -286,6 +291,7 @@ var presendChecks = []presendCheck{
 	(*Engine).checkDeadlines,
 	(*Engine).checkSuspended,
 	(*Engine).checkCooldown,
+	(*Engine).checkTrial,
 	(*Engine).checkPoolAdmits,
 	(*Engine).checkReservation,
 }
@@ -376,6 +382,18 @@ func (e *Engine) checkCooldown(c *presend, tx *journal.Tx, emit hub.Emit) (bool,
 	return true, emit(c.t.id, wire.EventKindAttemptWait, ev)
 }
 
+// checkTrial: every trial the send needs is free or the attempt's own.
+// Otherwise the attempt stays queued behind the trial. Ownership is taken
+// only when every check has passed, in the Tx that writes the dispatch row.
+func (e *Engine) checkTrial(c *presend, tx *journal.Tx, _ hub.Emit) (bool, error) {
+	err := e.takeTrials(tx, c.req.Envelope.AttemptID, false)
+	if errors.Is(err, errTrialBusy) {
+		c.outcome = sendTrial
+		return true, nil
+	}
+	return false, err
+}
+
 // checkPoolAdmits: the slot the attempt took is within its pool's
 // concurrency, holds included. Otherwise it stays queued.
 func (e *Engine) checkPoolAdmits(c *presend, _ *journal.Tx, _ hub.Emit) (bool, error) {
@@ -443,6 +461,9 @@ func (e *Engine) sendRetry(t *openTurn, participant string, req transport.Comple
 			if decided, err := check(e, c, tx, emit); err != nil || decided {
 				return err
 			}
+		}
+		if err := e.takeTrials(tx, id, true); err != nil {
+			return err
 		}
 		if err := tx.MarkAttemptInFlight(id); err != nil {
 			return err
