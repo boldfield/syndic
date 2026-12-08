@@ -66,6 +66,7 @@ type App struct {
 	panelRow      int              // first visible line of the panel; PgUp and PgDn move it
 	nameSeqs      map[string]int64 // the highest seq seen in a conversation_name reply, per conversation
 	convName      *string          // the open conversation's name, when it is known
+	nameUnknown   []string         // conversations whose change of name had no answer, to be read once connected
 	convNameKnown bool             // a reply has set convName for the open conversation
 	conv          *convChooser     // the open /conversations list, or nil
 	convEpoch     int              // counts openings of the list, to drop late replies
@@ -1439,6 +1440,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		a.isFirstConnect = false
 	}
 	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID)}
+	cmds = append(cmds, a.afterReconnectNames()...)
 	open := ""
 	for _, id := range msg.status.TurnsOpen {
 		if a.state.inScope(id) {

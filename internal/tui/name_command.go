@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/boldfield/syndic/internal/client"
@@ -52,7 +53,8 @@ type nameReplyMsg struct {
 	action   nameAction
 	reply    wire.ConversationNameReply
 	err      error
-	tooLarge bool // the request was not sent: it does not fit a frame
+	tooLarge bool           // the request was not sent: it does not fit a frame
+	cl       *client.Client // the connection the request was sent on
 }
 
 // cmdName shows, sets or removes the open conversation's name. arg is the
@@ -86,7 +88,7 @@ func cmdName(a *App, arg string) tea.Cmd {
 // A name is sent exactly as given; the request is sized as it will be written,
 // with the id it will carry, and one that does not fit is not sent.
 func sendNameRequest(ctx context.Context, cl *client.Client, conv string, action nameAction, name string) tea.Msg {
-	msg := nameReplyMsg{conv: conv, action: action}
+	msg := nameReplyMsg{conv: conv, action: action, cl: cl}
 	if action == nameShow {
 		msg.reply, msg.err = cl.ConversationName(ctx, conv)
 		return msg
@@ -129,7 +131,7 @@ func (a *App) onNameReply(msg nameReplyMsg) (tea.Model, tea.Cmd) {
 			a.say("/name: " + who + ": the request was not sent; nothing was changed")
 		default:
 			if msg.action != nameShow {
-				a.say("/name: " + who + ": not known whether the name was changed")
+				return a, a.onNameUnknown(msg)
 			} else {
 				a.say("/name: " + who + ": the name could not be read")
 			}
@@ -159,4 +161,52 @@ func (a *App) onNameReply(msg nameReplyMsg) (tea.Model, tea.Cmd) {
 		a.say("/name: " + who + " is now named " + safeLine(*a.convName))
 	}
 	return a, nil
+}
+
+// onNameUnknown handles a change that had no reply of its own: the
+// connection ended with none, or the TUI gave it up and it may have been
+// sent. It is never sent again. The name is read once the TUI is connected
+// again, by the hello of that connection.
+func (a *App) onNameUnknown(msg nameReplyMsg) tea.Cmd {
+	who := "conversation " + shortID(msg.conv)
+	if a.cl == nil || a.cl == msg.cl {
+		a.nameUnknown = append(a.nameUnknown, msg.conv)
+		a.say("/name: " + who + ": not known whether the name was changed; the change may still take effect")
+		return nil
+	}
+	if !a.cl.HelloHasFeature(wire.FeatureConversationNames) {
+		a.say("/name: " + who + ": not known whether the name was changed; could not read the name")
+		return nil
+	}
+	a.say("/name: " + who + ": not known whether the name was changed; the change may still take effect")
+	return readNameCmd(a.ctx, a.cl, msg.conv)
+}
+
+// afterReconnectNames is what a new connection owes the names: the read for
+// each change left with no answer on an earlier connection, and the notice
+// for what the connection's engine cannot do. The reopening's own read is
+// made by the caller, so the open conversation is not read twice.
+func (a *App) afterReconnectNames() []tea.Cmd {
+	pending := a.nameUnknown
+	a.nameUnknown = nil
+	if a.cl.HelloHasFeature(wire.FeatureConversationNames) {
+		var cmds []tea.Cmd
+		for i, conv := range pending {
+			if conv != a.conversationID && !slices.Contains(pending[:i], conv) {
+				cmds = append(cmds, readNameCmd(a.ctx, a.cl, conv))
+			}
+		}
+		return cmds
+	}
+	var lines []string
+	if len(pending) > 0 {
+		lines = append(lines, "could not read the name; it is still not known whether it was changed")
+	}
+	if a.convNameKnown && a.convName != nil && *a.convName != "" {
+		lines = append(lines, "the name on screen could not be refreshed")
+	}
+	if len(lines) > 0 {
+		a.say("/name: " + strings.Join(lines, "; "))
+	}
+	return nil
 }
