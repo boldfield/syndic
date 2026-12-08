@@ -819,6 +819,7 @@ func (e *Engine) scopeSuspended(participant string) bool {
 // suspension stopped, times the move to trial of a row suspended as
 // throttled, and runs the checks again for what a trial blocked. e.mu is held.
 func (e *Engine) settleHealth() {
+	e.kickHealth()
 	e.flushSuspended()
 	if e.throttlePending {
 		e.promoteThrottled()

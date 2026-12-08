@@ -152,6 +152,13 @@ func (e *Engine) recordCooldownIn(tx *journal.Tx, emit hub.Emit, attemptID strin
 		}
 	}
 	name, model := e.scopeOf(row)
+	return e.recordCooldownFor(tx, emit, name, model, f, now, notBefore, unbounded)
+}
+
+// recordCooldownFor writes the cooldown of a result observed at now on the
+// endpoint, for model, with the not_before and unboundedness already computed.
+// e.mu is held.
+func (e *Engine) recordCooldownFor(tx *journal.Tx, emit hub.Emit, name, model string, f *failure, now, notBefore time.Time, unbounded bool) error {
 	ep, found := e.findEndpoint(name)
 	if !found {
 		return nil

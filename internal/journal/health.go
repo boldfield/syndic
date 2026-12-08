@@ -156,6 +156,20 @@ func (tx *Tx) SetHealthState(endpoint, model, state, cause string, since time.Ti
 	return r, nil
 }
 
+// SetHealthCheck sets a row's check interval and next check time. It is not a
+// change of state and does not change the generation.
+func (tx *Tx) SetHealthCheck(endpoint, model string, interval time.Duration, next time.Time) error {
+	r, err := tx.GetHealthRow(endpoint, model)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.tx.Exec(`UPDATE member_health SET check_interval = ?, next_check = ? WHERE endpoint_name = ? AND model = ?`,
+		int64(interval), fmtHealthTime(next), r.EndpointName, r.Model); err != nil {
+		return fmt.Errorf("set health check: %w", err)
+	}
+	return nil
+}
+
 // SetHealthTrialOwner sets, or with an empty owner clears, a row's trial
 // owner. It does not change the generation.
 func (tx *Tx) SetHealthTrialOwner(endpoint, model, owner string) error {

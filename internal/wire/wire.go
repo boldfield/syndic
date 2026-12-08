@@ -1074,6 +1074,15 @@ type EvCooldown struct {
 	Cause     string  `json:"cause"`
 }
 
+// EvHealthCheck reports one background health check of a suspended row. Status
+// is the HTTP status of the response; zero when none was received.
+type EvHealthCheck struct {
+	EndpointName string `json:"endpoint_name"`
+	Model        string `json:"model"`
+	OK           bool   `json:"ok"`
+	Status       int    `json:"status"`
+}
+
 // EvMemberHealth reports a change of a member_health row: a member row, or an
 // endpoint row whose model is "*".
 type EvMemberHealth struct {
@@ -1319,6 +1328,7 @@ const (
 	EventKindAttemptWait            = "attempt_wait"
 	EventKindCooldown               = "cooldown"
 	EventKindMemberHealth           = "member_health"
+	EventKindHealthCheck            = "health_check"
 	EventKindMessageAppended        = "message_appended"
 	EventKindCandidateFrozen        = "candidate_frozen"
 	EventKindVerdictRecorded        = "verdict_recorded"
@@ -1434,6 +1444,7 @@ var EventKinds = []string{
 	EventKindAttemptWait,
 	EventKindCooldown,
 	EventKindMemberHealth,
+	EventKindHealthCheck,
 	EventKindMessageAppended,
 	EventKindCandidateFrozen,
 	EventKindVerdictRecorded,
