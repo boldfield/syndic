@@ -239,7 +239,13 @@ func (e *Engine) applyHealth(tx *journal.Tx, emit hub.Emit, endpoint, model stri
 		}
 		row.Streak = streak
 	}
-	return emitMemberHealth(emit, row)
+	if err := emitMemberHealth(emit, row); err != nil {
+		return err
+	}
+	if !suspend {
+		return nil
+	}
+	return e.announceHealth(tx, emit, endpoint, model)
 }
 
 // suspendAfter is suspend.after, with its default. e.mu is held.
@@ -394,40 +400,85 @@ func (e *Engine) checkSuspended(c *presend, tx *journal.Tx, _ hub.Emit) (bool, e
 // trial shows trial. A healthy participant under a cooldown is rate_limited.
 // It is empty when nothing applies. e.mu is held.
 func (e *Engine) healthState(participant string) string {
-	if e.roster == nil {
-		return ""
-	}
-	pc := e.participantConfig(participant)
-	if _, found := e.findEndpoint(pc.Endpoint); !found {
-		return ""
-	}
 	state := ""
 	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
-		for _, m := range []string{"", pc.Model} {
-			row, err := tx.GetHealthRow(pc.Endpoint, m)
-			if err != nil {
-				return err
-			}
-			switch row.State {
-			case journal.HealthSuspended:
-				if s := healthCauseStates[row.Cause]; s != "" {
-					state = s
-				} else {
-					state = ParticipantUnknown
-				}
-				return nil
-			case journal.HealthTrial:
-				state = participantTrial
-				return nil
-			}
-		}
-		_, cooling, err := e.coolingUntil(tx, pc.Endpoint, pc.Model)
-		if err == nil && cooling {
-			state = participantRateLimited
-		}
+		var err error
+		state, err = e.healthStateIn(tx, participant)
 		return err
 	})
 	return state
+}
+
+// healthStateIn is healthState read in tx. e.mu is held.
+func (e *Engine) healthStateIn(tx *journal.Tx, participant string) (string, error) {
+	if e.roster == nil {
+		return "", nil
+	}
+	pc := e.participantConfig(participant)
+	if _, found := e.findEndpoint(pc.Endpoint); !found {
+		return "", nil
+	}
+	for _, m := range []string{"", pc.Model} {
+		row, err := tx.GetHealthRow(pc.Endpoint, m)
+		if err != nil {
+			return "", err
+		}
+		switch row.State {
+		case journal.HealthSuspended:
+			if s := healthCauseStates[row.Cause]; s != "" {
+				return s, nil
+			}
+			return ParticipantUnknown, nil
+		case journal.HealthTrial:
+			return participantTrial, nil
+		}
+	}
+	_, cooling, err := e.coolingUntil(tx, pc.Endpoint, pc.Model)
+	if err != nil || !cooling {
+		return "", err
+	}
+	return participantRateLimited, nil
+}
+
+// restState is the state a participant announces once its last attempt has
+// ended: unknown while the attempt holds capacity, else what its health rows
+// show, else idle. The per-attempt failure state is not announced; the rows
+// are the source. e.mu is held.
+func (e *Engine) restState(tx *journal.Tx, participant string, f *failure) (string, error) {
+	if f != nil && f.hold {
+		return ParticipantUnknown, nil
+	}
+	state, err := e.healthStateIn(tx, participant)
+	if err != nil || state == "" {
+		return ParticipantIdle, err
+	}
+	return state, nil
+}
+
+// announceHealth emits participant_state, as the rows now show it, for every
+// settled participant a row covers: the endpoint's when model is empty, else
+// the member's. A participant that is running, queued, cancelling, held or
+// unprobed is announced by its own path. e.mu is held.
+func (e *Engine) announceHealth(tx *journal.Tx, emit hub.Emit, endpoint, model string) error {
+	if e.roster == nil {
+		return nil
+	}
+	for _, p := range e.roster.Participants {
+		if p.Endpoint != endpoint || (model != "" && p.Model != model) {
+			continue
+		}
+		if !e.built.Participants[p.ID].Usable || e.running[p.ID] || e.queued[p.ID] || e.specialState(p.ID) != "" {
+			continue
+		}
+		state, err := e.restState(tx, p.ID, nil)
+		if err != nil {
+			return err
+		}
+		if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: p.ID, State: state}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // scopeSuspended reports whether a send to the participant is stopped by a

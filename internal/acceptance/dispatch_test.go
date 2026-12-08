@@ -244,9 +244,11 @@ func TestDispatch_TwoUnreachable(t *testing.T) {
 		}
 	}
 	s.wantNoHold(t, c, a.ID)
+	// Two unreachable results leave both health rows healthy, and the state a
+	// client is told is what the rows show: not the attempt's failure.
 	s.WaitEvent(func(ev event) bool {
 		p, ok := body[wire.EvParticipantState](ev, wire.EventKindParticipantState)
-		return ok && p.Participant == "reviewer" && p.State == "unreachable"
+		return ok && p.Participant == "reviewer" && p.State == "idle"
 	})
 }
 

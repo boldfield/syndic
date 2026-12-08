@@ -214,10 +214,11 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 		ws.State = ParticipantUnknown
 	case e.running[p.ID]:
 		ws.State = ParticipantRunning
-	case e.healthState(p.ID) != "":
-		ws.State = e.healthState(p.ID)
 	default:
 		ws.State = ParticipantIdle
+		if s := e.healthState(p.ID); s != "" {
+			ws.State = s
+		}
 	}
 	if mp.Usable {
 		ws.ReportedModel = mp.Expected.ReportedModel

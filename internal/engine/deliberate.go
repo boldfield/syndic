@@ -360,10 +360,13 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
-		if err := recordCompletion(tx, emit, t.id, id, attemptID, res, gate, fail, e.lastInflight(id)); err != nil {
+		if err := e.recordCompletion(tx, emit, t.id, id, attemptID, res, gate); err != nil {
 			return err
 		}
 		if held, err = e.failedIn(tx, emit, id, attemptID, res, fail); err != nil {
+			return err
+		}
+		if err := e.announceRest(tx, emit, id, fail, e.lastInflight(id)); err != nil {
 			return err
 		}
 		if isStep {
@@ -674,10 +677,13 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
-		if err := recordCompletion(tx, emit, t.id, id, attemptID, res, gate, fail, e.lastInflight(id)); err != nil {
+		if err := e.recordCompletion(tx, emit, t.id, id, attemptID, res, gate); err != nil {
 			return err
 		}
 		if held, err = e.failedIn(tx, emit, id, attemptID, res, fail); err != nil {
+			return err
+		}
+		if err := e.announceRest(tx, emit, id, fail, e.lastInflight(id)); err != nil {
 			return err
 		}
 		if isStep {

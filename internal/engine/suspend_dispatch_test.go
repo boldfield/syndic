@@ -1,12 +1,14 @@
 package engine_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -144,6 +146,7 @@ func TestASuspensionChangesNoManifestHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	manifestBefore := h.Engine.Hello().ManifestHash
 	suspendRow(t, h, "local", "llama2", "quota")
 	after, err := h.Engine.Status()
 	if err != nil {
@@ -151,5 +154,109 @@ func TestASuspensionChangesNoManifestHash(t *testing.T) {
 	}
 	if before.RosterHash != after.RosterHash {
 		t.Fatalf("roster hash changed: %s -> %s", before.RosterHash, after.RosterHash)
+	}
+	manifestAfter := h.Engine.Hello().ManifestHash
+	if manifestBefore == nil || manifestAfter == nil || *manifestBefore != *manifestAfter {
+		t.Fatalf("manifest hash changed: %v -> %v", manifestBefore, manifestAfter)
+	}
+}
+
+// An unprobed participant on a healthy member is refused as v5 refuses it, and
+// a suspension elsewhere does not make it usable.
+func TestAnUnprobedParticipantStaysUnprobedUnderASuspension(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, authorScript(), enginetest.SkipProbe("author"))
+	suspendRow(t, h, "local", "llama3", "operator")
+	if got := healthStateOf(t, h, "author"); got != "unprobed" {
+		t.Fatalf("state = %q, want unprobed", got)
+	}
+	_, err := h.Engine.Submit(soloReq("s1"))
+	_ = wantRefusal(t, err, wire.ErrorCodeUnprobed)
+	suspendRow(t, h, "local", "*", "quota")
+	if got := healthStateOf(t, h, "author"); got != "unprobed" {
+		t.Fatalf("state under a suspended endpoint = %q, want unprobed", got)
+	}
+}
+
+// A request in flight is not cancelled by a suspension; its result is handled.
+func TestASuspensionDoesNotCancelARequestInFlight(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, authorScript(enginetest.Reply("fine")))
+	release := h.Hold("author")
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "request in flight", func() bool { return h.Engine.Inflight("author") == 1 })
+	suspendRow(t, h, "local", "llama2", "operator")
+	h.Engine.FlushSuspended()
+	release()
+	row := waitEnded(t, h, reply.TurnID)
+	if row.TerminalReason != "" && strings.Contains(row.TerminalReason, "failed") {
+		t.Fatalf("turn ended %s/%s: the request in flight was cancelled", row.TerminalState, row.TerminalReason)
+	}
+	if n := authorCalls(h); n != 1 {
+		t.Fatalf("calls = %d, want 1", n)
+	}
+}
+
+// What a client following the events is told is what Status shows.
+func wantAnnouncedIsStatus(t *testing.T, h *enginetest.Harness, id, want string) {
+	t.Helper()
+	got := announcedStates(h, id)
+	if len(got) == 0 || got[len(got)-1] != want {
+		t.Fatalf("%s announced %v, want last %q", id, got, want)
+	}
+	if s := healthStateOf(t, h, id); s != want {
+		t.Fatalf("%s status %q, want %q", id, s, want)
+	}
+}
+
+// An exhausted unreachable attempt leaves the rows healthy: the client is told
+// idle, not the attempt's failure.
+func TestAnExhaustedUnreachableAttemptAnnouncesWhatTheRowsShow(t *testing.T) {
+	h := enginetest.New(t, noRetryRoster, authorScript(statusStep(0, transport.TransportStatusUnreachable, transport.FailureClassUnreachable)))
+	soloTurns(t, h, 1)
+	wantAnnouncedIsStatus(t, h, "author", "idle")
+}
+
+// A member row suspended through its streak is announced as suspended.
+func TestAStreakSuspensionIsAnnounced(t *testing.T) {
+	bad := func() fake.Step {
+		return statusStep(200, transport.TransportStatusMalformedBody, transport.FailureClassBadResponse)
+	}
+	h := enginetest.New(t, noRetryRoster, authorScript(bad(), bad(), bad()))
+	soloTurns(t, h, 3)
+	wantAnnouncedIsStatus(t, h, "author", "bad_response")
+}
+
+// A suspended endpoint row is announced for the participants it covers that
+// had no result of their own, and a neighbour queued on the endpoint is removed
+// by the commit of the result that suspended it.
+func TestASuspendedEndpointIsAnnouncedToItsNeighboursAndFlushesTheQueue(t *testing.T) {
+	h := enginetest.New(t, noRetryRoster, authorScript(statusStep(401, transport.TransportStatusUnauthorized, transport.FailureClassRejectedConfig)))
+	soloTurns(t, h, 1)
+	wantAnnouncedIsStatus(t, h, "author", "unauthorized")
+	wantAnnouncedIsStatus(t, h, "reviewer", "unauthorized")
+
+	roster := restartRoster([]rpart{author(),
+		{id: "r1", endpoint: "local", model: "llama3", pool: "p"},
+		{id: "r2", endpoint: "local", model: "llama3", pool: "p"}},
+		map[string]string{"p": "concurrency = 1\n"})
+	unauthorized := statusStep(401, transport.TransportStatusUnauthorized, transport.FailureClassRejectedConfig)
+	scripts := approvers("r1", "r2")
+	scripts["r1"], scripts["r2"] = []fake.Step{unauthorized}, []fake.Step{unauthorized}
+	h2 := enginetest.New(t, roster, scripts, enginetest.WithRand(constReader(0)))
+	reply, err := h2.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := waitEnded(t, h2, reply.TurnID)
+	if row.TerminalState != engine.StateIncomplete {
+		t.Fatalf("turn ended %s/%s", row.TerminalState, row.TerminalReason)
+	}
+	if n := len(h2.Adapters["r1"].Calls()) + len(h2.Adapters["r2"].Calls()); n != 1 {
+		t.Fatalf("%d reviewer calls, want 1: the queued dispatch must not be sent to the suspended endpoint", n)
+	}
+	if ep := healthRow(t, h2, "local", "*"); ep.State != journal.HealthSuspended {
+		t.Fatalf("endpoint row = %+v", ep)
 	}
 }

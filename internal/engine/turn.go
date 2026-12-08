@@ -465,15 +465,10 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 		}); err != nil {
 			return err
 		}
-		if e.lastInflight(t.author) {
-			if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{
-				Participant: t.author,
-				State:       fail.participantState(),
-			}); err != nil {
-				return err
-			}
-		}
 		if held, err = e.failedIn(tx, emit, t.author, attemptID, res, fail); err != nil {
+			return err
+		}
+		if err := e.announceRest(tx, emit, t.author, fail, e.lastInflight(t.author)); err != nil {
 			return err
 		}
 		if isToolStep {

@@ -56,21 +56,6 @@ type failure struct {
 	deadline bool
 }
 
-// participantState is the state the participant reports once the attempt
-// completes.
-func (f *failure) participantState() string {
-	switch {
-	case f == nil:
-		return ParticipantIdle
-	case f.hold:
-		// The held slot makes the participant unknown; skip the idle between.
-		return ParticipantUnknown
-	case f.state == "":
-		return ParticipantIdle
-	}
-	return f.state
-}
-
 // classRules is the mapping from a failure class to its failure. Only
 // uncertain holds capacity; unreachable, throttled and server_fault are
 // retried.
