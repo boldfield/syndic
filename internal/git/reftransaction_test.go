@@ -94,6 +94,25 @@ func (x txRepo) detachedPlan() RefPlan {
 	return RefPlan{Case: NewBranchFromDetached, Parent: x.c1, NewRef: "refs/heads/made", Commit: x.next}
 }
 
+// branchPlan is the plan of a /branch with a branch checked out: the commit is the parent.
+func (x txRepo) branchPlan() RefPlan {
+	return RefPlan{Case: NewBranchFromBranch, Branch: "refs/heads/main", Parent: x.c1, NewRef: "refs/heads/made", Commit: x.c1}
+}
+
+// branchDetachedPlan is the plan of a /branch with HEAD detached.
+func (x txRepo) branchDetachedPlan() RefPlan {
+	return RefPlan{Case: NewBranchFromDetached, Parent: x.c1, NewRef: "refs/heads/made", Commit: x.c1}
+}
+
+// otherWorkTree adds a work tree of the repository whose HEAD names the new branch third, and
+// returns its directory.
+func (x txRepo) otherWorkTree(t *testing.T) string {
+	t.Helper()
+	wt := filepath.Join(t.TempDir(), "wt")
+	rawGit(t, x.dir, "worktree", "add", "-q", "-b", "third", wt)
+	return wt
+}
+
 func (x txRepo) run(t *testing.T, plan RefPlan) TransactionResult {
 	t.Helper()
 	res, err := x.r.RunRefTransaction(context.Background(), plan, testTimeout)
@@ -411,7 +430,7 @@ func TestCheckReadTimeoutIsInterrupted(t *testing.T) {
 	}
 }
 
-func TestConfigRefusedForTheTransactionAndTheCheck(t *testing.T) {
+func TestConfigRefusedForTheTransaction(t *testing.T) {
 	x := newTxRepo(t)
 	// The hash check compares the configuration file immediately before each process.
 	f, err := os.OpenFile(filepath.Join(x.dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
@@ -518,15 +537,19 @@ func TestNewBranchOldBranchDeletedBeforeCheck(t *testing.T) {
 }
 
 func TestNewBranchOldBranchMovedAfterCheck(t *testing.T) {
-	for name, cmd := range map[string][]string{
-		"update-ref": {"update-ref", "refs/heads/main", "C2"},
-		"delete":     {"update-ref", "-d", "refs/heads/main"},
+	for name, tc := range map[string]struct {
+		cmd  []string
+		want func(x txRepo) string // where the other process leaves the old branch
+	}{
+		"update-ref":   {[]string{"update-ref", "refs/heads/main", "C2"}, func(x txRepo) string { return x.c2 }},
+		"reset --soft": {[]string{"reset", "-q", "--soft", "C2"}, func(x txRepo) string { return x.c2 }},
+		"delete":       {[]string{"update-ref", "-d", "refs/heads/main"}, func(txRepo) string { return "" }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := newTxRepo(t)
 			needTransactionGit(t, x.dir)
 			p := &points{at: map[string]func(Session){"check": func(Session) {
-				args := append([]string(nil), cmd...)
+				args := append([]string(nil), tc.cmd...)
 				for i := range args {
 					if args[i] == "C2" {
 						args[i] = x.c2
@@ -541,6 +564,12 @@ func TestNewBranchOldBranchMovedAfterCheck(t *testing.T) {
 			}
 			if x.ref(t, "refs/heads/made") != x.next || x.head(t) != "refs/heads/made" {
 				t.Errorf("made %s, HEAD %s", x.ref(t, "refs/heads/made"), x.head(t))
+			}
+			if parent := x.ref(t, "refs/heads/made^"); parent != x.c1 {
+				t.Errorf("the commit's parent is %s, not the tip the check found", parent)
+			}
+			if got := x.ref(t, "refs/heads/main"); got != tc.want(x) {
+				t.Errorf("the old branch is at %q, not where the other process put it (%q)", got, tc.want(x))
 			}
 		})
 	}
@@ -844,5 +873,327 @@ func TestRefusedCheckSendsNeitherPrepareNorCommit(t *testing.T) {
 	}
 	if !sess.closed {
 		t.Error("the process was not ended")
+	}
+}
+
+// --- schedules of the addendum's section 4, for the refs ---
+
+func TestMoveBranchHeadRepointedTwiceWhilePrepared(t *testing.T) {
+	x := newTxRepo(t)
+	rawGit(t, x.dir, "branch", "third", x.c1)
+	p := &points{at: map[string]func(Session){
+		"check":    func(Session) { rawGit(t, x.dir, "symbolic-ref", "HEAD", "refs/heads/other") },
+		"prepared": func(Session) { rawGit(t, x.dir, "symbolic-ref", "HEAD", "refs/heads/third") },
+	}}
+	p.install(x)
+	res := x.run(t, x.movePlan())
+	if res.Ending != EndingPublished {
+		t.Fatalf("result %+v", res)
+	}
+	if got := x.ref(t, "refs/heads/main"); got != x.next {
+		t.Errorf("main at %s: the commit is on the branch the transaction found", got)
+	}
+	if x.head(t) != "refs/heads/third" {
+		t.Errorf("HEAD names %q: the engine moved it", x.head(t))
+	}
+}
+
+func TestNewBranchOldBranchMovedInAnotherWorkTreeWhilePrepared(t *testing.T) {
+	x := newTxRepo(t)
+	needTransactionGit(t, x.dir)
+	wt := x.otherWorkTree(t)
+	p := &points{at: map[string]func(Session){"prepared": func(Session) {
+		rawGit(t, wt, "update-ref", "refs/heads/main", x.c2)
+	}}}
+	p.install(x)
+	res := x.run(t, x.newBranchPlan())
+	if res.Ending != EndingPublished {
+		t.Fatalf("result %+v", res)
+	}
+	if x.ref(t, "refs/heads/made") != x.next || x.head(t) != "refs/heads/made" || x.ref(t, "refs/heads/made^") != x.c1 {
+		t.Errorf("made %s, HEAD %s", x.ref(t, "refs/heads/made"), x.head(t))
+	}
+	if got := x.ref(t, "refs/heads/main"); got != x.c2 {
+		t.Errorf("the old branch is at %s, not where the other process put it", got)
+	}
+}
+
+func TestNewBranchSharedBranchCommittedInASecondWorkTree(t *testing.T) {
+	x := newTxRepo(t)
+	needTransactionGit(t, x.dir)
+	wt := filepath.Join(t.TempDir(), "wt")
+	rawGit(t, x.dir, "worktree", "add", "-q", "-f", wt, "main")
+	if err := os.WriteFile(filepath.Join(wt, "a.txt"), []byte("edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := &points{at: map[string]func(Session){"check": func(Session) { rawGit(t, wt, "commit", "-q", "-a", "-m", "elsewhere") }}}
+	p.install(x)
+	res := x.run(t, x.newBranchPlan())
+	if res.Ending != EndingPublished {
+		t.Fatalf("result %+v", res)
+	}
+	if x.ref(t, "refs/heads/made") != x.next || x.ref(t, "refs/heads/made^") != x.c1 || x.head(t) != "refs/heads/made" {
+		t.Errorf("made %s, HEAD %s", x.ref(t, "refs/heads/made"), x.head(t))
+	}
+	if got := x.ref(t, "refs/heads/main"); got == x.c1 || got == "" {
+		t.Errorf("the shared branch is at %q: the other work tree's commit is gone", got)
+	}
+}
+
+func TestDetachedHeadAttachedToABranchAtAnotherCommitIsRefusedAtPreparation(t *testing.T) {
+	x := newTxRepo(t)
+	needTransactionGit(t, x.dir)
+	rawGit(t, x.dir, "checkout", "-q", "--detach")
+	rawGit(t, x.dir, "update-ref", "refs/heads/other", x.c2)
+	p := &points{at: map[string]func(Session){"check": func(Session) {
+		rawGit(t, x.dir, "symbolic-ref", "HEAD", "refs/heads/other")
+	}}}
+	p.install(x)
+	res := x.run(t, x.detachedPlan())
+	if res.Ending != EndingRefused || res.Failure != FailurePrepareFailed {
+		t.Fatalf("result %+v", res)
+	}
+	if x.ref(t, "refs/heads/made") != "" || x.head(t) != "refs/heads/other" {
+		t.Errorf("made %s, HEAD %s", x.ref(t, "refs/heads/made"), x.head(t))
+	}
+}
+
+func TestDetachedHeadPreparedRefsAreProtected(t *testing.T) {
+	x := newTxRepo(t)
+	needTransactionGit(t, x.dir)
+	rawGit(t, x.dir, "checkout", "-q", "--detach")
+	p := &points{at: map[string]func(Session){"prepared": func(Session) {
+		failing(t, x.dir, "-c", "core.filesRefLockTimeout=0", "symbolic-ref", "HEAD", "refs/heads/other")
+		failing(t, x.dir, "-c", "core.filesRefLockTimeout=0", "update-ref", "refs/heads/made", x.c2)
+	}}}
+	p.install(x)
+	res := x.run(t, x.detachedPlan())
+	if res.Ending != EndingPublished {
+		t.Fatalf("result %+v", res)
+	}
+	if x.ref(t, "refs/heads/made") != x.next || x.head(t) != "refs/heads/made" {
+		t.Errorf("made %s, HEAD %s", x.ref(t, "refs/heads/made"), x.head(t))
+	}
+}
+
+func TestDetachedHeadAttachedBranchMovedInAnotherWorkTreeWhilePrepared(t *testing.T) {
+	for name, plan := range map[string]func(txRepo) RefPlan{
+		"commit":  txRepo.detachedPlan,
+		"/branch": txRepo.branchDetachedPlan,
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newTxRepo(t)
+			needTransactionGit(t, x.dir)
+			rawGit(t, x.dir, "checkout", "-q", "--detach")
+			wt := x.otherWorkTree(t)
+			p := &points{at: map[string]func(Session){
+				"check":    func(Session) { rawGit(t, x.dir, "symbolic-ref", "HEAD", "refs/heads/other") },
+				"prepared": func(Session) { rawGit(t, wt, "update-ref", "refs/heads/other", x.c2) },
+			}}
+			p.install(x)
+			pl := plan(x)
+			res := x.run(t, pl)
+			if res.Ending != EndingPublished {
+				t.Fatalf("result %+v", res)
+			}
+			if x.ref(t, "refs/heads/made") != pl.Commit || x.head(t) != "refs/heads/made" {
+				t.Errorf("made %s, HEAD %s", x.ref(t, "refs/heads/made"), x.head(t))
+			}
+			if got := x.ref(t, "refs/heads/other"); got != x.c2 {
+				t.Errorf("the other branch is at %s, not where the other process put it", got)
+			}
+		})
+	}
+}
+
+// --- /branch ---
+
+func TestBranchWithABranchCheckedOut(t *testing.T) {
+	needTransactionGit(t, newTxRepo(t).dir)
+	t.Run("HEAD repointed before preparation is refused", func(t *testing.T) {
+		x := newTxRepo(t)
+		p := &points{at: map[string]func(Session){"check": func(Session) { rawGit(t, x.dir, "symbolic-ref", "HEAD", "refs/heads/other") }}}
+		p.install(x)
+		res := x.run(t, x.branchPlan())
+		if res.Ending != EndingRefused || res.Failure != FailurePrepareFailed {
+			t.Fatalf("result %+v", res)
+		}
+		if x.ref(t, "refs/heads/made") != "" {
+			t.Error("the branch was created")
+		}
+	})
+	t.Run("the branch moved before the check is refused", func(t *testing.T) {
+		x := newTxRepo(t)
+		rawGit(t, x.dir, "update-ref", "refs/heads/main", x.c2)
+		res := x.run(t, x.branchPlan())
+		if res.Ending != EndingRefused || res.Failure != FailureCheckDiffers {
+			t.Fatalf("result %+v", res)
+		}
+		if x.ref(t, "refs/heads/made") != "" {
+			t.Error("the branch was created")
+		}
+	})
+	t.Run("the branch moved after the check", func(t *testing.T) {
+		x := newTxRepo(t)
+		p := &points{at: map[string]func(Session){"check": func(Session) { rawGit(t, x.dir, "update-ref", "refs/heads/main", x.c2) }}}
+		p.install(x)
+		res := x.run(t, x.branchPlan())
+		if res.Ending != EndingPublished {
+			t.Fatalf("result %+v", res)
+		}
+		if x.ref(t, "refs/heads/made") != x.c1 || x.head(t) != "refs/heads/made" {
+			t.Errorf("made %s, HEAD %s: the new branch is at the tip the check found", x.ref(t, "refs/heads/made"), x.head(t))
+		}
+	})
+	t.Run("the branch moved in another work tree while prepared", func(t *testing.T) {
+		x := newTxRepo(t)
+		wt := x.otherWorkTree(t)
+		p := &points{at: map[string]func(Session){"prepared": func(Session) { rawGit(t, wt, "update-ref", "refs/heads/main", x.c2) }}}
+		p.install(x)
+		res := x.run(t, x.branchPlan())
+		if res.Ending != EndingPublished {
+			t.Fatalf("result %+v", res)
+		}
+		if x.ref(t, "refs/heads/made") != x.c1 || x.head(t) != "refs/heads/made" || x.ref(t, "refs/heads/main") != x.c2 {
+			t.Errorf("made %s, HEAD %s, main %s", x.ref(t, "refs/heads/made"), x.head(t), x.ref(t, "refs/heads/main"))
+		}
+	})
+}
+
+func TestBranchWithADetachedHead(t *testing.T) {
+	needTransactionGit(t, newTxRepo(t).dir)
+	t.Run("HEAD at another commit at preparation is refused", func(t *testing.T) {
+		x := newTxRepo(t)
+		rawGit(t, x.dir, "checkout", "-q", "--detach")
+		p := &points{at: map[string]func(Session){"check": func(Session) { rawGit(t, x.dir, "update-ref", "--no-deref", "HEAD", x.c2) }}}
+		p.install(x)
+		res := x.run(t, x.branchDetachedPlan())
+		if res.Ending != EndingRefused || res.Failure != FailurePrepareFailed {
+			t.Fatalf("result %+v", res)
+		}
+		if x.ref(t, "refs/heads/made") != "" {
+			t.Error("the branch was created")
+		}
+	})
+	t.Run("HEAD attached before the check is refused", func(t *testing.T) {
+		x := newTxRepo(t)
+		res := x.run(t, x.branchDetachedPlan())
+		if res.Ending != EndingRefused || res.Failure != FailureCheckDiffers {
+			t.Fatalf("result %+v", res)
+		}
+		if x.ref(t, "refs/heads/made") != "" {
+			t.Error("the branch was created")
+		}
+	})
+	t.Run("HEAD attached after the check", func(t *testing.T) {
+		x := newTxRepo(t)
+		rawGit(t, x.dir, "checkout", "-q", "--detach")
+		p := &points{at: map[string]func(Session){"check": func(Session) { rawGit(t, x.dir, "symbolic-ref", "HEAD", "refs/heads/other") }}}
+		p.install(x)
+		res := x.run(t, x.branchDetachedPlan())
+		if res.Ending != EndingPublished {
+			t.Fatalf("result %+v", res)
+		}
+		if x.ref(t, "refs/heads/made") != x.c1 || x.head(t) != "refs/heads/made" {
+			t.Errorf("made %s, HEAD %s", x.ref(t, "refs/heads/made"), x.head(t))
+		}
+	})
+}
+
+func TestBranchNameCreatedBeforePreparationIsLeftUntouched(t *testing.T) {
+	for name, plan := range map[string]func(txRepo) RefPlan{
+		"branch checked out": txRepo.branchPlan,
+		"detached":           txRepo.branchDetachedPlan,
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newTxRepo(t)
+			needTransactionGit(t, x.dir)
+			if name == "detached" {
+				rawGit(t, x.dir, "checkout", "-q", "--detach")
+			}
+			before := x.head(t)
+			p := &points{at: map[string]func(Session){"check": func(Session) { rawGit(t, x.dir, "update-ref", "refs/heads/made", x.c2) }}}
+			p.install(x)
+			res := x.run(t, plan(x))
+			if res.Ending != EndingRefused || res.Failure != FailurePrepareFailed {
+				t.Fatalf("result %+v", res)
+			}
+			if x.ref(t, "refs/heads/made") != x.c2 || x.head(t) != before {
+				t.Errorf("made %s, HEAD %q (was %q)", x.ref(t, "refs/heads/made"), x.head(t), before)
+			}
+		})
+	}
+}
+
+func TestBranchChangesNoWorkTreeFileAndNoIndexEntryAndFailsAgainstTheIndexLock(t *testing.T) {
+	x := newTxRepo(t)
+	needTransactionGit(t, x.dir)
+	index := filepath.Join(x.dir, ".git", "index")
+	indexBefore, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileBefore, err := os.ReadFile(filepath.Join(x.dir, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := x.r.LockIndex(&Repository{GitDir: filepath.Join(x.dir, ".git")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	res := x.run(t, x.branchPlan())
+	if res.Ending != EndingPublished || x.ref(t, "refs/heads/made") != x.c1 || x.head(t) != "refs/heads/made" {
+		t.Fatalf("result %+v", res)
+	}
+	cmd := exec.Command("git", "checkout", "other")
+	cmd.Dir = x.dir
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "index.lock") {
+		t.Errorf("git checkout against the held lock: err %v, output %s", err, out)
+	}
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(index); string(got) != string(indexBefore) {
+		t.Error("the index changed")
+	}
+	if got, _ := os.ReadFile(filepath.Join(x.dir, "a.txt")); string(got) != string(fileBefore) {
+		t.Error("a work-tree file changed")
+	}
+	if out := rawGit(t, x.dir, "status", "--porcelain"); out != "" {
+		t.Errorf("status shows changes: %s", out)
+	}
+}
+
+// configChangedAfterOpen changes the repository's configuration after the transaction's process
+// has started and before the first read of the check.
+type configChangedAfterOpen struct {
+	ExecStarter
+	path string
+}
+
+func (c configChangedAfterOpen) StartSession(ctx context.Context, p Process) (Session, error) {
+	s, err := c.ExecStarter.StartSession(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(c.path, os.O_APPEND|os.O_WRONLY, 0)
+	if err == nil {
+		_, _ = f.WriteString("[extra]\n\tkey = changed\n")
+		_ = f.Close()
+	}
+	return s, nil
+}
+
+func TestConfigRefusedForTheCheck(t *testing.T) {
+	x := newTxRepo(t)
+	x.r.starter = configChangedAfterOpen{path: filepath.Join(x.dir, ".git", "config")}
+	res := x.run(t, x.movePlan())
+	if res.Ending != EndingRefused || res.Failure != FailureConfigRefused {
+		t.Fatalf("result %+v", res)
+	}
+	if got := x.ref(t, "refs/heads/main"); got != x.c1 {
+		t.Errorf("main at %s", got)
 	}
 }
