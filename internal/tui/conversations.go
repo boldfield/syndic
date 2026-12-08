@@ -27,6 +27,7 @@ func (a *App) openConversation(id string, turnIDs []string) {
 	a.recalled = nil
 	a.conversationID = id
 	a.convName = nil
+	a.convNameKnown = false
 	a.convTurns = len(turnIDs)
 	a.openTurns = turnIDs
 	scope := &TurnScope{ConversationID: id, Turns: map[string]bool{}, Submissions: map[string]bool{}}

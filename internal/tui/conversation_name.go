@@ -44,6 +44,7 @@ func (a *App) applyConversationName(reply wire.ConversationNameReply) {
 	a.nameSeqs[reply.ID] = reply.Seq
 	if reply.ID != "" && reply.ID == a.conversationID {
 		a.convName = reply.Name
+		a.convNameKnown = true
 	}
 }
 
