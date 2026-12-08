@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -25,6 +26,10 @@ func (n noFeaturesEngine) Hello() wire.HelloReply {
 
 // serveRecorded serves the harness, with or without its features, and returns
 // the socket of a proxy in front of it and the log of requests through it.
+// directSockets maps a recording proxy's socket to the engine's own, for a
+// test that needs a second client the proxy does not record.
+var directSockets sync.Map
+
 func serveRecorded(t *testing.T, h *enginetest.Harness, features bool) (string, *enginetest.RequestLog) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "run")
@@ -52,7 +57,10 @@ func serveRecorded(t *testing.T, h *enginetest.Harness, features bool) (string, 
 		<-done
 		_ = srv.Close()
 	})
-	return enginetest.RecordingProxy(t, paths.Socket)
+	proxy, log := enginetest.RecordingProxy(t, paths.Socket)
+	directSockets.Store(proxy, paths.Socket)
+	t.Cleanup(func() { directSockets.Delete(proxy) })
+	return proxy, log
 }
 
 // chooseWith is the command's own entry for the choice made at start: it

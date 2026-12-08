@@ -62,11 +62,37 @@ type runOptions struct {
 }
 
 func cmdRun(fs *flag.FlagSet, args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go func() {
+		// After the first interrupt a second one ends the process at once.
+		<-ctx.Done()
+		stop()
+	}()
+	socket := func() (string, bool) {
+		u, err := user.Current()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: failed to get home directory: %v\n", err)
+			return "", false
+		}
+		paths, err := lockfile.Resolve(os.Getenv, u.HomeDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: failed to resolve socket path: %v\n", err)
+			return "", false
+		}
+		return paths.Socket, true
+	}
+	return runArgs(ctx, fs, args, socket, os.Stdin, isTerminal(os.Stdin), os.Stdout, os.Stderr)
+}
+
+// runArgs parses the command line args with fs and runs the turn on the
+// engine at the socket resolveSocket gives. It returns the exit status.
+func runArgs(ctx context.Context, fs *flag.FlagSet, args []string, resolveSocket func() (string, bool), stdin io.Reader, stdinTerminal bool, stdout, stderr io.Writer) int {
 	var o runOptions
 	fs.StringVar(&o.preset, "preset", "", "the preset to run; without it, the engine's default preset")
 	fs.StringVar(&o.quick, "quick", "", "a quick profile, by name")
 	fs.StringVar(&o.workspace, "workspace", "", "the turn's workspace; without it the turn has none")
-	fs.StringVar(&o.conversation, "conversation", "", "continue a conversation, by id or unambiguous prefix")
+	fs.StringVar(&o.conversation, "conversation", "", "continue a conversation, by id, unambiguous prefix or name")
 	fs.Var(&o.rounds, "rounds", "revisions allowed for this turn, 0 to 5; without it, the roster's limit")
 	fs.BoolVar(&o.unapproved, "unapproved", false, "print the candidate when the turn ended without approval")
 	fs.BoolVar(&o.quiet, "quiet", false, "print no progress; errors and the reason a turn gave no answer are still printed")
@@ -76,27 +102,12 @@ func cmdRun(fs *flag.FlagSet, args []string) int {
 		return runExitUsage
 	}
 	o.args = fs.Args()
-	o.stdinTerminal = isTerminal(os.Stdin)
-
-	u, err := user.Current()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: failed to get home directory: %v\n", err)
+	o.stdinTerminal = stdinTerminal
+	socket, ok := resolveSocket()
+	if !ok {
 		return runExitFailed
 	}
-	paths, err := lockfile.Resolve(os.Getenv, u.HomeDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: failed to resolve socket path: %v\n", err)
-		return runExitFailed
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	go func() {
-		// After the first interrupt a second one ends the process at once.
-		<-ctx.Done()
-		stop()
-	}()
-	code := runCommand(ctx, paths.Socket, o, os.Stdin, os.Stdout, os.Stderr)
+	code := runCommand(ctx, socket, o, stdin, stdout, stderr)
 	if code == runExitUsage {
 		fs.Usage()
 	}
@@ -164,7 +175,25 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 	}
 	var reply wire.SubmitReply
 	if o.conversation != "" {
-		reply, err = cl.SubmitToConversation(ctx, o.conversation, req)
+		selector := o.conversation
+		if dir := runLookupDirectory(o.workspace, workspace); dir != "" && cl.HelloHasFeature(wire.FeatureConversationSelect) {
+			id, lerr := lookUp(ctx, cl, selector, dir)
+			if lerr != nil {
+				if ctx.Err() != nil {
+					return runExitInterrupted
+				}
+				// not_found and ambiguous are reported as the read's are.
+				var refusal *lookupRefusal
+				if errors.As(lerr, &refusal) {
+					_, _ = fmt.Fprintf(stderr, "refused: %s%s\n", refusal.wire.Code, detailOf(refusal.wire))
+				} else {
+					_, _ = fmt.Fprintf(stderr, "error: %v\n", lerr)
+				}
+				return runExitFailed
+			}
+			selector = id
+		}
+		reply, err = cl.SubmitToConversation(ctx, selector, req)
 	} else {
 		reply, err = cl.Submit(ctx, req)
 	}
@@ -353,6 +382,22 @@ func runWorkspace(dir string) (string, error) {
 		return "", fmt.Errorf("workspace %s is not a directory", abs)
 	}
 	return abs, nil
+}
+
+// runLookupDirectory is the directory a conversation name is looked up in: the
+// workspace the submit carries when --workspace was given with a value, else
+// the current directory as the process reports it, which is used for the
+// lookup alone. It is "" where there is neither, because the current directory
+// has been removed: the text is then read as an id, as without the feature.
+func runLookupDirectory(flag, workspace string) string {
+	if flag != "" {
+		return workspace
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return wd
 }
 
 func detailOf(we *wire.Error) string {

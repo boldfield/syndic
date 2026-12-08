@@ -16,7 +16,7 @@ Several prompt arguments are joined with one space. With `-`, or with no prompt 
 | `--preset <name>` | The preset to run, which is what selects solo, review or deliberate. Without it, the engine's default preset. |
 | `--quick <profile>` | A quick profile, by name. |
 | `--workspace <dir>` | The turn's workspace. Without it the turn has none. |
-| `--conversation <id>` | Continue a conversation, by id or unambiguous prefix. Without it a new conversation is created. |
+| `--conversation <id>` | Continue a conversation, by id, unambiguous prefix or name. A name is looked up among the conversations of the `--workspace` directory, or of the current directory without it. Without it a new conversation is created. |
 | `--rounds <n>` | The revisions allowed for this turn, 0 to 5. Without it, the roster's limit. The engine refuses a value above the roster's ceiling. |
 | `--patch <file>` | Write the turn's change set to `<file>` as a unified diff. |
 | `--unapproved` | Print the candidate, and write the patch, when the turn ended without approval. |
