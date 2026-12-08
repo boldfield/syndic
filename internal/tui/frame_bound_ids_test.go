@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,9 +186,9 @@ func (p *proxied) otherConversations(want string) {
 }
 
 // burnIDsTo gives out the ids of requests that are never written, until the
-// next request the App makes has the id next. It reports false when the App
-// has already given out that id or a later one.
-func burnIDsTo(t *testing.T, a *App, next int) bool {
+// next request the App makes has the id next. It reports the ids it gave out,
+// and false when the App has already given out that id or a later one.
+func burnIDsTo(t *testing.T, a *App, next int) (burned []string, ok bool) {
 	t.Helper()
 	for {
 		prepared, err := a.cl.Prepare(wire.RequestStatus, nil)
@@ -198,13 +200,66 @@ func burnIDsTo(t *testing.T, a *App, next int) bool {
 		if err != nil {
 			t.Fatal(err)
 		}
+		burned = append(burned, prepared.ID())
 		if id >= next {
-			return false
+			return burned, false
 		}
 		if id == next-1 {
-			return true
+			return burned, true
 		}
 	}
+}
+
+// counterReader yields a different block of bytes at each read, so that the
+// ids the store generates are the same in every run that makes the same calls
+// in the same order, and never repeat within one.
+type counterReader struct{ n uint64 }
+
+func (r *counterReader) Read(b []byte) (int, error) {
+	r.n++
+	sum := sha256.Sum256(binary.BigEndian.AppendUint64(nil, r.n))
+	return copy(b, sum[:]), nil
+}
+
+// repeatableIDs makes the ids the store generates, until the test ends, the
+// same in each run, so that the conversation{id} reply body is.
+func repeatableIDs(t *testing.T) {
+	t.Helper()
+	t.Cleanup(journal.SetIDReaderForTest(&counterReader{}))
+}
+
+// preRead is what the two engines of a pair are compared on: the conversation
+// that is read, every request made before the mark with its id and its line,
+// and the ids given to requests that were never written.
+type preRead struct {
+	target string
+	body   string // the conversation{id} reply, as request 99 would have it
+	sent   []string
+	burned []string
+}
+
+func (p *proxied) trace(mark int, target string, burned []string) preRead {
+	rows, err := p.h.Store.GetConversationTurns(target)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	reply := wire.ConversationReply{ID: target}
+	for _, row := range rows {
+		state := engine.StateCancelled
+		if row.TerminalState != nil {
+			state = *row.TerminalState
+		}
+		reply.Turns = append(reply.Turns, wire.ConversationTurnSummary{ID: row.ID, State: state})
+	}
+	body, err := json.Marshal(reply)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	r := preRead{target: target, body: string(body), burned: burned}
+	for _, s := range p.log.Since(0)[:mark] {
+		r.sent = append(r.sent, s.Type+" "+s.ID+" "+string(s.Line))
+	}
+	return r
 }
 
 // outcome runs cmd on the test goroutine, and gives the one message it
@@ -267,9 +322,11 @@ func TestFrameBoundOneRequestSooner(t *testing.T) {
 		{"conversation_names without conversation_select", true, []string{wire.FeatureConversationSelect}, false},
 	}
 	for _, via := range []string{"row", "switch"} {
-		for _, e := range engines {
+		traces := make([]preRead, len(engines))
+		for i, e := range engines {
 			t.Run(via+"/"+e.name, func(t *testing.T) {
 				attempts(t, via, func() bool {
+					repeatableIDs(t)
 					p := startProxiedWith(t, true, e.withhold)
 					if got := p.app.cl.HelloHasFeature(wire.FeatureConversationNames); got != e.names {
 						t.Fatalf("conversation_names in hello = %v, want %v", got, e.names)
@@ -279,10 +336,12 @@ func TestFrameBoundOneRequestSooner(t *testing.T) {
 					}
 					target := p.exactConversation("/ws/here", "")
 					p.otherConversations(target)
-					if !burnIDsTo(t, p.app, 98) {
+					burned, ok := burnIDsTo(t, p.app, 98)
+					if !ok {
 						return false
 					}
 					mark := p.log.Mark()
+					traces[i] = p.trace(mark, target, burned)
 
 					// The list: request 98, and 99 as well where names need a second page.
 					p.outcome(p.key("/conversations", tea.KeyMsg{Type: tea.KeyEnter}))
@@ -353,6 +412,15 @@ func TestFrameBoundOneRequestSooner(t *testing.T) {
 				})
 			})
 		}
+		// The same requests came before the list in both runs, ids given to
+		// requests never written included, and the reply to be read is the same.
+		a, b := traces[0], traces[1]
+		if a.target == "" || a.target != b.target || a.body != b.body {
+			t.Errorf("%s: the conversation{id} reply bodies differ: %q and %q", via, a.body, b.body)
+		}
+		if !sameStrings(a.sent, b.sent) || !sameStrings(a.burned, b.burned) {
+			t.Errorf("%s: requests before the list differ: sent %q and %q, never written %v and %v", via, a.sent, b.sent, a.burned, b.burned)
+		}
 	}
 }
 
@@ -365,7 +433,7 @@ func TestFrameBoundAfterTheLookup(t *testing.T) {
 		attempts(t, "from the list", func() bool {
 			p := startProxiedWith(t, true, nil)
 			target := p.exactConversation("/ws/here", "fix")
-			if !burnIDsTo(t, p.app, 98) {
+			if _, ok := burnIDsTo(t, p.app, 98); !ok {
 				return false
 			}
 			mark := p.log.Mark()
@@ -391,7 +459,7 @@ func TestFrameBoundAfterTheLookup(t *testing.T) {
 		attempts(t, "by /switch", func() bool {
 			p := startProxiedWith(t, true, nil)
 			p.exactConversation("/ws/here", "fix")
-			if !burnIDsTo(t, p.app, 99) {
+			if _, ok := burnIDsTo(t, p.app, 99); !ok {
 				return false
 			}
 			mark := p.log.Mark()
