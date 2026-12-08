@@ -80,7 +80,7 @@ func (l *IndexLock) releaseLocked() error {
 	if l.file == nil {
 		return nil
 	}
-	l.file.Close()
+	_ = l.file.Close()
 	l.file = nil
 	if err := os.Remove(l.lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -301,7 +301,7 @@ func (l *IndexLock) WriteIndex(ctx context.Context, entries []IndexEntry, timeou
 	if err := os.Rename(l.lockPath, l.index); err != nil {
 		return err
 	}
-	l.file.Close()
+	_ = l.file.Close()
 	l.file = nil
 	return nil
 }
@@ -315,7 +315,7 @@ func copyIndex(index string, w io.Writer) (bool, error) {
 		}
 		return false, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	_, err = io.Copy(w, f)
 	return err == nil, err
 }
