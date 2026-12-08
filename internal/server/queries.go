@@ -587,7 +587,7 @@ func fitConversationsPage(id string, items []wire.ConversationSummary, itemCurso
 }
 
 // listConversations answers a conversations request from the journal.
-func listConversations(store *journal.Store, id string, workspace *string, cursor string, limit int) (*wire.ConversationsReply, error) {
+func listConversations(store *journal.Store, id string, workspace *string, cursor string, limit int, names bool) (*wire.ConversationsReply, error) {
 	page, err := store.ListConversationsPage(workspace, cursor, limit)
 	if err != nil {
 		return nil, err
@@ -606,10 +606,14 @@ func listConversations(store *journal.Store, id string, workspace *string, curso
 			TurnCount:       c.TurnCount,
 			Running:         c.Running,
 			Preview:         c.Preview,
-			Name:            wire.ListedName{Listed: true, Text: c.Name},
+		}
+		if names {
+			items[i].Name = wire.ListedName{Listed: true, Text: c.Name}
 		}
 	}
-	dropNamesThatDoNotFit(id, items, page.ItemCursors, page.NextCursor)
+	if names {
+		dropNamesThatDoNotFit(id, items, page.ItemCursors, page.NextCursor)
+	}
 	return fitConversationsPage(id, items, page.ItemCursors, page.NextCursor)
 }
 
