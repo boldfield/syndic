@@ -586,6 +586,15 @@ func TestConversationListLeavesNameOffAnItemOnlyItsNameOverfills(t *testing.T) {
 				t.Fatalf("conversation_name = %v, want %v", reply.Name, tc.name)
 			}
 			_ = s
+			// Against an engine that also has conversation_select, a lookup
+			// by that name from the conversation's own workspace finds it.
+			if tc.name != nil {
+				var ws string
+				if err := json.Unmarshal(item["workspace"], &ws); err != nil {
+					t.Fatal(err)
+				}
+				wantSelected(t, c, *tc.name, ws, res.big)
+			}
 		})
 	}
 }
