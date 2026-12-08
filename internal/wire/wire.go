@@ -270,6 +270,10 @@ type HelloReply struct {
 // request and of name on the items of conversations.
 const FeatureConversationNames = "conversation_names"
 
+// FeatureConversationSelect is the hello feature of the conversation_select
+// request. An engine with it has FeatureConversationNames.
+const FeatureConversationSelect = "conversation_select"
+
 type StatusRequest struct{}
 
 type Participant struct {
@@ -983,6 +987,18 @@ type ConversationNameRequest struct {
 	Name *string `json:"name,omitempty"`
 }
 
+// ConversationSelectRequest asks which conversation a text the operator gave
+// is: an id, a prefix of one, or a name looked up from Workspace.
+type ConversationSelectRequest struct {
+	Selector  string `json:"selector"`
+	Workspace string `json:"workspace"`
+}
+
+// ConversationSelectReply is the full id of the one conversation selected.
+type ConversationSelectReply struct {
+	ID string `json:"id"`
+}
+
 // ConversationNameReply is the reply to both a read and a change: the
 // conversation's name now (null when it has none, always present) and the seq
 // of the newest change of its name, 0 when it was never changed.
@@ -1240,6 +1256,9 @@ const (
 	// RequestConversationName reads, sets or removes a conversation's name
 	// (v21 section 2).
 	RequestConversationName = "conversation_name"
+	// RequestConversationSelect resolves an id, a prefix or a name to one
+	// conversation (v21 section 2).
+	RequestConversationSelect = "conversation_select"
 )
 
 // String constants for error codes

@@ -675,3 +675,17 @@ func turnDeliberationPhase(store *journal.Store, turnID string) (mode, phase str
 	})
 	return mode, phase, err
 }
+
+// selectConversation answers conversation_select from one committed read of
+// the journal. It reads and changes nothing, so it answers in every run state.
+func selectConversation(store *journal.Store, id, selector, workspace string) (*wire.ConversationSelectReply, error) {
+	conv, err := store.SelectConversation(selector, workspace)
+	if err != nil {
+		return nil, err
+	}
+	reply := &wire.ConversationSelectReply{ID: conv}
+	if !replyFits(id, reply) {
+		return nil, errReplyTooLarge
+	}
+	return reply, nil
+}
