@@ -197,6 +197,7 @@ func (e *Engine) releaseLocked(participant string) {
 			})
 		}
 	}
+	e.flushSuspended()
 	e.kick(name)
 	e.syncParticipant(participant)
 }

@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -229,6 +231,7 @@ func (e *Engine) applyHealth(tx *journal.Tx, emit hub.Emit, endpoint, model stri
 		return nil
 	}
 	if suspend {
+		e.suspensionPending = true
 		now := e.clock.Now().UTC()
 		interval := e.suspendInterval()
 		if row, err = tx.SetHealthState(endpoint, model, journal.HealthSuspended, eff.cause, now, interval, now.Add(interval)); err != nil {
@@ -274,4 +277,233 @@ func emitMemberHealth(emit hub.Emit, r journal.HealthRow) error {
 		ev.NextCheck = &s
 	}
 	return emit("", wire.EventKindMemberHealth, ev)
+}
+
+// causeOperator is the cause of an operator's suspension.
+const causeOperator = "operator"
+
+// healthCauseStates maps a row's cause to the participant state the client
+// sees (v10 section 4, "Cause and what the client sees").
+var healthCauseStates = map[string]string{
+	causeUnreachable:      "unreachable",
+	causeThrottled:        "rate_limited",
+	causeServerError:      "server_error",
+	causeUncertain:        ParticipantUnknown,
+	causeBadResponse:      "bad_response",
+	causeQuota:            "quota",
+	causeUnauthorized:     "unauthorized",
+	causeModelUnavailable: "model_unavailable",
+	causeOperator:         "suspended",
+}
+
+// participantRateLimited and participantTrial are the states a cooldown and a
+// row that admits only a trial show.
+const (
+	participantRateLimited = "rate_limited"
+	participantTrial       = "trial"
+)
+
+// errMemberSuspended refuses a send to a member whose member row or endpoint
+// row is suspended.
+var errMemberSuspended = errors.New("engine: the member is suspended")
+
+// statusSuspended is the status of the turn's failure for a dispatch the
+// suspension check refused.
+const statusSuspended = "suspended"
+
+// failStatus is the <status> of the failure of a dispatch that could not
+// begin: suspended when the member is, else error.
+func failStatus(err error) string {
+	if errors.Is(err, errMemberSuspended) {
+		return statusSuspended
+	}
+	return "error"
+}
+
+// suspendedRow is the row that stops a send to model on the endpoint: the
+// endpoint row first, then the member row. ok is false when neither is
+// suspended. e.mu is held.
+func (e *Engine) suspendedRow(tx *journal.Tx, endpoint, model string) (journal.HealthRow, bool, error) {
+	if e.roster == nil {
+		return journal.HealthRow{}, false, nil
+	}
+	if _, found := e.findEndpoint(endpoint); !found {
+		return journal.HealthRow{}, false, nil
+	}
+	for _, m := range []string{"", model} {
+		row, err := tx.GetHealthRow(endpoint, m)
+		if err != nil {
+			return journal.HealthRow{}, false, err
+		}
+		if row.State == journal.HealthSuspended {
+			return row, true, nil
+		}
+	}
+	return journal.HealthRow{}, false, nil
+}
+
+// refuseSuspended is the suspension check in the Tx that begins an attempt:
+// errMemberSuspended while the participant's member row or endpoint row is
+// suspended. A read failure is returned as itself, so an unreadable row never
+// lets the send through. e.mu is held.
+func (e *Engine) refuseSuspended(tx *journal.Tx, participant string) error {
+	if e.roster == nil {
+		return nil
+	}
+	pc := e.participantConfig(participant)
+	_, suspended, err := e.suspendedRow(tx, pc.Endpoint, pc.Model)
+	if err != nil {
+		return err
+	}
+	if suspended {
+		return errMemberSuspended
+	}
+	return nil
+}
+
+// refuseSend runs the checks that precede the begin of an attempt, in order:
+// the member is not suspended, then its scope is not cooling. e.mu is held.
+func (e *Engine) refuseSend(tx *journal.Tx, participant string) error {
+	if err := e.refuseSuspended(tx, participant); err != nil {
+		return err
+	}
+	return e.refuseCooling(tx, participant)
+}
+
+// checkSuspended is the third check before a retry is sent: its member and
+// its endpoint are not suspended. Otherwise the attempt ends with status
+// error and its last transport status, a final failure of its own last class.
+func (e *Engine) checkSuspended(c *presend, tx *journal.Tx, _ hub.Emit) (bool, error) {
+	if err := e.refuseSuspended(tx, c.participant); err != nil {
+		if !errors.Is(err, errMemberSuspended) {
+			return false, err
+		}
+		// The failure stands as the attempt's final one: it is accepted as
+		// a result, which needs the attempt in flight.
+		if err := tx.MarkAttemptInFlight(c.req.Envelope.AttemptID); err != nil {
+			return false, err
+		}
+		c.outcome = sendFinal
+		return true, nil
+	}
+	return false, nil
+}
+
+// healthState is the participant state its health rows show: that of the
+// endpoint row when it is not healthy, else of the member row's. A row in
+// trial shows trial. A healthy participant under a cooldown is rate_limited.
+// It is empty when nothing applies. e.mu is held.
+func (e *Engine) healthState(participant string) string {
+	if e.roster == nil {
+		return ""
+	}
+	pc := e.participantConfig(participant)
+	if _, found := e.findEndpoint(pc.Endpoint); !found {
+		return ""
+	}
+	state := ""
+	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		for _, m := range []string{"", pc.Model} {
+			row, err := tx.GetHealthRow(pc.Endpoint, m)
+			if err != nil {
+				return err
+			}
+			switch row.State {
+			case journal.HealthSuspended:
+				if s := healthCauseStates[row.Cause]; s != "" {
+					state = s
+				} else {
+					state = ParticipantUnknown
+				}
+				return nil
+			case journal.HealthTrial:
+				state = participantTrial
+				return nil
+			}
+		}
+		_, cooling, err := e.coolingUntil(tx, pc.Endpoint, pc.Model)
+		if err == nil && cooling {
+			state = participantRateLimited
+		}
+		return err
+	})
+	return state
+}
+
+// scopeSuspended reports whether a send to the participant is stopped by a
+// suspended row. An unreadable row reads as not suspended: the checks in the
+// Tx that precedes the send meet the failure. e.mu is held.
+func (e *Engine) scopeSuspended(participant string) bool {
+	if e.roster == nil {
+		return false
+	}
+	pc := e.participantConfig(participant)
+	suspended := false
+	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		_, ok, err := e.suspendedRow(tx, pc.Endpoint, pc.Model)
+		suspended = ok
+		return err
+	})
+	return suspended
+}
+
+// flushSuspended ends what a suspension stopped. Every queued dispatch for a
+// member that has become suspended leaves the queue and runs its begin, which
+// the suspension check refuses, so it fails through its role's own failure
+// path; a retry queued for a slot is granted one, and its checks end it. Every
+// attempt waiting for such a member wakes at once. A request in flight is not
+// cancelled. e.mu is held.
+func (e *Engine) flushSuspended() {
+	if !e.suspensionPending {
+		return
+	}
+	e.suspensionPending = false
+	if e.roster == nil {
+		return
+	}
+	if t := e.open; t != nil {
+		ids := make([]string, 0, len(t.waking))
+		for id := range t.waking {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			var participant string
+			_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+				row, err := tx.GetAttempt(id)
+				if err != nil || row == nil {
+					return err
+				}
+				participant = row.Participant
+				return nil
+			})
+			if participant == "" || !e.scopeSuspended(participant) {
+				continue
+			}
+			close(t.waking[id])
+			delete(t.waking, id)
+		}
+	}
+	names := make([]string, 0, len(e.pools))
+	for name := range e.pools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		p := e.pools[name]
+		var stopped []*queuedDispatch
+		kept := p.queue[:0:0]
+		for _, q := range p.queue {
+			if e.open == q.t && !q.t.delivering && e.scopeSuspended(q.participant) {
+				stopped = append(stopped, q)
+				continue
+			}
+			kept = append(kept, q)
+		}
+		p.queue = kept
+		for _, q := range stopped {
+			delete(e.queued, q.participant)
+			e.launch(p, q.participant, q.start)
+		}
+	}
 }

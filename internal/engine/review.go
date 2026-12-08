@@ -341,7 +341,7 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 			e.releaseLocked(id)
 			return
 		}
-		failureReason := reasonReviewerFailed + id + ":error"
+		failureReason := reasonReviewerFailed + id + ":" + failStatus(err)
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 		e.finishLocked(t, StateIncomplete, failureReason)
 		e.releaseLocked(id)
@@ -382,7 +382,7 @@ func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
 func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string) {
 	var rd *reviewerDispatch
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if err := e.refuseCooling(tx, orig.participant); err != nil {
+		if err := e.refuseSend(tx, orig.participant); err != nil {
 			return err
 		}
 		var err error
@@ -396,7 +396,7 @@ func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
-			failureReason := fmt.Sprintf("%s%s:error", reasonReviewerFailed, orig.participant)
+			failureReason := fmt.Sprintf("%s%s:%s", reasonReviewerFailed, orig.participant, failStatus(err))
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
@@ -436,7 +436,7 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 
 	var d reviewerDispatch
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if err := e.refuseCooling(tx, id); err != nil {
+		if err := e.refuseSend(tx, id); err != nil {
 			return err
 		}
 		turn, err := tx.GetTurn(t.id)
@@ -658,7 +658,7 @@ func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 		} else if ok {
 			e.finishBudget(t, r)
 		} else {
-			failureReason := reasonReviewerFailed + id + ":error"
+			failureReason := reasonReviewerFailed + id + ":" + failStatus(err)
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
