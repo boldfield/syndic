@@ -527,3 +527,31 @@ func TestRefereeHeldCapacityCountsHoldRecoveredThroughGroup(t *testing.T) {
 		})
 	}
 }
+
+// A referee whose member row or endpoint row is suspended is not sent a
+// request: the call is denied, nothing reaches the referee and the call does
+// not run.
+func TestNoRefereeRequestToASuspendedMember(t *testing.T) {
+	// The endpoint row is shared with the author, whose own sends it stops,
+	// so the member row of the referee's model is suspended here.
+	for _, row := range []string{"refmodel"} {
+		for _, k := range heldKinds() {
+			hh := startHeld(t, heldSetup{scripts: map[string][]fake.Step{
+				"author": stepScript(k, []heldCall{callHeld}),
+			}})
+			suspendRow(t, hh.Harness, "local", row, "operator")
+			turnID := hh.submit(t, k, "s1")
+			hh.settle(t, turnID)
+			ds := hh.decisions(t, k, turnID)
+			if len(ds) != 1 || ds[0].verdict != journal.RefereeDeny {
+				t.Fatalf("%s row %q: decisions %+v, want one deny", k.name, row, ds)
+			}
+			if n := len(refereeAttempts(t, hh.Harness, turnID)); n != 0 {
+				t.Fatalf("%s row %q: %d referee requests sent to a suspended member", k.name, row, n)
+			}
+			if n := hh.sent(k); n != 0 {
+				t.Fatalf("%s row %q: %d calls ran", k.name, row, n)
+			}
+		}
+	}
+}

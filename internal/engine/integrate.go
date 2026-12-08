@@ -176,7 +176,7 @@ func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (tr
 
 	var req transport.CompleteRequest
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if err := e.refuseCooling(tx, t.author); err != nil {
+		if err := e.refuseSend(tx, t.author); err != nil {
 			return err
 		}
 		turn, err := tx.GetTurn(t.id)

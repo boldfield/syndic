@@ -305,10 +305,13 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 		if exceeded, err = e.settle(tx, emit, t.id, d.attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
-		if err := recordCompletion(tx, emit, t.id, d.participant, d.attemptID, res, nil, fail, e.lastInflight(d.participant)); err != nil {
+		if err := e.recordCompletion(tx, emit, t.id, d.participant, d.attemptID, res, nil); err != nil {
 			return err
 		}
 		held, err = e.failedIn(tx, emit, d.participant, d.attemptID, res, fail)
+		if err == nil {
+			err = e.announceRest(tx, emit, d.participant, fail, e.lastInflight(d.participant))
+		}
 		return err
 	})
 	e.attemptDone(t, d.attemptID)
@@ -358,7 +361,7 @@ func (e *Engine) onDeliveryDeadline(t *openTurn, d reviewerDispatch) {
 		if exceeded, err = e.settle(tx, emit, t.id, d.attemptID, nil, true, fail); err != nil {
 			return err
 		}
-		if err := recordCompletion(tx, emit, t.id, d.participant, d.attemptID, res, nil, fail, false); err != nil {
+		if err := e.recordCompletion(tx, emit, t.id, d.participant, d.attemptID, res, nil); err != nil {
 			return err
 		}
 		h, err := e.failedIn(tx, emit, d.participant, d.attemptID, res, fail)

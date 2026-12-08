@@ -152,7 +152,10 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 	for _, id := range queued {
 		next := e.specialState(id)
 		if next == "" {
-			next = ParticipantIdle
+			var err error
+			if next, err = e.restState(tx, id, nil); err != nil {
+				return nil, err
+			}
 		}
 		if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: id, State: next}); err != nil {
 			return nil, err
@@ -286,7 +289,7 @@ func (e *Engine) applyHolds(term *terminal) {
 
 // reportDroppedIn reports that queued participants of turn t are no longer
 // queued, inside the caller's Tx. e.mu is held.
-func (e *Engine) reportDroppedIn(emit hub.Emit, t *openTurn) error {
+func (e *Engine) reportDroppedIn(tx *journal.Tx, emit hub.Emit, t *openTurn) error {
 	var queued []string
 	for _, p := range e.pools {
 		for _, q := range p.queue {
@@ -299,7 +302,10 @@ func (e *Engine) reportDroppedIn(emit hub.Emit, t *openTurn) error {
 	for _, id := range queued {
 		next := e.specialState(id)
 		if next == "" {
-			next = ParticipantIdle
+			var err error
+			if next, err = e.restState(tx, id, nil); err != nil {
+				return err
+			}
 		}
 		if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: id, State: next}); err != nil {
 			return err
