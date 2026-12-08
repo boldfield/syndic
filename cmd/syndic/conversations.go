@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"strings"
 	"time"
 
 	"github.com/boldfield/syndic/internal/client"
@@ -62,7 +63,8 @@ func cmdConversations(fs *flag.FlagSet, args []string) int {
 }
 
 // listConversations prints one line per conversation, latest activity first,
-// following every page: id, last activity, turn count, workspace, preview.
+// following every page: id, last activity, turn count, workspace, name in quotes
+// when it has one, preview.
 func listConversations(ctx context.Context, api conversationAPI, workspace *string, w io.Writer) error {
 	return eachConversation(ctx, api, workspace, func(c wire.ConversationSummary) bool {
 		ws := noWorkspace
@@ -73,7 +75,16 @@ func listConversations(ctx context.Context, api conversationAPI, workspace *stri
 		if c.Running {
 			running = " running"
 		}
-		_, _ = fmt.Fprintf(w, "%s  %s  %d turns%s  %s  %s\n", c.ID, c.LastSubmittedAt, c.TurnCount, running, ws, c.Preview)
+		text := c.Preview
+		if c.Name.Text != nil {
+			text = quotedName(*c.Name.Text) + " " + text
+		}
+		_, _ = fmt.Fprintf(w, "%s  %s  %d turns%s  %s  %s\n", c.ID, c.LastSubmittedAt, c.TurnCount, running, ws, text)
 		return true
 	})
+}
+
+// quotedName writes a name in double quotes, a `"` as `\"` and a `\` as `\\`.
+func quotedName(name string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(name) + `"`
 }

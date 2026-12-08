@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -273,5 +274,28 @@ func TestCmdTUIRejectsStrayPositional(t *testing.T) {
 		if code := cmdTUI(flag.NewFlagSet("tui", flag.ContinueOnError), args); code != 2 {
 			t.Errorf("cmdTUI %v = %d, want 2", args, code)
 		}
+	}
+}
+
+func TestListConversationsPrintsNameInQuotes(t *testing.T) {
+	named := func(id, name string) wire.ConversationSummary {
+		c := conv(id, ws("/a"))
+		c.Name = wire.ListedName{Listed: true, Text: &name}
+		return c
+	}
+	null := conv("c3", ws("/a"))
+	null.Name = wire.ListedName{Listed: true}
+	api := &fakeAPI{convs: []wire.ConversationSummary{named("c1", `Say "hi" \ bye`), conv("c2", ws("/a")), null}, pageSize: 1}
+	var out bytes.Buffer
+	if err := listConversations(context.Background(), api, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`c1  2026-01-01T00:00:00Z  2 turns  /a  "Say \"hi\" \\ bye" p-c1`,
+		`c2  2026-01-01T00:00:00Z  2 turns  /a  p-c2`,
+		`c3  2026-01-01T00:00:00Z  2 turns  /a  p-c3`,
+	}
+	if got := strings.Split(strings.TrimSpace(out.String()), "\n"); !slices.Equal(got, want) {
+		t.Errorf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

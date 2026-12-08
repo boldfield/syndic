@@ -275,3 +275,87 @@ func TestHelpListsConversationKeys(t *testing.T) {
 		}
 	}
 }
+
+func listedNamed(s string) wire.ListedName { return wire.ListedName{Listed: true, Text: &s} }
+
+// A named row shows its name where the preview was, an unnamed one (null) and
+// one sent without the member show the preview, and the name is safe text.
+func TestChooserRowShowsNameOrPreview(t *testing.T) {
+	here := "/ws/here"
+	a := chooserApp(t,
+		wire.ConversationSummary{ID: "aaaaaaaa11", Workspace: &here, Preview: "alpha question", Name: listedNamed("Release\x1b[31m plan")},
+		wire.ConversationSummary{ID: "bbbbbbbb22", Workspace: &here, Preview: "beta question", Name: wire.ListedName{Listed: true}},
+		wire.ConversationSummary{ID: "cccccccc33", Workspace: &here, Preview: "gamma question"},
+	)
+	v := a.View()
+	if !strings.Contains(v, "Release") || strings.Contains(v, "alpha question") || strings.Contains(v, "\x1b[31m plan") {
+		t.Errorf("named row:\n%s", v)
+	}
+	for _, want := range []string{"beta question", "gamma question"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view lacks %q:\n%s", want, v)
+		}
+	}
+}
+
+// The filter finds a conversation by its name, and a row with no name member
+// is matched only by what it was matched by before.
+func TestChooserFilterMatchesName(t *testing.T) {
+	here := "/ws/here"
+	a := chooserApp(t,
+		wire.ConversationSummary{ID: "aaaaaaaa11", Workspace: &here, Preview: "alpha question", Name: listedNamed("Quarterly Report")},
+		wire.ConversationSummary{ID: "bbbbbbbb22", Workspace: &here, Preview: "beta question", Name: wire.ListedName{Listed: true}},
+		// Sent without the member: its stored name is not an input of the filter.
+		wire.ConversationSummary{ID: "cccccccc33", Workspace: &here, Preview: "gamma question"},
+	)
+	press(a, runesKey("/"))
+	typeRunes(a, "QUARTERLY")
+	if got := a.conv.visible(); len(got) != 1 || got[0].ID != "aaaaaaaa11" {
+		t.Errorf("filter by name keeps %v", got)
+	}
+	for range len("QUARTERLY") {
+		press(a, tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	typeRunes(a, "secret")
+	if got := a.conv.visible(); len(got) != 0 {
+		t.Errorf("filter by a name the list does not carry keeps %v", got)
+	}
+	for range len("secret") {
+		press(a, tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	typeRunes(a, "gamma")
+	if got := a.conv.visible(); len(got) != 1 || got[0].ID != "cccccccc33" {
+		t.Errorf("filter by preview keeps %v", got)
+	}
+	// Enter on the row found by name takes the path of a switch.
+	for range len("gamma") {
+		press(a, tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	typeRunes(a, "quarterly")
+	if selectedID(a) != "aaaaaaaa11" {
+		t.Errorf("selected %q", selectedID(a))
+	}
+}
+
+// A list that loaded completely, with no error, holding an item without the
+// member: its row shows the preview and the filter does not find it by a name.
+func TestChooserItemWithoutNameMember(t *testing.T) {
+	here := "/ws/here"
+	a := chatApp(t)
+	a.workDir = here
+	a.conv = &convChooser{sel: -1}
+	a.onConversations(conversationsMsg{gen: a.gen, items: []wire.ConversationSummary{
+		{ID: "aaaaaaaa11", Workspace: &here, Preview: "alpha question"},
+	}})
+	if !a.conv.loaded || a.conv.err != nil {
+		t.Fatalf("the list did not load completely: loaded %v, err %v", a.conv.loaded, a.conv.err)
+	}
+	if v := a.View(); !strings.Contains(v, "alpha question") {
+		t.Errorf("row lacks its preview:\n%s", v)
+	}
+	press(a, runesKey("/"))
+	typeRunes(a, "alpha")
+	if got := a.conv.visible(); len(got) != 1 {
+		t.Errorf("preview no longer matches: %v", got)
+	}
+}

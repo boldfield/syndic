@@ -2,11 +2,14 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/server"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -195,7 +198,7 @@ func wantNameOnLine(r *convRig, id, name string) {
 func TestOpeningFromTheListReadsTheName(t *testing.T) {
 	r := startConvRig(t, 1)
 	id := namedElsewhere(t, r, "hello", "Listed")
-	r.command("/conversations", "conversations in /ws/here", "hello")
+	r.command("/conversations", "conversations in /ws/here", "Listed")
 	for r.app.conv.visible()[r.app.conv.sel].ID != id {
 		r.send(tea.KeyMsg{Type: tea.KeyDown})
 	}
@@ -297,4 +300,135 @@ func (n noFeaturesEngine) Hello() wire.HelloReply {
 	h := n.Engine.Hello()
 	h.Features = nil
 	return h
+}
+
+// Through the engine: the list shows a named conversation by its name and the
+// filter finds it by the name.
+func TestListShowsNameFromEngineAndFilterFindsIt(t *testing.T) {
+	r := startConvRig(t, 2)
+	named := namedElsewhere(t, r, "hello", "Roadmap")
+	plain := submitElsewhere(t, r, "/ws/here", "other question")
+	r.command("/conversations", "conversations in /ws/here", "Roadmap", "other question")
+	if !r.app.conv.loaded || r.app.conv.err != nil {
+		t.Fatalf("list not loaded: %+v", r.app.conv)
+	}
+	if v := r.app.View(); strings.Contains(v, "hello") {
+		t.Errorf("the named row still shows its preview:\n%s", v)
+	}
+	r.send(runesKey("/"))
+	for _, c := range "roadmap" {
+		r.send(runesKey(string(c)))
+	}
+	if got := r.app.conv.visible(); len(got) != 1 || got[0].ID != named {
+		t.Errorf("filter keeps %v, want only %s (not %s)", got, named, plain)
+	}
+	r.send(tea.KeyMsg{Type: tea.KeyEnter})
+	wantNameOnLine(r, named, "Roadmap")
+}
+
+// seedPaddedConversation creates a conversation whose workspace is pad bytes
+// long, gives it one turn, and names it.
+func seedPaddedConversation(t *testing.T, h *enginetest.Harness, cl *client.Client, pad int, input, name string) string {
+	t.Helper()
+	ws := "/w/" + strings.Repeat("x", pad)
+	var id string
+	err := h.Store.Tx(func(tx *journal.Tx) (err error) {
+		id, err = tx.CreateConversation(&ws)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := cl.Submit(context.Background(), wire.SubmitRequest{SubmissionID: "padded-" + input, Input: input, ConversationID: &id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.WaitTurnState(reply.TurnID, engine.StateApproved)
+	if _, err := cl.SetConversationName(context.Background(), id, name); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// paddedListingFrame is the size of the frame the list is answered in when it
+// holds one conversation with a workspace of pad bytes, a turn and a name.
+func paddedListingFrame(t *testing.T, pad int, name string) int {
+	t.Helper()
+	h := newHarness(t)
+	paths := newPaths(t)
+	startServer(t, paths, h.Engine, h)
+	cl := dial(t, paths)
+	seedPaddedConversation(t, h, cl, pad, "probe", name)
+	reply, err := cl.Conversations(context.Background(), nil, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := wire.NewReply("1", reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.V = wire.ProtocolVersion
+	data, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(data) + 1
+}
+
+// A conversation that has a stored name, but whose item the engine sends
+// without the member because only the name overfills the frame, shows its
+// preview in the list, which loads completely; the filter finds it by what it
+// matches today and not by the stored name, which the list does not look up.
+func TestListItemSentWithoutNameShowsPreviewAndIsNotFoundByName(t *testing.T) {
+	const smallPad = 100
+	name := "zebra" + strings.Repeat("q", 45)
+	// With the name the item is a few bytes over the bound; without it, within.
+	pad := smallPad + wire.MaxFrameBytes + 20 - paddedListingFrame(t, smallPad, name)
+
+	r := startConvRig(t, 3)
+	cl := dial(t, r.paths)
+	big := seedPaddedConversation(t, r.h, cl, pad, "bigquestion", name)
+	other := submitElsewhere(t, r, "/ws/here", "smallquestion") // the later turn: listed before big, so big is last
+	r.command("/conversations", "conversations in /ws/here", "bigquestion", "smallquestion")
+	if !r.app.conv.loaded || r.app.conv.err != nil {
+		t.Fatalf("list not loaded completely: %+v", r.app.conv)
+	}
+	var item *wire.ConversationSummary
+	for i := range r.app.conv.items {
+		if r.app.conv.items[i].ID == big {
+			item = &r.app.conv.items[i]
+		}
+	}
+	if item == nil {
+		t.Fatalf("the list does not hold %s: %+v", big, r.app.conv.items)
+	}
+	if item.Name.Listed {
+		t.Fatalf("the engine sent the name of an item that overfills the frame: %+v", item.Name)
+	}
+	if v := r.app.View(); strings.Contains(v, "zebra") {
+		t.Errorf("the row shows a name it was not sent:\n%s", v)
+	}
+	r.send(runesKey("/"))
+	filter := func(text string) []string {
+		for range r.app.conv.filter {
+			r.send(tea.KeyMsg{Type: tea.KeyBackspace})
+		}
+		for _, c := range text {
+			r.send(runesKey(string(c)))
+		}
+		var ids []string
+		for _, it := range r.app.conv.visible() {
+			ids = append(ids, it.ID)
+		}
+		return ids
+	}
+	if got := filter("zebra"); len(got) != 0 {
+		t.Errorf("the stored name finds %v, want nothing: the list has no name for the row", got)
+	}
+	if got := filter("bigquestion"); len(got) != 1 || got[0] != big {
+		t.Errorf("the preview finds %v, want only %s", got, big)
+	}
+	if got := filter(big[:8]); len(got) != 1 || got[0] != big {
+		t.Errorf("the id finds %v, want only %s (not %s)", got, big, other)
+	}
 }
