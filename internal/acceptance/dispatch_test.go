@@ -440,7 +440,8 @@ func TestDispatch_NextSubmitDispatchesAgain(t *testing.T) {
 	}{
 		{"unreachable then normal", []fake.Step{unreachable}, true, false, 2},
 		{"two unreachable", []fake.Step{unreachable, unreachable}, true, false, 2},
-		{"unauthorized", []fake.Step{failStep(transport.TransportStatusUnauthorized, transport.StatusError)}, false, false, 1},
+		// An unauthorized result suspends the endpoint: the next submit is not
+		// dispatched (v10 section 4), so it is not a case of this test.
 		{"reset", []fake.Step{failStep(transport.TransportStatusReset, transport.StatusInterrupted)}, false, true, 1},
 		{"malformed body", []fake.Step{failStep(transport.TransportStatusMalformedBody, transport.StatusError)}, false, false, 1},
 		{"not sent", []fake.Step{{Kind: fake.StepKindNotSent, Err: errors.New("no secret")}}, false, false, 1},
