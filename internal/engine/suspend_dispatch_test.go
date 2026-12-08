@@ -317,6 +317,39 @@ func TestAResultThatSuspendsARowEndsANeighboursWait(t *testing.T) {
 	}
 }
 
+// A result that suspends a row removes from the queue a neighbour's first
+// dispatch on the member it covers, and the neighbour rests at the row's
+// state, on the wire as in Status: r1 is in flight and r2 queued behind it
+// when the referee's 401 suspends their endpoint.
+func TestAQueuedDispatchRemovedByASuspensionAnnouncesTheRowsState(t *testing.T) {
+	roster := refereeRosterOver(restartRoster([]rpart{author(),
+		{id: "r1", endpoint: "local", model: "llama3", pool: "p"},
+		{id: "r2", endpoint: "local", model: "llama3", pool: "p"}},
+		map[string]string{"p": "concurrency = 1\n"}), "")
+	unauthorized := statusStep(401, transport.TransportStatusUnauthorized, transport.FailureClassRejectedConfig)
+	scripts := approvers("r1", "r2")
+	// The referee runs through the author's adapter: its second step.
+	scripts["author"] = []fake.Step{enginetest.Reply(authorText), unauthorized}
+	h := enginetest.New(t, roster, scripts, append(refereeOpts(), enginetest.WithRand(constReader(0)))...)
+	release := h.Hold("r1")
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitParticipantState(t, h, "r1", "running")
+	waitParticipantState(t, h, "r2", "queued")
+	out, err := h.Engine.DispatchReferee(reply.TurnID, "r1", "call-1", tools.NameWebFetch, "https://example.com/")
+	if err != nil || out.Allow {
+		t.Fatalf("referee outcome %+v, err %v, want a deny", out, err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "reviewer_failed:r2:suspended")
+	release()
+	if n := len(h.Adapters["r2"].Calls()); n != 0 {
+		t.Fatalf("r2 calls = %d, want 0: the queued dispatch must not be sent", n)
+	}
+	wantAnnouncedIsStatus(t, h, "r2", "unauthorized")
+}
+
 // A referee on an endpoint of its own whose endpoint row is suspended is not
 // sent a request: the call is denied and its endpoint sees nothing.
 func TestNoRefereeRequestToASuspendedEndpoint(t *testing.T) {

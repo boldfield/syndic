@@ -507,11 +507,11 @@ func (e *Engine) scopeSuspended(participant string) bool {
 }
 
 // flushSuspended ends what a suspension stopped. Every queued dispatch for a
-// member that has become suspended leaves the queue and runs its begin, which
-// the suspension check refuses, so it fails through its role's own failure
-// path; a retry queued for a slot is granted one, and its checks end it. Every
-// attempt waiting for such a member wakes at once. A request in flight is not
-// cancelled. e.mu is held.
+// member that has become suspended leaves the queue, its participant announced
+// at the state its rows show, and runs its begin, which the suspension check
+// refuses, so it fails through its role's own failure path; a retry queued for
+// a slot is granted one, and its checks end it. Every attempt waiting for such
+// a member wakes at once. A request in flight is not cancelled. e.mu is held.
 func (e *Engine) flushSuspended() {
 	if !e.suspensionPending {
 		return
@@ -562,6 +562,18 @@ func (e *Engine) flushSuspended() {
 		p.queue = kept
 		for _, q := range stopped {
 			delete(e.queued, q.participant)
+			// The refused begin never runs the participant, so no release
+			// announces it: it rests here at what its rows now show.
+			_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+				state := e.specialState(q.participant)
+				if state == "" {
+					var err error
+					if state, err = e.restState(tx, q.participant, nil); err != nil {
+						return err
+					}
+				}
+				return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: q.participant, State: state})
+			})
 			e.launch(p, q.participant, q.start)
 		}
 	}
