@@ -409,6 +409,10 @@ func (e *Engine) onDeliveryDeadline(t *openTurn, d reviewerDispatch) {
 		e.markExceeded(d.participant)
 	}
 	e.commitTerminal(t, term)
+	// The turn is already terminal, so commitTerminal settles nothing: what
+	// the deadline did to the health rows, a trial given up among them, is
+	// settled here, not when the adapter returns.
+	e.settleHealth()
 	e.launchCancels(term)
 }
 

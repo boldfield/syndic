@@ -514,3 +514,58 @@ func TestADeliveryRefusedByTheBudgetLeavesAFreeTrialUnowned(t *testing.T) {
 		t.Fatalf("row after a refused delivery = %+v", r)
 	}
 }
+
+// A terminal delivery that owns a trial and reaches its deadline gives the
+// trial up, and a dispatch queued behind that trial in another pool is sent
+// at once, while the delivery's adapter still has not returned after Cancel.
+func TestADeliveryDeadlineWakesADispatchQueuedBehindItsTrial(t *testing.T) {
+	t.Cleanup(engine.EnableDelivery())
+	roster := restartRoster([]rpart{author(),
+		{id: "r1", endpoint: "local2", model: "llama3", pool: "p"},
+		{id: "r2", endpoint: "local2", model: "llama2", pool: "q"}},
+		map[string]string{"p": "concurrency = 1\n", "q": "concurrency = 1\n"})
+	// A delivery's reply is never parsed, so every step can approve.
+	steps := []fake.Step{approveStep(), approveStep(), approveStep(), approveStep()}
+	h := enginetest.New(t, roster, map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), ack(), enginetest.Reply(authorText), ack()},
+		"r1":     steps,
+		"r2":     steps,
+	})
+	releaseReview := h.Hold("r1")
+	first := submitReview(t, h, "s1")
+	waitFor(t, "r1's review in flight", func() bool { return h.Engine.Inflight("r1") == 1 })
+	waitFor(t, "r2's review done", func() bool { return len(h.Adapters["r2"].Calls()) == 1 && h.Engine.Inflight("r2") == 0 })
+	// The deliveries to the reviewers are gated before their adapters, so
+	// Cancel cannot end their Complete calls.
+	releaseR1 := h.Hold("r1")
+	releaseR2 := h.Hold("r2")
+	setTrial(t, h, "local2", "*", "", 0)
+	releaseReview()
+	wantEnd(t, h, first, engine.StateApproved, "all_approved")
+	waitFor(t, "a delivery owns the endpoint trial", func() bool {
+		return healthRow(t, h, "local2", "*").TrialOwner != "" && h.Engine.Inflight("r1")+h.Engine.Inflight("r2") == 1
+	})
+	owner, other := "r1", "r2"
+	if h.Engine.Inflight("r2") == 1 {
+		owner, other = "r2", "r1"
+	}
+
+	second := submitReview(t, h, "s2")
+	waitFor(t, "author done", func() bool { return len(h.Adapters["author"].Calls()) == 3 && h.Engine.Inflight("author") == 0 })
+	time.Sleep(150 * time.Millisecond)
+	if n := h.Engine.Inflight(other); n != 0 {
+		t.Fatalf("%s inflight = %d: its review went through a trial a delivery owns", other, n)
+	}
+
+	h.Clock.Advance(61 * time.Second)
+	waitFor(t, "the trial given up at the delivery's deadline", func() bool {
+		return len(h.Adapters[owner].CancelCalls()) == 1
+	})
+	waitFor(t, other+"'s review sent", func() bool { return h.Engine.Inflight(other) == 1 })
+	if r := healthRow(t, h, "local2", "*"); r.State != journal.HealthTrial || r.TrialOwner == "" {
+		t.Fatalf("endpoint row = %+v: %s's review does not own the trial", r, other)
+	}
+	releaseR1()
+	releaseR2()
+	wantEnd(t, h, second, engine.StateApproved, "all_approved")
+}
