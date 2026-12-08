@@ -252,6 +252,9 @@ type Engine struct {
 	// was limited by allowance, when the turn ends.
 	allowanceHook func(limited bool)
 
+	// beforeStartHook lets tests act after the queue has decided a dispatch
+	// may be sent and taken its slot, and before the Tx that begins it.
+	beforeStartHook func(participant string)
 	// beforeSendHook lets tests act between a retry's slot being granted and
 	// the checks that precede its send. e.mu is not held.
 	beforeSendHook func(attemptID string)

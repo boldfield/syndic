@@ -61,6 +61,9 @@ func (e *Engine) startProposer(t *openTurn, i int) {
 	id := t.proposers[i]
 	req, err := e.dispatchProposer(t, id, nil)
 	if err != nil {
+		if e.requeueCooling(t, id, err, func() { e.startProposer(t, i) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
@@ -79,6 +82,9 @@ func (e *Engine) startProposerStep(t *openTurn, i int, step *reviewerStep) {
 	id := t.proposers[i]
 	req, err := e.dispatchProposer(t, id, step)
 	if err != nil {
+		if e.requeueCooling(t, id, err, func() { e.startProposerStep(t, i, step) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
@@ -235,6 +241,9 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 	var req transport.CompleteRequest
 	var attemptID string
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if err := e.refuseCooling(tx, id); err != nil {
+			return err
+		}
 		turn, err := tx.GetTurn(t.id)
 		if err != nil {
 			return err
@@ -458,6 +467,9 @@ func (e *Engine) startCritic(t *openTurn, i int) {
 	id := t.proposers[i]
 	req, err := e.dispatchCritic(t, i, nil)
 	if err != nil {
+		if e.requeueCooling(t, id, err, func() { e.startCritic(t, i) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
@@ -476,6 +488,9 @@ func (e *Engine) startCriticStep(t *openTurn, i int, step *reviewerStep) {
 	id := t.proposers[i]
 	req, err := e.dispatchCritic(t, i, step)
 	if err != nil {
+		if e.requeueCooling(t, id, err, func() { e.startCriticStep(t, i, step) }) {
+			return
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
@@ -544,6 +559,9 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 	var req transport.CompleteRequest
 	var attemptID string
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if err := e.refuseCooling(tx, id); err != nil {
+			return err
+		}
 		turn, err := tx.GetTurn(t.id)
 		if err != nil {
 			return err

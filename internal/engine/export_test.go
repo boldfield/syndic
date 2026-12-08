@@ -295,6 +295,14 @@ func (e *Engine) SetBeforeSendHook(f func(attemptID string)) {
 	e.beforeSendHook = f
 }
 
+// SetBeforeStartHook installs a hook that runs after the queue has decided a
+// dispatch may be sent and taken its slot, and before the Tx that begins its
+// attempt. It runs with the engine's lock held. Call it before the first
+// request.
+func (e *Engine) SetBeforeStartHook(f func(participant string)) {
+	e.beforeStartHook = f
+}
+
 // MarkCancelled records the attempt as cancelled, as the terminal path does,
 // without ending its turn.
 func (e *Engine) MarkCancelled(attemptID string) {

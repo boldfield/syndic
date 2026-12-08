@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"io"
 	"math"
 	"time"
@@ -230,4 +231,53 @@ func startCooldowns(tx *journal.Tx, roster *config.Roster, now time.Time) (match
 		}
 	}
 	return matched, unmatched, nil
+}
+
+// errScopeCooling refuses the begin of an attempt whose scope is cooling.
+var errScopeCooling = errors.New("engine: the attempt's scope is cooling")
+
+// refuseCooling is the cooldown check in the Tx that begins an attempt, run
+// before anything else the Tx writes (v10 section 3, "What it stops"). It
+// returns errScopeCooling while the cooldown in force for the participant's
+// model on its endpoint has not passed, and a read failure as itself, so an
+// unreadable cooldown never lets the send through. e.mu is held.
+func (e *Engine) refuseCooling(tx *journal.Tx, participant string) error {
+	if e.roster == nil {
+		return nil
+	}
+	pc := e.participantConfig(participant)
+	_, cooling, err := e.coolingUntil(tx, pc.Endpoint, pc.Model)
+	if err != nil {
+		return err
+	}
+	if cooling {
+		return errScopeCooling
+	}
+	return nil
+}
+
+// requeueCooling puts a dispatch whose begin Tx refused it for a cooldown
+// back at the head of its pool's queue, with start to run it again, and gives
+// back the slot it took without journaling anything for it. The queue passes
+// it over until the cooldown ends and its timer wakes the queue. It reports
+// false, doing nothing, for any other error. e.mu is held.
+func (e *Engine) requeueCooling(t *openTurn, participant string, err error, start func()) bool {
+	if !errors.Is(err, errScopeCooling) {
+		return false
+	}
+	name := e.poolOf(participant)
+	p := e.poolState(name)
+	if p.running > 0 {
+		p.running--
+	}
+	if e.inflight[participant] > 0 {
+		e.inflight[participant]--
+	}
+	_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: ParticipantQueued})
+	})
+	e.queued[participant] = true
+	p.queue = append([]*queuedDispatch{{t: t, participant: participant, start: start}}, p.queue...)
+	e.armWake(name, p)
+	return true
 }

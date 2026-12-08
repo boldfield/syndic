@@ -194,7 +194,7 @@ func (e *Engine) waitForSlot(t *openTurn, participant string) bool {
 	name := e.poolOf(participant)
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
-	if e.occupied(name) < concurrency && len(p.queue) == 0 {
+	if e.occupied(name) < concurrency && !e.sendableQueued(p) {
 		e.takeSlot(participant)
 		e.mu.Unlock()
 		return true
@@ -213,6 +213,7 @@ func (e *Engine) waitForSlot(t *openTurn, participant string) bool {
 		participant: participant,
 		start:       func() { granted <- true },
 		dropped:     func() { granted <- false },
+		retry:       true,
 	})
 	e.mu.Unlock()
 	if <-granted {
@@ -242,6 +243,12 @@ const (
 	sendEnded
 	// sendQueued: the pool does not admit it; it stays queued.
 	sendQueued
+	// sendWaiting: the scope is cooling to a time before both deadlines; the
+	// attempt stays waiting until then and uses no retry.
+	sendWaiting
+	// sendFinal: the cooldown leaves no room before a deadline; the retry
+	// cannot fit and the failure stands as the attempt's final one.
+	sendFinal
 )
 
 // presend is the state of the checks run immediately before a retry is sent.
@@ -249,8 +256,14 @@ type presend struct {
 	t           *openTurn
 	participant string
 	req         transport.CompleteRequest
+	// f and n are the failed result and the number of the retry that would
+	// follow, for the attempt_wait a cooldown re-emits.
+	f *failure
+	n int
 
 	outcome sendOutcome
+	// until is the end of the cooldown a sendWaiting attempt waits for.
+	until time.Time
 	// waitEnded is set when a check ended the waiting row itself.
 	waitEnded bool
 	// reserved is the send's reservation once checkReservation granted it;
@@ -271,6 +284,7 @@ type presendCheck func(e *Engine, c *presend, tx *journal.Tx, emit hub.Emit) (de
 var presendChecks = []presendCheck{
 	(*Engine).checkAttemptLive,
 	(*Engine).checkDeadlines,
+	(*Engine).checkCooldown,
 	(*Engine).checkPoolAdmits,
 	(*Engine).checkReservation,
 }
@@ -321,6 +335,44 @@ func (e *Engine) checkDeadlines(c *presend, tx *journal.Tx, emit hub.Emit) (bool
 		return false, nil
 	}
 	return true, e.endCheck(c, tx, emit, reason, nil)
+}
+
+// checkCooldown: the cooldown in force for the attempt's scope has passed.
+// Otherwise, when it ends before both deadlines the attempt stays waiting
+// until then, emits attempt_wait again with the new time and uses no retry;
+// when it does not, the retry cannot fit.
+func (e *Engine) checkCooldown(c *presend, tx *journal.Tx, emit hub.Emit) (bool, error) {
+	pc := e.participantConfig(c.participant)
+	cd, cooling, err := e.coolingUntil(tx, pc.Endpoint, pc.Model)
+	if err != nil || !cooling {
+		return false, err
+	}
+	if cd.Unbounded || !cd.NotBefore.Before(c.t.turnDeadline) || !cd.NotBefore.Before(c.req.Deadline) {
+		id := c.req.Envelope.AttemptID
+		// The failure stands as the attempt's final one: it is accepted
+		// as a result, which needs the attempt in flight.
+		if err := tx.MarkAttemptInFlight(id); err != nil {
+			return false, err
+		}
+		c.outcome = sendFinal
+		return true, nil
+	}
+	id := c.req.Envelope.AttemptID
+	if err := tx.MarkAttemptWaiting(id, cd.NotBefore); err != nil {
+		return false, err
+	}
+	ev := wire.EvAttemptWait{
+		AttemptID:       id,
+		N:               c.n,
+		Class:           string(c.f.class),
+		TransportStatus: c.f.transportStatus,
+		DelayMs:         max(cd.NotBefore.Sub(e.clock.Now()).Milliseconds(), 0),
+	}
+	if c.f.serverWait.Kind == transport.ServerWaitDuration {
+		ev.ServerWaitMs = &c.f.serverWait.Millis
+	}
+	c.outcome, c.until = sendWaiting, cd.NotBefore
+	return true, emit(c.t.id, wire.EventKindAttemptWait, ev)
 }
 
 // checkPoolAdmits: the slot the attempt took is within its pool's
@@ -381,11 +433,11 @@ func (e *Engine) endCheck(c *presend, tx *journal.Tx, emit hub.Emit, reason stri
 // Tx. A check that fails decides and nothing is written for the send: a
 // journaled retry is a dispatched one. It reports sendEnded too when the Tx
 // failed. e.mu is held.
-func (e *Engine) sendRetry(t *openTurn, participant string, req transport.CompleteRequest) sendOutcome {
+func (e *Engine) sendRetry(t *openTurn, participant string, req transport.CompleteRequest, f *failure, n int) (sendOutcome, time.Time) {
 	id := req.Envelope.AttemptID
-	c := &presend{t: t, participant: participant, req: req}
+	c := &presend{t: t, participant: participant, req: req, f: f, n: n}
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		*c = presend{t: t, participant: participant, req: req}
+		*c = presend{t: t, participant: participant, req: req, f: f, n: n}
 		for _, check := range presendChecks {
 			if decided, err := check(e, c, tx, emit); err != nil || decided {
 				return err
@@ -404,7 +456,7 @@ func (e *Engine) sendRetry(t *openTurn, participant string, req transport.Comple
 		return tx.SetSendReservation(id, index, *c.reserved)
 	})
 	if err != nil {
-		return sendEnded
+		return sendEnded, time.Time{}
 	}
 	if c.waitEnded {
 		if t.waitEnded == nil {
@@ -418,11 +470,11 @@ func (e *Engine) sendRetry(t *openTurn, participant string, req transport.Comple
 		e.launchCancels(c.term)
 	}
 	if c.outcome != sendDone {
-		return c.outcome
+		return c.outcome, c.until
 	}
 	e.calling[id] = true
 	e.markRunning(participant)
-	return sendDone
+	return sendDone, time.Time{}
 }
 
 // acceptResult accepts an attempt's result as tx.AcceptResult does for an
