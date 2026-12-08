@@ -111,6 +111,8 @@ type CheckRead struct {
 	Err error
 	// Interrupted is set for a read whose process ended by signal or by the time limit.
 	Interrupted bool
+	// Unconfirmed is the starter's: the read's process could not be confirmed ended.
+	Unconfirmed bool
 }
 
 // TransactionEnding is how the transaction ended, as v14 addendum 1, section 2, "How step 8
@@ -127,6 +129,22 @@ const (
 	// EndingNotKnown: the engine began to send the order and read no valid acknowledgement of
 	// publication.
 	EndingNotKnown
+	// EndingContainmentUnverified: a process of step 8 was not confirmed ended by the starter. It is
+	// tested first and whatever the engine had read or sent, an acknowledgement of publication
+	// included, does not change it. Holding the gate and the index lock on it is the engine's.
+	EndingContainmentUnverified
+)
+
+// RefusalReason is the reason of a refused ending, as v14 addendum 1, section 2, "How step 8
+// ends", decides it: by the engine's own observations, never by reading git's message, and by the
+// first of these that applies.
+type RefusalReason string
+
+const (
+	ReasonConfigRefused RefusalReason = "config_refused"
+	ReasonInterrupted   RefusalReason = "interrupted"
+	ReasonRefChanged    RefusalReason = "ref_changed"
+	ReasonGitFailed     RefusalReason = "git_failed"
 )
 
 // FailureKind says what a transaction that did not publish ran into. It is the engine's own
@@ -159,12 +177,28 @@ type TransactionResult struct {
 	Ending TransactionEnding
 	// Failure is why a refused transaction was refused; FailureNone for the other endings.
 	Failure FailureKind
+	// Reason is the reason of an EndingRefused, by the first that applies: config_refused,
+	// interrupted, ref_changed, git_failed. It is empty for every other ending.
+	Reason RefusalReason
+	// OrderBegun: the engine began to send the order to publish.
+	OrderBegun bool
+	// Acknowledged: the engine read a valid acknowledgement of publication.
+	Acknowledged bool
+	// Interrupted: a process of the transaction, or a read it made, was ended by signal or by
+	// git.timeout.
+	Interrupted bool
+	// ContainmentUnconfirmed: the starter did not confirm that a process of the transaction, or a
+	// read it made, was contained and gone. The ending is then EndingContainmentUnverified.
+	ContainmentUnconfirmed bool
 	// Message is git's own message, when git gave one. It is recorded and decides nothing.
 	Message string
 	// Err is the error behind the failure, where there is one.
 	Err error
 	// Check is the reads of the check, in the order made; the last one is the one that stopped it.
 	Check []CheckRead
+	// Compared are the reads the engine made, once each, of the refs the transaction compares,
+	// after a preparation that failed or a reply to it that could not be read.
+	Compared []CheckRead
 }
 
 // transactionPoints are the three test points of v14 addendum 1, section 4. Only a test sets
@@ -212,6 +246,7 @@ func (r *Runner) RunRefTransaction(ctx context.Context, plan RefPlan, timeout ti
 	if err != nil {
 		return TransactionResult{}, err
 	}
+	t.finalize(&res)
 	return res, nil
 }
 
@@ -242,6 +277,41 @@ type refTransaction struct {
 	plan   RefPlan
 	points transactionPoints
 	done   bool
+
+	orderBegun, acknowledged bool
+	interrupted, unconfirmed bool
+}
+
+// finalize says which ending the transaction reached and, for a refusal, why, from what the
+// engine itself did and read and from how each process ended, never from git's message.
+func (t *refTransaction) finalize(res *TransactionResult) {
+	res.OrderBegun, res.Acknowledged = t.orderBegun, t.acknowledged
+	res.Interrupted, res.ContainmentUnconfirmed = t.interrupted, t.unconfirmed
+	reads := append(append([]CheckRead(nil), res.Check...), res.Compared...)
+	configRefused, differs := res.Failure == FailureConfigRefused, res.Failure == FailureCheckDiffers
+	interrupted := res.Failure == FailureInterrupted
+	for _, read := range reads {
+		res.Interrupted = res.Interrupted || read.Interrupted
+		res.ContainmentUnconfirmed = res.ContainmentUnconfirmed || read.Unconfirmed
+		configRefused = configRefused || CodeOf(read.Err) == CodeConfigRefused
+		interrupted = interrupted || read.Interrupted
+		differs = differs || read.Result == ReadDiffers
+	}
+	if res.Ending == EndingRefused {
+		switch {
+		case configRefused:
+			res.Reason = ReasonConfigRefused
+		case interrupted:
+			res.Reason = ReasonInterrupted
+		case differs:
+			res.Reason = ReasonRefChanged
+		default:
+			res.Reason = ReasonGitFailed
+		}
+	}
+	if res.ContainmentUnconfirmed {
+		res.Ending, res.Reason = EndingContainmentUnverified, ""
+	}
 }
 
 // abandon ends the process, if the transaction has not already. With the input closed and no order
@@ -250,14 +320,16 @@ func (t *refTransaction) abandon() {
 	if t.done {
 		return
 	}
-	t.done = true
-	_, _ = t.sess.End()
+	_, _ = t.end()
 }
 
 // end closes the input and waits for the process, and says how it ended.
 func (t *refTransaction) end() (Outcome, error) {
 	t.done = true
-	return t.sess.End()
+	o, err := t.sess.End()
+	t.unconfirmed = t.unconfirmed || o.ContainmentUnconfirmed
+	t.interrupted = t.interrupted || o.TimedOut || o.ExitCode < 0
+	return o, err
 }
 
 func (t *refTransaction) refused(kind FailureKind, msg string, err error, check []CheckRead) (TransactionResult, error) {
@@ -287,6 +359,23 @@ func (t *refTransaction) endedFailure(ctx context.Context, fallback FailureKind,
 		return t.refused(FailureProcessEnded, msg, nil, check)
 	}
 	return t.refused(fallback, msg, nil, check)
+}
+
+// preparationFailed is endedFailure for a request to prepare that failed or whose reply could not
+// be read. It then reads each ref the transaction compared, once, for the reason (v14 addendum 1,
+// section 2, "How step 8 ends"). It reads nothing when the reason is already decided as
+// config_refused or interrupted, or when a process is not confirmed ended: no process is started
+// then.
+func (t *refTransaction) preparationFailed(ctx context.Context, timeout time.Duration, fallback FailureKind, check []CheckRead) (TransactionResult, error) {
+	res, err := t.endedFailure(ctx, fallback, check)
+	if err != nil || res.Failure == FailureInterrupted || res.Failure == FailureConfigRefused || t.unconfirmed {
+		return res, err
+	}
+	res.Compared = t.r.compareReads(ctx, t.plan, timeout)
+	if ctx.Err() != nil {
+		return TransactionResult{}, ctx.Err()
+	}
+	return res, nil
 }
 
 // expectReply reads one line and compares it with the acknowledgement. A reply that is not one is
@@ -326,12 +415,12 @@ func (t *refTransaction) run(ctx context.Context, timeout time.Duration) (Transa
 
 	// Preparation: git takes its locks and compares each expected value.
 	if _, err := t.sess.Send("prepare\n"); err != nil {
-		return t.endedFailure(ctx, FailureProcessEnded, check)
+		return t.preparationFailed(ctx, timeout, FailureProcessEnded, check)
 	}
 	if _, ok, err := t.expectReply("prepare: ok"); err != nil {
-		return t.endedFailure(ctx, FailurePrepareFailed, check)
+		return t.preparationFailed(ctx, timeout, FailurePrepareFailed, check)
 	} else if !ok {
-		return t.endedFailure(ctx, FailureUnreadable, check)
+		return t.preparationFailed(ctx, timeout, FailureUnreadable, check)
 	}
 	if t.points.afterPrepared != nil {
 		t.points.afterPrepared(t.sess)
@@ -342,6 +431,7 @@ func (t *refTransaction) run(ctx context.Context, timeout time.Duration) (Transa
 	if err != nil && n == 0 {
 		return t.endedFailure(ctx, FailureProcessEnded, check)
 	}
+	t.orderBegun = true
 	_, ok, rerr := t.expectReply("commit: ok")
 	if err != nil || rerr != nil || !ok {
 		_ = t.sess.CloseInput()
@@ -352,6 +442,7 @@ func (t *refTransaction) run(ctx context.Context, timeout time.Duration) (Transa
 		}
 		return res, nil
 	}
+	t.acknowledged = true
 	_ = t.sess.CloseInput()
 	o, eerr := t.end()
 	if eerr != nil && ctx.Err() != nil {
@@ -406,23 +497,23 @@ func (r *Runner) checkHeadNames(ctx context.Context, want string, timeout time.D
 	what := "the branch HEAD names"
 	o, err := r.read(ctx, Command{Name: "symbolic-ref", Flags: []string{"--quiet", "--no-recurse"}, Operands: []string{"HEAD"}}, timeout)
 	if err != nil || o.TimedOut {
-		return failedRead(what, o, err)
+		return readOf(failedRead(what, o, err), o)
 	}
 	switch {
 	case o.ExitCode == 0:
 		target := strings.TrimSpace(string(o.Stdout))
 		if target != "" && target == want {
-			return CheckRead{What: what, Result: ReadExpected, Found: target}
+			return readOf(CheckRead{What: what, Result: ReadExpected, Found: target}, o)
 		}
-		return CheckRead{What: what, Result: ReadDiffers, Found: target}
+		return readOf(CheckRead{What: what, Result: ReadDiffers, Found: target}, o)
 	case o.ExitCode == 1 && strings.TrimSpace(string(o.Stderr)) == "":
 		// With --quiet, git says by this exit status alone that HEAD is not a symbolic ref.
 		if want == "" {
-			return CheckRead{What: what, Result: ReadExpected}
+			return readOf(CheckRead{What: what, Result: ReadExpected}, o)
 		}
-		return CheckRead{What: what, Result: ReadDiffers}
+		return readOf(CheckRead{What: what, Result: ReadDiffers}, o)
 	}
-	return failedRead(what, o, nil)
+	return readOf(failedRead(what, o, nil), o)
 }
 
 // checkTip reads the commit a branch resolves to. A branch that the read positively finds absent
@@ -431,17 +522,17 @@ func (r *Runner) checkTip(ctx context.Context, branch, want string, timeout time
 	what := "the tip of " + branch
 	o, err := r.read(ctx, Command{Name: "rev-parse", Flags: []string{"--verify", "--quiet"}, Revisions: []string{branch}}, timeout)
 	if err != nil || o.TimedOut {
-		return failedRead(what, o, err)
+		return readOf(failedRead(what, o, err), o)
 	}
 	switch {
 	case o.ExitCode == 0:
 		tip := strings.TrimSpace(string(o.Stdout))
 		if tip == want {
-			return CheckRead{What: what, Result: ReadExpected, Found: tip}
+			return readOf(CheckRead{What: what, Result: ReadExpected, Found: tip}, o)
 		}
-		return CheckRead{What: what, Result: ReadDiffers, Found: tip}
+		return readOf(CheckRead{What: what, Result: ReadDiffers, Found: tip}, o)
 	case o.ExitCode == 1 && strings.TrimSpace(string(o.Stderr)) == "":
-		return CheckRead{What: what, Result: ReadDiffers}
+		return readOf(CheckRead{What: what, Result: ReadDiffers}, o)
 	}
-	return failedRead(what, o, nil)
+	return readOf(failedRead(what, o, nil), o)
 }
