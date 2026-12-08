@@ -142,6 +142,7 @@ type options struct {
 	exec           engine.ExecOptions
 	mcp            engine.MCPOptions
 	prev           *Harness
+	modelsChecks   []fake.ModelsCheckStep
 	adapters       func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)
 }
 
@@ -239,6 +240,12 @@ func WithAfterWalkComponent(f func(i int, name string)) Option {
 // during an apply.
 func WithBeforeApply(f func(turnID string)) Option {
 	return func(o *options) { o.beforeApply = f }
+}
+
+// WithModelsChecks scripts the health checks (CheckModels) of every
+// participant's fake adapter.
+func WithModelsChecks(steps ...fake.ModelsCheckStep) Option {
+	return func(o *options) { o.modelsChecks = steps }
 }
 
 // WithSearchProvider injects a web_search provider, as the daemon would
@@ -468,7 +475,7 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 		done:       make(chan struct{}),
 	}
 	for _, p := range roster.Participants {
-		fa := fake.New(scripts[p.ID], fake.Options{DefaultReportedModel: DefaultReportedModel, CancelUnconfirmed: o.unconfirmed, BlockingCancel: o.blockingCancel})
+		fa := fake.New(scripts[p.ID], fake.Options{DefaultReportedModel: DefaultReportedModel, CancelUnconfirmed: o.unconfirmed, BlockingCancel: o.blockingCancel, ModelsChecks: o.modelsChecks})
 		hn.Adapters[p.ID] = fa
 		hn.gated[p.ID] = &gatedAdapter{inner: fa, dead: &hn.dead}
 	}
