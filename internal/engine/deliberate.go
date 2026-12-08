@@ -88,7 +88,7 @@ func (e *Engine) startProposerStep(t *openTurn, i int, step *reviewerStep) {
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
-			failureReason := reasonProposalFailed + id + ":error"
+			failureReason := reasonProposalFailed + id + ":" + failStatus(err)
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
@@ -241,7 +241,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 	var req transport.CompleteRequest
 	var attemptID string
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if err := e.refuseCooling(tx, id); err != nil {
+		if err := e.refuseSend(tx, id); err != nil {
 			return err
 		}
 		turn, err := tx.GetTurn(t.id)
@@ -360,10 +360,13 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
-		if err := recordCompletion(tx, emit, t.id, id, attemptID, res, gate, fail, e.lastInflight(id)); err != nil {
+		if err := e.recordCompletion(tx, emit, t.id, id, attemptID, res, gate); err != nil {
 			return err
 		}
 		if held, err = e.failedIn(tx, emit, id, attemptID, res, fail); err != nil {
+			return err
+		}
+		if err := e.announceRest(tx, emit, id, fail, e.lastInflight(id)); err != nil {
 			return err
 		}
 		if isStep {
@@ -494,7 +497,7 @@ func (e *Engine) startCriticStep(t *openTurn, i int, step *reviewerStep) {
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
-			failureReason := reasonCritiqueFailed + id + ":error"
+			failureReason := reasonCritiqueFailed + id + ":" + failStatus(err)
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
@@ -559,7 +562,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 	var req transport.CompleteRequest
 	var attemptID string
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if err := e.refuseCooling(tx, id); err != nil {
+		if err := e.refuseSend(tx, id); err != nil {
 			return err
 		}
 		turn, err := tx.GetTurn(t.id)
@@ -674,10 +677,13 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
-		if err := recordCompletion(tx, emit, t.id, id, attemptID, res, gate, fail, e.lastInflight(id)); err != nil {
+		if err := e.recordCompletion(tx, emit, t.id, id, attemptID, res, gate); err != nil {
 			return err
 		}
 		if held, err = e.failedIn(tx, emit, id, attemptID, res, fail); err != nil {
+			return err
+		}
+		if err := e.announceRest(tx, emit, id, fail, e.lastInflight(id)); err != nil {
 			return err
 		}
 		if isStep {

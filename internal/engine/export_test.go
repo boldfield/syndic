@@ -351,3 +351,12 @@ func (e *Engine) CoolingUntil(endpoint, model string) (c journal.Cooldown, ok bo
 	})
 	return
 }
+
+// FlushSuspended ends what a suspension written to the journal directly
+// stopped, as the commit of a result that suspended a row does.
+func (e *Engine) FlushSuspended() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.suspensionPending = true
+	e.flushSuspended()
+}

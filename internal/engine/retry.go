@@ -284,6 +284,7 @@ type presendCheck func(e *Engine, c *presend, tx *journal.Tx, emit hub.Emit) (de
 var presendChecks = []presendCheck{
 	(*Engine).checkAttemptLive,
 	(*Engine).checkDeadlines,
+	(*Engine).checkSuspended,
 	(*Engine).checkCooldown,
 	(*Engine).checkPoolAdmits,
 	(*Engine).checkReservation,

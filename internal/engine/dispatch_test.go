@@ -65,19 +65,20 @@ type failCase struct {
 	transportPfx  string
 	hold          bool
 	state         string // participant state after the failure
+	suspends      bool   // the failure suspends a health row
 }
 
 var failCases = []failCase{
-	{"unauthorized", transportStep(transport.TransportStatusUnauthorized, transport.StatusError), "unauthorized", "error", "unauthorized", false, "unauthorized"},
-	{"model_unavailable", transportStep(transport.TransportStatusModelUnavailable, transport.StatusError), "model_unavailable", "error", "model_unavailable", false, "model_unavailable"},
-	{"reset", transportStep(transport.TransportStatusReset, transport.StatusInterrupted), "reset", "interrupted", "reset", true, "unknown"},
-	{"timeout", transportStep(transport.TransportStatusTimeout, transport.StatusInterrupted), "timeout", "interrupted", "timeout", true, "unknown"},
-	{"cancelled not by the engine", transportStep(transport.TransportStatusCancelled, transport.StatusInterrupted), "reset", "interrupted", "reset", true, "unknown"},
-	{"malformed_body", transportStep(transport.TransportStatusMalformedBody, transport.StatusError), "malformed_body", "error", "malformed_body", false, "idle"},
-	{"body_too_large", transportStep(transport.TransportStatusBodyTooLarge, transport.StatusError), "body_too_large", "error", "body_too_large", false, "idle"},
-	{"http_503", transportStep("http_503", transport.StatusError), "http_503", "error", "http_503", false, "idle"},
-	{"not sent", fake.Step{Kind: fake.StepKindNotSent, Err: errors.New("no secret")}, "not_sent:", "error", "not_sent:", false, "idle"},
-	{"go error", fake.Step{Kind: fake.StepKindError, Err: errors.New("boom")}, "adapter_error:", "interrupted", "adapter_error:", true, "unknown"},
+	{"unauthorized", transportStep(transport.TransportStatusUnauthorized, transport.StatusError), "unauthorized", "error", "unauthorized", false, "unauthorized", true},
+	{"model_unavailable", transportStep(transport.TransportStatusModelUnavailable, transport.StatusError), "model_unavailable", "error", "model_unavailable", false, "model_unavailable", true},
+	{"reset", transportStep(transport.TransportStatusReset, transport.StatusInterrupted), "reset", "interrupted", "reset", true, "unknown", false},
+	{"timeout", transportStep(transport.TransportStatusTimeout, transport.StatusInterrupted), "timeout", "interrupted", "timeout", true, "unknown", false},
+	{"cancelled not by the engine", transportStep(transport.TransportStatusCancelled, transport.StatusInterrupted), "reset", "interrupted", "reset", true, "unknown", false},
+	{"malformed_body", transportStep(transport.TransportStatusMalformedBody, transport.StatusError), "malformed_body", "error", "malformed_body", false, "idle", false},
+	{"body_too_large", transportStep(transport.TransportStatusBodyTooLarge, transport.StatusError), "body_too_large", "error", "body_too_large", false, "idle", false},
+	{"http_503", transportStep("http_503", transport.StatusError), "http_503", "error", "http_503", false, "idle", false},
+	{"not sent", fake.Step{Kind: fake.StepKindNotSent, Err: errors.New("no secret")}, "not_sent:", "error", "not_sent:", false, "idle", false},
+	{"go error", fake.Step{Kind: fake.StepKindError, Err: errors.New("boom")}, "adapter_error:", "interrupted", "adapter_error:", true, "unknown", false},
 }
 
 // failRole is one place a dispatch can fail: the solo author, the author of a
@@ -201,6 +202,18 @@ func TestDispatchFailures(t *testing.T) {
 					}
 				}
 				turn2 := role.submit(t, h, "s2")
+				if tc.suspends {
+					// The failure suspended a row: nothing is dispatched to
+					// the member, and its state is that of the row.
+					row := waitEnded(t, h, turn2)
+					if row.TerminalState != engine.StateIncomplete || !strings.HasSuffix(row.TerminalReason, ":suspended") {
+						t.Fatalf("second turn ended %q %q, want incomplete ...:suspended", row.TerminalState, row.TerminalReason)
+					}
+					if got := participantState(t, h, role.participant); got != tc.state {
+						t.Fatalf("participant state = %q, want %q", got, tc.state)
+					}
+					return
+				}
 				wantEnd(t, h, turn2, role.okState, role.okReason)
 				if got := participantState(t, h, role.participant); got != "idle" {
 					t.Fatalf("participant state after success = %q, want idle", got)
@@ -223,15 +236,16 @@ func TestDispatchStateAnnounced(t *testing.T) {
 	if got := participantState(t, h, "author"); got != "unauthorized" {
 		t.Fatalf("state = %q", got)
 	}
+	// The 401 suspended the endpoint: the next submit is not dispatched.
 	reply, err = h.Engine.Submit(soloReq("s2"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
-	if got := participantState(t, h, "author"); got != "idle" {
+	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "author_failed:suspended")
+	if got := participantState(t, h, "author"); got != "unauthorized" {
 		t.Fatalf("state = %q", got)
 	}
-	want := []string{"running", "unauthorized", "running", "idle"}
+	want := []string{"running", "unauthorized"}
 	got := announcedStates(h, "author")
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("announced %v, want %v", got, want)
@@ -322,7 +336,8 @@ func TestUnreachableTwice(t *testing.T) {
 			if _, found := getHold(t, h, ids[0]); found {
 				t.Fatal("unreachable opened a hold")
 			}
-			if got := participantState(t, h, role.participant); got != "unreachable" {
+			// One exhausted attempt does not suspend: the rows stay healthy.
+			if got := participantState(t, h, role.participant); got != "idle" {
 				t.Fatalf("state = %q", got)
 			}
 			// Nothing is cached: the next submit dispatches again.
@@ -373,7 +388,7 @@ func TestUnreachableNotRetriedWithoutRoom(t *testing.T) {
 	if n := dispatchRows(t, h, a.ID); n != 1 {
 		t.Fatalf("%d dispatch rows", n)
 	}
-	if got := participantState(t, h, "author"); got != "unreachable" {
+	if got := participantState(t, h, "author"); got != "idle" {
 		t.Fatalf("state = %q", got)
 	}
 }

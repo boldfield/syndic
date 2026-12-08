@@ -56,21 +56,6 @@ type failure struct {
 	deadline bool
 }
 
-// participantState is the state the participant reports once the attempt
-// completes.
-func (f *failure) participantState() string {
-	switch {
-	case f == nil:
-		return ParticipantIdle
-	case f.hold:
-		// The held slot makes the participant unknown; skip the idle between.
-		return ParticipantUnknown
-	case f.state == "":
-		return ParticipantIdle
-	}
-	return f.state
-}
-
 // classRules is the mapping from a failure class to its failure. Only
 // uncertain holds capacity; unreachable, throttled and server_fault are
 // retried.
@@ -239,11 +224,14 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 
 		e.mu.Lock()
 		open := e.retryOpen(t, req)
-		if !open {
+		// A suspended member ends the attempt at once: the checks before
+		// the send do, without queueing for a slot first.
+		suspended := open && e.scopeSuspended(participant)
+		if !open || suspended {
 			e.takeSlot(participant)
 		}
 		e.mu.Unlock()
-		if !open || !e.waitForSlot(t, participant) {
+		if !open || (!suspended && !e.waitForSlot(t, participant)) {
 			f.early = true
 			return false
 		}
@@ -270,7 +258,7 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 		default:
 			// sendFinal and sendEnded: the failure stands; after sendEnded
 			// it is not the attempt's own result.
-			f.early = outcome == sendEnded
+			f.early = f.early || outcome == sendEnded
 			e.mu.Unlock()
 			return false
 		}
@@ -346,8 +334,7 @@ func recordSendResult(tx *journal.Tx, attemptID string, f *failure) error {
 }
 
 // failedCommitted applies a committed failure to memory: the hold counts
-// against its pool and the participant keeps its failure state until its next
-// dispatch. e.mu is held.
+// against its pool. e.mu is held.
 func (e *Engine) failedCommitted(participant string, f *failure, h *hold) {
 	if h != nil {
 		h.calling = e.calling[h.attemptID]
@@ -358,14 +345,10 @@ func (e *Engine) failedCommitted(participant string, f *failure, h *hold) {
 			e.pstate[participant] = ParticipantUnknown
 		}
 	}
-	if f != nil && f.state != "" && e.lastInflight(participant) {
-		e.failed[participant] = f.state
-	}
 }
 
-// markRunning records a begun dispatch; the participant's failure state ends.
-// e.mu is held.
+// markRunning records a begun dispatch. A failure state is no longer ended
+// here: it is the state of the participant's health rows. e.mu is held.
 func (e *Engine) markRunning(participant string) {
 	e.running[participant] = true
-	delete(e.failed, participant)
 }
