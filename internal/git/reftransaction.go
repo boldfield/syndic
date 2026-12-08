@@ -279,6 +279,10 @@ func (t *refTransaction) endedFailure(ctx context.Context, fallback FailureKind,
 	switch {
 	case o.TimedOut || o.ExitCode < 0:
 		return t.refused(FailureInterrupted, msg, nil, check)
+	case fallback == FailureProcessEnded && o.ExitCode != 0 && msg != "":
+		// Git died with a message of its own while the request was still being written (it
+		// can refuse a queued update at once); that is git reporting a failure, however the race went.
+		return t.refused(FailurePrepareFailed, msg, nil, check)
 	case fallback == FailurePrepareFailed && o.ExitCode == 0 && msg == "":
 		return t.refused(FailureProcessEnded, msg, nil, check)
 	}
