@@ -447,7 +447,7 @@ func TestConfigRefusedForTheTransaction(t *testing.T) {
 	_, _ = f.WriteString("[extra]\n\tkey = changed\n")
 	_ = f.Close()
 	res := x.run(t, x.movePlan())
-	if res.Ending != EndingRefused || res.Failure != FailureConfigRefused {
+	if res.Ending != EndingRefused || res.Failure != FailureConfigRefused || res.Reason != ReasonConfigRefused {
 		t.Fatalf("result %+v", res)
 	}
 	if got := x.ref(t, "refs/heads/main"); got != x.c1 {

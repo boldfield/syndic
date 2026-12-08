@@ -36,6 +36,11 @@ type Outcome struct {
 	Stdout   []byte
 	Stderr   []byte
 	TimedOut bool // the timeout ended the process
+	// ContainmentUnconfirmed is set by a contained starter that could not confirm, by the cleanup
+	// deadline of v14 section 8, that nothing contained remains. The zero value is a process whose
+	// containment is confirmed. The package reports it as the starter gave it; holding the gate and
+	// the index lock on it is the engine's.
+	ContainmentUnconfirmed bool
 }
 
 // Starter starts a process and waits for it. The contained starters of v7 (N-12, N-13) implement
