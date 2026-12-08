@@ -833,7 +833,6 @@ func (e *Engine) Start() error {
 	// A throttled row whose cooldown passed while the engine was down is
 	// ready for its trial.
 	e.promoteThrottled()
-	go e.runHealthChecks()
 
 	// Load all unreleased holds into memory and arm their timers
 	err = e.loadHoldsIntoMemory()
@@ -855,6 +854,8 @@ func (e *Engine) Start() error {
 		return fmt.Errorf("engine: publish recovered applies: %w", err)
 	}
 
+	// Nothing after this can fail: the loop starts only for an engine that did.
+	go e.runHealthChecks()
 	e.started = true
 	return nil
 }

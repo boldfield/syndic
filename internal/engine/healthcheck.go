@@ -57,9 +57,10 @@ func (e *Engine) checkDue(tx *journal.Tx, r journal.HealthRow) (time.Time, error
 }
 
 // nextHealthCheck is the row to check next and when. ok is false when no row
-// needs a check. e.mu is held.
-func (e *Engine) nextHealthCheck() (row journal.HealthRow, due time.Time, ok bool) {
-	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+// needs a check. err is the journal's, when the rows could not be read. e.mu
+// is held.
+func (e *Engine) nextHealthCheck() (row journal.HealthRow, due time.Time, ok bool, err error) {
+	err = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
 		rows, err := tx.ListUnhealthyRows()
 		if err != nil {
 			return err
@@ -110,11 +111,15 @@ func (e *Engine) runHealthChecks() {
 			e.mu.Unlock()
 			return
 		}
-		row, due, ok := e.nextHealthCheck()
-		if !ok || e.clock.Now().Before(due) {
+		row, due, ok, err := e.nextHealthCheck()
+		if err != nil {
+			// The rows could not be read: look again after one interval.
+			row, due, ok = journal.HealthRow{}, e.clock.Now().Add(e.suspendInterval()), false
+		}
+		if !ok || err != nil || e.clock.Now().Before(due) {
 			var timer <-chan struct{}
 			stop := func() bool { return false }
-			if ok {
+			if ok || err != nil {
 				c := make(chan struct{})
 				timer = c
 				stop = e.clock.AfterFunc(due.Sub(e.clock.Now()), func() { close(c) })
