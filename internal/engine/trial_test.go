@@ -1,12 +1,14 @@
 package engine_test
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -341,4 +343,145 @@ func TestAnEndpointTrialAdmitsOneAttemptAcrossPools(t *testing.T) {
 	release()
 	releaseR2()
 	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+}
+
+// A retry waiting behind a trial that a real attempt owns is sent when that
+// attempt's result restores the row: the production result path wakes it.
+func TestARetryWakesWhenARealOwnerRestoresTheRow(t *testing.T) {
+	// Both reviewers retry after a 500 and a one second backoff. r1 fails half
+	// a second after r2, so r2's retry is due first and takes the trial.
+	h := enginetest.New(t, reviewRoster("author", "r1", "r2"), map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText)},
+		"r1":     {statusStep(500, "http_500", transport.FailureClassServerFault), approveStep()},
+		"r2":     {statusStep(500, "http_500", transport.FailureClassServerFault), approveStep()},
+	}, enginetest.WithRand(constReader(0)))
+	releaseR1 := h.Hold("r1")
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWaits(t, h, 1)
+	h.Clock.Advance(500 * time.Millisecond)
+	releaseR1()
+	awaitWaits(t, h, 2)
+	setTrial(t, h, "local", "*", "", 0)
+	release := h.Hold("r2")
+	h.Clock.Advance(500 * time.Millisecond)
+	waitFor(t, "r2's retry owns the trial", func() bool {
+		return h.Engine.Inflight("r2") == 1 && healthRow(t, h, "local", "*").TrialOwner != ""
+	})
+	h.Clock.Advance(time.Second)
+	time.Sleep(100 * time.Millisecond)
+	if n := len(h.Adapters["r1"].Calls()); n != 1 {
+		t.Fatalf("r1 calls = %d: its retry went through a trial another attempt owns", n)
+	}
+	release()
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	if n := len(h.Adapters["r1"].Calls()); n != 2 {
+		t.Fatalf("r1 calls = %d, want 2", n)
+	}
+	if r := healthRow(t, h, "local", "*"); r.State != journal.HealthHealthy || r.TrialOwner != "" {
+		t.Fatalf("endpoint row = %+v", r)
+	}
+}
+
+// refereeTrial puts the referee's member row in trial with owner, then puts
+// one web call to the referee from inside the author's tool step and returns
+// the outcome and the harness.
+func refereeTrial(t *testing.T, owner string, replies []fake.Step) (*enginetest.Harness, string, engine.RefereeOutcome, error) {
+	t.Helper()
+	var h *enginetest.Harness
+	var out engine.RefereeOutcome
+	var derr error
+	var once sync.Once
+	hook := func(turnID, attemptID, _ string) {
+		once.Do(func() {
+			r := &refereeRun{h: h}
+			id := r.journalWeb(t, attemptID, 20, webCall{tools.NameWebFetch, "https://example.com/b"})
+			out, derr = h.Engine.DispatchReferee(turnID, "author", id, tools.NameWebFetch, "https://example.com/b")
+		})
+	}
+	script := append([]fake.Step{toolStepWith(call("c1", tools.NameReadFile, `{"path":"a.txt"}`))}, replies...)
+	script = append(script, enginetest.Reply("final answer"))
+	h = enginetest.New(t, refereeRoster(""), map[string][]fake.Step{"author": script},
+		append(refereeOpts(), enginetest.WithBeforeToolEffect(hook))...)
+	setTrial(t, h, "local", "refmodel", owner, 1)
+	reply, err := h.Engine.Submit(toolReq("s1", "web", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	return h, reply.TurnID, out, derr
+}
+
+// A referee request to a row in trial owned by another attempt is not sent: it
+// is denied with a cause of its own, not the capacity hold's, and the trial
+// stays with its owner.
+func TestARefereeBehindATrialIsNotSent(t *testing.T) {
+	h, turnID, out, err := refereeTrial(t, "other-attempt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Allow || out.Cause != "trial_busy" {
+		t.Fatalf("outcome = %+v", out)
+	}
+	if n := len(refereeAttempts(t, h, turnID)); n != 0 {
+		t.Fatalf("%d referee attempts begun behind a trial", n)
+	}
+	if r := healthRow(t, h, "local", "refmodel"); r.State != journal.HealthTrial || r.TrialOwner != "other-attempt" {
+		t.Fatalf("referee row = %+v", r)
+	}
+}
+
+// A referee request that takes a free trial owns it with its attempt, and its
+// result restores the row.
+func TestARefereeTakingAFreeTrialRestoresTheRow(t *testing.T) {
+	h, turnID, out, err := refereeTrial(t, "", []fake.Step{allowReply()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Allow {
+		t.Fatalf("outcome = %+v", out)
+	}
+	if n := len(refereeAttempts(t, h, turnID)); n != 1 {
+		t.Fatalf("%d referee attempts", n)
+	}
+	if r := healthRow(t, h, "local", "refmodel"); r.State != journal.HealthHealthy || r.TrialOwner != "" || r.Streak != 0 {
+		t.Fatalf("referee row = %+v", r)
+	}
+}
+
+// A terminal delivery never waits: behind a trial another attempt owns it is
+// recorded as not sent, with no request made.
+func TestADeliveryBehindATrialIsRecordedNotSent(t *testing.T) {
+	t.Cleanup(engine.EnableDelivery())
+	h := enginetest.New(t, reviewRoster("author", "r1"), map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), ack()},
+		"r1":     {approveStep(), ack()},
+	})
+	release := h.Hold("r1")
+	turnID := submitReview(t, h, "s1")
+	waitFor(t, "review in flight", func() bool { return h.Engine.Inflight("r1") == 1 })
+	setTrial(t, h, "local", "llama3", "other-attempt", 0)
+	release()
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	got := waitDeliveries(t, h, turnID, 2)
+	for _, a := range got {
+		ts := ""
+		if a.TransportStatus != nil {
+			ts = *a.TransportStatus
+		}
+		if (a.Participant == "r1") != (ts == "not_sent:trial") {
+			t.Fatalf("delivery to %s has transport status %q", a.Participant, ts)
+		}
+	}
+	if n := len(deliveryCalls(h, "r1")); n != 0 {
+		t.Fatalf("%d delivery requests sent behind a trial", n)
+	}
+	if n := len(deliveryCalls(h, "author")); n != 1 {
+		t.Fatalf("author got %d delivery requests", n)
+	}
+	if r := healthRow(t, h, "local", "llama3"); r.State != journal.HealthTrial || r.TrialOwner != "other-attempt" {
+		t.Fatalf("row = %+v", r)
+	}
 }

@@ -47,10 +47,11 @@ const (
 // Causes of a deny that the referee's reply does not itself give, beside the
 // journal's referee causes.
 const (
-	refereeCausePoolHeld  = "pool_held" // uncertain-capacity holds leave the pool no slot for a dispatch
-	refereeCauseSuspended = "suspended" // the referee's member row or endpoint row is suspended; nothing was dispatched
-	refereeCauseLate      = "late"      // the result was late or quarantined, and authorizes nothing
-	refereeCauseGate      = "gate"      // the result failed the identity or completion checks
+	refereeCausePoolHeld  = "pool_held"  // uncertain-capacity holds leave the pool no slot for a dispatch
+	refereeCauseSuspended = "suspended"  // the referee's member row or endpoint row is suspended; nothing was dispatched
+	refereeCauseTrialBusy = "trial_busy" // a trial the referee's rows are in is owned by another attempt; nothing was dispatched
+	refereeCauseLate      = "late"       // the result was late or quarantined, and authorizes nothing
+	refereeCauseGate      = "gate"       // the result failed the identity or completion checks
 )
 
 // Reasons web is not offered for an endpoint's callers.
@@ -307,7 +308,7 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 			return out, err
 		}
 		if errors.Is(err, errTrialBusy) {
-			out := refereeOutcome{reason: "the referee's trial is owned by another attempt", cause: refereeCausePoolHeld}
+			out := refereeOutcome{reason: "the referee's trial is owned by another attempt", cause: refereeCauseTrialBusy}
 			err := e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, out) })
 			return out, err
 		}

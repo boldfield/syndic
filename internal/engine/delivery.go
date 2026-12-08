@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"log"
 	"time"
 
@@ -20,6 +21,10 @@ const (
 	// statusNotSentBudget is the transport status of a delivery the budget
 	// refused.
 	statusNotSentBudget = statusNotSentPrefix + "budget"
+
+	// statusNotSentTrial is the transport status of a delivery that found a
+	// trial it needs owned by another attempt. A delivery never waits.
+	statusNotSentTrial = statusNotSentPrefix + "trial"
 
 	attemptPending = "pending"
 )
@@ -149,7 +154,7 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 		if err != nil {
 			return err
 		}
-		attemptID, err := e.beginSend(tx, journal.AttemptParams{
+		attemptID, err := e.beginAttempt(tx, journal.AttemptParams{
 			TurnID:          t.id,
 			Participant:     id,
 			Phase:           phaseDelivery,
@@ -158,6 +163,22 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 			MaxOutputTokens: maxOut,
 		})
 		if err != nil {
+			return err
+		}
+		// A delivery never waits: a trial another attempt owns ends it as not
+		// sent, recorded, and a free one is taken with the attempt.
+		if err := e.takeTrials(tx, attemptID, false); errors.Is(err, errTrialBusy) {
+			return e.recordNotSent(tx, emit, t, id, wire.EvAttemptBegun{
+				AttemptID:   attemptID,
+				Participant: id,
+				Phase:       phaseDelivery,
+				Epoch:       int64(turn.Epoch),
+				Deadline:    deadline.Format(time.RFC3339Nano),
+			}, statusNotSentTrial)
+		} else if err != nil {
+			return err
+		}
+		if err := e.takeTrials(tx, attemptID, true); err != nil {
 			return err
 		}
 		// A delivery carries no tool definitions.
@@ -172,7 +193,7 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 			EstimatedPromptTokens: int64(estimated),
 		}
 		if _, refused := asRefusal(err); refused {
-			return e.recordNotSent(tx, emit, t, id, begun)
+			return e.recordNotSent(tx, emit, t, id, begun, statusNotSentBudget)
 		}
 		if err != nil {
 			return err
@@ -230,8 +251,8 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 
 // recordNotSent completes the attempt just begun in tx as an error the
 // adapter never saw, and reports the participant free again. e.mu is held.
-func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, id string, begun wire.EvAttemptBegun) error {
-	if err := tx.CompleteAttempt(begun.AttemptID, "", 0, "", string(transport.StatusError), "", statusNotSentBudget); err != nil {
+func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, id string, begun wire.EvAttemptBegun, status string) error {
+	if err := tx.CompleteAttempt(begun.AttemptID, "", 0, "", string(transport.StatusError), "", status); err != nil {
 		return err
 	}
 	if err := emit(t.id, wire.EventKindAttemptBegun, begun); err != nil {
@@ -240,7 +261,7 @@ func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, id st
 	if err := emit(t.id, wire.EventKindAttemptCompleted, wire.EvAttemptCompleted{
 		AttemptID:       begun.AttemptID,
 		Status:          string(transport.StatusError),
-		TransportStatus: statusNotSentBudget,
+		TransportStatus: status,
 	}); err != nil {
 		return err
 	}
