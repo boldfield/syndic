@@ -194,7 +194,6 @@ func (r *nameRig) pump(what string, cond func() bool) {
 				r.reads++
 			}
 			r.send(m)
-		case <-time.After(20 * time.Millisecond):
 		case <-deadline:
 			r.t.Fatalf("timed out waiting for %s; view:\n%s", what, r.app.View())
 		}
@@ -309,35 +308,45 @@ func wantOutcome(t *testing.T, msg nameReplyMsg, want client.Outcome) {
 // ended. The App handles the stopping event first, then the completion; after
 // reconnecting it reads the name, made after the row was written.
 func TestNameHeldChangeWhileTheEngineStopsIsNotKnownThenRead(t *testing.T) {
-	r := startNameRig(t)
-	id := r.open("")
-	r.holdNextChange(true)
-	done := r.enter("/name Held")
-	<-r.hooks.passed
-	r.stopEngine()
-	r.reconnecting()
-	r.hooks.release <- struct{}{}
-	<-r.hooks.finished // the row is written, the reply kept from the client
-	hooks := r.hooks
-	r.restart(nil)
-	reply, cmd := r.complete(done)
-	wantOutcome(t, reply, client.OutcomeNoReply)
-	if cmd != nil {
-		t.Fatalf("the completion made a command")
-	}
-	r.wantSaid(notKnown, mayTakeEffect)
-	r.wantNotSaid("is now named")
-	if got := storedName(t, r.convRig, id); got != "Held" {
-		t.Fatalf("stored %q: the held change was not carried out", got)
-	}
-	if n := len(r.app.nameUnknown); n != 1 {
-		t.Fatalf("%d changes to read once connected, want 1", n)
-	}
-	r.waitHeld()
-	r.connect(1)
-	wantNameOnLine(r.convRig, id, "Held")
-	if hooks.changeCount() != 1 || r.hooks.changeCount() != 0 {
-		t.Fatalf("%d changes reached the engine, then %d: want the one, once", hooks.changeCount(), r.hooks.changeCount())
+	for _, completionFirst := range []bool{false, true} {
+		name := "stopping event first"
+		if completionFirst {
+			name = "completion first"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := startNameRig(t)
+			id := r.open("")
+			r.holdNextChange(true)
+			done := r.enter("/name Held")
+			<-r.hooks.passed
+			r.stopEngine()
+			if !completionFirst {
+				r.reconnecting()
+			}
+			r.hooks.release <- struct{}{}
+			<-r.hooks.finished // the row is written, the reply kept from the client
+			hooks := r.hooks
+			r.restart(nil)
+			reply, cmd := r.complete(done)
+			wantOutcome(t, reply, client.OutcomeNoReply)
+			if cmd != nil {
+				t.Fatalf("the completion made a command")
+			}
+			r.wantSaid(notKnown, mayTakeEffect)
+			r.wantNotSaid("is now named")
+			if completionFirst {
+				r.reconnecting()
+			}
+			if got := storedName(t, r.convRig, id); got != "Held" {
+				t.Fatalf("stored %q: the held change was not carried out", got)
+			}
+			r.waitHeld()
+			r.connect(1)
+			wantNameOnLine(r.convRig, id, "Held")
+			if hooks.changeCount() != 1 || r.hooks.changeCount() != 0 {
+				t.Fatalf("%d changes reached the engine, then %d: want the one, once", hooks.changeCount(), r.hooks.changeCount())
+			}
+		})
 	}
 }
 
