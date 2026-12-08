@@ -258,7 +258,7 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 		default:
 			// sendFinal and sendEnded: the failure stands; after sendEnded
 			// it is not the attempt's own result.
-			f.early = outcome == sendEnded
+			f.early = f.early || outcome == sendEnded
 			e.mu.Unlock()
 			return false
 		}

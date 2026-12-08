@@ -193,7 +193,13 @@ func (e *Engine) releaseLocked(participant string) {
 		// A cancelling or unknown participant is reported by syncParticipant.
 		if e.specialState(participant) == "" {
 			_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-				return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: ParticipantIdle})
+				// The rest state is what the health rows show, idle when
+				// they show nothing.
+				state, err := e.restState(tx, participant, nil)
+				if err != nil {
+					return err
+				}
+				return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: state})
 			})
 		}
 	}

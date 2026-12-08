@@ -213,7 +213,7 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 // touched. e.mu is held.
 func (e *Engine) stopDeliveriesIn(tx *journal.Tx, emit hub.Emit, term *terminal) error {
 	for _, t := range e.deliveries {
-		if err := e.reportDroppedIn(emit, t); err != nil {
+		if err := e.reportDroppedIn(tx, emit, t); err != nil {
 			return err
 		}
 		attempts, err := tx.ListAttempts(t.id)

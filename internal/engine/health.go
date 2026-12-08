@@ -385,7 +385,15 @@ func (e *Engine) checkSuspended(c *presend, tx *journal.Tx, _ hub.Emit) (bool, e
 			return false, err
 		}
 		// The failure stands as the attempt's final one: it is accepted as
-		// a result, which needs the attempt in flight.
+		// a result, which needs the attempt in flight. An attempt that was
+		// waiting had no result of its own, so it counts for nothing.
+		row, err := tx.GetAttempt(c.req.Envelope.AttemptID)
+		if err != nil {
+			return false, err
+		}
+		if row != nil && row.State == journal.AttemptWaiting && c.f != nil {
+			c.f.early = true
+		}
 		if err := tx.MarkAttemptInFlight(c.req.Envelope.AttemptID); err != nil {
 			return false, err
 		}

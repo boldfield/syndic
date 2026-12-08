@@ -259,4 +259,29 @@ func TestASuspendedEndpointIsAnnouncedToItsNeighboursAndFlushesTheQueue(t *testi
 	if ep := healthRow(t, h2, "local", "*"); ep.State != journal.HealthSuspended {
 		t.Fatalf("endpoint row = %+v", ep)
 	}
+	// The neighbour that was queued and refused rests at the row's state.
+	waitFor(t, "r2 rests at the row's state", func() bool { return healthStateOf(t, h2, "r2") == "unauthorized" })
+	wantAnnouncedIsStatus(t, h2, "r2", "unauthorized")
+}
+
+// An attempt that a suspension ends while it waits had no result of its own:
+// it counts for nothing toward either row's streak.
+func TestAWaitingAttemptEndedByASuspensionCountsForNothing(t *testing.T) {
+	for _, row := range []string{"llama2", "*"} {
+		h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {throttledAfter(5000), enginetest.Reply("fine")}},
+			enginetest.WithRand(constReader(0)))
+		reply, err := h.Engine.Submit(soloReq("s1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWaits(t, h, 1)
+		before := [2]int{healthRow(t, h, "local", "llama2").Streak, healthRow(t, h, "local", "*").Streak}
+		suspendRow(t, h, "local", row, "operator")
+		h.Engine.FlushSuspended()
+		wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "author_failed:http_429")
+		after := [2]int{healthRow(t, h, "local", "llama2").Streak, healthRow(t, h, "local", "*").Streak}
+		if before != after {
+			t.Fatalf("row %q: streaks %v -> %v: the early end counted", row, before, after)
+		}
+	}
 }

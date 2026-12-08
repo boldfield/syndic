@@ -47,9 +47,10 @@ const (
 // Causes of a deny that the referee's reply does not itself give, beside the
 // journal's referee causes.
 const (
-	refereeCausePoolHeld = "pool_held" // uncertain-capacity holds leave the pool no slot for a dispatch
-	refereeCauseLate     = "late"      // the result was late or quarantined, and authorizes nothing
-	refereeCauseGate     = "gate"      // the result failed the identity or completion checks
+	refereeCausePoolHeld  = "pool_held" // uncertain-capacity holds leave the pool no slot for a dispatch
+	refereeCauseSuspended = "suspended" // the referee's member row or endpoint row is suspended; nothing was dispatched
+	refereeCauseLate      = "late"      // the result was late or quarantined, and authorizes nothing
+	refereeCauseGate      = "gate"      // the result failed the identity or completion checks
 )
 
 // Reasons web is not offered for an endpoint's callers.
@@ -300,6 +301,11 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 	req, attemptID, err := e.beginRefereeWith(t, c.caller, ref, run, msgs, nil, e.refereeMaxOutput())
 	if err != nil {
 		defer e.mu.Unlock()
+		if errors.Is(err, errMemberSuspended) {
+			out := refereeOutcome{reason: "the referee is suspended", cause: refereeCauseSuspended}
+			err := e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, out) })
+			return out, err
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 			return refereeOutcome{}, &refereeBudgetEnded{refusal: r}
@@ -399,6 +405,11 @@ func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Refer
 		turn, err := tx.GetTurn(t.id)
 		if err != nil {
 			return err
+		}
+		if _, suspended, err := e.suspendedRow(tx, ref.RunEndpoint, ref.Model); err != nil {
+			return err
+		} else if suspended {
+			return errMemberSuspended
 		}
 		estimated, err := reserveWith(tx, t, pb, msgs, defs, maxOut)
 		if err != nil {
