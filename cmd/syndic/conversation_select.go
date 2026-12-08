@@ -146,6 +146,16 @@ var errSelectorTooLong = fmt.Errorf("the selector is too long to send: %w", errS
 // lookUp asks the engine which conversation text is, from workspace, and
 // returns its full id. not_found and ambiguous are reported as the read of a
 // prefix reports them; any other failure is a failure of the lookup.
+// lookupRefusal is a lookup's not_found or ambiguous: it is an errSelection
+// and carries the engine's refusal for a caller that reports it as such.
+type lookupRefusal struct {
+	text string
+	wire *wire.Error
+}
+
+func (e *lookupRefusal) Error() string   { return e.text }
+func (e *lookupRefusal) Unwrap() []error { return []error{errSelection, e.wire} }
+
 func lookUp(ctx context.Context, sel selectorAPI, text, workspace string) (string, error) {
 	prepared, err := sel.PrepareConversationSelect(text, workspace)
 	if err != nil {
@@ -165,7 +175,7 @@ func lookUp(ctx context.Context, sel selectorAPI, text, workspace string) (strin
 	}
 	var we *wire.Error
 	if errors.As(err, &we) && (we.Code == wire.ErrorCodeNotFound || we.Code == wire.ErrorCodeAmbiguous) {
-		return "", fmt.Errorf("conversation %q: %s: %w", text, we.Code, errSelection)
+		return "", &lookupRefusal{text: fmt.Sprintf("conversation %q: %s: %s", text, we.Code, errSelection), wire: we}
 	}
 	return "", fmt.Errorf("conversation lookup: %w", err)
 }

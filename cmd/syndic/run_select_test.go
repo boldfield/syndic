@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -119,14 +122,14 @@ func TestRunConversationSelector(t *testing.T) {
 	// Two named fix in /a.
 	namedConv(t, h, a, "fix")
 	r, got = selectRun(t, sock, log, runOptions{conversation: "fix"})
-	if r.code != 1 || !strings.Contains(r.stderr, "ambiguous") {
-		t.Errorf("two fix: code %d, stderr %q; want 1 and ambiguous", r.code, r.stderr)
+	if r.code != 1 || !strings.HasPrefix(r.stderr, "refused: ambiguous") || strings.Count(r.stderr, "\n") != 1 {
+		t.Errorf("two fix: code %d, stderr %q; want 1 and the one line refused: ambiguous", r.code, r.stderr)
 	}
 	wantTypes(t, "two fix", got, wire.RequestConversationSelect)
 
 	r, got = selectRun(t, sock, log, runOptions{conversation: "nothing"})
-	if r.code != 1 || !strings.Contains(r.stderr, "not_found") {
-		t.Errorf("unknown: code %d, stderr %q", r.code, r.stderr)
+	if r.code != 1 || !strings.HasPrefix(r.stderr, "refused: not_found") || strings.Count(r.stderr, "\n") != 1 {
+		t.Errorf("unknown: code %d, stderr %q; want 1 and the one line refused: not_found", r.code, r.stderr)
 	}
 	wantTypes(t, "unknown", got, wire.RequestConversationSelect)
 }
@@ -144,7 +147,7 @@ func TestRunConversationSelectorRepairedText(t *testing.T) {
 	}
 	_, sock2, log2 := runSelectHarness(t, false)
 	r, got := selectRun(t, sock2, log2, runOptions{conversation: "x\xff"})
-	if r.code != 1 || !strings.Contains(r.stderr, "not_found") {
+	if r.code != 1 || !strings.HasPrefix(r.stderr, "refused: not_found") {
 		t.Errorf("without the feature: code %d, stderr %q", r.code, r.stderr)
 	}
 	wantTypes(t, "without the feature", got, wire.RequestConversation)
@@ -178,31 +181,6 @@ func TestRunConversationSelectorFromRemovedDirectory(t *testing.T) {
 	}
 }
 
-// A conversation with no workspace adopts one at a submit that claims it; a
-// run that then went on with the id its lookup returned is judged by the engine
-// as any submit is: a different claimed directory is workspace_mismatch.
-func TestRunConversationSelectorAdoptedBeforeSubmit(t *testing.T) {
-	h, sock, log := runSelectHarness(t, true)
-	a, b := realDir(t), realDir(t)
-	t.Chdir(a)
-	id := unplacedConv(t, h, "late")
-	r, got := selectRun(t, sock, log, runOptions{conversation: "late", workspace: b})
-	if c := submittedTo(t, r); c != id {
-		t.Fatalf("went to %s", c)
-	}
-	wantTypes(t, "adopting run", got, wire.RequestConversationSelect, wire.RequestConversation, wire.RequestSubmit)
-	r, got = selectRun(t, sock, log, runOptions{conversation: id, workspace: a})
-	if r.code != 1 || !strings.Contains(r.stderr, "workspace_mismatch") {
-		t.Errorf("claiming /a after /b adopted: code %d, %q", r.code, r.stderr)
-	}
-	wantTypes(t, "claiming /a", got, wire.RequestConversationSelect, wire.RequestConversation, wire.RequestSubmit)
-	r, got = selectRun(t, sock, log, runOptions{conversation: "late"})
-	if r.code != 1 || !strings.Contains(r.stderr, "not_found") {
-		t.Errorf("name from /a after adoption: code %d, %q", r.code, r.stderr)
-	}
-	wantTypes(t, "name from /a", got, wire.RequestConversationSelect)
-}
-
 func TestRunConversationSelectorTooLong(t *testing.T) {
 	h, sock, log := runSelectHarness(t, true)
 	a := realDir(t)
@@ -221,6 +199,18 @@ func TestRunConversationSelectorTooLong(t *testing.T) {
 		t.Fatalf("no lookup recorded: %v", got)
 	}
 	sel := strings.Repeat("y", wire.MaxFrameBytes-size+2)
+	// sel[1:] must be exactly at the bound, so that sel is one byte over.
+	mk := log.Mark()
+	selectRun(t, sock, log, runOptions{conversation: sel[1:]})
+	var atBound int
+	for _, q := range log.Since(mk) {
+		if q.Type == wire.RequestConversationSelect {
+			atBound = q.Size
+		}
+	}
+	if atBound != wire.MaxFrameBytes {
+		t.Fatalf("lookup at sel[1:] is %d bytes, want the bound %d", atBound, wire.MaxFrameBytes)
+	}
 	r, got := selectRun(t, sock, log, runOptions{conversation: sel})
 	if r.code != 1 || !strings.Contains(r.stderr, "too long to send") || strings.Contains(r.stderr, "yyyy") {
 		t.Errorf("one byte over: code %d, stderr %.200q", r.code, r.stderr)
@@ -228,22 +218,123 @@ func TestRunConversationSelectorTooLong(t *testing.T) {
 	wantTypes(t, "one byte over", got)
 	// At the bound it is sent and answered.
 	r, got = selectRun(t, sock, log, runOptions{conversation: sel[1:]})
-	if r.code != 1 || !strings.Contains(r.stderr, "not_found") {
+	if r.code != 1 || !strings.HasPrefix(r.stderr, "refused: not_found") {
 		t.Errorf("at the bound: code %d, stderr %.200q", r.code, r.stderr)
 	}
 	wantTypes(t, "at the bound", got, wire.RequestConversationSelect)
 }
 
-func TestRunEmptyWorkspaceWithIDClaimsNone(t *testing.T) {
+// submitWorkspaces is the workspace field of each submit in the log after mark.
+func submitWorkspaces(t *testing.T, log *enginetest.RequestLog, mark int) []string {
+	t.Helper()
+	var got []string
+	for _, q := range log.Since(mark) {
+		if q.Type != wire.RequestSubmit {
+			continue
+		}
+		var env struct {
+			Body map[string]json.RawMessage `json:"body"`
+		}
+		if err := json.Unmarshal(q.Line, &env); err != nil {
+			t.Fatal(err)
+		}
+		raw, ok := env.Body["workspace"]
+		if !ok {
+			t.Fatalf("submit has no workspace field: %s", q.Line)
+		}
+		got = append(got, string(raw))
+	}
+	return got
+}
+
+// parseRun parses a command line as cmdRun does, to the options it gives.
+func parseRun(t *testing.T, args ...string) runOptions {
+	t.Helper()
+	var o runOptions
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.StringVar(&o.workspace, "workspace", "", "")
+	fs.StringVar(&o.conversation, "conversation", "", "")
+	if err := fs.Parse(args); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// An empty --workspace, as --workspace= or --workspace "", is as the flag
+// absent for the lookup and claims no workspace in the submit.
+func TestRunEmptyWorkspaceFlagClaimsNone(t *testing.T) {
 	h, sock, log := runSelectHarness(t, true)
 	a := realDir(t)
-	id := namedConv(t, h, a, "")
-	r, _ := selectRun(t, sock, log, runOptions{conversation: id, workspace: ""})
-	if c := submittedTo(t, r); c != id {
-		t.Errorf("went to %s", c)
+	t.Chdir(a)
+	fix := namedConv(t, h, a, "fix")
+	for _, args := range [][]string{
+		{"--workspace=", "--conversation", "fix"},
+		{"--workspace", "", "--conversation", "fix"},
+		{"--workspace=", "--conversation", fix},
+		{"--workspace", "", "--conversation", fix},
+	} {
+		o := parseRun(t, args...)
+		m := log.Mark()
+		r, _ := selectRun(t, sock, log, o)
+		if c := submittedTo(t, r); c != fix {
+			t.Errorf("%v went to %s", args, c)
+		}
+		if got := submitWorkspaces(t, log, m); len(got) != 1 || got[0] != `""` {
+			t.Errorf("%v: submit workspaces %v, want [\"\"]", args, got)
+		}
 	}
-	if ws := conversationWorkspace(t, sock, id); ws == nil || *ws != a {
-		t.Errorf("workspace changed to %v", ws)
+	// A flag with a value is what the submit claims.
+	m := log.Mark()
+	r, _ := selectRun(t, sock, log, parseRun(t, "--workspace", a, "--conversation", "fix"))
+	submittedTo(t, r)
+	if got := submitWorkspaces(t, log, m); len(got) != 1 || got[0] != strconv.Quote(a) {
+		t.Errorf("submit workspaces %v, want %q", got, a)
+	}
+}
+
+// A conversation with no workspace adopts one between the run's lookup and its
+// submit: the run goes on with the id the lookup returned and the engine judges
+// the submit as it judges any.
+func TestRunConversationSelectorAdoptsBetweenLookupAndSubmit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		claim    func(a, b string) string
+		admitted bool
+	}{
+		{"same directory", func(a, b string) string { return b }, true},
+		{"no claim", func(a, b string) string { return "" }, true},
+		{"different directory", func(a, b string) string { return a }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, sock, log := runSelectHarness(t, true)
+			a, b := realDir(t), realDir(t)
+			t.Chdir(a)
+			id := unplacedConv(t, h, "late")
+			adopted := false
+			log.Before(func(q enginetest.SentRequest) {
+				// The read that follows the lookup: another client's submit
+				// has adopted /b by now.
+				if q.Type == wire.RequestConversation && !adopted {
+					adopted = true
+					if err := h.Store.SetConversationWorkspace(id, b); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			o := runOptions{conversation: "late"}
+			if claim := tc.claim(a, b); claim != "" {
+				o.workspace = claim
+			}
+			r, got := selectRun(t, sock, log, o)
+			wantTypes(t, "run", got, wire.RequestConversationSelect, wire.RequestConversation, wire.RequestSubmit)
+			if tc.admitted {
+				if c := submittedTo(t, r); c != id {
+					t.Errorf("went to %s, want %s", c, id)
+				}
+			} else if r.code != 1 || !strings.Contains(r.stderr, "workspace_mismatch") {
+				t.Errorf("code %d, stderr %q; want 1 and workspace_mismatch", r.code, r.stderr)
+			}
+		})
 	}
 }
 

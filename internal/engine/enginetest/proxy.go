@@ -15,13 +15,26 @@ import (
 type SentRequest struct {
 	Type string
 	ID   string
-	Size int // the line's length in bytes, line end included
+	Size int    // the line's length in bytes, line end included
+	Line []byte // the request line as sent
 }
 
 // RequestLog is the requests that went through a RecordingProxy, in order.
 type RequestLog struct {
 	mu   sync.Mutex
 	sent []SentRequest
+	// before is called with each request after it is recorded and before it
+	// is relayed to the engine.
+	before func(SentRequest)
+}
+
+// Before sets f to be called with each request, after it is recorded and
+// before it reaches the engine, so that a test can act between two requests
+// of one client without waiting.
+func (l *RequestLog) Before(f func(SentRequest)) {
+	l.mu.Lock()
+	l.before = f
+	l.mu.Unlock()
 }
 
 func (l *RequestLog) add(r SentRequest) {
@@ -111,7 +124,14 @@ func RecordingProxy(t *testing.T, target string) (string, *RequestLog) {
 							ID   string `json:"id"`
 						}
 						_ = json.Unmarshal(line, &f)
-						log.add(SentRequest{Type: f.Type, ID: f.ID, Size: len(line)})
+						req := SentRequest{Type: f.Type, ID: f.ID, Size: len(line), Line: append([]byte(nil), line...)}
+						log.add(req)
+						log.mu.Lock()
+						before := log.before
+						log.mu.Unlock()
+						if before != nil {
+							before(req)
+						}
 						if _, werr := up.Write(line); werr != nil {
 							return
 						}

@@ -171,7 +171,13 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 				if ctx.Err() != nil {
 					return runExitInterrupted
 				}
-				_, _ = fmt.Fprintf(stderr, "error: %v\n", lerr)
+				// not_found and ambiguous are reported as the read's are.
+				var refusal *lookupRefusal
+				if errors.As(lerr, &refusal) {
+					_, _ = fmt.Fprintf(stderr, "refused: %s%s\n", refusal.wire.Code, detailOf(refusal.wire))
+				} else {
+					_, _ = fmt.Fprintf(stderr, "error: %v\n", lerr)
+				}
 				return runExitFailed
 			}
 			selector = id
