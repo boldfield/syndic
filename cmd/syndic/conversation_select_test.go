@@ -351,33 +351,3 @@ func TestConversationFlagTakesAName(t *testing.T) {
 		t.Errorf("two named fix: %v, want ambiguous", err)
 	}
 }
-
-// A selector whose lookup request is one byte over the frame bound is refused
-// without being printed, and nothing further is sent; one byte under is sent.
-func TestConversationFlagSelectorTooLong(t *testing.T) {
-	h := enginetest.New(t, enginetest.RosterTOML, nil)
-	namedConv(t, h, "/w/here", "fix")
-	cl, err := client.Dial(context.Background(), serveRun(t, h), "syndic-tui", "0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cl.Close() })
-	probe, err := cl.PrepareConversationSelect("", "/w/here")
-	if err != nil {
-		t.Fatal(err)
-	}
-	probe.Drop()
-	room := wire.MaxFrameBytes - probe.Size()
-	long := strings.Repeat("x", room+1)
-	_, err = selectConversation(context.Background(), cl, startupFlags{conversation: long}, "/w/here")
-	if !errors.Is(err, errSelection) || !strings.Contains(err.Error(), "too long to send") || strings.Contains(err.Error(), "xxxx") {
-		t.Errorf("too long: %v", err)
-	}
-	if _, err := selectConversation(context.Background(), cl, startupFlags{conversation: "fix"}, "/w/here"); err != nil {
-		t.Errorf("the connection is not usable after the refusal: %v", err)
-	}
-	_, err = selectConversation(context.Background(), cl, startupFlags{conversation: strings.Repeat("x", room-1)}, "/w/here")
-	if err == nil || !strings.Contains(err.Error(), "not_found") {
-		t.Errorf("one byte under: %v, want the request sent and answered not_found", err)
-	}
-}

@@ -72,7 +72,7 @@ var commandHelp = []string{
 // flagHelp is one line per flag, in the order /help lists them.
 var flagHelp = []string{
 	"--new                     start with an empty conversation",
-	"--conversation <id>       open a conversation by id, prefix or name",
+	"--conversation <selector> open a conversation by id, prefix or name",
 	"--rounds [n]              revisions allowed per turn, 0 to 5",
 	"--notify                  ring the terminal on a live terminal event",
 	"--mouse                   enable mouse input for tabs and drawer",
