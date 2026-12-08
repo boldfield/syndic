@@ -66,7 +66,7 @@ func cmdRun(fs *flag.FlagSet, args []string) int {
 	fs.StringVar(&o.preset, "preset", "", "the preset to run; without it, the engine's default preset")
 	fs.StringVar(&o.quick, "quick", "", "a quick profile, by name")
 	fs.StringVar(&o.workspace, "workspace", "", "the turn's workspace; without it the turn has none")
-	fs.StringVar(&o.conversation, "conversation", "", "continue a conversation, by id or unambiguous prefix")
+	fs.StringVar(&o.conversation, "conversation", "", "continue a conversation, by id, unambiguous prefix or name")
 	fs.Var(&o.rounds, "rounds", "revisions allowed for this turn, 0 to 5; without it, the roster's limit")
 	fs.BoolVar(&o.unapproved, "unapproved", false, "print the candidate when the turn ended without approval")
 	fs.BoolVar(&o.quiet, "quiet", false, "print no progress; errors and the reason a turn gave no answer are still printed")
@@ -164,7 +164,19 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 	}
 	var reply wire.SubmitReply
 	if o.conversation != "" {
-		reply, err = cl.SubmitToConversation(ctx, o.conversation, req)
+		selector := o.conversation
+		if dir := runLookupDirectory(o.workspace, workspace); dir != "" && cl.HelloHasFeature(wire.FeatureConversationSelect) {
+			id, lerr := lookUp(ctx, cl, selector, dir)
+			if lerr != nil {
+				if ctx.Err() != nil {
+					return runExitInterrupted
+				}
+				_, _ = fmt.Fprintf(stderr, "error: %v\n", lerr)
+				return runExitFailed
+			}
+			selector = id
+		}
+		reply, err = cl.SubmitToConversation(ctx, selector, req)
 	} else {
 		reply, err = cl.Submit(ctx, req)
 	}
@@ -353,6 +365,22 @@ func runWorkspace(dir string) (string, error) {
 		return "", fmt.Errorf("workspace %s is not a directory", abs)
 	}
 	return abs, nil
+}
+
+// runLookupDirectory is the directory a conversation name is looked up in: the
+// workspace the submit carries when --workspace was given with a value, else
+// the current directory as the process reports it, which is used for the
+// lookup alone. It is "" where there is neither, because the current directory
+// has been removed: the text is then read as an id, as without the feature.
+func runLookupDirectory(flag, workspace string) string {
+	if flag != "" {
+		return workspace
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return wd
 }
 
 func detailOf(we *wire.Error) string {
