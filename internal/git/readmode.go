@@ -81,6 +81,8 @@ var readShapes = []readShape{
 		beforeCapture: true,
 	},
 	{name: "whether a ref exists", command: "rev-parse", flags: []string{"--verify", "--quiet"}, revisions: 1},
+	{name: "whether a commit is an ancestor of another", command: "merge-base", flags: []string{"--is-ancestor"}, required: []string{"--is-ancestor"}, revisions: 2},
+	{name: "the ref storage", command: "rev-parse", flags: []string{"--show-ref-format"}, required: []string{"--show-ref-format"}},
 	{name: "whether an object is present", command: "cat-file", flags: []string{"-e"}, revisions: 1},
 	{name: "expand an abbreviated id", command: "rev-parse", options: map[string]func(string) bool{"--disambiguate": abbreviationHex.MatchString}},
 	{
