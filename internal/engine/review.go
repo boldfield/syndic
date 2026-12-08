@@ -106,10 +106,13 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if exceeded, err = e.settle(tx, emit, t.id, attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
-		if err := recordCompletion(tx, emit, t.id, t.author, attemptID, res, gate, fail, e.lastInflight(t.author)); err != nil {
+		if err := e.recordCompletion(tx, emit, t.id, t.author, attemptID, res, gate); err != nil {
 			return err
 		}
 		if held, err = e.failedIn(tx, emit, t.author, attemptID, res, fail); err != nil {
+			return err
+		}
+		if err := e.announceRest(tx, emit, t.author, fail, e.lastInflight(t.author)); err != nil {
 			return err
 		}
 		if isToolStep {
@@ -341,7 +344,7 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 			e.releaseLocked(id)
 			return
 		}
-		failureReason := reasonReviewerFailed + id + ":error"
+		failureReason := reasonReviewerFailed + id + ":" + failStatus(err)
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 		e.finishLocked(t, StateIncomplete, failureReason)
 		e.releaseLocked(id)
@@ -382,7 +385,7 @@ func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
 func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string) {
 	var rd *reviewerDispatch
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if err := e.refuseCooling(tx, orig.participant); err != nil {
+		if err := e.refuseSend(tx, orig.participant); err != nil {
 			return err
 		}
 		var err error
@@ -396,7 +399,7 @@ func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 		} else {
-			failureReason := fmt.Sprintf("%s%s:error", reasonReviewerFailed, orig.participant)
+			failureReason := fmt.Sprintf("%s%s:%s", reasonReviewerFailed, orig.participant, failStatus(err))
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
@@ -436,7 +439,7 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 
 	var d reviewerDispatch
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if err := e.refuseCooling(tx, id); err != nil {
+		if err := e.refuseSend(tx, id); err != nil {
 			return err
 		}
 		turn, err := tx.GetTurn(t.id)
@@ -658,7 +661,7 @@ func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 		} else if ok {
 			e.finishBudget(t, r)
 		} else {
-			failureReason := reasonReviewerFailed + id + ":error"
+			failureReason := reasonReviewerFailed + id + ":" + failStatus(err)
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
@@ -868,13 +871,16 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		if exceeded, err = e.settle(tx, emit, t.id, d.attemptID, res.Usage, true, fail); err != nil {
 			return err
 		}
-		if err := recordCompletion(tx, emit, t.id, d.participant, d.attemptID, res, gate, fail, e.lastInflight(d.participant)); err != nil {
+		if err := e.recordCompletion(tx, emit, t.id, d.participant, d.attemptID, res, gate); err != nil {
 			return err
 		}
 		if err := tx.SetAttemptText(d.attemptID, res.Text); err != nil {
 			return err
 		}
 		if held, err = e.failedIn(tx, emit, d.participant, d.attemptID, res, fail); err != nil {
+			return err
+		}
+		if err := e.announceRest(tx, emit, d.participant, fail, e.lastInflight(d.participant)); err != nil {
 			return err
 		}
 		if isToolStep {
@@ -1157,7 +1163,7 @@ func outputOf(res transport.CompleteResult) journal.AttemptOutput {
 // recordCompletion stores usage and the gate error of an accepted result and
 // emits attempt_completed and the participant going idle, or into the state a
 // failed dispatch sets.
-func recordCompletion(tx *journal.Tx, emit hub.Emit, turnID, participant, attemptID string, res transport.CompleteResult, gate error, fail *failure, idle bool) error {
+func (e *Engine) recordCompletion(tx *journal.Tx, emit hub.Emit, turnID, participant, attemptID string, res transport.CompleteResult, gate error) error {
 	var usage *wire.ReportedUsage
 	if res.Usage != nil {
 		if err := tx.SetAttemptUsage(attemptID, res.Usage.Prompt, res.Usage.Completion); err != nil {
@@ -1174,10 +1180,21 @@ func recordCompletion(tx *journal.Tx, emit hub.Emit, turnID, participant, attemp
 	if err := emitCompleted(emit, turnID, attemptID, res, usage); err != nil {
 		return err
 	}
+	return nil
+}
+
+// announceRest emits the state a participant rests in once its last attempt
+// has ended. It follows the recording of the attempt's health, which the state
+// reads. e.mu is held.
+func (e *Engine) announceRest(tx *journal.Tx, emit hub.Emit, participant string, fail *failure, idle bool) error {
 	if !idle {
 		return nil
 	}
-	return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: fail.participantState()})
+	state, err := e.restState(tx, participant, fail)
+	if err != nil {
+		return err
+	}
+	return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: state})
 }
 
 func emitCompleted(emit hub.Emit, turnID, attemptID string, res transport.CompleteResult, usage *wire.ReportedUsage) error {

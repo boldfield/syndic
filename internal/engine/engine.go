@@ -276,40 +276,40 @@ type Engine struct {
 	// execRunning counts bash calls journaling and running their command, so
 	// that Stop waits for a running command's termination and its outcome to
 	// be journaled; cancelersOut is signalled when it drops to zero.
-	execRunning   int
-	rosterAbs     string
-	journalPath   string
-	secretsDir    string
-	roster        *config.Roster
-	adapters      map[string]transport.Adapter
-	built         manifest.Built
-	runID         string
-	runState      string // "probing" or "started"
-	manifestHash  string
-	runFirstSeq   int64
-	startedAt     time.Time
-	open          *openTurn
-	applying      string // the turn whose change set an apply is writing, or empty
-	running       map[string]bool
-	inflight      map[string]int // dispatches holding a pool slot, per participant
-	queued        map[string]bool
-	pools         map[string]*pool
-	exceeded      map[string]bool   // participants whose estimate was exceeded this run
-	holds         map[string]*hold  // unreleased capacity holds, by attempt id
-	orphanedHolds map[string]*hold  // holds whose group has no members in new roster
-	calling       map[string]bool   // attempts whose Complete call has not returned
-	cancelled     map[string]bool   // calling attempts the engine itself cancelled
-	cancelling    map[string]int    // Adapter.Cancel calls pending, per participant
-	pstate        map[string]string // cancelling or unknown last reported, per participant
-	failed        map[string]string // failure state of the last dispatch, per participant
-	deliveries    map[string]*openTurn
-	probed        map[string]bool               // participants whose usable record was written by this start's probes
-	probeFailed   map[string]probeFailureDetail // start-time probe failures, by participant id or referee label
-	stop          *stopRun
-	stopping      bool
-	stoppingCh    chan struct{}
-	gate          sync.Mutex
-	closed        bool
+	execRunning       int
+	rosterAbs         string
+	journalPath       string
+	secretsDir        string
+	roster            *config.Roster
+	adapters          map[string]transport.Adapter
+	built             manifest.Built
+	runID             string
+	runState          string // "probing" or "started"
+	manifestHash      string
+	runFirstSeq       int64
+	startedAt         time.Time
+	open              *openTurn
+	applying          string // the turn whose change set an apply is writing, or empty
+	running           map[string]bool
+	inflight          map[string]int // dispatches holding a pool slot, per participant
+	queued            map[string]bool
+	pools             map[string]*pool
+	exceeded          map[string]bool   // participants whose estimate was exceeded this run
+	holds             map[string]*hold  // unreleased capacity holds, by attempt id
+	orphanedHolds     map[string]*hold  // holds whose group has no members in new roster
+	calling           map[string]bool   // attempts whose Complete call has not returned
+	cancelled         map[string]bool   // calling attempts the engine itself cancelled
+	cancelling        map[string]int    // Adapter.Cancel calls pending, per participant
+	pstate            map[string]string // cancelling or unknown last reported, per participant
+	suspensionPending bool              // a row became suspended; flushSuspended has yet to end what it stopped
+	deliveries        map[string]*openTurn
+	probed            map[string]bool               // participants whose usable record was written by this start's probes
+	probeFailed       map[string]probeFailureDetail // start-time probe failures, by participant id or referee label
+	stop              *stopRun
+	stopping          bool
+	stoppingCh        chan struct{}
+	gate              sync.Mutex
+	closed            bool
 
 	// refereeAdapters is the adapter of each referee attempt in flight, by
 	// attempt id: a referee does not run on its caller's. A hold opened for
@@ -377,7 +377,6 @@ func New(o Options) (*Engine, error) {
 		cancelled:       make(map[string]bool),
 		cancelling:      make(map[string]int),
 		pstate:          make(map[string]string),
-		failed:          make(map[string]string),
 		deliveries:      make(map[string]*openTurn),
 		probed:          make(map[string]bool),
 		stoppingCh:      make(chan struct{}),

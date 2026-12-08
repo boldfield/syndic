@@ -85,7 +85,7 @@ func commandRefereeCause(cause string) string {
 		return journal.RefereeCauseTimeout
 	case refereeCauseGate:
 		return journal.RefereeCauseMalformed
-	case refereeCausePoolHeld:
+	case refereeCausePoolHeld, refereeCauseSuspended:
 		return journal.RefereeCauseAdapterError
 	}
 	return cause
@@ -191,6 +191,11 @@ func (e *Engine) dispatchCommandReferee(c commandCall) (refereeOutcome, error) {
 		req, attemptID, err := e.beginRefereeWith(t, c.caller, ref, run, msgs, defs, e.refereeExecMaxOutput())
 		if err != nil {
 			defer e.mu.Unlock()
+			if errors.Is(err, errMemberSuspended) {
+				out := refereeOutcome{reason: "the referee is suspended", cause: refereeCauseSuspended}
+				err := e.tx(func(tx *journal.Tx, _ hub.Emit) error { return recordCommandDecision(tx, c, out, nil) })
+				return out, err
+			}
 			if r, ok := asRefusal(err); ok {
 				e.finishBudget(t, r)
 				return refereeOutcome{}, &refereeBudgetEnded{refusal: r}
