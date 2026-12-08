@@ -149,7 +149,7 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 		if err != nil {
 			return err
 		}
-		attemptID, err := e.beginAttempt(tx, journal.AttemptParams{
+		attemptID, err := e.beginSend(tx, journal.AttemptParams{
 			TurnID:          t.id,
 			Participant:     id,
 			Phase:           phaseDelivery,

@@ -306,6 +306,11 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 			err := e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, out) })
 			return out, err
 		}
+		if errors.Is(err, errTrialBusy) {
+			out := refereeOutcome{reason: "the referee's trial is owned by another attempt", cause: refereeCausePoolHeld}
+			err := e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, out) })
+			return out, err
+		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
 			return refereeOutcome{}, &refereeBudgetEnded{refusal: r}
@@ -415,7 +420,7 @@ func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Refer
 		if err != nil {
 			return err
 		}
-		attemptID, err = e.beginAttempt(tx, journal.AttemptParams{
+		attemptID, err = e.beginSend(tx, journal.AttemptParams{
 			TurnID:                t.id,
 			Participant:           caller,
 			Phase:                 phaseReferee,

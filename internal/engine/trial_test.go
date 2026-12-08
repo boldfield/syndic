@@ -262,3 +262,83 @@ func TestHealthRowsSurviveARestart(t *testing.T) {
 		}
 	}
 }
+
+// A trial that ends in a failure of class local leaves the row in trial with
+// no owner.
+func TestATrialEndingLocalLeavesTheRowInTrial(t *testing.T) {
+	h := enginetest.New(t, noRetryRoster, authorScript(statusStep(400, "http_400", transport.FailureClassLocal)))
+	setTrial(t, h, "local", "llama2", "", 1)
+	soloTurns(t, h, 1)
+	if r := healthRow(t, h, "local", "llama2"); r.State != journal.HealthTrial || r.TrialOwner != "" || r.Streak != 1 {
+		t.Fatalf("row after a local failure = %+v", r)
+	}
+}
+
+// A trial whose attempt is cancelled leaves the row in trial with no owner.
+func TestACancelledTrialLeavesTheRowInTrial(t *testing.T) {
+	h := enginetest.New(t, noRetryRoster, authorScript(enginetest.Reply("fine")))
+	setTrial(t, h, "local", "llama2", "", 1)
+	release := h.Hold("author")
+	defer release()
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "request in flight", func() bool { return h.Engine.Inflight("author") == 1 })
+	waitFor(t, "trial owned", func() bool { return healthRow(t, h, "local", "llama2").TrialOwner != "" })
+	if err := h.Engine.Cancel(reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "owner cleared", func() bool { return healthRow(t, h, "local", "llama2").TrialOwner == "" })
+	if r := healthRow(t, h, "local", "llama2"); r.State != journal.HealthTrial || r.Streak != 1 {
+		t.Fatalf("row after a cancel = %+v", r)
+	}
+}
+
+// A dispatch needing a member row and an endpoint row, both in trial, with
+// the member row owned by another attempt, waits and takes neither.
+func TestADispatchNeedingBothTrialRowsWaitsWhenOneIsOwned(t *testing.T) {
+	roster := restartRoster([]rpart{author(), {id: "r1", endpoint: "local2", model: "llama3", pool: "p"}},
+		map[string]string{"p": "concurrency = 2\n"})
+	h := enginetest.New(t, roster, approvers("r1"))
+	setTrial(t, h, "local2", "llama3", "other-attempt", 0)
+	setTrial(t, h, "local2", "*", "", 0)
+	if _, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "author done", func() bool { return h.Engine.Inflight("author") == 0 && len(h.Adapters["author"].CancelCalls()) == 0 })
+	time.Sleep(150 * time.Millisecond)
+	if h.Engine.Inflight("r1") != 0 {
+		t.Fatal("the dispatch holds a slot while a row it needs is owned")
+	}
+	if r := healthRow(t, h, "local2", "*"); r.TrialOwner != "" {
+		t.Fatalf("the free row was taken: %+v", r)
+	}
+	if r := healthRow(t, h, "local2", "llama3"); r.TrialOwner != "other-attempt" {
+		t.Fatalf("member row = %+v", r)
+	}
+}
+
+// An endpoint row in trial admits one attempt across its pools.
+func TestAnEndpointTrialAdmitsOneAttemptAcrossPools(t *testing.T) {
+	roster := restartRoster([]rpart{author(),
+		{id: "r1", endpoint: "local2", model: "llama3", pool: "p"},
+		{id: "r2", endpoint: "local2", model: "llama2", pool: "q"}},
+		map[string]string{"p": "concurrency = 1\n", "q": "concurrency = 1\n"})
+	h := enginetest.New(t, roster, approvers("r1", "r2"))
+	setTrial(t, h, "local2", "*", "", 0)
+	release := h.Hold("r1")
+	releaseR2 := h.Hold("r2")
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "one reviewer in flight", func() bool { return h.Engine.Inflight("r1")+h.Engine.Inflight("r2") >= 1 })
+	time.Sleep(100 * time.Millisecond)
+	if n := h.Engine.Inflight("r1") + h.Engine.Inflight("r2"); n != 1 {
+		t.Fatalf("%d attempts under one endpoint trial across pools", n)
+	}
+	release()
+	releaseR2()
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+}

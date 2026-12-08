@@ -196,6 +196,11 @@ func (e *Engine) dispatchCommandReferee(c commandCall) (refereeOutcome, error) {
 				err := e.tx(func(tx *journal.Tx, _ hub.Emit) error { return recordCommandDecision(tx, c, out, nil) })
 				return out, err
 			}
+			if errors.Is(err, errTrialBusy) {
+				out := refereeOutcome{reason: "the referee's trial is owned by another attempt", cause: refereeCausePoolHeld}
+				err := e.tx(func(tx *journal.Tx, _ hub.Emit) error { return recordCommandDecision(tx, c, out, nil) })
+				return out, err
+			}
 			if r, ok := asRefusal(err); ok {
 				e.finishBudget(t, r)
 				return refereeOutcome{}, &refereeBudgetEnded{refusal: r}
