@@ -349,12 +349,16 @@ func TestWriteIndexRefusesWhatIsNotARegularEntry(t *testing.T) {
 }
 
 func TestWriteIndexKeepsAnOperatorModificationMadeInTheTickOfTheirLastIndexWrite(t *testing.T) {
-	r, repo, dir, tip := lockFixture(t, map[string]string{"a.txt": "one\n"})
-	_ = tip
+	r, repo, dir, _ := lockFixture(t, map[string]string{"a.txt": "one\n"})
+	past := time.Date(2020, 1, 2, 3, 4, 5, 6, time.UTC)
+	// The staged file carries the past mtime when it is added, so the cached stat
+	// data matches the file and only the racy-clean check can reveal a later edit.
 	writeIndexWork(t, dir, "op.txt", "aaaa\n")
+	if err := os.Chtimes(filepath.Join(dir, "op.txt"), past, past); err != nil {
+		t.Fatal(err)
+	}
 	rawGit(t, dir, "add", "--", "op.txt")
 	// The operator rewrites the file, same size, in the very tick the index was written.
-	past := time.Date(2020, 1, 2, 3, 4, 5, 6, time.UTC)
 	writeIndexWork(t, dir, "op.txt", "bbbb\n")
 	for _, p := range []string{filepath.Join(dir, "op.txt"), filepath.Join(repo.GitDir, "index")} {
 		if err := os.Chtimes(p, past, past); err != nil {
