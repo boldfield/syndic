@@ -49,6 +49,8 @@ type Engine interface {
 	ApplyAfter(turnID, continueAfter string) (wire.ApplyReply, error)
 	Discard(turnID string) (wire.DiscardReply, error)
 	Release(wire.ReleaseRequest) (wire.ReleaseReply, error)
+	Resume(wire.ResumeRequest) (wire.ResumeReply, error)
+	Suspend(wire.SuspendRequest) (wire.SuspendReply, error)
 	EnumerateFiles(req engine.FilesRequest, maxBody int) (engine.FilesPage, error)
 	Stopping() <-chan struct{}
 	RefuseIfStopping() error
@@ -795,6 +797,20 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		reply, err := c.server.engine.Release(req)
 		c.respond(frame.ID, "release", reply, err)
+	case wire.RequestResume:
+		var req wire.ResumeRequest
+		if !c.decode(frame, &req) {
+			return
+		}
+		reply, err := c.server.engine.Resume(req)
+		c.respond(frame.ID, "resume", reply, err)
+	case wire.RequestSuspend:
+		var req wire.SuspendRequest
+		if !c.decode(frame, &req, "reason") {
+			return
+		}
+		reply, err := c.server.engine.Suspend(req)
+		c.respond(frame.ID, "suspend", reply, err)
 	case wire.RequestTurn:
 		var req wire.TurnRequest
 		if !c.decode(frame, &req, "turn_id") {
