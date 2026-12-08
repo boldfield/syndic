@@ -85,7 +85,7 @@ func commandRefereeCause(cause string) string {
 		return journal.RefereeCauseTimeout
 	case refereeCauseGate:
 		return journal.RefereeCauseMalformed
-	case refereeCausePoolHeld, refereeCauseSuspended:
+	case refereeCausePoolHeld, refereeCauseSuspended, refereeCauseTrialBusy:
 		return journal.RefereeCauseAdapterError
 	}
 	return cause
@@ -193,6 +193,11 @@ func (e *Engine) dispatchCommandReferee(c commandCall) (refereeOutcome, error) {
 			defer e.mu.Unlock()
 			if errors.Is(err, errMemberSuspended) {
 				out := refereeOutcome{reason: "the referee is suspended", cause: refereeCauseSuspended}
+				err := e.tx(func(tx *journal.Tx, _ hub.Emit) error { return recordCommandDecision(tx, c, out, nil) })
+				return out, err
+			}
+			if errors.Is(err, errTrialBusy) {
+				out := refereeOutcome{reason: "the referee's trial is owned by another attempt", cause: refereeCauseTrialBusy}
 				err := e.tx(func(tx *journal.Tx, _ hub.Emit) error { return recordCommandDecision(tx, c, out, nil) })
 				return out, err
 			}

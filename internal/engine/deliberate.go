@@ -266,7 +266,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 		}); err != nil {
 			return err
 		}
-		attemptID, err = e.beginAttempt(tx, journal.AttemptParams{
+		attemptID, err = e.beginSend(tx, journal.AttemptParams{
 			TurnID:                t.id,
 			Participant:           id,
 			Phase:                 phaseProposal,
@@ -587,7 +587,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 		}); err != nil {
 			return err
 		}
-		attemptID, err = e.beginAttempt(tx, journal.AttemptParams{
+		attemptID, err = e.beginSend(tx, journal.AttemptParams{
 			TurnID:                t.id,
 			Participant:           id,
 			Phase:                 phaseCritique,

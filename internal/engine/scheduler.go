@@ -65,7 +65,7 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	name := e.poolOf(participant)
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
-	if e.occupied(name) < concurrency && !e.sendableQueued(p) && (t.delivering || !e.coolingNow(participant)) {
+	if e.occupied(name) < concurrency && !e.sendableQueued(p) && (t.delivering || !e.sendBlocked(participant)) {
 		e.launch(p, participant, start)
 		return nil
 	}
@@ -122,7 +122,7 @@ func (e *Engine) coolingNow(participant string) bool {
 // now, so that a new one must go behind it. e.mu is held.
 func (e *Engine) sendableQueued(p *pool) bool {
 	for _, q := range p.queue {
-		if q.retry || q.t.delivering || !e.coolingNow(q.participant) {
+		if q.retry || q.t.delivering || !e.sendBlocked(q.participant) {
 			return true
 		}
 	}
@@ -203,7 +203,7 @@ func (e *Engine) releaseLocked(participant string) {
 			})
 		}
 	}
-	e.flushSuspended()
+	e.settleHealth()
 	e.kick(name)
 	e.syncParticipant(participant)
 }
@@ -224,7 +224,7 @@ func (e *Engine) kick(name string) {
 				idx = -2
 				break
 			}
-			if e.open != q.t && !q.t.delivering || q.retry || q.t.delivering || !e.coolingNow(q.participant) {
+			if e.open != q.t && !q.t.delivering || q.retry || q.t.delivering || !e.sendBlocked(q.participant) {
 				idx = i
 			}
 		}
@@ -341,6 +341,7 @@ func (e *Engine) turnEnded(t *openTurn) {
 		delete(t.waking, id)
 	}
 	e.dropQueued(t)
+	e.settleTrials()
 	e.closeTurnEnd(t)
 	if end := e.mcp.EndTurn; end != nil {
 		go end(t.id)

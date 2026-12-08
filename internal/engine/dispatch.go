@@ -250,6 +250,12 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			e.mu.Unlock()
 			// It queues again for a slot at once.
 			wake, done, stop = nil, closedChan, func() bool { return false }
+		case sendTrial:
+			// Behind a trial it holds no slot; a change of trials, or the
+			// turn's end, wakes it to run its checks again from the top.
+			wake, done, stop = e.armTrialWait(t, id)
+			e.releaseLocked(participant)
+			e.mu.Unlock()
 		case sendWaiting:
 			// A cooldown holds it until it ends; the slot is given up.
 			wake, done, stop = e.armWait(t, id, until.Sub(e.clock.Now()))
@@ -272,6 +278,18 @@ var closedChan = func() chan struct{} {
 	close(c)
 	return c
 }()
+
+// armTrialWait registers the channel the turn's end closes to wake a retry
+// queued behind a trial, and the signal a change of trials closes. e.mu is
+// held.
+func (e *Engine) armTrialWait(t *openTurn, id string) (wake chan struct{}, done <-chan struct{}, stop func() bool) {
+	wake = make(chan struct{})
+	if t.waking == nil {
+		t.waking = map[string]chan struct{}{}
+	}
+	t.waking[id] = wake
+	return wake, e.trialSignal(), func() bool { return false }
+}
 
 // armWait starts the timer of a waiting attempt's wait of d and registers the
 // channel the turn's end closes to wake it. e.mu is held.

@@ -201,7 +201,7 @@ func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (tr
 		}); err != nil {
 			return err
 		}
-		attemptID, err := e.beginAttempt(tx, journal.AttemptParams{
+		attemptID, err := e.beginSend(tx, journal.AttemptParams{
 			TurnID:                t.id,
 			Participant:           t.author,
 			Phase:                 phaseAuthor,

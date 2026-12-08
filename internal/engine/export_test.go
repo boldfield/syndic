@@ -360,3 +360,12 @@ func (e *Engine) FlushSuspended() {
 	e.suspensionPending = true
 	e.flushSuspended()
 }
+
+// NotifyTrials runs the checks of what a trial blocked again, as the commit of
+// a result that changed a trial does.
+func (e *Engine) NotifyTrials() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.trialPending = true
+	e.settleHealth()
+}
