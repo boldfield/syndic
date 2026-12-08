@@ -143,9 +143,6 @@ type selectorAPI interface {
 // It is a selection error: the command exits 2, and the text is not printed.
 var errSelectorTooLong = fmt.Errorf("the selector is too long to send: %w", errSelection)
 
-// lookUp asks the engine which conversation text is, from workspace, and
-// returns its full id. not_found and ambiguous are reported as the read of a
-// prefix reports them; any other failure is a failure of the lookup.
 // lookupRefusal is a lookup's not_found or ambiguous: it is an errSelection
 // and carries the engine's refusal for a caller that reports it as such.
 type lookupRefusal struct {
@@ -156,6 +153,9 @@ type lookupRefusal struct {
 func (e *lookupRefusal) Error() string   { return e.text }
 func (e *lookupRefusal) Unwrap() []error { return []error{errSelection, e.wire} }
 
+// lookUp asks the engine which conversation text is, from workspace, and
+// returns its full id. not_found and ambiguous are reported as the read of a
+// prefix reports them; any other failure is a failure of the lookup.
 func lookUp(ctx context.Context, sel selectorAPI, text, workspace string) (string, error) {
 	prepared, err := sel.PrepareConversationSelect(text, workspace)
 	if err != nil {

@@ -1,8 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
+	"github.com/boldfield/syndic/internal/client"
+	"github.com/google/uuid"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -247,17 +252,15 @@ func submitWorkspaces(t *testing.T, log *enginetest.RequestLog, mark int) []stri
 	return got
 }
 
-// parseRun parses a command line as cmdRun does, to the options it gives.
-func parseRun(t *testing.T, args ...string) runOptions {
+// runFlags runs the command line through the command's own entry, runArgs,
+// from cmdRun's flag set, and returns the result.
+func runFlags(t *testing.T, sock string, args ...string) runResult {
 	t.Helper()
-	var o runOptions
+	var stdout, stderr bytes.Buffer
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	fs.StringVar(&o.workspace, "workspace", "", "")
-	fs.StringVar(&o.conversation, "conversation", "", "")
-	if err := fs.Parse(args); err != nil {
-		t.Fatal(err)
-	}
-	return o
+	fs.SetOutput(&stderr)
+	code := runArgs(context.Background(), fs, args, func() (string, bool) { return sock, true }, strings.NewReader(""), false, &stdout, &stderr)
+	return runResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
 // An empty --workspace, as --workspace= or --workspace "", is as the flag
@@ -273,9 +276,8 @@ func TestRunEmptyWorkspaceFlagClaimsNone(t *testing.T) {
 		{"--workspace=", "--conversation", fix},
 		{"--workspace", "", "--conversation", fix},
 	} {
-		o := parseRun(t, args...)
 		m := log.Mark()
-		r, _ := selectRun(t, sock, log, o)
+		r := runFlags(t, sock, append([]string{"--preset", "readsolo"}, append(args, "p")...)...)
 		if c := submittedTo(t, r); c != fix {
 			t.Errorf("%v went to %s", args, c)
 		}
@@ -285,7 +287,7 @@ func TestRunEmptyWorkspaceFlagClaimsNone(t *testing.T) {
 	}
 	// A flag with a value is what the submit claims.
 	m := log.Mark()
-	r, _ := selectRun(t, sock, log, parseRun(t, "--workspace", a, "--conversation", "fix"))
+	r := runFlags(t, sock, "--preset", "readsolo", "--workspace", a, "--conversation", "fix", "p")
 	submittedTo(t, r)
 	if got := submitWorkspaces(t, log, m); len(got) != 1 || got[0] != strconv.Quote(a) {
 		t.Errorf("submit workspaces %v, want %q", got, a)
@@ -316,9 +318,7 @@ func TestRunConversationSelectorAdoptsBetweenLookupAndSubmit(t *testing.T) {
 				// has adopted /b by now.
 				if q.Type == wire.RequestConversation && !adopted {
 					adopted = true
-					if err := h.Store.SetConversationWorkspace(id, b); err != nil {
-						t.Error(err)
-					}
+					adoptBySubmit(t, sock, id, b)
 				}
 			})
 			o := runOptions{conversation: "late"}
@@ -336,6 +336,49 @@ func TestRunConversationSelectorAdoptsBetweenLookupAndSubmit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// adoptBySubmit is another client's submit to the conversation id, claiming
+// dir, admitted and run to its end: the conversation adopts dir.
+func adoptBySubmit(t *testing.T, proxy, id, dir string) {
+	t.Helper()
+	direct, ok := directSockets.Load(proxy)
+	if !ok {
+		t.Error("no direct socket")
+		return
+	}
+	ctx := context.Background()
+	cl, err := client.Dial(ctx, direct.(string), "syndic-other", "0")
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer func() { _ = cl.Close() }()
+	if _, err := cl.Subscribe(ctx, math.MaxInt64); err != nil {
+		t.Error(err)
+		return
+	}
+	preset := "readsolo"
+	reply, err := cl.Submit(ctx, wire.SubmitRequest{SubmissionID: uuid.NewString(), Input: "other", Workspace: dir, Preset: &preset, ConversationID: &id})
+	if err != nil {
+		t.Errorf("the other client's submit: %v", err)
+		return
+	}
+	if err := awaitTerminal(ctx, cl, reply.TurnID, func(wire.Frame) {}); err != nil {
+		t.Error(err)
+		return
+	}
+	list, err := cl.Conversations(ctx, &dir, "", 0)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	for _, c := range list.Items {
+		if c.ID == id {
+			return
+		}
+	}
+	t.Errorf("conversation %s did not adopt %q by the other submit", id, dir)
 }
 
 // unplacedConv is a conversation with no workspace, named name.

@@ -62,6 +62,32 @@ type runOptions struct {
 }
 
 func cmdRun(fs *flag.FlagSet, args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go func() {
+		// After the first interrupt a second one ends the process at once.
+		<-ctx.Done()
+		stop()
+	}()
+	socket := func() (string, bool) {
+		u, err := user.Current()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: failed to get home directory: %v\n", err)
+			return "", false
+		}
+		paths, err := lockfile.Resolve(os.Getenv, u.HomeDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: failed to resolve socket path: %v\n", err)
+			return "", false
+		}
+		return paths.Socket, true
+	}
+	return runArgs(ctx, fs, args, socket, os.Stdin, isTerminal(os.Stdin), os.Stdout, os.Stderr)
+}
+
+// runArgs parses the command line args with fs and runs the turn on the
+// engine at the socket resolveSocket gives. It returns the exit status.
+func runArgs(ctx context.Context, fs *flag.FlagSet, args []string, resolveSocket func() (string, bool), stdin io.Reader, stdinTerminal bool, stdout, stderr io.Writer) int {
 	var o runOptions
 	fs.StringVar(&o.preset, "preset", "", "the preset to run; without it, the engine's default preset")
 	fs.StringVar(&o.quick, "quick", "", "a quick profile, by name")
@@ -76,27 +102,12 @@ func cmdRun(fs *flag.FlagSet, args []string) int {
 		return runExitUsage
 	}
 	o.args = fs.Args()
-	o.stdinTerminal = isTerminal(os.Stdin)
-
-	u, err := user.Current()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: failed to get home directory: %v\n", err)
+	o.stdinTerminal = stdinTerminal
+	socket, ok := resolveSocket()
+	if !ok {
 		return runExitFailed
 	}
-	paths, err := lockfile.Resolve(os.Getenv, u.HomeDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: failed to resolve socket path: %v\n", err)
-		return runExitFailed
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	go func() {
-		// After the first interrupt a second one ends the process at once.
-		<-ctx.Done()
-		stop()
-	}()
-	code := runCommand(ctx, paths.Socket, o, os.Stdin, os.Stdout, os.Stderr)
+	code := runCommand(ctx, socket, o, stdin, stdout, stderr)
 	if code == runExitUsage {
 		fs.Usage()
 	}
