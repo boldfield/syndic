@@ -269,7 +269,7 @@ func TestSuspendEndpointStopsEveryModelAndOnlyResumeEndsIt(t *testing.T) {
 		}
 	}
 	_, err = h.Engine.Submit(soloReq("s1"))
-	wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
+	_ = wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
 	if n := authorCalls(h); n != 0 {
 		t.Fatalf("%d sends reached a suspended endpoint", n)
 	}

@@ -50,7 +50,7 @@ func TestNoDispatchToASuspendedMember(t *testing.T) {
 		h := enginetest.New(t, enginetest.RosterTOML, authorScript(enginetest.Reply("fine")))
 		suspendRow(t, h, "local", row, "quota")
 		_, err := h.Engine.Submit(soloReq("s1"))
-		wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
+		_ = wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
 		if n := authorCalls(h); n != 0 {
 			t.Fatalf("row %q: %d calls to a suspended member", row, n)
 		}

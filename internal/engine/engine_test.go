@@ -342,7 +342,7 @@ func TestSoloFailures(t *testing.T) {
 			// author's endpoint, which refuses a submit.
 			_, err = h.Engine.Submit(soloReq("s2"))
 			if tc.name == "transport status" {
-				wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
+				_ = wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
 			} else if err != nil {
 				t.Fatalf("submit after failure: %v", err)
 			}

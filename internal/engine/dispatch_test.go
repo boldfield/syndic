@@ -209,7 +209,7 @@ func TestDispatchFailures(t *testing.T) {
 						req = soloReq("s2")
 					}
 					_, err := h.Engine.Submit(req)
-					wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
+					_ = wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
 					if got := participantState(t, h, role.participant); got != tc.state {
 						t.Fatalf("participant state = %q, want %q", got, tc.state)
 					}
@@ -252,7 +252,7 @@ func TestDispatchStateAnnounced(t *testing.T) {
 	}
 	// The 401 suspended the endpoint: the next submit is refused.
 	_, err = h.Engine.Submit(soloReq("s2"))
-	wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
+	_ = wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
 	if got := participantState(t, h, "author"); got != "unauthorized" {
 		t.Fatalf("state = %q", got)
 	}
