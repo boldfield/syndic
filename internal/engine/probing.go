@@ -330,6 +330,9 @@ type probeDispatch struct {
 	// section 4. cooled holds the steps whose cooldown is recorded.
 	genEndpoint, genMember int64
 	cooled                 map[string]bool
+	// closed: the request in flight got its response, which closed its
+	// attempt and was applied to health.
+	closed bool
 }
 
 // scope is the endpoint name and model the probe's requests are governed by.
@@ -378,57 +381,88 @@ func (d *probeDispatch) sendGenerations(tx *journal.Tx) (endpoint, member int64,
 	return whole.Generation, m.Generation, nil
 }
 
-// afterResponse is the probe's AfterResponse hook. A response that is
-// throttled or states a wait records its cooldown before the probe's next
-// request, in its own Tx, and the probe stops there: the next request would
-// be refused by the gate. It reports whether the next request may be sent.
+// afterResponse is the probe's AfterResponse hook. In one Tx it closes the
+// request's attempt, applies the response to the health rows under the
+// generations read at its send, and records the cooldown it requires, all
+// before the probe's next request (v10 section 6). It reports whether the
+// next request may be sent: false when the gate would refuse it.
 func (d *probeDispatch) afterResponse(r transport.ProbeResponse) bool {
 	d.e.mu.Lock()
 	defer d.e.mu.Unlock()
 	f := &failure{class: r.FailureClass, serverWait: r.ServerWait, httpStatus: r.Status}
-	if !f.statesCooldown() {
-		return true
+	allowed := true
+	err := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if d.current != "" && !d.closed {
+			if err := tx.CompleteProbeAttempt(d.current, string(transport.StatusComplete), transport.TransportStatusOK); err != nil {
+				return err
+			}
+		}
+		if err := d.applyHealth(tx, emit, d.healthFailure(f)); err != nil {
+			return err
+		}
+		if f.statesCooldown() && !d.cooled[r.Step] {
+			if err := d.cooldownTx(tx, emit, f); err != nil {
+				return err
+			}
+		}
+		allowed = d.refuseSend(tx) == nil
+		return nil
+	})
+	if err != nil {
+		log.Printf("engine: probe response %s: %v", r.Step, err)
+		return false
 	}
-	if err := d.recordCooldown(r.Step, f); err != nil {
-		log.Printf("engine: record probe cooldown: %v", err)
+	if d.current != "" {
+		d.closed = true
 	}
-	return false
+	if f.statesCooldown() {
+		if d.cooled == nil {
+			d.cooled = map[string]bool{}
+		}
+		d.cooled[r.Step] = true
+	}
+	return allowed
+}
+
+// healthFailure is the failure a response is applied to health as: nil for
+// one that is not a failure.
+func (d *probeDispatch) healthFailure(f *failure) *failure {
+	if f.class == transport.FailureClassNone {
+		return nil
+	}
+	return f
+}
+
+// cooldownTx records the cooldown f requires in tx. e.mu is held.
+func (d *probeDispatch) cooldownTx(tx *journal.Tx, emit hub.Emit, f *failure) error {
+	now := d.e.clock.Now().UTC()
+	notBefore, unbounded, ok := d.e.cooldownUntil(now, f, 1)
+	if !ok {
+		return nil
+	}
+	endpoint, model := d.scope()
+	return d.e.recordCooldownFor(tx, emit, endpoint, model, f, now, notBefore, unbounded)
 }
 
 // recordCooldown records the cooldown the response of step requires, once for
-// a step. e.mu is held.
+// a step, in its own Tx. e.mu is held.
 func (d *probeDispatch) recordCooldown(step string, f *failure) error {
 	if d.cooled[step] {
 		return nil
+	}
+	err := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error { return d.cooldownTx(tx, emit, f) })
+	if err != nil {
+		return err
 	}
 	if d.cooled == nil {
 		d.cooled = map[string]bool{}
 	}
 	d.cooled[step] = true
-	return d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		now := d.e.clock.Now().UTC()
-		notBefore, unbounded, ok := d.e.cooldownUntil(now, f, 1)
-		if !ok {
-			return nil
-		}
-		endpoint, model := d.scope()
-		return d.e.recordCooldownFor(tx, emit, endpoint, model, f, now, notBefore, unbounded)
-	})
+	return nil
 }
 
-// recordHealth applies the final result of the probe's last request to the
-// health rows by the table of v10 section 4, under the generation rule: the
-// result changes a row only if it was sent under the row's present generation.
-// A probe owns no trial, so a row in trial is left to the attempt that does.
-// e.mu is held.
+// recordHealth applies the settled error of the probe's last request.
 func (d *probeDispatch) recordHealth(tx *journal.Tx, emit hub.Emit, err error, transportStatus string) error {
-	if d.e.roster == nil {
-		return nil
-	}
-	endpoint, model := d.scope()
-	if _, found := d.e.findEndpoint(endpoint); !found {
-		return nil
-	}
 	var f *failure
 	if err != nil && !errors.Is(err, transport.ErrIncompleteProbe) {
 		f = &failure{transportStatus: transportStatus}
@@ -439,6 +473,22 @@ func (d *probeDispatch) recordHealth(tx *journal.Tx, emit hub.Emit, err error, t
 		if errors.Is(err, transport.ErrProbeStopped) && f.class == transport.FailureClassNone {
 			f = nil // a response that stated a wait but was not a failure
 		}
+	}
+	return d.applyHealth(tx, emit, f)
+}
+
+// applyHealth applies one request's result (f nil: a success) to the health
+// rows by the table of v10 section 4, under the generation rule: the result
+// changes a row only if it was sent under the row's present generation. A
+// probe owns no trial, so a row in trial is left to the attempt that does.
+// e.mu is held.
+func (d *probeDispatch) applyHealth(tx *journal.Tx, emit hub.Emit, f *failure) error {
+	if d.e.roster == nil {
+		return nil
+	}
+	endpoint, model := d.scope()
+	if _, found := d.e.findEndpoint(endpoint); !found {
+		return nil
 	}
 	res := transport.CompleteResult{TransportStatus: transport.TransportStatusOK}
 	endpointEffect, memberEffect := healthEffects(res, f)
@@ -477,7 +527,7 @@ func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
 		if err := d.refuseSend(tx); err != nil {
 			return err
 		}
-		if d.current != "" {
+		if d.current != "" && !d.closed {
 			if err := tx.CompleteProbeAttempt(d.current, string(transport.StatusComplete), transport.TransportStatusOK); err != nil {
 				return err
 			}
@@ -509,6 +559,7 @@ func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
 		d.slots[d.pool]++
 	}
 	d.current = next
+	d.closed = false
 	d.genEndpoint, d.genMember = genEndpoint, genMember
 	return nil
 }
@@ -534,6 +585,15 @@ func (d *probeDispatch) settle(err error) (held bool) {
 				log.Printf("engine: record probe cooldown: %v", cerr)
 			}
 		}
+	}
+	if d.closed {
+		// The response settled the attempt; a later refusal sent nothing.
+		d.current, d.closed = "", false
+		d.slots[d.pool]--
+		if d.e.suspensionPending || d.e.trialPending || d.e.throttlePending {
+			d.e.settleHealth()
+		}
+		return false
 	}
 	id := d.current
 	d.current = ""

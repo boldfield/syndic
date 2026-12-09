@@ -77,3 +77,33 @@ func TestStartupProbeNotSentToSuspendedEndpoint(t *testing.T) {
 		t.Fatalf("reviewer state %q, want unprobed", state)
 	}
 }
+
+// A middle step's response feeds health as a completion's does, and the next
+// request passes the suspension gate: a 404 on the first step suspends the
+// member and nothing more is sent.
+func TestStartupProbeIntermediateResponseSuspendsBeforeNextRequest(t *testing.T) {
+	env := newProbeEnv(t, probeRoster("flat"), goodCapability(), "")
+	env.spies["author"].Adapter = scriptedProbe("models", fake.ProbeStep{HTTPStatus: 404})
+	env.start(nil)
+
+	if got := env.spies["author"].steps; len(got) != 1 {
+		t.Fatalf("author probe sent %v, want exactly its first request", got)
+	}
+	if got := env.count(`SELECT COUNT(*) FROM member_health WHERE state = 'suspended'`); got < 1 {
+		t.Fatalf("suspended rows = %d, want the 404 applied to health", got)
+	}
+	if env.count(`SELECT COUNT(*) FROM attempts WHERE state != 'completed'`) != 0 {
+		t.Fatal("a settled request left its attempt pending")
+	}
+}
+
+// A response stating a zero wait records an expired cooldown and does not
+// stop the probe: the gate admits the next request.
+func TestStartupProbeZeroWaitDoesNotStopProbe(t *testing.T) {
+	env := newProbeEnv(t, probeRoster("flat"), goodCapability(), "")
+	env.spies["author"].Adapter = scriptedProbe("max_tokens", fake.ProbeStep{HTTPStatus: 200, ServerWait: waitOf(0)})
+	env.start(nil)
+	if got := env.spies["author"].steps; len(got) < 2 {
+		t.Fatalf("author probe sent %v, want it to continue", got)
+	}
+}

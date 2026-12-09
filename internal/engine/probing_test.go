@@ -1066,7 +1066,7 @@ func TestStatusSurfacesProbeFailureDetail(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/models") {
-					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"data":[]}`))
 					return
 				}
 				w.WriteHeader(tc.chatStatus)
@@ -1132,7 +1132,7 @@ func TestStatusProbeFailureStepIsTheFailedOne(t *testing.T) {
 			var chats int
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/models") {
-					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"data":[]}`))
 					return
 				}
 				chats++
@@ -1281,7 +1281,7 @@ func TestStatusReportsRefereeProbeSubjectAndFlags(t *testing.T) {
 	defer restore()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/models") {
-			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"data":[]}`))
 			return
 		}
 		w.WriteHeader(http.StatusUnauthorized)
@@ -1401,7 +1401,7 @@ func TestStartupProbeSendsResolvedEffortThroughTheDialectsAdapter(t *testing.T) 
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/models"):
-			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"data":[]}`))
 		case strings.HasSuffix(r.URL.Path, "/responses"):
 			var req struct {
 				Model     string `json:"model"`
