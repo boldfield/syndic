@@ -338,8 +338,12 @@ func TestSoloFailures(t *testing.T) {
 			if err != nil || turn.Epoch != 1 || turn.TerminalReason != tc.reason {
 				t.Fatalf("turn = %+v, err %v", turn, err)
 			}
-			// The engine is free again.
-			if _, err := h.Engine.Submit(soloReq("s2")); err != nil {
+			// The engine is free again, unless the failure suspended the
+			// author's endpoint, which refuses a submit.
+			_, err = h.Engine.Submit(soloReq("s2"))
+			if tc.name == "transport status" {
+				_ = wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
+			} else if err != nil {
 				t.Fatalf("submit after failure: %v", err)
 			}
 		})

@@ -258,6 +258,9 @@ type Engine struct {
 	// beforeSendHook lets tests act between a retry's slot being granted and
 	// the checks that precede its send. e.mu is not held.
 	beforeSendHook func(attemptID string)
+	// beforeRefereeBeginHook lets tests act between a referee's gate and the
+	// Tx that begins its request.
+	beforeRefereeBeginHook func()
 	// crashHook lets tests stop the engine between the terminal Tx and the
 	// Adapter.Cancel calls: when it returns true no call is made and nothing
 	// further is written. It is set before any request.

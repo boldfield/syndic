@@ -26,6 +26,12 @@ const (
 	// trial it needs owned by another attempt. A delivery never waits.
 	statusNotSentTrial = statusNotSentPrefix + "trial"
 
+	// statusNotSentSuspended and statusNotSentRateLimited are the transport
+	// statuses of a delivery to a member that is suspended or cooling at
+	// delivery time (v10 section 6). Neither is retried and neither waits.
+	statusNotSentSuspended   = statusNotSentPrefix + "suspended"
+	statusNotSentRateLimited = statusNotSentPrefix + "rate_limited"
+
 	attemptPending = "pending"
 )
 
@@ -165,16 +171,26 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 		if err != nil {
 			return err
 		}
-		// A delivery never waits: a trial another attempt owns ends it as not
-		// sent, recorded, and a free one is taken once the budget admits it.
+		// A delivery never waits: a member that is suspended or cooling, or a
+		// trial another attempt owns, ends it as not sent, recorded, and a
+		// free trial is taken once the budget admits it.
+		notSent := wire.EvAttemptBegun{
+			AttemptID:   attemptID,
+			Participant: id,
+			Phase:       phaseDelivery,
+			Epoch:       int64(turn.Epoch),
+			Deadline:    deadline.Format(time.RFC3339Nano),
+		}
+		switch gate := e.refuseSend(tx, id); {
+		case errors.Is(gate, errMemberSuspended):
+			return e.recordNotSent(tx, emit, t, id, notSent, statusNotSentSuspended)
+		case errors.Is(gate, errScopeCooling):
+			return e.recordNotSent(tx, emit, t, id, notSent, statusNotSentRateLimited)
+		case gate != nil:
+			return gate
+		}
 		if err := e.takeTrials(tx, attemptID, false); errors.Is(err, errTrialBusy) {
-			return e.recordNotSent(tx, emit, t, id, wire.EvAttemptBegun{
-				AttemptID:   attemptID,
-				Participant: id,
-				Phase:       phaseDelivery,
-				Epoch:       int64(turn.Epoch),
-				Deadline:    deadline.Format(time.RFC3339Nano),
-			}, statusNotSentTrial)
+			return e.recordNotSent(tx, emit, t, id, notSent, statusNotSentTrial)
 		} else if err != nil {
 			return err
 		}
