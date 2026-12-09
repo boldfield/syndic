@@ -248,6 +248,14 @@ func startCooldowns(tx *journal.Tx, roster *config.Roster, now time.Time) (match
 // errScopeCooling refuses the begin of an attempt whose scope is cooling.
 var errScopeCooling = errors.New("engine: the attempt's scope is cooling")
 
+// errRateLimited is a send that cannot be made because the scope's cooldown
+// is unbounded or outlasts the turn's deadline.
+var errRateLimited = errors.New("engine: the attempt's scope is cooling past the deadline")
+
+// statusRateLimited is the status of the turn's failure for a dispatch that
+// errRateLimited refused.
+const statusRateLimited = "rate_limited"
+
 // refuseCooling is the cooldown check in the Tx that begins an attempt, run
 // before anything else the Tx writes (v10 section 3, "What it stops"). It
 // returns errScopeCooling while the cooldown in force for the participant's

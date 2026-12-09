@@ -2,11 +2,13 @@ package engine
 
 import (
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -36,11 +38,13 @@ func (t *openTurn) minReviewers() int {
 // round.
 func (t *openTurn) reviewing() int { return len(t.required) - len(t.excused) }
 
-// excusedIDs are the reviewers excused in the current round, in roster order.
-func (t *openTurn) excusedIDs() []string {
+// excusedIDsWith are the reviewers excused in the current round, in roster
+// order, with participant counted among them, for the decision that follows
+// its excusal, made before the excusal is applied.
+func (t *openTurn) excusedIDsWith(participant string) []string {
 	var ids []string
 	for _, id := range t.required {
-		if _, ok := t.excused[id]; ok {
+		if _, ok := t.excused[id]; ok || id == participant {
 			ids = append(ids, id)
 		}
 	}
@@ -52,7 +56,15 @@ func (t *openTurn) excusedIDs() []string {
 // terminal reason when so. It is the check before a round is dispatched and
 // the one to run after every excusal during a round.
 func (t *openTurn) floorBroken() (reason string, broken bool) {
+	return t.floorBrokenWith("")
+}
+
+// floorBrokenWith is floorBroken with participant counted as excused.
+func (t *openTurn) floorBrokenWith(participant string) (reason string, broken bool) {
 	n, min := t.reviewing(), t.minReviewers()
+	if _, done := t.excused[participant]; participant != "" && !done {
+		n--
+	}
 	if n >= min {
 		return "", false
 	}
@@ -60,8 +72,11 @@ func (t *openTurn) floorBroken() (reason string, broken bool) {
 }
 
 // approvedReason is the terminal reason of an approving round.
-func (t *openTurn) approvedReason() string {
-	ids := t.excusedIDs()
+func (t *openTurn) approvedReason() string { return t.approvedReasonWith("") }
+
+// approvedReasonWith is approvedReason with participant counted as excused.
+func (t *openTurn) approvedReasonWith(participant string) string {
+	ids := t.excusedIDsWith(participant)
 	if len(ids) == 0 {
 		return reasonAllApproved
 	}
@@ -186,4 +201,136 @@ func ExcusalsWire(tx *journal.Tx, turnID string) ([]wire.Excusal, error) {
 		out = append(out, wire.Excusal{Participant: x.Participant, Cause: x.Cause, Round: x.Round})
 	}
 	return out, nil
+}
+
+// excusableClass reports whether a reviewer attempt that finally fails in the
+// class is excused in the round: the classes of the last row of v10 delta
+// section 5's table. local, rejected_request and bad_response never are.
+func excusableClass(c transport.FailureClass) bool {
+	switch c {
+	case transport.FailureClassUnreachable, transport.FailureClassThrottled, transport.FailureClassServerFault,
+		transport.FailureClassUncertain, transport.FailureClassQuota, transport.FailureClassRejectedConfig:
+		return true
+	}
+	return false
+}
+
+// failureExcusal is the cause for which a reviewer attempt that finally failed
+// is excused: failed:<class>:<transport_status>. ok is false for a failure
+// that is not excused: one of another class, or the engine's own deadline.
+func failureExcusal(f *failure) (cause string, ok bool) {
+	if f == nil || f.deadline {
+		return "", false
+	}
+	class := effectiveClass(f)
+	if !excusableClass(class) {
+		return "", false
+	}
+	return fmt.Sprintf("failed:%s:%s", class, f.transportStatus), true
+}
+
+// afterExcusal decides what follows the excusal of participant from the
+// round, which is not yet applied to the turn: the floor, then the approval
+// the remaining reviewers may already give, then the revision a loop starts
+// once every remaining reviewer has its result. e.mu is held.
+func (e *Engine) afterExcusal(t *openTurn, participant string) (state, reason string, revise bool) {
+	if r, broken := t.floorBrokenWith(participant); broken {
+		return StateIncomplete, r, false
+	}
+	if e.allApproved(t, participant) {
+		return StateApproved, t.approvedReasonWith(participant), false
+	}
+	if t.loopEnabled() && e.resultsComplete(t, participant) {
+		if t.roundsRemain() {
+			return "", "", true
+		}
+		return StateIncomplete, reasonRoundsExhausted, false
+	}
+	return "", "", false
+}
+
+// suspendedCause is the cause of the suspension that stops a send to the
+// participant. ok is false when none does. e.mu is held.
+func (e *Engine) suspendedCause(participant string) (cause string, ok bool) {
+	if e.roster == nil {
+		return "", false
+	}
+	pc := e.participantConfig(participant)
+	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		row, found, err := e.suspendedRow(tx, pc.Endpoint, pc.Model)
+		if found {
+			cause, ok = row.Cause, true
+		}
+		return err
+	})
+	return cause, ok
+}
+
+// coolingPastDeadline reports whether the cooldown in force for the
+// participant is unbounded or ends at or after the turn's deadline. e.mu is
+// held.
+func (e *Engine) coolingPastDeadline(t *openTurn, participant string) bool {
+	c, ok := e.scopeCooling(participant)
+	return ok && (c.Unbounded || !c.NotBefore.Before(t.turnDeadline))
+}
+
+// continuationBlock is the cause for which a reviewer's continuation after a
+// tool step cannot be sent: suspended, whatever the cause, which wins when the
+// reviewer is also cooling; or cooling past the deadline. e.mu is held.
+func (e *Engine) continuationBlock(t *openTurn, participant string) (cause string, ok bool) {
+	if c, suspended := e.suspendedCause(participant); suspended {
+		return "suspended:" + c, true
+	}
+	if e.coolingPastDeadline(t, participant) {
+		return "cooldown", true
+	}
+	return "", false
+}
+
+// excuseReviewer excuses a reviewer from the current round outside the Tx of
+// a result, then runs what follows: the floor, an approval or a revision.
+// unbegun is set when no request of the reviewer's review was sent. e.mu is
+// held.
+func (e *Engine) excuseReviewer(t *openTurn, participant, cause string, attemptID *string, unbegun bool) {
+	var term *terminal
+	var state, reason string
+	var revise bool
+	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		term, state, reason, revise = nil, "", "", false
+		if err := e.excuseIn(tx, emit, t, participant, cause, attemptID); err != nil {
+			return err
+		}
+		state, reason, revise = e.afterExcusal(t, participant)
+		if state != "" {
+			var err error
+			term, err = e.endIn(tx, emit, t, state, reason)
+			return err
+		}
+		// An excusal of the last reviewer left to dispatch completes the
+		// dispatch of the round.
+		if unbegun && t.reviewersBegun > 0 && t.reviewersBegun == t.reviewing()-1 {
+			excused, err := ExcusalsWire(tx, t.id)
+			if err != nil {
+				return err
+			}
+			return emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: StateReviewersDispatched, Excused: excused})
+		}
+		return nil
+	})
+	if err != nil {
+		failureReason := reasonReviewerFailed + participant + ":error"
+		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+		e.finishLocked(t, StateIncomplete, failureReason)
+		return
+	}
+	t.applyExcusal(participant, cause)
+	if state != "" {
+		e.commitTerminal(t, term)
+		e.launchCancels(term)
+		e.deliverTerminal(t, state, reason)
+		return
+	}
+	if revise {
+		e.startRevision(t)
+	}
 }
