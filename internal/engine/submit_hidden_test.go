@@ -1,6 +1,8 @@
 package engine_test
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -194,18 +196,22 @@ func TestSubmitAndConversationHidingInEachOrder(t *testing.T) {
 }
 
 // modelView is everything a participant receives or the journal derives from
-// it for one run, with the rows of conversation_hidden left out.
-func modelView(t *testing.T, rosterDir string, hide bool) string {
+// it for two review turns that read a file, with the rows of
+// conversation_hidden left out: the requests, the candidates, the tool calls
+// and their results, the verdicts, the review records, the history document,
+// the run's manifest and every stored hash.
+func modelView(t *testing.T, rosterDir, workspace string, hide bool) string {
 	t.Helper()
 	// Identifiers are part of the history a model sees, so both journals
 	// draw the same ones.
 	restore := journal.SetIDReaderForTest(&countingReader{})
 	defer restore()
-	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{
-		"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText)},
+	scripts := map[string][]fake.Step{
+		"author":   {toolStepWith(readCall("c1")), enginetest.Reply(authorText), toolStepWith(readCall("c2")), enginetest.Reply(authorText)},
 		"reviewer": {approveStep(), approveStep()},
-	}, enginetest.WithRand(&countingReader{}), enginetest.WithRosterDir(rosterDir))
-	first, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "q1"})
+	}
+	h := enginetest.New(t, toolRoster("1"), scripts, enginetest.WithRand(&countingReader{}), enginetest.WithRosterDir(rosterDir))
+	first, err := h.Engine.Submit(toolReq("s1", "readreview", workspace))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,11 +220,16 @@ func modelView(t *testing.T, rosterDir string, hide bool) string {
 	if hide {
 		mustHide(t, h, conv, true)
 	}
-	second, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "q2", ConversationID: &conv})
+	req := toolReq("s2", "readreview", workspace)
+	req.ConversationID = &conv
+	second, err := h.Engine.Submit(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, second.TurnID, engine.StateApproved, "all_approved")
+	// The tool calls of both turns have their results before they are read.
+	toolCalls(t, h, first.TurnID)
+	toolCalls(t, h, second.TurnID)
 
 	var out strings.Builder
 	for _, id := range []string{"author", "reviewer"} {
@@ -230,13 +241,30 @@ func modelView(t *testing.T, rosterDir string, hide bool) string {
 			fmt.Fprintf(&out, "%s request %s\n", id, b)
 		}
 	}
-	for _, table := range []string{"turns", "messages", "attempts", "candidates", "history_documents"} {
-		rows, err := h.DB.Conn().Query(`SELECT * FROM ` + table + ` ORDER BY 1`)
+	tables := []string{
+		"turns", "messages", "attempts", "candidates", "history_documents", "runs",
+		"tool_calls", "tool_results", "tool_content",
+		"verdicts", "verdict_evidence", "verdict_tool_results", "verdict_observations",
+		"review_records", "review_content",
+	}
+	for _, table := range tables {
+		probe, err := h.DB.Conn().Query(`SELECT * FROM ` + table + ` LIMIT 0`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cols, _ := rows.Columns()
+		cols, _ := probe.Columns()
+		_ = probe.Close()
+		order := make([]string, len(cols))
+		for i := range cols {
+			order[i] = fmt.Sprint(i + 1)
+		}
+		rows, err := h.DB.Conn().Query(`SELECT * FROM ` + table + ` ORDER BY ` + strings.Join(order, ","))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
 		for rows.Next() {
+			n++
 			vals := make([]any, len(cols))
 			ptrs := make([]any, len(cols))
 			for i := range vals {
@@ -260,6 +288,7 @@ func modelView(t *testing.T, rosterDir string, hide bool) string {
 			t.Fatal(err)
 		}
 		_ = rows.Close()
+		fmt.Fprintf(&out, "%s rows=%d\n", table, n)
 	}
 	return out.String()
 }
@@ -268,9 +297,12 @@ func modelView(t *testing.T, rosterDir string, hide bool) string {
 // the same bytes, candidates, history document, manifest, hashes and outcome.
 func TestHiddenStateDoesNotChangeWhatAModelReceives(t *testing.T) {
 	dir := t.TempDir() // the manifest records the roster path
-	plain, hidden := modelView(t, dir, false), modelView(t, dir, true)
-	if !strings.Contains(plain, "context_hash=") {
-		t.Fatalf("the view holds no context hash:\n%s", plain)
+	ws := workspaceDir(t)
+	plain, hidden := modelView(t, dir, ws, false), modelView(t, dir, ws, true)
+	for _, want := range []string{"context_hash=", "runs.manifest=", "runs.manifest_hash=", "hello from a", "tool_results rows=2", "verdicts rows=2", "review_records rows="} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("the view lacks %q:\n%s", want, plain)
+		}
 	}
 	if plain != hidden {
 		pl, hl := strings.Split(plain, "\n"), strings.Split(hidden, "\n")
@@ -287,13 +319,21 @@ func TestHiddenStateDoesNotChangeWhatAModelReceives(t *testing.T) {
 	}
 }
 
-// countingReader yields the same endless byte sequence on every fresh value.
-type countingReader struct{ n byte }
+// countingReader yields the same endless, non-repeating byte sequence on
+// every fresh value.
+type countingReader struct {
+	n   uint64
+	buf []byte
+}
 
 func (r *countingReader) Read(p []byte) (int, error) {
 	for i := range p {
-		r.n++
-		p[i] = r.n
+		if len(r.buf) == 0 {
+			r.n++
+			sum := sha256.Sum256(binary.BigEndian.AppendUint64(nil, r.n))
+			r.buf = sum[:]
+		}
+		p[i], r.buf = r.buf[0], r.buf[1:]
 	}
 	return len(p), nil
 }
