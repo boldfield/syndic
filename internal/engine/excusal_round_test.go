@@ -10,6 +10,7 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // failStep is a reviewer attempt that fails with the HTTP status.
@@ -301,5 +302,130 @@ func cooldownAt(t *testing.T, h *enginetest.Harness, key string, at time.Time) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func noExcusals(t *testing.T, h *enginetest.Harness, turn, name string) {
+	t.Helper()
+	if n := len(excusals(t, h, turn)); n != 0 {
+		t.Fatalf("%s: %d excusals", name, n)
+	}
+}
+
+// A truncated or refused result fails the gate; with excusal enabled it ends the
+// turn as v4 does and excuses nobody.
+func TestExcusalRoundGateFailureNotExcused(t *testing.T) {
+	for _, status := range []transport.CompletionStatus{transport.StatusTruncated, transport.StatusRefused} {
+		step := fake.Step{Kind: fake.StepKindReply, Text: "x", Status: status, TransportStatus: transport.TransportStatusOK}
+		h := enginetest.New(t, excusalRoster("1"), roundScripts([]fake.Step{step}))
+		turn := submitExcusal(t, h)
+		wantEnd(t, h, turn, engine.StateIncomplete, "reviewer_failed:r1:"+string(status))
+		noExcusals(t, h, turn, string(status))
+	}
+}
+
+// Retries that run out are a final failure: the reviewer is excused with the
+// class and status of the last attempt.
+func TestExcusalRoundRetriesExhausted(t *testing.T) {
+	h := enginetest.New(t, excusalRoster("1")+"\n[retry]\nmax = 2\n",
+		roundScripts([]fake.Step{failStep(500), failStep(500), failStep(500)}), enginetest.WithRand(constReader(0)))
+	turn := submitExcusal(t, h)
+	waitFor(t, "turn ended", func() bool {
+		h.Clock.Advance(10 * time.Second)
+		row, err := h.Store.GetTurn(turn)
+		return err == nil && row.TerminalState != ""
+	})
+	wantEnd(t, h, turn, engine.StateApproved, "approved_reduced:r1")
+	xs := excusals(t, h, turn)
+	if len(xs) != 1 || xs[0].Cause != "failed:server_fault:http_500" || xs[0].AttemptID == nil {
+		t.Fatalf("excusals = %+v", xs)
+	}
+	if n := len(h.Adapters["r1"].Calls()); n < 2 {
+		t.Fatalf("r1 calls = %d, want a retry", n)
+	}
+}
+
+// A reviewer ended while waiting, because it became suspended, is excused.
+func TestExcusalRoundWaitingSuspended(t *testing.T) {
+	h := enginetest.New(t, excusalRoster("1"), roundScripts([]fake.Step{throttledAfter(5000), approveStep()}), enginetest.WithRand(constReader(0)))
+	turn := submitExcusal(t, h)
+	awaitWaits(t, h, 1)
+	suspendRow(t, h, "local2", "llama3", "operator")
+	h.Engine.FlushSuspended()
+	wantEnd(t, h, turn, engine.StateApproved, "approved_reduced:r1")
+	xs := excusals(t, h, turn)
+	if len(xs) != 1 || xs[0].Cause != "failed:throttled:http_429" || xs[0].AttemptID == nil {
+		t.Fatalf("excusals = %+v", xs)
+	}
+}
+
+// A repair that cannot be sent because the reviewer is cooling past the
+// deadline ends the turn reviewer_failed:<participant>:rate_limited.
+func TestExcusalRoundRepairCooling(t *testing.T) {
+	h := enginetest.New(t, excusalRoster("1"), roundScripts([]fake.Step{enginetest.Reply("not a verdict")}))
+	h.Engine.SetBeforeStartHook(func(p string) {
+		if p == "r1" && len(h.Adapters["r1"].Calls()) == 1 {
+			reviewerCooldown(t, h, h.Clock.Now().UTC().Add(2*time.Hour), false)
+		}
+	})
+	turn := submitExcusal(t, h)
+	wantEnd(t, h, turn, engine.StateIncomplete, "reviewer_failed:r1:rate_limited")
+	noExcusals(t, h, turn, "repair cooling")
+}
+
+// A passed attempt deadline is not excused.
+func TestExcusalRoundDeadlineNotExcused(t *testing.T) {
+	h := enginetest.New(t, excusalRoster("1"), roundScripts([]fake.Step{throttledAfter(5000), approveStep()}), enginetest.WithRand(constReader(0)))
+	advanced := make(chan struct{})
+	h.Engine.SetBeforeSendHook(func(id string) {
+		calls := h.Adapters["r1"].Calls()
+		if len(calls) == 1 && calls[0].Request.Envelope.AttemptID == id {
+			<-advanced
+			h.Clock.Jump(301 * time.Second)
+		}
+	})
+	turn := submitExcusal(t, h)
+	awaitWaits(t, h, 1)
+	h.Clock.Advance(5 * time.Second)
+	close(advanced)
+	id := h.Adapters["r1"].Calls()[0].Request.Envelope.AttemptID
+	wantEnd(t, h, turn, engine.StateIncomplete, "deadline:attempt:"+id)
+	noExcusals(t, h, turn, "deadline")
+}
+
+// A reviewer refused its reservation is not excused.
+func TestExcusalRoundReservationRefusedNotExcused(t *testing.T) {
+	scripts := roundScripts([]fake.Step{approveStep()})
+	scripts["author"] = []fake.Step{enginetest.Reply(strings.Repeat("a", 30000))}
+	h := enginetest.New(t, excusalRoster("1"), scripts, enginetest.WithContextBound("r1", 30000))
+	turn := submitExcusal(t, h)
+	wantEnd(t, h, turn, engine.StateIncomplete, "budget:context:r1")
+	noExcusals(t, h, turn, "reservation")
+}
+
+// A third bad_response that also suspends the member ends the turn as v4 does.
+func TestExcusalRoundThirdBadResponseSuspends(t *testing.T) {
+	bad := statusStep(200, transport.TransportStatusMalformedBody, transport.FailureClassBadResponse)
+	scripts := roundScripts([]fake.Step{bad, bad, bad})
+	scripts["r2"] = []fake.Step{approveStep(), approveStep(), approveStep()}
+	scripts["author"] = []fake.Step{enginetest.Reply(authorText), enginetest.Reply(authorText), enginetest.Reply(authorText)}
+	h := enginetest.New(t, excusalRoster("1")+"\n[retry]\nmax = 0\n", scripts)
+	var turn string
+	for i := range 3 {
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s" + string(rune('1'+i)), Input: "what is the answer?"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn = reply.TurnID
+		waitEnded(t, h, turn)
+		waitFor(t, "slots given back", func() bool { return h.Engine.Inflight("r1") == 0 && h.Engine.Inflight("r2") == 0 })
+	}
+	row := waitEnded(t, h, turn)
+	if row.TerminalState != engine.StateIncomplete || !strings.HasPrefix(row.TerminalReason, "reviewer_failed:r1:") {
+		t.Fatalf("ended %q %q", row.TerminalState, row.TerminalReason)
+	}
+	noExcusals(t, h, turn, "third bad_response")
+	if m := healthRow(t, h, "local2", "llama3"); m.State != journal.HealthSuspended || m.Cause != "bad_response" {
+		t.Fatalf("row = %+v", m)
 	}
 }
