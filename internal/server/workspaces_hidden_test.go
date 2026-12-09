@@ -41,13 +41,15 @@ func TestWorkspacesIncludeHiddenMemberIsFoundFromTheBytes(t *testing.T) {
 			t.Fatalf("%s: a default item carries hidden_conversations", body)
 		}
 	}
-	for _, body := range []string{`{"include_hidden":true}`, `{"include_hidden":true}`, `{"include_hidden":true}`} {
+	for _, body := range []string{`{"include_hidden":true}`, `{"i\u006eclude_hidden":true}`, `{"\u0069nclude_hidden":true}`, `{"include_hidden":true,"limit":10}`} {
 		got := decodeWorkspaces(t, rawWorkspaces(r, "i", body))
 		wantNames(t, got.Items, "/a", "/b")
 	}
 	for _, body := range []string{
 		`{"include_hidden":true,"include_hidden":false}`,
-		`{"include_hidden":true,"include_hidden":true}`,
+		`{"include_hidden":true,"include_hidden":true}`, `{"include_hidden":false,"include_hidden":true}`,
+		`{"include_hidden":true,"i\u006eclude_hidden":true}`, `{"i\u006eclude_hidden":false,"include_hidden":true}`,
+		`{"i\u006eclude_hidden":true,"\u0069nclude_hidden":true}`,
 		`{"include_hidden":null}`, `{"include_hidden":1}`, `{"include_hidden":"true"}`,
 		`{"include_hidden":[]}`, `{"include_hidden":{}}`,
 	} {
@@ -159,7 +161,9 @@ func TestWorkspacesCursorBelongsToItsKind(t *testing.T) {
 	}
 }
 
-// v22 section 6, "The lists": between two pages of a default workspaces.
+// v22 section 6, "The lists": between two pages of a default workspaces, the
+// workspace behind the cursor and the one ahead each become an item again by
+// a submit.
 func TestWorkspacesDefaultBetweenPages(t *testing.T) {
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
@@ -168,7 +172,7 @@ func TestWorkspacesDefaultBetweenPages(t *testing.T) {
 	for _, ws := range []string{"/a", "/b", "/c", "/d", "/e"} {
 		conv[ws] = wsConversation(t, h, strp(ws))
 	}
-	hide(t, h, conv["/a"]) // behind the cursor, hidden before the walk: not returned
+	hide(t, h, conv["/a"], conv["/e"]) // /a behind the cursor, /e ahead: not items
 	first, err := c.Workspaces(ctxT(t), "", 1, false)
 	if err != nil {
 		t.Fatal(err)
@@ -177,15 +181,8 @@ func TestWorkspacesDefaultBetweenPages(t *testing.T) {
 
 	hide(t, h, conv["/b"]) // the workspace the cursor names ceases to be an item
 	hide(t, h, conv["/d"]) // one ahead ceases to be one
-	// One behind the cursor becomes an item by a submit: not returned.
-	if _, err := h.Store.ChangeConversationHidden(conv["/a"], false, nil); err != nil {
-		t.Fatal(err)
-	}
-	// One ahead becomes an item again: returned once.
-	hide(t, h, conv["/e"])
-	if _, err := h.Store.ChangeConversationHidden(conv["/e"], false, nil); err != nil {
-		t.Fatal(err)
-	}
+	withTurn(t, h, c, conv["/a"], "show-a")
+	withTurn(t, h, c, conv["/e"], "show-e")
 
 	rest, err := c.Workspaces(ctxT(t), *first.NextCursor, 10, false)
 	if err != nil {
@@ -195,31 +192,48 @@ func TestWorkspacesDefaultBetweenPages(t *testing.T) {
 }
 
 // v22 section 6, "A workspace at once", last line: a conversation created in
-// the workspace after the request is not hidden.
+// the workspace after the request, and one that adopts it after, is not
+// hidden, and the default workspaces lists the workspace with a count of one.
 func TestWorkspacesListsWorkspaceForConversationCreatedAfterHiding(t *testing.T) {
-	h := newHarness(t)
-	s := serve(t, h.Engine, h.Store, h.Hub)
-	c := s.dial()
-	hide(t, h, wsConversation(t, h, strp("/w")))
-	if _, err := h.Store.ChangeWorkspaceHidden(strp("/w"), true, nil); err != nil {
-		t.Fatal(err)
+	setup := func(t *testing.T) (*enginetest.Harness, *client.Client) {
+		h := newHarness(t)
+		s := serve(t, h.Engine, h.Store, h.Hub)
+		c := s.dial()
+		hide(t, h, wsConversation(t, h, strp("/w")))
+		if _, err := h.Store.ChangeWorkspaceHidden(strp("/w"), true, nil); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := c.Workspaces(ctxT(t), "", 0, false)
+		if err != nil || len(reply.Items) != 0 {
+			t.Fatalf("items = %v, err %v, want none", reply.Items, err)
+		}
+		return h, c
 	}
-	reply, err := c.Workspaces(ctxT(t), "", 0, false)
-	if err != nil || len(reply.Items) != 0 {
-		t.Fatalf("items = %v, err %v, want none", reply.Items, err)
+	wantOneNotHidden := func(t *testing.T, c *client.Client, conv string) {
+		t.Helper()
+		got, err := c.ConversationHidden(ctxT(t), conv)
+		if err != nil || got.Hidden {
+			t.Fatalf("conversation_hidden = %+v, %v; want not hidden", got, err)
+		}
+		reply, err := c.Workspaces(ctxT(t), "", 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantNames(t, reply.Items, "/w")
+		if reply.Items[0].Conversations != 1 {
+			t.Fatalf("conversations = %d, want 1", reply.Items[0].Conversations)
+		}
 	}
-
-	wsConversation(t, h, strp("/w"))
-	adopter := wsConversation(t, h, nil)
-	wsAdopt(t, h, adopter, "/w")
-	reply, err = c.Workspaces(ctxT(t), "", 0, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantNames(t, reply.Items, "/w")
-	if reply.Items[0].Conversations != 2 {
-		t.Fatalf("conversations = %d, want the created one and the adopter", reply.Items[0].Conversations)
-	}
+	t.Run("created in it", func(t *testing.T) {
+		h, c := setup(t)
+		wantOneNotHidden(t, c, wsConversation(t, h, strp("/w")))
+	})
+	t.Run("adopts it", func(t *testing.T) {
+		h, c := setup(t)
+		adopter := wsConversation(t, h, nil)
+		wsAdopt(t, h, adopter, "/w")
+		wantOneNotHidden(t, c, adopter)
+	})
 }
 
 // padWorkspaces creates one conversation in each of n workspaces, all short
@@ -271,4 +285,42 @@ func TestWorkspacesInclusiveMemberShortensAPageAndCanMakeFrame(t *testing.T) {
 	}
 	_, err = one.Workspaces(ctxT(t), "", 10, true)
 	wantCode(t, err, wire.ErrorCodeFrame)
+}
+
+// v22 section 6, "The lists": inclusive workspaces, at a position where the
+// first item with its cursor does not fit and a longer run does, the longer
+// run is returned.
+func TestWorkspacesInclusiveLongerRunFitsWhereShorterDoesNot(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	long := "/a" + strings.Repeat("x", 650_000)
+	wsConversation(t, h, &long)
+	hide(t, h, wsConversation(t, h, strp("/b")))
+
+	reply, err := c.Workspaces(ctxT(t), "", 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Items) != 2 || reply.NextCursor != nil || *reply.Items[0].Workspace != long {
+		t.Fatalf("page = %d items, cursor %v", len(reply.Items), reply.NextCursor)
+	}
+	for _, it := range reply.Items {
+		if it.HiddenConversations == nil {
+			t.Fatal("an inclusive item lacks hidden_conversations")
+		}
+	}
+	third := "/c" + strings.Repeat("x", 650_000)
+	wsConversation(t, h, &third)
+	reply, err = c.Workspaces(ctxT(t), "", 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Items) != 2 || reply.NextCursor == nil {
+		t.Fatalf("page = %d items, cursor %v", len(reply.Items), reply.NextCursor)
+	}
+	rest, err := c.Workspaces(ctxT(t), *reply.NextCursor, 0, true)
+	if err != nil || len(rest.Items) != 1 || *rest.Items[0].Workspace != third || rest.NextCursor != nil {
+		t.Fatalf("next page = %+v, %v", rest, err)
+	}
 }
