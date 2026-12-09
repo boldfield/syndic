@@ -39,7 +39,9 @@ func workspaceNames(a *App) []string {
 	return out
 }
 
-func TestWorkspacesSortedLikeTheCommandLine(t *testing.T) {
+// The sort itself is tested once, over one table, in internal/wire; this checks
+// that the list draws in that order.
+func TestWorkspacesListedInSortedOrder(t *testing.T) {
 	a := workspacesApp(t,
 		wire.WorkspaceItem{Workspace: nil, Conversations: 1},
 		wire.WorkspaceItem{Workspace: str("/a"), Conversations: 1, LastSubmittedAt: str("2026-12-01T10:00:00.100Z")},
@@ -92,33 +94,49 @@ func TestWorkspacesScrollAndClose(t *testing.T) {
 		items = append(items, wire.WorkspaceItem{Workspace: str("/w/" + n), Conversations: 1})
 	}
 	a := workspacesApp(t, items...)
-	if v := a.View(); !strings.Contains(v, "/w/a") || strings.Contains(v, "/w/z") {
-		t.Fatalf("first view:\n%s", v)
+	// firstRow is the workspace on the first row the view draws.
+	firstRow := func() string {
+		for _, line := range strings.Split(ansi.Strip(a.View()), "\n") {
+			if i := strings.Index(line, "/w/"); i >= 0 {
+				return line[i:]
+			}
+		}
+		return ""
 	}
+	a.View()
+	page := a.conv.workspaces.page
+	if page < 4 || page >= len(items) {
+		t.Fatalf("page %d does not suit %d items", page, len(items))
+	}
+	at := func(i int) string { return "/w/" + string(rune('a'+i)) }
+	expect := func(after string, i int) {
+		t.Helper()
+		if got := firstRow(); got != at(i) {
+			t.Fatalf("after %s the first row is %q, want %q", after, got, at(i))
+		}
+	}
+	expect("opening", 0)
 	press(a, tea.KeyMsg{Type: tea.KeyDown})
-	if a.conv.workspaces.scroll != 1 {
-		t.Fatalf("scroll after Down = %d", a.conv.workspaces.scroll)
-	}
+	expect("Down", 1)
 	press(a, tea.KeyMsg{Type: tea.KeyUp})
 	press(a, tea.KeyMsg{Type: tea.KeyUp})
-	if a.conv.workspaces.scroll != 0 {
-		t.Fatalf("scroll above the first row = %d", a.conv.workspaces.scroll)
-	}
+	expect("Up above the top", 0)
 	press(a, tea.KeyMsg{Type: tea.KeyPgDown})
-	press(a, tea.KeyMsg{Type: tea.KeyPgDown})
-	if s := a.conv.workspaces.scroll; s <= 1 {
-		t.Fatalf("PgDn scrolled to %d", s)
-	}
+	expect("PgDn", min(page, len(items)-page))
 	for range 10 {
 		press(a, tea.KeyMsg{Type: tea.KeyPgDown})
 	}
-	if v := a.View(); !strings.Contains(v, "/w/z") {
-		t.Fatalf("the last row is not reachable:\n%s", v)
+	last := len(items) - page
+	expect("PgDn to the end", last)
+	if v := a.View(); !strings.Contains(v, at(len(items)-1)) {
+		t.Fatalf("the last row is not shown:\n%s", v)
 	}
+	press(a, tea.KeyMsg{Type: tea.KeyDown})
+	expect("Down at the bottom", last)
+	press(a, tea.KeyMsg{Type: tea.KeyUp})
+	expect("Up from the bottom", last-1)
 	press(a, tea.KeyMsg{Type: tea.KeyPgUp})
-	if v := a.View(); !strings.Contains(v, "/w/") {
-		t.Fatalf("view after PgUp:\n%s", v)
-	}
+	expect("PgUp from the row above the bottom", max(last-1-page, 0))
 	for _, k := range []tea.KeyType{tea.KeyEsc, tea.KeyEnter} {
 		a := workspacesApp(t, items...)
 		press(a, tea.KeyMsg{Type: k})
@@ -172,8 +190,12 @@ func TestWorkspacesCtrlCNeedsTwoPresses(t *testing.T) {
 	if a.conv == nil {
 		t.Fatal("the first Ctrl+C closed the list")
 	}
+	// The command is the quit itself, not a batch that also cancels the turn.
 	if cmd := press(a, keyCtrlC); !isQuit(cmd) {
 		t.Fatal("the second Ctrl+C did not detach")
+	}
+	if a.state.CurrentTurn != "t-running" {
+		t.Fatalf("the second Ctrl+C touched the running turn: %q", a.state.CurrentTurn)
 	}
 	a = workspacesApp(t)
 	a.input.SetValue("draft")
@@ -239,5 +261,20 @@ func TestWorkspacesAgainstEngineWithoutTheFeature(t *testing.T) {
 	}
 	if got := nameNotice(d.app); !strings.Contains(got, "engine does not support") || d.app.conv != nil {
 		t.Fatalf("notice %q, list open %v", got, d.app.conv != nil)
+	}
+}
+
+// Through the engine, by the path Enter takes: every workspace is listed, the
+// one submitted to last first.
+func TestWorkspacesCommandListsLatestFirst(t *testing.T) {
+	r := startConvRig(t, 2)
+	submitElsewhere(t, r, "/ws/first", "one")
+	submitElsewhere(t, r, "/ws/second", "two")
+	submitElsewhere(t, r, "/ws/third", "three")
+	r.command("/workspaces", "/ws/first", "/ws/second", "/ws/third")
+	v := ansi.Strip(r.app.View())
+	i1, i2, i3 := strings.Index(v, "/ws/first"), strings.Index(v, "/ws/second"), strings.Index(v, "/ws/third")
+	if i3 >= i2 || i2 >= i1 {
+		t.Fatalf("not latest first:\n%s", v)
 	}
 }

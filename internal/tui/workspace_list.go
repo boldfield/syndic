@@ -2,8 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"sort"
-	"time"
 
 	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
@@ -65,45 +63,9 @@ func (a *App) onWorkspaces(msg workspacesMsg) (tea.Model, tea.Cmd) {
 	if msg.gen != a.gen || a.conv == nil || a.conv.workspaces == nil || a.conv.loaded || msg.epoch != a.conv.epoch {
 		return a, nil
 	}
-	sortWorkspaceItems(msg.items)
+	wire.SortWorkspaces(msg.items)
 	a.conv.loaded, a.conv.err, a.conv.workspaces.items = true, msg.err, msg.items
 	return a, nil
-}
-
-// workspaceInstant parses an item's time; ok is false when it has none.
-func workspaceInstant(item wire.WorkspaceItem) (time.Time, bool) {
-	if item.LastSubmittedAt == nil {
-		return time.Time{}, false
-	}
-	t, err := time.Parse(time.RFC3339Nano, *item.LastSubmittedAt)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return t, true
-}
-
-// sortWorkspaceItems orders by last submission as an instant, latest first;
-// entries with no time last; among equals by workspace as bytes, the null
-// entry last. The command line sorts the same way, in its own package.
-func sortWorkspaceItems(items []wire.WorkspaceItem) {
-	sort.SliceStable(items, func(i, j int) bool {
-		ti, oki := workspaceInstant(items[i])
-		tj, okj := workspaceInstant(items[j])
-		if oki != okj {
-			return oki
-		}
-		if oki && !ti.Equal(tj) {
-			return ti.After(tj)
-		}
-		wi, wj := items[i].Workspace, items[j].Workspace
-		if (wi == nil) != (wj == nil) {
-			return wj == nil
-		}
-		if wi == nil {
-			return false
-		}
-		return *wi < *wj
-	})
 }
 
 // workspaceKey handles a key while the list of workspaces is open. It is
@@ -126,7 +88,7 @@ func (a *App) workspaceKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	case "pgdown":
 		w.scroll += step
 	}
-	w.scroll = min(max(w.scroll, 0), max(len(w.items)-1, 0))
+	w.scroll = min(max(w.scroll, 0), max(len(w.items)-step, 0))
 	return a, nil, true
 }
 
@@ -172,7 +134,7 @@ func (a *App) workspaceLines(rows, width int) []string {
 	case len(w.items) == 0:
 		out = append(out, "  no workspaces")
 	default:
-		first := min(w.scroll, max(len(w.items)-body, 0))
+		first := w.scroll
 		for i := first; i < len(w.items) && i < first+body; i++ {
 			out = append(out, ansi.Truncate("  "+a.workspaceRow(w.items[i]), width, "…"))
 		}
