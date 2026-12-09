@@ -442,6 +442,20 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		case err != nil:
 			return err
 		}
+		if req.ConversationID != nil {
+			// v22 section 2, "A submit shows it again": read here, beside
+			// the adoption, so the later commit of a hiding and this
+			// admission decides. A refusal below rolls the row back.
+			hidden, err := tx.ConversationHidden(convID)
+			if err != nil {
+				return err
+			}
+			if hidden.Hidden {
+				if _, err := tx.ChangeConversationHidden(convID, false, nil); err != nil {
+					return err
+				}
+			}
+		}
 		if req.ConversationID == nil {
 			if err := emit("", wire.EventKindConversationCreated, wire.EvConversationCreated{ConversationID: convID}); err != nil {
 				return err
