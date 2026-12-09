@@ -1094,6 +1094,9 @@ type ConversationsReply struct {
 type WorkspacesRequest struct {
 	Cursor *string `json:"cursor,omitempty"`
 	Limit  *int    `json:"limit,omitempty"`
+	// IncludeHidden asks for the inclusive listing (v22 section 3). The engine
+	// reads the member from the request's own bytes, not through this field.
+	IncludeHidden bool `json:"include_hidden,omitempty"`
 }
 
 // WorkspaceItem is one workspace. Workspace is null for the conversations that
@@ -1104,6 +1107,10 @@ type WorkspaceItem struct {
 	Conversations   int     `json:"conversations"`
 	LastSubmittedAt *string `json:"last_submitted_at"`
 	Running         bool    `json:"running"`
+	// HiddenConversations is on every item of an inclusive listing: how many
+	// of the workspace's conversations are hidden. A default listing never
+	// carries it.
+	HiddenConversations *int `json:"hidden_conversations,omitempty"`
 }
 
 type WorkspacesReply struct {

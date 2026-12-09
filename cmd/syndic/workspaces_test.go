@@ -26,7 +26,7 @@ func (f *fakeWorkspacesAPI) HelloHasFeature(name string) bool {
 	return f.feature && name == wire.FeatureWorkspaces
 }
 
-func (f *fakeWorkspacesAPI) Workspaces(_ context.Context, _ string, _ int) (wire.WorkspacesReply, error) {
+func (f *fakeWorkspacesAPI) Workspaces(_ context.Context, _ string, _ int, _ bool) (wire.WorkspacesReply, error) {
 	f.calls++
 	return f.pages[f.calls-1], nil
 }

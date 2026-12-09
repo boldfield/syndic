@@ -448,14 +448,15 @@ func (c *Client) Conversations(ctx context.Context, workspace *string, cursor st
 	return reply, nil
 }
 
-// Workspaces asks for a page of the workspaces that have a conversation.
-func (c *Client) Workspaces(ctx context.Context, cursor string, limit int) (wire.WorkspacesReply, error) {
+// Workspaces asks for a page of the workspaces that have a conversation;
+// includeHidden asks for the inclusive listing, whose cursors are its own.
+func (c *Client) Workspaces(ctx context.Context, cursor string, limit int, includeHidden bool) (wire.WorkspacesReply, error) {
 	var reply wire.WorkspacesReply
 	var cursorPtr *string
 	if cursor != "" {
 		cursorPtr = &cursor
 	}
-	body, err := c.doRequest(ctx, wire.RequestWorkspaces, wire.WorkspacesRequest{Cursor: cursorPtr, Limit: &limit})
+	body, err := c.doRequest(ctx, wire.RequestWorkspaces, wire.WorkspacesRequest{Cursor: cursorPtr, Limit: &limit, IncludeHidden: includeHidden})
 	if err != nil {
 		return reply, err
 	}

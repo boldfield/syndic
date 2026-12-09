@@ -892,15 +892,24 @@ func (c *connection) handleRequest(frame wire.Frame) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 			return
 		}
-		var req wire.WorkspacesRequest
+		// include_hidden is read from the body's own bytes (v22 section 2).
+		var req struct {
+			Cursor *string `json:"cursor"`
+			Limit  *int    `json:"limit"`
+		}
 		if !c.decode(frame, &req) {
+			return
+		}
+		includeHidden, ok := includeHiddenMember(frame.Body)
+		if !ok {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 			return
 		}
 		cursor := ""
 		if req.Cursor != nil {
 			cursor = *req.Cursor
 		}
-		reply, err := listWorkspaces(c.server.store, frame.ID, cursor, wire.ConversationListLimit(req.Limit))
+		reply, err := listWorkspaces(c.server.store, frame.ID, cursor, wire.ConversationListLimit(req.Limit), includeHidden)
 		c.respond(frame.ID, "workspaces", reply, err)
 	case wire.RequestConversation:
 		var req wire.ConversationRequest
