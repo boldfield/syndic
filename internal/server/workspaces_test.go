@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +218,7 @@ func TestWorkspacesLastSubmittedIsLatestByTime(t *testing.T) {
 		"/z":                           "2026-03-01T11:00:00.25Z",
 		"/whole-and-fraction":          "2026-03-01T12:00:00.5Z",
 		"/zeros-before":                "2026-03-01T13:00:00.2Z",
+		"/zeros":                       "2026-03-01T13:00:00.250000Z",
 		"/zeros-after":                 "2026-03-01T13:00:00.3Z",
 		"/offset":                      "2026-03-01T14:00:00Z",
 		"/no-turn":                     "<null>",
@@ -257,7 +260,9 @@ func TestWorkspacesAdoption(t *testing.T) {
 
 	first := wsConversation(t, h, nil)
 	second := wsConversation(t, h, nil)
-	wsConversation(t, h, strp("/existing"))
+	existing := t.TempDir()
+	wsConversation(t, h, strp(existing))
+	fresh := t.TempDir()
 
 	list := func() []wire.WorkspaceItem {
 		t.Helper()
@@ -267,24 +272,65 @@ func TestWorkspacesAdoption(t *testing.T) {
 		}
 		return reply.Items
 	}
+	submit := func(id, conv, dir string) {
+		t.Helper()
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: id, Input: "hi", Workspace: dir, ConversationID: &conv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitTerminal(t, h, reply.TurnID)
+	}
+	count := func(items []wire.WorkspaceItem, dir string) int {
+		t.Helper()
+		return byName(t, items, dir).Conversations
+	}
 	items := list()
-	wantNames(t, items, "<null>", "/existing")
-	if items[0].Conversations != 2 {
-		t.Fatalf("null entry counts %d", items[0].Conversations)
+	if len(items) != 2 || items[0].Workspace != nil || items[0].Conversations != 2 {
+		t.Fatalf("before adoption: %+v", items)
 	}
 
-	wsAdopt(t, h, first, "/new")
+	submit("adopt-1", first, fresh)
 	items = list()
-	wantNames(t, items, "<null>", "/existing", "/new")
-	if items[0].Conversations != 1 || items[2].Conversations != 1 {
-		t.Fatalf("after one adoption: %+v", items)
+	if len(items) != 3 || items[0].Workspace != nil || items[0].Conversations != 1 {
+		t.Fatalf("after one adoption the null entry should count 1: %+v", items)
+	}
+	if got := count(items, fresh); got != 1 {
+		t.Fatalf("%s counts %d, want 1", fresh, got)
 	}
 
-	wsAdopt(t, h, second, "/existing")
+	submit("adopt-2", second, existing)
 	items = list()
-	wantNames(t, items, "/existing", "/new")
-	if items[0].Conversations != 2 {
-		t.Fatalf("/existing counts %d, want 2", items[0].Conversations)
+	if len(items) != 2 || items[0].Workspace == nil {
+		t.Fatalf("the null entry should be gone: %+v", items)
+	}
+	if got := count(items, existing); got != 2 {
+		t.Fatalf("%s counts %d, want 2", existing, got)
+	}
+}
+
+func TestWorkspaceWhoseDirectoryIsRemovedIsStillListed(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	dir := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "gone-1", Input: "hi", Workspace: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, h, reply.TurnID)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Workspaces(ctxT(t), "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNames(t, got.Items, dir)
+	if got.Items[0].Conversations != 1 {
+		t.Errorf("%s counts %d, want 1", dir, got.Items[0].Conversations)
 	}
 }
 

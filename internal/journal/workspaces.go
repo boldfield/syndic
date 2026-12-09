@@ -16,6 +16,9 @@ type WorkspaceRow struct {
 	// LastSubmittedAt is the latest instant, by time, at which any turn of any
 	// of the conversations was submitted; nil when none has a turn.
 	LastSubmittedAt *time.Time
+	// LastSubmittedDigits is how many digits of a fraction of a second the
+	// journal recorded for LastSubmittedAt.
+	LastSubmittedDigits int
 	// Running is whether one or more turns are open in any of them.
 	Running bool
 	// Cursor resumes the listing after this entry.
@@ -186,10 +189,28 @@ func (tx *Tx) ListWorkspacesPage(cursor string, limit int) (WorkspacePage, error
 		}
 		if row.LastSubmittedAt == nil || at.After(*row.LastSubmittedAt) {
 			row.LastSubmittedAt = &at
+			row.LastSubmittedDigits = recordedFractionDigits(submitted.String)
 		}
 	}
 	if err := trows.Err(); err != nil {
 		return WorkspacePage{}, fmt.Errorf("scan workspace turns: %w", err)
 	}
 	return page, nil
+}
+
+// recordedFractionDigits counts the digits of the fraction of a second in a
+// recorded RFC 3339 time, zero when it has none.
+func recordedFractionDigits(recorded string) int {
+	dot := strings.IndexByte(recorded, '.')
+	if dot < 0 {
+		return 0
+	}
+	n := 0
+	for _, c := range recorded[dot+1:] {
+		if c < '0' || c > '9' {
+			break
+		}
+		n++
+	}
+	return n
 }

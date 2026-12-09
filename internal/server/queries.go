@@ -699,7 +699,11 @@ func selectConversation(store *journal.Store, id, selector, workspace string) (*
 func workspaceItem(r journal.WorkspaceRow) wire.WorkspaceItem {
 	item := wire.WorkspaceItem{Workspace: r.Workspace, Conversations: r.Conversations, Running: r.Running}
 	if r.LastSubmittedAt != nil {
-		at := r.LastSubmittedAt.UTC().Format(time.RFC3339Nano)
+		layout := "2006-01-02T15:04:05"
+		if r.LastSubmittedDigits > 0 {
+			layout += "." + strings.Repeat("0", r.LastSubmittedDigits)
+		}
+		at := r.LastSubmittedAt.UTC().Format(layout + "Z07:00")
 		item.LastSubmittedAt = &at
 	}
 	return item
