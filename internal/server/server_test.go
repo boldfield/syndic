@@ -1832,3 +1832,34 @@ func TestTurnRecordWithoutAccountOmitsAuthorTools(t *testing.T) {
 		t.Fatalf("reply %s %s", f.Type, f.Body)
 	}
 }
+
+func TestSuspendAndResumeOverTheSocket(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	r := s.raw()
+	r.hello()
+
+	r.send("a", wire.RequestSuspend, wire.SuspendRequest{Endpoint: ptrString("local"), Reason: "maintenance"})
+	var sus wire.SuspendReply
+	f := r.read()
+	if f.Type != "reply" || f.ID != "a" {
+		t.Fatalf("suspend frame = %+v", f)
+	}
+	if err := json.Unmarshal(f.Body, &sus); err != nil || len(sus.Rows) != 1 || sus.Rows[0].State != "suspended" {
+		t.Fatalf("suspend reply = %s, %v", f.Body, err)
+	}
+
+	r.send("b", wire.RequestResume, wire.ResumeRequest{Endpoint: ptrString("local")})
+	var res wire.ResumeReply
+	f = r.read()
+	if err := json.Unmarshal(f.Body, &res); f.Type != "reply" || err != nil || len(res.Rows) != 1 || res.Rows[0].State != "trial" {
+		t.Fatalf("resume reply = %s, %v", f.Body, err)
+	}
+
+	r.send("c", wire.RequestResume, wire.ResumeRequest{Endpoint: ptrString("nope")})
+	r.wantError(wire.ErrorCodeNoSuchEndpoint)
+	r.send("d", wire.RequestSuspend, struct{}{})
+	r.wantError(wire.ErrorCodeBadRequest)
+}
+
+func ptrString(s string) *string { return &s }

@@ -30,6 +30,7 @@ var payloads = map[string]func() any{
 	wire.EventKindAttemptUnknown:         func() any { return new(wire.EvAttemptUnknown) },
 	wire.EventKindAttemptWait:            func() any { return new(wire.EvAttemptWait) },
 	wire.EventKindCooldown:               func() any { return new(wire.EvCooldown) },
+	wire.EventKindCooldownCleared:        func() any { return new(wire.EvCooldownCleared) },
 	wire.EventKindMemberHealth:           func() any { return new(wire.EvMemberHealth) },
 	wire.EventKindHealthCheck:            func() any { return new(wire.EvHealthCheck) },
 	wire.EventKindMessageAppended:        func() any { return new(wire.EvMessageAppended) },

@@ -356,6 +356,7 @@ func TestEventKindsConstant(t *testing.T) {
 		"attempt_unknown",
 		"attempt_wait",
 		"cooldown",
+		"cooldown_cleared",
 		"member_health",
 		"health_check",
 		"message_appended",
