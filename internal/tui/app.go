@@ -344,7 +344,7 @@ func (a *App) fetchAnswerContent() tea.Cmd {
 
 // transcriptIn gathers what the transcript tab needs.
 func (a *App) transcriptIn() transcriptInput {
-	return transcriptInput{items: a.tItems, content: a.content, quarantined: a.quarantined, blockDetail: a.blockDetail, reloading: a.tLoading || a.tReload}
+	return transcriptInput{items: a.tItems, content: a.content, quarantined: a.quarantined, blockDetail: a.blockDetail, reloading: a.tLoading || a.tReload, now: a.now()}
 }
 
 // fetchTranscriptContent starts the fetches the transcript tab is waiting on.

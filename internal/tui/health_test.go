@@ -98,17 +98,26 @@ func TestParticipantsHealthTextIsSafe(t *testing.T) {
 }
 
 func TestAttemptWaitShowsRetryOnTheAttempt(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	s := NewState()
 	s.Attempts["a1"] = AttemptInfo{ID: "a1", Participant: "rev", Phase: "review", Status: "in_progress"}
-	body, _ := json.Marshal(wire.EvAttemptWait{AttemptID: "a1", N: 2, Max: 3, DelayMs: 1500, Class: "throttled", TransportStatus: "429"})
-	s = apply(s, wire.Frame{Type: "event", Kind: wire.EventKindAttemptWait, Seq: 1, Body: body})
-	parts := headerParts(s, transcriptInput{}, wire.TranscriptItem{Ref: "attempt:a1"})
-	if !strings.Contains(strings.Join(parts, "|"), "retry 2/3 in 2s") {
-		t.Fatalf("header parts = %q", parts)
+	body, _ := json.Marshal(wire.EvAttemptWait{AttemptID: "a1", N: 2, DelayMs: 1500, Class: "throttled", TransportStatus: "429"})
+	s = apply(s, wire.Frame{Type: "event", Kind: wire.EventKindAttemptWait, Seq: 1, At: at.Format(time.RFC3339Nano), Body: body})
+	hdr := func(now time.Time) string {
+		return strings.Join(headerParts(s, transcriptInput{now: now}, wire.TranscriptItem{Ref: "attempt:a1"}), "|")
+	}
+	if !strings.Contains(hdr(at), "retry 2 in 2s") {
+		t.Fatalf("header = %q", hdr(at))
+	}
+	if !strings.Contains(hdr(at.Add(1*time.Second)), "retry 2 in 1s") {
+		t.Fatalf("no count down: %q", hdr(at.Add(time.Second)))
+	}
+	if strings.Contains(hdr(at.Add(2*time.Second)), "retry") {
+		t.Fatalf("a finished wait still shows: %q", hdr(at.Add(2*time.Second)))
 	}
 	done, _ := json.Marshal(wire.EvAttemptCompleted{AttemptID: "a1", Status: "completed", TransportStatus: "ok"})
 	s = apply(s, wire.Frame{Type: "event", Kind: wire.EventKindAttemptCompleted, Seq: 2, Body: done})
-	if strings.Contains(strings.Join(headerParts(s, transcriptInput{}, wire.TranscriptItem{Ref: "attempt:a1"}), "|"), "retry") {
+	if strings.Contains(strings.Join(headerParts(s, transcriptInput{now: at}, wire.TranscriptItem{Ref: "attempt:a1"}), "|"), "retry") {
 		t.Fatal("a finished attempt still shows a retry")
 	}
 }

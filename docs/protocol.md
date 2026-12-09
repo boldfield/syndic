@@ -57,8 +57,8 @@ Each event's members are listed; `?` marks an optional member, absent when it
 has no value. Times are RFC 3339 strings.
 
 - `attempt_wait{attempt_id, n, class, transport_status, delay_ms,
-  server_wait_ms?, max}`: the attempt waits `delay_ms` for retry `n`, counted from
-  1, of at most `max` retries (`[retry] max`). `server_wait_ms` is the wait the server stated. It is emitted again, with
+  server_wait_ms?}`: the attempt waits `delay_ms` for retry `n`, counted from
+  1. `server_wait_ms` is the wait the server stated. It is emitted again, with
   the new time, when a cooldown is extended during the wait.
 - `member_health{endpoint_name, model, state, cause?, since?, streak,
   next_check?, generation}`: a health row changed. An endpoint row has model

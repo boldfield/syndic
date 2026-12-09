@@ -149,10 +149,10 @@ type AttemptInfo struct {
 	ScrubCount          int
 	VerdictClass        string // validation status of the verdict recorded for it
 	VerdictParsed       bool
-	// Retry is the retry the attempt waits for, from attempt_wait: n of
-	// max, in RetryIn; zero n when it waits for none.
-	RetryN, RetryMax int
-	RetryIn          time.Duration
+	// RetryN is the retry the attempt waits for, from attempt_wait, and
+	// RetryUntil when the wait ends; zero n when it waits for none.
+	RetryN     int
+	RetryUntil time.Time
 }
 
 // VerdictInfo is one recorded verdict: its classification and whether its
@@ -487,7 +487,7 @@ func apply(s State, f wire.Frame) State {
 			if ai, ok := attempts[body.AttemptID]; ok {
 				ai.Status = body.Status
 				ai.TransportStatus = body.TransportStatus
-				ai.RetryN, ai.RetryMax, ai.RetryIn = 0, 0, 0
+				ai.RetryN, ai.RetryUntil = 0, time.Time{}
 				ai.ScrubCount = body.ScrubCount
 				if body.Usage != nil {
 					ai.ReportedPrompt = body.Usage.PromptTokens
@@ -503,8 +503,12 @@ func apply(s State, f wire.Frame) State {
 		if json.Unmarshal(f.Body, &body) == nil {
 			attempts := copyMap(s.Attempts)
 			if ai, ok := attempts[body.AttemptID]; ok {
-				ai.RetryN, ai.RetryMax = body.N, body.Max
-				ai.RetryIn = time.Duration(body.DelayMs) * time.Millisecond
+				// The wait ends delay_ms after the event; with no usable
+				// time on the frame there is nothing to count down.
+				if at, err := time.Parse(time.RFC3339Nano, f.At); err == nil {
+					ai.RetryN = body.N
+					ai.RetryUntil = at.Add(time.Duration(body.DelayMs) * time.Millisecond)
+				}
 				attempts[body.AttemptID] = ai
 			}
 			s.Attempts = attempts

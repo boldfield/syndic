@@ -136,7 +136,6 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 		f = &g
 	}
 	exceeded := false
-	maxRetries, _, _, _, _ := e.retryBounds()
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		exceeded = false
 		if err := recordSendResult(tx, id, f); err != nil {
@@ -162,7 +161,6 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 			TransportStatus: f.transportStatus,
 			DelayMs:         p.delay.Milliseconds(),
 			ServerWaitMs:    p.serverWait,
-			Max:             maxRetries,
 		})
 	})
 	if err != nil {
@@ -370,14 +368,12 @@ func (e *Engine) checkCooldown(c *presend, tx *journal.Tx, emit hub.Emit) (bool,
 	if err := tx.MarkAttemptWaiting(id, cd.NotBefore); err != nil {
 		return false, err
 	}
-	maxRetries, _, _, _, _ := e.retryBounds()
 	ev := wire.EvAttemptWait{
 		AttemptID:       id,
 		N:               c.n,
 		Class:           string(c.f.class),
 		TransportStatus: c.f.transportStatus,
 		DelayMs:         max(cd.NotBefore.Sub(e.clock.Now()).Milliseconds(), 0),
-		Max:             maxRetries,
 	}
 	if c.f.serverWait.Kind == transport.ServerWaitDuration {
 		ev.ServerWaitMs = &c.f.serverWait.Millis

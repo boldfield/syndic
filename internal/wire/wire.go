@@ -1348,9 +1348,6 @@ type EvAttemptWait struct {
 	TransportStatus string `json:"transport_status"`
 	DelayMs         int64  `json:"delay_ms"`
 	ServerWaitMs    *int64 `json:"server_wait_ms,omitempty"`
-	// Max is the retries one attempt is allowed ([retry] max); a client shows
-	// "retry n/max".
-	Max int `json:"max"`
 }
 
 type EvMessageAppended struct {
