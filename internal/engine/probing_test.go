@@ -1056,10 +1056,12 @@ func TestStatusSurfacesProbeFailureDetail(t *testing.T) {
 		name       string
 		chatStatus int
 		wantStatus string
+		// A 401 suspends the endpoint, so the next probe on it is not sent.
+		reviewerBlocked bool
 	}{
-		{"unauthorized", 401, "HTTP 401"},
-		{"forbidden", 403, "HTTP 403"},
-		{"model missing", 404, "HTTP 404"},
+		{"unauthorized", 401, "HTTP 401", true},
+		{"forbidden", 403, "HTTP 403", false},
+		{"model missing", 404, "HTTP 404", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1098,6 +1100,12 @@ func TestStatusSurfacesProbeFailureDetail(t *testing.T) {
 				t.Errorf("RetryCommand = %v, want %q", author.RetryCommand, want)
 			}
 			reviewer := statusParticipant(t, eng, "reviewer")
+			if tc.reviewerBlocked {
+				if reviewer.ProbeAtStart || reviewer.State != engine.ParticipantUnprobed {
+					t.Errorf("reviewer = %+v, want unprobed: its endpoint is suspended", reviewer)
+				}
+				return
+			}
 			if !reviewer.ProbeAtStart || reviewer.RetryCommand != nil || reviewer.FailingStep != nil {
 				t.Errorf("reviewer = %+v, want probed at start without retry detail", reviewer)
 			}

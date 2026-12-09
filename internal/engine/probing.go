@@ -324,6 +324,144 @@ type probeDispatch struct {
 	limit   int
 	slots   map[string]int
 	current string // attempt id of the request in flight, "" when none
+
+	// genEndpoint and genMember are the generations of the endpoint row and
+	// the member row at the latest send, for the generation rule of v10
+	// section 4. cooled holds the steps whose cooldown is recorded.
+	genEndpoint, genMember int64
+	cooled                 map[string]bool
+}
+
+// scope is the endpoint name and model the probe's requests are governed by.
+func (d *probeDispatch) scope() (endpoint, model string) {
+	return d.t.endpoint.Name, d.t.model
+}
+
+// refuseSend is the gate before every probe request, read in the Tx that
+// precedes the send (v10 section 3, "What it stops"; section 4, "Effect"): the
+// member is not suspended and its scope is not cooling. A request that may not
+// be sent is not sent: the adapter reports the error as ErrNotSent. e.mu is
+// held.
+func (d *probeDispatch) refuseSend(tx *journal.Tx) error {
+	endpoint, model := d.scope()
+	if _, suspended, err := d.e.suspendedRow(tx, endpoint, model); err != nil {
+		return err
+	} else if suspended {
+		return errMemberSuspended
+	}
+	if _, cooling, err := d.e.coolingUntil(tx, endpoint, model); err != nil {
+		return err
+	} else if cooling {
+		return errScopeCooling
+	}
+	return nil
+}
+
+// sendGenerations reads the generations of the rows the next request is
+// governed by, creating either row when it does not exist. e.mu is held.
+func (d *probeDispatch) sendGenerations(tx *journal.Tx) (endpoint, member int64, err error) {
+	if d.e.roster == nil {
+		return 0, 0, nil
+	}
+	name, model := d.scope()
+	if _, found := d.e.findEndpoint(name); !found {
+		return 0, 0, nil
+	}
+	whole, err := tx.GetHealthRow(name, "")
+	if err != nil {
+		return 0, 0, err
+	}
+	m, err := tx.GetHealthRow(name, model)
+	if err != nil {
+		return 0, 0, err
+	}
+	return whole.Generation, m.Generation, nil
+}
+
+// afterResponse is the probe's AfterResponse hook. A response that is
+// throttled or states a wait records its cooldown before the probe's next
+// request, in its own Tx, and the probe stops there: the next request would
+// be refused by the gate. It reports whether the next request may be sent.
+func (d *probeDispatch) afterResponse(r transport.ProbeResponse) bool {
+	d.e.mu.Lock()
+	defer d.e.mu.Unlock()
+	f := &failure{class: r.FailureClass, serverWait: r.ServerWait, httpStatus: r.Status}
+	if !f.statesCooldown() {
+		return true
+	}
+	if err := d.recordCooldown(r.Step, f); err != nil {
+		log.Printf("engine: record probe cooldown: %v", err)
+	}
+	return false
+}
+
+// recordCooldown records the cooldown the response of step requires, once for
+// a step. e.mu is held.
+func (d *probeDispatch) recordCooldown(step string, f *failure) error {
+	if d.cooled[step] {
+		return nil
+	}
+	if d.cooled == nil {
+		d.cooled = map[string]bool{}
+	}
+	d.cooled[step] = true
+	return d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		now := d.e.clock.Now().UTC()
+		notBefore, unbounded, ok := d.e.cooldownUntil(now, f, 1)
+		if !ok {
+			return nil
+		}
+		endpoint, model := d.scope()
+		return d.e.recordCooldownFor(tx, emit, endpoint, model, f, now, notBefore, unbounded)
+	})
+}
+
+// recordHealth applies the final result of the probe's last request to the
+// health rows by the table of v10 section 4, under the generation rule: the
+// result changes a row only if it was sent under the row's present generation.
+// A probe owns no trial, so a row in trial is left to the attempt that does.
+// e.mu is held.
+func (d *probeDispatch) recordHealth(tx *journal.Tx, emit hub.Emit, err error, transportStatus string) error {
+	if d.e.roster == nil {
+		return nil
+	}
+	endpoint, model := d.scope()
+	if _, found := d.e.findEndpoint(endpoint); !found {
+		return nil
+	}
+	var f *failure
+	if err != nil && !errors.Is(err, transport.ErrIncompleteProbe) {
+		f = &failure{transportStatus: transportStatus}
+		var pe *transport.ProbeStepError
+		if errors.As(err, &pe) {
+			f.class, f.httpStatus = pe.FailureClass, pe.Status
+		}
+		if errors.Is(err, transport.ErrProbeStopped) && f.class == transport.FailureClassNone {
+			f = nil // a response that stated a wait but was not a failure
+		}
+	}
+	res := transport.CompleteResult{TransportStatus: transport.TransportStatusOK}
+	endpointEffect, memberEffect := healthEffects(res, f)
+	last := journal.LastResult{TransportStatus: transport.TransportStatusOK, At: d.e.clock.Now().UTC()}
+	if f != nil {
+		last.Class, last.TransportStatus = string(effectiveClass(f)), f.transportStatus
+	}
+	for _, t := range []struct {
+		model  string
+		gen    int64
+		effect healthEffect
+	}{
+		{"", d.genEndpoint, endpointEffect},
+		{model, d.genMember, memberEffect},
+	} {
+		if t.effect.kind == effectNone {
+			continue
+		}
+		if err := d.e.applyHealth(tx, emit, "", endpoint, t.model, t.gen, t.effect, last); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // beforeSend is the probe's BeforeSend hook. It settles the previous request
@@ -331,8 +469,14 @@ type probeDispatch struct {
 // Tx, writes the next request's attempt row and takes a slot in the pool. A
 // failure sends nothing: the adapter reports it as ErrNotSent.
 func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
+	d.e.mu.Lock()
+	defer d.e.mu.Unlock()
 	var next string
+	var genEndpoint, genMember int64
 	err := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if err := d.refuseSend(tx); err != nil {
+			return err
+		}
 		if d.current != "" {
 			if err := tx.CompleteProbeAttempt(d.current, string(transport.StatusComplete), transport.TransportStatusOK); err != nil {
 				return err
@@ -351,6 +495,10 @@ func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
 			Step:        req.Step,
 		})
 		next = id
+		if err != nil {
+			return err
+		}
+		genEndpoint, genMember, err = d.sendGenerations(tx)
 		return err
 	})
 	if err != nil {
@@ -361,6 +509,7 @@ func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
 		d.slots[d.pool]++
 	}
 	d.current = next
+	d.genEndpoint, d.genMember = genEndpoint, genMember
 	return nil
 }
 
@@ -371,14 +520,26 @@ func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
 // slot taken, so a restart never resends. Classified failures keep their
 // transport status for reporting. It reports whether a hold was opened.
 func (d *probeDispatch) settle(err error) (held bool) {
+	d.e.mu.Lock()
+	defer d.e.mu.Unlock()
 	if d.current == "" {
 		return false
+	}
+	// The last response's cooldown is recorded even where the adapter did
+	// not tell AfterResponse of it.
+	var pe *transport.ProbeStepError
+	if errors.As(err, &pe) {
+		if f := (&failure{class: pe.FailureClass, serverWait: pe.ServerWait, httpStatus: pe.Status}); f.statesCooldown() {
+			if cerr := d.recordCooldown(pe.Step, f); cerr != nil {
+				log.Printf("engine: record probe cooldown: %v", cerr)
+			}
+		}
 	}
 	id := d.current
 	d.current = ""
 	status, transportStatus, hold := string(transport.StatusComplete), transport.TransportStatusOK, false
 	switch {
-	case err == nil, errors.Is(err, transport.ErrIncompleteProbe):
+	case err == nil, errors.Is(err, transport.ErrIncompleteProbe), errors.Is(err, transport.ErrProbeStopped):
 	case errors.Is(err, transport.ErrNotSent):
 		status, transportStatus = string(transport.StatusError), statusNotSentPrefix+err.Error()
 	case errors.Is(err, transport.ErrUnreachable):
@@ -394,6 +555,9 @@ func (d *probeDispatch) settle(err error) (held bool) {
 	}
 	txErr := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		if err := tx.CompleteProbeAttempt(id, status, transportStatus); err != nil {
+			return err
+		}
+		if err := d.recordHealth(tx, emit, err, transportStatus); err != nil {
 			return err
 		}
 		if !hold {
@@ -419,6 +583,9 @@ func (d *probeDispatch) settle(err error) (held bool) {
 	}
 	if !hold {
 		d.slots[d.pool]--
+	}
+	if d.e.suspensionPending || d.e.trialPending || d.e.throttlePending {
+		d.e.settleHealth()
 	}
 	return hold
 }
@@ -464,6 +631,7 @@ func (e *Engine) probeOne(ctx context.Context, roster *config.Roster, t *probeTa
 		Timeout:           e.probeTimeout,
 		AssumedContextLen: t.contextLen,
 		BeforeSend:        d.beforeSend,
+		AfterResponse:     d.afterResponse,
 	}
 	record, err := t.adapter.Probe(ctx, t.endpoint.Name, t.model, opts)
 	held := d.settle(err)
