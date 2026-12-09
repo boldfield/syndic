@@ -102,10 +102,11 @@ func (e *SplitEndpointsError) Error() string {
 //   - mirror_remote: the remote is configured as a mirror;
 //   - multiple_push_urls: git would push to more than one URL;
 //   - split_endpoints: the effective fetch URL and push URL differ;
-//   - config_refused: what CheckConfiguration refuses; an upstream, a remote URL or a mirror setting
-//     git cannot read, or that names something that is not a remote or a branch; and a resolved
-//     URL that the configuration would rewrite a second time, that is also the name of a
-//     configured remote, or whose remote helper lies inside the work tree outside .git/.
+//   - config_refused: what CheckConfiguration refuses; a remote, branch or url entry git cannot
+//     read, of any remote or branch (checkRemoteConfig); an upstream that names something that is
+//     not a remote or a branch; and a resolved URL that the configuration would rewrite a second
+//     time, that is also the name of a configured remote, or whose remote helper lies inside the
+//     work tree outside .git/.
 //
 // A detached or unborn branch has no plan.
 func (r *Runner) ResolvePlan(c *Captured, repo *Repository, state State, defaultRemote string) (Plan, error) {
@@ -116,6 +117,9 @@ func (r *Runner) ResolvePlan(c *Captured, repo *Repository, state State, default
 		return Plan{}, errors.New("git: no branch is checked out, so there is no plan")
 	}
 	if err := r.CheckConfiguration(c); err != nil {
+		return Plan{}, err
+	}
+	if err := checkRemoteConfig(c); err != nil {
 		return Plan{}, err
 	}
 	p := Plan{
