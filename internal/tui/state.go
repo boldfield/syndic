@@ -61,6 +61,12 @@ type ParticipantInfo struct {
 	WebFile bool
 	// SearchOff is why web_search is not offered to the participant.
 	SearchOff string
+	// Health is the row that is not healthy, the endpoint's when both are;
+	// Cooling the cooldown the participant is under. Both nil when none.
+	Health  *wire.ParticipantHealth
+	Cooling *wire.ParticipantCooling
+	// Endpoint is the participant's endpoint, for the /resume line.
+	Endpoint string
 }
 
 // ProbeSubjectInfo holds information about a probe target that isn't a participant.
@@ -143,6 +149,10 @@ type AttemptInfo struct {
 	ScrubCount          int
 	VerdictClass        string // validation status of the verdict recorded for it
 	VerdictParsed       bool
+	// Retry is the retry the attempt waits for, from attempt_wait: n of
+	// max, in RetryIn; zero n when it waits for none.
+	RetryN, RetryMax int
+	RetryIn          time.Duration
 }
 
 // VerdictInfo is one recorded verdict: its classification and whether its
@@ -477,11 +487,24 @@ func apply(s State, f wire.Frame) State {
 			if ai, ok := attempts[body.AttemptID]; ok {
 				ai.Status = body.Status
 				ai.TransportStatus = body.TransportStatus
+				ai.RetryN, ai.RetryMax, ai.RetryIn = 0, 0, 0
 				ai.ScrubCount = body.ScrubCount
 				if body.Usage != nil {
 					ai.ReportedPrompt = body.Usage.PromptTokens
 					ai.ReportedCompletion = body.Usage.CompletionTokens
 				}
+				attempts[body.AttemptID] = ai
+			}
+			s.Attempts = attempts
+		}
+
+	case wire.EventKindAttemptWait:
+		var body wire.EvAttemptWait
+		if json.Unmarshal(f.Body, &body) == nil {
+			attempts := copyMap(s.Attempts)
+			if ai, ok := attempts[body.AttemptID]; ok {
+				ai.RetryN, ai.RetryMax = body.N, body.Max
+				ai.RetryIn = time.Duration(body.DelayMs) * time.Millisecond
 				attempts[body.AttemptID] = ai
 			}
 			s.Attempts = attempts
@@ -806,6 +829,9 @@ func MergeStatus(s State, status *wire.StatusReply) State {
 			WebOff:                   webOff,
 			WebFile:                  p.WebFile,
 			SearchOff:                searchOff,
+			Health:                   p.Health,
+			Cooling:                  p.Cooling,
+			Endpoint:                 p.Endpoint,
 		}
 	}
 	s.Participants = participants

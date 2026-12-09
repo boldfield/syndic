@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/boldfield/syndic/internal/wire"
@@ -136,6 +137,9 @@ func headerParts(s State, in transcriptInput, it wire.TranscriptItem) []string {
 			status = "running"
 		}
 		parts := []string{"attempt " + id, ai.Participant, ai.Phase, "status " + status}
+		if line := retryWait(ai); line != "" && !attemptDone(ai) {
+			parts = append(parts, line)
+		}
 		if ai.TransportStatus != "" && ai.TransportStatus != "ok" {
 			parts = append(parts, "transport "+ai.TransportStatus)
 		}
@@ -163,6 +167,20 @@ func headerParts(s State, in transcriptInput, it wire.TranscriptItem) []string {
 		return []string{"message", m.Sender, m.Phase}
 	}
 	return []string{"message " + id}
+}
+
+// retryWait is "retry n/max in <seconds>" for an attempt that waits to retry,
+// from its last attempt_wait; "" when it waits for none.
+func retryWait(ai AttemptInfo) string {
+	if ai.RetryN <= 0 {
+		return ""
+	}
+	n := fmt.Sprint(ai.RetryN)
+	if ai.RetryMax > 0 {
+		n += "/" + fmt.Sprint(ai.RetryMax)
+	}
+	secs := int64((ai.RetryIn + time.Second - 1) / time.Second)
+	return fmt.Sprintf("retry %s in %ds", n, secs)
 }
 
 // wrapHeader lays the parts of a header out on lines of at most width cells,

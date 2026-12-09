@@ -1642,7 +1642,8 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch msg.frame.Kind {
-	case wire.EventKindEngineStarted, wire.EventKindParticipantState, wire.EventKindCapacity:
+	case wire.EventKindEngineStarted, wire.EventKindParticipantState, wire.EventKindCapacity,
+		wire.EventKindMemberHealth, wire.EventKindCooldown, wire.EventKindCooldownCleared:
 		cmds = append(cmds, a.requestStatus())
 	case wire.EventKindTurnSubmitted:
 		var body wire.EvTurnSubmitted
@@ -1660,7 +1661,7 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		if json.Unmarshal(msg.frame.Body, &body) == nil {
 			cmds = append(cmds, a.transcriptTrigger(body.TurnID))
 		}
-	case wire.EventKindAttemptBegun, wire.EventKindAttemptCompleted, wire.EventKindAttemptUnknown:
+	case wire.EventKindAttemptBegun, wire.EventKindAttemptCompleted, wire.EventKindAttemptUnknown, wire.EventKindAttemptWait:
 		var body struct {
 			AttemptID string `json:"attempt_id"`
 		}
