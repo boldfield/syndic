@@ -101,17 +101,21 @@ func ResolvePlan(c *Captured, repo *Repository, state State, defaultRemote strin
 	p.DestinationRef = state.Branch
 	// Git has an upstream only when both branch.<name>.remote and branch.<name>.merge are set; the
 	// first merge value is the upstream's branch. A remote of "." is the repository itself.
-	if remote := lastValue(c, "branch."+short+".remote"); remote != "" && remote != "." {
+	if remote := lastValue(c, "branch."+short+".remote"); remote != "" {
 		if merge := firstValue(c, "branch."+short+".merge"); merge != "" {
-			if !strings.HasPrefix(merge, "refs/heads/") || !refPattern.MatchString(merge) || strings.Contains(merge, "..") {
+			if remote == "." {
+				// A local upstream names no remote to fetch from or push to.
+				return Plan{}, &RefusedError{Code: CodeConfigRefused, Key: "branch." + short + ".remote"}
+			}
+			if !validBranchRef(merge) {
 				return Plan{}, &RefusedError{Code: CodeConfigRefused, Key: "branch." + short + ".merge"}
 			}
 			p.Remote, p.HasUpstream, p.DestinationRef = remote, true, merge
 		}
 	}
 	prefix := "remote." + p.Remote + "."
-	urls := values(c, prefix+"url")
-	pushURLs := values(c, prefix+"pushurl")
+	urls := urlList(c, prefix+"url")
+	pushURLs := urlList(c, prefix+"pushurl")
 	if p.Remote == "" || len(urls) == 0 {
 		return Plan{}, &refusal{code: CodeNoRemote, msg: "the branch has no upstream remote and no configured remote is set"}
 	}
@@ -128,7 +132,8 @@ func ResolvePlan(c *Captured, repo *Repository, state State, defaultRemote strin
 		}
 	} else {
 		for _, u := range urls {
-			if r, changed, key := c.rewrite(u, true); changed && strings.HasSuffix(key, ".pushinsteadof") {
+			// A pushInsteadOf that maps a url to itself still selects it, as git's remote.c does.
+			if r, _, key := c.rewrite(u, true); strings.HasSuffix(key, ".pushinsteadof") {
 				pushList = append(pushList, r)
 			}
 		}
@@ -188,8 +193,38 @@ func firstValue(c *Captured, key string) string {
 	return v[0]
 }
 
-// values are the values of a key in the order git reads them. An empty value is a value; it does
-// not reset the list. An entry written without "=" has none.
+// validBranchRef reports whether a name is a full branch name under git check-ref-format.
+func validBranchRef(ref string) bool {
+	if !strings.HasPrefix(ref, "refs/heads/") || !refPattern.MatchString(ref) || strings.Contains(ref, "..") ||
+		strings.HasSuffix(ref, ".") || strings.HasSuffix(ref, "/") {
+		return false
+	}
+	for _, part := range strings.Split(ref, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+// urlList is the list of a url or pushurl key. As in git 2.46 and later, the minimum, an empty
+// value clears the list.
+func urlList(c *Captured, key string) []string {
+	var out []string
+	for _, e := range c.Entries {
+		if !e.HasValue || !sameKey(e.Key, key) {
+			continue
+		}
+		if e.Value == "" {
+			out = nil
+			continue
+		}
+		out = append(out, e.Value)
+	}
+	return out
+}
+
+// values are the values of a key in the order git reads them. An entry written without "=" has none.
 func values(c *Captured, key string) []string {
 	var out []string
 	for _, e := range c.Entries {

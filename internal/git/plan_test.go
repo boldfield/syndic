@@ -261,10 +261,59 @@ func TestPlanSubsectionsAreCaseSensitive(t *testing.T) {
 	}
 }
 
-func TestPlanKeepsEmptyURLValues(t *testing.T) {
+func TestPlanEmptyURLValueClearsTheList(t *testing.T) {
+	const head = "[remote \"origin\"]\n"
+	const a, b = "\turl = https://example.com/a.git\n", "\turl = https://example.com/b.git\n"
+	for name, tc := range map[string]struct {
+		config string
+		code   Code
+		url    string
+	}{
+		"empty alone":      {head + "\turl =\n", CodeNoRemote, ""},
+		"cleared":          {head + a + "\turl =\n", CodeNoRemote, ""},
+		"cleared then new": {head + a + "\turl =\n" + b, "", "https://example.com/b.git"},
+		"cleared pushurl":  {head + a + "\tpushurl = https://example.com/x.git\n\tpushurl =\n", "", "https://example.com/a.git"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newConfigFixture(t, "")
+			p, err := planOf(t, f, tc.config, mainState, "origin")
+			if tc.code != "" {
+				wantCode(t, err, tc.code)
+				return
+			}
+			if err != nil || p.FetchURL.WithUserInfo() != tc.url || p.PushURL.WithUserInfo() != tc.url {
+				t.Errorf("plan = %+v, err = %v", p, err)
+			}
+		})
+	}
+}
+
+func TestPlanPushInsteadOfToItselfStillSelectsTheURL(t *testing.T) {
 	f := newConfigFixture(t, "")
-	_, err := planOf(t, f, "[remote \"origin\"]\n\turl = https://example.com/a.git\n\turl =\n\turl = https://example.com/b.git\n", mainState, "origin")
-	wantCode(t, err, CodeMultiplePushURLs)
+	p, err := planOf(t, f, "[remote \"origin\"]\n\turl = https://a.example.com/r.git\n\turl = https://b.example.com/r.git\n[url \"https://a.example.com/\"]\n\tpushInsteadOf = https://a.example.com/\n", mainState, "origin")
+	if err != nil || p.PushURL.WithUserInfo() != "https://a.example.com/r.git" {
+		t.Errorf("plan = %+v, err = %v", p, err)
+	}
+}
+
+func TestPlanRefusesMergeRefsGitRejects(t *testing.T) {
+	for _, merge := range []string{"refs/heads/bad.lock", "refs/heads/foo/", "refs/heads//foo", "refs/heads/.foo", "refs/heads/foo."} {
+		f := newConfigFixture(t, "")
+		_, err := planOf(t, f, "[remote \"up\"]\n\turl = https://example.com/u.git\n[branch \"main\"]\n\tremote = up\n\tmerge = "+merge+"\n", mainState, "origin")
+		var re *RefusedError
+		if !errors.As(err, &re) || re.Code != CodeConfigRefused || re.Key != "branch.main.merge" {
+			t.Errorf("%s: err = %v", merge, err)
+		}
+	}
+}
+
+func TestPlanRefusesALocalUpstream(t *testing.T) {
+	f := newConfigFixture(t, "")
+	_, err := planOf(t, f, "[remote \"origin\"]\n\turl = https://example.com/r.git\n[branch \"main\"]\n\tremote = .\n\tmerge = refs/heads/trunk\n", mainState, "origin")
+	var re *RefusedError
+	if !errors.As(err, &re) || re.Code != CodeConfigRefused || re.Key != "branch.main.remote" {
+		t.Errorf("err = %v", err)
+	}
 }
 
 func TestPlanUpstreamNeedsRemoteAndMerge(t *testing.T) {
