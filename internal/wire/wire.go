@@ -32,6 +32,10 @@ func ConversationListLimit(limit *int) int {
 	return *limit
 }
 
+// ErrVersion is returned, with the frame, when a frame's envelope version is
+// not ProtocolVersion.
+var ErrVersion = errors.New("unsupported protocol version")
+
 var ErrFrameTooLarge = errors.New("frame exceeds 1 MiB")
 
 type GroupMember struct {
@@ -134,7 +138,9 @@ func (r *Reader) Read() (Frame, error) {
 	}
 
 	if f.V != ProtocolVersion {
-		return Frame{}, errors.New("unsupported protocol version")
+		// The frame is returned with the error so a handshake can answer
+		// a client of another version in kind.
+		return f, ErrVersion
 	}
 
 	return f, nil
@@ -343,12 +349,19 @@ type Participant struct {
 // ParticipantHealth is the health row a participant shows. Row is "member" or
 // "endpoint".
 type ParticipantHealth struct {
-	Row        string  `json:"row"`
-	Cause      string  `json:"cause"`
-	Since      string  `json:"since"`
-	NextCheck  *string `json:"next_check,omitempty"`
-	Streak     int     `json:"streak"`
-	LastResult *string `json:"last_result,omitempty"`
+	Row        string      `json:"row"`
+	Cause      string      `json:"cause"`
+	Since      string      `json:"since"`
+	NextCheck  *string     `json:"next_check,omitempty"`
+	Streak     int         `json:"streak"`
+	LastResult *LastResult `json:"last_result,omitempty"`
+}
+
+// LastResult is what a result sent under a stale generation left on a row.
+type LastResult struct {
+	Class           string `json:"class"`
+	TransportStatus string `json:"transport_status"`
+	At              string `json:"at"`
 }
 
 // ParticipantCooling is the cooldown a participant is under: Until is absent

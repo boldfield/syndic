@@ -505,8 +505,11 @@ func (e *Engine) healthAndCooling(p config.Participant) (*wire.ParticipantHealth
 				health.NextCheck = &s
 			}
 			if row.LastResult != nil {
-				s := row.LastResult.Class
-				health.LastResult = &s
+				health.LastResult = &wire.LastResult{
+					Class:           row.LastResult.Class,
+					TransportStatus: row.LastResult.TransportStatus,
+					At:              row.LastResult.At.UTC().Format(cooldownTime),
+				}
 			}
 			break
 		}

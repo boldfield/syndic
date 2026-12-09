@@ -19,7 +19,9 @@ closed.
   `suspended` and `trial`.
 - `health: {row, cause, since, next_check?, streak, last_result?}` is present
   when a row is not healthy. `row` is `member` or `endpoint`; the endpoint row
-  is shown when both are not healthy.
+  is shown when both are not healthy. `last_result` is
+  `{class, transport_status, at}`: the stale result a row recorded and left
+  otherwise unchanged.
 - `cooling: {until?, unbounded?, cause}` is present while the participant is
   under a cooldown, healthy or not.
 

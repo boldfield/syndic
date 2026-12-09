@@ -744,6 +744,8 @@ func (c *connection) handshake() bool {
 	if err != nil {
 		if errors.Is(err, wire.ErrFrameTooLarge) {
 			c.rejectOversized()
+		} else if errors.Is(err, wire.ErrVersion) {
+			c.finish(frame.ID, wire.Error{Code: wire.ErrorCodeProtocol}, 0, handshakeGrace)
 		} else {
 			c.shutdown()
 		}

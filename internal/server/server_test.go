@@ -335,6 +335,21 @@ func TestHandshakeProtocolMismatch(t *testing.T) {
 	r.wantClosed()
 }
 
+// TestHandshakeLiteralV1Hello writes the bytes a version 1 client sends: the
+// envelope itself says v 1.
+func TestHandshakeLiteralV1Hello(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+
+	r := s.raw()
+	line := `{"v":1,"id":"1","type":"hello","body":{"client":"old","client_version":"0","protocol":1}}` + "\n"
+	if _, err := r.c.Write([]byte(line)); err != nil {
+		t.Fatal(err)
+	}
+	r.wantError("protocol")
+	r.wantClosed()
+}
+
 func TestV1ClientRefusedAndHealthMembersOnTheWire(t *testing.T) {
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
@@ -351,9 +366,27 @@ func TestV1ClientRefusedAndHealthMembersOnTheWire(t *testing.T) {
 	if len(sus.Rows) == 0 {
 		t.Fatalf("suspend rows = %+v", sus.Rows)
 	}
+	roster, err := config.Load(h.RosterPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := roster.Endpoints[0]
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	until := time.Now().Add(time.Hour)
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		if err := tx.SetHealthLastResult(ep.Name, "llama2", journal.LastResult{Class: "server_fault", TransportStatus: "http_500", At: at}); err != nil {
+			return err
+		}
+		return tx.RecordCooldown(journal.Cooldown{ScopeKey: config.ScopeKey(ep), Identity: config.DerivedIdentity(ep), NotBefore: until, Cause: "rate_limited", ObservedAt: time.Now()})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	st, err := c.Status(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(st.Cooldowns) != 1 || st.Cooldowns[0].Cause != "rate_limited" || st.Cooldowns[0].NotBefore == nil {
+		t.Fatalf("status cooldowns = %+v", st.Cooldowns)
 	}
 	var author wire.Participant
 	for _, p := range st.Participants {
@@ -363,6 +396,13 @@ func TestV1ClientRefusedAndHealthMembersOnTheWire(t *testing.T) {
 	}
 	if author.State != "suspended" || author.Health == nil || author.Health.Cause != "operator" || author.Health.Row == "" {
 		t.Fatalf("author = state %q health %+v", author.State, author.Health)
+	}
+	lr := author.Health.LastResult
+	if lr == nil || lr.Class != "server_fault" || lr.TransportStatus != "http_500" || lr.At != "2026-01-02T03:04:05Z" {
+		t.Fatalf("health last_result = %+v", lr)
+	}
+	if author.Cooling == nil || author.Cooling.Cause != "rate_limited" || author.Cooling.Until == nil || author.Cooling.Unbounded {
+		t.Fatalf("author cooling = %+v", author.Cooling)
 	}
 	suspended := 0
 	for _, row := range st.Health {
