@@ -1,9 +1,12 @@
 package journal_test
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -317,35 +320,122 @@ func TestWorkspaceHiddenFaultAfterFirstRowChangesNothing(t *testing.T) {
 	}
 }
 
-// The migration adds the table, its index and its guards, and every statement
-// in it concerns that table alone: nothing existing is altered, dropped or
-// written.
-func TestConversationHiddenMigrationTouchesNoExistingTable(t *testing.T) {
-	b, err := os.ReadFile("migrations/035_conversation_hidden.sql")
+// dumpExistingTables returns the schema text and every row of each named
+// table, in a form that compares byte for byte.
+func dumpExistingTables(t *testing.T, conn *sql.DB, tables []string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, name := range tables {
+		var schema string
+		if err := conn.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE name = ?`, name).Scan(&schema); err != nil {
+			t.Fatalf("schema of %s: %v", name, err)
+		}
+		rows, err := conn.Query(`SELECT * FROM "` + name + `" ORDER BY 1, 2`)
+		if err != nil {
+			t.Fatalf("rows of %s: %v", name, err)
+		}
+		cols, _ := rows.Columns()
+		var b strings.Builder
+		b.WriteString(schema)
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&b, "\n%#v", vals)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		_ = rows.Close()
+		out[name] = b.String()
+	}
+	return out
+}
+
+// A database at version 34 with rows in the existing tables is upgraded
+// through journal.Open: the new table exists and is empty, and every existing
+// table's schema and rows read back byte for byte as they were.
+func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var body []string
-	for _, line := range strings.Split(string(b), "\n") {
-		if !strings.HasPrefix(line, "--") {
-			body = append(body, line)
+	if _, err := conn.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob("migrations/0*.sql")
+	if err != nil || len(files) < 35 {
+		t.Fatalf("migration files = %v, %v", files, err)
+	}
+	sort.Strings(files)
+	for i, f := range files[:34] {
+		content, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(string(content)); err != nil {
+			t.Fatalf("apply %s: %v", f, err)
+		}
+		if _, err := conn.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
+			t.Fatal(err)
 		}
 	}
-	text := strings.Join(body, "\n")
-	if !strings.HasPrefix(strings.TrimSpace(text), "CREATE ") {
-		t.Errorf("migration does not begin with a CREATE")
+	for _, stmt := range []string{
+		`INSERT INTO runs (id, manifest, manifest_hash) VALUES ('r1', '{}', 'mh')`,
+		`INSERT INTO conversations (id, workspace) VALUES ('c1', '/ws')`,
+		`INSERT INTO conversations (id, workspace) VALUES ('c2', NULL)`,
+		`INSERT INTO conversation_names (conversation_id, name, set_at) VALUES ('c1', 'first', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO turns (id, run_id, mode, conversation_id) VALUES ('t1', 'r1', 'review', 'c1')`,
+	} {
+		if _, err := conn.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
 	}
-	for _, stmt := range strings.Split(text, "CREATE ")[1:] {
-		if stmt == "" {
-			continue
+	var tables []string
+	rows, err := conn.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
 		}
-		for _, bad := range []string{"ALTER ", "DROP ", "INSERT "} {
-			if strings.Contains(stmt, bad) {
-				t.Errorf("statement contains %q: %.60q", bad, stmt)
-			}
+		tables = append(tables, n)
+	}
+	_ = rows.Close()
+	before := dumpExistingTables(t, conn, tables)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := journal.Open(path)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	c := db.Conn()
+	var version int
+	if err := c.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version < 35 {
+		t.Fatalf("version = %d, %v; want at least 35", version, err)
+	}
+	var n int
+	if err := c.QueryRow(`SELECT COUNT(*) FROM conversation_hidden`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("conversation_hidden rows = %d, %v; want 0", n, err)
+	}
+	after := dumpExistingTables(t, c, tables)
+	for _, name := range tables {
+		if name == "schema_version" {
+			continue // gains the row for this migration
 		}
-		if !strings.Contains(stmt, "conversation_hidden") {
-			t.Errorf("statement does not concern conversation_hidden: %.60q", stmt)
+		if before[name] != after[name] {
+			t.Errorf("table %s changed:\nbefore: %s\nafter:  %s", name, before[name], after[name])
 		}
 	}
 }
