@@ -539,48 +539,40 @@ func replyFits(id string, body any) bool {
 	return err == nil && len(data)+1 <= wire.MaxFrameBytes
 }
 
-// dropMembersThatDoNotFit leaves members off an item that, alone on its page,
-// fits a frame without them and not with them, so that the list does not fail
-// where it worked before names and hiding. It tries the item with name only,
-// then with hidden only, then with neither, and keeps the first that fits; an
-// item that fits whole, or that no form fits, is left as it is. The cursor
-// measured is the one the item's page would carry: the item's own, or next for
-// the last item.
-func dropMembersThatDoNotFit(id string, items []wire.ConversationSummary, itemCursors []string, next string) {
-	for i := range items {
-		cursor := next
-		if i < len(items)-1 {
-			cursor = itemCursors[i]
-		}
-		alone := &wire.ConversationsReply{Items: items[i : i+1]}
-		if cursor != "" {
-			alone.NextCursor = &cursor
-		}
-		if replyFits(id, alone) {
+// reduceToFitAlone returns item in the first form that, alone on its page
+// with cursor, fits a frame: with name only, then hidden only, then neither.
+// A member the item does not carry is not a form of its own. ok is false when
+// no form fits.
+func reduceToFitAlone(id string, item wire.ConversationSummary, cursor string) (wire.ConversationSummary, bool) {
+	alone := &wire.ConversationsReply{Items: []wire.ConversationSummary{item}}
+	if cursor != "" {
+		alone.NextCursor = &cursor
+	}
+	for _, keep := range []struct{ name, hidden bool }{{true, false}, {false, true}, {false, false}} {
+		if (keep.name && !item.Name.Listed) || (keep.hidden && item.Hidden == nil) {
 			continue
 		}
-		whole := items[i]
-		for _, keep := range []struct{ name, hidden bool }{{true, false}, {false, true}, {false, false}} {
-			form := whole
-			if !keep.name {
-				form.Name = wire.ListedName{}
-			}
-			if !keep.hidden {
-				form.Hidden = nil
-			}
-			alone.Items = []wire.ConversationSummary{form}
-			if replyFits(id, alone) {
-				items[i] = form
-				break
-			}
+		form := item
+		if !keep.name {
+			form.Name = wire.ListedName{}
+		}
+		if !keep.hidden {
+			form.Hidden = nil
+		}
+		alone.Items = []wire.ConversationSummary{form}
+		if replyFits(id, alone) {
+			return form, true
 		}
 	}
+	return item, false
 }
 
 // fitConversationsPage keeps the longest prefix of items whose reply fits in
 // one frame. A page that is cut resumes after the last kept item, through
 // itemCursors[i]; one that is not keeps next. A first item that does not fit
-// alone is errReplyTooLarge.
+// alone is left without members as reduceToFitAlone says, and is
+// errReplyTooLarge when no form fits. Members are left off only an item that is
+// alone on the page sent, never to put another item on a page.
 func fitConversationsPage(id string, items []wire.ConversationSummary, itemCursors []string, next string) (*wire.ConversationsReply, error) {
 	reply := &wire.ConversationsReply{Items: items}
 	if next != "" {
@@ -601,7 +593,19 @@ func fitConversationsPage(id string, items []wire.ConversationSummary, itemCurso
 		}
 	}
 	if lo == 0 {
-		return nil, errReplyTooLarge
+		cursor := next
+		if len(items) > 1 {
+			cursor = itemCursors[0]
+		}
+		form, ok := reduceToFitAlone(id, items[0], cursor)
+		if !ok {
+			return nil, errReplyTooLarge
+		}
+		reply := &wire.ConversationsReply{Items: []wire.ConversationSummary{form}}
+		if cursor != "" {
+			reply.NextCursor = &cursor
+		}
+		return reply, nil
 	}
 	cursor := itemCursors[lo-1]
 	return &wire.ConversationsReply{Items: items[:lo], NextCursor: &cursor}, nil
@@ -635,9 +639,6 @@ func listConversations(store *journal.Store, id string, workspace *string, curso
 			hidden := c.Hidden
 			items[i].Hidden = &hidden
 		}
-	}
-	if names || includeHidden {
-		dropMembersThatDoNotFit(id, items, page.ItemCursors, page.NextCursor)
 	}
 	return fitConversationsPage(id, items, page.ItemCursors, page.NextCursor)
 }

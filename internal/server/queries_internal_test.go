@@ -140,7 +140,6 @@ func TestDropMembersThatDoNotFitTriesNameThenHiddenThenNeither(t *testing.T) {
 				item.Name = wire.ListedName{Listed: true, Text: tc.name}
 				item.Hidden = &hidden
 				items := []wire.ConversationSummary{item}
-				dropMembersThatDoNotFit(id, items, []string{"c"}, next)
 				if tc.wantFrame {
 					if _, err := fitConversationsPage(id, items, []string{"c"}, next); !errors.Is(err, errReplyTooLarge) {
 						t.Fatalf("fit = %v, want errReplyTooLarge", err)
@@ -169,10 +168,45 @@ func TestDropMembersThatDoNotFitLeavesItemsThatFit(t *testing.T) {
 		items[i].Hidden = &hidden
 		items[i].Name = wire.ListedName{Listed: true}
 	}
-	dropMembersThatDoNotFit("req-1", items, cursors, "")
-	for _, it := range items {
+	reply, err := fitConversationsPage("req-1", items, cursors, "")
+	if err != nil || len(reply.Items) != 3 {
+		t.Fatalf("fit = %+v, %v", reply, err)
+	}
+	for _, it := range reply.Items {
 		if it.Hidden == nil || !it.Name.Listed {
 			t.Fatalf("an item that fits lost a member: %+v", it)
 		}
+	}
+}
+
+// A member is left off only an item alone on the page sent: an item that must
+// be reduced to fit alone does not share a page with the item before it.
+func TestFitConversationsPageReducesOnlyAnItemAloneOnItsPage(t *testing.T) {
+	const id = "req-1"
+	hidden := false
+	small := wire.ConversationSummary{ID: "a", Hidden: &hidden, Name: wire.ListedName{Listed: true}}
+	big := bareItemOfSize(15, "")
+	big.ID = "b"
+	longName := strings.Repeat("n", 60)
+	big.Name = wire.ListedName{Listed: true, Text: &longName}
+	big.Hidden = &hidden
+	items := []wire.ConversationSummary{small, big}
+	cursors := []string{"after-a", "after-b"}
+	reply, err := fitConversationsPage(id, items, cursors, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Items) != 1 || reply.Items[0].ID != "a" || reply.NextCursor == nil || *reply.NextCursor != "after-a" {
+		t.Fatalf("first page = %+v, want item a alone with cursor after-a", reply)
+	}
+	if !reply.Items[0].Name.Listed || reply.Items[0].Hidden == nil {
+		t.Fatalf("item a lost a member: %+v", reply.Items[0])
+	}
+	reply, err = fitConversationsPage(id, items[1:], cursors[1:], "")
+	if err != nil || len(reply.Items) != 1 {
+		t.Fatalf("second page = %+v, %v", reply, err)
+	}
+	if reply.Items[0].Name.Listed || reply.Items[0].Hidden == nil {
+		t.Fatalf("item b sent with name %v, hidden %v; want hidden only", reply.Items[0].Name.Listed, reply.Items[0].Hidden != nil)
 	}
 }
