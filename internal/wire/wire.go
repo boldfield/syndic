@@ -274,6 +274,9 @@ const FeatureConversationNames = "conversation_names"
 // request. An engine with it has FeatureConversationNames.
 const FeatureConversationSelect = "conversation_select"
 
+// FeatureWorkspaces is the hello feature of the workspaces request.
+const FeatureWorkspaces = "workspaces"
+
 type StatusRequest struct{}
 
 type Participant struct {
@@ -1020,6 +1023,28 @@ type ConversationsReply struct {
 	NextCursor *string               `json:"next_cursor,omitempty"`
 }
 
+// WorkspacesRequest asks for a page of the workspaces that have a
+// conversation (v21 section 3).
+type WorkspacesRequest struct {
+	Cursor *string `json:"cursor,omitempty"`
+	Limit  *int    `json:"limit,omitempty"`
+}
+
+// WorkspaceItem is one workspace. Workspace is null for the conversations that
+// have none. LastSubmittedAt is the latest submission of any turn of any of
+// them, in UTC in RFC 3339 form with the fraction the journal recorded, or null.
+type WorkspaceItem struct {
+	Workspace       *string `json:"workspace"`
+	Conversations   int     `json:"conversations"`
+	LastSubmittedAt *string `json:"last_submitted_at"`
+	Running         bool    `json:"running"`
+}
+
+type WorkspacesReply struct {
+	Items      []WorkspaceItem `json:"items"`
+	NextCursor *string         `json:"next_cursor,omitempty"`
+}
+
 type ConversationRequest struct {
 	ID string `json:"id"`
 }
@@ -1323,6 +1348,9 @@ const (
 	// RequestConversationSelect resolves an id, a prefix or a name to one
 	// conversation (v21 section 2).
 	RequestConversationSelect = "conversation_select"
+	// RequestWorkspaces lists the workspaces that have a conversation (v21
+	// section 3).
+	RequestWorkspaces = "workspaces"
 )
 
 // String constants for error codes

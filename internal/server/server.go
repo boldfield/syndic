@@ -85,7 +85,8 @@ type Options struct {
 	// with it is not done: without conversation_names the items of
 	// conversations carry no name and conversation_name is answered
 	// bad_request, as an engine from before it would; without
-	// conversation_select that request is answered bad_request. Withholding
+	// conversation_select that request is answered bad_request, and likewise
+	// workspaces for workspaces. Withholding
 	// conversation_names withholds conversation_select too, which needs it.
 	WithholdFeatures []string
 }
@@ -867,6 +868,21 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		reply, err := listConversations(c.server.store, frame.ID, req.Workspace, cursor, wire.ConversationListLimit(req.Limit), c.server.has(wire.FeatureConversationNames))
 		c.respond(frame.ID, "conversations", reply, err)
+	case wire.RequestWorkspaces:
+		if !c.server.has(wire.FeatureWorkspaces) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
+		var req wire.WorkspacesRequest
+		if !c.decode(frame, &req) {
+			return
+		}
+		cursor := ""
+		if req.Cursor != nil {
+			cursor = *req.Cursor
+		}
+		reply, err := listWorkspaces(c.server.store, frame.ID, cursor, wire.ConversationListLimit(req.Limit))
+		c.respond(frame.ID, "workspaces", reply, err)
 	case wire.RequestConversation:
 		var req wire.ConversationRequest
 		if !c.decode(frame, &req, "id") {
