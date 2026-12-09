@@ -632,6 +632,9 @@ func failStatus(err error) string {
 	if errors.Is(err, errMemberSuspended) {
 		return statusSuspended
 	}
+	if errors.Is(err, errRateLimited) {
+		return statusRateLimited
+	}
 	return "error"
 }
 
