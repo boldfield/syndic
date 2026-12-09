@@ -359,7 +359,7 @@ func paddedListingFrame(t *testing.T, pad int, name string) int {
 	startServer(t, paths, h.Engine, h)
 	cl := dial(t, paths)
 	seedPaddedConversation(t, h, cl, pad, "probe", name)
-	reply, err := cl.Conversations(context.Background(), nil, "", 0)
+	reply, err := cl.Conversations(context.Background(), nil, "", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

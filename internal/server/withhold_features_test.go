@@ -33,7 +33,7 @@ func TestWithholdFeatures(t *testing.T) {
 			if got := c.HelloHasFeature(wire.FeatureConversationSelect); got != tc.selects {
 				t.Errorf("conversation_select in hello = %v", got)
 			}
-			list, err := c.Conversations(ctxT(t), nil, "", 10)
+			list, err := c.Conversations(ctxT(t), nil, "", 10, false)
 			if err != nil || len(list.Items) != 1 {
 				t.Fatalf("list = %+v, %v", list, err)
 			}
