@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -91,10 +92,92 @@ func TestPlanAcceptsRemoteConfigurationGitReads(t *testing.T) {
 	}
 }
 
+// Hexadecimal strings of an object id's length under each object format: both are valid ref names,
+// and each is an object name under its own format alone.
+var (
+	sha1Hex   = "0123456789abcdef0123456789abcdef01234567"
+	sha256Hex = sha1Hex + "89abcdef0123456789abcdef"
+)
+
+// objectFormats are the object formats a repository can be made under, with the length of a
+// hexadecimal object id under each.
+var objectFormats = map[string]int{"sha1": sha1HexSize, "sha256": sha256HexSize}
+
+// A negative refspec whose source is exactly a hexadecimal object id is refused as git refuses it:
+// at the length of the repository's own object format. Under SHA-256, 64 hexadecimal characters are
+// an object name and 40 are a ref name; under SHA-1 the reverse. The refusal holds for a fetch and
+// a push refspec, on the selected remote and on any other.
+func TestPlanNegativeRefspecObjectNameFollowsTheRepositoryFormat(t *testing.T) {
+	for format, hexSize := range objectFormats {
+		objectName, refName := sha1Hex, sha256Hex
+		if hexSize == sha256HexSize {
+			objectName, refName = sha256Hex, sha1Hex
+		}
+		for _, remote := range []string{"origin", "other"} {
+			for _, kind := range []string{"fetch", "push"} {
+				t.Run(format+"/"+remote+"/"+kind, func(t *testing.T) {
+					f := newConfigFixtureOf(t, "", format)
+					if got := f.capture(t).objectIDHexSize(); got != hexSize {
+						t.Fatalf("objectIDHexSize = %d, want %d", got, hexSize)
+					}
+					section := "[remote \"" + remote + "\"]\n"
+					_, err := planOf(t, f, selectedRemote+section+"\t"+kind+" = ^"+objectName+"\n", mainState, "origin")
+					wantRefusedKey(t, err, "remote."+remote+"."+kind)
+					if out, err := f.gitRuns("remote", "get-url", "origin"); err == nil {
+						t.Errorf("git reads the remote: %s", out)
+					}
+
+					f = newConfigFixtureOf(t, "", format)
+					p, err := planOf(t, f, selectedRemote+section+"\t"+kind+" = ^"+refName+"\n", mainState, "origin")
+					if err != nil || p.PushURL.WithUserInfo() != "/srv/r.git" {
+						t.Fatalf("plan = %+v, err = %v", p, err)
+					}
+					if out, err := f.gitRuns("remote", "get-url", "origin"); err != nil {
+						t.Errorf("git does not read the remote: %v %s", err, out)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The object format is the one the repository's own file declares, the last value winning; one
+// declared anywhere else is not read by git for the format and is not read here.
+func TestObjectIDHexSize(t *testing.T) {
+	entry := func(scope, value string) ConfigEntry {
+		return ConfigEntry{Scope: scope, Key: "extensions.objectformat", Value: value, HasValue: true}
+	}
+	for name, tc := range map[string]struct {
+		entries []ConfigEntry
+		want    int
+	}{
+		"none":                 {nil, sha1HexSize},
+		"sha256":               {[]ConfigEntry{entry("local", "sha256")}, sha256HexSize},
+		"sha1":                 {[]ConfigEntry{entry("local", "sha1")}, sha1HexSize},
+		"last value wins":      {[]ConfigEntry{entry("local", "sha256"), entry("local", "sha1")}, sha1HexSize},
+		"global is not read":   {[]ConfigEntry{entry("global", "sha256")}, sha1HexSize},
+		"worktree is not read": {[]ConfigEntry{entry("worktree", "sha256")}, sha1HexSize},
+		"command is not read":  {[]ConfigEntry{entry("command", "sha256")}, sha1HexSize},
+		"mixed case key":       {[]ConfigEntry{{Scope: "local", Key: "Extensions.ObjectFormat", Value: "sha256", HasValue: true}}, sha256HexSize},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := (&Captured{Entries: tc.entries}).objectIDHexSize(); got != tc.want {
+				t.Errorf("objectIDHexSize = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // validRefspec agrees with git, which reads a remote's fetch and push refspecs on every fetch and
-// push and stops on one it cannot parse.
+// push and stops on one it cannot parse, under each object format.
 func TestValidRefspecAgreesWithGit(t *testing.T) {
-	f := newConfigFixture(t, "")
+	for format, hexSize := range objectFormats {
+		t.Run(format, func(t *testing.T) { testValidRefspecAgreesWithGit(t, format, hexSize) })
+	}
+}
+
+func testValidRefspecAgreesWithGit(t *testing.T, format string, hexSize int) {
+	f := newConfigFixtureOf(t, "", format)
 	f.appendRepoConfig(t, selectedRemote)
 	specs := []string{
 		"", ":", "+:", "^:", "refs/heads/a", "+refs/heads/a:refs/remotes/o/a", "a", "a:b", "a:", ":b",
@@ -103,16 +186,16 @@ func TestValidRefspecAgreesWithGit(t *testing.T) {
 		"HEAD", "refs/heads/a b", "refs/heads/a~1", "refs/heads/a^", "refs/heads/a..b", "refs/heads/.a",
 		"refs/heads/a.lock", "refs/heads/a.", "refs/heads//a", "refs/heads/a/", "/refs/heads/a",
 		"refs/heads/a@{1}", "refs/heads/a?", "refs/heads/[a]", "refs/heads/a\\b",
-		"refs/*/x/*:refs/*/y/*", "refs/heads/a*b:refs/heads/c*d", "0123456789abcdef0123456789abcdef01234567",
-		"^0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef01234567:refs/heads/x",
-		"^", "+", "^0123456789abcdef0123456789abcdef01234567zz", "^0123456789abcdef0123456789abcdef0123456",
+		"refs/*/x/*:refs/*/y/*", "refs/heads/a*b:refs/heads/c*d", sha1Hex, "^" + sha1Hex, sha1Hex + ":refs/heads/x",
+		"^", "+", "^" + sha1Hex + "zz", "^" + sha1Hex[1:], sha256Hex, "^" + sha256Hex, sha256Hex + ":refs/heads/x",
+		"^" + sha256Hex + "zz", "^" + sha256Hex[1:], "^" + strings.ToUpper(sha1Hex), "^" + strings.ToUpper(sha256Hex),
 		"^@", "^refs/heads/a.lock", "^refs/heads/*/x/*",
 		"main~2:refs/heads/x", "@{-1}:refs/heads/x", "refs/heads/ä",
 	}
 	for _, spec := range specs {
 		for _, kind := range []string{"fetch", "push"} {
 			_, err := f.gitRuns("-c", "remote.origin."+kind+"="+spec, "remote", "get-url", "origin")
-			if got := validRefspec(spec, kind == "fetch"); got != (err == nil) {
+			if got := validRefspec(spec, kind == "fetch", hexSize); got != (err == nil) {
 				t.Errorf("%s %q: valid = %v, git: %v", kind, spec, got, err)
 			}
 		}

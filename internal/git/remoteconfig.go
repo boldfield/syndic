@@ -11,20 +11,47 @@ import "strings"
 //   - a branch section with an empty name;
 //   - a remote.<name> boolean (mirror, skipDefaultUpdate, skipFetchAll, prune, pruneTags) that is
 //     not a boolean;
-//   - a remote.<name>.fetch or push that is not a refspec of its kind.
+//   - a remote.<name>.fetch or push that is not a refspec of its kind, under the repository's
+//     object format.
 //
 // As git does, it passes over the entries of a remote whose name begins with "/".
 func checkRemoteConfig(c *Captured) error {
+	hexSize := c.objectIDHexSize()
 	for _, e := range c.Entries {
-		if !remoteConfigReadable(e) {
+		if !remoteConfigReadable(e, hexSize) {
 			return &RefusedError{Code: CodeConfigRefused, Key: e.Key, File: e.Origin}
 		}
 	}
 	return nil
 }
 
-// remoteConfigReadable reports whether git's reading of the remotes accepts the entry.
-func remoteConfigReadable(e ConfigEntry) bool {
+// Object ids in hexadecimal: 40 characters under SHA-1, the default, and 64 under SHA-256.
+const (
+	sha1HexSize   = 40
+	sha256HexSize = 64
+)
+
+// objectIDHexSize is the length of a hexadecimal object id in the repository: that of the object
+// format the repository's own configuration file declares (extensions.objectformat, read by git
+// from that file alone, the last value winning), or SHA-1's when it declares none. A value git does
+// not know keeps git from opening the repository, so the capture has already failed on it.
+func (c *Captured) objectIDHexSize() int {
+	size := sha1HexSize
+	for _, e := range c.Entries {
+		if e.Scope != "local" || !e.HasValue || !sameKey(e.Key, "extensions.objectformat") {
+			continue
+		}
+		size = sha1HexSize
+		if e.Value == "sha256" {
+			size = sha256HexSize
+		}
+	}
+	return size
+}
+
+// remoteConfigReadable reports whether git's reading of the remotes accepts the entry, in a
+// repository whose hexadecimal object ids have hexSize characters.
+func remoteConfigReadable(e ConfigEntry, hexSize int) bool {
 	section, _, _ := strings.Cut(e.Key, ".")
 	sub, variable, three := splitKey(e.Key)
 	variable = strings.ToLower(variable)
@@ -56,7 +83,7 @@ func remoteConfigReadable(e ConfigEntry) bool {
 			_, ok := parseGitBool(e)
 			return ok
 		case "fetch", "push":
-			return e.HasValue && validRefspec(e.Value, variable == "fetch")
+			return e.HasValue && validRefspec(e.Value, variable == "fetch", hexSize)
 		case "url", "pushurl", "receivepack", "uploadpack", "tagopt", "proxy", "proxyauthmethod",
 			"vcs", "serveroption", "negotiationrestrict", "negotiationinclude", "followremotehead":
 			return e.HasValue
@@ -66,8 +93,8 @@ func remoteConfigReadable(e ConfigEntry) bool {
 }
 
 // validRefspec reports whether git parses a refspec, of a fetch or of a push, as refspec.c
-// parse_refspec does.
-func validRefspec(spec string, fetch bool) bool {
+// parse_refspec does in a repository whose hexadecimal object ids have hexSize characters.
+func validRefspec(spec string, fetch bool, hexSize int) bool {
 	lhs, negative := spec, false
 	switch {
 	case strings.HasPrefix(lhs, "+"):
@@ -98,9 +125,10 @@ func validRefspec(spec string, fetch bool) bool {
 	}
 	if negative {
 		// A negative refspec has a source and no destination, and is not an object name: git
-		// refuses a source that is exactly the hexadecimal form of one, of the default length.
-		// The rules for the other refspecs do not apply to it.
-		return !hasDst && src != "" && (len(src) != 40 || !isHex(src)) && checkRefnameFormat(src, glob)
+		// refuses a source that is exactly the hexadecimal form of one, at the length of the
+		// repository's object format (64 characters under SHA-256, where 40 hexadecimal
+		// characters name a ref). The rules for the other refspecs do not apply to it.
+		return !hasDst && src != "" && (len(src) != hexSize || !isHex(src)) && checkRefnameFormat(src, glob)
 	}
 	if fetch {
 		return (src == "" || checkRefnameFormat(src, glob)) && (dst == "" || checkRefnameFormat(dst, glob))
