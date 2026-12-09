@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -25,7 +26,7 @@ type workspacesAPI interface {
 
 // errWorkspacesUnsupported is returned when the engine's hello lacks the
 // workspaces feature.
-var errWorkspacesUnsupported = fmt.Errorf("the engine does not support workspaces")
+var errWorkspacesUnsupported = errors.New("the engine does not support workspaces")
 
 func cmdWorkspaces(fs *flag.FlagSet, args []string) int {
 	if err := fs.Parse(args); err != nil {
@@ -63,7 +64,7 @@ func cmdWorkspaces(fs *flag.FlagSet, args []string) int {
 func runWorkspaces(ctx context.Context, api workspacesAPI, stdout, stderr io.Writer) int {
 	if err := listWorkspaces(ctx, api, stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-		if err == errWorkspacesUnsupported {
+		if errors.Is(err, errWorkspacesUnsupported) {
 			return 2
 		}
 		return 1
@@ -103,7 +104,11 @@ func listWorkspaces(ctx context.Context, api workspacesAPI, w io.Writer) error {
 		if item.Workspace != nil {
 			name = quotedWorkspace(*item.Workspace)
 		}
-		_, _ = fmt.Fprintf(w, "%s  %d conversations%s  %s\n", when, item.Conversations, running, name)
+		noun := "conversations"
+		if item.Conversations == 1 {
+			noun = "conversation"
+		}
+		_, _ = fmt.Fprintf(w, "%s  %d %s%s  %s\n", when, item.Conversations, noun, running, name)
 	}
 	return nil
 }
