@@ -227,3 +227,28 @@ func TestResumeClearCooldownAsksFirst(t *testing.T) {
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	untilView(t, r, "no_such_scope")
 }
+
+func TestRetryWaitCountsDownOnTicksInTheApp(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := at
+	a := transcriptApp(100, 30)
+	a.now = func() time.Time { return now }
+	a.state.Attempts["a1"] = AttemptInfo{ID: "a1", Participant: "rev", Phase: "review", Status: "in_progress"}
+	a.tItems = []wire.TranscriptItem{{ID: "a1", Ref: "attempt:a1"}}
+	a.content.Store("attempt:a1", "body", nil)
+	body, _ := json.Marshal(wire.EvAttemptWait{AttemptID: "a1", N: 1, DelayMs: 10000, Class: "throttled", TransportStatus: "429"})
+	a.Update(eventMsg{frame: wire.Frame{Type: "event", Kind: wire.EventKindAttemptWait, Seq: 1, At: at.Format(time.RFC3339Nano), Body: body}})
+	if v := a.View(); !strings.Contains(v, "retry 1 in 10s") {
+		t.Fatalf("no retry line:\n%s", v)
+	}
+	now = at.Add(5 * time.Second)
+	a.Update(tickMsg{})
+	if v := a.View(); !strings.Contains(v, "retry 1 in 5s") {
+		t.Fatalf("no count down:\n%s", v)
+	}
+	now = at.Add(30 * time.Second)
+	a.Update(tickMsg{})
+	if v := a.View(); strings.Contains(v, "retry 1 in") {
+		t.Fatalf("a finished wait still shows:\n%s", v)
+	}
+}

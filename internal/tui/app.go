@@ -117,6 +117,7 @@ type App struct {
 	tLoading    bool // a load is in flight
 	tReload     bool // a trigger arrived while it was
 	tStale      bool // tLines no longer matches what is known
+	retryDrawn  bool // the last tick found a waiting retry on screen
 	tLines      []string
 	tRows       []FollowRow // the item and characters each line of tLines shows
 	tFollow     *Follow     // where the transcript stands: at the bottom, or holding a place by content
@@ -652,6 +653,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		a.tStale = a.tStale || m.String() == "tab" || m.String() == "shift+tab"
 	case tickMsg, drawerFrameMsg:
+		// A waiting retry counts down on the clock, so the tab is drawn again
+		// while one is pending and once more when it ends.
+		pending := false
+		now := a.now()
+		for _, ai := range a.state.Attempts {
+			if ai.RetryN > 0 && now.Before(ai.RetryUntil) {
+				pending = true
+				break
+			}
+		}
+		if pending || a.retryDrawn {
+			a.tStale = true
+		}
+		a.retryDrawn = pending
 	default:
 		a.tStale = true
 	}

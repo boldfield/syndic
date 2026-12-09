@@ -162,7 +162,7 @@ func cooldownEnd(until *string, unbounded bool, now time.Time) string {
 // healthEntry is the lines for one participant that is not healthy or is
 // cooling: its state, the cause, the row, since, the next check, the last
 // result and the line that would resume it. Every string comes from the
-// engine, and wrapIndented, which wraps through safe text, is the only way out of them.
+// engine, and wrapIndented, which wraps through safe text, is how they leave this function.
 func healthEntry(p ParticipantInfo, now time.Time) []string {
 	var lines []string
 	if h := p.Health; h != nil {
