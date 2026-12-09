@@ -717,6 +717,51 @@ type ReleaseReply struct {
 	Released []string `json:"released"`
 }
 
+// MemberRef names a member: a model on an endpoint.
+type MemberRef struct {
+	Endpoint string `json:"endpoint"`
+	Model    string `json:"model"`
+}
+
+// ResumeRequest names what to resume with exactly one of Participant, Member,
+// Endpoint or Scope (v10 delta section 9). Scope is accepted only with
+// ClearCooldown.
+type ResumeRequest struct {
+	Participant   *string    `json:"participant,omitempty"`
+	Member        *MemberRef `json:"member,omitempty"`
+	Endpoint      *string    `json:"endpoint,omitempty"`
+	Scope         *string    `json:"scope,omitempty"`
+	ClearCooldown bool       `json:"clear_cooldown,omitempty"`
+}
+
+// HealthRowRef is a health row a resume or suspend changed. Model is "*" for
+// an endpoint row.
+type HealthRowRef struct {
+	Endpoint string `json:"endpoint"`
+	Model    string `json:"model"`
+	State    string `json:"state"`
+}
+
+// ResumeReply lists the rows changed and the cooldown records deleted.
+type ResumeReply struct {
+	Rows             []HealthRowRef `json:"rows"`
+	CooldownsCleared int            `json:"cooldowns_cleared"`
+}
+
+// SuspendRequest names what to suspend with exactly one of Participant, Member
+// or Endpoint.
+type SuspendRequest struct {
+	Participant *string    `json:"participant,omitempty"`
+	Member      *MemberRef `json:"member,omitempty"`
+	Endpoint    *string    `json:"endpoint,omitempty"`
+	Reason      string     `json:"reason"`
+}
+
+// SuspendReply lists the rows suspended.
+type SuspendReply struct {
+	Rows []HealthRowRef `json:"rows"`
+}
+
 type TurnRequest struct {
 	TurnID string `json:"turn_id"`
 }
@@ -1074,6 +1119,14 @@ type EvCooldown struct {
 	Cause     string  `json:"cause"`
 }
 
+// EvCooldownCleared reports a cooldown record deleted by the operator.
+type EvCooldownCleared struct {
+	ScopeKey string `json:"scope_key"`
+	Identity string `json:"identity"`
+	Model    string `json:"model"`
+	By       string `json:"by"`
+}
+
 // EvHealthCheck reports one background health check of a suspended row. Status
 // is the HTTP status of the response; zero when none was received.
 type EvHealthCheck struct {
@@ -1250,6 +1303,8 @@ const (
 	RequestCancel        = "cancel"
 	RequestOverride      = "override"
 	RequestRelease       = "release"
+	RequestResume        = "resume"
+	RequestSuspend       = "suspend"
 	RequestTurn          = "turn"
 	RequestTranscript    = "transcript"
 	RequestContent       = "content"
@@ -1303,6 +1358,10 @@ const (
 	ErrorCodeNotAppliable        = "not_appliable"
 	ErrorCodeAttachment          = "attachment"
 	ErrorCodeInvalidName         = "invalid_name"
+	ErrorCodeNoSuchParticipant   = "no_such_participant"
+	ErrorCodeNoSuchMember        = "no_such_member"
+	ErrorCodeNoSuchEndpoint      = "no_such_endpoint"
+	ErrorCodeNoSuchScope         = "no_such_scope"
 )
 
 // The reasons of an invalid_name error (v21 section 2, "The text").
@@ -1327,6 +1386,7 @@ const (
 	EventKindAttemptUnknown         = "attempt_unknown"
 	EventKindAttemptWait            = "attempt_wait"
 	EventKindCooldown               = "cooldown"
+	EventKindCooldownCleared        = "cooldown_cleared"
 	EventKindMemberHealth           = "member_health"
 	EventKindHealthCheck            = "health_check"
 	EventKindMessageAppended        = "message_appended"
@@ -1443,6 +1503,7 @@ var EventKinds = []string{
 	EventKindAttemptUnknown,
 	EventKindAttemptWait,
 	EventKindCooldown,
+	EventKindCooldownCleared,
 	EventKindMemberHealth,
 	EventKindHealthCheck,
 	EventKindMessageAppended,
