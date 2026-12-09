@@ -102,6 +102,10 @@ func (e *Engine) startRevision(t *openTurn) {
 func (e *Engine) authorRevisionMessages(t *openTurn) ([]transport.Message, error) {
 	feedback := make([]prompt.RevisionFeedback, 0, len(t.required))
 	for _, id := range t.required {
+		if cause, out := t.excused[id]; out {
+			feedback = append(feedback, prompt.RevisionFeedback{NotReviewed: cause})
+			continue
+		}
 		r, ok := t.results[id]
 		if !ok {
 			return nil, fmt.Errorf("engine: no accepted result of reviewer %s for the revision", id)

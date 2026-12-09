@@ -318,10 +318,15 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 func (e *Engine) runReviewers(t *openTurn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.excuseBeforeDispatch(t); err != nil {
+	itemReason, err := e.excuseBeforeDispatch(t)
+	if err != nil {
 		failureReason := reasonReviewerFailed + "excusal:error"
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 		e.finishLocked(t, StateIncomplete, failureReason)
+		return
+	}
+	if itemReason != "" {
+		e.finishLocked(t, StateIncomplete, itemReason)
 		return
 	}
 	if reason, broken := t.floorBroken(); broken {
@@ -965,12 +970,24 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 				if err != nil {
 					return err
 				}
-				if attempt.RepairOf == nil {
+				item, open, err := openItemReason(tx, t, d.participant)
+				if err != nil {
+					return err
+				}
+				if attempt.RepairOf == nil && open {
+					// An open item is never excused: the turn ends with it.
+					endState, endReason = StateIncomplete, item
+					term, err = e.endIn(tx, emit, t, endState, endReason)
+					return err
+				}
+				if attempt.RepairOf == nil && t.excusalAllowed() {
 					excusedCause = cause
 					if err := e.excuseIn(tx, emit, t, d.participant, cause, &d.attemptID); err != nil {
 						return err
 					}
-					endState, endReason, revise = e.afterExcusal(t, d.participant)
+					if endState, endReason, revise, err = e.afterExcusal(tx, t, d.participant); err != nil {
+						return err
+					}
 					if endState != "" {
 						term, err = e.endIn(tx, emit, t, endState, endReason)
 					}
@@ -1051,7 +1068,11 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 			default:
 				kind = resultApprove
 				approvedNow = true
-				if e.allApproved(t, d.participant) {
+				approvable, err := e.approvable(tx, t, d.participant)
+				if err != nil {
+					return err
+				}
+				if approvable {
 					endState, endReason = StateApproved, t.approvedReason()
 				}
 			}
