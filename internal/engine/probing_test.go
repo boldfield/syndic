@@ -1056,12 +1056,13 @@ func TestStatusSurfacesProbeFailureDetail(t *testing.T) {
 		name       string
 		chatStatus int
 		wantStatus string
+		wantDetail string
 		// A 401 suspends the endpoint, so the next probe on it is not sent.
 		reviewerBlocked bool
 	}{
-		{"unauthorized", 401, "HTTP 401", true},
-		{"forbidden", 403, "HTTP 403", false},
-		{"model missing", 404, "HTTP 404", false},
+		{"unauthorized", 401, "HTTP 401", "probe_failed:unauthorized", true},
+		{"forbidden", 403, "HTTP 403", "probe_failed:unauthorized", false},
+		{"model missing", 404, "HTTP 404", "probe_failed:model_unavailable", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1087,6 +1088,9 @@ func TestStatusSurfacesProbeFailureDetail(t *testing.T) {
 			author := statusParticipant(t, eng, "author")
 			if author.ProbeAtStart {
 				t.Error("failed probe marked probed at start")
+			}
+			if _, detail := participantDetail(t, eng, "author"); detail != tc.wantDetail {
+				t.Errorf("detail = %q, want %q", detail, tc.wantDetail)
 			}
 			if author.FailingStep == nil || *author.FailingStep != "max_tokens" {
 				t.Errorf("FailingStep = %v, want max_tokens", author.FailingStep)
@@ -1473,5 +1477,39 @@ referee_reasoning_effort = "low"
 		if got, ok := efforts[model]; !ok || got != want {
 			t.Errorf("probe of %s sent effort %q (probed=%v), want %q", model, got, ok, want)
 		}
+	}
+}
+
+func TestStartupProbeTruncatedBodyKeepsHold(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("truncated"))
+		if h, ok := w.(http.Hijacker); ok {
+			if c, _, err := h.Hijack(); err == nil {
+				_ = c.Close()
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	env := newProbeEnv(t, probeRoster("flat"), goodCapability(), "")
+	env.start(func(o *engine.Options) {
+		o.NewAdapter = func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error) {
+			if p.ID == "author" {
+				ep.BaseURL = srv.URL
+				return openai.New(ep, nil), probeAdapterVersion, nil
+			}
+			return env.spies[p.ID], probeAdapterVersion, nil
+		}
+	})
+	if got := env.count(`SELECT COUNT(*) FROM attempts WHERE status = 'interrupted'`); got != 1 {
+		t.Errorf("interrupted attempts = %d, want 1", got)
+	}
+	if got := env.count(`SELECT COUNT(*) FROM capacity_holds`); got != 1 {
+		t.Errorf("capacity_holds = %d, want 1", got)
 	}
 }

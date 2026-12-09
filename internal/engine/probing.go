@@ -330,9 +330,10 @@ type probeDispatch struct {
 	// section 4. cooled holds the steps whose cooldown is recorded.
 	genEndpoint, genMember int64
 	cooled                 map[string]bool
-	// closed: the request in flight got its response, which closed its
-	// attempt and was applied to health.
-	closed bool
+	// applied: the request in flight got its response, which was applied to
+	// health. closed: its attempt was closed, as a request that got a response
+	// the next request followed.
+	applied, closed bool
 }
 
 // scope is the endpoint name and model the probe's requests are governed by.
@@ -392,11 +393,6 @@ func (d *probeDispatch) afterResponse(r transport.ProbeResponse) bool {
 	f := &failure{class: r.FailureClass, serverWait: r.ServerWait, httpStatus: r.Status}
 	allowed := true
 	err := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if d.current != "" && !d.closed {
-			if err := tx.CompleteProbeAttempt(d.current, string(transport.StatusComplete), transport.TransportStatusOK); err != nil {
-				return err
-			}
-		}
 		if err := d.applyHealth(tx, emit, d.healthFailure(f)); err != nil {
 			return err
 		}
@@ -412,9 +408,7 @@ func (d *probeDispatch) afterResponse(r transport.ProbeResponse) bool {
 		log.Printf("engine: probe response %s: %v", r.Step, err)
 		return false
 	}
-	if d.current != "" {
-		d.closed = true
-	}
+	d.applied = true
 	if f.statesCooldown() {
 		if d.cooled == nil {
 			d.cooled = map[string]bool{}
@@ -521,16 +515,22 @@ func (d *probeDispatch) applyHealth(tx *journal.Tx, emit hub.Emit, f *failure) e
 func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
 	d.e.mu.Lock()
 	defer d.e.mu.Unlock()
+	// The previous request was sent and answered, whether or not the next may
+	// be sent: its attempt is closed in a Tx of its own, ahead of the gate.
+	if d.current != "" && !d.closed {
+		err := d.e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+			return tx.CompleteProbeAttempt(d.current, string(transport.StatusComplete), transport.TransportStatusOK)
+		})
+		if err != nil {
+			return err
+		}
+		d.closed = true
+	}
 	var next string
 	var genEndpoint, genMember int64
 	err := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		if err := d.refuseSend(tx); err != nil {
 			return err
-		}
-		if d.current != "" && !d.closed {
-			if err := tx.CompleteProbeAttempt(d.current, string(transport.StatusComplete), transport.TransportStatusOK); err != nil {
-				return err
-			}
 		}
 		if d.current == "" && d.slots[d.pool] >= d.limit {
 			return fmt.Errorf("pool %q has no free slot", d.pool)
@@ -552,14 +552,13 @@ func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
 		return err
 	})
 	if err != nil {
-		// The Tx rolled back, so the previous attempt is still pending.
 		return err
 	}
 	if d.current == "" {
 		d.slots[d.pool]++
 	}
 	d.current = next
-	d.closed = false
+	d.applied, d.closed = false, false
 	d.genEndpoint, d.genMember = genEndpoint, genMember
 	return nil
 }
@@ -587,16 +586,17 @@ func (d *probeDispatch) settle(err error) (held bool) {
 		}
 	}
 	if d.closed {
-		// The response settled the attempt; a later refusal sent nothing.
-		d.current, d.closed = "", false
+		// The attempt was closed by the response the next request followed;
+		// that request was refused and sent nothing.
+		d.current, d.applied, d.closed = "", false, false
 		d.slots[d.pool]--
 		if d.e.suspensionPending || d.e.trialPending || d.e.throttlePending {
 			d.e.settleHealth()
 		}
 		return false
 	}
-	id := d.current
-	d.current = ""
+	id, applied := d.current, d.applied
+	d.current, d.applied = "", false
 	status, transportStatus, hold := string(transport.StatusComplete), transport.TransportStatusOK, false
 	switch {
 	case err == nil, errors.Is(err, transport.ErrIncompleteProbe), errors.Is(err, transport.ErrProbeStopped):
@@ -617,8 +617,10 @@ func (d *probeDispatch) settle(err error) (held bool) {
 		if err := tx.CompleteProbeAttempt(id, status, transportStatus); err != nil {
 			return err
 		}
-		if err := d.recordHealth(tx, emit, err, transportStatus); err != nil {
-			return err
+		if !applied {
+			if err := d.recordHealth(tx, emit, err, transportStatus); err != nil {
+				return err
+			}
 		}
 		if !hold {
 			return nil
@@ -694,6 +696,7 @@ func (e *Engine) probeOne(ctx context.Context, roster *config.Roster, t *probeTa
 		AfterResponse:     d.afterResponse,
 	}
 	record, err := t.adapter.Probe(ctx, t.endpoint.Name, t.model, opts)
+	err = stoppedReason(err)
 	held := d.settle(err)
 	if held {
 		blocked[t.pool] = true
@@ -777,6 +780,27 @@ func (e *Engine) writeProbeEvidence(record transport.CapabilityRecord, ep config
 		}
 	}
 	return exp, errors.Join(errs...)
+}
+
+// stoppedReason gives a probe the gate stopped after a configuration rejection
+// the error v5 section 1a classes that response by: 401 and 403 are
+// unauthorized, 404 is model unavailable.
+func stoppedReason(err error) error {
+	var pe *transport.ProbeStepError
+	if !errors.Is(err, transport.ErrProbeStopped) || !errors.As(err, &pe) {
+		return err
+	}
+	reason := transport.ErrUnauthorized
+	switch pe.Status {
+	case 401, 403:
+	case 404:
+		reason = transport.ErrModelUnavailable
+	default:
+		return err
+	}
+	stepErr := *pe
+	stepErr.Err = reason
+	return &stepErr
 }
 
 // probeFailureReason is the reason a probe error leaves in probe_failed:<reason>.
