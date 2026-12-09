@@ -201,6 +201,20 @@ func TestDispatchFailures(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if tc.suspends && (role.participant == "author" || tc.name == "unauthorized") {
+					// The failure suspended a row: a submit is refused
+					// for its author (v10 section 6) and creates no turn.
+					req := wire.SubmitRequest{SubmissionID: "s2", Input: "what is the answer?"}
+					if role.name == "solo author" {
+						req = soloReq("s2")
+					}
+					_, err := h.Engine.Submit(req)
+					_ = wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
+					if got := participantState(t, h, role.participant); got != tc.state {
+						t.Fatalf("participant state = %q, want %q", got, tc.state)
+					}
+					return
+				}
 				turn2 := role.submit(t, h, "s2")
 				if tc.suspends {
 					// The failure suspended a row: nothing is dispatched to
@@ -236,12 +250,9 @@ func TestDispatchStateAnnounced(t *testing.T) {
 	if got := participantState(t, h, "author"); got != "unauthorized" {
 		t.Fatalf("state = %q", got)
 	}
-	// The 401 suspended the endpoint: the next submit is not dispatched.
-	reply, err = h.Engine.Submit(soloReq("s2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "author_failed:suspended")
+	// The 401 suspended the endpoint: the next submit is refused.
+	_, err = h.Engine.Submit(soloReq("s2"))
+	_ = wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
 	if got := participantState(t, h, "author"); got != "unauthorized" {
 		t.Fatalf("state = %q", got)
 	}

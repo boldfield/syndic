@@ -359,6 +359,12 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		}
 	}
 
+	if eff.Preset.Mode != config.ModeDeliberate {
+		if refused := e.authorUnavailable(author, e.clock.Now().UTC().Add(eff.Deadlines.Turn.Duration)); refused != nil {
+			return wire.SubmitReply{}, refused
+		}
+	}
+
 	// Check tool capability requirement: tool-granted roles must have tool_calls: yes
 	if len(eff.Preset.Tools) > 0 {
 		if mp := e.built.Participants[author]; mp.ToolCalls != transport.TriYes {
@@ -599,4 +605,28 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		reply.QuickProfile = strPtr(eff.QuickProfile)
 	}
 	return reply, nil
+}
+
+// authorUnavailable is the refusal of a submit whose author cannot be sent
+// to: suspended, or cooling until the turn's deadline or past it (v10
+// section 6). It is nil when the turn may be accepted; a cooldown that ends
+// first leaves the turn queued behind it. e.mu is held.
+func (e *Engine) authorUnavailable(author string, deadline time.Time) *wire.Error {
+	refuse := func(cause string) *wire.Error {
+		w := refusal(wire.ErrorCodeAuthorUnavailable)
+		w.Participant = strPtr(author)
+		w.Cause = strPtr(cause)
+		return w
+	}
+	if cause, suspended := e.suspendedCause(author); suspended {
+		return refuse(cause)
+	}
+	if c, cooling := e.scopeCooling(author); cooling && (c.Unbounded || !c.NotBefore.Before(deadline)) {
+		w := refuse("rate_limited")
+		if !c.Unbounded {
+			w.Until = strPtr(c.NotBefore.UTC().Format(cooldownTime))
+		}
+		return w
+	}
+	return nil
 }

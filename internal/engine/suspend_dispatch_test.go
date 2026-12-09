@@ -49,15 +49,11 @@ func TestNoDispatchToASuspendedMember(t *testing.T) {
 	for _, row := range []string{"llama2", "*"} {
 		h := enginetest.New(t, enginetest.RosterTOML, authorScript(enginetest.Reply("fine")))
 		suspendRow(t, h, "local", row, "quota")
-		reply, err := h.Engine.Submit(soloReq("s1"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "author_failed:suspended")
+		_, err := h.Engine.Submit(soloReq("s1"))
+		_ = wantRefusal(t, err, wire.ErrorCodeAuthorUnavailable)
 		if n := authorCalls(h); n != 0 {
 			t.Fatalf("row %q: %d calls to a suspended member", row, n)
 		}
-		waitFor(t, "slot given back", func() bool { return h.Engine.Inflight("author") == 0 })
 	}
 }
 
@@ -303,6 +299,14 @@ func TestAResultThatSuspendsARowEndsANeighboursWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitWaits(t, h, 1)
+	// The reviewer's 429 put the endpoint under a cooldown the referee would
+	// wait out; the clock stays where it is, so it is cleared.
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.ClearCooldownsByScope(localKey)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	out, err := h.Engine.DispatchReferee(reply.TurnID, "reviewer", "call-1", tools.NameWebFetch, "https://example.com/")
 	if err != nil || out.Allow {
 		t.Fatalf("referee outcome %+v, err %v, want a deny", out, err)
