@@ -9,6 +9,7 @@ import (
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/verdict"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -109,7 +110,7 @@ func (t *openTurn) applyExcusal(participant, cause string) {
 // cause; or cooling with a cooldown that is unbounded or ends at or after the
 // turn's deadline. A member in trial is not excused, and neither is one whose
 // cooldown ends before the deadline. Reviewers with an open item are never
-// excused; open items are I-25's, so until then none has one. e.mu is held.
+// excused; excuseBeforeDispatch ends the turn for one. e.mu is held.
 func (e *Engine) unavailableBefore(tx *journal.Tx, t *openTurn, participant string) (string, error) {
 	pc := e.participantConfig(participant)
 	row, suspended, err := e.suspendedRow(tx, pc.Endpoint, pc.Model)
@@ -140,16 +141,87 @@ func (e *Engine) unavailableBefore(tx *journal.Tx, t *openTurn, participant stri
 	return "", nil
 }
 
+// openItemReason is the terminal reason of the participant's open item, or
+// ok false when it has none (v10 delta section 5): one of its blocks is open,
+// or its most recent qualifying verdict in the turn is a revision request. It
+// is read from the turn's rows, so it holds across a revision's clearing of the
+// round and across a restart.
+func openItemReason(tx *journal.Tx, t *openTurn, participant string) (reason string, ok bool, err error) {
+	blocks, err := tx.ReviewerOpenBlocks(t.id, participant)
+	if err != nil {
+		return "", false, err
+	}
+	if len(blocks) > 0 {
+		return reasonBlock + blocks[0].ID, true, nil
+	}
+	status, found, err := tx.LatestQualifyingVerdict(t.id, participant)
+	if err != nil {
+		return "", false, err
+	}
+	if found && status == string(verdict.RevisionRequest) {
+		return reasonRevision + participant, true, nil
+	}
+	return "", false, nil
+}
+
+// firstOpenItem is the reason of the first open item among the required
+// reviewers, in roster order.
+func firstOpenItem(tx *journal.Tx, t *openTurn) (reason string, ok bool, err error) {
+	for _, id := range t.required {
+		if reason, ok, err = openItemReason(tx, t, id); err != nil || ok {
+			return reason, ok, err
+		}
+	}
+	return "", false, nil
+}
+
+// excusalOrItem reports whether a reviewer that cannot review is handled by
+// section 5: its preset allows excusal, or it has an open item that ends the
+// turn. e.mu is held.
+func (e *Engine) excusalOrItem(t *openTurn, participant string) bool {
+	if t.excusalAllowed() {
+		return true
+	}
+	open := false
+	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		_, ok, err := openItemReason(tx, t, participant)
+		open = ok
+		return err
+	})
+	return open
+}
+
 // excuseBeforeDispatch decides, for each required reviewer, whether it is
 // excused before the round is dispatched, and records each excusal in one Tx.
-// It changes nothing when the preset does not allow excusal. e.mu is held.
-func (e *Engine) excuseBeforeDispatch(t *openTurn) error {
-	if !t.excusalAllowed() {
-		return nil
-	}
+// A reviewer with an open item that cannot review is never excused: the first
+// such in roster order ends the turn, and its reason is returned with nothing
+// recorded. It changes nothing else when the preset does not allow excusal.
+// e.mu is held.
+func (e *Engine) excuseBeforeDispatch(t *openTurn) (itemReason string, err error) {
 	causes := map[string]string{}
-	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		clear(causes)
+		itemReason = ""
+		if t.round > 0 {
+			for _, id := range t.required {
+				cause, err := e.unavailableBefore(tx, t, id)
+				if err != nil {
+					return err
+				}
+				if cause == "" {
+					continue
+				}
+				if r, open, err := openItemReason(tx, t, id); err != nil {
+					return err
+				} else if open {
+					itemReason = r
+					return nil
+				}
+			}
+		}
+		if !t.excusalAllowed() {
+			return nil
+		}
 		for _, id := range t.required {
 			if _, done := t.excused[id]; done {
 				continue
@@ -168,15 +240,15 @@ func (e *Engine) excuseBeforeDispatch(t *openTurn) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return err
+	if err != nil || itemReason != "" {
+		return itemReason, err
 	}
 	for _, id := range t.required {
 		if cause, ok := causes[id]; ok {
 			t.applyExcusal(id, cause)
 		}
 	}
-	return nil
+	return "", nil
 }
 
 // emitTurnState emits a turn_state event carrying the turn's excusals, read
@@ -233,20 +305,35 @@ func failureExcusal(f *failure) (cause string, ok bool) {
 // round, which is not yet applied to the turn: the floor, then the approval
 // the remaining reviewers may already give, then the revision a loop starts
 // once every remaining reviewer has its result. e.mu is held.
-func (e *Engine) afterExcusal(t *openTurn, participant string) (state, reason string, revise bool) {
+func (e *Engine) afterExcusal(tx *journal.Tx, t *openTurn, participant string) (state, reason string, revise bool, err error) {
 	if r, broken := t.floorBrokenWith(participant); broken {
-		return StateIncomplete, r, false
+		return StateIncomplete, r, false, nil
 	}
-	if e.allApproved(t, participant) {
-		return StateApproved, t.approvedReasonWith(participant), false
+	approvable, err := e.approvable(tx, t, participant)
+	if err != nil {
+		return "", "", false, err
+	}
+	if approvable {
+		return StateApproved, t.approvedReasonWith(participant), false, nil
 	}
 	if t.loopEnabled() && e.resultsComplete(t, participant) {
 		if t.roundsRemain() {
-			return "", "", true
+			return "", "", true, nil
 		}
-		return StateIncomplete, reasonRoundsExhausted, false
+		return StateIncomplete, reasonRoundsExhausted, false, nil
 	}
-	return "", "", false
+	return "", "", false, nil
+}
+
+// approvable reports whether every reviewer not excused has a valid approve on
+// the candidate, counting just, and no open item stands (v10 delta section 5,
+// Approval).
+func (e *Engine) approvable(tx *journal.Tx, t *openTurn, just string) (bool, error) {
+	if !e.allApproved(t, just) {
+		return false, nil
+	}
+	_, open, err := firstOpenItem(tx, t)
+	return !open, err
 }
 
 // suspendedCause is the cause of the suspension that stops a send to the
@@ -294,13 +381,25 @@ func (e *Engine) continuationBlock(t *openTurn, participant string) (cause strin
 func (e *Engine) excuseReviewer(t *openTurn, participant, cause string, attemptID *string, unbegun bool) {
 	var term *terminal
 	var state, reason string
-	var revise bool
+	var revise, itemEnd bool
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		term, state, reason, revise = nil, "", "", false
+		term, state, reason, revise, itemEnd = nil, "", "", false, false
+		// A reviewer with an open item is never excused.
+		if r, open, err := openItemReason(tx, t, participant); err != nil {
+			return err
+		} else if open {
+			itemEnd = true
+			term, err = e.endIn(tx, emit, t, StateIncomplete, r)
+			state, reason = StateIncomplete, r
+			return err
+		}
 		if err := e.excuseIn(tx, emit, t, participant, cause, attemptID); err != nil {
 			return err
 		}
-		state, reason, revise = e.afterExcusal(t, participant)
+		var err error
+		if state, reason, revise, err = e.afterExcusal(tx, t, participant); err != nil {
+			return err
+		}
 		if state != "" {
 			var err error
 			term, err = e.endIn(tx, emit, t, state, reason)
@@ -323,7 +422,9 @@ func (e *Engine) excuseReviewer(t *openTurn, participant, cause string, attemptI
 		e.finishLocked(t, StateIncomplete, failureReason)
 		return
 	}
-	t.applyExcusal(participant, cause)
+	if !itemEnd {
+		t.applyExcusal(participant, cause)
+	}
 	if state != "" {
 		e.commitTerminal(t, term)
 		e.launchCancels(term)

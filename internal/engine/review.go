@@ -318,10 +318,15 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 func (e *Engine) runReviewers(t *openTurn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.excuseBeforeDispatch(t); err != nil {
+	itemReason, err := e.excuseBeforeDispatch(t)
+	if err != nil {
 		failureReason := reasonReviewerFailed + "excusal:error"
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 		e.finishLocked(t, StateIncomplete, failureReason)
+		return
+	}
+	if itemReason != "" {
+		e.finishLocked(t, StateIncomplete, itemReason)
 		return
 	}
 	if reason, broken := t.floorBroken(); broken {
@@ -359,7 +364,7 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 		}
 		// A dispatch removed from the queue because the reviewer became
 		// suspended, before any request of its review was sent.
-		if errors.Is(err, errMemberSuspended) && t.excusalAllowed() {
+		if errors.Is(err, errMemberSuspended) && e.excusalOrItem(t, id) {
 			if cause, ok := e.suspendedCause(id); ok {
 				e.excuseReviewer(t, id, "suspended:"+cause, nil, true)
 				e.releaseLocked(id)
@@ -662,7 +667,7 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 			t.reviewerCalls = map[string]int{}
 		}
 		t.reviewerCalls[id] += out.used
-		if t.excusalAllowed() {
+		if e.excusalOrItem(t, id) {
 			// It became suspended while the tools ran, or is cooling past
 			// the deadline: its continuation cannot be sent and none is
 			// created.
@@ -692,7 +697,7 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 	d, err := e.dispatchReviewer(t, id, step, false)
 	if err != nil {
-		if (errors.Is(err, errMemberSuspended) || errors.Is(err, errScopeCooling)) && t.excusalAllowed() {
+		if (errors.Is(err, errMemberSuspended) || errors.Is(err, errScopeCooling)) && e.excusalOrItem(t, id) {
 			if cause, ok := e.continuationBlock(t, id); ok {
 				prior := step.prior.Envelope.AttemptID
 				e.excuseReviewer(t, id, cause, &prior, false)
@@ -960,17 +965,29 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 			// An attempt that finally fails in an excusable class excuses its
 			// reviewer, unless it is a repair: the review had returned its
 			// result by then.
-			if cause, ok := failureExcusal(fail); ok && t.excusalAllowed() {
+			if cause, ok := failureExcusal(fail); ok {
 				attempt, err := tx.GetAttempt(d.attemptID)
 				if err != nil {
 					return err
 				}
-				if attempt.RepairOf == nil {
+				item, open, err := openItemReason(tx, t, d.participant)
+				if err != nil {
+					return err
+				}
+				if attempt.RepairOf == nil && open {
+					// An open item is never excused: the turn ends with it.
+					endState, endReason = StateIncomplete, item
+					term, err = e.endIn(tx, emit, t, endState, endReason)
+					return err
+				}
+				if attempt.RepairOf == nil && t.excusalAllowed() {
 					excusedCause = cause
 					if err := e.excuseIn(tx, emit, t, d.participant, cause, &d.attemptID); err != nil {
 						return err
 					}
-					endState, endReason, revise = e.afterExcusal(t, d.participant)
+					if endState, endReason, revise, err = e.afterExcusal(tx, t, d.participant); err != nil {
+						return err
+					}
 					if endState != "" {
 						term, err = e.endIn(tx, emit, t, endState, endReason)
 					}
@@ -1051,7 +1068,11 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 			default:
 				kind = resultApprove
 				approvedNow = true
-				if e.allApproved(t, d.participant) {
+				approvable, err := e.approvable(tx, t, d.participant)
+				if err != nil {
+					return err
+				}
+				if approvable {
 					endState, endReason = StateApproved, t.approvedReason()
 				}
 			}
