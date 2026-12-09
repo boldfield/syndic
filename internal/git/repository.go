@@ -60,6 +60,10 @@ func CodeOf(err error) Code {
 	if errors.As(err, &re) {
 		return re.Code
 	}
+	var se *SplitEndpointsError
+	if errors.As(err, &se) {
+		return CodeSplitEndpoints
+	}
 	return ""
 }
 
