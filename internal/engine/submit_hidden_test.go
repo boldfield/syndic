@@ -1,10 +1,15 @@
 package engine_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -48,7 +53,20 @@ func TestSubmitShowsHiddenConversationAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !isHidden(t, h, conv) || hiddenRowCount(t, h) != 1 {
+		t.Fatal("opening changed the hidden state")
+	}
+	if _, err := h.Store.GetConversationTurns(conv); err != nil {
+		t.Fatal(err)
+	}
+	if !isHidden(t, h, conv) || hiddenRowCount(t, h) != 1 {
 		t.Fatal("reading changed the hidden state")
+	}
+	name := "renamed"
+	if _, err := h.Store.ChangeConversationName(conv, &name, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !isHidden(t, h, conv) || hiddenRowCount(t, h) != 1 {
+		t.Fatal("naming changed the hidden state")
 	}
 	submitSolo(t, h, soloIn("s2", "q2", &conv))
 	if isHidden(t, h, conv) || hiddenRowCount(t, h) != 2 {
@@ -118,11 +136,15 @@ func TestSubmitAdoptionAndShowingAreOneTransaction(t *testing.T) {
 		adopt.Workspace = ws
 		if hideFirst {
 			// The hiding commits first: it does not touch the conversation.
-			if _, err := h.Store.ChangeWorkspaceHidden(&ws, true, nil); err != nil {
+			change, err := h.Store.ChangeWorkspaceHidden(&ws, true, nil)
+			if err != nil {
 				t.Fatal(err)
 			}
+			if change.Changed != 0 || hiddenRowCount(t, h) != 1 || !isHidden(t, h, conv) {
+				t.Fatalf("hiding first touched the conversation: %+v, rows %d", change, hiddenRowCount(t, h))
+			}
 			submitSolo(t, h, adopt)
-			if isHidden(t, h, conv) {
+			if isHidden(t, h, conv) || hiddenRowCount(t, h) != 2 {
 				t.Fatal("hiding then submit left it hidden")
 			}
 		} else {
@@ -130,37 +152,138 @@ func TestSubmitAdoptionAndShowingAreOneTransaction(t *testing.T) {
 			if isHidden(t, h, conv) {
 				t.Fatal("submit did not show it")
 			}
-			if _, err := h.Store.ChangeWorkspaceHidden(&ws, true, nil); err != nil {
+			change, err := h.Store.ChangeWorkspaceHidden(&ws, true, nil)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if change.Changed != 1 {
+				t.Fatalf("hiding after the submit counted %d conversations", change.Changed)
 			}
 			if !isHidden(t, h, conv) {
 				t.Fatal("submit then hiding left it shown")
 			}
 		}
+		row, err := h.Store.GetConversation(conv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.Workspace == nil || *row.Workspace != ws {
+			t.Fatalf("conversation did not adopt %s: %v", ws, row.Workspace)
+		}
 	}
 }
 
-// Two journals that differ only in conversation_hidden rows give the model
-// the same context.
-func TestHiddenStateDoesNotChangeContextHash(t *testing.T) {
-	hashes := make([]string, 2)
-	for i, hide := range []bool{false, true} {
-		// Identifiers are part of the history a model sees, so both
-		// journals draw the same ones.
-		restore := journal.SetIDReaderForTest(&countingReader{})
-		defer restore()
-		h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2"))
-		conv := submitSolo(t, h, soloIn("s1", "q1", nil)).ConversationID
-		if hide {
-			mustHide(t, h, conv, true)
-		}
-		r := submitSolo(t, h, soloIn("s2", "q2", &conv))
-		if err := h.DB.Conn().QueryRow(`SELECT context_hash FROM turns WHERE id = ?`, r.TurnID).Scan(&hashes[i]); err != nil {
-			t.Fatal(err)
+// A hiding of the conversation and an admitted submit, in each order of commit.
+func TestSubmitAndConversationHidingInEachOrder(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2"))
+	conv := submitSolo(t, h, soloIn("s1", "q1", nil)).ConversationID
+	// The hiding commits first: the submit then shows it.
+	mustHide(t, h, conv, true)
+	submitSolo(t, h, soloIn("s2", "q2", &conv))
+	if isHidden(t, h, conv) {
+		t.Fatal("hide then submit left it hidden")
+	}
+	// The submit commits first: the hiding then leaves it hidden.
+	h = enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2"))
+	conv = submitSolo(t, h, soloIn("s1", "q1", nil)).ConversationID
+	submitSolo(t, h, soloIn("s2", "q2", &conv))
+	mustHide(t, h, conv, true)
+	if !isHidden(t, h, conv) {
+		t.Fatal("submit then hide left it shown")
+	}
+}
+
+// modelView is everything a participant receives or the journal derives from
+// it for one run, with the rows of conversation_hidden left out.
+func modelView(t *testing.T, rosterDir string, hide bool) string {
+	t.Helper()
+	// Identifiers are part of the history a model sees, so both journals
+	// draw the same ones.
+	restore := journal.SetIDReaderForTest(&countingReader{})
+	defer restore()
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{
+		"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText)},
+		"reviewer": {approveStep(), approveStep()},
+	}, enginetest.WithRand(&countingReader{}), enginetest.WithRosterDir(rosterDir))
+	first, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "q1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, first.TurnID, engine.StateApproved, "all_approved")
+	conv := first.ConversationID
+	if hide {
+		mustHide(t, h, conv, true)
+	}
+	second, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "q2", ConversationID: &conv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, second.TurnID, engine.StateApproved, "all_approved")
+
+	var out strings.Builder
+	for _, id := range []string{"author", "reviewer"} {
+		for _, c := range h.Adapters[id].Calls() {
+			b, err := json.Marshal([]any{c.Request.Messages, c.Request.Tools, c.Request.Envelope})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&out, "%s request %s\n", id, b)
 		}
 	}
-	if hashes[0] == "" || hashes[0] != hashes[1] {
-		t.Fatalf("context hashes differ: %q vs %q", hashes[0], hashes[1])
+	for _, table := range []string{"turns", "messages", "attempts", "candidates", "history_documents"} {
+		rows, err := h.DB.Conn().Query(`SELECT * FROM ` + table + ` ORDER BY 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range vals {
+				// Wall-clock stamps are not what a model receives.
+				if strings.HasSuffix(cols[i], "_at") {
+					continue
+				}
+				if b, ok := v.([]byte); ok {
+					v = string(b)
+				}
+				fmt.Fprintf(&out, "%s.%s=%v\n", table, cols[i], v)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		_ = rows.Close()
+	}
+	return out.String()
+}
+
+// Two journals that differ only in conversation_hidden rows give the model
+// the same bytes, candidates, history document, manifest, hashes and outcome.
+func TestHiddenStateDoesNotChangeWhatAModelReceives(t *testing.T) {
+	dir := t.TempDir() // the manifest records the roster path
+	plain, hidden := modelView(t, dir, false), modelView(t, dir, true)
+	if !strings.Contains(plain, "context_hash=") {
+		t.Fatalf("the view holds no context hash:\n%s", plain)
+	}
+	if plain != hidden {
+		pl, hl := strings.Split(plain, "\n"), strings.Split(hidden, "\n")
+		for i := 0; i < len(pl) && i < len(hl); i++ {
+			if pl[i] != hl[i] {
+				j := 0
+				for j < len(pl[i]) && j < len(hl[i]) && pl[i][j] == hl[i][j] {
+					j++
+				}
+				t.Fatalf("a hidden conversation changed what a model receives, line %d at byte %d:\nshown:  %.200s\nhidden: %.200s", i, j, pl[i][j:], hl[i][j:])
+			}
+		}
+		t.Fatalf("views differ in length: %d vs %d lines", len(pl), len(hl))
 	}
 }
 
