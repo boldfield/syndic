@@ -330,9 +330,70 @@ func TestHandshakeProtocolMismatch(t *testing.T) {
 	s := serve(t, h.Engine, h.Store, h.Hub)
 
 	r := s.raw()
-	r.send("1", wire.RequestHello, wire.HelloRequest{Client: "raw", Protocol: 2})
+	r.send("1", wire.RequestHello, wire.HelloRequest{Client: "raw", Protocol: 1})
 	r.wantError("protocol")
 	r.wantClosed()
+}
+
+func TestV1ClientRefusedAndHealthMembersOnTheWire(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	ctx := ctxT(t)
+	c := s.dial()
+	if c.Hello().Protocol != 2 {
+		t.Fatalf("hello protocol = %d", c.Hello().Protocol)
+	}
+
+	sus, err := c.Suspend(ctx, wire.SuspendRequest{Participant: ptrTo("author"), Reason: "maintenance"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sus.Rows) == 0 {
+		t.Fatalf("suspend rows = %+v", sus.Rows)
+	}
+	st, err := c.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var author wire.Participant
+	for _, p := range st.Participants {
+		if p.ID == "author" {
+			author = p
+		}
+	}
+	if author.State != "suspended" || author.Health == nil || author.Health.Cause != "operator" || author.Health.Row == "" {
+		t.Fatalf("author = state %q health %+v", author.State, author.Health)
+	}
+	suspended := 0
+	for _, row := range st.Health {
+		if row.State == "suspended" && row.Cause == "operator" {
+			suspended++
+		}
+	}
+	if suspended == 0 {
+		t.Fatalf("status health = %+v", st.Health)
+	}
+
+	res, err := c.Resume(ctx, wire.ResumeRequest{Participant: ptrTo("author")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rows) == 0 || res.Rows[0].State != "trial" {
+		t.Fatalf("resume reply = %+v", res)
+	}
+	if _, err := c.Resume(ctx, wire.ResumeRequest{Scope: ptrTo("nowhere")}); err == nil {
+		t.Fatal("scope without clear_cooldown accepted")
+	}
+
+	st, err = c.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range st.Participants {
+		if p.ID == "author" && p.State != "trial" {
+			t.Fatalf("author state after resume = %q", p.State)
+		}
+	}
 }
 
 func TestHandshakeFirstFrameNotHello(t *testing.T) {
@@ -434,7 +495,7 @@ func TestSoloTurnEndToEnd(t *testing.T) {
 	c := s.dial()
 	ctx := ctxT(t)
 
-	if hello := c.Hello(); hello.RunID == "" || hello.Protocol != 1 {
+	if hello := c.Hello(); hello.RunID == "" || hello.Protocol != wire.ProtocolVersion {
 		t.Fatalf("hello = %+v", hello)
 	}
 	st, err := c.Status(ctx)
@@ -1863,3 +1924,5 @@ func TestSuspendAndResumeOverTheSocket(t *testing.T) {
 }
 
 func ptrString(s string) *string { return &s }
+
+func ptrTo(s string) *string { return &s }

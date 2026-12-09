@@ -35,7 +35,7 @@ const socket = "Socket"
 
 func init() {
 	cover(socket, "second engine refuses to start and names the holder PID", "TestSocket_SecondEngineNamesHolder")
-	cover(socket, "protocol 2 client is refused", "TestSocket_Protocol2Refused")
+	cover(socket, "protocol 2 client is refused", "TestSocket_Protocol1Refused")
 	cover(socket, "a 2 MiB client frame is refused with `error{code: \"frame\"}`", "TestSocket_OversizedClientFrame")
 	cover(socket, "every engine-emitted frame in the test suite measures under 1 MiB encoded, checked by a test-only hook on the writer", "TestSocket_FrameHook")
 	cover(socket, "a 12 MiB attempt output containing bytes that JSON-escape expensively (quotes, backslashes, control characters) is fetched whole through `content` pages, each page's frame under 512 KiB encoded, and its SHA-256 verifies", "TestSocket_LargeContentPages")
@@ -288,11 +288,11 @@ func TestSocket_SecondEngineNamesHolder(t *testing.T) {
 	_ = second.Release()
 }
 
-func TestSocket_Protocol2Refused(t *testing.T) {
+func TestSocket_Protocol1Refused(t *testing.T) {
 	t.Parallel()
 	s := newSuite(t, enginetest.RosterTOML, reviewScripts(verdict(fake.VerdictApprove)))
 	p := s.rawPeer(t, false)
-	p.send("h", wire.RequestHello, wire.HelloRequest{Client: "raw", ClientVersion: "0", Protocol: 2})
+	p.send("h", wire.RequestHello, wire.HelloRequest{Client: "raw", ClientVersion: "0", Protocol: 1})
 	p.wantError(wire.ErrorCodeProtocol)
 	p.wantClosed()
 

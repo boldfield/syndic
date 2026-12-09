@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/hub"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/manifest"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
@@ -78,6 +80,10 @@ func (e *Engine) Status() (wire.StatusReply, error) {
 	reply.Deliberate = deliberate
 	reply.Exec = e.execStatus()
 	reply.MCPServers = e.mcpServerStatuses()
+	// A stopped engine has no journal to read; its status omits the rows.
+	if err := e.healthStatus(&reply); err != nil && !errors.Is(err, errClosed) {
+		return wire.StatusReply{}, err
+	}
 
 	names := make([]string, 0, len(poolNames))
 	for name := range poolNames {
@@ -220,6 +226,7 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 			ws.State = s
 		}
 	}
+	ws.Health, ws.Cooling = e.healthAndCooling(p)
 	if mp.Usable {
 		ws.ReportedModel = mp.Expected.ReportedModel
 		ws.Identity = mp.Expected.Identity.Kind
@@ -468,4 +475,83 @@ func (e *Engine) deliberateStatus() ([]wire.DeliberatePreset, error) {
 		out = append(out, dp)
 	}
 	return out, nil
+}
+
+// healthAndCooling is the health row and the cooldown a participant shows
+// (v10 delta, section 9): the endpoint's row when both rows are not healthy.
+// Both are nil when nothing applies or the journal cannot be read. e.mu is
+// held.
+func (e *Engine) healthAndCooling(p config.Participant) (*wire.ParticipantHealth, *wire.ParticipantCooling) {
+	var health *wire.ParticipantHealth
+	var cooling *wire.ParticipantCooling
+	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		if _, found := e.findEndpoint(p.Endpoint); !found {
+			return nil
+		}
+		for _, m := range []struct{ model, row string }{{"", "endpoint"}, {p.Model, "member"}} {
+			row, err := tx.GetHealthRow(p.Endpoint, m.model)
+			if err != nil {
+				return err
+			}
+			if row.State == journal.HealthHealthy {
+				continue
+			}
+			health = &wire.ParticipantHealth{Row: m.row, Cause: row.Cause, Streak: row.Streak}
+			if !row.Since.IsZero() {
+				health.Since = row.Since.UTC().Format(cooldownTime)
+			}
+			if !row.NextCheck.IsZero() {
+				s := row.NextCheck.UTC().Format(cooldownTime)
+				health.NextCheck = &s
+			}
+			if row.LastResult != nil {
+				s := row.LastResult.Class
+				health.LastResult = &s
+			}
+			break
+		}
+		c, ok, err := e.coolingUntil(tx, p.Endpoint, p.Model)
+		if err != nil || !ok {
+			return err
+		}
+		cooling = &wire.ParticipantCooling{Unbounded: c.Unbounded, Cause: c.Cause}
+		if !c.Unbounded {
+			s := c.NotBefore.UTC().Format(cooldownTime)
+			cooling.Until = &s
+		}
+		return nil
+	})
+	return health, cooling
+}
+
+// healthStatus fills the status reply's cooldowns and health rows. e.mu is
+// held.
+func (e *Engine) healthStatus(reply *wire.StatusReply) error {
+	return e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		cooldowns, err := tx.ListCooldowns(e.clock.Now().UTC())
+		if err != nil {
+			return err
+		}
+		for _, c := range cooldowns {
+			rec := wire.CooldownRecord{ScopeKey: c.ScopeKey, Identity: c.Identity, Model: c.Model, Unbounded: c.Unbounded, Cause: c.Cause}
+			if !c.Unbounded {
+				s := c.NotBefore.UTC().Format(cooldownTime)
+				rec.NotBefore = &s
+			}
+			reply.Cooldowns = append(reply.Cooldowns, rec)
+		}
+		rows, err := tx.ListHealthRows()
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			h := wire.StatusHealth{Endpoint: r.EndpointName, Model: r.Model, State: r.State, Cause: r.Cause, Streak: r.Streak, Generation: r.Generation}
+			if !r.NextCheck.IsZero() {
+				s := r.NextCheck.UTC().Format(cooldownTime)
+				h.NextCheck = &s
+			}
+			reply.Health = append(reply.Health, h)
+		}
+		return nil
+	})
 }

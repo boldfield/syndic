@@ -61,7 +61,7 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 					var body any
 					switch f.Type {
 					case wire.RequestHello:
-						body = wire.HelloReply{Protocol: 1, RunID: "run-1", RunFirstSeq: e.runFirst.Load()}
+						body = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1", RunFirstSeq: e.runFirst.Load()}
 					case wire.RequestStatus:
 						body = wire.StatusReply{}
 					case wire.RequestSubscribe:
