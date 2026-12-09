@@ -693,3 +693,54 @@ func selectConversation(store *journal.Store, id, selector, workspace string) (*
 	}
 	return reply, nil
 }
+
+// workspaceItem is the wire form of one workspace: the instant in UTC with the
+// fraction the journal recorded, which stands for exactly that instant.
+func workspaceItem(r journal.WorkspaceRow) wire.WorkspaceItem {
+	item := wire.WorkspaceItem{Workspace: r.Workspace, Conversations: r.Conversations, Running: r.Running}
+	if r.LastSubmittedAt != nil {
+		layout := "2006-01-02T15:04:05"
+		if r.LastSubmittedDigits > 0 {
+			layout += "." + strings.Repeat("0", r.LastSubmittedDigits)
+		}
+		at := r.LastSubmittedAt.UTC().Format(layout + "Z07:00")
+		item.LastSubmittedAt = &at
+	}
+	return item
+}
+
+// listWorkspaces answers a workspaces request from one committed read of the
+// journal. The page is the longest run of items, from the position, for which
+// the whole reply fits one frame. The cursor a run needs depends on its last
+// item, so every run is tested, longest first, and none is assumed to fit or
+// not to fit from another. When items remain and no run fits, the reply is
+// errReplyTooLarge; when none remain, it is an empty page with no cursor, or
+// errReplyTooLarge if even that does not fit.
+func listWorkspaces(store *journal.Store, id, cursor string, limit int) (*wire.WorkspacesReply, error) {
+	page, err := store.ListWorkspacesPage(cursor, limit)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]wire.WorkspaceItem, len(page.Rows))
+	for i, r := range page.Rows {
+		items[i] = workspaceItem(r)
+	}
+	if len(items) == 0 {
+		reply := &wire.WorkspacesReply{Items: items}
+		if replyFits(id, reply) {
+			return reply, nil
+		}
+		return nil, errReplyTooLarge
+	}
+	for n := len(items); n >= 1; n-- {
+		reply := &wire.WorkspacesReply{Items: items[:n]}
+		if n < len(items) || page.More {
+			next := page.Rows[n-1].Cursor
+			reply.NextCursor = &next
+		}
+		if replyFits(id, reply) {
+			return reply, nil
+		}
+	}
+	return nil, errReplyTooLarge
+}
