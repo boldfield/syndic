@@ -359,8 +359,14 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		}
 	}
 
-	if eff.Preset.Mode != config.ModeDeliberate {
-		if refused := e.authorUnavailable(author, e.clock.Now().UTC().Add(eff.Deadlines.Turn.Duration)); refused != nil {
+	// The thinkers of a deliberate preset are refused as the author is,
+	// with participant_unavailable.
+	unavailableCode := wire.ErrorCodeAuthorUnavailable
+	if eff.Preset.Mode == config.ModeDeliberate {
+		unavailableCode = wire.ErrorCodeParticipantUnavail
+	}
+	for _, id := range thinkers {
+		if refused := e.participantUnavailable(unavailableCode, id, e.clock.Now().UTC().Add(eff.Deadlines.Turn.Duration)); refused != nil {
 			return wire.SubmitReply{}, refused
 		}
 	}
@@ -607,13 +613,13 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	return reply, nil
 }
 
-// authorUnavailable is the refusal of a submit whose author cannot be sent
-// to: suspended, or cooling until the turn's deadline or past it (v10
+// participantUnavailable is the refusal, with code, of a submit whose author,
+// proposer, critic or integrator cannot be sent to: suspended, or cooling until the turn's deadline or past it (v10
 // section 6). It is nil when the turn may be accepted; a cooldown that ends
 // first leaves the turn queued behind it. e.mu is held.
-func (e *Engine) authorUnavailable(author string, deadline time.Time) *wire.Error {
+func (e *Engine) participantUnavailable(code, author string, deadline time.Time) *wire.Error {
 	refuse := func(cause string) *wire.Error {
-		w := refusal(wire.ErrorCodeAuthorUnavailable)
+		w := refusal(code)
 		w.Participant = strPtr(author)
 		w.Cause = strPtr(cause)
 		return w
