@@ -58,7 +58,7 @@ func remoteConfigReadable(e ConfigEntry) bool {
 		case "fetch", "push":
 			return e.HasValue && validRefspec(e.Value, variable == "fetch")
 		case "url", "pushurl", "receivepack", "uploadpack", "tagopt", "proxy", "proxyauthmethod",
-			"vcs", "serveroption", "followremotehead":
+			"vcs", "serveroption", "negotiationrestrict", "negotiationinclude", "followremotehead":
 			return e.HasValue
 		}
 	}
@@ -97,11 +97,10 @@ func validRefspec(spec string, fetch bool) bool {
 		src = "HEAD"
 	}
 	if negative {
-		// A negative refspec has no destination and names no object: git takes the leading
-		// hexadecimal digits of an object name of the default length as one.
-		if hasDst || (len(src) >= 40 && isHex(src[:40])) {
-			return false
-		}
+		// A negative refspec has a source and no destination, and is not an object name: git
+		// refuses a source that is exactly the hexadecimal form of one, of the default length.
+		// The rules for the other refspecs do not apply to it.
+		return !hasDst && src != "" && (len(src) != 40 || !isHex(src)) && checkRefnameFormat(src, glob)
 	}
 	if fetch {
 		return (src == "" || checkRefnameFormat(src, glob)) && (dst == "" || checkRefnameFormat(dst, glob))

@@ -46,13 +46,19 @@ func gitURLs(t *testing.T, f *configFixture, remote string, push bool) []string 
 // supported range, whose reading of the configuration differs.
 func requireGitAtLeastMinimum(t *testing.T, f *configFixture) {
 	t.Helper()
+	if v := gitVersion(t, f); v.Compare(Minimum()) < 0 {
+		t.Skipf("git %s is older than %s", v, Minimum())
+	}
+}
+
+// gitVersion is the version of the git the fixture runs.
+func gitVersion(t *testing.T, f *configFixture) Version {
+	t.Helper()
 	v, err := ParseVersion(f.git(t, "version"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Compare(Minimum()) < 0 {
-		t.Skipf("git %s is older than %s", v, Minimum())
-	}
+	return v
 }
 
 func TestPlanUsesTheUpstreamRemoteAndBranch(t *testing.T) {

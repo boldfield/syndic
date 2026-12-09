@@ -23,30 +23,41 @@ const selectedRemote = "[remote \"origin\"]\n\turl = /srv/r.git\n"
 // An entry git's reading of the remotes stops on refuses the plan though it belongs to no remote or
 // branch the plan uses: git reads it on every fetch and push, and fails.
 func TestPlanRefusesRemoteConfigurationGitCannotRead(t *testing.T) {
-	for name, tc := range map[string]struct{ config, key string }{
-		"valueless insteadOf":     {"[url \"https://h/\"]\n\tinsteadOf\n", "url.https://h/.insteadof"},
-		"valueless pushInsteadOf": {"[url \"https://h/\"]\n\tpushInsteadOf\n", "url.https://h/.pushinsteadof"},
-		"other remote's url":      {"[remote \"other\"]\n\turl\n", "remote.other.url"},
-		"other remote's pushurl":  {"[remote \"other\"]\n\turl = /srv/o.git\n\tpushurl\n", "remote.other.pushurl"},
-		"other remote's fetch":    {"[remote \"other\"]\n\tfetch\n", "remote.other.fetch"},
-		"other remote's vcs":      {"[remote \"other\"]\n\tvcs\n", "remote.other.vcs"},
-		"other remote's proxy":    {"[remote \"other\"]\n\tproxy\n", "remote.other.proxy"},
-		"uploadpack":              {"[remote \"origin\"]\n\tuploadpack\n", "remote.origin.uploadpack"},
-		"remote.pushDefault":      {"[remote]\n\tpushDefault\n", "remote.pushdefault"},
-		"other branch's merge":    {"[branch \"b\"]\n\tmerge\n", "branch.b.merge"},
-		"other branch's remote":   {"[branch \"b\"]\n\tremote\n", "branch.b.remote"},
-		"pushRemote":              {"[branch \"main\"]\n\tpushRemote\n", "branch.main.pushremote"},
-		"unnamed branch":          {"[branch \"\"]\n\tremote = origin\n", "branch..remote"},
-		"other remote's prune":    {"[remote \"other\"]\n\tprune = maybe\n", "remote.other.prune"},
-		"skipFetchAll":            {"[remote \"other\"]\n\tskipFetchAll = 2x\n", "remote.other.skipfetchall"},
-		"bad fetch refspec":       {"[remote \"other\"]\n\tfetch = a:b:c\n", "remote.other.fetch"},
-		"glob to no glob":         {"[remote \"other\"]\n\tfetch = refs/heads/*:refs/x\n", "remote.other.fetch"},
-		"bad push refspec":        {"[remote \"origin\"]\n\tpush = refs/heads/a:\n", "remote.origin.push"},
+	for name, tc := range map[string]struct {
+		config, key string
+		// since is the first git version that reads the key, where it is newer than the minimum.
+		since string
+	}{
+		"valueless insteadOf":                 {"[url \"https://h/\"]\n\tinsteadOf\n", "url.https://h/.insteadof", ""},
+		"valueless pushInsteadOf":             {"[url \"https://h/\"]\n\tpushInsteadOf\n", "url.https://h/.pushinsteadof", ""},
+		"other remote's url":                  {"[remote \"other\"]\n\turl\n", "remote.other.url", ""},
+		"other remote's pushurl":              {"[remote \"other\"]\n\turl = /srv/o.git\n\tpushurl\n", "remote.other.pushurl", ""},
+		"other remote's fetch":                {"[remote \"other\"]\n\tfetch\n", "remote.other.fetch", ""},
+		"other remote's vcs":                  {"[remote \"other\"]\n\tvcs\n", "remote.other.vcs", ""},
+		"other remote's proxy":                {"[remote \"other\"]\n\tproxy\n", "remote.other.proxy", ""},
+		"uploadpack":                          {"[remote \"origin\"]\n\tuploadpack\n", "remote.origin.uploadpack", ""},
+		"remote.pushDefault":                  {"[remote]\n\tpushDefault\n", "remote.pushdefault", ""},
+		"other branch's merge":                {"[branch \"b\"]\n\tmerge\n", "branch.b.merge", ""},
+		"other branch's remote":               {"[branch \"b\"]\n\tremote\n", "branch.b.remote", ""},
+		"pushRemote":                          {"[branch \"main\"]\n\tpushRemote\n", "branch.main.pushremote", ""},
+		"unnamed branch":                      {"[branch \"\"]\n\tremote = origin\n", "branch..remote", ""},
+		"other remote's prune":                {"[remote \"other\"]\n\tprune = maybe\n", "remote.other.prune", ""},
+		"skipFetchAll":                        {"[remote \"other\"]\n\tskipFetchAll = 2x\n", "remote.other.skipfetchall", ""},
+		"bad fetch refspec":                   {"[remote \"other\"]\n\tfetch = a:b:c\n", "remote.other.fetch", ""},
+		"glob to no glob":                     {"[remote \"other\"]\n\tfetch = refs/heads/*:refs/x\n", "remote.other.fetch", ""},
+		"bad push refspec":                    {"[remote \"origin\"]\n\tpush = refs/heads/a:\n", "remote.origin.push", ""},
+		"empty negative fetch":                {"[remote \"origin\"]\n\tfetch = ^\n", "remote.origin.fetch", ""},
+		"other remote's empty negative fetch": {"[remote \"other\"]\n\tfetch = ^\n", "remote.other.fetch", ""},
+		"valueless negotiationRestrict":       {"[remote \"other\"]\n\tnegotiationRestrict\n", "remote.other.negotiationrestrict", "2.56.0"},
+		"valueless negotiationInclude":        {"[remote \"other\"]\n\tnegotiationInclude\n", "remote.other.negotiationinclude", "2.56.0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newConfigFixture(t, "")
 			_, err := planOf(t, f, selectedRemote+tc.config, mainState, "origin")
 			wantRefusedKey(t, err, tc.key)
+			if tc.since != "" && gitVersion(t, f).Compare(mustParseVersion(tc.since)) < 0 {
+				t.Skipf("git older than %s does not read %s", tc.since, tc.key)
+			}
 			if out, err := f.gitRuns("remote", "get-url", "origin"); err == nil {
 				t.Errorf("git reads the remote: %s", out)
 			}
@@ -94,6 +105,8 @@ func TestValidRefspecAgreesWithGit(t *testing.T) {
 		"refs/heads/a@{1}", "refs/heads/a?", "refs/heads/[a]", "refs/heads/a\\b",
 		"refs/*/x/*:refs/*/y/*", "refs/heads/a*b:refs/heads/c*d", "0123456789abcdef0123456789abcdef01234567",
 		"^0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef01234567:refs/heads/x",
+		"^", "+", "^0123456789abcdef0123456789abcdef01234567zz", "^0123456789abcdef0123456789abcdef0123456",
+		"^@", "^refs/heads/a.lock", "^refs/heads/*/x/*",
 		"main~2:refs/heads/x", "@{-1}:refs/heads/x", "refs/heads/ä",
 	}
 	for _, spec := range specs {
