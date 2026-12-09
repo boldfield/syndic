@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -58,7 +59,7 @@ func TestConversationsIncludeHiddenMemberIsFoundFromTheBytes(t *testing.T) {
 			t.Fatalf("%s: a default listing item carries hidden", body)
 		}
 	}
-	for _, body := range []string{`{"include_hidden":true}`, `{"include_hidden":true}`, `{"include_hidden":true}`} {
+	for _, body := range []string{`{"include_hidden":true}`, `{"i\u006eclude_hidden":true}`, `{"\u0069nclude_hidden":true}`, `{"include_hidden":true,"limit":10}`} {
 		items, _ := r.listBody(body)
 		if len(items) != 2 {
 			t.Fatalf("%s: %d items, want the inclusive listing's 2", body, len(items))
@@ -77,6 +78,8 @@ func TestConversationsIncludeHiddenMemberIsFoundFromTheBytes(t *testing.T) {
 		`{"include_hidden":[]}`, `{"include_hidden":{}}`, `{"include_hidden":[true]}`,
 		`{"include_hidden":true,"include_hidden":true}`, `{"include_hidden":false,"include_hidden":true}`,
 		`{"include_hidden":true,"Include_Hidden":null,"include_hidden":false}`,
+		`{"include_hidden":true,"i\u006eclude_hidden":true}`, `{"i\u006eclude_hidden":false,"include_hidden":true}`,
+		`{"i\u006eclude_hidden":true,"\u0069nclude_hidden":true}`,
 	} {
 		r.sendRaw(`"n"`, wire.RequestConversations, body)
 		r.wantError(wire.ErrorCodeBadRequest)
@@ -227,5 +230,99 @@ func TestConversationsInclusiveItemAloneLeavesHiddenOff(t *testing.T) {
 	got, err := c.ConversationHidden(ctxT(t), id)
 	if err != nil || got.Hidden {
 		t.Fatalf("conversation_hidden = %+v, %v", got, err)
+	}
+}
+
+// v22 section 6, "The lists": the inclusive item alone on its page, with a
+// cursor to be carried, is sent with name only when hidden is what overfills
+// it, through the control socket.
+func TestConversationsInclusiveItemAloneWithCursorLeavesHiddenOff(t *testing.T) {
+	probe := newHarness(t)
+	ps := serve(t, probe.Engine, probe.Store, probe.Hub)
+	seedConversations(t, probe.Store, 2, 100)
+	pr := ps.raw()
+	pr.hello()
+	small := frameOfListing(ps, pr, t, 1)
+	// The inclusive cursor is longer than the default one by its kind marker,
+	// so the name-only form fits the bound only if the padding leaves room.
+	_, defaultCursor := pr.listBody(`{"limit":1}`)
+	_, inclusiveCursor := pr.listBody(`{"include_hidden":true,"limit":1}`)
+	marker := len(inclusiveCursor) - len(defaultCursor)
+	if marker <= 0 {
+		t.Fatalf("cursors %q and %q: the inclusive one is not longer", inclusiveCursor, defaultCursor)
+	}
+	pad := 100 + wire.MaxFrameBytes - marker - small
+
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	seedConversations(t, h.Store, 2, pad)
+	r := s.raw()
+	r.hello()
+	if got := frameOfListing(s, r, t, 1); got != wire.MaxFrameBytes-marker {
+		t.Fatalf("default frame is %d bytes, want exactly %d", got, wire.MaxFrameBytes-marker)
+	}
+	s.resetFrames()
+	items, cursor := r.listBody(`{"include_hidden":true,"limit":1}`)
+	if len(items) != 1 || cursor == "" {
+		t.Fatalf("%d items, cursor %q; want one item and a cursor", len(items), cursor)
+	}
+	if _, ok := items[0]["hidden"]; ok {
+		t.Fatal("the item that only hidden overfills was sent with hidden")
+	}
+	if _, ok := items[0]["name"]; !ok {
+		t.Fatal("the item was sent without name though it fits with it")
+	}
+	if int(s.maxFrame()) > wire.MaxFrameBytes {
+		t.Fatalf("frame of %d bytes exceeds the bound", s.maxFrame())
+	}
+}
+
+// v22 section 6, "The lists": an inclusive item alone on its page that fits no
+// form is a frame error.
+func TestConversationsInclusiveItemAloneThatFitsNoFormIsFrame(t *testing.T) {
+	probe := newHarness(t)
+	ps := serve(t, probe.Engine, probe.Store, probe.Hub)
+	seedConversations(t, probe.Store, 1, 100)
+	pr := ps.raw()
+	pr.hello()
+	small := frameOfListing(ps, pr, t, 0)
+	// Over the bound even without name and hidden.
+	pad := 100 + wire.MaxFrameBytes - small + 40
+
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	seedConversations(t, h.Store, 1, pad)
+	r := s.raw()
+	r.hello()
+	r.sendRaw(`"n"`, wire.RequestConversations, `{"include_hidden":true}`)
+	r.wantError(wire.ErrorCodeFrame)
+}
+
+// v22 section 6, "The lists", between two pages of a default listing: a
+// conversation shown by an admitted submit keeps its place in the pinned order.
+func TestConversationsDefaultShownBySubmitBetweenPagesKeepsItsPlace(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ids := seedConversations(t, h.Store, 3, 1)
+	// Activity order, newest first: ids[2], ids[1], ids[0].
+	for i, id := range ids {
+		withTurn(t, h, c, id, fmt.Sprintf("sub-%d", i))
+	}
+	if _, err := h.Store.ChangeConversationHidden(ids[0], true, nil); err != nil {
+		t.Fatal(err)
+	}
+	r := s.raw()
+	r.hello()
+	first, cursor := r.listBody(`{"limit":1}`)
+	if got := itemIDs(first); len(got) != 1 || got[0] != ids[2] || cursor == "" {
+		t.Fatalf("first page = %v, cursor %q; want [%s] and a cursor", got, cursor, ids[2])
+	}
+	// The hidden conversation, not yet reached, is shown by a submit, whose
+	// activity is newer than every other.
+	withTurn(t, h, c, ids[0], "sub-shown")
+	rest, next := r.listBody(`{"limit":10,"cursor":` + jsonString(cursor) + `}`)
+	if got, want := strings.Join(itemIDs(rest), ","), ids[1]+","+ids[0]; got != want || next != "" {
+		t.Fatalf("second page = %s, cursor %q; want %s at its pinned place", got, next, want)
 	}
 }

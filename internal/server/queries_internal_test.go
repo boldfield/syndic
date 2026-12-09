@@ -83,9 +83,17 @@ func TestFitConversationsPageSingleOversizedItem(t *testing.T) {
 	}
 }
 
+// nextPtr is the next_cursor of a page: nil when there is none.
+func nextPtr(next string) *string {
+	if next == "" {
+		return nil
+	}
+	return &next
+}
+
 // bareItemOfSize is an item with neither name nor hidden whose reply, alone
 // on its page, is exactly MaxFrameBytes minus slack bytes.
-func bareItemOfSize(slack int) wire.ConversationSummary {
+func bareItemOfSize(slack int, next string) wire.ConversationSummary {
 	item := func(pad int) wire.ConversationSummary {
 		ws := strings.Repeat("w", pad)
 		return wire.ConversationSummary{ID: "a", Workspace: &ws}
@@ -93,7 +101,7 @@ func bareItemOfSize(slack int) wire.ConversationSummary {
 	lo, hi := 0, wire.MaxFrameBytes
 	for lo < hi {
 		mid := (lo + hi + 1) / 2
-		if replyFits("req-1", &wire.ConversationsReply{Items: []wire.ConversationSummary{item(mid)}}) {
+		if replyFits("req-1", &wire.ConversationsReply{Items: []wire.ConversationSummary{item(mid)}, NextCursor: nextPtr(next)}) {
 			lo = mid
 		} else {
 			hi = mid - 1
@@ -108,45 +116,47 @@ func bareItemOfSize(slack int) wire.ConversationSummary {
 func TestDropMembersThatDoNotFitTriesNameThenHiddenThenNeither(t *testing.T) {
 	const id = "req-1"
 	longName := strings.Repeat("n", 60)
-	for _, tc := range []struct {
-		label                string
-		slack                int // bytes the bare item leaves under the bound
-		name                 *string
-		wantName, wantHidden bool
-		wantFrame            bool
-	}{
-		{"only name fits (null)", 12, nil, true, false, false},
-		{"only hidden fits", 15, &longName, false, true, false},
-		{"both fit singly, not together: sent with name", 20, nil, true, false, false},
-		{"neither fits: sent bare", 5, nil, false, false, false},
-		{"the bare form does not fit", -1, nil, false, false, true},
-	} {
-		t.Run(tc.label, func(t *testing.T) {
-			item := bareItemOfSize(tc.slack)
-			if tc.slack < 0 {
-				ws := *item.Workspace + strings.Repeat("w", -tc.slack)
-				item.Workspace = &ws
-			}
-			hidden := false
-			item.Name = wire.ListedName{Listed: true, Text: tc.name}
-			item.Hidden = &hidden
-			items := []wire.ConversationSummary{item}
-			dropMembersThatDoNotFit(id, items, []string{"c"}, "")
-			if tc.wantFrame {
-				if _, err := fitConversationsPage(id, items, []string{"c"}, ""); !errors.Is(err, errReplyTooLarge) {
-					t.Fatalf("fit = %v, want errReplyTooLarge", err)
+	for _, next := range []string{"", "0,-1,h,an-id"} {
+		for _, tc := range []struct {
+			label                string
+			slack                int // bytes the bare item leaves under the bound
+			name                 *string
+			wantName, wantHidden bool
+			wantFrame            bool
+		}{
+			{"only name fits (null)", 12, nil, true, false, false},
+			{"only hidden fits", 15, &longName, false, true, false},
+			{"both fit singly, not together: sent with name", 20, nil, true, false, false},
+			{"neither fits: sent bare", 5, nil, false, false, false},
+			{"the bare form does not fit", -1, nil, false, false, true},
+		} {
+			t.Run(tc.label+" next="+next, func(t *testing.T) {
+				item := bareItemOfSize(tc.slack, next)
+				if tc.slack < 0 {
+					ws := *item.Workspace + strings.Repeat("w", -tc.slack)
+					item.Workspace = &ws
 				}
-				return
-			}
-			reply, err := fitConversationsPage(id, items, []string{"c"}, "")
-			if err != nil || len(reply.Items) != 1 {
-				t.Fatalf("fit = %+v, %v", reply, err)
-			}
-			got := reply.Items[0]
-			if got.Name.Listed != tc.wantName || (got.Hidden != nil) != tc.wantHidden {
-				t.Fatalf("item sent with name %v, hidden %v; want name %v, hidden %v", got.Name.Listed, got.Hidden != nil, tc.wantName, tc.wantHidden)
-			}
-		})
+				hidden := false
+				item.Name = wire.ListedName{Listed: true, Text: tc.name}
+				item.Hidden = &hidden
+				items := []wire.ConversationSummary{item}
+				dropMembersThatDoNotFit(id, items, []string{"c"}, next)
+				if tc.wantFrame {
+					if _, err := fitConversationsPage(id, items, []string{"c"}, next); !errors.Is(err, errReplyTooLarge) {
+						t.Fatalf("fit = %v, want errReplyTooLarge", err)
+					}
+					return
+				}
+				reply, err := fitConversationsPage(id, items, []string{"c"}, next)
+				if err != nil || len(reply.Items) != 1 {
+					t.Fatalf("fit = %+v, %v", reply, err)
+				}
+				got := reply.Items[0]
+				if got.Name.Listed != tc.wantName || (got.Hidden != nil) != tc.wantHidden {
+					t.Fatalf("item sent with name %v, hidden %v; want name %v, hidden %v", got.Name.Listed, got.Hidden != nil, tc.wantName, tc.wantHidden)
+				}
+			})
+		}
 	}
 }
 
