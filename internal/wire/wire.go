@@ -1098,6 +1098,23 @@ type ConversationHiddenReply struct {
 	Seq    int64  `json:"seq"`
 }
 
+// WorkspaceHiddenRequest is what a client sends to hide or show every
+// conversation a workspace has now. Workspace nil stands for the conversations
+// with no workspace. The engine reads the body from its own bytes, not through
+// this type.
+type WorkspaceHiddenRequest struct {
+	Workspace *string `json:"workspace"`
+	Hidden    bool    `json:"hidden"`
+}
+
+// WorkspaceHiddenReply carries the two values as sent and how many
+// conversations a row was stored for.
+type WorkspaceHiddenReply struct {
+	Workspace *string `json:"workspace"`
+	Hidden    bool    `json:"hidden"`
+	Changed   int     `json:"changed"`
+}
+
 type ConversationTurnSummary struct {
 	ID          string `json:"id"`
 	State       string `json:"state"`
@@ -1388,6 +1405,9 @@ const (
 	// RequestConversationHidden reads or sets whether a conversation is
 	// hidden (v22 section 2).
 	RequestConversationHidden = "conversation_hidden"
+	// RequestWorkspaceHidden hides or shows every conversation a workspace has
+	// now (v22 section 2).
+	RequestWorkspaceHidden = "workspace_hidden"
 	// RequestConversationSelect resolves an id, a prefix or a name to one
 	// conversation (v21 section 2).
 	RequestConversationSelect = "conversation_select"
