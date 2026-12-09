@@ -378,6 +378,11 @@ type RevisionFeedback struct {
 	// parsed for the envelope version actually received (v1 or v2). When
 	// empty, a valid v1 envelope in Output is parsed instead.
 	Evidence string
+	// NotReviewed is the cause for which this reviewer was excused from the
+	// round and did not review the candidate (v10 delta section 5, Rounds). It
+	// is set instead of Output; the author receives one engine-written line and
+	// none of the reviewer's text.
+	NotReviewed string
 }
 
 // OpenBlockForRevision represents an open block from a previous round that persists into a revision round.
@@ -556,6 +561,10 @@ func AuthorRevision(in AuthorRevisionInput) ([]transport.Message, error) {
 		delimBegin := fmt.Sprintf("===== %s BEGIN FEEDBACK %s =====", in.Delimiter, reviewerLabel)
 		delimEnd := fmt.Sprintf("===== %s END FEEDBACK %s =====", in.Delimiter, reviewerLabel)
 
+		if feedback.NotReviewed != "" {
+			fmt.Fprintf(&feedbackContent, "%s did not review this candidate: %s\n\n", reviewerLabel, feedback.NotReviewed)
+			continue
+		}
 		fmt.Fprintf(&feedbackContent, "%s\n", delimBegin)
 		feedbackContent.WriteString(feedback.Output)
 		feedbackContent.WriteString("\n")
