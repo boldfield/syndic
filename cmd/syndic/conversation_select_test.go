@@ -351,3 +351,23 @@ func TestConversationFlagTakesAName(t *testing.T) {
 		t.Errorf("two named fix: %v, want ambiguous", err)
 	}
 }
+
+// TestConversationFlagAmbiguousNameExitsAsAnAmbiguousPrefixDoes asserts the
+// exit code of the entry that chooses the conversation: 2, the code an
+// ambiguous or unknown prefix gives.
+func TestConversationFlagAmbiguousNameExitsAsAnAmbiguousPrefixDoes(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	a := namedConv(t, h, "/w/here", "fix")
+	socket := serveRun(t, h)
+	open, code := chooseConversation(context.Background(), socket, startupFlags{conversation: "fix"}, "/w/here")
+	if code != 0 || open == nil || open.id != a {
+		t.Fatalf("one conversation named fix: %+v, exit %d", open, code)
+	}
+	namedConv(t, h, "/w/here", "fix")
+	if open, code := chooseConversation(context.Background(), socket, startupFlags{conversation: "fix"}, "/w/here"); code != 2 || open != nil {
+		t.Errorf("two conversations named fix: %+v, exit %d, want 2", open, code)
+	}
+	if _, code := chooseConversation(context.Background(), socket, startupFlags{conversation: "no-such-conversation"}, "/w/here"); code != 2 {
+		t.Errorf("an unknown selector exits %d, want 2", code)
+	}
+}

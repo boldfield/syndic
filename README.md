@@ -242,7 +242,9 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 |---|---|
 | `/new` | Start a new conversation. |
 | `/conversations` | Choose among this directory's conversations. |
+| `/name [<text>\|--clear]` | Show this conversation's name (`/name` alone), set it (`/name <text>`) or remove it (`/name --clear`). |
 | `/switch <id or name>` | Open the conversation with this id, a unique prefix of it, or this name. |
+| `/workspaces` | List the workspaces that have a conversation, latest activity first. Read-only. |
 | `/trim <turn>` | Leave the turns before this one out of later history, after a confirmation. |
 | `/mode <preset>` | Use this preset for the next prompt only. |
 | `/quick <name>\|off` | Select or deselect a quick profile for this client. |
@@ -266,6 +268,12 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 ### Conversations
 
 A conversation belongs to the directory the client was started in, and that directory is its workspace: the files the tools can see. `syndic` reopens the most recent conversation for the current directory, `syndic --new` starts an empty one, and `syndic conversations` lists them.
+
+A conversation can be given a name once it exists, that is, after its first prompt. `/name <text>` sets it, `/name --clear` removes it and `/name` alone shows it. Spaces at either end of the text are dropped; a tab, a line break or a character that changes the direction of text is refused, and a name is at most 80 cells wide. The name is shown on the conversation line and in the conversation list, where the filter finds a conversation by it, and `syndic conversations` prints it in quotes.
+
+`/switch` and both `--conversation` flags (`syndic --conversation` and `syndic run --conversation`) take a selector: an id, a unique prefix of one, or a name. A full id always wins. A name is looked up among the conversations of the directory and those with no workspace. Names need not be unique: when two of those conversations share the name, it is refused as ambiguous until one is chosen by id or renamed. A name of a conversation of another directory is not found. These need an engine that supports `conversation_select`; against an older one, only an id or a prefix is understood.
+
+`/workspaces` and `syndic workspaces` list every workspace that has a conversation, latest activity first, whether or not its directory still exists. Conversations with no workspace are listed as `(no workspace)`. They need an engine that supports `workspaces`; without it `/workspaces` says so and `syndic workspaces` exits 2.
 
 The daemon runs one turn at a time, across all conversations. A prompt submitted while another turn is running is refused as busy.
 
@@ -509,9 +517,9 @@ The `[mcp]` table also takes these limits, with their defaults: `max_definition_
 
 | Command | Does |
 |---|---|
-| `syndic` | Open the terminal interface. Flags: `--new`, `--conversation <id>`, `--rounds <n>`, `--notify`, `--mouse`. |
+| `syndic` | Open the terminal interface. Flags: `--new`, `--conversation <id, prefix or name>`, `--rounds <n>`, `--notify`, `--mouse`. |
 | `syndic tui` | The explicit name of the same command, and it takes the same flags. Any other first argument that is not a subcommand and does not start with `-` is an `unknown subcommand` error. |
-| `syndic conversations` | List this directory's conversations. `--all` lists every directory's. |
+| `syndic conversations` | List this directory's conversations, with the name of a named one in quotes. `--all` lists every directory's. |
 | `syndic workspaces` | List the workspaces that have a conversation, latest activity first. Runs from any directory. |
 | `syndic probe` | Probe one model: `--endpoint <name> --model <name>`. The daemon must be stopped. Also `--roster`, `--journal`, `--secrets-dir`, `--raw-dir`, `--export-dir`, `--context-tokens`, `--skip-overlength`, `--skip-calibration`. |
 | `syndic mcp inspect <server>` | List an MCP server's tools without changing anything. |
