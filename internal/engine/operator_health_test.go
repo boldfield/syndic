@@ -306,24 +306,33 @@ func TestRefereeMemberIsResolvedByItsRunEndpoint(t *testing.T) {
 
 func TestASuccessfulSendDoesNotEndACooldown(t *testing.T) {
 	h := newOperatorHarness(t)
-	until := h.Clock.Now().UTC().Add(time.Hour)
-	// A record for another model of the endpoint does not stop the author.
-	putCooldown(t, h, journal.Cooldown{ScopeKey: localKey, Identity: localKey, Model: "llama3", NotBefore: until})
-	soloTurns(t, h, 1)
-	if n := len(requestsOf(h, "author")); n != 1 {
-		t.Fatalf("%d requests sent, want 1", n)
+	release := h.Hold("author")
+	r, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	// The cooldown is recorded after the request was sent and stops its model.
+	putCooldown(t, h, journal.Cooldown{ScopeKey: localKey, Identity: localKey, Model: "llama2", NotBefore: h.Clock.Now().UTC().Add(time.Hour)})
+	release()
+	waitEnded(t, h, r.TurnID)
 	if cooldownCount(t, h) != 1 {
-		t.Fatal("a transport-ok result ended a cooldown")
+		t.Fatal("a transport-ok result from an earlier send ended a cooldown")
 	}
 }
 
 func TestAPassingCheckDoesNotEndACooldown(t *testing.T) {
+	gate := make(chan struct{})
+	pass := okCheck()
+	pass.Gate = gate
 	h := enginetest.New(t, noRetryRoster, authorScript(statusStep(401, "unauthorized", transport.FailureClassRejectedConfig)),
-		enginetest.WithModelsChecks(okCheck()))
+		enginetest.WithModelsChecks(pass))
 	soloTurns(t, h, 1)
-	putCooldown(t, h, journal.Cooldown{ScopeKey: localKey, Identity: localKey, Model: "llama3", NotBefore: h.Clock.Now().UTC().Add(24 * time.Hour)})
 	advanceWhenArmed(t, h, 30*time.Second)
+	waitFor(t, "check started", func() bool { return checkCalls(h) == 1 })
+	// The cooldown is recorded while the check is in flight; it stops the endpoint.
+	putCooldown(t, h, journal.Cooldown{ScopeKey: localKey, Identity: localKey, Model: "*", NotBefore: h.Clock.Now().UTC().Add(24 * time.Hour)})
+	close(gate)
 	waitFor(t, "trial", func() bool { return healthRow(t, h, "local", "*").State == journal.HealthTrial })
 	if cooldownCount(t, h) != 1 {
 		t.Fatal("a passing check ended a cooldown")

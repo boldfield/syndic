@@ -132,6 +132,8 @@ type Options struct {
 type ModelsCheckStep struct {
 	Result transport.ModelsCheck
 	Err    error
+	// Gate, when set, holds the call, after it is counted, until it is closed.
+	Gate <-chan struct{}
 }
 
 // ProbeStep scripts the response a probe step received. When HTTPStatus is set
@@ -610,6 +612,13 @@ func (a *Adapter) CheckModels(ctx context.Context) (transport.ModelsCheck, error
 		return transport.ModelsCheck{Status: 200, OK: true, Usable: true}, nil
 	}
 	step := a.modelsChecks[min(n, len(a.modelsChecks)-1)]
+	if step.Gate != nil {
+		select {
+		case <-step.Gate:
+		case <-ctx.Done():
+			return transport.ModelsCheck{}, ctx.Err()
+		}
+	}
 	res := step.Result
 	res.FailureClass = derive(res.Status, res.FailureClass, "", nil)
 	res.Models = append([]string(nil), res.Models...)
