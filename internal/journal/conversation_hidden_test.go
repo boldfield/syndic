@@ -95,9 +95,15 @@ func TestConversationHiddenDecline(t *testing.T) {
 	if err != nil || !c.Written || c.Seq != offered {
 		t.Fatalf("accepted change = %+v, %v; want seq %d", c, err, offered)
 	}
-	c, err = store.ChangeConversationHidden(id, true, func(int64) bool { t.Fatal("asked"); return false })
-	if err != nil || c.Written || c.Seq != offered {
-		t.Fatalf("no-op change = %+v, %v", c, err)
+	// A change that stores nothing is still offered the current seq.
+	var current int64
+	c, err = store.ChangeConversationHidden(id, true, func(seq int64) bool { current = seq; return true })
+	if err != nil || c.Written || c.Declined || c.Seq != offered || current != offered {
+		t.Fatalf("no-op change = %+v, %v, offered %d", c, err, current)
+	}
+	c, err = store.ChangeConversationHidden(id, true, func(int64) bool { return false })
+	if err != nil || c.Written || !c.Declined || c.Seq != offered || hiddenRows(t, db) != 1 {
+		t.Fatalf("declined no-op change = %+v, %v", c, err)
 	}
 }
 

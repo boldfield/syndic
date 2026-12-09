@@ -50,6 +50,9 @@ func (c *connection) handleConversationHidden(frame wire.Frame) {
 		hidden = string(value) == "true"
 	}
 
+	if hook := c.server.afterHiddenRead; hook != nil {
+		hook(frame.ID)
+	}
 	change, err := c.server.store.ChangeConversationHidden(id, hidden, func(seq int64) bool {
 		return replyFits(frame.ID, wire.ConversationHiddenReply{ID: id, Hidden: hidden, Seq: seq})
 	})

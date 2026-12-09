@@ -1,14 +1,16 @@
 package server_test
 
 import (
-	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/server"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -84,13 +86,13 @@ func TestConversationHiddenMembers(t *testing.T) {
 	id := jsonString(ids[0])
 
 	// A key written with an escape is the member.
-	r.hiddenRequest(`{"id":` + id + `,"hidden":true}`)
+	r.hiddenRequest(`{"id":` + id + `,"hidd\u0065n":true}`)
 	r.wantHiddenReply(ids[0], true, 1)
 	// A key differing in case is ignored: this reads.
 	r.hiddenRequest(`{"id":` + id + `,"Hidden":false}`)
 	r.wantHiddenReply(ids[0], true, 1)
 	// Two members of the key, one written with an escape.
-	r.hiddenRequest(`{"id":` + id + `,"hidden":false,"hidden":false}`)
+	r.hiddenRequest(`{"id":` + id + `,"hidden":false,"hidd\u0065n":false}`)
 	r.wantRefusal(wire.ErrorCodeBadRequest, "")
 	// Two members of "id".
 	r.hiddenRequest(`{"id":` + id + `,"id":` + id + `}`)
@@ -279,6 +281,9 @@ func TestConversationHiddenAcceptedWhileTurnOpenAndProbing(t *testing.T) {
 		}
 	}
 	release()
+	if row := waitTerminal(t, h, turn.TurnID); row.TerminalState != engine.StateApproved {
+		t.Fatalf("turn ended %q %q, want approved", row.TerminalState, row.TerminalReason)
+	}
 
 	h2 := newHarness(t)
 	ids2 := seedConversations(t, h2.Store, 1, 1)
@@ -293,29 +298,66 @@ func TestConversationHiddenAcceptedWhileTurnOpenAndProbing(t *testing.T) {
 	}
 }
 
+// Two identical changes read the state before either writes: one stores a
+// row, the other stores nothing and is answered with the seq now stored.
 func TestConversationHiddenConcurrentIdenticalChanges(t *testing.T) {
 	h := newHarness(t)
 	ids := seedConversations(t, h.Store, 1, 1)
-	s := serve(t, h.Engine, h.Store, h.Hub)
-	ctx := context.Background()
-	var wg sync.WaitGroup
-	replies := make([]wire.ConversationHiddenReply, 6)
-	for i := range replies {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			reply, err := s.dial().SetConversationHidden(ctx, ids[0], true)
-			if err != nil {
-				t.Error(err)
-			}
-			replies[i] = reply
-		}()
+	read := make(chan string, 2)
+	release := map[string]chan struct{}{"a": make(chan struct{}), "b": make(chan struct{})}
+	s := serveWith(t, h.Engine, h.Store, h.Hub, func(o *server.Options) {
+		o.AfterHiddenRead = func(id string) {
+			read <- id
+			<-release[id]
+		}
+	})
+	r := s.raw()
+	r.hello()
+	body := `{"id":` + jsonString(ids[0]) + `,"hidden":true}`
+	r.sendRaw(`"a"`, wire.RequestConversationHidden, body)
+	r.sendRaw(`"b"`, wire.RequestConversationHidden, body)
+	<-read
+	<-read
+	close(release["a"])
+	r.wantHiddenReply(ids[0], true, 1)
+	close(release["b"])
+	r.wantHiddenReply(ids[0], true, 1)
+	wantStoredHidden(t, h.Store, ids[0], true, 1)
+}
+
+// A change is accepted while an apply runs, and the apply's outcome and bytes
+// are as without it.
+func TestConversationHiddenAcceptedWhileApplyRuns(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	h, s, dir, reply := stagedServer(t, map[string]string{"n1.txt": "one\n", "n2.txt": "two\n"}, nil,
+		enginetest.WithBeforeApply(func(string) {
+			entered <- struct{}{}
+			<-release
+		}))
+	ids := seedConversations(t, h.Store, 1, 1)
+	c := s.dial()
+	type result struct {
+		reply wire.ApplyReply
+		err   error
 	}
-	wg.Wait()
-	for _, reply := range replies {
-		if !reply.Hidden || reply.Seq != 1 {
-			t.Fatalf("reply = %+v, want hidden seq 1", reply)
+	done := make(chan result, 1)
+	go func() {
+		r, err := c.Apply(ctxT(t), reply.TurnID)
+		done <- result{r, err}
+	}()
+	<-entered
+	got, err := s.dial().SetConversationHidden(ctxT(t), ids[0], true)
+	if err != nil || !got.Hidden {
+		t.Fatalf("set while an apply runs = %+v, %v", got, err)
+	}
+	close(release)
+	res := <-done
+	if res.err != nil || res.reply.State != journal.ChangeSetApplied {
+		t.Fatalf("apply = %+v, %v, want applied", res.reply, res.err)
+	}
+	for name, want := range map[string]string{"n1.txt": "one\n", "n2.txt": "two\n"} {
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
+			t.Fatalf("%s = %q, %v", name, b, err)
 		}
 	}
-	wantStoredHidden(t, h.Store, ids[0], true, 1)
 }
