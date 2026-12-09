@@ -469,6 +469,31 @@ func (c *Client) conversationName(ctx context.Context, req wire.ConversationName
 	return reply, nil
 }
 
+// ConversationHidden reads whether the conversation whose whole id is id is
+// hidden.
+func (c *Client) ConversationHidden(ctx context.Context, id string) (wire.ConversationHiddenReply, error) {
+	return c.conversationHidden(ctx, wire.ConversationHiddenRequest{ID: id})
+}
+
+// SetConversationHidden hides or shows the conversation whose whole id is id.
+// A set that gets no reply of its own has an unknown outcome and is never
+// sent again by the client; the caller reads the state to learn it.
+func (c *Client) SetConversationHidden(ctx context.Context, id string, hidden bool) (wire.ConversationHiddenReply, error) {
+	return c.conversationHidden(ctx, wire.ConversationHiddenRequest{ID: id, Hidden: &hidden})
+}
+
+func (c *Client) conversationHidden(ctx context.Context, req wire.ConversationHiddenRequest) (wire.ConversationHiddenReply, error) {
+	var reply wire.ConversationHiddenReply
+	body, err := c.doRequest(ctx, wire.RequestConversationHidden, req)
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal conversation_hidden reply: %w", err)
+	}
+	return reply, nil
+}
+
 // PrepareConversationSelect makes the conversation_select request for selector,
 // looked up from workspace, ready to send, so that a caller can size it first
 // with Fits. Send returns the body of the reply; DecodeConversationSelect reads

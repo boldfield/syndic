@@ -98,8 +98,9 @@ func (tx *Tx) insertConversationHidden(id string, hidden bool) (int64, error) {
 
 // ChangeConversationHidden hides or shows the conversation whose whole id is id
 // in one transaction. When hidden equals the current state nothing is written
-// and the current seq is reported. Otherwise decide, when not nil, is called
-// with the seq the row would get, before it is written; if it returns false
+// and the current seq is reported. decide, when not nil, is called with the seq
+// the row would get (the current seq when nothing is written), before any row
+// is written; if it returns false
 // nothing is written and the result is Declined. An unknown id satisfies
 // errors.Is(err, ErrNoSuchContent). decide must not use the store.
 func (s *Store) ChangeConversationHidden(id string, hidden bool, decide func(seq int64) bool) (change ConversationHiddenChange, err error) {
@@ -119,6 +120,9 @@ func (tx *Tx) ChangeConversationHidden(id string, hidden bool, decide func(seq i
 		return ConversationHiddenChange{}, err
 	}
 	if cur.Hidden == hidden {
+		if decide != nil && !decide(cur.Seq) {
+			return ConversationHiddenChange{Seq: cur.Seq, Declined: true}, nil
+		}
 		return ConversationHiddenChange{Seq: cur.Seq}, nil
 	}
 	next, err := tx.nextConversationHiddenSeq()
