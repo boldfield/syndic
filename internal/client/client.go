@@ -414,6 +414,23 @@ func (c *Client) Conversations(ctx context.Context, workspace *string, cursor st
 	return reply, nil
 }
 
+// Workspaces asks for a page of the workspaces that have a conversation.
+func (c *Client) Workspaces(ctx context.Context, cursor string, limit int) (wire.WorkspacesReply, error) {
+	var reply wire.WorkspacesReply
+	var cursorPtr *string
+	if cursor != "" {
+		cursorPtr = &cursor
+	}
+	body, err := c.doRequest(ctx, wire.RequestWorkspaces, wire.WorkspacesRequest{Cursor: cursorPtr, Limit: &limit})
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal workspaces reply: %w", err)
+	}
+	return reply, nil
+}
+
 func (c *Client) Conversation(ctx context.Context, idPrefix string) (wire.ConversationReply, error) {
 	var reply wire.ConversationReply
 	body, err := c.doRequest(ctx, wire.RequestConversation, wire.ConversationRequest{
