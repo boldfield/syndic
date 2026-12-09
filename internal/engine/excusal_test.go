@@ -223,3 +223,56 @@ func TestExcusalTurnStateCarriesExcused(t *testing.T) {
 		t.Fatalf("approved turn_state = %+v", final)
 	}
 }
+
+// A member in trial is not excused, even with a cooldown that would excuse it.
+func TestExcusalTrialBeatsCooldown(t *testing.T) {
+	for _, unbounded := range []bool{true, false} {
+		h := enginetest.New(t, excusalRoster("1"), approvers("r1", "r2"))
+		err := h.Store.Tx(func(tx *journal.Tx) error {
+			now := h.Clock.Now().UTC()
+			_, err := tx.SetHealthState("local2", "llama3", journal.HealthTrial, "throttled", now, 30*time.Second, now)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reviewerCooldown(t, h, h.Clock.Now().UTC().Add(2*time.Hour), unbounded)
+		reply, err := h.Engine.Submit(excusalReq())
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "r2 sent", func() bool { return len(h.Adapters["r2"].Calls()) == 1 })
+		if n := len(excusals(t, h, reply.TurnID)); n != 0 {
+			t.Fatalf("unbounded=%v: %d excusals, want none", unbounded, n)
+		}
+	}
+}
+
+// A human override of a reduced turn still shows who was excused.
+func TestExcusalOverriddenTurnStateCarriesExcused(t *testing.T) {
+	scripts := approvers("r1")
+	scripts["r2"] = []fake.Step{blockStep("b1")}
+	h := enginetest.New(t, excusalRoster("1"), scripts)
+	suspendRow(t, h, "local2", "llama3", "quota")
+	reply, err := h.Engine.Submit(excusalReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := waitEnded(t, h, reply.TurnID)
+	if row.TerminalState != engine.StateIncomplete {
+		t.Fatalf("turn ended %q, want incomplete", row.TerminalState)
+	}
+	if err := h.Engine.Override(reply.TurnID, "go ahead"); err != nil {
+		t.Fatal(err)
+	}
+	want := wire.Excusal{Participant: "r1", Cause: "suspended:quota", Round: 0}
+	var last *wire.EvTurnState
+	for _, ev := range h.Events() {
+		if p, ok := ev.Payload.(*wire.EvTurnState); ok && p.TurnID == reply.TurnID && p.State == engine.StateOverridden {
+			last = p
+		}
+	}
+	if last == nil || len(last.Excused) != 1 || last.Excused[0] != want {
+		t.Fatalf("overridden turn_state = %+v", last)
+	}
+}

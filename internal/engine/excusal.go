@@ -108,6 +108,17 @@ func (e *Engine) unavailableBefore(tx *journal.Tx, t *openTurn, participant stri
 	if err != nil {
 		return "", err
 	}
+	trial := false
+	for _, m := range []string{"", pc.Model} {
+		r, err := tx.GetHealthRow(pc.Endpoint, m)
+		if err != nil {
+			return "", err
+		}
+		trial = trial || r.State == journal.HealthTrial
+	}
+	if trial {
+		return "", nil
+	}
 	if cooling && (cd.Unbounded || !cd.NotBefore.Before(t.turnDeadline)) {
 		return "cooldown", nil
 	}
@@ -151,6 +162,16 @@ func (e *Engine) excuseBeforeDispatch(t *openTurn) error {
 		}
 	}
 	return nil
+}
+
+// emitTurnState emits a turn_state event carrying the turn's excusals, read
+// from turn_excusals, so every state shows what the live turn showed.
+func emitTurnState(tx *journal.Tx, emit hub.Emit, turnID, state string, reason *string) error {
+	excused, err := ExcusalsWire(tx, turnID)
+	if err != nil {
+		return err
+	}
+	return emit(turnID, wire.EventKindTurnState, wire.EvTurnState{TurnID: turnID, State: state, Reason: reason, Excused: excused})
 }
 
 // ExcusalsWire reads the turn's excusals from turn_excusals, in round and then

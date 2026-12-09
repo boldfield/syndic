@@ -255,7 +255,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if err := emit(t.id, wire.EventKindCandidateFrozen, wire.EvCandidateFrozen{TurnID: t.id, CandidateHash: hash}); err != nil {
 			return err
 		}
-		if err := emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: StateCandidateFrozen}); err != nil {
+		if err := emitTurnState(tx, emit, t.id, StateCandidateFrozen, nil); err != nil {
 			return err
 		}
 		if isDeliberate {
