@@ -1,16 +1,21 @@
 package server_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/server"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -359,5 +364,81 @@ func TestConversationHiddenAcceptedWhileApplyRuns(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != want {
 			t.Fatalf("%s = %q, %v", name, b, err)
 		}
+	}
+}
+
+var randomIdentity = regexp.MustCompile(`[0-9a-f]{32,64}`)
+
+// turnBytes runs one turn held at the author, hides its conversation and
+// another while it is held when hide is set, and returns every request the
+// adapters received, in order, with the turn's context hash.
+func turnBytes(t *testing.T, hide bool) (string, string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	record := func(req transport.CompleteRequest) {
+		b, err := json.Marshal([]any{req.Envelope.Participant, req.Envelope.Phase, req.Envelope.Epoch, req.Model, req.Messages, req.MaxOutputTokens})
+		if err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		seen = append(seen, string(b))
+		mu.Unlock()
+	}
+	author := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		record(req)
+		return authorText
+	})
+	reviewer := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		record(req)
+		return fake.VerdictApprove(req.Envelope.CandidateHash, req.Envelope.AttemptID)
+	})
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{
+		"author":   {author},
+		"reviewer": {reviewer},
+	}, enginetest.WithRand(bytes.NewReader(bytes.Repeat([]byte{7}, 1<<16))))
+	ids := seedConversations(t, h.Store, 2, 1)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+	release := h.Hold("author")
+	req := reviewReq("open-1")
+	req.ConversationID = &ids[0]
+	turn, err := c.Submit(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.WaitTurnState(turn.TurnID, engine.StateAuthorDispatched)
+	if hide {
+		for _, id := range ids {
+			if _, err := c.SetConversationHidden(ctx, id, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	release()
+	row := waitTerminal(t, h, turn.TurnID)
+	if row.TerminalState != engine.StateApproved {
+		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
+	}
+	hash := ""
+	if row.ContextHash != nil {
+		hash = *row.ContextHash
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// Turn, attempt and candidate identities are drawn per run.
+	return randomIdentity.ReplaceAllString(strings.Join(seen, "\n"), "ID"), hash
+}
+
+// The turn's outcome and bytes are as without the change.
+func TestConversationHiddenLeavesTurnBytesAsWithout(t *testing.T) {
+	wantReqs, wantHash := turnBytes(t, false)
+	gotReqs, gotHash := turnBytes(t, true)
+	if wantReqs == "" {
+		t.Fatal("no adapter request captured")
+	}
+	if gotReqs != wantReqs || gotHash != wantHash {
+		t.Fatalf("turn bytes differ with the change\nwithout: %s %s\nwith:    %s %s", wantHash, wantReqs, gotHash, gotReqs)
 	}
 }
