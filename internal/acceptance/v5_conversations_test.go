@@ -115,7 +115,7 @@ func convTurns(t *testing.T, s *suite, c *client.Client, convID string) []wire.C
 
 func convList(t *testing.T, s *suite, c *client.Client, workspace *string) []wire.ConversationSummary {
 	t.Helper()
-	reply, err := c.Conversations(s.ctx(), workspace, "", wire.MaxConversationListSize)
+	reply, err := c.Conversations(s.ctx(), workspace, "", wire.MaxConversationListSize, false)
 	if err != nil {
 		t.Fatalf("conversations: %v", err)
 	}

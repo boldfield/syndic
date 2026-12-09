@@ -539,11 +539,14 @@ func replyFits(id string, body any) bool {
 	return err == nil && len(data)+1 <= wire.MaxFrameBytes
 }
 
-// dropNamesThatDoNotFit leaves the name off an item that, alone on its page,
-// fits a frame without it and not with it, so that the list does not fail
-// where it worked before names. The cursor measured is the one the item's page
-// would carry: the item's own, or next for the last item.
-func dropNamesThatDoNotFit(id string, items []wire.ConversationSummary, itemCursors []string, next string) {
+// dropMembersThatDoNotFit leaves members off an item that, alone on its page,
+// fits a frame without them and not with them, so that the list does not fail
+// where it worked before names and hiding. It tries the item with name only,
+// then with hidden only, then with neither, and keeps the first that fits; an
+// item that fits whole, or that no form fits, is left as it is. The cursor
+// measured is the one the item's page would carry: the item's own, or next for
+// the last item.
+func dropMembersThatDoNotFit(id string, items []wire.ConversationSummary, itemCursors []string, next string) {
 	for i := range items {
 		cursor := next
 		if i < len(items)-1 {
@@ -556,11 +559,20 @@ func dropNamesThatDoNotFit(id string, items []wire.ConversationSummary, itemCurs
 		if replyFits(id, alone) {
 			continue
 		}
-		bare := items[i]
-		bare.Name = wire.ListedName{}
-		alone.Items = []wire.ConversationSummary{bare}
-		if replyFits(id, alone) {
-			items[i] = bare
+		whole := items[i]
+		for _, keep := range []struct{ name, hidden bool }{{true, false}, {false, true}, {false, false}} {
+			form := whole
+			if !keep.name {
+				form.Name = wire.ListedName{}
+			}
+			if !keep.hidden {
+				form.Hidden = nil
+			}
+			alone.Items = []wire.ConversationSummary{form}
+			if replyFits(id, alone) {
+				items[i] = form
+				break
+			}
 		}
 	}
 }
@@ -596,8 +608,8 @@ func fitConversationsPage(id string, items []wire.ConversationSummary, itemCurso
 }
 
 // listConversations answers a conversations request from the journal.
-func listConversations(store *journal.Store, id string, workspace *string, cursor string, limit int, names bool) (*wire.ConversationsReply, error) {
-	page, err := store.ListConversationsPage(workspace, cursor, limit)
+func listConversations(store *journal.Store, id string, workspace *string, cursor string, limit int, names, includeHidden bool) (*wire.ConversationsReply, error) {
+	page, err := store.ListConversationsPage(workspace, cursor, limit, includeHidden)
 	if err != nil {
 		return nil, err
 	}
@@ -619,9 +631,13 @@ func listConversations(store *journal.Store, id string, workspace *string, curso
 		if names {
 			items[i].Name = wire.ListedName{Listed: true, Text: c.Name}
 		}
+		if includeHidden {
+			hidden := c.Hidden
+			items[i].Hidden = &hidden
+		}
 	}
-	if names {
-		dropNamesThatDoNotFit(id, items, page.ItemCursors, page.NextCursor)
+	if names || includeHidden {
+		dropMembersThatDoNotFit(id, items, page.ItemCursors, page.NextCursor)
 	}
 	return fitConversationsPage(id, items, page.ItemCursors, page.NextCursor)
 }

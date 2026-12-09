@@ -22,7 +22,7 @@ var errSelection = errors.New("cannot select that conversation")
 
 // conversationAPI is the part of the engine client that choosing a conversation uses.
 type conversationAPI interface {
-	Conversations(ctx context.Context, workspace *string, cursor string, limit int) (wire.ConversationsReply, error)
+	Conversations(ctx context.Context, workspace *string, cursor string, limit int, includeHidden bool) (wire.ConversationsReply, error)
 	Conversation(ctx context.Context, idPrefix string) (wire.ConversationReply, error)
 }
 
@@ -242,7 +242,7 @@ func selectLatest(ctx context.Context, api conversationAPI, workspace string) (*
 func eachConversation(ctx context.Context, api conversationAPI, workspace *string, visit func(wire.ConversationSummary) bool) error {
 	cursor := ""
 	for {
-		reply, err := api.Conversations(ctx, workspace, cursor, 200)
+		reply, err := api.Conversations(ctx, workspace, cursor, 200, false)
 		if err != nil {
 			return fmt.Errorf("list conversations: %w", err)
 		}

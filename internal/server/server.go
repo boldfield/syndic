@@ -864,15 +864,26 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "content", reply, err)
 	case wire.RequestConversations:
 		// Reads go to the journal, not the engine, so they answer in every run state.
-		var req wire.ConversationsRequest
+		// include_hidden is read from the body's own bytes (v22 section 2), so
+		// the request is decoded without that member.
+		var req struct {
+			Workspace *string `json:"workspace"`
+			Cursor    *string `json:"cursor"`
+			Limit     *int    `json:"limit"`
+		}
 		if !c.decode(frame, &req) {
+			return
+		}
+		includeHidden, ok := includeHiddenMember(frame.Body)
+		if !ok {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 			return
 		}
 		cursor := ""
 		if req.Cursor != nil {
 			cursor = *req.Cursor
 		}
-		reply, err := listConversations(c.server.store, frame.ID, req.Workspace, cursor, wire.ConversationListLimit(req.Limit), c.server.has(wire.FeatureConversationNames))
+		reply, err := listConversations(c.server.store, frame.ID, req.Workspace, cursor, wire.ConversationListLimit(req.Limit), c.server.has(wire.FeatureConversationNames), includeHidden)
 		c.respond(frame.ID, "conversations", reply, err)
 	case wire.RequestWorkspaces:
 		if !c.server.has(wire.FeatureWorkspaces) {
