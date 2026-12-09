@@ -47,6 +47,9 @@ type openTurn struct {
 	waitEnded map[string]bool
 
 	reviewersBegun int
+	// excused maps each reviewer left out of the current round to its cause
+	// (v10 delta section 5); cleared with the round. Owned by Engine.mu.
+	excused map[string]string
 
 	// execTurn is the turn's self-test before its first command; nil until
 	// then. Owned by Engine.mu.

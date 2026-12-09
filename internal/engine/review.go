@@ -318,9 +318,22 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 func (e *Engine) runReviewers(t *openTurn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.excuseBeforeDispatch(t); err != nil {
+		failureReason := reasonReviewerFailed + "excusal:error"
+		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
+		e.finishLocked(t, StateIncomplete, failureReason)
+		return
+	}
+	if reason, broken := t.floorBroken(); broken {
+		e.finishLocked(t, StateIncomplete, reason)
+		return
+	}
 	for _, id := range t.required {
 		if e.open != t {
 			return
+		}
+		if _, out := t.excused[id]; out {
+			continue
 		}
 		if err := e.schedule(t, id, func() { e.startReviewer(t, id) }); err != nil {
 			failureReason := reasonReviewerFailed + id + ":error"
@@ -334,7 +347,7 @@ func (e *Engine) runReviewers(t *openTurn) {
 // startReviewer begins the reviewer's attempt and calls the adapter on its
 // own goroutine. It runs with e.mu held and the pool slot taken.
 func (e *Engine) startReviewer(t *openTurn, id string) {
-	d, err := e.beginReviewer(t, id, t.reviewersBegun+1 == len(t.required))
+	d, err := e.beginReviewer(t, id, t.reviewersBegun+1 == t.reviewing())
 	if err != nil {
 		if e.requeueCooling(t, id, err, func() { e.startReviewer(t, id) }) {
 			return
@@ -981,7 +994,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 				kind = resultApprove
 				approvedNow = true
 				if e.allApproved(t, d.participant) {
-					endState, endReason = StateApproved, reasonAllApproved
+					endState, endReason = StateApproved, t.approvedReason()
 				}
 			}
 			// The accepted verdict's record is written with the acceptance, so
@@ -1105,6 +1118,9 @@ func recordAcceptedReview(tx *journal.Tx, t *openTurn, d reviewerDispatch, verdi
 // result on the current candidate, counting the one just recorded.
 func (e *Engine) resultsComplete(t *openTurn, just string) bool {
 	for _, id := range t.required {
+		if _, out := t.excused[id]; out {
+			continue
+		}
 		if _, ok := t.results[id]; id != just && !ok {
 			return false
 		}
@@ -1142,6 +1158,9 @@ func withdrawBlocks(tx *journal.Tx, t *openTurn, participant string, states []ve
 // on the candidate, counting the one just recorded.
 func (e *Engine) allApproved(t *openTurn, just string) bool {
 	for _, id := range t.required {
+		if _, out := t.excused[id]; out {
+			continue
+		}
 		if id != just && !t.approved[id] {
 			return false
 		}

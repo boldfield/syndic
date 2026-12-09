@@ -898,6 +898,9 @@ type TurnReply struct {
 	// with its figures once the candidate has them; absent for a turn with no
 	// account (v5 addendum 1, section 4).
 	AuthorTools *AuthorTools `json:"author_tools,omitempty"`
+	// Excused is every reviewer left out of a round, in round and then
+	// recording order; absent when none was (v10 delta, section 5).
+	Excused []Excusal `json:"excused,omitempty"`
 }
 
 // ContentRef is the content ref of stored tool evidence with the given
@@ -1125,6 +1128,23 @@ type EvCooldownCleared struct {
 	Identity string `json:"identity"`
 	Model    string `json:"model"`
 	By       string `json:"by"`
+}
+
+// EvReviewerExcused reports a reviewer left out of a round (v10 delta, section
+// 5). AttemptID is absent when no attempt was created.
+type EvReviewerExcused struct {
+	TurnID      string  `json:"turn_id"`
+	Round       int     `json:"round"`
+	Participant string  `json:"participant"`
+	Cause       string  `json:"cause"`
+	AttemptID   *string `json:"attempt_id,omitempty"`
+}
+
+// Excusal is one reviewer excused in one round, as a turn reply carries it.
+type Excusal struct {
+	Participant string `json:"participant"`
+	Cause       string `json:"cause"`
+	Round       int    `json:"round"`
 }
 
 // EvHealthCheck reports one background health check of a suspended row. Status
@@ -1389,6 +1409,7 @@ const (
 	EventKindCooldownCleared        = "cooldown_cleared"
 	EventKindMemberHealth           = "member_health"
 	EventKindHealthCheck            = "health_check"
+	EventKindReviewerExcused        = "reviewer_excused"
 	EventKindMessageAppended        = "message_appended"
 	EventKindCandidateFrozen        = "candidate_frozen"
 	EventKindVerdictRecorded        = "verdict_recorded"
@@ -1506,6 +1527,7 @@ var EventKinds = []string{
 	EventKindCooldownCleared,
 	EventKindMemberHealth,
 	EventKindHealthCheck,
+	EventKindReviewerExcused,
 	EventKindMessageAppended,
 	EventKindCandidateFrozen,
 	EventKindVerdictRecorded,
