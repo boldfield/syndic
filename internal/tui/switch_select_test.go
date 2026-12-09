@@ -24,13 +24,26 @@ type proxied struct {
 
 func startProxied(t *testing.T, features bool) *proxied {
 	t.Helper()
+	p := startProxiedWith(t, features, nil)
+	if got := p.app.cl.HelloHasFeature(wire.FeatureConversationSelect); got != features {
+		t.Fatalf("conversation_select in hello = %v, want %v", got, features)
+	}
+	return p
+}
+
+// startProxiedWith is startProxied for a server that withholds the named
+// features, which the server does itself (server.Options.WithholdFeatures),
+// and not only in hello. With features false the engine answers hello with
+// none, as the older tests of this file expect.
+func startProxiedWith(t *testing.T, features bool, withhold []string) *proxied {
+	t.Helper()
 	h := enginetest.New(t, enginetest.RosterTOML, nil)
 	paths := newPaths(t)
 	var eng server.Engine = h.Engine
 	if !features {
 		eng = noFeaturesEngine{h.Engine}
 	}
-	srv := server.New(server.Options{Paths: paths, Engine: eng, Store: h.Store, Hub: h.Hub})
+	srv := server.New(server.Options{Paths: paths, Engine: eng, Store: h.Store, Hub: h.Hub, WithholdFeatures: withhold})
 	if err := srv.Listen(); err != nil {
 		t.Fatal(err)
 	}
@@ -45,9 +58,6 @@ func startProxied(t *testing.T, features bool) *proxied {
 	d.app.Update(resizeMsg(80, 24))
 	d.run(d.app.Init())
 	d.until("connected", func(string) bool { return d.app.state.ConnState == ConnStateConnected && d.strip() != "" })
-	if got := d.app.cl.HelloHasFeature(wire.FeatureConversationSelect); got != features {
-		t.Fatalf("conversation_select in hello = %v, want %v", got, features)
-	}
 	return &proxied{driver: d, h: h, log: log}
 }
 

@@ -78,6 +78,16 @@ type Options struct {
 	// answered, whether its answer is to be kept from the client. An answer
 	// that is withheld is never sent; the connection ends without it.
 	WithholdNameReply func(requestID string) bool
+
+	// WithholdFeatures is a test seam that makes the server one of an engine
+	// that lacks features, built from the real server and not a second
+	// implementation. A feature named here is left out of hello, and what goes
+	// with it is not done: without conversation_names the items of
+	// conversations carry no name and conversation_name is answered
+	// bad_request, as an engine from before it would; without
+	// conversation_select that request is answered bad_request. Withholding
+	// conversation_names withholds conversation_select too, which needs it.
+	WithholdFeatures []string
 }
 
 // Server serves the control socket protocol.
@@ -90,6 +100,7 @@ type Server struct {
 	afterNameStop func(requestID string)
 	afterNameRead func(requestID string)
 	withholdName  func(requestID string) bool
+	withheld      map[string]bool
 	turnStates    turnStates
 
 	mu       sync.Mutex
@@ -109,6 +120,7 @@ func New(o Options) *Server {
 		afterNameStop: o.AfterNameStoppingTest,
 		afterNameRead: o.AfterNameRead,
 		withholdName:  o.WithholdNameReply,
+		withheld:      withheldFeatures(o.WithholdFeatures),
 		conns:         make(map[*connection]bool),
 	}
 }
@@ -735,7 +747,9 @@ func (c *connection) handshake() bool {
 		c.finish(frame.ID, wire.Error{Code: wire.ErrorCodeProtocol}, 0, handshakeGrace)
 		return false
 	}
-	c.sendReply(frame.ID, c.server.engine.Hello())
+	hello := c.server.engine.Hello()
+	hello.Features = c.server.offeredFeatures(hello.Features)
+	c.sendReply(frame.ID, hello)
 	return true
 }
 
@@ -851,7 +865,7 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		if req.Cursor != nil {
 			cursor = *req.Cursor
 		}
-		reply, err := listConversations(c.server.store, frame.ID, req.Workspace, cursor, wire.ConversationListLimit(req.Limit))
+		reply, err := listConversations(c.server.store, frame.ID, req.Workspace, cursor, wire.ConversationListLimit(req.Limit), c.server.has(wire.FeatureConversationNames))
 		c.respond(frame.ID, "conversations", reply, err)
 	case wire.RequestConversation:
 		var req wire.ConversationRequest
@@ -861,8 +875,16 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		reply, err := getConversation(c.server.store, c.server.openTurnState, frame.ID, req.ID)
 		c.respond(frame.ID, "conversation", reply, err)
 	case wire.RequestConversationName:
+		if !c.server.has(wire.FeatureConversationNames) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
 		c.handleConversationName(frame)
 	case wire.RequestConversationSelect:
+		if !c.server.has(wire.FeatureConversationSelect) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
 		var req wire.ConversationSelectRequest
 		if !c.decode(frame, &req, "selector", "workspace") {
 			return
