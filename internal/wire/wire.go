@@ -1081,6 +1081,23 @@ type ConversationNameReply struct {
 	Seq  int64   `json:"seq"`
 }
 
+// ConversationHiddenRequest is what a client sends to read (Hidden nil) or set
+// whether a conversation is hidden. The engine reads the body from its own
+// bytes, not through this type.
+type ConversationHiddenRequest struct {
+	ID     string `json:"id"`
+	Hidden *bool  `json:"hidden,omitempty"`
+}
+
+// ConversationHiddenReply is the reply to both a read and a set: whether the
+// conversation is hidden now and the seq of the newest change of that, 0 when
+// it was never changed.
+type ConversationHiddenReply struct {
+	ID     string `json:"id"`
+	Hidden bool   `json:"hidden"`
+	Seq    int64  `json:"seq"`
+}
+
 type ConversationTurnSummary struct {
 	ID          string `json:"id"`
 	State       string `json:"state"`
@@ -1368,6 +1385,9 @@ const (
 	// RequestConversationName reads, sets or removes a conversation's name
 	// (v21 section 2).
 	RequestConversationName = "conversation_name"
+	// RequestConversationHidden reads or sets whether a conversation is
+	// hidden (v22 section 2).
+	RequestConversationHidden = "conversation_hidden"
 	// RequestConversationSelect resolves an id, a prefix or a name to one
 	// conversation (v21 section 2).
 	RequestConversationSelect = "conversation_select"
