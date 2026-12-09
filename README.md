@@ -512,6 +512,7 @@ The `[mcp]` table also takes these limits, with their defaults: `max_definition_
 | `syndic` | Open the terminal interface. Flags: `--new`, `--conversation <id>`, `--rounds <n>`, `--notify`, `--mouse`. |
 | `syndic tui` | The explicit name of the same command, and it takes the same flags. Any other first argument that is not a subcommand and does not start with `-` is an `unknown subcommand` error. |
 | `syndic conversations` | List this directory's conversations. `--all` lists every directory's. |
+| `syndic workspaces` | List the workspaces that have a conversation, latest activity first. Runs from any directory. |
 | `syndic probe` | Probe one model: `--endpoint <name> --model <name>`. The daemon must be stopped. Also `--roster`, `--journal`, `--secrets-dir`, `--raw-dir`, `--export-dir`, `--context-tokens`, `--skip-overlength`, `--skip-calibration`. |
 | `syndic mcp inspect <server>` | List an MCP server's tools without changing anything. |
 | `syndic mcp pin <server>` | Record the tool definitions you accept. Asks before replacing one that changed. |
