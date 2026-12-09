@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	ProtocolVersion     = 1
+	ProtocolVersion     = 2
 	MaxFrameBytes       = 1 << 20 // 1 MiB
 	MaxContentPageBytes = 262144  // 256 KiB
 	// MaxConversationListSize is the maximum number of conversation summaries that may be
@@ -31,6 +31,10 @@ func ConversationListLimit(limit *int) int {
 	}
 	return *limit
 }
+
+// ErrVersion is returned, with the frame, when a frame's envelope version is
+// not ProtocolVersion.
+var ErrVersion = errors.New("unsupported protocol version")
 
 var ErrFrameTooLarge = errors.New("frame exceeds 1 MiB")
 
@@ -134,7 +138,9 @@ func (r *Reader) Read() (Frame, error) {
 	}
 
 	if f.V != ProtocolVersion {
-		return Frame{}, errors.New("unsupported protocol version")
+		// The frame is returned with the error so a handshake can answer
+		// a client of another version in kind.
+		return f, ErrVersion
 	}
 
 	return f, nil
@@ -333,6 +339,48 @@ type Participant struct {
 	// the canary and shape checks are skipped for its calls (v9 delta,
 	// section 8).
 	MCPFileEgress []string `json:"mcp_file_egress,omitempty"`
+	// Health is the row that is not healthy, the endpoint's when both are
+	// (v10 delta, section 9); absent when neither is.
+	Health *ParticipantHealth `json:"health,omitempty"`
+	// Cooling is the cooldown the participant is under; absent when none.
+	Cooling *ParticipantCooling `json:"cooling,omitempty"`
+}
+
+// ParticipantHealth is the health row a participant shows. Row is "member" or
+// "endpoint".
+type ParticipantHealth struct {
+	Row        string      `json:"row"`
+	Cause      string      `json:"cause"`
+	Since      string      `json:"since"`
+	NextCheck  *string     `json:"next_check,omitempty"`
+	Streak     int         `json:"streak"`
+	LastResult *LastResult `json:"last_result,omitempty"`
+}
+
+// LastResult is what a result sent under a stale generation left on a row.
+type LastResult struct {
+	Class           string `json:"class"`
+	TransportStatus string `json:"transport_status"`
+	At              string `json:"at"`
+}
+
+// ParticipantCooling is the cooldown a participant is under: Until is absent
+// when it is unbounded.
+type ParticipantCooling struct {
+	Until     *string `json:"until,omitempty"`
+	Unbounded bool    `json:"unbounded,omitempty"`
+	Cause     string  `json:"cause"`
+}
+
+// StatusHealth is one member_health row in the status reply.
+type StatusHealth struct {
+	Endpoint   string  `json:"endpoint"`
+	Model      string  `json:"model"`
+	State      string  `json:"state"`
+	Cause      string  `json:"cause,omitempty"`
+	Streak     int     `json:"streak"`
+	NextCheck  *string `json:"next_check,omitempty"`
+	Generation int64   `json:"generation"`
 }
 
 // MCPOff is one MCP tool that is not offered, with the reason.
@@ -417,6 +465,10 @@ type StatusReply struct {
 	// MCPServers lists every configured MCP server, sorted by name (v9
 	// delta, sections 8 and 10).
 	MCPServers []MCPServerStatus `json:"mcp_servers,omitempty"`
+	// Cooldowns are the unexpired cooldown records; Health every health row
+	// (v10 delta, section 9).
+	Cooldowns []CooldownRecord `json:"cooldowns,omitempty"`
+	Health    []StatusHealth   `json:"health,omitempty"`
 }
 
 // MCPServerStatus is the participants reply's account of one MCP server:

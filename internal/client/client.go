@@ -244,6 +244,34 @@ func (c *Client) Release(ctx context.Context, req wire.ReleaseRequest) (wire.Rel
 	return reply, nil
 }
 
+// Resume asks the engine to resume suspended rows, and to clear cooldowns when
+// req says so.
+func (c *Client) Resume(ctx context.Context, req wire.ResumeRequest) (wire.ResumeReply, error) {
+	var reply wire.ResumeReply
+	body, err := c.doRequest(ctx, wire.RequestResume, req)
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal resume reply: %w", err)
+	}
+	return reply, nil
+}
+
+// Suspend asks the engine to suspend a participant's, a member's or an
+// endpoint's rows.
+func (c *Client) Suspend(ctx context.Context, req wire.SuspendRequest) (wire.SuspendReply, error) {
+	var reply wire.SuspendReply
+	body, err := c.doRequest(ctx, wire.RequestSuspend, req)
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal suspend reply: %w", err)
+	}
+	return reply, nil
+}
+
 func (c *Client) Turn(ctx context.Context, turnID string) (wire.TurnReply, error) {
 	var reply wire.TurnReply
 	body, err := c.doRequest(ctx, wire.RequestTurn, wire.TurnRequest{TurnID: turnID})

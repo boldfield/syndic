@@ -19,7 +19,7 @@ func ptrString(s string) *string {
 
 func TestFrameRoundTrip(t *testing.T) {
 	f := Frame{
-		V:    1,
+		V:    ProtocolVersion,
 		ID:   "test-id",
 		Type: "submit",
 		Body: json.RawMessage(`{"key":"value"}`),
@@ -63,7 +63,7 @@ func TestFrameRoundTripWithLargeBody(t *testing.T) {
 	}
 
 	f := Frame{
-		V:    1,
+		V:    ProtocolVersion,
 		ID:   "large-test",
 		Type: "content",
 	}
@@ -85,7 +85,7 @@ func TestFrameRoundTripWithLargeBody(t *testing.T) {
 		t.Fatalf("Read failed: %v", err)
 	}
 
-	if f2.V != 1 || f2.ID != "large-test" || f2.Type != "content" {
+	if f2.V != ProtocolVersion || f2.ID != "large-test" || f2.Type != "content" {
 		t.Errorf("Frame mismatch: %+v vs %+v", f, f2)
 	}
 	if !bytes.Equal(f2.Body, f.Body) {
@@ -95,7 +95,7 @@ func TestFrameRoundTripWithLargeBody(t *testing.T) {
 
 func TestFrameAtMaxSize(t *testing.T) {
 	// Test that a frame exactly at MaxFrameBytes is written successfully
-	// Frame structure: {"v":1,"id":"...","type":"...","body":"..."}
+	// Frame structure: {"v":2,"id":"...","type":"...","body":"..."}
 	// We need to construct a body such that the entire frame is exactly MaxFrameBytes long
 
 	exactFrame, _ := buildExactFrame(t)
@@ -213,11 +213,11 @@ func TestReaderLargeLine(t *testing.T) {
 }
 
 func TestReaderRejectsVersion(t *testing.T) {
-	line := `{"v":2,"type":"test"}`
+	line := `{"v":1,"type":"test"}`
 	r := NewReader(strings.NewReader(line + "\n"))
 	_, err := r.Read()
 	if err == nil {
-		t.Error("Expected error for v:2")
+		t.Error("Expected error for v:1")
 	}
 }
 
@@ -240,7 +240,7 @@ func TestReaderRejectsNonJSON(t *testing.T) {
 }
 
 func TestReaderIgnoresUnknownMembers(t *testing.T) {
-	line := `{"v":1,"id":"test","type":"status","unknown_field":"should_be_ignored"}`
+	line := `{"v":2,"id":"test","type":"status","unknown_field":"should_be_ignored"}`
 	r := NewReader(strings.NewReader(line + "\n"))
 	f, err := r.Read()
 	if err != nil {
@@ -1004,7 +1004,7 @@ func TestErrorInterface(t *testing.T) {
 func TestFrameOmitEmpty(t *testing.T) {
 	// Test that omitempty fields are properly omitted
 	f := Frame{
-		V:    1,
+		V:    ProtocolVersion,
 		Type: "test",
 		ID:   "",  // should be omitted
 		Seq:  0,   // should be omitted
@@ -1767,7 +1767,7 @@ func ptrBool(b bool) *bool {
 // is exactly MaxFrameBytes long, together with that encoded line.
 func buildExactFrame(t *testing.T) (Frame, []byte) {
 	t.Helper()
-	f := Frame{V: 1, ID: "x", Type: "content", Body: json.RawMessage(`""`)}
+	f := Frame{V: ProtocolVersion, ID: "x", Type: "content", Body: json.RawMessage(`""`)}
 	base, err := json.Marshal(f)
 	if err != nil {
 		t.Fatal(err)
