@@ -378,7 +378,7 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 		}); err != nil {
 			return err
 		}
-		if err := emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: state}); err != nil {
+		if err := emitTurnState(tx, emit, t.id, state, nil); err != nil {
 			return err
 		}
 		req = transport.CompleteRequest{
