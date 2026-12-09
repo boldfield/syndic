@@ -82,7 +82,7 @@ func TestConversationReadsWorkDuringProbing(t *testing.T) {
 	if hello := c.Hello(); hello.State != "probing" {
 		t.Fatalf("hello state = %q, want probing", hello.State)
 	}
-	list, err := c.Conversations(ctx, nil, "", 10)
+	list, err := c.Conversations(ctx, nil, "", 10, false)
 	if err != nil || len(list.Items) != 2 {
 		t.Fatalf("conversations during probing = %+v, %v", list, err)
 	}
@@ -182,7 +182,7 @@ func TestReconnectSeesLatestTurnState(t *testing.T) {
 	if got := conv.Turns[0].State; got != engine.StateAuthorDispatched {
 		t.Fatalf("live turn state = %q, want %q", got, engine.StateAuthorDispatched)
 	}
-	list, err := c2.Conversations(ctx, nil, "", 10)
+	list, err := c2.Conversations(ctx, nil, "", 10, false)
 	if err != nil || len(list.Items) != 1 || !list.Items[0].Running || list.Items[0].TurnCount != 1 {
 		t.Fatalf("list = %+v, %v", list, err)
 	}
@@ -196,7 +196,7 @@ func TestReconnectSeesLatestTurnState(t *testing.T) {
 	if err != nil || conv.Turns[0].State != row.TerminalState {
 		t.Fatalf("after end: %+v (terminal %q), %v", conv, row.TerminalState, err)
 	}
-	list, err = c3.Conversations(ctx, nil, "", 10)
+	list, err = c3.Conversations(ctx, nil, "", 10, false)
 	if err != nil || list.Items[0].Running {
 		t.Fatalf("list after end = %+v, %v", list, err)
 	}
@@ -211,7 +211,7 @@ func walk(t *testing.T, c *client.Client, ws *string, limit int) (pages int, see
 		if pages > 500 {
 			t.Fatal("paging does not terminate")
 		}
-		page, err := c.Conversations(ctx, ws, cursor, limit)
+		page, err := c.Conversations(ctx, ws, cursor, limit, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,12 +257,12 @@ func TestConversationListPagesByCursor(t *testing.T) {
 	assertEach(t, seen, ids)
 
 	// The limit is clamped to the protocol maximum.
-	page, err := c.Conversations(ctxT(t), nil, "", 100000)
+	page, err := c.Conversations(ctxT(t), nil, "", 100000, false)
 	if err != nil || len(page.Items) != 7 || page.NextCursor != nil {
 		t.Fatalf("clamped page = %+v, %v", page, err)
 	}
 
-	_, err = c.Conversations(ctxT(t), nil, "not-a-cursor", 3)
+	_, err = c.Conversations(ctxT(t), nil, "not-a-cursor", 3, false)
 	wantCode(t, err, wire.ErrorCodeBadRequest)
 }
 
@@ -281,7 +281,7 @@ func TestConversationListStopsEarlyAtFrameLimit(t *testing.T) {
 	ids := seedConversations(t, h.Store, n, 12<<10)
 
 	s.resetFrames()
-	first, err := c.Conversations(ctxT(t), nil, "", 0)
+	first, err := c.Conversations(ctxT(t), nil, "", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestConversationRefusedWhenOneItemExceedsFrame(t *testing.T) {
 	c := s.dial()
 	seedConversations(t, h.Store, 1, wire.MaxFrameBytes)
 
-	_, err := c.Conversations(ctxT(t), nil, "", 10)
+	_, err := c.Conversations(ctxT(t), nil, "", 10, false)
 	wantCode(t, err, wire.ErrorCodeFrame)
 }
 
@@ -359,7 +359,7 @@ func TestConversationListCarriesNameOrNull(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := func() map[string]wire.ListedName {
-		page, err := c.Conversations(ctx, nil, "", 10)
+		page, err := c.Conversations(ctx, nil, "", 10, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -569,7 +569,7 @@ func TestConversationListLeavesNameOffAnItemOnlyItsNameOverfills(t *testing.T) {
 				}
 			}
 			// The client keeps "does not say" apart from "no name".
-			list, err := c.Conversations(ctxT(t), nil, "", 10)
+			list, err := c.Conversations(ctxT(t), nil, "", 10, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -706,7 +706,7 @@ func TestHandshakeDoesNotRequireConversationNames(t *testing.T) {
 	if c.HelloHasFeature(wire.FeatureConversationNames) {
 		t.Fatal("the connection says it has conversation_names")
 	}
-	list, err := c.Conversations(ctxT(t), nil, "", 10)
+	list, err := c.Conversations(ctxT(t), nil, "", 10, false)
 	if err != nil || len(list.Items) != 1 {
 		t.Fatalf("list = %+v, %v", list, err)
 	}

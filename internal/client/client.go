@@ -423,7 +423,10 @@ func (c *Client) Content(ctx context.Context, ref string) ([]byte, error) {
 	return result, nil
 }
 
-func (c *Client) Conversations(ctx context.Context, workspace *string, cursor string, limit int) (wire.ConversationsReply, error) {
+// Conversations asks for a page of conversations. includeHidden is the kind of
+// listing, and a walk sends the same kind on every page: a cursor belongs to
+// the kind it was given in.
+func (c *Client) Conversations(ctx context.Context, workspace *string, cursor string, limit int, includeHidden bool) (wire.ConversationsReply, error) {
 	var reply wire.ConversationsReply
 	var cursorPtr *string
 	if cursor != "" {
@@ -433,6 +436,8 @@ func (c *Client) Conversations(ctx context.Context, workspace *string, cursor st
 		Workspace: workspace,
 		Cursor:    cursorPtr,
 		Limit:     &limit,
+
+		IncludeHidden: includeHidden,
 	})
 	if err != nil {
 		return reply, err

@@ -27,7 +27,7 @@ type fakeAPI struct {
 	calls    []*string // the workspace filter of each list request
 }
 
-func (f *fakeAPI) Conversations(_ context.Context, workspace *string, cursor string, _ int) (wire.ConversationsReply, error) {
+func (f *fakeAPI) Conversations(_ context.Context, workspace *string, cursor string, _ int, _ bool) (wire.ConversationsReply, error) {
 	f.calls = append(f.calls, workspace)
 	if f.err != nil {
 		return wire.ConversationsReply{}, f.err

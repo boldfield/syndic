@@ -1043,6 +1043,9 @@ type ConversationsRequest struct {
 	Workspace *string `json:"workspace,omitempty"`
 	Cursor    *string `json:"cursor,omitempty"`
 	Limit     *int    `json:"limit,omitempty"`
+	// IncludeHidden asks for the inclusive listing (v22 section 3). The engine
+	// reads the member from the request's own bytes, not through this field.
+	IncludeHidden bool `json:"include_hidden,omitempty"`
 }
 
 type ConversationSummary struct {
@@ -1056,6 +1059,10 @@ type ConversationSummary struct {
 	// Name is what the list says of the conversation's name: not at all (the
 	// member is missing), none (null), or the text.
 	Name ListedName `json:"name,omitzero"`
+	// Hidden is on every item of an inclusive listing but one that, alone on
+	// its page, did not fit with it; nil is "the list does not say", not false.
+	// A default listing never carries it.
+	Hidden *bool `json:"hidden,omitempty"`
 }
 
 // ListedName keeps apart the three things an item of conversations can say of
