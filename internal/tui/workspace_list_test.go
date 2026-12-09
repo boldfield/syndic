@@ -2,10 +2,13 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/server"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -276,5 +279,131 @@ func TestWorkspacesCommandListsLatestFirst(t *testing.T) {
 	i1, i2, i3 := strings.Index(v, "/ws/first"), strings.Index(v, "/ws/second"), strings.Index(v, "/ws/third")
 	if i3 >= i2 || i2 >= i1 {
 		t.Fatalf("not latest first:\n%s", v)
+	}
+}
+
+// journalTurn writes a turn into a new conversation in workspace ws (nil: none)
+// whose submission time is the text at, open or ended, and returns its id.
+func journalTurn(t *testing.T, h *enginetest.Harness, ws *string, at string, open bool) string {
+	t.Helper()
+	var turn string
+	err := h.Store.Tx(func(tx *journal.Tx) error {
+		conv, err := tx.CreateConversation(ws)
+		if err != nil {
+			return err
+		}
+		run, _, err := tx.CreateRun([]byte(`{}`))
+		if err != nil {
+			return err
+		}
+		if turn, err = tx.CreateTurnWithConversation(run, "solo", nil, conv); err != nil {
+			return err
+		}
+		if !open {
+			return tx.EndTurn(turn, engine.StateIncomplete, "cancelled")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DB.Conn().Exec(`UPDATE turns SET submitted_at = ? WHERE id = ?`, at, turn); err != nil {
+		t.Fatal(err)
+	}
+	return turn
+}
+
+// rowOrder is the workspaces on the rows of the view, in the order drawn.
+func rowOrder(view string) []string {
+	var out []string
+	for _, line := range strings.Split(ansi.Strip(view), "\n") {
+		if i := strings.Index(line, "/o/"); i >= 0 {
+			out = append(out, strings.Fields(line[i:])[0])
+		} else if strings.Contains(line, "(no workspace)") {
+			out = append(out, "<null>")
+		}
+	}
+	return out
+}
+
+// Through the engine, by the path Enter takes, with submission times whose
+// fractions are known: /o/z is later than /o/a within one second, two share an
+// instant and go by their text, and the null entry is last at its instant.
+func TestWorkspacesCommandOrdersByFractionThenTextNullLast(t *testing.T) {
+	r := startConvRig(t, 1)
+	journalTurn(t, r.h, str("/o/a"), "2026-12-01T11:00:00.100Z", false)
+	journalTurn(t, r.h, str("/o/z"), "2026-12-01T11:00:00.250Z", false)
+	journalTurn(t, r.h, str("/o/tie-b"), "2026-12-01T10:00:00.500Z", false)
+	journalTurn(t, r.h, str("/o/tie-a"), "2026-12-01T10:00:00.500Z", false)
+	journalTurn(t, r.h, nil, "2026-12-01T10:00:00.500Z", false)
+	r.command("/workspaces", "/o/a", "/o/z", "/o/tie-a", "/o/tie-b", "(no workspace)")
+	got := strings.Join(rowOrder(r.app.View()), " ")
+	if want := "/o/z /o/a /o/tie-a /o/tie-b <null>"; got != want {
+		t.Fatalf("rows %q, want %q", got, want)
+	}
+}
+
+// Through the engine, by the path Enter takes: every page is read, a control
+// character is drawn as safe text on one row, and the scroll keys move the list.
+func TestWorkspacesCommandReadsEveryPageDrawsSafeTextAndScrolls(t *testing.T) {
+	r := startConvRig(t, 1)
+	const n = 130 // more than one page of the engine's listing
+	for i := range n {
+		journalTurn(t, r.h, str(fmt.Sprintf("/o/w%03d", i)), fmt.Sprintf("2026-12-01T09:%02d:%02dZ", i/60, i%60), false)
+	}
+	journalTurn(t, r.h, str("/o/a\nb\x1b[31mred"), "2026-12-01T12:00:00Z", false)
+	r.command("/workspaces", "/o/w129")
+	if got := len(r.app.conv.workspaces.items); got != n+1 {
+		t.Fatalf("%d workspaces listed, want %d (not every page read)", got, n+1)
+	}
+	r.app.conv.workspaces.scroll = 0
+	v := r.app.View()
+	if strings.Contains(ansi.Strip(v), "\x1b") {
+		t.Fatalf("raw control character in the view:\n%q", v)
+	}
+	var first string
+	for _, line := range strings.Split(ansi.Strip(v), "\n") {
+		if strings.Contains(line, `/o/a\x0a`) {
+			first = line
+		}
+	}
+	if first == "" || !strings.Contains(first, `\x1b[31mred`) {
+		t.Fatalf("no one-row safe text line:\n%s", ansi.Strip(v))
+	}
+	top := rowOrder(v)[0]
+	r.send(tea.KeyMsg{Type: tea.KeyPgDown})
+	if after := rowOrder(r.app.View())[0]; after == top {
+		t.Fatalf("PgDn did not move the list from %q", top)
+	}
+	r.send(tea.KeyMsg{Type: tea.KeyPgUp})
+	if after := rowOrder(r.app.View())[0]; after != top {
+		t.Fatalf("PgUp is at %q, want %q", after, top)
+	}
+	r.send(tea.KeyMsg{Type: tea.KeyEnter})
+	if r.app.conv != nil {
+		t.Fatal("Enter left the list open")
+	}
+}
+
+// Through the engine: with the list open and a turn running, the first Ctrl+C
+// leaves the list, the second detaches, and no turn is cancelled.
+func TestWorkspacesCommandCtrlCDetachesWithoutCancelling(t *testing.T) {
+	r := startConvRig(t, 1)
+	turn := journalTurn(t, r.h, str("/o/run"), "2026-12-01T11:00:00Z", true)
+	r.command("/workspaces", "/o/run")
+	r.send(keyCtrlC)
+	if r.app.conv == nil {
+		t.Fatal("the first Ctrl+C closed the list")
+	}
+	cmd := press(r.app, keyCtrlC)
+	if !isQuit(cmd) {
+		t.Fatal("the second Ctrl+C did not detach")
+	}
+	var state *string
+	if err := r.h.DB.Conn().QueryRow(`SELECT terminal_state FROM turns WHERE id = ?`, turn).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != nil {
+		t.Fatalf("the running turn was ended: %q", *state)
 	}
 }
