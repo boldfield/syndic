@@ -98,7 +98,7 @@ func TestHistoryIsV2AndBindsEffectState(t *testing.T) {
 	stageEffect(t, h, t1.TurnID, `{"n":1}`, "", "")
 	t2 := submitSolo(t, h, soloIn("s2", "q2", &conv))
 	before, beforeDoc := parsedTurn(t, h, t2.ContextHash, t1.TurnID)
-	if !strings.HasPrefix(beforeDoc, "syndic-history/v2\n") {
+	if !strings.HasPrefix(beforeDoc, "syndic-history/v3\n") {
 		t.Fatalf("document:\n%s", beforeDoc)
 	}
 	if len(before.Effects) != 1 || before.Effects[0].State != history.EffectNotRun || before.Effects[0].Result != nil {

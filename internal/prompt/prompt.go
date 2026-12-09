@@ -323,6 +323,15 @@ type DeliveryInput struct {
 	CandidateHash   string
 	ReviewerOutputs []ReviewerOutput
 	OpenBlocks      []OpenBlock
+	// Excused are the reviewers excused in the round that approved, in roster
+	// order. Each is told to every recipient on a line of its own.
+	Excused []Excused
+}
+
+// Excused is one reviewer excused from the approving round and its cause.
+type Excused struct {
+	Participant string
+	Cause       string
 }
 
 // Delivery returns messages for terminal delivery.
@@ -332,7 +341,11 @@ func Delivery(in DeliveryInput) []transport.Message {
 	var userContent string
 	userContent += fmt.Sprintf("Terminal State: %s\n", in.TerminalState)
 	userContent += fmt.Sprintf("Terminal Reason: %s\n", in.TerminalReason)
-	userContent += fmt.Sprintf("Candidate Hash: %s\n\n", in.CandidateHash)
+	userContent += fmt.Sprintf("Candidate Hash: %s\n", in.CandidateHash)
+	for _, x := range in.Excused {
+		userContent += fmt.Sprintf("Excused: %s did not review the approved candidate: %s\n", x.Participant, x.Cause)
+	}
+	userContent += "\n"
 
 	userContent += "Reviewer Outputs:\n"
 	for _, ro := range in.ReviewerOutputs {

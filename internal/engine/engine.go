@@ -1182,8 +1182,14 @@ func (e *Engine) manifestEffective(row *journal.TurnRow) (config.Effective, erro
 	if err != nil {
 		return config.Effective{}, fmt.Errorf("get run %s: %w", row.RunID, err)
 	}
+	return effectiveFromManifest(run.Manifest, row.Preset, row.QuickProfile)
+}
+
+// effectiveFromManifest resolves a preset and quick profile against a run's
+// manifest.
+func effectiveFromManifest(manifest []byte, preset, quick string) (config.Effective, error) {
 	var m manifestRoster
-	if err := json.Unmarshal(run.Manifest, &m); err != nil {
+	if err := json.Unmarshal(manifest, &m); err != nil {
 		return config.Effective{}, fmt.Errorf("unmarshal manifest: %w", err)
 	}
 	budgets := func(b *manifestBudgets) *config.Budgets {
@@ -1213,7 +1219,7 @@ func (e *Engine) manifestEffective(row *journal.TurnRow) (config.Effective, erro
 		r.Quick[name] = config.QuickProfile{Preset: q.Preset, Drafts: q.Drafts, Budgets: budgets(q.Budgets)}
 	}
 	r.ApplyDefaults()
-	return r.Resolve(row.Preset, row.QuickProfile)
+	return r.Resolve(preset, quick)
 }
 
 // extractParticipantInfoFromManifest reads a participant's pool, endpoint and
