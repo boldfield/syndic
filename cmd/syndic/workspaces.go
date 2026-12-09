@@ -19,7 +19,7 @@ import (
 
 // workspacesAPI is the part of the engine client that listing workspaces uses.
 type workspacesAPI interface {
-	Workspaces(ctx context.Context, cursor string, limit int) (wire.WorkspacesReply, error)
+	Workspaces(ctx context.Context, cursor string, limit int, includeHidden bool) (wire.WorkspacesReply, error)
 	HelloHasFeature(name string) bool
 }
 
@@ -79,7 +79,7 @@ func listWorkspaces(ctx context.Context, api workspacesAPI, w io.Writer) error {
 	var items []wire.WorkspaceItem
 	cursor := ""
 	for {
-		reply, err := api.Workspaces(ctx, cursor, wire.MaxConversationListSize)
+		reply, err := api.Workspaces(ctx, cursor, wire.MaxConversationListSize, false)
 		if err != nil {
 			return err
 		}

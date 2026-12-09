@@ -43,7 +43,7 @@ func cmdWorkspaces(a *App, _ []string) tea.Cmd {
 		var items []wire.WorkspaceItem
 		cursor := ""
 		for {
-			reply, err := cl.Workspaces(ctx, cursor, wire.MaxConversationListSize)
+			reply, err := cl.Workspaces(ctx, cursor, wire.MaxConversationListSize, false)
 			if err != nil {
 				return workspacesMsg{gen: gen, epoch: epoch, err: err}
 			}

@@ -722,8 +722,12 @@ func selectConversation(store *journal.Store, id, selector, workspace string) (*
 
 // workspaceItem is the wire form of one workspace: the instant in UTC with the
 // fraction the journal recorded, which stands for exactly that instant.
-func workspaceItem(r journal.WorkspaceRow) wire.WorkspaceItem {
+func workspaceItem(r journal.WorkspaceRow, includeHidden bool) wire.WorkspaceItem {
 	item := wire.WorkspaceItem{Workspace: r.Workspace, Conversations: r.Conversations, Running: r.Running}
+	if includeHidden {
+		hidden := r.HiddenConversations
+		item.HiddenConversations = &hidden
+	}
 	if r.LastSubmittedAt != nil {
 		layout := "2006-01-02T15:04:05"
 		if r.LastSubmittedDigits > 0 {
@@ -742,14 +746,14 @@ func workspaceItem(r journal.WorkspaceRow) wire.WorkspaceItem {
 // not to fit from another. When items remain and no run fits, the reply is
 // errReplyTooLarge; when none remain, it is an empty page with no cursor, or
 // errReplyTooLarge if even that does not fit.
-func listWorkspaces(store *journal.Store, id, cursor string, limit int) (*wire.WorkspacesReply, error) {
-	page, err := store.ListWorkspacesPage(cursor, limit)
+func listWorkspaces(store *journal.Store, id, cursor string, limit int, includeHidden bool) (*wire.WorkspacesReply, error) {
+	page, err := store.ListWorkspacesPage(cursor, limit, includeHidden)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]wire.WorkspaceItem, len(page.Rows))
 	for i, r := range page.Rows {
-		items[i] = workspaceItem(r)
+		items[i] = workspaceItem(r, includeHidden)
 	}
 	if len(items) == 0 {
 		reply := &wire.WorkspacesReply{Items: items}
