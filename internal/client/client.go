@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -490,6 +491,26 @@ func (c *Client) conversationHidden(ctx context.Context, req wire.ConversationHi
 	}
 	if err := json.Unmarshal(body, &reply); err != nil {
 		return reply, fmt.Errorf("unmarshal conversation_hidden reply: %w", err)
+	}
+	return reply, nil
+}
+
+// SetWorkspaceHidden hides or shows every conversation whose recorded workspace
+// is now workspace, or that has none when workspace is nil. The text is sent
+// unchanged: one that is not valid UTF-8 is refused before anything is sent. A
+// set that gets no reply of its own has an unknown outcome and is never sent
+// again by the client.
+func (c *Client) SetWorkspaceHidden(ctx context.Context, workspace *string, hidden bool) (wire.WorkspaceHiddenReply, error) {
+	var reply wire.WorkspaceHiddenReply
+	if workspace != nil && !utf8.ValidString(*workspace) {
+		return reply, &givenUpError{cause: errors.New("workspace is not valid UTF-8")}
+	}
+	body, err := c.doRequest(ctx, wire.RequestWorkspaceHidden, wire.WorkspaceHiddenRequest{Workspace: workspace, Hidden: hidden})
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal workspace_hidden reply: %w", err)
 	}
 	return reply, nil
 }

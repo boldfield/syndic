@@ -904,6 +904,8 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.handleConversationName(frame)
 	case wire.RequestConversationHidden:
 		c.handleConversationHidden(frame)
+	case wire.RequestWorkspaceHidden:
+		c.handleWorkspaceHidden(frame)
 	case wire.RequestConversationSelect:
 		if !c.server.has(wire.FeatureConversationSelect) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
