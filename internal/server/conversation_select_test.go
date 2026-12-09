@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -393,4 +394,89 @@ func TestConversationSelectRequestIsSizedBeforeSending(t *testing.T) {
 	}
 	prepared.Drop()
 	wantNotSelected(t, c, "still-open", "/w", "not_found")
+}
+
+func hideConversation(t *testing.T, store *journal.Store, id string, hidden bool) {
+	t.Helper()
+	if _, err := store.ChangeConversationHidden(id, hidden, func(int64) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// v22 section 6, "Selection, the default and opening", lines one and two, and
+// the hello feature name.
+func TestConversationSelectHiddenNameIsNotEligible(t *testing.T) {
+	h := newHarness(t)
+	ws := selectWorkspace
+	a := selectConversationIn(t, h.Store, &ws)
+	b := selectConversationIn(t, h.Store, &ws)
+	requireNoIDStartsWith(t, []string{a, b}, "fix", "Fix", " fix", "fix ")
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+
+	if !c.HelloHasFeature(wire.FeatureConversationHidden) {
+		t.Fatalf("hello features = %v, want conversation_hidden", c.Hello().Features)
+	}
+	nameConversation(t, h.Store, a, str("fix"))
+	nameConversation(t, h.Store, b, str("fix"))
+	wantNotSelected(t, c, "fix", ws, wire.ErrorCodeAmbiguous)
+
+	hideConversation(t, h.Store, a, true)
+	wantSelected(t, c, "fix", ws, b)
+	// A full id, hidden or not, and a prefix no name stands in the way of.
+	wantSelected(t, c, a, ws, a)
+	wantSelected(t, c, a[:len(a)-1], ws, a)
+
+	hideConversation(t, h.Store, b, true)
+	wantNotSelected(t, c, "fix", ws, "not_found")
+
+	hideConversation(t, h.Store, a, false)
+	wantSelected(t, c, "fix", ws, a)
+}
+
+func TestConversationSelectHiddenIDPrefixStaysACandidate(t *testing.T) {
+	h := newHarness(t)
+	ws := selectWorkspace
+	hidden := selectConversationIn(t, h.Store, &ws)
+	other := selectConversationIn(t, h.Store, &ws)
+	prefix := hidden[:4]
+	if strings.HasPrefix(other, prefix) {
+		t.Skipf("ids %s and %s share a prefix", hidden, other)
+	}
+	hideConversation(t, h.Store, hidden, true)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+
+	// Only the hidden id begins with the text: it is found.
+	wantSelected(t, c, prefix, ws, hidden)
+	// The same text is the eligible name of another conversation: ambiguous.
+	nameConversation(t, h.Store, other, str(prefix))
+	wantNotSelected(t, c, prefix, ws, wire.ErrorCodeAmbiguous)
+}
+
+// v22 section 6, "Nothing for a model, and compatibility": hiding does not
+// change the bytes of the reply to conversation{id}.
+func TestConversationReplyIsTheSameWhenHidden(t *testing.T) {
+	h := newHarness(t)
+	ws := selectWorkspace
+	id := selectConversationIn(t, h.Store, &ws)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	read := func() []byte {
+		t.Helper()
+		reply, err := c.Conversation(ctxT(t), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	before := read()
+	hideConversation(t, h.Store, id, true)
+	if after := read(); !bytes.Equal(before, after) {
+		t.Fatalf("reply changed by hiding:\n%s\n%s", before, after)
+	}
 }
