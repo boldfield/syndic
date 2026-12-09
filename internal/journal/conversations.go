@@ -544,6 +544,14 @@ type HistoryTurn struct {
 	// FileTainted is the turn's own file_tainted flag: its answer may carry
 	// workspace bytes (v5 delta section 6, "Egress of file-derived content").
 	FileTainted bool
+	// Reason is the turn's terminal reason, empty when none was recorded.
+	Reason string
+	// Preset is the preset the turn ran under, empty when none was recorded.
+	Preset string
+	// QuickProfile is the quick profile the turn ran under, empty when none.
+	QuickProfile string
+	// RunID is the run the turn belongs to.
+	RunID string
 }
 
 // ConversationHistory returns the conversation's finished turns, oldest
@@ -551,6 +559,7 @@ type HistoryTurn struct {
 func (tx *Tx) ConversationHistory(conversationID string) ([]HistoryTurn, error) {
 	rows, err := tx.tx.Query(`
 		SELECT t.id, t.terminal_state, t.mode, t.file_tainted,
+			COALESCE(t.terminal_reason, ''), COALESCE(t.preset, ''), COALESCE(t.quick_profile, ''), t.run_id,
 			COALESCE(t.input, (`+turnInputMessage("content", "t.id")+`), ''),
 			COALESCE((SELECT c.content FROM candidates c WHERE c.id = t.candidate_id),
 				(SELECT a.text FROM attempts a
@@ -567,7 +576,7 @@ func (tx *Tx) ConversationHistory(conversationID string) ([]HistoryTurn, error) 
 	var turns []HistoryTurn
 	for rows.Next() {
 		var h HistoryTurn
-		if err := rows.Scan(&h.ID, &h.State, &h.Mode, &h.FileTainted, &h.Input, &h.Answer); err != nil {
+		if err := rows.Scan(&h.ID, &h.State, &h.Mode, &h.FileTainted, &h.Reason, &h.Preset, &h.QuickProfile, &h.RunID, &h.Input, &h.Answer); err != nil {
 			return nil, fmt.Errorf("scan history turn: %w", err)
 		}
 		turns = append(turns, h)

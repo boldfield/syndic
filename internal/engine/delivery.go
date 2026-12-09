@@ -3,6 +3,8 @@ package engine
 import (
 	"errors"
 	"log"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/boldfield/syndic/internal/budget"
@@ -116,6 +118,19 @@ func (e *Engine) deliveryInput(t *openTurn, state, reason string) ([]string, pro
 			in.ReviewerOutputs = append(in.ReviewerOutputs, prompt.ReviewerOutput{Participant: a.Participant, Output: text})
 		}
 	}
+	if ids, reduced := strings.CutPrefix(reason, reasonApprovedReduced); reduced && state == StateApproved {
+		var xs []journal.Excusal
+		err := e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+			var err error
+			xs, err = tx.TurnExcusals(t.id)
+			return err
+		})
+		if err != nil {
+			log.Printf("engine: turn %s: no delivery, excusals unreadable: %v", t.id, err)
+			return nil, prompt.DeliveryInput{}, false
+		}
+		in.Excused = approvingRoundExcusals(xs, strings.Split(ids, ","))
+	}
 	for _, b := range allBlocks {
 		in.OpenBlocks = append(in.OpenBlocks, prompt.OpenBlock{
 			BlockID:              b.ID,
@@ -127,6 +142,25 @@ func (e *Engine) deliveryInput(t *openTurn, state, reason string) ([]string, pro
 		})
 	}
 	return recipients, in, true
+}
+
+// approvingRoundExcusals picks, from the turn's excusals in round and roster
+// order, those of the approving round: the latest round in which one of ids
+// was excused.
+func approvingRoundExcusals(xs []journal.Excusal, ids []string) []prompt.Excused {
+	last := -1
+	for _, x := range xs {
+		if slices.Contains(ids, x.Participant) {
+			last = max(last, x.Round)
+		}
+	}
+	var out []prompt.Excused
+	for _, x := range xs {
+		if x.Round == last {
+			out = append(out, prompt.Excused{Participant: x.Participant, Cause: x.Cause})
+		}
+	}
+	return out
 }
 
 // startDelivery begins the recipient's delivery attempt and calls the adapter

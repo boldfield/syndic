@@ -14,6 +14,7 @@ import (
 const (
 	preambleV1 = "syndic-history/v1\n"
 	preambleV2 = "syndic-history/v2\n"
+	preambleV3 = "syndic-history/v3\n"
 )
 
 // MaxHistoryResultBytes is the default mcp.max_history_result_bytes: a
@@ -48,12 +49,12 @@ type Turn struct {
 	// Answer is the approved answer. It is ignored for incomplete and
 	// cancelled turns, whose answer field is always the missing-answer line.
 	Answer []byte
-	Label  string // reviewed, unreviewed (solo) or human override
+	Label  string // reviewed, reviewed by <n> of <m> (v3), unreviewed (solo) or human override
 	// ChangesState is the change set's state; empty when the turn has none.
 	ChangesState string
 	Changes      []Change
 	// EffectsState is the effect set's state; empty when the turn has none.
-	// Only a v2 document carries it.
+	// Only a v2 or v3 document carries it.
 	EffectsState string
 	Effects      []Effect
 }
@@ -110,11 +111,12 @@ type Change struct {
 }
 
 // Document is a canonical syndic-history document under construction. New
-// builds v1 and NewV2 builds v2, the only version that carries effects; Parse
-// keeps the version of the document it reads, so a v1 document and its stored
-// hash still verify.
+// builds v1, NewV2 builds v2, which carries effects, and NewV3 builds v3, which
+// also permits the label `reviewed by <n> of <m>`; Parse keeps the version of
+// the document it reads, so a v1 or v2 document and its stored hash still
+// verify.
 type Document struct {
-	v2              bool
+	version         int
 	turns           []Turn
 	contextFromTurn string
 }
@@ -123,10 +125,16 @@ type Document struct {
 func New() *Document { return &Document{} }
 
 // NewV2 returns an empty syndic-history/v2 Document.
-func NewV2() *Document { return &Document{v2: true} }
+func NewV2() *Document { return &Document{version: 2} }
+
+// NewV3 returns an empty syndic-history/v3 Document.
+func NewV3() *Document { return &Document{version: 3} }
 
 func (d *Document) preamble() string {
-	if d.v2 {
+	switch d.version {
+	case 3:
+		return preambleV3
+	case 2:
 		return preambleV2
 	}
 	return preambleV1
@@ -151,7 +159,47 @@ func ValidateLabel(label string) error {
 	case "reviewed", "unreviewed (solo)", "human override":
 		return nil
 	}
+	if _, _, ok := parseReducedLabel(label); ok {
+		return nil
+	}
 	return fmt.Errorf("invalid label: %q", label)
+}
+
+// ReducedLabel is the label of an answer approved by n of the m required
+// reviewers, 1 <= n < m.
+func ReducedLabel(n, m int) string {
+	return "reviewed by " + strconv.Itoa(n) + " of " + strconv.Itoa(m)
+}
+
+// parseReducedLabel reads `reviewed by <n> of <m>` strictly: canonical
+// decimals with 1 <= n < m.
+func parseReducedLabel(label string) (n, m int, ok bool) {
+	rest, found := strings.CutPrefix(label, "reviewed by ")
+	if !found {
+		return 0, 0, false
+	}
+	ns, ms, found := strings.Cut(rest, " of ")
+	if !found || !canonicalDecimal(ns) || !canonicalDecimal(ms) {
+		return 0, 0, false
+	}
+	n, err1 := strconv.Atoi(ns)
+	m, err2 := strconv.Atoi(ms)
+	if err1 != nil || err2 != nil || n < 1 || n >= m {
+		return 0, 0, false
+	}
+	return n, m, true
+}
+
+func canonicalDecimal(s string) bool {
+	if s == "" || (len(s) > 1 && s[0] == '0') {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateChangesState checks a change-set state.
@@ -275,8 +323,11 @@ func (d *Document) AddTurn(t Turn) error {
 	if err := validateTurn(t); err != nil {
 		return err
 	}
-	if !d.v2 && t.EffectsState != "" {
+	if d.version < 2 && t.EffectsState != "" {
 		return errors.New("invalid turn: a v1 document carries no effects")
+	}
+	if _, _, reduced := parseReducedLabel(t.Label); reduced && d.version < 3 {
+		return fmt.Errorf("invalid turn: label %q needs a v3 document", t.Label)
 	}
 	t.Effects = normalizeEffects(t.Effects)
 	for _, e := range d.turns {
@@ -556,11 +607,13 @@ func parseEffect(b []byte) (Effect, error) {
 func Parse(b []byte) (*Document, error) {
 	d := New()
 	switch {
+	case bytes.HasPrefix(b, []byte(preambleV3)):
+		d.version = 3
 	case bytes.HasPrefix(b, []byte(preambleV2)):
-		d.v2 = true
+		d.version = 2
 	case bytes.HasPrefix(b, []byte(preambleV1)):
 	default:
-		return nil, errors.New("missing syndic-history/v1 or v2 preamble")
+		return nil, errors.New("missing syndic-history/v1, v2 or v3 preamble")
 	}
 	off := len(d.preamble())
 	for off < len(b) {
