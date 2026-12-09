@@ -568,7 +568,11 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 			return err
 		}
 		if step == nil && last {
-			if err := emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: StateReviewersDispatched}); err != nil {
+			excused, err := ExcusalsWire(tx, t.id)
+			if err != nil {
+				return err
+			}
+			if err := emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: StateReviewersDispatched, Excused: excused}); err != nil {
 				return err
 			}
 		}

@@ -180,6 +180,9 @@ func TestExcusalCooldown(t *testing.T) {
 			if n := len(excusals(t, h, reply.TurnID)); n != 0 {
 				t.Fatalf("%s: %d excusals", c.name, n)
 			}
+			h.Clock.Advance(c.after + time.Second)
+			waitFor(t, c.name+": r1 sent after its cooldown", func() bool { return len(h.Adapters["r1"].Calls()) == 1 })
+			wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
 			continue
 		}
 		wantEnd(t, h, reply.TurnID, engine.StateApproved, "approved_reduced:r1")
@@ -187,5 +190,36 @@ func TestExcusalCooldown(t *testing.T) {
 		if len(xs) != 1 || xs[0].Cause != "cooldown" {
 			t.Fatalf("%s: excusals = %+v", c.name, xs)
 		}
+	}
+}
+
+// A60, engine half: turn_state and the reply's source carry excused, read from
+// turn_excusals, in round and then roster order.
+func TestExcusalTurnStateCarriesExcused(t *testing.T) {
+	h := enginetest.New(t, excusalRoster("1"), approvers("r1", "r2"))
+	suspendRow(t, h, "local2", "llama3", "quota")
+	reply, err := h.Engine.Submit(excusalReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "approved_reduced:r1")
+	want := wire.Excusal{Participant: "r1", Cause: "suspended:quota", Round: 0}
+	var got []wire.Excusal
+	err = h.Store.Tx(func(tx *journal.Tx) error {
+		var err error
+		got, err = engine.ExcusalsWire(tx, reply.TurnID)
+		return err
+	})
+	if err != nil || len(got) != 1 || got[0] != want {
+		t.Fatalf("excused = %+v, %v", got, err)
+	}
+	var final *wire.EvTurnState
+	for _, ev := range h.Events() {
+		if p, ok := ev.Payload.(*wire.EvTurnState); ok && p.TurnID == reply.TurnID && p.State == engine.StateApproved {
+			final = p
+		}
+	}
+	if final == nil || len(final.Excused) != 1 || final.Excused[0] != want {
+		t.Fatalf("approved turn_state = %+v", final)
 	}
 }

@@ -327,10 +327,8 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 	}
 
 	err = store.Tx(func(tx *journal.Tx) error {
-		xs, err := tx.TurnExcusals(turnID)
-		for _, x := range xs {
-			reply.Excused = append(reply.Excused, wire.Excusal{Participant: x.Participant, Cause: x.Cause, Round: x.Round})
-		}
+		var err error
+		reply.Excused, err = engine.ExcusalsWire(tx, turnID)
 		return err
 	})
 	if err != nil {

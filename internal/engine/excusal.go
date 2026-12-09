@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/boldfield/syndic/internal/hub"
@@ -71,7 +72,7 @@ func (t *openTurn) approvedReason() string {
 // its event and the turn's in-memory set. The set is changed only once the Tx
 // has committed, by the caller, through applyExcusal. e.mu is held.
 func (e *Engine) excuseIn(tx *journal.Tx, emit hub.Emit, t *openTurn, participant, cause string, attemptID *string) error {
-	if err := tx.RecordExcusal(journal.Excusal{TurnID: t.id, Round: t.round, Participant: participant, Cause: cause, AttemptID: attemptID}); err != nil {
+	if err := tx.RecordExcusal(journal.Excusal{TurnID: t.id, Round: t.round, Participant: participant, Cause: cause, AttemptID: attemptID, Position: slices.Index(t.required, participant)}); err != nil {
 		return err
 	}
 	return emit(t.id, wire.EventKindReviewerExcused, wire.EvReviewerExcused{
@@ -150,4 +151,18 @@ func (e *Engine) excuseBeforeDispatch(t *openTurn) error {
 		}
 	}
 	return nil
+}
+
+// ExcusalsWire reads the turn's excusals from turn_excusals, in round and then
+// roster order, as the turn reply and turn_state carry them.
+func ExcusalsWire(tx *journal.Tx, turnID string) ([]wire.Excusal, error) {
+	xs, err := tx.TurnExcusals(turnID)
+	if err != nil {
+		return nil, err
+	}
+	var out []wire.Excusal
+	for _, x := range xs {
+		out = append(out, wire.Excusal{Participant: x.Participant, Cause: x.Cause, Round: x.Round})
+	}
+	return out, nil
 }

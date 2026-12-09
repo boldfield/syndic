@@ -13,6 +13,8 @@ type Excusal struct {
 	Participant string
 	Cause       string
 	AttemptID   *string
+	// Position is the reviewer's place in the roster; it orders a round.
+	Position int
 }
 
 // RecordExcusal stores x. A reviewer is excused at most once in a round.
@@ -21,18 +23,18 @@ func (tx *Tx) RecordExcusal(x Excusal) error {
 	if x.AttemptID != nil {
 		attempt = sql.NullString{String: *x.AttemptID, Valid: true}
 	}
-	if _, err := tx.tx.Exec(`INSERT INTO turn_excusals (turn_id, round, participant, cause, attempt_id)
-		VALUES (?, ?, ?, ?, ?)`, x.TurnID, x.Round, x.Participant, x.Cause, attempt); err != nil {
+	if _, err := tx.tx.Exec(`INSERT INTO turn_excusals (turn_id, round, participant, cause, attempt_id, position)
+		VALUES (?, ?, ?, ?, ?, ?)`, x.TurnID, x.Round, x.Participant, x.Cause, attempt, x.Position); err != nil {
 		return fmt.Errorf("record excusal: %w", err)
 	}
 	return nil
 }
 
 // TurnExcusals returns the turn's excusals for every round, in round order and
-// then in the order they were recorded.
+// then in roster order.
 func (tx *Tx) TurnExcusals(turnID string) ([]Excusal, error) {
 	rows, err := tx.tx.Query(`SELECT round, participant, cause, attempt_id FROM turn_excusals
-		WHERE turn_id = ? ORDER BY round, rowid`, turnID)
+		WHERE turn_id = ? ORDER BY round, position, rowid`, turnID)
 	if err != nil {
 		return nil, fmt.Errorf("query excusals: %w", err)
 	}

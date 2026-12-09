@@ -899,7 +899,7 @@ type TurnReply struct {
 	// account (v5 addendum 1, section 4).
 	AuthorTools *AuthorTools `json:"author_tools,omitempty"`
 	// Excused is every reviewer left out of a round, in round and then
-	// recording order; absent when none was (v10 delta, section 5).
+	// roster order; absent when none was (v10 delta, section 5).
 	Excused []Excusal `json:"excused,omitempty"`
 }
 
@@ -1190,6 +1190,9 @@ type EvTurnState struct {
 	TurnID string  `json:"turn_id"`
 	State  string  `json:"state"`
 	Reason *string `json:"reason,omitempty"`
+	// Excused is every reviewer left out of a round of the turn, in round and
+	// then roster order; absent when none was (v10 delta, section 5).
+	Excused []Excusal `json:"excused,omitempty"`
 }
 
 type EvParticipantState struct {
