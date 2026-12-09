@@ -53,6 +53,31 @@ The client library exposes these as `Client.Resume` and `Client.Suspend`.
 
 ## Events
 
-`attempt_wait`, `member_health`, `health_check`, `cooldown`,
-`cooldown_cleared` and `reviewer_excused`. `engine_started` gains
-`suspended_rows`, `cooldowns` and `unmatched_cooldowns`.
+Each event's members are listed; `?` marks an optional member, absent when it
+has no value. Times are RFC 3339 strings.
+
+- `attempt_wait{attempt_id, n, class, transport_status, delay_ms,
+  server_wait_ms?}`: the attempt waits `delay_ms` for retry `n`, counted from
+  1. `server_wait_ms` is the wait the server stated. It is emitted again, with
+  the new time, when a cooldown is extended during the wait.
+- `member_health{endpoint_name, model, state, cause?, since?, streak,
+  next_check?, generation}`: a health row changed. An endpoint row has model
+  `*`.
+- `health_check{endpoint_name, model, ok, status}`: one background check of a
+  suspended row. `status` is the HTTP status, `0` when none was received.
+- `cooldown{scope_key, model, not_before?, unbounded?, cause}`: a cooldown was
+  recorded or extended. `unbounded` is present, and true, when only
+  `clear_cooldown` ends it.
+- `cooldown_cleared{scope_key, identity, model, by}`: a cooldown record was
+  deleted; `by` is `operator`.
+- `reviewer_excused{turn_id, round, participant, cause, attempt_id?}`: a
+  reviewer was left out of a round. `attempt_id` is that of the tool step it
+  would have continued, absent when no attempt was involved.
+
+`engine_started` gains three members, each omitted when empty:
+
+- `suspended_rows: [member_health event body]`: the health rows that are not
+  healthy, each shaped as the `member_health` event above.
+- `cooldowns: [{scope_key, identity, model, not_before?, unbounded?, cause}]`:
+  the journal's cooldown records that stop an endpoint of the roster.
+- `unmatched_cooldowns`: the records that match no endpoint, in the same shape.
