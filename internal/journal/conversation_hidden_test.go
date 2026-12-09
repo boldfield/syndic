@@ -445,3 +445,70 @@ func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T)
 		}
 	}
 }
+
+// A workspace change and a conversation change for one of its conversations,
+// the first held in its transaction while the second waits, leave the state
+// the later transaction set, and no conversation half changed.
+func TestWorkspaceHiddenAndConversationHiddenEitherOrder(t *testing.T) {
+	for _, workspaceFirst := range []bool{true, false} {
+		db, cleanup := openTestDB(t)
+		store := journal.NewStore(db)
+		ws := "/work/a"
+		ids := []string{newConversationIn(t, store, &ws), newConversationIn(t, store, &ws), newConversationIn(t, store, &ws)}
+
+		held := make(chan struct{})
+		release := make(chan struct{})
+		firstDone := make(chan error, 1)
+		secondDone := make(chan error, 1)
+		workspaceChange := func() error {
+			_, err := store.ChangeWorkspaceHidden(&ws, true, nil)
+			return err
+		}
+		conversationChange := func() error {
+			_, err := store.ChangeConversationHidden(ids[0], false, nil)
+			return err
+		}
+		second := workspaceChange
+		if workspaceFirst {
+			second = conversationChange
+		}
+		if !workspaceFirst {
+			// The conversation is hidden first so that showing it is a change.
+			mustHide(t, store, ids[0], true)
+		}
+		go func() {
+			firstDone <- store.Tx(func(tx *journal.Tx) error {
+				var err error
+				if workspaceFirst {
+					_, err = tx.ChangeWorkspaceHidden(&ws, true, nil)
+				} else {
+					_, err = tx.ChangeConversationHidden(ids[0], false, nil)
+				}
+				close(held)
+				<-release
+				return err
+			})
+		}()
+		<-held
+		go func() { secondDone <- second() }()
+		close(release)
+		if err := <-firstDone; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-secondDone; err != nil {
+			t.Fatal(err)
+		}
+		// Workspace first, then the conversation shown: it alone is shown.
+		// Conversation first, then the workspace hidden: all are hidden.
+		want := []bool{false, true, true}
+		if !workspaceFirst {
+			want = []bool{true, true, true}
+		}
+		for i, id := range ids {
+			if got, err := store.ConversationHidden(id); err != nil || got.Hidden != want[i] {
+				t.Errorf("workspaceFirst=%v: %s hidden = %+v, %v; want %v", workspaceFirst, id, got, err, want[i])
+			}
+		}
+		cleanup()
+	}
+}

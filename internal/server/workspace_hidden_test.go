@@ -138,6 +138,11 @@ func TestWorkspaceHiddenMembers(t *testing.T) {
 		`{"workspace":"/w/a","workspace":"/w/a","hidden":true}`, `{"workspace":"/w/a","workspace":null,"hidden":true}`,
 		`{"workspace":"/w/a","hidden":true,"hidden":true}`,
 		`{"Workspace":"/w/a","hidden":true}`,
+		// One exact key and one written with an escape are two members.
+		`{"workspace":"/w/a","\u0077orkspace":"/w/a","hidden":true}`,
+		`{"\u0077orkspace":"/w/a","workspace":"/w/a","hidden":true}`,
+		`{"workspace":"/w/a","hidden":true,"\u0068idden":true}`,
+		`{"workspace":"/w/a","h\u0069dden":true,"hidden":true}`,
 	} {
 		r.workspaceRequest(body)
 		r.wantRefusal(wire.ErrorCodeBadRequest, "")
@@ -149,6 +154,10 @@ func TestWorkspaceHiddenMembers(t *testing.T) {
 	r.wantWorkspaceReply(strPtr("/w/a"), true, 1)
 	r.workspaceRequest(`{"workspace":null,"hidden":true,"Workspace":"x"}`)
 	r.wantWorkspaceReply(nil, true, 1)
+	wantAllHidden(t, h.Store, append(ids, none...), true)
+	r.workspaceRequest(`{"\u0077orkspace":"/w/a","h\u0069dden":false}`)
+	r.wantWorkspaceReply(strPtr("/w/a"), false, 1)
+	wantAllHidden(t, h.Store, ids, false)
 }
 
 func TestWorkspaceHiddenTextIsExact(t *testing.T) {
@@ -197,6 +206,14 @@ func TestWorkspaceHiddenTextIsExact(t *testing.T) {
 	r.workspaceRequest(`{"workspace":"/e😀","hidden":true}`)
 	r.wantWorkspaceReply(strPtr("/e\U0001F600"), true, 1)
 	wantAllHidden(t, h.Store, emoji, true)
+	// The same text as an escaped surrogate pair is matched.
+	r.workspaceRequest(`{"workspace":"/e\ud83d\ude00","hidden":false}`)
+	r.wantWorkspaceReply(strPtr("/e\U0001F600"), false, 1)
+	wantAllHidden(t, h.Store, emoji, false)
+	// U+FFFD written as an escape is an ordinary character.
+	r.workspaceRequest(`{"workspace":"/tmp/\ufffd","hidden":true}`)
+	r.wantWorkspaceReply(strPtr("/tmp/\uFFFD"), true, 1)
+	wantAllHidden(t, h.Store, fffd, true)
 }
 
 func TestWorkspaceHiddenOrderOfRefusals(t *testing.T) {
@@ -268,6 +285,19 @@ func TestWorkspaceHiddenReplyFrameBound(t *testing.T) {
 	r.sendRaw(quoteID(overNoop), wire.RequestWorkspaceHidden, body)
 	wantFrame(overNoop)
 
+	// A bad hidden is judged before the reply's size: bad_request, not frame.
+	badHidden := `{"workspace":"/w/a","hidden":3}`
+	r.sendRaw(quoteID(over), wire.RequestWorkspaceHidden, badHidden)
+	if f := r.read(); f.Type != "error" || f.ID != over {
+		t.Fatalf("frame = %s, want an error for the request", f.Type)
+	} else {
+		var e wire.Error
+		if json.Unmarshal(f.Body, &e) != nil || e.Code != wire.ErrorCodeBadRequest {
+			t.Fatalf("code = %q, want bad_request", e.Code)
+		}
+	}
+	wantAllHidden(t, h.Store, ids, true)
+
 	// Neither the reply nor the frame error fits: closed, nothing stored.
 	neither := idForReplyLen(t, wire.MaxFrameBytes+1, func(rid string) int { return errorLen(t, rid) })
 	unbody := `{"workspace":"/w/a","hidden":false}`
@@ -301,4 +331,22 @@ func TestWorkspaceHiddenClientRefusesInvalidUTF8(t *testing.T) {
 	if reply, err := c.SetWorkspaceHidden(ctxT(t), strPtr("/tmp/�"), true); err != nil || reply.Changed != 1 {
 		t.Fatalf("reply = %+v, %v", reply, err)
 	}
+}
+
+func TestWorkspaceHiddenLaterConversationIsNotHidden(t *testing.T) {
+	h := newHarness(t)
+	createIn(t, h.Store, strPtr("/w/a"), 1)
+	adopter := createIn(t, h.Store, nil, 1)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	if _, err := s.dial().SetWorkspaceHidden(ctxT(t), strPtr("/w/a"), true); err != nil {
+		t.Fatal(err)
+	}
+	// A conversation with no workspace adopts /w/a after the hide.
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.AdoptConversation(&adopter[0], "/w/a")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantAllHidden(t, h.Store, adopter, false)
 }

@@ -503,7 +503,7 @@ func (c *Client) conversationHidden(ctx context.Context, req wire.ConversationHi
 func (c *Client) SetWorkspaceHidden(ctx context.Context, workspace *string, hidden bool) (wire.WorkspaceHiddenReply, error) {
 	var reply wire.WorkspaceHiddenReply
 	if workspace != nil && !utf8.ValidString(*workspace) {
-		return reply, errors.New("workspace is not valid UTF-8")
+		return reply, &givenUpError{cause: errors.New("workspace is not valid UTF-8")}
 	}
 	body, err := c.doRequest(ctx, wire.RequestWorkspaceHidden, wire.WorkspaceHiddenRequest{Workspace: workspace, Hidden: hidden})
 	if err != nil {
