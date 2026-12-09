@@ -364,7 +364,7 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 		}
 		// A dispatch removed from the queue because the reviewer became
 		// suspended, before any request of its review was sent.
-		if errors.Is(err, errMemberSuspended) && e.excusalOrItem(t, id) {
+		if errors.Is(err, errMemberSuspended) && t.excusalAllowed() {
 			if cause, ok := e.suspendedCause(id); ok {
 				e.excuseReviewer(t, id, "suspended:"+cause, nil, true)
 				e.releaseLocked(id)
@@ -667,7 +667,7 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 			t.reviewerCalls = map[string]int{}
 		}
 		t.reviewerCalls[id] += out.used
-		if e.excusalOrItem(t, id) {
+		if t.excusalAllowed() {
 			// It became suspended while the tools ran, or is cooling past
 			// the deadline: its continuation cannot be sent and none is
 			// created.
@@ -697,7 +697,7 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 	d, err := e.dispatchReviewer(t, id, step, false)
 	if err != nil {
-		if (errors.Is(err, errMemberSuspended) || errors.Is(err, errScopeCooling)) && e.excusalOrItem(t, id) {
+		if (errors.Is(err, errMemberSuspended) || errors.Is(err, errScopeCooling)) && t.excusalAllowed() {
 			if cause, ok := e.continuationBlock(t, id); ok {
 				prior := step.prior.Envelope.AttemptID
 				e.excuseReviewer(t, id, cause, &prior, false)
@@ -965,7 +965,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 			// An attempt that finally fails in an excusable class excuses its
 			// reviewer, unless it is a repair: the review had returned its
 			// result by then.
-			if cause, ok := failureExcusal(fail); ok {
+			if cause, ok := failureExcusal(fail); ok && t.excusalAllowed() {
 				attempt, err := tx.GetAttempt(d.attemptID)
 				if err != nil {
 					return err

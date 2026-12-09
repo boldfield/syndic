@@ -175,29 +175,16 @@ func firstOpenItem(tx *journal.Tx, t *openTurn) (reason string, ok bool, err err
 	return "", false, nil
 }
 
-// excusalOrItem reports whether a reviewer that cannot review is handled by
-// section 5: its preset allows excusal, or it has an open item that ends the
-// turn. e.mu is held.
-func (e *Engine) excusalOrItem(t *openTurn, participant string) bool {
-	if t.excusalAllowed() {
-		return true
-	}
-	open := false
-	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
-		_, ok, err := openItemReason(tx, t, participant)
-		open = ok
-		return err
-	})
-	return open
-}
-
 // excuseBeforeDispatch decides, for each required reviewer, whether it is
 // excused before the round is dispatched, and records each excusal in one Tx.
 // A reviewer with an open item that cannot review is never excused: the first
 // such in roster order ends the turn, and its reason is returned with nothing
-// recorded. It changes nothing else when the preset does not allow excusal.
+// recorded. It changes nothing when the preset does not allow excusal.
 // e.mu is held.
 func (e *Engine) excuseBeforeDispatch(t *openTurn) (itemReason string, err error) {
+	if !t.excusalAllowed() {
+		return "", nil
+	}
 	causes := map[string]string{}
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		clear(causes)
@@ -218,9 +205,6 @@ func (e *Engine) excuseBeforeDispatch(t *openTurn) (itemReason string, err error
 					return nil
 				}
 			}
-		}
-		if !t.excusalAllowed() {
-			return nil
 		}
 		for _, id := range t.required {
 			if _, done := t.excused[id]; done {
@@ -331,6 +315,9 @@ func (e *Engine) afterExcusal(tx *journal.Tx, t *openTurn, participant string) (
 func (e *Engine) approvable(tx *journal.Tx, t *openTurn, just string) (bool, error) {
 	if !e.allApproved(t, just) {
 		return false, nil
+	}
+	if !t.excusalAllowed() {
+		return true, nil
 	}
 	_, open, err := firstOpenItem(tx, t)
 	return !open, err

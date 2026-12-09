@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // openItemRoster is excusalRoster with a round limit of two.
@@ -36,8 +38,9 @@ func recoverRow(t *testing.T, h *enginetest.Harness, endpoint, model string) {
 	}
 }
 
-// A reviewer that blocked round 0 and is suspended at round 1 is not excused,
-// whether or not the preset allows excusal; override still works.
+// A reviewer that blocked round 0 and is suspended at round 1 is not excused
+// when the preset allows excusal; override still works. A preset without
+// min_reviewers keeps v4: the suspended reviewer ends the turn.
 func TestOpenItemBlockNotExcusedWhenSuspended(t *testing.T) {
 	for _, min := range []string{"1", ""} {
 		var h *enginetest.Harness
@@ -49,6 +52,12 @@ func TestOpenItemBlockNotExcusedWhenSuspended(t *testing.T) {
 		h = enginetest.New(t, openItemRoster(min), scripts)
 		turn := submitExcusal(t, h)
 		row := waitEnded(t, h, turn)
+		if min == "" {
+			if row.TerminalState != engine.StateIncomplete || strings.HasPrefix(row.TerminalReason, "block:") || !strings.HasPrefix(row.TerminalReason, "reviewer_failed:") {
+				t.Fatalf("min %q: turn ended %q %q, want v4 incomplete reviewer_failed", min, row.TerminalState, row.TerminalReason)
+			}
+			continue
+		}
 		if row.TerminalState != engine.StateIncomplete || !strings.HasPrefix(row.TerminalReason, "block:") {
 			t.Fatalf("min %q: turn ended %q %q, want incomplete block:<id>", min, row.TerminalState, row.TerminalReason)
 		}
@@ -102,43 +111,57 @@ func TestOpenItemRevisionRequestNotExcused(t *testing.T) {
 	}
 }
 
-// The item is read from the verdict rows: a malformed row neither begins nor
-// ends it, and the read is the same on a fresh transaction.
-func TestOpenItemReadFromVerdictRows(t *testing.T) {
-	scripts := map[string][]fake.Step{
-		"author": {enginetest.Reply(authorText), enginetest.Reply(revisedText)},
-		"r1":     {v2Verdict("0", "approve-with-changes", ""), v2Verdict("1", "approve", "")},
-		"r2":     {v2Verdict("0", "approve", ""), v2Verdict("1", "approve", "")},
-	}
-	h := enginetest.New(t, openItemRoster("1"), scripts)
-	turn := submitExcusal(t, h)
-	waitEnded(t, h, turn)
-	check := func(want string) {
-		t.Helper()
+// A malformed row recorded after the revision request does not end the item,
+// and the item is the same after a restart.
+func TestOpenItemMalformedRowKeepsItemAcrossRestart(t *testing.T) {
+	var h *enginetest.Harness
+	var turn string
+	between := func() {
+		suspendRow(t, h, "local2", "llama3", "quota")
+		attempts := attemptsOf(h, turn, "r1")
 		err := h.Store.Tx(func(tx *journal.Tx) error {
-			got, ok, err := tx.LatestQualifyingVerdict(turn, "r1")
-			if err != nil || !ok || got != want {
-				t.Fatalf("latest qualifying verdict = %q %v %v, want %q", got, ok, err, want)
-			}
-			return nil
+			_, err := tx.RecordVerdict(attempts[len(attempts)-1], "h", "", "x", "malformed")
+			return err
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	check("valid")
-	attempt := ""
-	for _, a := range attemptsOf(h, turn, "r1") {
-		attempt = a
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), authorThen(between)},
+		"r1":     {v2Verdict("0", "approve-with-changes", "")},
+		"r2":     {v2Verdict("0", "approve", ""), v2Verdict("1", "approve", "")},
 	}
-	err := h.Store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.RecordVerdict(attempt, "h", "", "x", "malformed")
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
+	h = enginetest.New(t, openItemRoster("1"), scripts)
+	turn = submitExcusal(t, h)
+	wantEnd(t, h, turn, engine.StateIncomplete, "revision_request:r1")
+	read := func() string {
+		got := ""
+		err := h.Store.Tx(func(tx *journal.Tx) error {
+			st, ok, err := tx.LatestQualifyingVerdict(turn, "r1")
+			if err != nil || !ok {
+				t.Fatalf("latest qualifying verdict: %v %v", ok, err)
+			}
+			got = st
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
-	check("valid")
+	before := read()
+	if before != "revision_request" {
+		t.Fatalf("latest qualifying verdict = %q, want revision_request", before)
+	}
+	restart(t, h, openItemRoster("1"), nil)
+	if after := read(); after != before {
+		t.Fatalf("after restart latest qualifying verdict = %q, want %q", after, before)
+	}
+	row := waitEnded(t, h, turn)
+	if row.TerminalReason != "revision_request:r1" {
+		t.Fatalf("after restart turn reason = %q", row.TerminalReason)
+	}
 }
 
 // A reviewer excused in round 0 that recovers is dispatched in round 1 and
@@ -187,14 +210,24 @@ func TestOpenItemExcusedEveryRoundReducedApprovingRound(t *testing.T) {
 	if len(xs) != 2 || xs[0].Round != 0 || xs[1].Round != 1 || xs[0].Participant != "r1" || xs[1].Participant != "r1" {
 		t.Fatalf("excusals = %+v, want r1 in rounds 0 and 1", xs)
 	}
-	err := h.Store.Tx(func(tx *journal.Tx) error {
-		wire, err := engine.ExcusalsWire(tx, turn)
-		if err != nil || len(wire) != 2 || wire[0].Round != 0 || wire[1].Round != 1 {
-			t.Fatalf("wire excusals = %+v, %v", wire, err)
+	wireOf := func() []wire.Excusal {
+		var out []wire.Excusal
+		err := h.Store.Tx(func(tx *journal.Tx) error {
+			var err error
+			out, err = engine.ExcusalsWire(tx, turn)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
+		return out
+	}
+	before := wireOf()
+	if len(before) != 2 || before[0].Round != 0 || before[1].Round != 1 {
+		t.Fatalf("wire excusals = %+v", before)
+	}
+	restart(t, h, openItemRoster("1"), nil)
+	if after := wireOf(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("after restart excusals = %+v, want %+v", after, before)
 	}
 }
