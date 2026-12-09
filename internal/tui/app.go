@@ -781,6 +781,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onConversationName(msg)
 	case switchMsg:
 		return a.onSwitch(msg)
+	case workspacesMsg:
+		return a.onWorkspaces(msg)
 	case conversationsMsg:
 		return a.onConversations(msg)
 	case contentMsg:

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/user"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -90,7 +89,7 @@ func listWorkspaces(ctx context.Context, api workspacesAPI, w io.Writer) error {
 		}
 		cursor = *reply.NextCursor
 	}
-	sortWorkspaces(items)
+	wire.SortWorkspaces(items)
 	for _, item := range items {
 		running := ""
 		if item.Running {
@@ -111,42 +110,6 @@ func listWorkspaces(ctx context.Context, api workspacesAPI, w io.Writer) error {
 		_, _ = fmt.Fprintf(w, "%s  %d %s%s  %s\n", when, item.Conversations, noun, running, name)
 	}
 	return nil
-}
-
-// workspaceInstant parses an item's time; ok is false when it has none.
-func workspaceInstant(item wire.WorkspaceItem) (time.Time, bool) {
-	if item.LastSubmittedAt == nil {
-		return time.Time{}, false
-	}
-	t, err := time.Parse(time.RFC3339Nano, *item.LastSubmittedAt)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return t, true
-}
-
-// sortWorkspaces orders by last submission as an instant, latest first;
-// entries with no time last; among equals by workspace as bytes, the null
-// entry last.
-func sortWorkspaces(items []wire.WorkspaceItem) {
-	sort.SliceStable(items, func(i, j int) bool {
-		ti, oki := workspaceInstant(items[i])
-		tj, okj := workspaceInstant(items[j])
-		if oki != okj {
-			return oki
-		}
-		if oki && !ti.Equal(tj) {
-			return ti.After(tj)
-		}
-		wi, wj := items[i].Workspace, items[j].Workspace
-		if (wi == nil) != (wj == nil) {
-			return wj == nil
-		}
-		if wi == nil {
-			return false
-		}
-		return *wi < *wj
-	})
 }
 
 // quotedWorkspace writes a workspace in double quotes for display: `"` as
