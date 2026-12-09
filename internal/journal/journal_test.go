@@ -713,8 +713,8 @@ func TestFreshDBSchemaVersion4(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to query schema version: %v", err)
 	}
-	if version != 34 {
-		t.Errorf("expected schema version 34, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35, got %d", version)
 	}
 }
 
@@ -871,8 +871,8 @@ func TestUpgradePathV2ToV3(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to query schema version: %v", err)
 	}
-	if version != 34 {
-		t.Errorf("expected schema version 34 after upgrade, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35 after upgrade, got %d", version)
 	}
 
 	// Check that the block still exists with null withdrawn_against_hash and other fields unchanged
@@ -1208,8 +1208,8 @@ func TestUpgradePathV1ToV2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to query schema version: %v", err)
 	}
-	if version != 34 {
-		t.Errorf("expected schema version 34 after upgrade, got %d", version)
+	if version != 35 {
+		t.Errorf("expected schema version 35 after upgrade, got %d", version)
 	}
 
 	// Check that the event still exists with original data preserved
