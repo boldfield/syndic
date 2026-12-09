@@ -1,7 +1,6 @@
 package server_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -439,9 +438,16 @@ func TestConversationSelectHiddenIDPrefixStaysACandidate(t *testing.T) {
 	ws := selectWorkspace
 	hidden := selectConversationIn(t, h.Store, &ws)
 	other := selectConversationIn(t, h.Store, &ws)
-	prefix := hidden[:4]
-	if strings.HasPrefix(other, prefix) {
-		t.Skipf("ids %s and %s share a prefix", hidden, other)
+	// The shortest prefix of hidden that other does not begin with.
+	prefix := ""
+	for n := 1; n <= len(hidden); n++ {
+		if !strings.HasPrefix(other, hidden[:n]) {
+			prefix = hidden[:n]
+			break
+		}
+	}
+	if prefix == "" {
+		t.Fatalf("ids %s and %s are the same", hidden, other)
 	}
 	hideConversation(t, h.Store, hidden, true)
 	s := serve(t, h.Engine, h.Store, h.Hub)
@@ -454,29 +460,76 @@ func TestConversationSelectHiddenIDPrefixStaysACandidate(t *testing.T) {
 	wantNotSelected(t, c, prefix, ws, wire.ErrorCodeAmbiguous)
 }
 
+func TestConversationSelectPrefixSharedWithHiddenIDIsAmbiguous(t *testing.T) {
+	h := newHarness(t)
+	ws := selectWorkspace
+	// Conversations are made until two ids share a first character.
+	var ids []string
+	hidden, shared := "", ""
+	for len(ids) < 200 && shared == "" {
+		ids = append(ids, selectConversationIn(t, h.Store, &ws))
+		seen := map[string]string{}
+		for _, id := range ids {
+			if first, ok := seen[id[:1]]; ok {
+				hidden, shared = first, id[:1]
+				break
+			}
+			seen[id[:1]] = id
+		}
+	}
+	if shared == "" {
+		t.Fatalf("no two ids share a first character in %d ids", len(ids))
+	}
+	hideConversation(t, h.Store, hidden, true)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+
+	wantNotSelected(t, c, shared, ws, wire.ErrorCodeAmbiguous)
+}
+
 // v22 section 6, "Nothing for a model, and compatibility": hiding does not
 // change the bytes of the reply to conversation{id}.
 func TestConversationReplyIsTheSameWhenHidden(t *testing.T) {
 	h := newHarness(t)
 	ws := selectWorkspace
 	id := selectConversationIn(t, h.Store, &ws)
+	err := h.Store.Tx(func(tx *journal.Tx) error {
+		run, _, err := tx.CreateRun([]byte(`{}`))
+		if err != nil {
+			return err
+		}
+		for i := 0; i < 3; i++ {
+			turn, err := tx.CreateTurnWithConversation(run, "solo", nil, id)
+			if err != nil {
+				return err
+			}
+			if err := tx.EndTurn(turn, engine.StateIncomplete, "cancelled"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := serve(t, h.Engine, h.Store, h.Hub)
-	c := s.dial()
-	read := func() []byte {
+	r := s.raw()
+	r.hello()
+	read := func() string {
 		t.Helper()
-		reply, err := c.Conversation(ctxT(t), id)
+		r.sendRaw(`"same"`, wire.RequestConversation, `{"id":`+jsonString(id)+`}`)
+		f, err := r.r.Read()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("read frame: %v", err)
 		}
-		b, err := json.Marshal(reply)
-		if err != nil {
-			t.Fatal(err)
+		if f.Type != "reply" {
+			t.Fatalf("frame = %s %s", f.Type, f.Body)
 		}
-		return b
+		return string(f.Body)
 	}
 	before := read()
 	hideConversation(t, h.Store, id, true)
-	if after := read(); !bytes.Equal(before, after) {
+	if after := read(); after != before {
 		t.Fatalf("reply changed by hiding:\n%s\n%s", before, after)
 	}
 }
