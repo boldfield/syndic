@@ -197,6 +197,11 @@ func (e *Engine) dispatchCommandReferee(c commandCall) (refereeOutcome, error) {
 			return *out, err
 		}
 		req, attemptID, err := e.beginRefereeWith(t, c.caller, ref, run, msgs, defs, e.refereeExecMaxOutput())
+		if errors.Is(err, errScopeCooling) {
+			// A cooldown began after the gate read: gate again.
+			e.mu.Unlock()
+			continue
+		}
 		if err != nil {
 			defer e.mu.Unlock()
 			if errors.Is(err, errMemberSuspended) {

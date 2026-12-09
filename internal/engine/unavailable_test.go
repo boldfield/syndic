@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,6 +150,34 @@ func TestRefereeCoolingDeniesOrWaits(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		if n := len(refereeAttempts(t, hh.Harness, turnID)); n != 0 {
 			t.Fatalf("%s: %d referee requests sent before the cooldown ended", k.name, n)
+		}
+		hh.Clock.Advance(10 * time.Second)
+		wantStep(t, hh, k, turnID, 0, []heldCall{callAllowed})
+		hh.settle(t, turnID)
+	}
+}
+
+// A cooldown that begins after the referee's gate has read, and before the
+// Tx that begins its request, stops that send: the request waits.
+func TestRefereeCooldownAfterGateStopsSend(t *testing.T) {
+	for _, k := range heldKinds() {
+		hh := startHeld(t, heldSetup{scripts: map[string][]fake.Step{"author": stepScript(k, []heldCall{callAllowed})}})
+		var fired atomic.Bool
+		hh.Engine.SetBeforeRefereeBeginHook(func() {
+			if fired.Swap(true) {
+				return
+			}
+			coolModel(t, hh.Harness, localKey, "refmodel", hh.Clock.Now().UTC().Add(10*time.Second))
+		})
+		turnID := hh.submit(t, k, "s1")
+		for i := 0; i < 200 && !fired.Load(); i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !fired.Load() {
+			t.Fatalf("%s: the hook never ran", k.name)
+		}
+		if n := len(refereeAttempts(t, hh.Harness, turnID)); n != 0 {
+			t.Fatalf("%s: %d referee requests sent into a cooldown", k.name, n)
 		}
 		hh.Clock.Advance(10 * time.Second)
 		wantStep(t, hh, k, turnID, 0, []heldCall{callAllowed})

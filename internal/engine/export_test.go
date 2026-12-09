@@ -369,3 +369,10 @@ func (e *Engine) NotifyTrials() {
 	e.trialPending = true
 	e.settleHealth()
 }
+
+// SetBeforeRefereeBeginHook installs a hook that runs, with the engine's lock
+// held, after a referee request has passed its gate and before the Tx that
+// begins it. Call it before the first request.
+func (e *Engine) SetBeforeRefereeBeginHook(f func()) {
+	e.beforeRefereeBeginHook = f
+}

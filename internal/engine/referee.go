@@ -294,22 +294,32 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 		e.mu.Unlock()
 		return out, err
 	}
-	if out, err := e.gateReferee(t, ref, "referee:"+c.callID); err != nil || out != nil {
-		defer e.mu.Unlock()
+	var adapter transport.Adapter
+	var req transport.CompleteRequest
+	var attemptID string
+	for {
+		if out, err := e.gateReferee(t, ref, "referee:"+c.callID); err != nil || out != nil {
+			defer e.mu.Unlock()
+			if err != nil {
+				return refereeOutcome{}, err
+			}
+			err = e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, *out) })
+			return *out, err
+		}
+		adapter = e.adapters[manifest.RefereeLabel(ref.RunEndpoint, ref.Model)]
+		msgs, err := prompt(t)
 		if err != nil {
+			e.mu.Unlock()
 			return refereeOutcome{}, err
 		}
-		err = e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, *out) })
-		return *out, err
-	}
-	adapter := e.adapters[manifest.RefereeLabel(ref.RunEndpoint, ref.Model)]
-	msgs, err := prompt(t)
-	if err != nil {
-		e.mu.Unlock()
-		return refereeOutcome{}, err
-	}
-	req, attemptID, err := e.beginRefereeWith(t, c.caller, ref, run, msgs, nil, e.refereeMaxOutput())
-	if err != nil {
+		req, attemptID, err = e.beginRefereeWith(t, c.caller, ref, run, msgs, nil, e.refereeMaxOutput())
+		if errors.Is(err, errScopeCooling) {
+			// A cooldown began after the gate read: gate again.
+			continue
+		}
+		if err == nil {
+			break
+		}
 		defer e.mu.Unlock()
 		if errors.Is(err, errMemberSuspended) {
 			out := refereeOutcome{reason: refereeUnavailableReason, cause: refereeCauseSuspended}
@@ -462,6 +472,9 @@ func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Refer
 	}
 	maxOut := budget.ClampOutput(maxOutput, ref.OutputBound)
 	deadline := e.attemptDeadline(t)
+	if hook := e.beforeRefereeBeginHook; hook != nil {
+		hook()
+	}
 
 	var req transport.CompleteRequest
 	var attemptID string
@@ -474,6 +487,13 @@ func (e *Engine) beginRefereeWith(t *openTurn, caller string, ref manifest.Refer
 			return err
 		} else if suspended {
 			return errMemberSuspended
+		}
+		// The cooldown check of the Tx that begins the send (v10 section 3):
+		// one that began after the gate's read stops the send here.
+		if _, cooling, err := e.coolingUntil(tx, ref.RunEndpoint, ref.Model); err != nil {
+			return err
+		} else if cooling {
+			return errScopeCooling
 		}
 		estimated, err := reserveWith(tx, t, pb, msgs, defs, maxOut)
 		if err != nil {
