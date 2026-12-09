@@ -158,6 +158,10 @@ type Error struct {
 	LastSeq      *int64          `json:"last_seq,omitempty"`
 	Ceiling      *int            `json:"ceiling,omitempty"`
 	Route        *string         `json:"route,omitempty"`
+	// Cause and Until say why an author_unavailable refusal was made and,
+	// for a cooldown, when it ends (v10 section 6).
+	Cause *string `json:"cause,omitempty"`
+	Until *string `json:"until,omitempty"`
 	// Paths names the change-set paths a base_changed refusal found not at
 	// their base.
 	Paths []string `json:"paths,omitempty"`
@@ -1413,6 +1417,8 @@ const (
 	ErrorCodeNoSuchMember        = "no_such_member"
 	ErrorCodeNoSuchEndpoint      = "no_such_endpoint"
 	ErrorCodeNoSuchScope         = "no_such_scope"
+	ErrorCodeAuthorUnavailable   = "author_unavailable"
+	ErrorCodeParticipantUnavail  = "participant_unavailable"
 )
 
 // The reasons of an invalid_name error (v21 section 2, "The text").

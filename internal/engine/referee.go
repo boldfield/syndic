@@ -47,11 +47,12 @@ const (
 // Causes of a deny that the referee's reply does not itself give, beside the
 // journal's referee causes.
 const (
-	refereeCausePoolHeld  = "pool_held"  // uncertain-capacity holds leave the pool no slot for a dispatch
-	refereeCauseSuspended = "suspended"  // the referee's member row or endpoint row is suspended; nothing was dispatched
-	refereeCauseTrialBusy = "trial_busy" // a trial the referee's rows are in is owned by another attempt; nothing was dispatched
-	refereeCauseLate      = "late"       // the result was late or quarantined, and authorizes nothing
-	refereeCauseGate      = "gate"       // the result failed the identity or completion checks
+	refereeCausePoolHeld  = "pool_held"    // uncertain-capacity holds leave the pool no slot for a dispatch
+	refereeCauseSuspended = "suspended"    // the referee's member row or endpoint row is suspended; nothing was dispatched
+	refereeCauseTrialBusy = "trial_busy"   // a trial the referee's rows are in is owned by another attempt; nothing was dispatched
+	refereeCauseCooling   = "rate_limited" // the referee's scope is cooling past the calling attempt's deadline; nothing was dispatched
+	refereeCauseLate      = "late"         // the result was late or quarantined, and authorizes nothing
+	refereeCauseGate      = "gate"         // the result failed the identity or completion checks
 )
 
 // Reasons web is not offered for an endpoint's callers.
@@ -293,6 +294,14 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 		e.mu.Unlock()
 		return out, err
 	}
+	if out, err := e.gateReferee(t, ref, "referee:"+c.callID); err != nil || out != nil {
+		defer e.mu.Unlock()
+		if err != nil {
+			return refereeOutcome{}, err
+		}
+		err = e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, *out) })
+		return *out, err
+	}
 	adapter := e.adapters[manifest.RefereeLabel(ref.RunEndpoint, ref.Model)]
 	msgs, err := prompt(t)
 	if err != nil {
@@ -303,7 +312,7 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 	if err != nil {
 		defer e.mu.Unlock()
 		if errors.Is(err, errMemberSuspended) {
-			out := refereeOutcome{reason: "the referee is suspended", cause: refereeCauseSuspended}
+			out := refereeOutcome{reason: refereeUnavailableReason, cause: refereeCauseSuspended}
 			err := e.tx(func(tx *journal.Tx, emit hub.Emit) error { return record(tx, emit, t.id, c, out) })
 			return out, err
 		}
@@ -342,6 +351,55 @@ func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]tr
 		delete(e.refereeAdapters, attemptID)
 	}
 	return out, err
+}
+
+// refereeUnavailableReason is the reason of a deny for a referee that is
+// suspended, or cooling past the deadline (v10 section 6).
+const refereeUnavailableReason = "referee_unavailable"
+
+// gateReferee is the cooldown and suspension gate before a referee decision
+// is dispatched. A suspended referee, or one cooling past the attempt's
+// deadline, returns a deny with nothing dispatched; one whose cooldown ends
+// first is waited for, with e.mu released, until it ends or the turn does.
+// It returns nil, nil when the request may be begun. e.mu is held on entry
+// and on return.
+func (e *Engine) gateReferee(t *openTurn, ref manifest.Referee, key string) (*refereeOutcome, error) {
+	for {
+		if e.open != t || e.turnExpired(t) {
+			return nil, errToolAbandoned
+		}
+		var suspended, cooling bool
+		var c journal.Cooldown
+		err := e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+			var err error
+			if _, suspended, err = e.suspendedRow(tx, ref.RunEndpoint, ref.Model); err != nil || suspended {
+				return err
+			}
+			c, cooling, err = e.coolingUntil(tx, ref.RunEndpoint, ref.Model)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if suspended {
+			return &refereeOutcome{reason: refereeUnavailableReason, cause: refereeCauseSuspended}, nil
+		}
+		if !cooling {
+			return nil, nil
+		}
+		if c.Unbounded || !c.NotBefore.Before(e.attemptDeadline(t)) {
+			return &refereeOutcome{reason: refereeUnavailableReason, cause: refereeCauseCooling}, nil
+		}
+		wake, fired, stop := e.armWait(t, key, c.NotBefore.Sub(e.clock.Now()))
+		e.mu.Unlock()
+		select {
+		case <-fired:
+		case <-wake:
+		}
+		e.mu.Lock()
+		stop()
+		delete(t.waking, key)
+	}
 }
 
 // poolHeld reports whether the uncertain-capacity holds on the pool, whose

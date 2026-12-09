@@ -85,7 +85,7 @@ func commandRefereeCause(cause string) string {
 		return journal.RefereeCauseTimeout
 	case refereeCauseGate:
 		return journal.RefereeCauseMalformed
-	case refereeCausePoolHeld, refereeCauseSuspended, refereeCauseTrialBusy:
+	case refereeCausePoolHeld, refereeCauseSuspended, refereeCauseCooling, refereeCauseTrialBusy:
 		return journal.RefereeCauseAdapterError
 	}
 	return cause
@@ -188,11 +188,19 @@ func (e *Engine) dispatchCommandReferee(c commandCall) (refereeOutcome, error) {
 			e.mu.Unlock()
 			return refereeOutcome{}, errToolAbandoned
 		}
+		if out, err := e.gateReferee(t, ref, "referee:"+c.callID); err != nil || out != nil {
+			defer e.mu.Unlock()
+			if err != nil {
+				return refereeOutcome{}, err
+			}
+			err = e.tx(func(tx *journal.Tx, _ hub.Emit) error { return recordCommandDecision(tx, c, *out, reads) })
+			return *out, err
+		}
 		req, attemptID, err := e.beginRefereeWith(t, c.caller, ref, run, msgs, defs, e.refereeExecMaxOutput())
 		if err != nil {
 			defer e.mu.Unlock()
 			if errors.Is(err, errMemberSuspended) {
-				out := refereeOutcome{reason: "the referee is suspended", cause: refereeCauseSuspended}
+				out := refereeOutcome{reason: refereeUnavailableReason, cause: refereeCauseSuspended}
 				err := e.tx(func(tx *journal.Tx, _ hub.Emit) error { return recordCommandDecision(tx, c, out, nil) })
 				return out, err
 			}

@@ -143,8 +143,8 @@ func TestQueueSkipsACoolingMember(t *testing.T) {
 	}
 }
 
-// A delivery is not held by a cooldown of its scope: that belongs to a later
-// task, and it is sent as before.
+// A delivery is not held by a cooldown of its scope: it is not sent, and it is
+// recorded not_sent:rate_limited.
 func TestDeliveryIsNotQueuedBehindACoolingScope(t *testing.T) {
 	t.Cleanup(engine.EnableDelivery())
 	roster := restartRoster([]rpart{author(), {id: "r1", endpoint: "local2", model: "llama3", pool: "p"}},
@@ -161,7 +161,14 @@ func TestDeliveryIsNotQueuedBehindACoolingScope(t *testing.T) {
 	h = enginetest.New(t, roster, scripts)
 	turnID := submitReview(t, h, "s1")
 	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
-	waitFor(t, "author delivery", func() bool { return len(deliveryCalls(h, "author")) == 1 })
+	for _, a := range waitDeliveries(t, h, turnID, 2) {
+		if (a.Participant == "author") != (a.TransportStatus != nil && *a.TransportStatus == "not_sent:rate_limited") {
+			t.Fatalf("delivery to %s = %+v", a.Participant, a)
+		}
+	}
+	if n := len(deliveryCalls(h, "author")); n != 0 {
+		t.Fatalf("%d deliveries sent to a cooling author", n)
+	}
 }
 
 // A repair is not sent before the cooldown in force for its scope has passed.
