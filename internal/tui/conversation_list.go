@@ -20,6 +20,8 @@ type convChooser struct {
 	filtering bool   // letters edit the filter
 	filter    string // case-insensitive substring of id, name, preview or workspace
 	sel       int    // index into visible(), -1 for none
+
+	workspaces *workspaceList // set when this is the /workspaces list
 }
 
 // selectable reports whether the conversation may be chosen: it belongs to
@@ -97,6 +99,9 @@ func (a *App) closeConversations() { a.conv = nil }
 // conversationKey handles a key while the list is open; every key but the
 // detach keys is the list's.
 func (a *App) conversationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	if a.conv.workspaces != nil {
+		return a.workspaceKey(msg)
+	}
 	c := a.conv
 	k := msg.String()
 	switch k {
@@ -177,6 +182,9 @@ func (a *App) conversationRow(c wire.ConversationSummary) string {
 // conversationLines draws the list in at most rows lines of width: a title,
 // a window of the rows that always holds the selected one, and the keys.
 func (a *App) conversationLines(rows, width int) []string {
+	if a.conv.workspaces != nil {
+		return a.workspaceLines(rows, width)
+	}
 	c := a.conv
 	width = max(width, 1)
 	title := "conversations in " + safeLine(a.workDir) + ", latest activity first (* is open):"
