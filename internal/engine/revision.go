@@ -67,6 +67,7 @@ func (t *openTurn) resetRound() {
 	t.approved = map[string]bool{}
 	t.outputs = nil
 	t.reviewersBegun = 0
+	t.excused = nil
 	t.reviewerCalls = nil
 	for id := range t.execCalls {
 		if id != t.author {

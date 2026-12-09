@@ -326,6 +326,15 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 		return nil, fmt.Errorf("turn %s author tools: %w", turnID, err)
 	}
 
+	err = store.Tx(func(tx *journal.Tx) error {
+		var err error
+		reply.Excused, err = engine.ExcusalsWire(tx, turnID)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("turn %s excusals: %w", turnID, err)
+	}
+
 	// Set deadlines if available
 	if turn.AttemptDeadlineMS > 0 {
 		reply.Deadlines.Attempt = turn.AttemptDeadlineMS

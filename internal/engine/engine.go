@@ -566,11 +566,7 @@ func (e *Engine) Start() error {
 			}
 
 			reason := "engine_restart"
-			if err := emit(turnID, wire.EventKindTurnState, wire.EvTurnState{
-				TurnID: turnID,
-				State:  StateIncomplete,
-				Reason: &reason,
-			}); err != nil {
+			if err := emitTurnState(tx, emit, turnID, StateIncomplete, &reason); err != nil {
 				return fmt.Errorf("emit turn_state: %w", err)
 			}
 		}
@@ -925,7 +921,7 @@ func (e *Engine) Override(turnID, reason string) error {
 				return err
 			}
 		}
-		return emit(turnID, wire.EventKindTurnState, wire.EvTurnState{TurnID: turnID, State: StateOverridden, Reason: &reason})
+		return emitTurnState(tx, emit, turnID, StateOverridden, &reason)
 	})
 	if err != nil {
 		return fmt.Errorf("engine: override: %w", err)

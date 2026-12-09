@@ -1,7 +1,13 @@
 package server_test
 
 import (
+	"strings"
+	"time"
+
 	"encoding/json"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -353,4 +359,53 @@ func TestReviewsNegativeLimit(t *testing.T) {
 	negLimit := -1
 	_, err = c.Reviews(ctx, reply.TurnID, nil, &negLimit)
 	wantCode(t, err, wire.ErrorCodeBadRequest)
+}
+
+// A60, engine half through the query: the turn reply names the excused
+// reviewer, read from turn_excusals.
+func TestTurnReplyCarriesExcused(t *testing.T) {
+	roster := strings.Replace(enginetest.RosterTOML, "[[endpoints]]", `[[participants]]
+id = "reviewer2"
+model = "llama2"
+route = "api"
+endpoint = "local"
+eligible_roles = ["reviewer"]
+pool = "default"
+accept_unknown_truncation = true
+
+[[endpoints]]`, 1)
+	roster = strings.Replace(roster, `required_reviewers = ["reviewer"]`, "required_reviewers = [\"reviewer\", \"reviewer2\"]\nmin_reviewers = 1", 1)
+	scripts := map[string][]fake.Step{
+		"author":    {enginetest.Reply(authorText)},
+		"reviewer":  {approve()},
+		"reviewer2": {approve()},
+	}
+	h := enginetest.New(t, roster, scripts)
+	err := h.Store.Tx(func(tx *journal.Tx) error {
+		now := h.Clock.Now().UTC()
+		_, err := tx.SetHealthState("local", "llama3", journal.HealthSuspended, "quota", now, 30*time.Second, now.Add(30*time.Second))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+	reply, err := c.Submit(ctx, reviewReq("excused-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := waitTerminal(t, h, reply.TurnID)
+	if row.TerminalState != engine.StateApproved || row.TerminalReason != "approved_reduced:reviewer" {
+		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
+	}
+	got, err := c.Turn(ctx, reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := wire.Excusal{Participant: "reviewer", Cause: "suspended:quota", Round: 0}
+	if len(got.Excused) != 1 || got.Excused[0] != want {
+		t.Fatalf("excused = %+v", got.Excused)
+	}
 }
