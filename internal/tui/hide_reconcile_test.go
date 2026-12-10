@@ -518,8 +518,8 @@ func TestReconnectionThatFindsTheOpenConversationHiddenStaysOpen(t *testing.T) {
 	}
 }
 
-// A success handled after the TUI began to reconnect, and a reconciling answer
-// saying hidden handled likewise: known outcomes, the chat stays, and no read.
+// A success handled after the TUI began to reconnect: a known outcome, the chat
+// stays, and no read. (The reconciling answer is in the test after this.)
 func TestSuccessAfterReconnectionBeganMakesNoRead(t *testing.T) {
 	r := startConvRig(t, 1)
 	id := openedConversation(t, r, "hello")
@@ -535,5 +535,61 @@ func TestSuccessAfterReconnectionBeganMakesNoRead(t *testing.T) {
 	}
 	if len(r.app.hiddenUnknown) != 0 || r.app.holdsPrompt() {
 		t.Fatal("a change with an answer was treated as one without, or the hold stayed")
+	}
+}
+
+// A reconciling read is under way, the TUI begins to reconnect, and the answer
+// saying hidden is handled then: the chat stays, the outcome is a known one, the
+// hold ends, and no read is made for a change with no answer.
+func TestReconcilingAnswerAfterReconnectionBeganMakesNoRead(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	msg := enterHide(t, r, "/hide")
+	anotherTurnAdmitted(t, r, id)
+	reads := r.handleReads(msg)
+	if len(reads) != 1 || !r.app.holdsPrompt() {
+		t.Fatalf("%d reads; the hold is %v", len(reads), r.app.holdsPrompt())
+	}
+	if !reads[0].reply.Hidden {
+		t.Fatal("the engine does not say hidden")
+	}
+	r.app.reconnect()
+	if more := r.handleReads(reads[0]); len(more) != 0 {
+		t.Fatalf("%d reads after the answer", len(more))
+	}
+	wantStays(t, r, id, "not known", "could not read")
+	if got := hideNotice(r.app); !strings.Contains(got, "is hidden") {
+		t.Fatalf("notice %q does not report the known outcome", got)
+	}
+	if len(r.app.hiddenUnknown) != 0 || r.app.holdsPrompt() {
+		t.Fatal("a change with an answer was treated as one without, or the hold stayed")
+	}
+}
+
+// A matched success of /hide from a connection that had the feature, handled
+// after a real reconnection to an engine without it: reported as known, the
+// chat stays, no mark is set, and nothing the new engine lacks is asked.
+func TestSuccessOfEarlierConnectionHandledAfterReconnectionWithoutTheFeature(t *testing.T) {
+	r := startConvRig(t, 1)
+	id := openedConversation(t, r, "hello")
+	msg := enterHide(t, r, "/hide") // the request ran; its reply is held
+	if msg.err != nil || !msg.reply.Hidden {
+		t.Fatalf("the request did not succeed: %v", msg.err)
+	}
+	r.stop()
+	serveNames(t, r.paths, noFeaturesEngine{r.h.Engine}, r.h, nil)
+	r.run(r.app.reconnect())
+	r.until("connected without the feature", func(string) bool {
+		return r.app.state.ConnState == ConnStateConnected && !r.app.cl.HelloHasFeature(wire.FeatureConversationHidden)
+	})
+	if reads := r.handleReads(msg); len(reads) != 0 {
+		t.Fatalf("%d reads against an engine without the feature", len(reads))
+	}
+	wantStays(t, r, id, "not known", "could not read")
+	if got := hideNotice(r.app); !strings.Contains(got, "is hidden") {
+		t.Fatalf("notice %q does not report the known outcome", got)
+	}
+	if len(r.app.hiddenSeqs) != 0 || len(r.app.hiddenUnknown) != 0 || r.app.holdsPrompt() {
+		t.Fatalf("marks %v, unknown %v, hold %v", r.app.hiddenSeqs, r.app.hiddenUnknown, r.app.holdsPrompt())
 	}
 }
