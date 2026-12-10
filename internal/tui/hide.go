@@ -250,10 +250,11 @@ func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {
 }
 
 // rereadAfterChange reads the open list again from its first page, in the kind
-// it has, when a change by this TUI succeeded on the connection now. It does
-// not open a list that was closed or change the kind of one that is open.
+// it has, when a change by this TUI succeeded, whichever connection carried
+// the reply: only the counting of the highest seq belongs to a connection. It
+// does not open a list that was closed or change the kind of one that is open.
 func (a *App) rereadAfterChange(cl *client.Client) tea.Cmd {
-	if cl == nil || cl != a.cl || !a.listOpen() {
+	if cl == nil || !a.listOpen() {
 		return nil
 	}
 	return a.rereadConversations()

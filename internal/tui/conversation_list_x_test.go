@@ -124,7 +124,8 @@ func TestChooserXShowOfTheOpenRowIsAPendingShow(t *testing.T) {
 }
 
 // x with no row, on a row of another directory, on a row whose state is not
-// known, while a read is under way, and in the default listing sends nothing.
+// known, while a read is under way, and in the default listing sends nothing;
+// each state is reached by the keys that make it.
 func TestChooserXDoesNothingWhereItHasNoEffect(t *testing.T) {
 	p := startProxied(t, true)
 	here := p.conv("/ws/here", "here one")
@@ -139,24 +140,29 @@ func TestChooserXDoesNothingWhereItHasNoEffect(t *testing.T) {
 		}
 	}
 	nothing("the default listing")
+	walk := firstOf[conversationsMsg](t, messagesOf(p.key("", runesKey("h"))))
+	m = p.log.Mark()
+	nothing("a read of the list under way")
+	p.app.Update(withoutHidden(walk))
+	p.selectRow(here)
+	nothing("a row whose state is not known")
+	p.app.Update(walk) // an answer of the reading before is dropped: the reading is still the same one
+	p.outcome(p.key("", runesKey("h")))
 	p.outcome(p.key("", runesKey("h")))
 	m = p.log.Mark()
-	p.selectRow(here)
-	p.app.conv.sel = -1
-	nothing("no row selected")
-	p.app.conv.sel = 0
-	p.app.conv.items[0].Hidden = nil
-	nothing("a row whose state is not known")
-	p.app.conv.items[0].Hidden = boolPtr(false)
-	for i, r := range p.app.conv.items {
+	for i, r := range p.app.conv.visible() { // the arrow keys skip it: the guard is for a selection that is not made by them
 		if r.ID == elsewhere {
 			p.app.conv.sel = i
 		}
 	}
 	nothing("a row of another directory")
-	p.app.conv.sel = 0
-	p.app.conv.loaded = false
-	nothing("a read of the list under way")
+	p.app.Update(runesKey("/"))
+	p.app.Update(runesKey("nomatch"))
+	p.app.Update(tabKey())
+	if len(p.app.conv.visible()) != 0 {
+		t.Fatal("the filter matches a row")
+	}
+	nothing("no row selected")
 }
 
 // Against an engine without the feature x says so and sends nothing.
