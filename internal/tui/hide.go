@@ -49,7 +49,20 @@ func (a *App) hideCommand(word string, hide bool, args []string) tea.Cmd {
 		a.say(word + ": there is nothing to " + verb + " yet; the first submit creates a conversation")
 		return nil
 	}
+	if hide {
+		if blocked, late := a.blockingSubmit(a.conversationID); blocked {
+			if late {
+				a.say("/hide: a submit to this conversation may have been sent and has no reply or turn yet, and it can still be admitted; nothing is sent. This can last: `x` in the conversation list and `syndic hide` hide a conversation without moving the chat, and a submit admitted late shows it again all the same")
+			} else {
+				a.say("/hide: a submit to this conversation has no reply or turn yet, and it could be admitted after the hiding; nothing is sent. Enter /hide again once it has its outcome")
+			}
+			return nil
+		}
+	}
 	cl, ctx, conv, opening := a.cl, a.ctx, a.conversationID, a.opening
+	if hide {
+		a.holdStarted(opening)
+	}
 	return func() tea.Msg {
 		return sendHidden(ctx, cl, conv, hide, opening)
 	}
@@ -135,6 +148,11 @@ func (a *App) discardFinished(turn, changeSet string) {
 }
 
 func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {
+	if msg.hide {
+		// Every way this reply ends is a decision: it leaves, it stays, or the
+		// outcome is not known. A later read of the state does not renew it.
+		a.holdEnded(msg.opening)
+	}
 	word := "/unhide"
 	if msg.hide {
 		word = "/hide"
@@ -185,4 +203,73 @@ func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {
 		a.say(word + ": " + who + " is not hidden")
 	}
 	return a, nil
+}
+
+// outstandingSubmit is a submit this TUI sent that has no outcome yet.
+type outstandingSubmit struct {
+	conv string // the conversation it was sent to; empty when it was to create one
+	late bool   // it may have been sent and has had no reply
+}
+
+func (a *App) submitStarted(id, conv string) {
+	if a.submitsOut == nil {
+		a.submitsOut = map[string]*outstandingSubmit{}
+	}
+	a.submitsOut[id] = &outstandingSubmit{conv: conv}
+}
+
+// submitAnswered gives a submit its outcome when its own reply is handled or
+// when the client library reports it never sent; one that may have been sent
+// with no reply stays outstanding. A provisional refusal is handled before
+// this and keeps the entry until the question is answered.
+func (a *App) submitAnswered(msg submitMsg) {
+	entry := a.submitsOut[msg.sub.id]
+	if entry == nil {
+		return
+	}
+	if msg.err != nil {
+		switch client.OutcomeOf(msg.err) {
+		case client.OutcomePossiblySent, client.OutcomeNoReply:
+			entry.late = true
+			return
+		}
+	}
+	delete(a.submitsOut, msg.sub.id)
+}
+
+// submitSeen gives a submit its outcome when its turn is seen.
+func (a *App) submitSeen(id string) {
+	delete(a.submitsOut, id)
+}
+
+// blockingSubmit says whether a submit this TUI sent to the conversation has
+// no outcome, and whether any of them may have been sent with no reply.
+func (a *App) blockingSubmit(conv string) (blocked, late bool) {
+	for _, s := range a.submitsOut {
+		if s.conv == conv {
+			blocked = true
+			late = late || s.late
+		}
+	}
+	return blocked, late
+}
+
+// holdsPrompt says whether a /hide sent from the opening on screen has not
+// been decided, so that nothing is submitted from it.
+func (a *App) holdsPrompt() bool { return a.hideHolds[a.opening] > 0 }
+
+func (a *App) holdStarted(opening int) {
+	if a.hideHolds == nil {
+		a.hideHolds = map[int]int{}
+	}
+	a.hideHolds[opening]++
+}
+
+func (a *App) holdEnded(opening int) {
+	if a.hideHolds[opening] > 0 {
+		a.hideHolds[opening]--
+	}
+	if a.hideHolds[opening] == 0 {
+		delete(a.hideHolds, opening)
+	}
 }

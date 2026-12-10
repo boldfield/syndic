@@ -52,31 +52,33 @@ type App struct {
 	state         State
 	tab           tab
 	input         textarea.Model
-	killBuf       string           // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
-	killRun       bool             // the last key was a kill, so the next kill joins killBuf
-	killPrev      bool             // killRun as the current key found it
-	undo          undoList         // the steps of undo for the main input
-	history       inputHistory     // the texts submitted from the main input in this process; never written to disk
-	walk          *historyWalk     // the walk through the history under way, or nil
-	search        *historySearch   // the Ctrl+R search under way, or nil
-	recalled      *inputState      // the recalled entry no list opens on until the input differs from it, or nil
-	exitArmed     bool             // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
-	refusal       string           // the one-line message under the body: a refusal, or what a command did
-	panel         []string         // lines shown in place of the tab until dismissed: /help, /why, the release warning
-	panelRow      int              // first visible line of the panel; PgUp and PgDn move it
-	nameSeqs      map[string]int64 // the highest seq seen in a conversation_name reply, per conversation
-	convName      *string          // the open conversation's name, when it is known
-	hiddenSeqs    map[string]int64 // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
-	opening       int              // counts the openings of the chat: a conversation opened again is another opening
-	nameUnknown   []string         // conversations whose change of name had no answer, to be read once connected
-	convNameKnown bool             // a reply has set convName for the open conversation
-	conv          *convChooser     // the open /conversations list, or nil
-	convEpoch     int              // counts openings of the list, to drop late replies
-	question      *question        // the yes/no question being answered: a quick profile approval or provisional deadlines
-	questions     []*question      // questions waiting behind it, or behind confirm
-	confirm       confirmPrompt    // a confirmation prompt waiting for its reason; it takes the next line typed
-	applyForm     *applyForm       // the /apply choice form, bound to one change set
-	reasonForm    *reasonForm      // a form prompting for a required reason (Huh or fallback)
+	killBuf       string                        // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
+	killRun       bool                          // the last key was a kill, so the next kill joins killBuf
+	killPrev      bool                          // killRun as the current key found it
+	undo          undoList                      // the steps of undo for the main input
+	history       inputHistory                  // the texts submitted from the main input in this process; never written to disk
+	walk          *historyWalk                  // the walk through the history under way, or nil
+	search        *historySearch                // the Ctrl+R search under way, or nil
+	recalled      *inputState                   // the recalled entry no list opens on until the input differs from it, or nil
+	exitArmed     bool                          // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
+	refusal       string                        // the one-line message under the body: a refusal, or what a command did
+	panel         []string                      // lines shown in place of the tab until dismissed: /help, /why, the release warning
+	panelRow      int                           // first visible line of the panel; PgUp and PgDn move it
+	nameSeqs      map[string]int64              // the highest seq seen in a conversation_name reply, per conversation
+	convName      *string                       // the open conversation's name, when it is known
+	submitsOut    map[string]*outstandingSubmit // submits this TUI sent that have no outcome yet, by submission id
+	hideHolds     map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
+	hiddenSeqs    map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
+	opening       int                           // counts the openings of the chat: a conversation opened again is another opening
+	nameUnknown   []string                      // conversations whose change of name had no answer, to be read once connected
+	convNameKnown bool                          // a reply has set convName for the open conversation
+	conv          *convChooser                  // the open /conversations list, or nil
+	convEpoch     int                           // counts openings of the list, to drop late replies
+	question      *question                     // the yes/no question being answered: a quick profile approval or provisional deadlines
+	questions     []*question                   // questions waiting behind it, or behind confirm
+	confirm       confirmPrompt                 // a confirmation prompt waiting for its reason; it takes the next line typed
+	applyForm     *applyForm                    // the /apply choice form, bound to one change set
+	reasonForm    *reasonForm                   // a form prompting for a required reason (Huh or fallback)
 
 	statusRefreshPending bool
 	statusDirty          bool // a trigger arrived while a refresh was in flight
@@ -1312,6 +1314,10 @@ func (a *App) enter() tea.Cmd {
 		a.clearInput()
 		return dispatch(a, line)
 	}
+	if a.holdsPrompt() {
+		a.say("a /hide of this conversation has no decision yet; the draft is kept and nothing is submitted")
+		return nil
+	}
 	if a.cl == nil {
 		a.refusal = "engine: not connected"
 		return nil
@@ -1350,6 +1356,14 @@ func (a *App) enter() tea.Cmd {
 // send submits under a new submission id.
 func (a *App) send(sub submission) tea.Cmd {
 	sub.id = uuid.NewString()
+	if !sub.openingSet {
+		sub.opening, sub.openingSet = a.opening, true
+	}
+	conv := ""
+	if sub.conversationID != nil {
+		conv = *sub.conversationID
+	}
+	a.submitStarted(sub.id, conv)
 	if a.state.Scope != nil {
 		a.state.Scope.Submissions[sub.id] = true
 	}
@@ -1392,6 +1406,7 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 	if errors.As(msg.err, &we) && we.Code == wire.ErrorCodeProvisional && !msg.sub.allowProvisional {
 		return a.onProvisional(msg.sub)
 	}
+	a.submitAnswered(msg)
 	if msg.err != nil {
 		if errors.As(msg.err, &we) && we.Code == wire.ErrorCodeBusy {
 			// The open turn may be another conversation's, after /new or /switch.
@@ -1399,6 +1414,18 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 			return nil
 		}
 		a.refusal = formatRefusal(msg.err)
+		return nil
+	}
+	a.inputs[msg.turnID] = msg.sub.input
+	a.state.TurnConversation = withTurnConversation(a.state.TurnConversation, msg.turnID, msg.conversationID)
+	// A reply that belongs to an earlier opening does not move the screen:
+	// the conversation was left since, and what is typed now is not its input.
+	if msg.sub.openingSet && msg.sub.opening != a.opening {
+		if !isTerminalState(a.state.TurnState[msg.turnID]) && a.state.CurrentTurn == "" {
+			a.state.CurrentTurn = msg.turnID
+			a.ensureTurnInfo()
+			return a.ensureTick()
+		}
 		return nil
 	}
 	// The reply names the conversation the turn joined; later submits continue it.
@@ -1411,8 +1438,6 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 	if a.state.Scope != nil {
 		a.state.Scope.add(msg.turnID)
 	}
-	a.inputs[msg.turnID] = msg.sub.input
-	a.state.TurnConversation = withTurnConversation(a.state.TurnConversation, msg.turnID, msg.conversationID)
 	a.convTurns++
 	a.clearInput()
 	a.discardUndo()
@@ -1652,6 +1677,7 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 	case wire.EventKindTurnSubmitted:
 		var body wire.EvTurnSubmitted
 		if json.Unmarshal(msg.frame.Body, &body) == nil {
+			a.submitSeen(body.SubmissionID)
 			// The record carries the configured turn deadline and token limit.
 			cmds = append(cmds, a.beginRead(body.TurnID))
 		}
