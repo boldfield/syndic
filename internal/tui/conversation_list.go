@@ -14,7 +14,9 @@ import (
 // filter instead of acting as keys.
 type convChooser struct {
 	items     []wire.ConversationSummary
-	epoch     int    // which opening of the list this is
+	epoch     int    // the number of the current reading of the list
+	inclusive bool   // the list shows the inclusive listing
+	selID     string // the selected row's id, kept across a reading again
 	loaded    bool   // the list has arrived, empty or not
 	err       error  // why it could not be read
 	filtering bool   // letters edit the filter
@@ -104,6 +106,10 @@ func (a *App) conversationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	}
 	c := a.conv
 	k := msg.String()
+	if k == "tab" {
+		c.filtering = false
+		return a, nil, true
+	}
 	switch k {
 	case "ctrl+c", "ctrl+d":
 		return nil, nil, false
@@ -138,6 +144,19 @@ func (a *App) conversationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	switch k {
 	case "/":
 		c.filtering = true
+	case "h":
+		if msg.Type != tea.KeyRunes || msg.Paste {
+			return a, nil, true
+		}
+		if a.cl == nil || !a.cl.HelloHasFeature(wire.FeatureConversationHidden) {
+			a.say("h: " + hideUnsupported)
+			return a, nil, true
+		}
+		if rows := c.visible(); c.sel >= 0 && c.sel < len(rows) {
+			c.selID = rows[c.sel].ID
+		}
+		c.inclusive = !c.inclusive
+		return a, a.readConversations(), true
 	case "n":
 		a.closeConversations()
 		return a, cmdNew(a, nil), true
@@ -173,6 +192,11 @@ func (a *App) conversationRow(c wire.ConversationSummary) string {
 		label = *c.Name.Text
 	}
 	line := fmt.Sprintf("%s %-8s  %s  %d turns%s  %s", mark, shortID(c.ID), activity(c.LastSubmittedAt), c.TurnCount, running, safeLine(label))
+	if c.Hidden != nil && *c.Hidden {
+		line += "  [hidden]"
+	}
+	// A row sent without hidden is shown unmarked until HD-15 gives it the
+	// mark for not known.
 	if !a.selectable(c) {
 		line += "  [" + safeLine(*c.Workspace) + "]"
 	}
@@ -194,9 +218,9 @@ func (a *App) conversationLines(rows, width int) []string {
 			title += "▏"
 		}
 	}
-	keys := "↑ ↓ select · Enter switch · n new · / filter · Esc close"
+	keys := "↑ ↓ select · Enter switch · n new · / filter · h hidden · Esc close"
 	if c.filtering {
-		keys = "type to filter · ↑ ↓ select · Enter switch · Esc close"
+		keys = "type to filter · ↑ ↓ select · Enter switch · Tab keys · Esc close"
 	}
 	out := []string{ansi.Truncate(title, width, "…")}
 	body := max(rows-2, 0)
