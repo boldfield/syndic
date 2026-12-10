@@ -28,6 +28,7 @@ type workspacesAPI interface {
 var errWorkspacesUnsupported = errors.New("the engine does not support workspaces")
 
 func cmdWorkspaces(fs *flag.FlagSet, args []string) int {
+	hidden := fs.Bool("hidden", false, "also count hidden conversations, and list a workspace that has only hidden ones")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -56,14 +57,14 @@ func cmdWorkspaces(fs *flag.FlagSet, args []string) int {
 	}
 	defer func() { _ = cl.Close() }()
 
-	return runWorkspaces(ctx, cl, os.Stdout, os.Stderr)
+	return runWorkspaces(ctx, cl, *hidden, os.Stdout, os.Stderr)
 }
 
 // runWorkspaces lists the workspaces and returns the command's exit code.
-func runWorkspaces(ctx context.Context, api workspacesAPI, stdout, stderr io.Writer) int {
-	if err := listWorkspaces(ctx, api, stdout); err != nil {
+func runWorkspaces(ctx context.Context, api workspacesAPI, includeHidden bool, stdout, stderr io.Writer) int {
+	if err := listWorkspaces(ctx, api, includeHidden, stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-		if errors.Is(err, errWorkspacesUnsupported) {
+		if errors.Is(err, errWorkspacesUnsupported) || errors.Is(err, errHidingUnsupported) {
 			return 2
 		}
 		return 1
@@ -72,14 +73,17 @@ func runWorkspaces(ctx context.Context, api workspacesAPI, stdout, stderr io.Wri
 }
 
 // listWorkspaces reads every page, sorts, and prints one line per workspace.
-func listWorkspaces(ctx context.Context, api workspacesAPI, w io.Writer) error {
+func listWorkspaces(ctx context.Context, api workspacesAPI, includeHidden bool, w io.Writer) error {
 	if !api.HelloHasFeature(wire.FeatureWorkspaces) {
 		return errWorkspacesUnsupported
+	}
+	if includeHidden && !api.HelloHasFeature(wire.FeatureConversationHidden) {
+		return errHidingUnsupported
 	}
 	var items []wire.WorkspaceItem
 	cursor := ""
 	for {
-		reply, err := api.Workspaces(ctx, cursor, wire.MaxConversationListSize, false)
+		reply, err := api.Workspaces(ctx, cursor, wire.MaxConversationListSize, includeHidden)
 		if err != nil {
 			return err
 		}
@@ -91,6 +95,10 @@ func listWorkspaces(ctx context.Context, api workspacesAPI, w io.Writer) error {
 	}
 	wire.SortWorkspaces(items)
 	for _, item := range items {
+		hidden := ""
+		if includeHidden && item.HiddenConversations != nil && *item.HiddenConversations != 0 {
+			hidden = fmt.Sprintf(", %d hidden", *item.HiddenConversations)
+		}
 		running := ""
 		if item.Running {
 			running = ", running"
@@ -107,7 +115,7 @@ func listWorkspaces(ctx context.Context, api workspacesAPI, w io.Writer) error {
 		if item.Conversations == 1 {
 			noun = "conversation"
 		}
-		_, _ = fmt.Fprintf(w, "%s  %d %s%s  %s\n", when, item.Conversations, noun, running, name)
+		_, _ = fmt.Fprintf(w, "%s  %d %s%s%s  %s\n", when, item.Conversations, noun, hidden, running, name)
 	}
 	return nil
 }
