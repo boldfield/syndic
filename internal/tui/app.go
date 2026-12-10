@@ -69,6 +69,11 @@ type App struct {
 	submitsOut    map[string]*outstandingSubmit // submits this TUI sent that have no outcome yet, by submission id
 	hideHolds     map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
 	hiddenSeqs    map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
+	hidesPending  map[string]int                // /hide requests of a conversation not yet decided
+	hideConflicts map[string]int                // what was seen that conflicts with leaving, per conversation with a /hide pending
+	showsOut      map[string]int                // changes by this TUI that would show a conversation and have no outcome yet
+	hideWaits     []*hideDecision               // /hide requests that succeeded and wait for such a change
+	hiddenUnknown []string                      // conversations whose /hide or /unhide had no answer, to be read once connected
 	opening       int                           // counts the openings of the chat: a conversation opened again is another opening
 	nameUnknown   []string                      // conversations whose change of name had no answer, to be read once connected
 	convNameKnown bool                          // a reply has set convName for the open conversation
@@ -782,6 +787,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onWhy(msg)
 	case nameReplyMsg:
 		return a.onNameReply(msg)
+	case hiddenReadMsg:
+		return a.onHiddenRead(msg)
 	case hideReplyMsg:
 		return a.onHideReply(msg)
 	case conversationNameMsg:
@@ -1473,6 +1480,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	}
 	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID)}
 	cmds = append(cmds, a.afterReconnectNames()...)
+	cmds = append(cmds, a.afterReconnectHidden()...)
 	open := ""
 	for _, id := range msg.status.TurnsOpen {
 		if a.state.inScope(id) {
@@ -1678,6 +1686,7 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		var body wire.EvTurnSubmitted
 		if json.Unmarshal(msg.frame.Body, &body) == nil {
 			a.submitSeen(body.SubmissionID)
+			a.noteSeenAgain(body.ConversationID)
 			// The record carries the configured turn deadline and token limit.
 			cmds = append(cmds, a.beginRead(body.TurnID))
 		}
