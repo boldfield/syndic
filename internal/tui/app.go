@@ -791,6 +791,10 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onHiddenRead(msg)
 	case hideReplyMsg:
 		return a.onHideReply(msg)
+	case listChangeMsg:
+		return a.onListChange(msg)
+	case rowReadMsg:
+		return a.onRowRead(msg)
 	case conversationNameMsg:
 		return a.onConversationName(msg)
 	case switchMsg:

@@ -98,18 +98,27 @@ func leavesConversation(in leaveInputs) bool {
 // connection other than the current one is neither counted nor judged: the
 // numbers of two journals say nothing of each other.
 func (a *App) noteHiddenSeq(cl *client.Client, reply wire.ConversationHiddenReply) (stale bool) {
+	stale, _ = a.noteSeq(cl, reply)
+	return stale
+}
+
+// noteSeq is noteHiddenSeq that also says whether the reply raised the highest
+// seq of its conversation. A first observation at seq 0, a conversation never
+// changed, is not a rise; one above 0 is.
+func (a *App) noteSeq(cl *client.Client, reply wire.ConversationHiddenReply) (stale, raised bool) {
 	if cl == nil || cl != a.cl {
-		return false
+		return false, false
 	}
 	held, seen := a.hiddenSeqs[reply.ID]
 	if seen && reply.Seq < held {
-		return true
+		return true, false
 	}
+	raised = reply.Seq > held
 	if a.hiddenSeqs == nil {
 		a.hiddenSeqs = map[string]int64{}
 	}
 	a.hiddenSeqs[reply.ID] = reply.Seq
-	return false
+	return false, raised
 }
 
 // runsOn says what is still running in the open conversation, to be named in
@@ -155,7 +164,8 @@ func (a *App) discardFinished(turn, changeSet string) {
 // hiddenPending is a /hide or /unhide of a conversation that had no answer.
 type hiddenPending struct {
 	conv string
-	word string // "/hide" or "/unhide"
+	word string // "/hide", "/unhide" or "x"
+	list bool   // the change was made from the conversation list
 }
 
 // hideNotKnown is the notice of a change that may have been sent and had no
@@ -185,7 +195,7 @@ func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {
 		case client.OutcomeNeverSent:
 			a.say(word + ": " + who + ": the request was not sent; nothing was changed")
 		default:
-			cmd = a.onHiddenUnknown(word, msg)
+			cmd = a.onHiddenUnknown(word, msg, false)
 		}
 		return a, tea.Batch(cmd, a.resolveHideWaits(msg.conv))
 	}
@@ -193,6 +203,8 @@ func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {
 	sameConnection := msg.cl != nil && msg.cl == a.cl
 	stale := a.noteHiddenSeq(msg.cl, reply)
 	who = "conversation " + reply.ID
+	// A success makes an open list read again, whatever it stores.
+	reread := a.rereadAfterChange(msg.cl)
 	if !msg.hide {
 		switch {
 		case stale:
@@ -202,7 +214,7 @@ func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {
 		default:
 			a.say(word + ": " + who + " is shown")
 		}
-		return a, a.resolveHideWaits(msg.conv)
+		return a, tea.Batch(reread, a.resolveHideWaits(msg.conv))
 	}
 	d := &hideDecision{
 		word:           word,
@@ -218,23 +230,145 @@ func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {
 	case !reply.Hidden:
 		a.holdEnded(msg.opening, msg.conv)
 		a.say(word + ": " + who + " is not hidden")
-		return a, nil
+		return a, reread
 	case stale:
 		a.holdEnded(msg.opening, msg.conv)
 		a.say(word + ": " + who + ": the state has changed since; the screen stays")
-		return a, nil
+		return a, reread
 	case !d.canLeave(a):
 		// Only the notice changes: another opening, or another connection.
 		a.holdEnded(msg.opening, msg.conv)
 		a.say(word + ": " + who + " is hidden; open it again with /switch " + reply.ID)
-		return a, nil
+		return a, reread
 	case a.showsOut[d.conv] > 0:
 		// A change by this TUI that would show the conversation has no outcome:
 		// the decision waits for it, and the prompt stays held.
 		a.hideWaits = append(a.hideWaits, d)
+		return a, reread
+	}
+	return a, tea.Batch(reread, a.decideHide(d))
+}
+
+// rereadAfterChange reads the open list again from its first page, in the kind
+// it has, when a change by this TUI succeeded on the connection now. It does
+// not open a list that was closed or change the kind of one that is open.
+func (a *App) rereadAfterChange(cl *client.Client) tea.Cmd {
+	if cl == nil || cl != a.cl || !a.listOpen() {
+		return nil
+	}
+	return a.rereadConversations()
+}
+
+// rereadAfterRise reads the open list again when an answer raised the highest
+// seq of a conversation: what the list shows, or is about to show, may be older
+// than what the TUI has just learned.
+func (a *App) rereadAfterRise(cl *client.Client, raised bool) tea.Cmd {
+	if !raised {
+		return nil
+	}
+	return a.rereadAfterChange(cl)
+}
+
+// listChangeMsg carries what became of an x in the conversation list. It is
+// handled whatever has become of the list that sent it.
+type listChangeMsg struct {
+	conv  string
+	hide  bool // the request hid; false: it showed
+	cl    *client.Client
+	reply wire.ConversationHiddenReply
+	err   error
+}
+
+// onListChange handles the reply to an x. It is never dropped: it is counted in
+// the highest seq, a refusal is reported as one, and a success reads the open
+// list again, in the kind it has now. It does not move the chat.
+func (a *App) onListChange(msg listChangeMsg) (tea.Model, tea.Cmd) {
+	const word = "x"
+	who := "conversation " + msg.conv
+	shown := hideReplyMsg{conv: msg.conv, hide: msg.hide, cl: msg.cl, reply: msg.reply, err: msg.err}
+	if !msg.hide {
+		a.showFinished(shown)
+	}
+	if msg.err != nil {
+		var cmd tea.Cmd
+		switch client.OutcomeOf(msg.err) {
+		case client.OutcomeReply:
+			a.say(word + ": " + who + ": " + formatRefusal(msg.err))
+		case client.OutcomeNeverSent:
+			a.say(word + ": " + who + ": the request was not sent; nothing was changed")
+		default:
+			cmd = a.onHiddenUnknown(word, shown, true)
+		}
+		return a, tea.Batch(cmd, a.resolveHideWaits(msg.conv))
+	}
+	who = "conversation " + msg.reply.ID
+	stale := a.noteHiddenSeq(msg.cl, msg.reply)
+	switch {
+	case stale:
+		a.say(word + ": " + who + ": the state has changed since")
+	case msg.reply.Hidden:
+		a.say(word + ": " + who + " is hidden")
+	default:
+		a.say(word + ": " + who + " is shown")
+	}
+	return a, tea.Batch(a.rereadAfterChange(msg.cl), a.resolveHideWaits(msg.conv))
+}
+
+// rowReadMsg carries the answer of a read of one row of a reading of the list
+// that was sent without hidden.
+type rowReadMsg struct {
+	gen   int
+	epoch int // the reading that asked
+	conv  string
+	cl    *client.Client
+	reply wire.ConversationHiddenReply
+	err   error
+}
+
+// readRowsCmd reads the state of each row of a reading that was sent without
+// hidden. The reads carry their reading's number.
+func (a *App) readRowsCmd(epoch int, items []wire.ConversationSummary) tea.Cmd {
+	var cmds []tea.Cmd
+	gen, cl, ctx := a.gen, a.cl, a.ctx
+	for _, it := range items {
+		if it.Hidden != nil {
+			continue
+		}
+		id := it.ID
+		cmds = append(cmds, func() tea.Msg {
+			reply, err := cl.ConversationHidden(ctx, id)
+			return rowReadMsg{gen: gen, epoch: epoch, conv: id, cl: cl, reply: reply, err: err}
+		})
+	}
+	return tea.Batch(cmds...)
+}
+
+// onRowRead handles the answer of the read of a row. In the current reading it
+// sets the row's mark unless the answer is of a state already replaced, and
+// does not read the list again. In any other it sets no mark, and an answer
+// that raises the highest seq reads the list that is open now again.
+func (a *App) onRowRead(msg rowReadMsg) (tea.Model, tea.Cmd) {
+	current := msg.gen == a.gen && a.conv != nil && a.conv.workspaces == nil && msg.epoch == a.conv.epoch && msg.cl == a.cl
+	if msg.err != nil {
+		if current {
+			a.say("conversation list: could not read whether conversation " + msg.conv + " is hidden; it stays marked not known")
+		}
 		return a, nil
 	}
-	return a, a.decideHide(d)
+	stale, raised := a.noteSeq(msg.cl, msg.reply)
+	if !current {
+		return a, a.rereadAfterRise(msg.cl, raised)
+	}
+	if stale {
+		return a, nil
+	}
+	for i := range a.conv.items {
+		if a.conv.items[i].ID == msg.conv {
+			hidden := msg.reply.Hidden
+			a.conv.items[i].Hidden = &hidden
+		}
+	}
+	return a, nil
 }
 
 // hideDecision is a /hide that succeeded and has not yet been decided.
@@ -346,7 +480,8 @@ func (a *App) onHiddenRead(msg hiddenReadMsg) (tea.Model, tea.Cmd) {
 	}
 	reply := msg.reply
 	who = "conversation " + reply.ID
-	stale := a.noteHiddenSeq(msg.cl, reply)
+	stale, raised := a.noteSeq(msg.cl, reply)
+	reread := a.rereadAfterRise(msg.cl, raised)
 	state := "is not hidden"
 	if reply.Hidden {
 		state = "is hidden"
@@ -368,25 +503,38 @@ func (a *App) onHiddenRead(msg hiddenReadMsg) (tea.Model, tea.Cmd) {
 		left = true
 		a.leaveHidden(d)
 	}
-	return a, nil
+	return a, reread
 }
 
 // onHiddenUnknown handles a /hide or /unhide that had no reply of its own, as
 // a change of name is: it is never sent again, and the state is read once the
 // TUI is connected, where that connection's hello has the feature.
-func (a *App) onHiddenUnknown(word string, msg hideReplyMsg) tea.Cmd {
+func (a *App) onHiddenUnknown(word string, msg hideReplyMsg, fromList bool) tea.Cmd {
 	who := "conversation " + msg.conv
 	if a.cl == nil || a.cl == msg.cl {
-		a.hiddenUnknown = append(a.hiddenUnknown, hiddenPending{conv: msg.conv, word: word})
+		a.hiddenUnknown = append(a.hiddenUnknown, hiddenPending{conv: msg.conv, word: word, list: fromList})
 		a.say(hideNotKnown(word, who))
 		return nil
 	}
 	if !a.cl.HelloHasFeature(wire.FeatureConversationHidden) {
-		a.say(word + ": " + who + ": not known whether the conversation was changed; could not read the state")
+		a.say(word + ": " + who + ": not known whether the conversation was changed; could not read the state" + listNotRefreshed(a, fromList))
 		return nil
 	}
 	a.say(hideNotKnown(word, who))
-	return readHiddenCmd(a.ctx, a.cl, msg.conv, word, nil, 0)
+	cmd := readHiddenCmd(a.ctx, a.cl, msg.conv, word, nil, 0)
+	if fromList && a.listOpen() {
+		return tea.Batch(cmd, a.rereadConversations())
+	}
+	return cmd
+}
+
+// listNotRefreshed says that an open list could not be read again, where a
+// change from the list was left with no answer and the connection cannot read.
+func listNotRefreshed(a *App, fromList bool) string {
+	if fromList && a.conv != nil && a.conv.workspaces == nil {
+		return "; the conversation list could not be refreshed"
+	}
+	return ""
 }
 
 // afterReconnectHidden is what a new connection owes the changes left with no
@@ -399,10 +547,11 @@ func (a *App) afterReconnectHidden() []tea.Cmd {
 	if len(pending) == 0 {
 		return nil
 	}
+	fromList := slices.ContainsFunc(pending, func(p hiddenPending) bool { return p.list })
 	if !a.cl.HelloHasFeature(wire.FeatureConversationHidden) {
 		for i, p := range pending {
 			if !slices.Contains(pending[:i], p) {
-				a.say(p.word + ": conversation " + p.conv + ": could not read the state; it is still not known whether the change was made")
+				a.say(p.word + ": conversation " + p.conv + ": could not read the state; it is still not known whether the change was made" + listNotRefreshed(a, p.list))
 			}
 		}
 		return nil
@@ -412,6 +561,9 @@ func (a *App) afterReconnectHidden() []tea.Cmd {
 		if !slices.Contains(pending[:i], p) {
 			cmds = append(cmds, readHiddenCmd(a.ctx, a.cl, p.conv, p.word, nil, 0))
 		}
+	}
+	if fromList && a.listOpen() {
+		cmds = append(cmds, a.rereadConversations())
 	}
 	return cmds
 }

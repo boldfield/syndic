@@ -57,7 +57,7 @@ func TestChooserHintLineNamesHAndTab(t *testing.T) {
 		t.Errorf("filter hint line lacks Tab:\n%s", v)
 	}
 	all := strings.Join(keyHelp, "\n")
-	for _, want := range []string{"h (conversation list)", "Tab (conversation list)"} {
+	for _, want := range []string{"h (conversation list)", "x (conversation list)", "Tab (conversation list)"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("/help does not list %q", want)
 		}
