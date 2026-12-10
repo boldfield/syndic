@@ -6,6 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -63,10 +64,11 @@ func TestChooserHintLineNamesHAndTab(t *testing.T) {
 	}
 }
 
-// Against an engine without the feature, h says so and sends nothing; Tab and
-// / work.
+// Against an engine with v21 and without hiding, h says so and sends nothing;
+// Tab and / work.
 func TestChooserHWithoutTheFeatureSendsNothing(t *testing.T) {
-	p := startProxied(t, false)
+	p := startProxiedWith(t, true, []string{wire.FeatureConversationHidden})
+	p.conv("/ws/here", "one")
 	p.enter("/conversations")
 	p.until("list", func(string) bool { return p.app.conv != nil && p.app.conv.loaded })
 	m := p.log.Mark()
@@ -74,10 +76,106 @@ func TestChooserHWithoutTheFeatureSendsNothing(t *testing.T) {
 	if cmd != nil || p.app.conv.inclusive || len(p.log.Since(m)) != 0 {
 		t.Errorf("h sent something: cmd %v, inclusive %v", cmd != nil, p.app.conv.inclusive)
 	}
+	if v := p.app.View(); !strings.Contains(v, "does not support hiding") {
+		t.Errorf("no notice that hiding is not supported:\n%s", v)
+	}
 	p.app.Update(runesKey("/"))
+	if !p.app.conv.filtering {
+		t.Error("/ did not give the keyboard to the filter")
+	}
 	p.app.Update(tabKey())
 	if p.app.conv.filtering {
 		t.Error("Tab did not give the keyboard to the list")
+	}
+}
+
+// h keeps the selected row when it is still listed, though it is not the
+// first of the new reading; with no row selected it keeps nothing.
+func TestChooserHKeepsTheSelectedRow(t *testing.T) {
+	p := startProxied(t, true)
+	for _, n := range []string{"alpha", "beta", "gamma"} {
+		p.conv("/ws/here", n)
+	}
+	hidden := p.conv("/ws/here", "delta")
+	p.hide(hidden)
+	p.enter("/conversations")
+	p.until("list", func(string) bool { return p.app.conv != nil && p.app.conv.loaded })
+	p.app.Update(tea.KeyMsg{Type: tea.KeyDown})
+	p.app.Update(tea.KeyMsg{Type: tea.KeyDown})
+	want := selectedID(p.app)
+	if want == p.app.conv.visible()[0].ID {
+		t.Fatal("the selection is the first row")
+	}
+	p.outcome(p.key("", runesKey("h")))
+	if got := selectedID(p.app); got != want {
+		t.Errorf("selected %q after h, want %q", got, want)
+	}
+	// A stale selection is not restored when none is selected at h.
+	p.app.Update(runesKey("/"))
+	p.app.Update(runesKey("nomatch"))
+	p.app.Update(tabKey())
+	p.outcome(p.key("", runesKey("h")))
+	p.app.conv.filter = ""
+	p.app.resetSel()
+	if got := selectedID(p.app); got != p.app.conv.visible()[0].ID {
+		t.Errorf("a stale selection %q was restored", got)
+	}
+}
+
+// v22 section 6: Enter on a hidden row whose workspace walk reaches it on a
+// later page: every page inclusive, no conversation_select, opened, still hidden.
+func TestChooserEnterOnHiddenRowOnALaterPage(t *testing.T) {
+	p := startProxied(t, true)
+	hidden := p.hiddenOnSecondPage("/ws/here")
+	p.enter("/conversations")
+	p.until("list", func(string) bool { return p.app.conv != nil && p.app.conv.loaded })
+	p.outcome(p.key("", runesKey("h")))
+	found := false
+	for i, r := range p.app.conv.visible() {
+		if r.ID == hidden {
+			p.app.conv.sel, found = i, true
+		}
+	}
+	if !found {
+		t.Fatal("the hidden row is not in the inclusive listing")
+	}
+	m := p.log.Mark()
+	p.send(tea.KeyMsg{Type: tea.KeyEnter})
+	p.wantOpen(hidden)
+	kinds := p.listKinds(m)
+	if len(kinds) < 2 {
+		t.Fatalf("%d pages walked, want at least 2", len(kinds))
+	}
+	for i, k := range kinds {
+		if !k {
+			t.Errorf("page %d sent no include_hidden: true", i+1)
+		}
+	}
+	if n := p.requested(m, wire.RequestConversationSelect); n != 0 {
+		t.Errorf("%d conversation_select requests sent", n)
+	}
+	if !p.isHidden(hidden) {
+		t.Error("Enter showed the conversation again")
+	}
+}
+
+// A current reading that fails after an older one succeeded shows the error
+// and no row.
+func TestChooserCurrentReadingFailsAfterOlderSucceeded(t *testing.T) {
+	p := startProxied(t, true)
+	p.conv("/ws/here", "olderrow")
+	p.enter("/conversations")
+	p.until("list", func(string) bool { return p.app.conv != nil && p.app.conv.loaded })
+	if v := p.app.View(); !strings.Contains(v, "olderrow") {
+		t.Fatalf("the older reading is not drawn:\n%s", v)
+	}
+	p.log.Fail(func(r enginetest.SentRequest) bool { return r.Type == wire.RequestConversations })
+	p.outcome(p.key("", runesKey("h")))
+	if p.app.conv.err == nil || len(p.app.conv.items) != 0 {
+		t.Errorf("err %v, items %+v", p.app.conv.err, p.app.conv.items)
+	}
+	if v := p.app.View(); strings.Contains(v, "olderrow") {
+		t.Errorf("a row of the older reading is drawn:\n%s", v)
 	}
 }
 

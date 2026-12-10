@@ -310,6 +310,7 @@ func (a *App) onConversations(msg conversationsMsg) (tea.Model, tea.Cmd) {
 	}
 	c := a.conv
 	selected := c.selID
+	c.selID = ""
 	c.loaded, c.err, c.items = true, msg.err, msg.items
 	a.resetSel()
 	for i, r := range c.visible() {

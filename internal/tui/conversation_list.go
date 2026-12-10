@@ -152,6 +152,7 @@ func (a *App) conversationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 			a.say("h: " + hideUnsupported)
 			return a, nil, true
 		}
+		c.selID = ""
 		if rows := c.visible(); c.sel >= 0 && c.sel < len(rows) {
 			c.selID = rows[c.sel].ID
 		}
