@@ -179,12 +179,18 @@ func lookUpConversation(ctx context.Context, cl *client.Client, selector, worksp
 // conversation whose workspace is another directory, is refused. A null
 // workspace matches any directory.
 func resolveConversation(ctx context.Context, cl *client.Client, prefix, workspace string) (wire.ConversationReply, error) {
+	return resolveConversationKind(ctx, cl, prefix, workspace, cl.HelloHasFeature(wire.FeatureConversationHidden))
+}
+
+// resolveConversationKind is resolveConversation with the kind of the
+// listing it walks: a hidden conversation is listed only by the inclusive one.
+func resolveConversationKind(ctx context.Context, cl *client.Client, prefix, workspace string, includeHidden bool) (wire.ConversationReply, error) {
 	conv, err := cl.Conversation(ctx, prefix)
 	if err != nil {
 		return conv, err
 	}
 	var found *wire.ConversationSummary
-	err = eachConversation(ctx, cl, nil, func(c wire.ConversationSummary) bool {
+	err = eachConversation(ctx, cl, nil, includeHidden, func(c wire.ConversationSummary) bool {
 		if c.ID == conv.ID {
 			found = &c
 		}
@@ -203,10 +209,10 @@ func resolveConversation(ctx context.Context, cl *client.Client, prefix, workspa
 
 // eachConversation calls visit for every listed conversation, following
 // next_cursor, until visit returns false or the list ends.
-func eachConversation(ctx context.Context, cl *client.Client, workspace *string, visit func(wire.ConversationSummary) bool) error {
+func eachConversation(ctx context.Context, cl *client.Client, workspace *string, includeHidden bool, visit func(wire.ConversationSummary) bool) error {
 	cursor := ""
 	for {
-		reply, err := cl.Conversations(ctx, workspace, cursor, wire.MaxConversationListSize, false)
+		reply, err := cl.Conversations(ctx, workspace, cursor, wire.MaxConversationListSize, includeHidden)
 		if err != nil {
 			return err
 		}
@@ -274,7 +280,7 @@ func cmdConversations(a *App, _ []string) tea.Cmd {
 	gen, epoch, cl, ctx := a.gen, a.convEpoch, a.cl, a.ctx
 	return func() tea.Msg {
 		var items []wire.ConversationSummary
-		err := eachConversation(ctx, cl, nil, func(c wire.ConversationSummary) bool {
+		err := eachConversation(ctx, cl, nil, false, func(c wire.ConversationSummary) bool {
 			items = append(items, c)
 			return true
 		})
