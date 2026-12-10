@@ -32,6 +32,13 @@ var directSockets sync.Map
 
 func serveRecorded(t *testing.T, h *enginetest.Harness, features bool) (string, *enginetest.RequestLog) {
 	t.Helper()
+	return serveRecordedWithholding(t, h, features, nil)
+}
+
+// serveRecordedWithholding is serveRecorded for a server that withholds the
+// named features from hello, as an engine from before them would.
+func serveRecordedWithholding(t *testing.T, h *enginetest.Harness, features bool, withhold []string) (string, *enginetest.RequestLog) {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "run")
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +49,7 @@ func serveRecorded(t *testing.T, h *enginetest.Harness, features bool) (string, 
 	if !features {
 		eng = noFeaturesEngine{h.Engine}
 	}
-	srv := server.New(server.Options{Paths: paths, Engine: eng, Store: h.Store, Hub: h.Hub})
+	srv := server.New(server.Options{Paths: paths, Engine: eng, Store: h.Store, Hub: h.Hub, WithholdFeatures: withhold})
 	if err := srv.Listen(); err != nil {
 		t.Fatalf("Listen: %v", err)
 	}

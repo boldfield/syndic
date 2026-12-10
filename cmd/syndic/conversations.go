@@ -66,7 +66,7 @@ func cmdConversations(fs *flag.FlagSet, args []string) int {
 // following every page: id, last activity, turn count, workspace, name in quotes
 // when it has one, preview.
 func listConversations(ctx context.Context, api conversationAPI, workspace *string, w io.Writer) error {
-	return eachConversation(ctx, api, workspace, func(c wire.ConversationSummary) bool {
+	return eachConversation(ctx, api, workspace, false, func(c wire.ConversationSummary) bool {
 		ws := noWorkspace
 		if c.Workspace != nil {
 			ws = *c.Workspace
