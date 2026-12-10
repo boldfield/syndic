@@ -287,6 +287,11 @@ const FeatureConversationSelect = "conversation_select"
 // FeatureWorkspaces is the hello feature of the workspaces request.
 const FeatureWorkspaces = "workspaces"
 
+// FeatureConversationHidden is the hello feature of hiding: the
+// conversation_hidden and workspace_hidden requests, include_hidden on the two
+// listings, and the showing of a hidden conversation by a newly admitted submit.
+const FeatureConversationHidden = "conversation_hidden"
+
 type StatusRequest struct{}
 
 type Participant struct {

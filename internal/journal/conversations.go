@@ -380,6 +380,7 @@ func (tx *Tx) SelectConversation(selector, workspace string) (string, error) {
 	rows, err := tx.tx.Query(`SELECT c.id FROM conversations c
 		WHERE substr(c.id, 1, length(?1)) = ?1
 		OR ((c.workspace IS NULL OR c.workspace = ?2)
+			AND COALESCE((SELECT ch.hidden FROM conversation_hidden ch WHERE ch.conversation_id = c.id ORDER BY ch.seq DESC LIMIT 1), 0) = 0
 			AND (SELECT cn.name FROM conversation_names cn WHERE cn.conversation_id = c.id ORDER BY cn.seq DESC LIMIT 1) = CAST(?1 AS TEXT))
 		LIMIT 2`, selector, workspace)
 	if err != nil {
