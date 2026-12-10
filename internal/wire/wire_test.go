@@ -1884,26 +1884,29 @@ func TestListedNameKeepsMissingNullAndText(t *testing.T) {
 // A submit, turn reply and turn_submitted without retry_of encode as they did
 // before the member existed (v23 delta, section 6, case 15).
 func TestRetryOfOmittedWhenEmpty(t *testing.T) {
-	for name, v := range map[string]any{
-		"submit":         SubmitRequest{SubmissionID: "s", Input: "q", Workspace: "w"},
-		"turn":           TurnReply{},
-		"turn_submitted": EvTurnSubmitted{TurnID: "t"},
+	for _, c := range []struct {
+		name string
+		v    any
+		want string
+	}{
+		{"submit", SubmitRequest{SubmissionID: "s", Input: "q", Workspace: "w"}, `{"submission_id":"s","input":"q","workspace":"w"}`},
+		{"empty-input submit", SubmitRequest{SubmissionID: "s", Input: "", Workspace: "w"}, `{"submission_id":"s","input":"","workspace":"w"}`},
+		{"turn", TurnReply{State: "done", Mode: "review", Preset: "review"}, `{"state":"done","mode":"review","preset":"review","deadlines":{"attempt":0,"turn":0},"attempts":null,"scrub_count":0,"estimated_prompt_tokens":0,"verdicts":null,"open_blocks":null,"budget":{"exhausted":false}}`},
+		{"turn_submitted", EvTurnSubmitted{TurnID: "t", SubmissionID: "s", Preset: "review", EstimatedTokens: 7, ConversationID: "c"}, `{"turn_id":"t","submission_id":"s","preset":"review","estimated_tokens":7,"conversation_id":"c"}`},
 	} {
-		b, err := json.Marshal(v)
+		b, err := json.Marshal(c.v)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(b), "retry_of") {
-			t.Errorf("%s: %s carries retry_of", name, b)
+		if string(b) != c.want {
+			t.Errorf("%s = %s, want %s", c.name, b, c.want)
 		}
 	}
-	b, _ := json.Marshal(SubmitRequest{SubmissionID: "s", Input: "q", Workspace: "w"})
-	if want := `{"submission_id":"s","input":"q","workspace":"w"}`; string(b) != want {
-		t.Errorf("submit = %s, want %s", b, want)
-	}
-	b, _ = json.Marshal(SubmitRequest{SubmissionID: "s", Input: "", Workspace: "w"})
-	if want := `{"submission_id":"s","input":"","workspace":"w"}`; string(b) != want {
-		t.Errorf("empty-input submit = %s, want %s", b, want)
+}
+
+func TestFeatureRetryValue(t *testing.T) {
+	if FeatureRetry != "retry" {
+		t.Fatalf("FeatureRetry = %q", FeatureRetry)
 	}
 }
 

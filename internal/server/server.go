@@ -1008,15 +1008,19 @@ func (c *connection) decode(frame wire.Frame, req any, required ...string) bool 
 	return true
 }
 
-// hasRetryOf reports whether a submit body carries a non-null retry_of, which
-// lets it omit input; the engine judges the rest.
+// hasRetryOf reports whether a submit body carries a non-empty retry_of, which
+// lets it omit input; the engine judges the rest. An empty retry_of does not,
+// so it is refused as a submit without input, as the engine's guard agrees.
 func hasRetryOf(body json.RawMessage) bool {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(body, &members) != nil {
 		return false
 	}
-	v, ok := members["retry_of"]
-	return ok && string(v) != "null"
+	var id string
+	if json.Unmarshal(members["retry_of"], &id) != nil {
+		return false
+	}
+	return id != ""
 }
 
 func (c *connection) badRequest(id string, cause error) {

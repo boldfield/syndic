@@ -929,8 +929,6 @@ type BudgetRecord struct {
 }
 
 type TurnReply struct {
-	// RetryOf is the turn this one retries; absent for an ordinary turn.
-	RetryOf       string        `json:"retry_of,omitempty"`
 	State         string        `json:"state"`
 	Mode          string        `json:"mode"`
 	Preset        string        `json:"preset"`
@@ -983,6 +981,8 @@ type TurnReply struct {
 	// Excused is every reviewer left out of a round, in round and then
 	// roster order; absent when none was (v10 delta, section 5).
 	Excused []Excusal `json:"excused,omitempty"`
+	// RetryOf is the turn this one retries; absent for an ordinary turn.
+	RetryOf string `json:"retry_of,omitempty"`
 }
 
 // ContentRef is the content ref of stored tool evidence with the given
@@ -1746,3 +1746,6 @@ var EventKinds = []string{
 	EventKindIntegrationDispatched,
 	EventKindAuthorTools,
 }
+
+// FeatureRetry is the hello feature of retry (v23 delta, section 2).
+const FeatureRetry = "retry"
