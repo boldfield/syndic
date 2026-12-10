@@ -55,6 +55,8 @@ type readShape struct {
 	ranges bool
 	// operands tests the operands; nil allows none.
 	operands func([]string) bool
+	// stdin lets the form carry standard input, which the package builds from object ids alone.
+	stdin bool
 	// beforeCapture marks the form that finds the repository, which runs before there is a
 	// configuration to capture. It names no object, runs no program and reads no attribute.
 	beforeCapture bool
@@ -173,13 +175,27 @@ var readShapes = []readShape{
 		flags: []string{"--left-right", "--count"}, required: []string{"--left-right", "--count"},
 		revisions: 1, ranges: true,
 	},
+	{name: "whether the repository is shallow", command: "rev-parse", flags: []string{"--is-shallow-repository"}, required: []string{"--is-shallow-repository"}},
+	{
+		name: "the remote-tracking refs of a remote", command: "for-each-ref",
+		options: map[string]func(string) bool{"--format": exactly(trackingFormat)},
+		operands: func(o []string) bool {
+			return len(o) == 1 && isRefName(o[0]) && strings.HasPrefix(o[0], "refs/remotes/")
+		},
+	},
+	{
+		name: "the commits reachable from some commits and not from others", command: "rev-list",
+		flags: []string{"--stdin", "--no-commit-header"}, required: []string{"--stdin", "--no-commit-header"},
+		options: map[string]func(string) bool{"--format": exactly(outgoingFormat)},
+		stdin:   true,
+	},
 	{name: "the size of an object", command: "cat-file", flags: []string{"-s"}, required: []string{"-s"}, revisions: 1},
 	{name: "the content of an object", command: "cat-file", flags: []string{"-p"}, required: []string{"-p"}, revisions: 1},
 }
 
 // matches reports whether c is in the form s.
 func (s readShape) matches(c Command) bool {
-	if c.Name != s.command || len(c.Parents) != 0 || len(c.Stdin) != 0 || len(c.Revisions) > s.revisions {
+	if c.Name != s.command || len(c.Parents) != 0 || (len(c.Stdin) != 0 && !s.stdin) || len(c.Revisions) > s.revisions {
 		return false
 	}
 	seen := map[string]bool{}

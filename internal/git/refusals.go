@@ -69,7 +69,20 @@ func (r *Runner) CheckConfiguration(c *Captured) error {
 // configuration names, or hooks/ of its common directory. It is for a push with push_hooks, the
 // only case in which the hook runs.
 func (r *Runner) CheckPrePushHook(c *Captured) error {
-	dir, key := filepath.Join(c.commonDir, "hooks"), ""
+	hook, key := r.prePushHook(c)
+	if _, err := os.Lstat(hook); err != nil {
+		return nil
+	}
+	if c.inWorkTree(hook) {
+		return &RefusedError{Code: CodeConfigRefused, Key: key, File: hook}
+	}
+	return nil
+}
+
+// prePushHook is the path of the repository's pre-push hook, whether or not there is one, and the
+// key that moved the hooks directory ("" when it did not move).
+func (r *Runner) prePushHook(c *Captured) (hook, key string) {
+	dir := filepath.Join(c.commonDir, "hooks")
 	for _, e := range c.Entries {
 		if !strings.EqualFold(e.Key, "core.hookspath") || !e.HasValue {
 			continue
@@ -83,14 +96,7 @@ func (r *Runner) CheckPrePushHook(c *Captured) error {
 		}
 		dir, key = filepath.Clean(p), e.Key
 	}
-	hook := filepath.Join(dir, "pre-push")
-	if _, err := os.Lstat(hook); err != nil {
-		return nil
-	}
-	if c.inWorkTree(hook) {
-		return &RefusedError{Code: CodeConfigRefused, Key: key, File: hook}
-	}
-	return nil
+	return filepath.Join(dir, "pre-push"), key
 }
 
 // isOnbranchInclude reports a conditional include whose condition is the branch name.
