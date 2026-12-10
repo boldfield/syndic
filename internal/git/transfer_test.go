@@ -253,9 +253,29 @@ func TestFetchHasNoUseForConfiguredRefspecsTagsPruningSubmodulesOrMaintenance(t 
 	f.git(f.remote, "tag", "v-remote", f.c1)
 	f.otherClone("b.txt")
 
+	// A submodule whose own remote has a commit that nothing has fetched.
+	subRemote := filepath.Join(t.TempDir(), "sub.git")
+	subWork := t.TempDir()
+	f.git(subWork, "init", "-q", "-b", "main", ".")
+	commitFile(t, subWork, "s.txt", "s")
+	f.git(t.TempDir(), "init", "-q", "--bare", "-b", "main", subRemote)
+	f.git(subWork, "push", "-q", subRemote, "main")
+	f.git(f.work, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subRemote, "sub")
+	f.git(f.work, "commit", "-q", "-m", "add the submodule")
+	commitFile(t, subWork, "s2.txt", "s2")
+	f.git(subWork, "push", "-q", subRemote, "main")
+	subRefs := f.git(filepath.Join(f.work, "sub"), "for-each-ref")
+	adopt(t, f.r)
+
 	res := f.fetch(f.plan(f.c1))
 	if res.Status != FetchCompleted {
 		t.Fatalf("fetch = %+v", res)
+	}
+	if got := f.git(filepath.Join(f.work, "sub"), "for-each-ref"); got != subRefs {
+		t.Errorf("the submodule's refs changed:\n%s\nwas\n%s", got, subRefs)
+	}
+	if _, err := os.Stat(filepath.Join(f.work, ".git", "FETCH_HEAD")); err == nil {
+		t.Error("FETCH_HEAD was written")
 	}
 	refs := f.git(f.work, "for-each-ref", "--format=%(refname)")
 	for _, unwanted := range []string{"refs/other/", "refs/tags/v-remote"} {
@@ -277,7 +297,7 @@ func TestFetchHasNoUseForConfiguredRefspecsTagsPruningSubmodulesOrMaintenance(t 
 	if len(procs) == 0 {
 		t.Fatal("no fetch process ran")
 	}
-	for _, flag := range []string{"--no-tags", "--no-prune", "--no-prune-tags", "--recurse-submodules=no", "--no-auto-maintenance", "--no-write-commit-graph", "--refmap="} {
+	for _, flag := range []string{"--no-tags", "--no-prune", "--no-prune-tags", "--recurse-submodules=no", "--no-auto-maintenance", "--no-write-commit-graph", "--no-write-fetch-head", "--refmap="} {
 		if !hasArg(procs[len(procs)-1], flag) {
 			t.Errorf("the fetch was not given %s: %v", flag, procs[len(procs)-1].Args)
 		}
