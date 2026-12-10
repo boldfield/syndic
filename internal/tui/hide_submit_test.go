@@ -4,7 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/wire"
@@ -55,8 +54,8 @@ func TestHideWaitsForTheSubmitsReply(t *testing.T) {
 	id := openedConversation(t, r, "hello")
 	sub := submitHeld(t, r, "next")
 	hideRefused(t, r, "no reply or turn yet")
-	_, cmd := r.app.Update(submitMsg{sub: sub, turnID: "turn-b", conversationID: id})
-	wantNoHideFrom(t, cmd)
+	r.app.Update(submitMsg{sub: sub, turnID: "turn-b", conversationID: id})
+	wantNoHideFrom(t, r)
 	if len(r.app.submitsOut) != 0 {
 		t.Fatal("the reply did not give the submit its outcome")
 	}
@@ -71,37 +70,18 @@ func TestHideWaitsForTheSubmitsTurnSeen(t *testing.T) {
 	sub := submitHeld(t, r, "next")
 	hideRefused(t, r, "no reply or turn yet")
 	f := chatFrame(t, 90, wire.EventKindTurnSubmitted, wire.EvTurnSubmitted{TurnID: "turn-b", SubmissionID: sub.id, ConversationID: id})
-	_, cmd := r.app.Update(eventMsg{gen: r.app.gen, frame: f})
-	wantNoHideFrom(t, cmd)
+	r.app.Update(eventMsg{gen: r.app.gen, frame: f})
+	wantNoHideFrom(t, r)
 	enterHide(t, r, "/hide")
 }
 
-// wantNoHideFrom runs what a handled message returned and fails when it
-// sends a /hide by itself.
-func wantNoHideFrom(t *testing.T, cmd tea.Cmd) {
+// wantNoHideFrom fails when handling a message sent a /hide by itself. Every
+// /hide that goes out starts a prompt hold, so none means none was sent; the
+// returned command is not run, since it may wait on the engine.
+func wantNoHideFrom(t *testing.T, r *convRig) {
 	t.Helper()
-	if cmd == nil {
-		return
-	}
-	var walk func(msg tea.Msg)
-	walk = func(msg tea.Msg) {
-		switch m := msg.(type) {
-		case hideReplyMsg:
-			t.Fatalf("a /hide went out by itself: %+v", m)
-		case tea.BatchMsg:
-			for _, c := range m {
-				if c != nil {
-					walk(c())
-				}
-			}
-		}
-	}
-	done := make(chan tea.Msg, 1)
-	go func() { done <- cmd() }()
-	select {
-	case msg := <-done:
-		walk(msg)
-	case <-time.After(50 * time.Millisecond): // a tick that has not fired sends nothing
+	if len(r.app.hideHolds) != 0 {
+		t.Fatalf("a /hide went out by itself: holds %v", r.app.hideHolds)
 	}
 }
 
