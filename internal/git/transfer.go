@@ -205,15 +205,16 @@ func (r *Runner) contact(ctx context.Context, c Command, timeout time.Duration) 
 	o, err := r.starter.Start(ctx, p)
 	res := FetchResult{ExitCode: o.ExitCode, Stderr: o.Stderr, ContainmentUnconfirmed: o.ContainmentUnconfirmed}
 	switch {
+	case o.ContainmentUnconfirmed:
+		// Section 8: an operation whose containment cannot be confirmed has no definitive ending,
+		// whatever else the process reported; the error, if any, is kept.
+		res.Status, res.Err, res.Reason = FetchInterrupted, err, "git "+c.Name+" could not be confirmed ended"
 	case err != nil && ctx.Err() != nil:
 		res.Status, res.Err, res.Reason = FetchInterrupted, err, "the caller gave up"
 	case err != nil:
 		res.Status, res.Err, res.Reason = FetchFailed, err, "git could not be run to the end: "+err.Error()
 	case o.TimedOut:
 		res.Status, res.Reason = FetchInterrupted, "git "+c.Name+" timed out"
-	case o.ContainmentUnconfirmed:
-		// Section 8: an operation whose containment cannot be confirmed has no definitive ending.
-		res.Status, res.Reason = FetchInterrupted, "git "+c.Name+" could not be confirmed ended"
 	case o.ExitCode != 0:
 		res.Status, res.Reason = FetchFailed, fmt.Sprintf("git %s failed: exit %d", c.Name, o.ExitCode)
 		res.AuthFailed = isAuthFailure(o.Stderr)
