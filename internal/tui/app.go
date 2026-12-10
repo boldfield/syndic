@@ -73,7 +73,7 @@ type App struct {
 	hideConflicts map[string]int                // what was seen that conflicts with leaving, per conversation with a /hide pending
 	showsOut      map[string]int                // changes by this TUI that would show a conversation and have no outcome yet
 	hideWaits     []*hideDecision               // /hide requests that succeeded and wait for such a change
-	hiddenUnknown []string                      // conversations whose /hide or /unhide had no answer, to be read once connected
+	hiddenUnknown []hiddenPending               // conversations whose /hide or /unhide had no answer, to be read once connected
 	opening       int                           // counts the openings of the chat: a conversation opened again is another opening
 	nameUnknown   []string                      // conversations whose change of name had no answer, to be read once connected
 	convNameKnown bool                          // a reply has set convName for the open conversation

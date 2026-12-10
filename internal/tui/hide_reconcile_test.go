@@ -443,7 +443,7 @@ func TestReadOfAnUnknownHideThatSaysHiddenDoesNotLeave(t *testing.T) {
 	}
 	r.handle(reads[0])
 	wantStays(t, r, id)
-	if got := hideNotice(r.app); strings.Contains(got, "ran") && !strings.Contains(got, "does not show") {
+	if got := hideNotice(r.app); !strings.Contains(got, "this does not show whether the change ran") {
 		t.Fatalf("notice %q takes it as proof the request ran", got)
 	}
 }
@@ -476,7 +476,7 @@ func TestHideWithNoAnswerAgainstAnEngineWithoutTheFeature(t *testing.T) {
 	h.WaitTurnState(reply.TurnID, engine.StateApproved)
 
 	// A change with no answer on the earlier connection, handled after this one.
-	d.app.hiddenUnknown = []string{reply.ConversationID}
+	d.app.hiddenUnknown = []hiddenPending{{conv: reply.ConversationID, word: "/hide"}}
 	if cmds := d.app.afterReconnectHidden(); len(cmds) != 0 {
 		t.Fatal("a request the engine does not support was made")
 	}

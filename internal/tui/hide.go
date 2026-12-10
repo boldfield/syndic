@@ -152,6 +152,12 @@ func (a *App) discardFinished(turn, changeSet string) {
 	}
 }
 
+// hiddenPending is a /hide or /unhide of a conversation that had no answer.
+type hiddenPending struct {
+	conv string
+	word string // "/hide" or "/unhide"
+}
+
 // hideNotKnown is the notice of a change that may have been sent and had no
 // reply of its own.
 func hideNotKnown(word, who string) string {
@@ -288,6 +294,7 @@ func (a *App) leaveHidden(d *hideDecision) {
 // hiddenReadMsg carries the answer of a read of a conversation's state.
 type hiddenReadMsg struct {
 	conv  string
+	word  string // the command a read with no /hide to reconcile stands behind
 	cl    *client.Client
 	d     *hideDecision // the /hide that the read reconciles, or nil
 	mark  int           // the conflicts seen when the read was sent
@@ -296,25 +303,28 @@ type hiddenReadMsg struct {
 }
 
 // readHiddenCmd reads whether the conversation is hidden.
-func readHiddenCmd(ctx context.Context, cl *client.Client, conv string, d *hideDecision, mark int) tea.Cmd {
+func readHiddenCmd(ctx context.Context, cl *client.Client, conv, word string, d *hideDecision, mark int) tea.Cmd {
 	return func() tea.Msg {
 		reply, err := cl.ConversationHidden(ctx, conv)
-		return hiddenReadMsg{conv: conv, cl: cl, d: d, mark: mark, reply: reply, err: err}
+		return hiddenReadMsg{conv: conv, word: word, cl: cl, d: d, mark: mark, reply: reply, err: err}
 	}
 }
 
 // reconcileHide reads the state before leaving, since something seen
 // conflicts with it. The prompt stays held until the answer is handled.
 func (a *App) reconcileHide(d *hideDecision) tea.Cmd {
-	return readHiddenCmd(a.ctx, a.cl, d.conv, d, a.hideConflicts[d.conv])
+	return readHiddenCmd(a.ctx, a.cl, d.conv, d.word, d, a.hideConflicts[d.conv])
 }
 
 // onHiddenRead handles the answer of a read of a conversation's state.
 func (a *App) onHiddenRead(msg hiddenReadMsg) (tea.Model, tea.Cmd) {
 	d := msg.d
-	word := "/hide"
+	word := msg.word
 	if d != nil {
 		word = d.word
+	}
+	if word == "" {
+		word = "/hide"
 	}
 	who := "conversation " + msg.conv
 	left := false
@@ -367,7 +377,7 @@ func (a *App) onHiddenRead(msg hiddenReadMsg) (tea.Model, tea.Cmd) {
 func (a *App) onHiddenUnknown(word string, msg hideReplyMsg) tea.Cmd {
 	who := "conversation " + msg.conv
 	if a.cl == nil || a.cl == msg.cl {
-		a.hiddenUnknown = append(a.hiddenUnknown, msg.conv)
+		a.hiddenUnknown = append(a.hiddenUnknown, hiddenPending{conv: msg.conv, word: word})
 		a.say(hideNotKnown(word, who))
 		return nil
 	}
@@ -376,7 +386,7 @@ func (a *App) onHiddenUnknown(word string, msg hideReplyMsg) tea.Cmd {
 		return nil
 	}
 	a.say(hideNotKnown(word, who))
-	return readHiddenCmd(a.ctx, a.cl, msg.conv, nil, 0)
+	return readHiddenCmd(a.ctx, a.cl, msg.conv, word, nil, 0)
 }
 
 // afterReconnectHidden is what a new connection owes the changes left with no
@@ -390,13 +400,17 @@ func (a *App) afterReconnectHidden() []tea.Cmd {
 		return nil
 	}
 	if !a.cl.HelloHasFeature(wire.FeatureConversationHidden) {
-		a.say("/hide: could not read the state; it is still not known whether the change was made")
+		for i, p := range pending {
+			if !slices.Contains(pending[:i], p) {
+				a.say(p.word + ": conversation " + p.conv + ": could not read the state; it is still not known whether the change was made")
+			}
+		}
 		return nil
 	}
 	var cmds []tea.Cmd
-	for i, conv := range pending {
-		if !slices.Contains(pending[:i], conv) {
-			cmds = append(cmds, readHiddenCmd(a.ctx, a.cl, conv, nil, 0))
+	for i, p := range pending {
+		if !slices.Contains(pending[:i], p) {
+			cmds = append(cmds, readHiddenCmd(a.ctx, a.cl, p.conv, p.word, nil, 0))
 		}
 	}
 	return cmds
