@@ -319,7 +319,10 @@ func (a *App) onConversations(msg conversationsMsg) (tea.Model, tea.Cmd) {
 			break
 		}
 	}
-	return a, nil
+	if msg.err != nil || !msg.inclusive {
+		return a, nil
+	}
+	return a, a.readRowsCmd(msg.epoch, msg.items)
 }
 
 // activity shows a last_submitted_at time in local time, to the minute.
