@@ -141,7 +141,7 @@ func runHide(ctx context.Context, api hideAPI, target hideTarget, hidden bool, g
 		}
 		reply, err := api.SetWorkspaceHidden(ctx, ws, hidden)
 		if err != nil {
-			return reportHideFailure(stderr, err)
+			return reportHideFailure(stderr, err, true)
 		}
 		_, _ = fmt.Fprintf(stdout, "%d conversations %s\n", reply.Changed, verb)
 		return 0
@@ -159,17 +159,17 @@ func runHide(ctx context.Context, api hideAPI, target hideTarget, hidden bool, g
 			return 1
 		}
 		if id, err = lookUp(ctx, api, target.operand, wd); err != nil {
-			return reportHideFailure(stderr, err)
+			return reportHideFailure(stderr, err, false)
 		}
 	} else {
 		conv, err := api.Conversation(ctx, target.operand)
 		if err != nil {
-			return reportHideFailure(stderr, err)
+			return reportHideFailure(stderr, err, false)
 		}
 		id = conv.ID
 	}
 	if _, err := api.SetConversationHidden(ctx, id, hidden); err != nil {
-		return reportHideFailure(stderr, err)
+		return reportHideFailure(stderr, err, true)
 	}
 	_, _ = fmt.Fprintf(stdout, "%s %s\n", id, verb)
 	return 0
@@ -177,16 +177,17 @@ func runHide(ctx context.Context, api hideAPI, target hideTarget, hidden bool, g
 
 // reportHideFailure writes err and returns the exit code: 2 for not_found and
 // ambiguous, 1 for anything else, an outcome that is not known included.
-func reportHideFailure(stderr io.Writer, err error) int {
-	switch client.OutcomeOf(err) {
-	case client.OutcomeNoReply, client.OutcomePossiblySent:
-		_, _ = fmt.Fprintf(stderr, "error: the outcome is not known: no reply came, and the change may still take effect (%v)\n", err)
-		return 1
+// isChange is true only for the request that changes something: a read that
+// gets no reply is a plain failure, since nothing it sent can take effect.
+func reportHideFailure(stderr io.Writer, err error, isChange bool) int {
+	if isChange {
+		switch client.OutcomeOf(err) {
+		case client.OutcomeNoReply, client.OutcomePossiblySent:
+			_, _ = fmt.Fprintf(stderr, "error: the outcome is not known: no reply came, and the change may still take effect (%v)\n", err)
+			return 1
+		}
 	}
 	_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-	if errors.Is(err, errSelection) {
-		return 2
-	}
 	var we *wire.Error
 	if errors.As(err, &we) && (we.Code == wire.ErrorCodeNotFound || we.Code == wire.ErrorCodeAmbiguous) {
 		return 2

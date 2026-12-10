@@ -30,7 +30,36 @@ type RequestLog struct {
 	before func(SentRequest)
 	// fail, when it returns true for a request, answers that request with an
 	// internal error from the proxy itself and does not relay it.
-	fail func(SentRequest) bool
+	fail     func(SentRequest) bool
+	failCode string
+	// lose, when it returns true for a request, relays that request and then
+	// closes the client's connection, so that its reply is never read.
+	lose  func(SentRequest) bool
+	conns int
+}
+
+// FailWith is Fail with the error code the proxy answers with; an empty code
+// is internal.
+func (l *RequestLog) FailWith(code string, f func(SentRequest) bool) {
+	l.mu.Lock()
+	l.fail, l.failCode = f, code
+	l.mu.Unlock()
+}
+
+// LoseReply closes the client's connection and relays each request for which f
+// returns true, so that the client sent it and never gets a reply; nil
+// removes it.
+func (l *RequestLog) LoseReply(f func(SentRequest) bool) {
+	l.mu.Lock()
+	l.lose = f
+	l.mu.Unlock()
+}
+
+// Connections is how many connections the proxy has accepted.
+func (l *RequestLog) Connections() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.conns
 }
 
 // Fail makes the proxy answer each request for which f returns true with an
@@ -39,7 +68,7 @@ type RequestLog struct {
 // request after it is recorded; nil removes it.
 func (l *RequestLog) Fail(f func(SentRequest) bool) {
 	l.mu.Lock()
-	l.fail = f
+	l.fail, l.failCode = f, ""
 	l.mu.Unlock()
 }
 
@@ -126,6 +155,9 @@ func RecordingProxy(t *testing.T, target string) (string, *RequestLog) {
 				_ = c.Close()
 				continue
 			}
+			log.mu.Lock()
+			log.conns++
+			log.mu.Unlock()
 			keep(c)
 			keep(up)
 			go func() { _, _ = io.Copy(c, up) }()
@@ -148,10 +180,13 @@ func RecordingProxy(t *testing.T, target string) (string, *RequestLog) {
 							before(req)
 						}
 						log.mu.Lock()
-						fail := log.fail
+						fail, code, lose := log.fail, log.failCode, log.lose
 						log.mu.Unlock()
 						if fail != nil && fail(req) {
-							frame, ferr := wire.NewError(req.ID, &wire.Error{Code: wire.ErrorCodeInternal})
+							if code == "" {
+								code = wire.ErrorCodeInternal
+							}
+							frame, ferr := wire.NewError(req.ID, &wire.Error{Code: code})
 							if ferr != nil {
 								return
 							}
@@ -159,6 +194,12 @@ func RecordingProxy(t *testing.T, target string) (string, *RequestLog) {
 								return
 							}
 							continue
+						}
+						if lose != nil && lose(req) {
+							// Close first, so that no reply can reach the client.
+							_ = c.Close()
+							_, _ = up.Write(line)
+							return
 						}
 						if _, werr := up.Write(line); werr != nil {
 							return

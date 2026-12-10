@@ -223,9 +223,12 @@ func TestUnhideReadThatFailsSendsNoChange(t *testing.T) {
 	dir := t.TempDir()
 	id := namedConv(t, h, dir, "")
 	hideConv(t, h, id)
-	log.Fail(func(r enginetest.SentRequest) bool { return r.Type == wire.RequestConversation })
+	log.FailWith(wire.ErrorCodeFrame, func(r enginetest.SentRequest) bool { return r.Type == wire.RequestConversation })
 	mark := log.Mark()
-	code, _, _ := runHideEntry(t, sock, dir, false, id)
+	code, _, errOut := runHideEntry(t, sock, dir, false, id)
+	if strings.Contains(errOut, "may still take effect") {
+		t.Errorf("a failed read reported as a change: %q", errOut)
+	}
 	if code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
@@ -407,5 +410,78 @@ func TestHideChangeWithLostReplyIsNotKnown(t *testing.T) {
 				t.Errorf("%+v: sent %d times, want once", target, api.sets-before)
 			}
 		}
+	}
+}
+
+func TestHideSelectorTooLongToSendExits1(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	sock, log := serveRecorded(t, h, true)
+	dir := t.TempDir()
+	id := namedConv(t, h, dir, "alpha")
+	mark := log.Mark()
+	code, _, errOut := runHideEntry(t, sock, dir, true, strings.Repeat("a", wire.MaxFrameBytes))
+	if code != 1 {
+		t.Errorf("exit %d, want 1 (%q)", code, errOut)
+	}
+	if n := log.Count(mark, wire.RequestConversationSelect) + hiddenRequests(log, mark); n != 0 {
+		t.Errorf("sent %d requests", n)
+	}
+	if isHiddenConv(t, h, id) {
+		t.Errorf("hidden")
+	}
+}
+
+func TestHideChangeWithLostReplyThroughTheEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hidden bool
+		args   func(id string) []string
+		typ    string
+	}{
+		{"hide by name", true, func(string) []string { return []string{"alpha"} }, wire.RequestConversationHidden},
+		{"unhide by id", false, func(id string) []string { return []string{id} }, wire.RequestConversationHidden},
+		{"hide workspace", true, func(string) []string { return []string{"--workspace", "/w"} }, wire.RequestWorkspaceHidden},
+		{"unhide no workspace", false, func(string) []string { return []string{"--no-workspace"} }, wire.RequestWorkspaceHidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := enginetest.New(t, enginetest.RosterTOML, nil)
+			sock, log := serveRecorded(t, h, true)
+			dir := t.TempDir()
+			id := namedConv(t, h, dir, "alpha")
+			if !tc.hidden {
+				hideConv(t, h, id)
+			}
+			log.LoseReply(func(r enginetest.SentRequest) bool { return r.Type == tc.typ })
+			mark, conns := log.Mark(), log.Connections()
+			code, out, errOut := runHideEntry(t, sock, dir, tc.hidden, tc.args(id)...)
+			if code != 1 || out != "" {
+				t.Errorf("exit %d out %q err %q", code, out, errOut)
+			}
+			if !strings.Contains(errOut, "not known") || !strings.Contains(errOut, "may still take effect") {
+				t.Errorf("stderr %q", errOut)
+			}
+			if n := log.Count(mark, tc.typ); n != 1 {
+				t.Errorf("sent the change %d times, want once", n)
+			}
+			if n := log.Connections() - conns; n != 1 {
+				t.Errorf("opened %d connections, want 1", n)
+			}
+		})
+	}
+}
+
+func TestHideLookupWithLostReplyIsAPlainFailure(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	sock, log := serveRecorded(t, h, true)
+	dir := t.TempDir()
+	namedConv(t, h, dir, "alpha")
+	log.LoseReply(func(r enginetest.SentRequest) bool { return r.Type == wire.RequestConversationSelect })
+	mark := log.Mark()
+	code, _, errOut := runHideEntry(t, sock, dir, true, "alpha")
+	if code != 1 || strings.Contains(errOut, "may still take effect") {
+		t.Errorf("exit %d err %q", code, errOut)
+	}
+	if n := hiddenRequests(log, mark); n != 0 {
+		t.Errorf("sent %d changes", n)
 	}
 }
