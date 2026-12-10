@@ -349,6 +349,22 @@ func TestFetchThatFailsOrIsCutShortIsReportedAsSuch(t *testing.T) {
 		}
 	}
 
+	// An unconfirmed containment outranks every other ending: a process whose wait failed, or
+	// that timed out, and whose containment is unconfirmed is still cut short, never failed.
+	waitFailed := errors.New("wait failed")
+	for _, command := range []string{"ls-remote", "fetch"} {
+		f.rec.override = func(_ context.Context, p Process) (Outcome, error, bool) {
+			if hasArg(p, command) {
+				return Outcome{ExitCode: -1, TimedOut: true, ContainmentUnconfirmed: true}, waitFailed, true
+			}
+			return Outcome{}, nil, false
+		}
+		res, err := f.r.Fetch(context.Background(), f.plan(f.c1), TrackingRefspec("origin"), testTimeout)
+		if err != nil || res.Status != FetchInterrupted || !res.ContainmentUnconfirmed || !errors.Is(res.Err, waitFailed) || len(res.Branches) != 0 {
+			t.Errorf("containment unconfirmed with a failed wait in %s: %+v, %v", command, res, err)
+		}
+	}
+
 	f.rec.override = func(_ context.Context, p Process) (Outcome, error, bool) {
 		if hasArg(p, "fetch") {
 			return Outcome{ExitCode: 1, Stderr: []byte("fatal: Authentication failed for 'https://example.invalid/r.git/'")}, nil, true
