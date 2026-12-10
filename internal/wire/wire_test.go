@@ -1880,3 +1880,46 @@ func TestListedNameKeepsMissingNullAndText(t *testing.T) {
 		t.Fatalf("names sent = %s", out)
 	}
 }
+
+// A submit, turn reply and turn_submitted without retry_of encode as they did
+// before the member existed (v23 delta, section 6, case 15).
+func TestRetryOfOmittedWhenEmpty(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		v    any
+		want string
+	}{
+		{"submit", SubmitRequest{SubmissionID: "s", Input: "q", Workspace: "w"}, `{"submission_id":"s","input":"q","workspace":"w"}`},
+		{"empty-input submit", SubmitRequest{SubmissionID: "s", Input: "", Workspace: "w"}, `{"submission_id":"s","input":"","workspace":"w"}`},
+		{"turn", TurnReply{State: "done", Mode: "review", Preset: "review"}, `{"state":"done","mode":"review","preset":"review","deadlines":{"attempt":0,"turn":0},"attempts":null,"scrub_count":0,"estimated_prompt_tokens":0,"verdicts":null,"open_blocks":null,"budget":{"exhausted":false}}`},
+		{"turn_submitted", EvTurnSubmitted{TurnID: "t", SubmissionID: "s", Preset: "review", EstimatedTokens: 7, ConversationID: "c"}, `{"turn_id":"t","submission_id":"s","preset":"review","estimated_tokens":7,"conversation_id":"c"}`},
+	} {
+		b, err := json.Marshal(c.v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != c.want {
+			t.Errorf("%s = %s, want %s", c.name, b, c.want)
+		}
+	}
+}
+
+func TestFeatureRetryValue(t *testing.T) {
+	if FeatureRetry != "retry" {
+		t.Fatalf("FeatureRetry = %q", FeatureRetry)
+	}
+}
+
+func TestRetrySubmitMayOmitInput(t *testing.T) {
+	b, err := json.Marshal(SubmitRequest{SubmissionID: "s", Workspace: "w", RetryOf: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"submission_id":"s","workspace":"w","retry_of":"t1"}`; string(b) != want {
+		t.Errorf("retry submit = %s, want %s", b, want)
+	}
+	b, _ = json.Marshal(SubmitRequest{SubmissionID: "s", Input: "more", Workspace: "w", RetryOf: "t1"})
+	if want := `{"submission_id":"s","input":"more","workspace":"w","retry_of":"t1"}`; string(b) != want {
+		t.Errorf("retry submit with input = %s, want %s", b, want)
+	}
+}

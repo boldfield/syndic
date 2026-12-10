@@ -49,6 +49,16 @@ round. Terminal reasons `approved_reduced:<ids>` and
 - `submit` may answer `error{code: "author_unavailable" |
   "participant_unavailable", participant, cause, until?}`.
 
+- `submit{..., retry_of?}`: `retry_of` names the turn being retried (v23
+  delta, section 2). A submit with `retry_of` may omit `input`; the engine
+  judges it. A submit with neither is refused `bad_request` as before.
+  `turn_submitted` and the `turn` reply carry `retry_of` when the turn is a
+  retry, and omit it otherwise. Until the engine implements retries, a submit
+  with `retry_of` is refused `bad_request`, detail `retry_unsupported`.
+- Error `not_retryable` is the refusal of a turn that cannot be retried.
+- Feature `"retry"` (`wire.FeatureRetry`) will be listed in `hello.features`
+  by an engine that accepts `retry_of`; it is not listed yet.
+
 The client library exposes these as `Client.Resume` and `Client.Suspend`.
 
 ## Events

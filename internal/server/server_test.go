@@ -1966,3 +1966,51 @@ func TestSuspendAndResumeOverTheSocket(t *testing.T) {
 func ptrString(s string) *string { return &s }
 
 func ptrTo(s string) *string { return &s }
+
+// A submit that omits input is accepted by the server's decoding when it
+// carries retry_of (v23 delta, section 6, case 6); the engine refuses it
+// retry_unsupported until the retry is built.
+func TestSubmitWithoutInputWithRetryOfReachesEngine(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	r := s.raw()
+	r.hello()
+
+	if err := r.w.Write(wire.Frame{ID: "r1", Type: wire.RequestSubmit, Body: json.RawMessage(`{"submission_id":"x","retry_of":"t1"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	f := r.read()
+	var e wire.Error
+	if f.Type != "error" || json.Unmarshal(f.Body, &e) != nil || e.Code != wire.ErrorCodeBadRequest || e.Detail == nil || *e.Detail != "retry_unsupported" {
+		t.Fatalf("reply = %s %s, want bad_request retry_unsupported", f.Type, f.Body)
+	}
+
+	if err := r.w.Write(wire.Frame{ID: "r2", Type: wire.RequestSubmit, Body: json.RawMessage(`{"submission_id":"x"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	f = r.read()
+	e = wire.Error{}
+	if f.Type != "error" || json.Unmarshal(f.Body, &e) != nil || e.Code != wire.ErrorCodeBadRequest || e.Detail == nil || *e.Detail != "missing input" {
+		t.Fatalf("reply = %s %s, want bad_request missing input", f.Type, f.Body)
+	}
+}
+
+// An empty retry_of does not let a submit omit input: it is refused as a
+// submit without input, not run as an ordinary submit of an empty input.
+func TestSubmitWithEmptyRetryOfIsMissingInput(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	r := s.raw()
+	r.hello()
+
+	for i, body := range []string{`{"submission_id":"x","retry_of":""}`, `{"submission_id":"x","retry_of":null}`} {
+		if err := r.w.Write(wire.Frame{ID: fmt.Sprintf("e%d", i), Type: wire.RequestSubmit, Body: json.RawMessage(body)}); err != nil {
+			t.Fatal(err)
+		}
+		f := r.read()
+		var e wire.Error
+		if f.Type != "error" || json.Unmarshal(f.Body, &e) != nil || e.Code != wire.ErrorCodeBadRequest || e.Detail == nil || *e.Detail != "missing input" {
+			t.Fatalf("%s: reply = %s %s, want bad_request missing input", body, f.Type, f.Body)
+		}
+	}
+}
