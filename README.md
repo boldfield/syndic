@@ -521,6 +521,8 @@ The `[mcp]` table also takes these limits, with their defaults: `max_definition_
 | `syndic tui` | The explicit name of the same command, and it takes the same flags. Any other first argument that is not a subcommand and does not start with `-` is an `unknown subcommand` error. |
 | `syndic conversations` | List this directory's conversations, with the name of a named one in quotes. `--all` lists every directory's. |
 | `syndic workspaces` | List the workspaces that have a conversation, latest activity first. Runs from any directory. |
+| `syndic hide <selector>` | Hide a conversation: a name from this directory, or an id or prefix of any. Also `--workspace <dir>` (the text as given) and `--no-workspace` to hide a workspace's conversations; each prints how many changed. Exits 2 against an engine without hiding. |
+| `syndic unhide <id>` | Show a hidden conversation again: a full id or a prefix, never a name. Also `--workspace <dir>` and `--no-workspace`. |
 | `syndic probe` | Probe one model: `--endpoint <name> --model <name>`. The daemon must be stopped. Also `--roster`, `--journal`, `--secrets-dir`, `--raw-dir`, `--export-dir`, `--context-tokens`, `--skip-overlength`, `--skip-calibration`. |
 | `syndic mcp inspect <server>` | List an MCP server's tools without changing anything. |
 | `syndic mcp pin <server>` | Record the tool definitions you accept. Asks before replacing one that changed. |

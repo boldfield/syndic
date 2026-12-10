@@ -58,6 +58,16 @@ func main() {
 			wsCmd.PrintDefaults()
 		}
 		os.Exit(cmdWorkspaces(wsCmd, args))
+	case "hide", "unhide":
+		hideCmd := flag.NewFlagSet(subcommand, flag.ContinueOnError)
+		hideCmd.Usage = func() {
+			fmt.Fprintf(os.Stderr, "usage: syndic %s <selector>\n       syndic %s --workspace <dir>\n       syndic %s --no-workspace\n", subcommand, subcommand, subcommand)
+			hideCmd.PrintDefaults()
+		}
+		if subcommand == "hide" {
+			os.Exit(cmdHide(hideCmd, args))
+		}
+		os.Exit(cmdUnhide(hideCmd, args))
 	case "run":
 		runCmd := flag.NewFlagSet("run", flag.ContinueOnError)
 		runCmd.Usage = func() {
@@ -81,7 +91,7 @@ func routeArgs(args []string) (subcommand string, rest []string, ok bool) {
 		return "tui", nil, true
 	}
 	switch first := args[0]; {
-	case first == "tui" || first == "probe" || first == "conversations" || first == "workspaces" || first == "run" || first == "mcp":
+	case first == "tui" || first == "probe" || first == "conversations" || first == "workspaces" || first == "hide" || first == "unhide" || first == "run" || first == "mcp":
 		return first, args[1:], true
 	case strings.HasPrefix(first, "-"):
 		return "tui", args, true
