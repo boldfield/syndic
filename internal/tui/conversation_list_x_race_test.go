@@ -488,7 +488,9 @@ func TestChooserXWithNoAnswerAfterReconnection(t *testing.T) {
 		p.run(p.app.reconnect())
 		p.until("reconnected", func(string) bool { return p.app.state.ConnState == ConnStateConnected && p.app.cl != old })
 		if feature {
-			p.until("the list read again", func(string) bool { return len(p.listKinds(m)) > 0 })
+			p.until("the list and the state read again", func(string) bool {
+				return len(p.listKinds(m)) > 0 && p.requested(m, wire.RequestConversationHidden) > 0
+			})
 			if p.requested(m, wire.RequestConversationHidden) == 0 {
 				t.Error("the state was not read")
 			}
