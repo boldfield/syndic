@@ -1880,3 +1880,43 @@ func TestListedNameKeepsMissingNullAndText(t *testing.T) {
 		t.Fatalf("names sent = %s", out)
 	}
 }
+
+// A submit, turn reply and turn_submitted without retry_of encode as they did
+// before the member existed (v23 delta, section 6, case 15).
+func TestRetryOfOmittedWhenEmpty(t *testing.T) {
+	for name, v := range map[string]any{
+		"submit":         SubmitRequest{SubmissionID: "s", Input: "q", Workspace: "w"},
+		"turn":           TurnReply{},
+		"turn_submitted": EvTurnSubmitted{TurnID: "t"},
+	} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "retry_of") {
+			t.Errorf("%s: %s carries retry_of", name, b)
+		}
+	}
+	b, _ := json.Marshal(SubmitRequest{SubmissionID: "s", Input: "q", Workspace: "w"})
+	if want := `{"submission_id":"s","input":"q","workspace":"w"}`; string(b) != want {
+		t.Errorf("submit = %s, want %s", b, want)
+	}
+	b, _ = json.Marshal(SubmitRequest{SubmissionID: "s", Input: "", Workspace: "w"})
+	if want := `{"submission_id":"s","input":"","workspace":"w"}`; string(b) != want {
+		t.Errorf("empty-input submit = %s, want %s", b, want)
+	}
+}
+
+func TestRetrySubmitMayOmitInput(t *testing.T) {
+	b, err := json.Marshal(SubmitRequest{SubmissionID: "s", Workspace: "w", RetryOf: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"submission_id":"s","workspace":"w","retry_of":"t1"}`; string(b) != want {
+		t.Errorf("retry submit = %s, want %s", b, want)
+	}
+	b, _ = json.Marshal(SubmitRequest{SubmissionID: "s", Input: "more", Workspace: "w", RetryOf: "t1"})
+	if want := `{"submission_id":"s","input":"more","workspace":"w","retry_of":"t1"}`; string(b) != want {
+		t.Errorf("retry submit with input = %s, want %s", b, want)
+	}
+}

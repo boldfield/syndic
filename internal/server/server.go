@@ -782,7 +782,11 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "status", status, err)
 	case wire.RequestSubmit:
 		var req wire.SubmitRequest
-		if !c.decode(frame, &req, "submission_id", "input") {
+		required := []string{"submission_id", "input"}
+		if hasRetryOf(frame.Body) {
+			required = []string{"submission_id"}
+		}
+		if !c.decode(frame, &req, required...) {
 			return
 		}
 		reply, err := c.server.engine.Submit(req)
@@ -1002,6 +1006,17 @@ func (c *connection) decode(frame wire.Frame, req any, required ...string) bool 
 		return false
 	}
 	return true
+}
+
+// hasRetryOf reports whether a submit body carries a non-null retry_of, which
+// lets it omit input; the engine judges the rest.
+func hasRetryOf(body json.RawMessage) bool {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil {
+		return false
+	}
+	v, ok := members["retry_of"]
+	return ok && string(v) != "null"
 }
 
 func (c *connection) badRequest(id string, cause error) {

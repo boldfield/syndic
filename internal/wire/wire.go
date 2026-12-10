@@ -583,6 +583,22 @@ type SubmitRequest struct {
 	// Attachments are at most 8 workspace-relative paths the engine reads at
 	// submit and sends with the turn.
 	Attachments []string `json:"attachments,omitempty"`
+	// RetryOf is the id of the turn this submit retries (v23 delta, section
+	// 2); empty for an ordinary submit. A retry may omit Input.
+	RetryOf string `json:"retry_of,omitempty"`
+}
+
+// MarshalJSON omits input from a retry submit that carries none, so the
+// client can send one; any other request encodes with its input as always.
+func (r SubmitRequest) MarshalJSON() ([]byte, error) {
+	type plain SubmitRequest
+	if r.RetryOf != "" && r.Input == "" {
+		return json.Marshal(struct {
+			plain
+			Input *string `json:"input,omitempty"`
+		}{plain: plain(r)})
+	}
+	return json.Marshal(plain(r))
 }
 
 type SubmitReply struct {
@@ -913,6 +929,8 @@ type BudgetRecord struct {
 }
 
 type TurnReply struct {
+	// RetryOf is the turn this one retries; absent for an ordinary turn.
+	RetryOf       string        `json:"retry_of,omitempty"`
 	State         string        `json:"state"`
 	Mode          string        `json:"mode"`
 	Preset        string        `json:"preset"`
@@ -1314,6 +1332,8 @@ type EvTurnSubmitted struct {
 	QuickProfile    *string `json:"quick_profile,omitempty"`
 	EstimatedTokens int64   `json:"estimated_tokens"`
 	ConversationID  string  `json:"conversation_id"`
+	// RetryOf is the turn this one retries; absent for an ordinary turn.
+	RetryOf string `json:"retry_of,omitempty"`
 }
 
 type EvConversationCreated struct {
@@ -1530,6 +1550,7 @@ const (
 	ErrorCodeNoSuchScope         = "no_such_scope"
 	ErrorCodeAuthorUnavailable   = "author_unavailable"
 	ErrorCodeParticipantUnavail  = "participant_unavailable"
+	ErrorCodeNotRetryable        = "not_retryable"
 )
 
 // The reasons of an invalid_name error (v21 section 2, "The text").
