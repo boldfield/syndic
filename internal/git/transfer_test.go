@@ -340,6 +340,18 @@ func TestFetchThatFailsOrIsCutShortIsReportedAsSuch(t *testing.T) {
 		t.Errorf("the caller giving up: %+v, %v", res, err)
 	}
 
+	for _, command := range []string{"ls-remote", "fetch"} {
+		f.rec.override = func(_ context.Context, p Process) (Outcome, error, bool) {
+			if hasArg(p, command) {
+				return Outcome{ContainmentUnconfirmed: true}, nil, true
+			}
+			return Outcome{}, nil, false
+		}
+		if res := f.fetch(f.plan(f.c1)); res.Status != FetchInterrupted || !res.ContainmentUnconfirmed {
+			t.Errorf("containment unconfirmed in %s: %+v", command, res)
+		}
+	}
+
 	f.rec.override = func(_ context.Context, p Process) (Outcome, error, bool) {
 		if hasArg(p, "fetch") {
 			return Outcome{ExitCode: 1, Stderr: []byte("fatal: Authentication failed for 'https://example.invalid/r.git/'")}, nil, true
@@ -688,6 +700,8 @@ func TestClassifyPush(t *testing.T) {
 		{"output that cannot be read", Outcome{Stdout: []byte("garbage\n")}, nil, PushUnknown},
 		{"success line and a failing exit", Outcome{ExitCode: 1, Stdout: line("*", "[new branch]")}, nil, PushUnknown},
 		{"the process could not be waited for", Outcome{}, errors.New("wait: lost"), PushUnknown},
+		{"success line with containment unconfirmed", Outcome{Stdout: line("*", "[new branch]"), ContainmentUnconfirmed: true}, nil, PushUnknown},
+		{"rejection with containment unconfirmed", Outcome{ExitCode: 1, Stdout: line("!", "[rejected] (stale info)"), ContainmentUnconfirmed: true}, nil, PushUnknown},
 		{"another ref's report", Outcome{Stdout: []byte("*\t" + id + ":refs/heads/other\t[new branch]\n")}, nil, PushUnknown},
 	} {
 		if got := classifyPush(tc.o, tc.err, dest).Kind; got != tc.want {

@@ -199,6 +199,9 @@ func (r *Runner) contact(ctx context.Context, c Command, timeout time.Duration) 
 		res.Status, res.Err, res.Reason = FetchFailed, err, "git could not be run to the end: "+err.Error()
 	case o.TimedOut:
 		res.Status, res.Reason = FetchInterrupted, "git "+c.Name+" timed out"
+	case o.ContainmentUnconfirmed:
+		// Section 8: an operation whose containment cannot be confirmed has no definitive ending.
+		res.Status, res.Reason = FetchInterrupted, "git "+c.Name+" could not be confirmed ended"
 	case o.ExitCode != 0:
 		res.Status, res.Reason = FetchFailed, fmt.Sprintf("git %s failed: exit %d", c.Name, o.ExitCode)
 		res.AuthFailed = isAuthFailure(o.Stderr)
@@ -398,9 +401,11 @@ func classifyPush(o Outcome, err error, dest string) PushResult {
 	}
 	flag, summary, found := porcelainLine(o.Stdout, dest)
 	switch {
+	case o.ContainmentUnconfirmed:
+		// Section 8: unknown, whatever the report says.
 	case found && flag == '!':
 		res.Kind, res.Reason = PushRejected, summary
-	case err != nil || o.TimedOut:
+	case err != nil || o.TimedOut || o.ContainmentUnconfirmed:
 	case found && o.ExitCode == 0 && strings.ContainsRune(" *+=", rune(flag)):
 		res.Kind = PushPushed
 	case !found && o.ExitCode != 0 && isAuthFailure(o.Stderr):
