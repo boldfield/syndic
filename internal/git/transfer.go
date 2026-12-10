@@ -230,9 +230,11 @@ func validateFetch(plan Plan, refspec string) error {
 		return fmt.Errorf("%w: %q is not the name of a remote", ErrArgument, plan.Remote)
 	case plan.FetchURL == "":
 		return fmt.Errorf("%w: the plan has no fetch URL", ErrArgument)
-	case refspec != TrackingRefspec(plan.Remote) && refspec != strings.TrimPrefix(TrackingRefspec(plan.Remote), "+"):
-		// Anything else could write a ref outside refs/remotes/<remote>/.
-		return fmt.Errorf("%w: refspec %q does not map the branches to refs/remotes/%s/", ErrArgument, refspec, plan.Remote)
+	case refspec != TrackingRefspec(plan.Remote):
+		// Anything else could write a ref outside refs/remotes/<remote>/, or fail to update one:
+		// the refs are to match the endpoint, and only the forcing form updates a tracking ref
+		// after the branch was rewound.
+		return fmt.Errorf("%w: refspec %q is not the forcing refspec of refs/remotes/%s/", ErrArgument, refspec, plan.Remote)
 	}
 	return nil
 }

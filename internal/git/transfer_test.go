@@ -229,6 +229,32 @@ func TestFetchUpdatesTheRemoteTrackingRefsAndReportsTheAdvertisedBranches(t *tes
 	}
 }
 
+func TestFetchUpdatesTheRemoteTrackingRefAfterTheRemoteWasRewound(t *testing.T) {
+	f := newTransferFixture(t, "")
+	f.git(f.work, "push", "-q", "origin", "main")
+	c2 := f.otherClone("b.txt")
+	if res := f.fetch(f.plan(f.c1)); res.Status != FetchCompleted || f.git(f.work, "rev-parse", "refs/remotes/origin/main") != c2 {
+		t.Fatalf("fetch after the other clone pushed = %+v", res)
+	}
+
+	// The remote's branch is moved back to c1: the tracking ref is to match it, not fast-forward.
+	f.git(f.remote, "update-ref", "refs/heads/main", f.c1)
+	state := f.workState()
+	res := f.fetch(f.plan(f.c1))
+	if res.Status != FetchCompleted {
+		t.Fatalf("fetch after the rewind = %+v", res)
+	}
+	if len(res.Branches) != 1 || res.Branches[0] != (AdvertisedBranch{Ref: "refs/heads/main", Commit: f.c1}) {
+		t.Errorf("advertised = %+v, want main at %s", res.Branches, f.c1)
+	}
+	if got := f.git(f.work, "rev-parse", "refs/remotes/origin/main"); got != f.c1 {
+		t.Errorf("refs/remotes/origin/main = %s, want the advertised %s", got, f.c1)
+	}
+	if got := f.workState(); got != state {
+		t.Errorf("the branches, HEAD, index or work tree changed:\n%s\nwas\n%s", got, state)
+	}
+}
+
 func TestFetchHasNoUseForConfiguredRefspecsTagsPruningSubmodulesOrMaintenance(t *testing.T) {
 	f := newTransferFixture(t, `[remote "origin"]
 	fetch = +refs/heads/*:refs/other/*
@@ -306,7 +332,9 @@ func TestFetchHasNoUseForConfiguredRefspecsTagsPruningSubmodulesOrMaintenance(t 
 
 func TestFetchRefusesARefspecThatCouldWriteElsewhere(t *testing.T) {
 	f := newTransferFixture(t, "")
-	for _, refspec := range []string{"+refs/heads/*:refs/heads/*", "+refs/heads/*:refs/remotes/other/*", "refs/tags/*:refs/tags/*", ""} {
+	// The non-forcing form of the engine's own refspec is refused too: it would leave a tracking ref
+	// where it was after the remote's branch was rewound.
+	for _, refspec := range []string{"+refs/heads/*:refs/heads/*", "+refs/heads/*:refs/remotes/other/*", "refs/tags/*:refs/tags/*", "refs/heads/*:refs/remotes/origin/*", ""} {
 		if _, err := f.r.Fetch(context.Background(), f.plan(f.c1), refspec, testTimeout); !errors.Is(err, ErrArgument) {
 			t.Errorf("refspec %q: err = %v, want ErrArgument", refspec, err)
 		}
