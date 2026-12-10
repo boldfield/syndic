@@ -66,6 +66,8 @@ type App struct {
 	panelRow      int              // first visible line of the panel; PgUp and PgDn move it
 	nameSeqs      map[string]int64 // the highest seq seen in a conversation_name reply, per conversation
 	convName      *string          // the open conversation's name, when it is known
+	hiddenSeqs    map[string]int64 // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
+	opening       int              // counts the openings of the chat: a conversation opened again is another opening
 	nameUnknown   []string         // conversations whose change of name had no answer, to be read once connected
 	convNameKnown bool             // a reply has set convName for the open conversation
 	conv          *convChooser     // the open /conversations list, or nil
@@ -777,6 +779,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onWhy(msg)
 	case nameReplyMsg:
 		return a.onNameReply(msg)
+	case hideReplyMsg:
+		return a.onHideReply(msg)
 	case conversationNameMsg:
 		return a.onConversationName(msg)
 	case switchMsg:
@@ -1847,6 +1851,7 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 // hello shows a new run; status is fetched on every connect.
 func (a *App) reconnect() tea.Cmd {
 	a.gen++
+	a.hiddenSeqs = nil // the numbers of another connection's journal say nothing of these
 	if a.cl != nil {
 		_ = a.cl.Close()
 		a.cl = nil
