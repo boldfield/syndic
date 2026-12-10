@@ -27,6 +27,7 @@ const engineMaxRounds = 5
 func (a *App) openConversation(id string, turnIDs []string) {
 	a.discardUndo()
 	a.recalled = nil
+	a.opening++
 	a.conversationID = id
 	a.convName = nil
 	a.convNameKnown = false

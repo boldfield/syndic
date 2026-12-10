@@ -66,6 +66,8 @@ type App struct {
 	panelRow      int              // first visible line of the panel; PgUp and PgDn move it
 	nameSeqs      map[string]int64 // the highest seq seen in a conversation_name reply, per conversation
 	convName      *string          // the open conversation's name, when it is known
+	hiddenSeqs    map[string]int64 // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
+	opening       int              // counts the openings of the chat: a conversation opened again is another opening
 	nameUnknown   []string         // conversations whose change of name had no answer, to be read once connected
 	convNameKnown bool             // a reply has set convName for the open conversation
 	conv          *convChooser     // the open /conversations list, or nil
@@ -135,6 +137,7 @@ type App struct {
 	baseDone    map[string]int            // the begin order of the check whose result each turn shows
 	recSync     map[string]recordSync     // the record reads of each turn: only the one begun last counts
 	readSeq     int                       // the sequence of the last record read begun
+	discardsOut map[string]int            // of those, the discards: the rest are applies
 	commandsOut map[string]int            // apply and discard sent and not completed, by turn and change set
 	refused     []refusedCommand          // refused commands waiting for their record to settle
 
@@ -777,6 +780,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onWhy(msg)
 	case nameReplyMsg:
 		return a.onNameReply(msg)
+	case hideReplyMsg:
+		return a.onHideReply(msg)
 	case conversationNameMsg:
 		return a.onConversationName(msg)
 	case switchMsg:
@@ -1453,7 +1458,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	// What was outstanding on the old connection never completes, and its reads
 	// are fenced off: every record of the scope is read again. A refusal whose
 	// record had not settled is left as the refusal it was shown as.
-	a.commandsOut, a.refused = nil, nil
+	a.commandsOut, a.discardsOut, a.refused = nil, nil, nil
 	// The chat shows every turn of the conversation, so each turn's record is read.
 	firstRead := a.readSeq + 1
 	cmds = append(cmds, a.beginScopeReads()...)
@@ -1847,6 +1852,7 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 // hello shows a new run; status is fetched on every connect.
 func (a *App) reconnect() tea.Cmd {
 	a.gen++
+	a.hiddenSeqs = nil // the numbers of another connection's journal say nothing of these
 	if a.cl != nil {
 		_ = a.cl.Close()
 		a.cl = nil

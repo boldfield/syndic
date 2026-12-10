@@ -243,6 +243,8 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 | `/new` | Start a new conversation. |
 | `/conversations` | Choose among this directory's conversations. |
 | `/name [<text>\|--clear]` | Show this conversation's name (`/name` alone), set it (`/name <text>`) or remove it (`/name --clear`). |
+| `/hide` | Hide this conversation and leave it for an empty one the next submit creates; the notice names the id, and `/switch <id>` opens it again. A running turn or apply continues. |
+| `/unhide` | Show this conversation again; it stays open. |
 | `/switch <id or name>` | Open the conversation with this id, a unique prefix of it, or this name. |
 | `/workspaces` | List the workspaces that have a conversation, latest activity first. Read-only. |
 | `/trim <turn>` | Leave the turns before this one out of later history, after a confirmation. |

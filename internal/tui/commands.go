@@ -41,11 +41,15 @@ var commands = map[string]commandHandler{
 	"apply":         cmdApply,
 	"discard":       cmdDiscard,
 	"name":          cmdNameUnrecognised,
+	"hide":          cmdHide,
+	"unhide":        cmdUnhide,
 }
 
 // commandHelp is one line per command, in the order /help lists them.
 var commandHelp = []string{
 	"/name [<text>|--clear]    show, set or remove this conversation's name",
+	"/hide                     hide this conversation and leave it for a new one",
+	"/unhide                   show this conversation again; it stays open",
 	"/new                      start a new conversation; a running turn continues",
 	"/conversations            list conversations; other directories dimmed",
 	"/workspaces               list workspaces, latest activity first; read-only",
