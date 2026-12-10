@@ -259,7 +259,8 @@ func (r *Runner) read(ctx context.Context, c Command, timeout time.Duration) (Ou
 	if err != nil {
 		return Outcome{}, err
 	}
-	if o.ExitCode != 0 && !o.TimedOut && r.namesMissingObject(ctx, o.Stderr, timeout) {
+	// A process that could not be confirmed ended is followed by none.
+	if o.ExitCode != 0 && !o.TimedOut && !o.ContainmentUnconfirmed && r.namesMissingObject(ctx, o.Stderr, timeout) {
 		return o, &refusal{code: CodeObjectUnavailable, msg: fmt.Sprintf("git %s needs an object this partial clone does not hold, and it is not fetched", c.Name)}
 	}
 	return o, nil

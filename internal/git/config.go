@@ -80,6 +80,13 @@ type Captured struct {
 // tree. It runs git with the operator's own system and user configuration, which the processes of
 // the operation never read again: Adopt replaces them.
 func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured, error) {
+	return r.capture(ctx, timeout, false)
+}
+
+// capture is Capture. With contained, a process that could not be confirmed ended is
+// ErrContainmentUnconfirmed, and no further process is started: it is for a capture inside an
+// operation of v14 section 6.
+func (r *Runner) capture(ctx context.Context, timeout time.Duration, contained bool) (*Captured, error) {
 	read := func(c Command) ([]byte, error) {
 		args, err := c.args()
 		if err != nil {
@@ -92,6 +99,9 @@ func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured,
 			Dir:     r.workTree,
 			Timeout: timeout,
 		})
+		if contained && out.ContainmentUnconfirmed {
+			return nil, fmt.Errorf("%w: git %s", ErrContainmentUnconfirmed, c.Name)
+		}
 		if err != nil {
 			return nil, err
 		}

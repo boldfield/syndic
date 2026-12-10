@@ -30,6 +30,11 @@ const (
 	CodeOutgoingUnknown Code = "outgoing_unknown"
 )
 
+// ErrContainmentUnconfirmed is returned by an operation that gives no result of its own when a
+// process it started could not be confirmed ended (v14 section 8, "Containment and time"). The
+// operation starts no further process after it, and nothing it would have answered is an answer.
+var ErrContainmentUnconfirmed = errors.New("git: a process could not be confirmed ended; the outcome is unknown")
+
 // trackingFormat is the output format of the remote-tracking refs read back after a fetch.
 const trackingFormat = "%(refname) %(objectname)"
 
@@ -163,13 +168,20 @@ func (r *Runner) Fetch(ctx context.Context, plan Plan, refspec string, timeout t
 	// The endpoint was contacted twice, so a branch deleted between the contacts can leave an
 	// older tracking ref equal to the advertised commit (nothing is pruned); the push's
 	// remote-enforced condition is what protects correctness in that window.
-	if err := r.checkTracking(ctx, plan.Remote, branches, timeout); err != nil {
-		if errors.Is(err, ErrArgument) || CodeOf(err) != "" {
-			return FetchResult{}, err
-		}
+	unconfirmed, err := r.checkTracking(ctx, plan.Remote, branches, timeout)
+	switch {
+	case unconfirmed:
+		// Section 8: the fetch has no definitive ending, so it is cut short and no evidence.
+		return FetchResult{
+			Status: FetchInterrupted, Reason: "git for-each-ref could not be confirmed ended",
+			ExitCode: f.ExitCode, Stderr: f.Stderr, ContainmentUnconfirmed: true,
+		}, nil
+	case err != nil && (errors.Is(err, ErrArgument) || CodeOf(err) != ""):
+		return FetchResult{}, err
+	case err != nil:
 		return FetchResult{Status: FetchFailed, Reason: err.Error(), ExitCode: f.ExitCode, Stderr: f.Stderr}, nil
 	}
-	return FetchResult{Status: FetchCompleted, Branches: branches, ExitCode: f.ExitCode, Stderr: f.Stderr, ContainmentUnconfirmed: ls.ContainmentUnconfirmed || f.ContainmentUnconfirmed}, nil
+	return FetchResult{Status: FetchCompleted, Branches: branches, ExitCode: f.ExitCode, Stderr: f.Stderr}, nil
 }
 
 func orFailed(res *FetchResult) FetchResult {
@@ -253,18 +265,35 @@ func parseAdvertised(stdout []byte) ([]AdvertisedBranch, error) {
 	return out, nil
 }
 
+// containedOut is out for a process of a fetch or a push, which also says whether the process
+// could not be confirmed ended. An unconfirmed process is reported before anything else, and
+// nothing it printed is used.
+func (r *Runner) containedOut(ctx context.Context, c Command, timeout time.Duration) (stdout string, ok, unconfirmed bool, stderr string, err error) {
+	o, err := r.read(ctx, c, timeout)
+	switch {
+	case o.ContainmentUnconfirmed:
+		return "", false, true, "", nil
+	case err != nil:
+		return "", false, false, "", err
+	case o.TimedOut:
+		return "", false, false, "", fmt.Errorf("git: %s timed out", c.Name)
+	}
+	return string(o.Stdout), o.ExitCode == 0, false, string(o.Stderr), nil
+}
+
 // checkTracking requires each advertised branch to be at the advertised commit under
-// refs/remotes/<remote>/: what was advertised and what was fetched are the same.
-func (r *Runner) checkTracking(ctx context.Context, remote string, branches []AdvertisedBranch, timeout time.Duration) error {
+// refs/remotes/<remote>/: what was advertised and what was fetched are the same. unconfirmed is a
+// read whose process could not be confirmed ended; it answers nothing.
+func (r *Runner) checkTracking(ctx context.Context, remote string, branches []AdvertisedBranch, timeout time.Duration) (unconfirmed bool, err error) {
 	prefix := "refs/remotes/" + remote + "/"
-	stdout, ok, stderr, err := r.out(ctx, Command{
+	stdout, ok, unconfirmed, stderr, err := r.containedOut(ctx, Command{
 		Name: "for-each-ref", Options: []Option{{Name: "--format", Value: trackingFormat}}, Operands: []string{prefix},
 	}, timeout)
-	if err != nil {
-		return err
+	if unconfirmed || err != nil {
+		return unconfirmed, err
 	}
 	if !ok {
-		return fmt.Errorf("the remote-tracking refs could not be read: %s", strings.TrimSpace(stderr))
+		return false, fmt.Errorf("the remote-tracking refs could not be read: %s", strings.TrimSpace(stderr))
 	}
 	have := map[string]string{}
 	for _, line := range strings.Split(stdout, "\n") {
@@ -274,10 +303,10 @@ func (r *Runner) checkTracking(ctx context.Context, remote string, branches []Ad
 	}
 	for _, b := range branches {
 		if have[prefix+strings.TrimPrefix(b.Ref, "refs/heads/")] != b.Commit {
-			return fmt.Errorf("the endpoint changed while it was fetched: %s is not at the advertised commit", b.Ref)
+			return false, fmt.Errorf("the endpoint changed while it was fetched: %s is not at the advertised commit", b.Ref)
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // PushKind is how a push ended (v14 section 6, "Outcome").
@@ -358,7 +387,11 @@ func (r *Runner) Push(ctx context.Context, req PushRequest, timeout time.Duratio
 	}
 	expect := ev.DestinationCommit
 	if !ev.DestinationAbsent {
-		ancestor, err := r.IsAncestor(ctx, ev.DestinationCommit, p.SourceTip, timeout)
+		ancestor, unconfirmed, err := r.isAncestor(ctx, ev.DestinationCommit, p.SourceTip, timeout)
+		if unconfirmed {
+			// Section 8: the push's outcome is unknown, and nothing is sent after it.
+			return PushResult{Kind: PushUnknown, Reason: "git merge-base could not be confirmed ended", ContainmentUnconfirmed: true}, nil
+		}
 		if err != nil {
 			return PushResult{}, err
 		}
@@ -405,7 +438,7 @@ func classifyPush(o Outcome, err error, dest string) PushResult {
 		// Section 8: unknown, whatever the report says.
 	case found && flag == '!':
 		res.Kind, res.Reason = PushRejected, summary
-	case err != nil || o.TimedOut || o.ContainmentUnconfirmed:
+	case err != nil || o.TimedOut:
 	case found && o.ExitCode == 0 && strings.ContainsRune(" *+=", rune(flag)):
 		res.Kind = PushPushed
 	case !found && o.ExitCode != 0 && isAuthFailure(o.Stderr):
@@ -470,7 +503,9 @@ func (r *Runner) makePushHooks() (string, error) {
 // RecordUpstream records the plan's destination as the branch's upstream, for a branch that had
 // none: branch.<name>.remote and branch.<name>.merge in the repository's own configuration. The
 // configuration changes, so the runner captures it again and adopts it; the new capture is
-// returned, and is the one the caller holds from here on. It is for after a successful push.
+// returned, and is the one the caller holds from here on. It is for after a successful push. A
+// process that could not be confirmed ended is ErrContainmentUnconfirmed: nothing is started after
+// it and nothing is adopted, and whether the upstream was recorded is not known.
 func (r *Runner) RecordUpstream(ctx context.Context, plan Plan, timeout time.Duration) (*Captured, error) {
 	if plan.HasUpstream {
 		return nil, fmt.Errorf("%w: the branch already has an upstream", ErrArgument)
@@ -484,6 +519,9 @@ func (r *Runner) RecordUpstream(ctx context.Context, plan Plan, timeout time.Dur
 		{"branch." + short + ".merge", plan.DestinationRef},
 	} {
 		o, err := r.Run(ctx, Command{Name: "config", Flags: []string{"--local", "--replace-all"}, Operands: []string{kv[0], kv[1]}}, timeout)
+		if o.ContainmentUnconfirmed {
+			return nil, fmt.Errorf("%w: git config", ErrContainmentUnconfirmed)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -491,7 +529,7 @@ func (r *Runner) RecordUpstream(ctx context.Context, plan Plan, timeout time.Dur
 			return nil, fmt.Errorf("git: recording %s failed: %s", kv[0], strings.TrimSpace(string(o.Stderr)))
 		}
 		// The write changed a hashed file; the next process needs the capture of the new one.
-		c, err := r.Capture(ctx, timeout)
+		c, err := r.capture(ctx, timeout, true)
 		if err != nil {
 			return nil, err
 		}
@@ -505,23 +543,35 @@ func (r *Runner) RecordUpstream(ctx context.Context, plan Plan, timeout time.Dur
 }
 
 // IsAncestor reports whether ancestor is an ancestor of descendant, or the same commit. Both are
-// object ids the repository holds.
+// object ids the repository holds. A test whose process could not be confirmed ended is
+// ErrContainmentUnconfirmed, and no answer.
 func (r *Runner) IsAncestor(ctx context.Context, ancestor, descendant string, timeout time.Duration) (bool, error) {
+	ok, unconfirmed, err := r.isAncestor(ctx, ancestor, descendant, timeout)
+	if unconfirmed {
+		return false, fmt.Errorf("%w: git merge-base", ErrContainmentUnconfirmed)
+	}
+	return ok, err
+}
+
+// isAncestor is IsAncestor with an unconfirmed process reported apart from the errors.
+func (r *Runner) isAncestor(ctx context.Context, ancestor, descendant string, timeout time.Duration) (ok, unconfirmed bool, err error) {
 	if !objectIDPattern.MatchString(ancestor) || !objectIDPattern.MatchString(descendant) {
-		return false, fmt.Errorf("%w: an ancestry test takes object ids", ErrArgument)
+		return false, false, fmt.Errorf("%w: an ancestry test takes object ids", ErrArgument)
 	}
 	o, err := r.read(ctx, Command{Name: "merge-base", Flags: []string{"--is-ancestor"}, Revisions: []string{ancestor, descendant}}, timeout)
 	switch {
+	case o.ContainmentUnconfirmed:
+		return false, true, nil
 	case err != nil:
-		return false, err
+		return false, false, err
 	case o.TimedOut:
-		return false, errors.New("git: merge-base timed out")
+		return false, false, errors.New("git: merge-base timed out")
 	case o.ExitCode == 0:
-		return true, nil
+		return true, false, nil
 	case o.ExitCode == 1:
-		return false, nil
+		return false, false, nil
 	}
-	return false, fmt.Errorf("git: merge-base failed: exit %d: %s", o.ExitCode, strings.TrimSpace(string(o.Stderr)))
+	return false, false, fmt.Errorf("git: merge-base failed: exit %d: %s", o.ExitCode, strings.TrimSpace(string(o.Stderr)))
 }
 
 // OutgoingCommit is a commit a push would send.
@@ -538,10 +588,14 @@ type Outgoing struct {
 	// Unknown is outgoing_unknown: the repository is shallow, so the set cannot be established
 	// and Commits is empty.
 	Unknown bool
+	// ContainmentUnconfirmed is set when a process could not be confirmed ended. Nothing is
+	// established then: Commits is empty and Unknown is not set, and no further process started.
+	ContainmentUnconfirmed bool
 }
 
 // OutgoingCommits lists the commits reachable from source and not from any of advertised, each
-// with its subject. A shallow repository has no such set: it is Unknown.
+// with its subject. A shallow repository has no such set: it is Unknown. A process that could not
+// be confirmed ended establishes nothing: the result is ContainmentUnconfirmed.
 func (r *Runner) OutgoingCommits(ctx context.Context, source string, advertised []string, timeout time.Duration) (Outgoing, error) {
 	if !objectIDPattern.MatchString(source) {
 		return Outgoing{}, fmt.Errorf("%w: the source commit %q is not an object id", ErrArgument, source)
@@ -554,7 +608,10 @@ func (r *Runner) OutgoingCommits(ctx context.Context, source string, advertised 
 		}
 		in.WriteString("^" + id + "\n")
 	}
-	stdout, ok, stderr, err := r.out(ctx, Command{Name: "rev-parse", Flags: []string{"--is-shallow-repository"}}, timeout)
+	stdout, ok, unconfirmed, stderr, err := r.containedOut(ctx, Command{Name: "rev-parse", Flags: []string{"--is-shallow-repository"}}, timeout)
+	if unconfirmed {
+		return Outgoing{ContainmentUnconfirmed: true}, nil
+	}
 	if err != nil {
 		return Outgoing{}, err
 	}
@@ -564,10 +621,13 @@ func (r *Runner) OutgoingCommits(ctx context.Context, source string, advertised 
 	if strings.TrimSpace(stdout) != "false" {
 		return Outgoing{Unknown: true}, nil
 	}
-	stdout, ok, stderr, err = r.out(ctx, Command{
+	stdout, ok, unconfirmed, stderr, err = r.containedOut(ctx, Command{
 		Name: "rev-list", Flags: []string{"--stdin", "--no-commit-header"},
 		Options: []Option{{Name: "--format", Value: outgoingFormat}}, Stdin: []byte(in.String()),
 	}, timeout)
+	if unconfirmed {
+		return Outgoing{ContainmentUnconfirmed: true}, nil
+	}
 	if err != nil {
 		return Outgoing{}, err
 	}
