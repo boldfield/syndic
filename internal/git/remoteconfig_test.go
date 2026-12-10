@@ -141,30 +141,75 @@ func TestPlanNegativeRefspecObjectNameFollowsTheRepositoryFormat(t *testing.T) {
 	}
 }
 
-// The object format is the one the repository's own file declares, the last value winning; one
-// declared anywhere else is not read by git for the format and is not read here.
+// The object format is the one git reports for the repository at the capture; a Captured built
+// without a capture is read as SHA-1.
 func TestObjectIDHexSize(t *testing.T) {
-	entry := func(scope, value string) ConfigEntry {
-		return ConfigEntry{Scope: scope, Key: "extensions.objectformat", Value: value, HasValue: true}
+	for format, want := range map[string]int{"": sha1HexSize, "sha1": sha1HexSize, "sha256": sha256HexSize} {
+		if got := (&Captured{objectFormat: format}).objectIDHexSize(); got != want {
+			t.Errorf("objectIDHexSize(%q) = %d, want %d", format, got, want)
+		}
 	}
-	for name, tc := range map[string]struct {
-		entries []ConfigEntry
-		want    int
-	}{
-		"none":                 {nil, sha1HexSize},
-		"sha256":               {[]ConfigEntry{entry("local", "sha256")}, sha256HexSize},
-		"sha1":                 {[]ConfigEntry{entry("local", "sha1")}, sha1HexSize},
-		"last value wins":      {[]ConfigEntry{entry("local", "sha256"), entry("local", "sha1")}, sha1HexSize},
-		"global is not read":   {[]ConfigEntry{entry("global", "sha256")}, sha1HexSize},
-		"worktree is not read": {[]ConfigEntry{entry("worktree", "sha256")}, sha1HexSize},
-		"command is not read":  {[]ConfigEntry{entry("command", "sha256")}, sha1HexSize},
-		"mixed case key":       {[]ConfigEntry{{Scope: "local", Key: "Extensions.ObjectFormat", Value: "sha256", HasValue: true}}, sha256HexSize},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if got := (&Captured{Entries: tc.entries}).objectIDHexSize(); got != tc.want {
-				t.Errorf("objectIDHexSize = %d, want %d", got, tc.want)
+}
+
+// The repository's format is the one its own configuration file declares. git reads that file
+// alone for the format and does not follow an include, so an extensions.objectformat that an
+// included file sets reaches the entries at local scope and changes nothing: a negative refspec's
+// object name keeps the length of the repository's own format, on the selected remote and on any
+// other, as git has it.
+func TestPlanObjectFormatIsTheRepositoryFileNotAnInclude(t *testing.T) {
+	for format, hexSize := range objectFormats {
+		objectName, refName, other := sha1Hex, sha256Hex, "sha256"
+		if hexSize == sha256HexSize {
+			objectName, refName, other = sha256Hex, sha1Hex, "sha1"
+		}
+		for _, remote := range []string{"origin", "other"} {
+			for _, kind := range []string{"fetch", "push"} {
+				t.Run(format+"/"+remote+"/"+kind, func(t *testing.T) {
+					newFixture := func() *configFixture {
+						f := newConfigFixtureOf(t, "", format)
+						inc := filepath.Join(f.home, "included")
+						if err := os.WriteFile(inc, []byte("[extensions]\n\tobjectFormat = "+other+"\n"), 0o644); err != nil {
+							t.Fatal(err)
+						}
+						f.appendRepoConfig(t, "[include]\n\tpath = "+inc+"\n")
+						return f
+					}
+					f := newFixture()
+					c := f.capture(t)
+					included := false
+					for _, e := range c.Entries {
+						if sameKey(e.Key, "extensions.objectformat") && e.Value == other && e.Scope == "local" {
+							included = true
+						}
+					}
+					if !included {
+						t.Fatalf("the included format is not in the entries at local scope: %+v", c.Entries)
+					}
+					if got := strings.TrimSpace(f.git(t, "rev-parse", "--show-object-format")); got != format {
+						t.Fatalf("git rev-parse --show-object-format = %q, want %q", got, format)
+					}
+					if got := c.objectIDHexSize(); got != hexSize {
+						t.Fatalf("objectIDHexSize = %d, want %d", got, hexSize)
+					}
+
+					section := "[remote \"" + remote + "\"]\n"
+					_, err := planOf(t, f, selectedRemote+section+"\t"+kind+" = ^"+objectName+"\n", mainState, "origin")
+					wantRefusedKey(t, err, "remote."+remote+"."+kind)
+					if out, err := f.gitRuns("remote", "get-url", "origin"); err == nil {
+						t.Errorf("git reads the remote: %s", out)
+					}
+
+					f = newFixture()
+					p, err := planOf(t, f, selectedRemote+section+"\t"+kind+" = ^"+refName+"\n", mainState, "origin")
+					if err != nil || p.PushURL.WithUserInfo() != "/srv/r.git" {
+						t.Fatalf("plan = %+v, err = %v", p, err)
+					}
+					if out, err := f.gitRuns("remote", "get-url", "origin"); err != nil {
+						t.Errorf("git does not read the remote: %v %s", err, out)
+					}
+				})
 			}
-		})
+		}
 	}
 }
 

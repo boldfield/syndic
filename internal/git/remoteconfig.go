@@ -32,21 +32,17 @@ const (
 )
 
 // objectIDHexSize is the length of a hexadecimal object id in the repository: that of the object
-// format the repository's own configuration file declares (extensions.objectformat, read by git
-// from that file alone, the last value winning), or SHA-1's when it declares none. A value git does
-// not know keeps git from opening the repository, so the capture has already failed on it.
+// format git reports for it (rev-parse --show-object-format, read at the capture), which is the one
+// the repository's own configuration file declares. git reads that file alone for the format and
+// does not follow an include, so an extensions.objectformat that an included file sets is in the
+// entries at local scope and is not the repository's format; the entries are not consulted. A
+// format git does not know keeps git from opening the repository, so the capture has already
+// failed on it, and a Captured built without a capture is read as SHA-1.
 func (c *Captured) objectIDHexSize() int {
-	size := sha1HexSize
-	for _, e := range c.Entries {
-		if e.Scope != "local" || !e.HasValue || !sameKey(e.Key, "extensions.objectformat") {
-			continue
-		}
-		size = sha1HexSize
-		if e.Value == "sha256" {
-			size = sha256HexSize
-		}
+	if c.objectFormat == "sha256" {
+		return sha256HexSize
 	}
-	return size
+	return sha1HexSize
 }
 
 // remoteConfigReadable reports whether git's reading of the remotes accepts the entry, in a
