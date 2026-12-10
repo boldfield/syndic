@@ -257,7 +257,9 @@ func (r *Runner) read(ctx context.Context, c Command, timeout time.Duration) (Ou
 	}
 	o, err := r.start(ctx, c, timeout, readEnvironment)
 	if err != nil {
-		return Outcome{}, err
+		// The starter's outcome goes with the error: a process whose wait failed may also be one
+		// whose containment is unconfirmed, and the caller is to know it (v14 section 8).
+		return o, err
 	}
 	// A process that could not be confirmed ended is followed by none.
 	if o.ExitCode != 0 && !o.TimedOut && !o.ContainmentUnconfirmed && r.namesMissingObject(ctx, o.Stderr, timeout) {
