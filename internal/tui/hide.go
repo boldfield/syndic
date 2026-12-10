@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/boldfield/syndic/internal/client"
@@ -18,6 +19,7 @@ type hideReplyMsg struct {
 	hide    bool // the request hid; false: it showed
 	opening int  // the opening of the chat that sent it
 	cl      *client.Client
+	mark    int // the conflicts seen for the conversation when the request was sent
 	reply   wire.ConversationHiddenReply
 	err     error
 }
@@ -60,17 +62,20 @@ func (a *App) hideCommand(word string, hide bool, args []string) tea.Cmd {
 		return nil
 	}
 	cl, ctx, conv, opening := a.cl, a.ctx, a.conversationID, a.opening
+	mark := a.hideConflicts[conv]
 	if hide {
-		a.holdStarted(opening)
+		a.holdStarted(opening, conv)
+	} else {
+		a.showStarted(conv)
 	}
 	return func() tea.Msg {
-		return sendHidden(ctx, cl, conv, hide, opening)
+		return sendHidden(ctx, cl, conv, hide, opening, mark)
 	}
 }
 
-func sendHidden(ctx context.Context, cl *client.Client, conv string, hide bool, opening int) tea.Msg {
+func sendHidden(ctx context.Context, cl *client.Client, conv string, hide bool, opening, mark int) tea.Msg {
 	reply, err := cl.SetConversationHidden(ctx, conv, hide)
-	return hideReplyMsg{conv: conv, hide: hide, opening: opening, cl: cl, reply: reply, err: err}
+	return hideReplyMsg{conv: conv, hide: hide, opening: opening, cl: cl, mark: mark, reply: reply, err: err}
 }
 
 // leaveInputs are what the decision to leave the open conversation after a
@@ -147,27 +152,42 @@ func (a *App) discardFinished(turn, changeSet string) {
 	}
 }
 
+// hiddenPending is a /hide or /unhide of a conversation that had no answer.
+type hiddenPending struct {
+	conv string
+	word string // "/hide" or "/unhide"
+}
+
+// hideNotKnown is the notice of a change that may have been sent and had no
+// reply of its own.
+func hideNotKnown(word, who string) string {
+	return word + ": " + who + ": not known whether the conversation was changed; the change may still take effect, and it is not sent again"
+}
+
 func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {
-	if msg.hide {
-		// Every way this reply ends is a decision: it leaves, it stays, or the
-		// outcome is not known. A later read of the state does not renew it.
-		a.holdEnded(msg.opening)
-	}
 	word := "/unhide"
 	if msg.hide {
 		word = "/hide"
+	} else {
+		a.showFinished(msg)
 	}
 	who := "conversation " + msg.conv
 	if msg.err != nil {
+		if msg.hide {
+			// Every way a request ends is a decision: it leaves, it stays, or
+			// the outcome is not known. A later read of the state does not renew it.
+			a.holdEnded(msg.opening, msg.conv)
+		}
+		var cmd tea.Cmd
 		switch client.OutcomeOf(msg.err) {
 		case client.OutcomeReply:
 			a.say(word + ": " + who + ": " + formatRefusal(msg.err) + "; the conversation stays open")
 		case client.OutcomeNeverSent:
 			a.say(word + ": " + who + ": the request was not sent; nothing was changed")
 		default:
-			a.say(word + ": " + who + ": not known whether the conversation was changed; the change may still take effect, and it is not sent again")
+			cmd = a.onHiddenUnknown(word, msg)
 		}
-		return a, nil
+		return a, tea.Batch(cmd, a.resolveHideWaits(msg.conv))
 	}
 	reply := msg.reply
 	sameConnection := msg.cl != nil && msg.cl == a.cl
@@ -182,27 +202,333 @@ func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {
 		default:
 			a.say(word + ": " + who + " is shown")
 		}
-		return a, nil
+		return a, a.resolveHideWaits(msg.conv)
 	}
-	leave := leavesConversation(leaveInputs{
-		hidden:         reply.Hidden,
-		sameOpening:    msg.opening == a.opening && reply.ID == a.conversationID,
+	d := &hideDecision{
+		word:           word,
+		conv:           reply.ID,
+		opening:        msg.opening,
+		cl:             msg.cl,
+		seq:            reply.Seq,
+		mark:           msg.mark,
 		sameConnection: sameConnection,
 		stale:          stale,
-	})
+	}
 	switch {
-	case leave:
-		running := a.runsOn()
-		a.openConversation("", nil)
-		a.say(fmt.Sprintf("/hide: %s is hidden; open it again with /switch %s%s", who, reply.ID, running))
+	case !reply.Hidden:
+		a.holdEnded(msg.opening, msg.conv)
+		a.say(word + ": " + who + " is not hidden")
+		return a, nil
+	case stale:
+		a.holdEnded(msg.opening, msg.conv)
+		a.say(word + ": " + who + ": the state has changed since; the screen stays")
+		return a, nil
+	case !d.canLeave(a):
+		// Only the notice changes: another opening, or another connection.
+		a.holdEnded(msg.opening, msg.conv)
+		a.say(word + ": " + who + " is hidden; open it again with /switch " + reply.ID)
+		return a, nil
+	case a.showsOut[d.conv] > 0:
+		// A change by this TUI that would show the conversation has no outcome:
+		// the decision waits for it, and the prompt stays held.
+		a.hideWaits = append(a.hideWaits, d)
+		return a, nil
+	}
+	return a, a.decideHide(d)
+}
+
+// hideDecision is a /hide that succeeded and has not yet been decided.
+type hideDecision struct {
+	word           string
+	conv           string
+	opening        int
+	cl             *client.Client
+	seq            int64
+	mark           int  // the conflicts seen before the request was sent
+	sameConnection bool // the connection was the one that sent it when the reply was handled
+	stale          bool
+	shows          []showOutcome // the outcomes of changes that would show it, while this waited
+}
+
+// canLeave says whether the opening and the connection now are the ones that
+// sent the request.
+func (d *hideDecision) canLeave(a *App) bool {
+	return leavesConversation(leaveInputs{
+		hidden:         true,
+		sameOpening:    d.opening == a.opening && d.conv == a.conversationID,
+		sameConnection: d.cl != nil && d.cl == a.cl,
+		stale:          false,
+	})
+}
+
+// showOutcome is what became of a change by this TUI that would show a
+// conversation, as the decision of a /hide that waited for it sees it.
+type showOutcome struct {
+	success bool
+	seq     int64
+	unknown bool // it may have been sent and had no reply
+}
+
+// decideHide acts on a /hide that succeeded, with nothing waited for: it
+// leaves unless something seen conflicts with it, and then reads the state first.
+func (a *App) decideHide(d *hideDecision) tea.Cmd {
+	if !d.canLeave(a) {
+		a.holdEnded(d.opening, d.conv)
+		a.say(d.word + ": conversation " + d.conv + " is hidden; open it again with /switch " + d.conv)
+		return nil
+	}
+	if a.hideConflicts[d.conv] > d.mark {
+		return a.reconcileHide(d)
+	}
+	a.leaveHidden(d)
+	return nil
+}
+
+func (a *App) leaveHidden(d *hideDecision) {
+	running := a.runsOn()
+	a.holdEnded(d.opening, d.conv)
+	a.openConversation("", nil)
+	a.say(fmt.Sprintf("%s: conversation %s is hidden; open it again with /switch %s%s", d.word, d.conv, d.conv, running))
+}
+
+// hiddenReadMsg carries the answer of a read of a conversation's state.
+type hiddenReadMsg struct {
+	conv  string
+	word  string // the command a read with no /hide to reconcile stands behind
+	cl    *client.Client
+	d     *hideDecision // the /hide that the read reconciles, or nil
+	mark  int           // the conflicts seen when the read was sent
+	reply wire.ConversationHiddenReply
+	err   error
+}
+
+// readHiddenCmd reads whether the conversation is hidden.
+func readHiddenCmd(ctx context.Context, cl *client.Client, conv, word string, d *hideDecision, mark int) tea.Cmd {
+	return func() tea.Msg {
+		reply, err := cl.ConversationHidden(ctx, conv)
+		return hiddenReadMsg{conv: conv, word: word, cl: cl, d: d, mark: mark, reply: reply, err: err}
+	}
+}
+
+// reconcileHide reads the state before leaving, since something seen
+// conflicts with it. The prompt stays held until the answer is handled.
+func (a *App) reconcileHide(d *hideDecision) tea.Cmd {
+	return readHiddenCmd(a.ctx, a.cl, d.conv, d.word, d, a.hideConflicts[d.conv])
+}
+
+// onHiddenRead handles the answer of a read of a conversation's state.
+func (a *App) onHiddenRead(msg hiddenReadMsg) (tea.Model, tea.Cmd) {
+	d := msg.d
+	word := msg.word
+	if d != nil {
+		word = d.word
+	}
+	if word == "" {
+		word = "/hide"
+	}
+	who := "conversation " + msg.conv
+	left := false
+	if d != nil {
+		// leaving ends the hold itself, before the opening changes
+		defer func() {
+			if !left {
+				a.holdEnded(d.opening, d.conv)
+			}
+		}()
+	}
+	if msg.err != nil {
+		if d != nil {
+			a.say(word + ": " + who + ": could not read whether it is hidden; the screen stays")
+		} else {
+			a.say(word + ": " + who + ": could not read whether it is hidden")
+		}
+		return a, nil
+	}
+	reply := msg.reply
+	who = "conversation " + reply.ID
+	stale := a.noteHiddenSeq(msg.cl, reply)
+	state := "is not hidden"
+	if reply.Hidden {
+		state = "is hidden"
+	}
+	switch {
+	case msg.cl == nil || msg.cl != a.cl:
+		a.say(word + ": " + who + ": read on an earlier connection; " + state + " there")
 	case stale:
 		a.say(word + ": " + who + ": the state has changed since; the screen stays")
-	case reply.Hidden:
+	case d == nil:
+		a.say(word + ": " + who + " " + state + " (read; this does not show whether the change ran)")
+	case !reply.Hidden:
+		a.say(word + ": " + who + " is not hidden; the screen stays")
+	case a.hideConflicts[d.conv] > msg.mark:
+		a.say(word + ": " + who + ": the conversation was seen again while its state was read, so the screen stays")
+	case !d.canLeave(a):
 		a.say(word + ": " + who + " is hidden; open it again with /switch " + reply.ID)
 	default:
-		a.say(word + ": " + who + " is not hidden")
+		left = true
+		a.leaveHidden(d)
 	}
 	return a, nil
+}
+
+// onHiddenUnknown handles a /hide or /unhide that had no reply of its own, as
+// a change of name is: it is never sent again, and the state is read once the
+// TUI is connected, where that connection's hello has the feature.
+func (a *App) onHiddenUnknown(word string, msg hideReplyMsg) tea.Cmd {
+	who := "conversation " + msg.conv
+	if a.cl == nil || a.cl == msg.cl {
+		a.hiddenUnknown = append(a.hiddenUnknown, hiddenPending{conv: msg.conv, word: word})
+		a.say(hideNotKnown(word, who))
+		return nil
+	}
+	if !a.cl.HelloHasFeature(wire.FeatureConversationHidden) {
+		a.say(word + ": " + who + ": not known whether the conversation was changed; could not read the state")
+		return nil
+	}
+	a.say(hideNotKnown(word, who))
+	return readHiddenCmd(a.ctx, a.cl, msg.conv, word, nil, 0)
+}
+
+// afterReconnectHidden is what a new connection owes the changes left with no
+// answer: a read of each conversation's state, or a notice that it cannot be
+// read. The state it finds is not taken as proof that a request ran, and it
+// moves nothing on screen.
+func (a *App) afterReconnectHidden() []tea.Cmd {
+	pending := a.hiddenUnknown
+	a.hiddenUnknown = nil
+	if len(pending) == 0 {
+		return nil
+	}
+	if !a.cl.HelloHasFeature(wire.FeatureConversationHidden) {
+		for i, p := range pending {
+			if !slices.Contains(pending[:i], p) {
+				a.say(p.word + ": conversation " + p.conv + ": could not read the state; it is still not known whether the change was made")
+			}
+		}
+		return nil
+	}
+	var cmds []tea.Cmd
+	for i, p := range pending {
+		if !slices.Contains(pending[:i], p) {
+			cmds = append(cmds, readHiddenCmd(a.ctx, a.cl, p.conv, p.word, nil, 0))
+		}
+	}
+	return cmds
+}
+
+// showStarted counts a change by this TUI that would show the conversation
+// and has no outcome yet. One started while a /hide of it is being decided is
+// itself something seen.
+func (a *App) showStarted(conv string) {
+	if a.showsOut == nil {
+		a.showsOut = map[string]int{}
+	}
+	a.showsOut[conv]++
+	a.noteSeenAgain(conv)
+}
+
+// showFinished gives the change its outcome and hands it to the /hide that
+// waits for it.
+func (a *App) showFinished(msg hideReplyMsg) {
+	if a.showsOut[msg.conv] > 0 {
+		a.showsOut[msg.conv]--
+	}
+	if a.showsOut[msg.conv] == 0 {
+		delete(a.showsOut, msg.conv)
+	}
+	out := showOutcome{}
+	switch {
+	case msg.err == nil:
+		out.success, out.seq = true, msg.reply.Seq
+	case client.OutcomeOf(msg.err) == client.OutcomeNeverSent:
+		return // it changed nothing
+	case client.OutcomeOf(msg.err) != client.OutcomeReply:
+		out.unknown = true
+	}
+	for _, d := range a.hideWaits {
+		if d.conv == msg.conv {
+			d.shows = append(d.shows, out)
+		}
+	}
+}
+
+// resolveHideWaits decides the /hide requests of the conversation that waited
+// for changes to show it, once none is left. A success of a change with a
+// higher seq keeps the chat; one that is not known keeps it too; a refusal, or
+// a success that does not supersede the hide, is followed by the read.
+func (a *App) resolveHideWaits(conv string) tea.Cmd {
+	if a.showsOut[conv] > 0 {
+		return nil
+	}
+	var cmds []tea.Cmd
+	waits := a.hideWaits
+	a.hideWaits = nil
+	for _, d := range waits {
+		if d.conv != conv {
+			a.hideWaits = append(a.hideWaits, d)
+			continue
+		}
+		cmds = append(cmds, a.resolveHideWait(d))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (a *App) resolveHideWait(d *hideDecision) tea.Cmd {
+	who := "conversation " + d.conv
+	var superseded, unknown, reconcile bool
+	for _, o := range d.shows {
+		switch {
+		case o.unknown:
+			unknown = true
+		case o.success && o.seq > d.seq:
+			superseded = true
+		default:
+			reconcile = true
+		}
+	}
+	switch {
+	case !d.canLeave(a):
+		a.holdEnded(d.opening, d.conv)
+		a.say(d.word + ": " + who + " is hidden; open it again with /switch " + d.conv)
+	case superseded:
+		a.holdEnded(d.opening, d.conv)
+		a.say(d.word + ": " + who + ": a later /unhide of this TUI succeeded; the screen stays")
+	case unknown:
+		a.holdEnded(d.opening, d.conv)
+		a.say(d.word + ": " + who + ": a change to show it again has no known outcome, so the screen stays")
+	case reconcile:
+		return a.reconcileHide(d)
+	default:
+		return a.decideHide(d)
+	}
+	return nil
+}
+
+// noteSeenAgain records that something seen conflicts with leaving the
+// conversation, for every /hide of it that has not been decided.
+func (a *App) noteSeenAgain(conv string) {
+	if a.hidesPending[conv] == 0 {
+		return
+	}
+	if a.hideConflicts == nil {
+		a.hideConflicts = map[string]int{}
+	}
+	a.hideConflicts[conv]++
+}
+
+// noteListed records the conversations of a list the TUI has handled: in a
+// default listing each is an item, and in an inclusive one an item with
+// hidden: false is. An item that does not say is not one.
+func (a *App) noteListed(items []wire.ConversationSummary, inclusive bool) {
+	if len(a.hidesPending) == 0 {
+		return
+	}
+	for _, c := range items {
+		if inclusive && (c.Hidden == nil || *c.Hidden) {
+			continue
+		}
+		a.noteSeenAgain(c.ID)
+	}
 }
 
 // outstandingSubmit is a submit this TUI sent that has no outcome yet.
@@ -258,18 +584,29 @@ func (a *App) blockingSubmit(conv string) (blocked, late bool) {
 // been decided, so that nothing is submitted from it.
 func (a *App) holdsPrompt() bool { return a.hideHolds[a.opening] > 0 }
 
-func (a *App) holdStarted(opening int) {
+func (a *App) holdStarted(opening int, conv string) {
 	if a.hideHolds == nil {
 		a.hideHolds = map[int]int{}
 	}
+	if a.hidesPending == nil {
+		a.hidesPending = map[string]int{}
+	}
 	a.hideHolds[opening]++
+	a.hidesPending[conv]++
 }
 
-func (a *App) holdEnded(opening int) {
+func (a *App) holdEnded(opening int, conv string) {
 	if a.hideHolds[opening] > 0 {
 		a.hideHolds[opening]--
 	}
 	if a.hideHolds[opening] == 0 {
 		delete(a.hideHolds, opening)
+	}
+	if a.hidesPending[conv] > 0 {
+		a.hidesPending[conv]--
+	}
+	if a.hidesPending[conv] == 0 {
+		delete(a.hidesPending, conv)
+		delete(a.hideConflicts, conv)
 	}
 }

@@ -91,8 +91,9 @@ type switchMsg struct {
 	gen      int
 	conv     wire.ConversationReply
 	err      error
-	lookup   bool // the error is a failure of the conversation_select lookup
-	tooLarge bool // the lookup request did not fit a frame and was not sent
+	lookup   bool                       // the error is a failure of the conversation_select lookup
+	tooLarge bool                       // the lookup request did not fit a frame and was not sent
+	listed   []wire.ConversationSummary // the items the workspace check walked, from an inclusive listing
 }
 
 const switchUsage = "usage: /switch <id or name>"
@@ -138,8 +139,8 @@ func (a *App) switchTo(text string, lookup bool) tea.Cmd {
 			}
 			text = id
 		}
-		conv, err := resolveConversation(ctx, cl, text, ws)
-		return switchMsg{gen: gen, conv: conv, err: err}
+		conv, listed, err := resolveConversationListed(ctx, cl, text, ws, cl.HelloHasFeature(wire.FeatureConversationHidden))
+		return switchMsg{gen: gen, conv: conv, err: err, listed: listed}
 	}
 }
 
@@ -175,23 +176,21 @@ func lookUpConversation(ctx context.Context, cl *client.Client, selector, worksp
 	return reply.ID, nil
 }
 
-// resolveConversation reads the conversation whose id, or unique prefix of
-// one, is text, as --conversation does: an unknown or ambiguous prefix, or a
-// conversation whose workspace is another directory, is refused. A null
-// workspace matches any directory.
-func resolveConversation(ctx context.Context, cl *client.Client, prefix, workspace string) (wire.ConversationReply, error) {
-	return resolveConversationKind(ctx, cl, prefix, workspace, cl.HelloHasFeature(wire.FeatureConversationHidden))
-}
-
-// resolveConversationKind is resolveConversation with the kind of the
-// listing it walks: a hidden conversation is listed only by the inclusive one.
-func resolveConversationKind(ctx context.Context, cl *client.Client, prefix, workspace string, includeHidden bool) (wire.ConversationReply, error) {
+// resolveConversationListed reads the conversation whose id, or unique prefix
+// of one, is prefix, as --conversation does: an unknown or ambiguous prefix, or
+// a conversation of another workspace, is refused; a null workspace matches any
+// directory. includeHidden is the kind of listing it walks, since a hidden
+// conversation is listed only by the inclusive one. It also returns every item
+// the walk handled, so that the TUI sees them whatever becomes of the answer.
+func resolveConversationListed(ctx context.Context, cl *client.Client, prefix, workspace string, includeHidden bool) (wire.ConversationReply, []wire.ConversationSummary, error) {
 	conv, err := cl.Conversation(ctx, prefix)
 	if err != nil {
-		return conv, err
+		return conv, nil, err
 	}
 	var found *wire.ConversationSummary
+	var listed []wire.ConversationSummary
 	err = eachConversation(ctx, cl, nil, includeHidden, func(c wire.ConversationSummary) bool {
+		listed = append(listed, c)
 		if c.ID == conv.ID {
 			found = &c
 		}
@@ -199,13 +198,13 @@ func resolveConversationKind(ctx context.Context, cl *client.Client, prefix, wor
 	})
 	switch {
 	case err != nil:
-		return conv, err
+		return conv, listed, err
 	case found == nil:
-		return conv, fmt.Errorf("conversation %q is not listed", prefix)
+		return conv, listed, fmt.Errorf("conversation %q is not listed", prefix)
 	case found.Workspace != nil && *found.Workspace != workspace:
-		return conv, fmt.Errorf("conversation %s belongs to %s, not %s", shortID(conv.ID), *found.Workspace, workspace)
+		return conv, listed, fmt.Errorf("conversation %s belongs to %s, not %s", shortID(conv.ID), *found.Workspace, workspace)
 	}
-	return conv, nil
+	return conv, listed, nil
 }
 
 // eachConversation calls visit for every listed conversation, following
@@ -230,6 +229,7 @@ func eachConversation(ctx context.Context, cl *client.Client, workspace *string,
 }
 
 func (a *App) onSwitch(msg switchMsg) (tea.Model, tea.Cmd) {
+	a.noteListed(msg.listed, true) // seen, whether or not the switch goes on
 	if msg.gen != a.gen {
 		return a, nil
 	}
@@ -291,6 +291,7 @@ func cmdConversations(a *App, _ []string) tea.Cmd {
 
 // onConversations fills the list once. A list closed meanwhile stays closed, and a reply to an earlier opening is dropped.
 func (a *App) onConversations(msg conversationsMsg) (tea.Model, tea.Cmd) {
+	a.noteListed(msg.items, false) // seen, whether or not the list is drawn
 	if msg.gen != a.gen || a.conv == nil || a.conv.loaded || msg.epoch != a.conv.epoch {
 		return a, nil
 	}
