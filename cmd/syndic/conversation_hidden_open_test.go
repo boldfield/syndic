@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -12,14 +11,6 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/wire"
 )
-
-// legacyClient is a client built as before v22: it does not know
-// conversation_hidden, so it sends no include_hidden. (v22 section 5.)
-type legacyClient struct{ *client.Client }
-
-func (l legacyClient) HelloHasFeature(name string) bool {
-	return name != wire.FeatureConversationHidden && l.Client.HelloHasFeature(name)
-}
 
 func hideConv(t *testing.T, h *enginetest.Harness, id string) {
 	t.Helper()
@@ -131,40 +122,70 @@ func TestConversationFlagRefusesHiddenConversationOfAnotherWorkspace(t *testing.
 	}
 }
 
-func TestConversationFlagHiddenReadAndWalkFailing(t *testing.T) {
-	f := &hidingFake{fakeAPI: fakeAPI{convs: []wire.ConversationSummary{conv("c1", ws("/w/here"))}}}
-	f.err = errors.New("walk failed")
-	if _, err := selectByPrefix(context.Background(), f, "c1", "/w/here"); err == nil || !strings.Contains(err.Error(), "walk failed") {
-		t.Errorf("walk failing: %v", err)
+// v22 section 6, "Selection, the default and opening", fifth line: with the
+// read failing, and with the walk failing, through the command's own entry.
+func TestConversationFlagHiddenReadFailing(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	sock, log := serveRecorded(t, h, true)
+	hidden := hiddenOnSecondPage(t, h, ws("/w/here"))
+	log.Fail(func(r enginetest.SentRequest) bool { return r.Type == wire.RequestConversation })
+	m := log.Mark()
+	open, code, stderr := chooseWith(t, sock, hidden)
+	if open != nil || code != 1 || !strings.Contains(stderr, "error: conversation") {
+		t.Errorf("%+v, code %d, %q; want exit 1 and the read's error", open, code, stderr)
 	}
-	if len(f.kinds) != 1 || !f.kinds[0] {
-		t.Errorf("walk kinds %v, want [true]", f.kinds)
+	if kinds := listKinds(t, log, m); len(kinds) != 0 {
+		t.Errorf("the walk went on after the read failed: %v", kinds)
 	}
-	g := &hidingFake{fakeAPI: fakeAPI{}}
-	if _, err := selectByPrefix(context.Background(), g, "zz", "/w/here"); !errors.Is(err, errSelection) || len(g.kinds) != 0 {
-		t.Errorf("read failing: %v, %d walks", err, len(g.kinds))
+	if !isHiddenConv(t, h, hidden) {
+		t.Error("the conversation was shown")
 	}
 }
 
-// hidingFake is a fakeAPI of an engine whose hello has conversation_hidden;
-// it records the kind of each listing request.
-type hidingFake struct {
-	fakeAPI
-	kinds []bool
+func TestConversationFlagHiddenWalkFailing(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	sock, log := serveRecorded(t, h, true)
+	hidden := hiddenOnSecondPage(t, h, ws("/w/here"))
+	pages := 0
+	log.Fail(func(r enginetest.SentRequest) bool {
+		if r.Type != wire.RequestConversations {
+			return false
+		}
+		pages++
+		return pages == 2
+	})
+	m := log.Mark()
+	open, code, stderr := chooseWith(t, sock, hidden)
+	if open != nil || code != 1 || stderr == "" {
+		t.Errorf("%+v, code %d, %q; want exit 1 and an error", open, code, stderr)
+	}
+	kinds := listKinds(t, log, m)
+	if len(kinds) != 2 || !kinds[0] || !kinds[1] {
+		t.Errorf("walk kinds %v, want [true true]", kinds)
+	}
+	if !isHiddenConv(t, h, hidden) {
+		t.Error("the conversation was shown")
+	}
 }
 
-func (f *hidingFake) HelloHasFeature(name string) bool { return name == wire.FeatureConversationHidden }
-
-func (f *hidingFake) Conversations(ctx context.Context, w *string, cursor string, limit int, includeHidden bool) (wire.ConversationsReply, error) {
-	f.kinds = append(f.kinds, includeHidden)
-	return f.fakeAPI.Conversations(ctx, w, cursor, limit, includeHidden)
-}
-
-// Without the feature the walk is as before: the default listing.
+// Without the feature the walk is as before: every page is the default listing.
 func TestConversationFlagWithoutHidingWalksTheDefaultListing(t *testing.T) {
-	f := &fakeAPI{convs: []wire.ConversationSummary{conv("c1", ws("/w/here"))}}
-	if _, err := selectByPrefix(context.Background(), f, "c1", "/w/here"); err != nil {
-		t.Fatal(err)
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	sock, log := serveRecorded(t, h, false)
+	id := namedConv(t, h, "/w/here", "")
+	m := log.Mark()
+	open, code, stderr := chooseWith(t, sock, id)
+	if code != 0 || open == nil || open.id != id {
+		t.Fatalf("%+v, code %d, %q", open, code, stderr)
+	}
+	kinds := listKinds(t, log, m)
+	if len(kinds) == 0 {
+		t.Fatal("no listing was walked")
+	}
+	for i, k := range kinds {
+		if k {
+			t.Errorf("page %d sent include_hidden: true without the feature", i+1)
+		}
 	}
 }
 
@@ -198,31 +219,42 @@ func TestSelectLatestWalksTheDefaultListing(t *testing.T) {
 }
 
 // v22 section 6, "Nothing for a model, and compatibility": a client from
-// before the delta, each of the three paths to a hidden conversation by id.
+// before the delta, each of the three paths to a hidden conversation by id. The
+// engine's hello names no conversation_hidden, so the client sends no
+// include_hidden, as one built before the delta does not.
 func TestLegacyClientPathsToAHiddenConversation(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	sock, log := serveRecordedWithholding(t, h, true, []string{wire.FeatureConversationHidden})
+	hidden := namedConv(t, h, "/w/here", "")
+	hideConv(t, h, hidden)
+
+	// syndic --conversation: the read succeeds, the default walk does not find
+	// it: reported as unknown, exit code 2.
+	m := log.Mark()
+	open, code, stderr := chooseWith(t, sock, hidden)
+	if open != nil || code != 2 || !strings.Contains(stderr, "unknown") {
+		t.Errorf("--conversation: %+v, code %d, %q; want exit 2, unknown", open, code, stderr)
+	}
+	kinds := listKinds(t, log, m)
+	if len(kinds) == 0 {
+		t.Error("--conversation walked no listing")
+	}
+	for _, k := range kinds {
+		if k {
+			t.Error("--conversation sent include_hidden: true")
+		}
+	}
+}
+
+// syndic run --conversation of a client from before the delta: it reads by id,
+// walks no list, and its submit shows the conversation again.
+func TestLegacyClientRunToAHiddenConversation(t *testing.T) {
 	h, sock, log := runSelectHarness(t, true)
 	dir := realDir(t)
 	t.Chdir(dir)
 	hidden := namedConv(t, h, dir, "")
 	hideConv(t, h, hidden)
-
-	// syndic --conversation: the read succeeds, the default walk does not find it.
-	cl, err := client.Dial(context.Background(), sock, "syndic-tui", "0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cl.Close() })
 	m := log.Mark()
-	_, err = selectConversation(context.Background(), legacyClient{cl}, startupFlags{conversation: hidden}, dir)
-	if !errors.Is(err, errSelection) || !strings.Contains(err.Error(), "unknown") {
-		t.Errorf("--conversation: %v, want unknown", err)
-	}
-	if k := listKinds(t, log, m); len(k) == 0 || k[0] {
-		t.Errorf("--conversation walk kinds %v, want default", k)
-	}
-
-	// syndic run --conversation: reads by id, walks no list, and its submit shows it again.
-	m = log.Mark()
 	r, got := selectRun(t, sock, log, runOptions{conversation: hidden})
 	if c := submittedTo(t, r); c != hidden {
 		t.Errorf("run went to %s, want %s", c, hidden)

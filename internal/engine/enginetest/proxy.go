@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // SentRequest is one request line a client wrote through a RecordingProxy.
@@ -26,6 +28,19 @@ type RequestLog struct {
 	// before is called with each request after it is recorded and before it
 	// is relayed to the engine.
 	before func(SentRequest)
+	// fail, when it returns true for a request, answers that request with an
+	// internal error from the proxy itself and does not relay it.
+	fail func(SentRequest) bool
+}
+
+// Fail makes the proxy answer each request for which f returns true with an
+// error reply of code internal, without relaying it to the engine, so that a
+// test can have one read or one page of a walk fail. f is called with the
+// request after it is recorded; nil removes it.
+func (l *RequestLog) Fail(f func(SentRequest) bool) {
+	l.mu.Lock()
+	l.fail = f
+	l.mu.Unlock()
 }
 
 // Before sets f to be called with each request, after it is recorded and
@@ -131,6 +146,19 @@ func RecordingProxy(t *testing.T, target string) (string, *RequestLog) {
 						log.mu.Unlock()
 						if before != nil {
 							before(req)
+						}
+						log.mu.Lock()
+						fail := log.fail
+						log.mu.Unlock()
+						if fail != nil && fail(req) {
+							frame, ferr := wire.NewError(req.ID, &wire.Error{Code: wire.ErrorCodeInternal})
+							if ferr != nil {
+								return
+							}
+							if werr := wire.NewWriter(c).Write(frame); werr != nil {
+								return
+							}
+							continue
 						}
 						if _, werr := up.Write(line); werr != nil {
 							return

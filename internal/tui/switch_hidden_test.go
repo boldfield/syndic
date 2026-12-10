@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -121,18 +124,105 @@ func TestSwitchHiddenConversationWithNoWorkspaceOpensAndOfAnotherIsRefused(t *te
 	}
 }
 
-// A client from before v22 sends no include_hidden: its /switch walks the
-// default listing and does not find a hidden conversation (v22 section 5).
-func TestLegacyWalkDoesNotFindAHiddenConversation(t *testing.T) {
+// v22 section 6, "Selection, the default and opening", fifth line: /switch
+// with the read failing.
+func TestSwitchHiddenReadFailing(t *testing.T) {
 	p := startProxied(t, true)
+	hidden := p.hiddenOnSecondPage("/ws/here")
+	p.log.Fail(func(r enginetest.SentRequest) bool { return r.Type == wire.RequestConversation })
+	m := p.log.Mark()
+	p.refused("/switch "+hidden, "not switched", true)
+	if kinds := p.listKinds(m); len(kinds) != 0 {
+		t.Errorf("the walk went on after the read failed: %v", kinds)
+	}
+	if !p.isHidden(hidden) {
+		t.Error("the conversation was shown")
+	}
+}
+
+// ... and with the walk failing on its second page.
+func TestSwitchHiddenWalkFailing(t *testing.T) {
+	p := startProxied(t, true)
+	hidden := p.hiddenOnSecondPage("/ws/here")
+	pages := 0
+	p.log.Fail(func(r enginetest.SentRequest) bool {
+		if r.Type != wire.RequestConversations {
+			return false
+		}
+		pages++
+		return pages == 2
+	})
+	m := p.log.Mark()
+	p.refused("/switch "+hidden, "not switched", true)
+	kinds := p.listKinds(m)
+	if len(kinds) != 2 || !kinds[0] || !kinds[1] {
+		t.Errorf("walk kinds %v, want [true true]", kinds)
+	}
+	if !p.isHidden(hidden) {
+		t.Error("the conversation was shown")
+	}
+}
+
+// Without conversation_hidden the walks of /switch and of a chosen row are as
+// before: the default listing.
+func TestSwitchWithoutHidingWalksTheDefaultListing(t *testing.T) {
+	p := startProxied(t, false)
+	id := p.conv("/ws/here", "")
+	m := p.log.Mark()
+	p.enter("/switch " + id)
+	p.wantOpen(id)
+	kinds := p.listKinds(m)
+	if len(kinds) == 0 {
+		t.Fatal("no listing was walked")
+	}
+	for _, k := range kinds {
+		if k {
+			t.Error("the walk sent include_hidden: true without the feature")
+		}
+	}
+}
+
+// A row chosen in the conversation list is checked by a walk of the inclusive
+// listing where the engine has hiding.
+func TestListRowWalksTheInclusiveListing(t *testing.T) {
+	p := startProxied(t, true)
+	id := p.conv("/ws/here", "row")
+	p.enter("/conversations")
+	p.until("the row", func(v string) bool {
+		return strings.Contains(v, "conversations in /ws/here") && strings.Contains(v, "row")
+	})
+	for p.app.conv.visible()[p.app.conv.sel].ID != id {
+		p.send(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	m := p.log.Mark()
+	p.send(tea.KeyMsg{Type: tea.KeyEnter})
+	p.wantOpen(id)
+	var inclusive int
+	for _, r := range p.log.Since(m) {
+		if r.Type == wire.RequestConversations && strings.Contains(string(r.Line), `"include_hidden":true`) {
+			inclusive++
+		}
+	}
+	kinds := p.listKinds(m)
+	if len(kinds) == 0 || inclusive != len(kinds) {
+		t.Errorf("walk kinds %v, want every page include_hidden: true", kinds)
+	}
+}
+
+// A client from before v22 sends no include_hidden: its /switch, entered by the
+// key path against an engine whose hello names no conversation_hidden, walks
+// the default listing and does not find a hidden conversation (v22 section 5).
+func TestLegacySwitchDoesNotFindAHiddenConversation(t *testing.T) {
+	p := startProxiedWith(t, true, []string{wire.FeatureConversationHidden})
 	hidden := p.conv("/ws/here", "")
 	p.hide(hidden)
 	m := p.log.Mark()
-	_, err := resolveConversationKind(p.app.ctx, p.app.cl, hidden, "/ws/here", false)
-	if err == nil || !strings.Contains(err.Error(), "is not listed") {
-		t.Errorf("legacy walk: %v, want not listed", err)
+	p.refused("/switch "+hidden, "is not listed", true)
+	kinds := p.listKinds(m)
+	if len(kinds) == 0 {
+		t.Fatal("no listing was walked")
 	}
-	for _, k := range p.listKinds(m) {
+	for _, k := range kinds {
 		if k {
 			t.Error("the legacy walk sent include_hidden: true")
 		}
