@@ -28,8 +28,25 @@ func enterHide(t *testing.T, r *convRig, line string) hideReplyMsg {
 	if cmd == nil {
 		t.Fatalf("%q sent no request; it said %q", line, hideNotice(r.app))
 	}
-	msg, ok := cmd().(hideReplyMsg)
-	if !ok {
+	// The key may start other work with the request; take the request's reply.
+	var msg hideReplyMsg
+	found := false
+	var visit func(tea.Cmd)
+	visit = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		switch m := c().(type) {
+		case hideReplyMsg:
+			msg, found = m, true
+		case tea.BatchMsg:
+			for _, sub := range m {
+				visit(sub)
+			}
+		}
+	}
+	visit(cmd)
+	if !found {
 		t.Fatalf("%q did not make a hide request", line)
 	}
 	return msg
@@ -104,20 +121,68 @@ func TestHideLeavesTheConversation(t *testing.T) {
 	}
 }
 
-// A turn and an apply running there run on, and the notice says so.
+// What runs there runs on, and the notice names each cause on its own: a turn
+// running, an apply outstanding; a discard outstanding is not an apply.
 func TestHideNoticeSaysWhatRunsOn(t *testing.T) {
-	r := startConvRig(t, 1)
-	id := openedConversation(t, r, "hello")
 	turn := "turn-open-0001"
-	r.app.state.Scope.add(turn)
-	r.app.state.CurrentTurn = turn
-	r.app.state.TurnState[turn] = engine.StateSubmitted
-	r.app.commandsOut = map[string]int{commandKey(turn, "cs1"): 1}
-	msg := enterHide(t, r, "/hide")
-	r.handle(msg)
-	got := hideNotice(r.app)
-	if r.app.conversationID != "" || !strings.Contains(got, id) || !strings.Contains(got, "turn turn-ope") || !strings.Contains(got, "apply") || !strings.Contains(got, "runs on") {
-		t.Fatalf("the notice %q does not say that the turn and the apply run on", got)
+	for name, c := range map[string]struct {
+		running, apply, discard bool
+		has, hasNot             []string
+	}{
+		"a turn":    {running: true, has: []string{"turn turn-ope", "runs on"}, hasNot: []string{"apply"}},
+		"an apply":  {apply: true, has: []string{"an apply of turn turn-ope", "runs on"}, hasNot: []string{"; turn "}},
+		"a discard": {discard: true, hasNot: []string{"apply", "runs on"}},
+		"nothing":   {hasNot: []string{"apply", "runs on"}},
+	} {
+		r := startConvRig(t, 1)
+		id := openedConversation(t, r, "hello")
+		r.app.state.Scope.add(turn)
+		if c.running {
+			r.app.state.CurrentTurn = turn
+			r.app.state.TurnState[turn] = engine.StateSubmitted
+		}
+		if c.apply || c.discard {
+			r.app.commandStarted(turn, "cs1")
+		}
+		if c.discard {
+			r.app.discardStarted(turn, "cs1")
+		}
+		msg := enterHide(t, r, "/hide")
+		r.handle(msg)
+		got := hideNotice(r.app)
+		if r.app.conversationID != "" || !strings.Contains(got, id) {
+			t.Fatalf("%s: the screen holds %q, the notice is %q", name, r.app.conversationID, got)
+		}
+		for _, s := range c.has {
+			if !strings.Contains(got, s) {
+				t.Errorf("%s: the notice %q lacks %q", name, got, s)
+			}
+		}
+		for _, s := range c.hasNot {
+			if strings.Contains(got, s) {
+				t.Errorf("%s: the notice %q has %q", name, got, s)
+			}
+		}
+	}
+}
+
+// The rendered chat shows the notices of /hide and /unhide, by the path a key
+// press takes; and after /hide the next submit creates a new conversation.
+func TestHideAndUnhideAreShownAndTheNextSubmitCreates(t *testing.T) {
+	r := startConvRig(t, 2)
+	id := openedConversation(t, r, "hello")
+	r.command("/hide", "is hidden", "/switch "+id)
+	if r.app.conversationID != "" {
+		t.Fatal("the screen did not leave the conversation")
+	}
+	if v := r.app.View(); !strings.Contains(v, "hidden") || !strings.Contains(v, "/switch") {
+		t.Fatalf("the view does not show the notice:\n%s", v)
+	}
+	r.typeLine("again")
+	r.until("a new conversation", func(string) bool { return r.app.conversationID != "" && r.app.conversationID != id })
+	r.command("/unhide", "is shown")
+	if v := r.app.View(); !strings.Contains(v, "shown") {
+		t.Fatalf("the view does not show the notice:\n%s", v)
 	}
 }
 
@@ -237,22 +302,32 @@ func TestHideWithNoAnswerIsNotKnown(t *testing.T) {
 	}
 }
 
-// /unhide shows the open conversation and keeps it open; on one that is not
-// hidden it is a success that stores nothing.
+// /unhide on a conversation that is not hidden is a success that stores
+// nothing; on a hidden one opened by id it shows it again and keeps it open.
 func TestUnhideKeepsTheConversationOpen(t *testing.T) {
 	r := startConvRig(t, 1)
 	id := openedConversation(t, r, "hello")
-	r.typeLine("/unhide")
-	r.until("the notice", func(string) bool { return strings.Contains(hideNotice(r.app), "shown") })
+	before, err := dial(t, r.paths).ConversationHidden(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.command("/unhide", "is shown")
 	if r.app.conversationID != id {
 		t.Fatal("/unhide moved the chat")
 	}
-	first := r.app.hiddenSeqs[id]
-	if _, err := r.app.cl.SetConversationHidden(context.Background(), id, true); err != nil {
+	after, err := dial(t, r.paths).ConversationHidden(context.Background(), id)
+	if err != nil {
 		t.Fatal(err)
 	}
-	r.typeLine("/unhide")
-	r.until("the second notice", func(string) bool { return r.app.hiddenSeqs[id] > first })
+	if after.Hidden || after.Seq != before.Seq {
+		t.Fatalf("/unhide on a shown conversation stored something: %+v then %+v", before, after)
+	}
+	// Hidden elsewhere, opened by id, shown again.
+	if _, err := dial(t, r.paths).SetConversationHidden(context.Background(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	r.command("/switch "+id[:8], "switched to conversation "+id[:8])
+	r.command("/unhide", "is shown")
 	if r.app.conversationID != id || storedHiddenNow(t, r, id) {
 		t.Fatal("/unhide left the conversation hidden or moved the chat")
 	}

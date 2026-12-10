@@ -103,7 +103,7 @@ func (a *App) runsOn() string {
 	}
 	for key, n := range a.commandsOut {
 		turn, _, _ := strings.Cut(key, "\x00")
-		if n > 0 && a.state.inScope(turn) {
+		if n > a.discardsOut[key] && a.state.inScope(turn) {
 			parts = append(parts, "an apply of turn "+shortID(turn))
 			break
 		}
@@ -112,6 +112,26 @@ func (a *App) runsOn() string {
 		return ""
 	}
 	return "; " + strings.Join(parts, " and ") + " there runs on"
+}
+
+// discardStarted counts a discard among the commands sent, so that an apply
+// outstanding can be told from it.
+func (a *App) discardStarted(turn, changeSet string) {
+	if a.discardsOut == nil {
+		a.discardsOut = map[string]int{}
+	}
+	a.discardsOut[commandKey(turn, changeSet)]++
+}
+
+// discardFinished uncounts one.
+func (a *App) discardFinished(turn, changeSet string) {
+	k := commandKey(turn, changeSet)
+	if a.discardsOut[k] > 0 {
+		a.discardsOut[k]--
+	}
+	if a.discardsOut[k] == 0 {
+		delete(a.discardsOut, k)
+	}
 }
 
 func (a *App) onHideReply(msg hideReplyMsg) (tea.Model, tea.Cmd) {

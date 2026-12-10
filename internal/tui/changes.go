@@ -1610,6 +1610,9 @@ func (a *App) sendApplyAfter(turn, changeSet string, discard bool, continueAfter
 	// Sending is a moment of the change set: it is unsettled from now until the
 	// command completes and the read that follows lands.
 	a.commandStarted(turn, changeSet)
+	if discard {
+		a.discardStarted(turn, changeSet)
+	}
 	send := func() tea.Msg {
 		done := applyDoneMsg{gen: gen, turn: turn, changeSet: changeSet, discard: discard}
 		if discard {
@@ -1642,6 +1645,9 @@ func (a *App) onApplyDone(msg applyDoneMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	a.commandFinished(msg.turn, msg.changeSet)
+	if msg.discard {
+		a.discardFinished(msg.turn, msg.changeSet)
+	}
 	line := msg.text
 	if msg.err != nil {
 		line = formatRefusal(msg.err)

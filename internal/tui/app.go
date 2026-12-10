@@ -137,6 +137,7 @@ type App struct {
 	baseDone    map[string]int            // the begin order of the check whose result each turn shows
 	recSync     map[string]recordSync     // the record reads of each turn: only the one begun last counts
 	readSeq     int                       // the sequence of the last record read begun
+	discardsOut map[string]int            // of those, the discards: the rest are applies
 	commandsOut map[string]int            // apply and discard sent and not completed, by turn and change set
 	refused     []refusedCommand          // refused commands waiting for their record to settle
 
@@ -1457,7 +1458,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	// What was outstanding on the old connection never completes, and its reads
 	// are fenced off: every record of the scope is read again. A refusal whose
 	// record had not settled is left as the refusal it was shown as.
-	a.commandsOut, a.refused = nil, nil
+	a.commandsOut, a.discardsOut, a.refused = nil, nil, nil
 	// The chat shows every turn of the conversation, so each turn's record is read.
 	firstRead := a.readSeq + 1
 	cmds = append(cmds, a.beginScopeReads()...)
