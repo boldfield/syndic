@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -73,20 +74,37 @@ func TestWorkspacesHTogglesKindAndShowsHiddenCounts(t *testing.T) {
 	}
 }
 
-// A reply of a reading that is not the current one is not drawn.
+// A reply of a reading that is not the current one is not drawn: h starts a new
+// reading, and the reply of the one before it, let through late, is dropped.
 func TestWorkspacesHDropsReplyOfEarlierReading(t *testing.T) {
-	a := workspacesApp(t, wire.WorkspaceItem{Workspace: str("/a"), Conversations: 1})
-	epoch := a.conv.epoch
-	a.cl = nil
-	a.Update(runesKey("h")) // no engine: says so, reads nothing
-	if a.conv.inclusive {
-		t.Fatal("h without an engine changed the kind")
+	p := startProxied(t, true)
+	p.conv("/ws/here", "visible")
+	p.hide(p.conv("/ws/only", "alone"))
+	p.enter("/workspaces")
+	p.workspaceListLoaded()
+	inclusive := p.key("", runesKey("h")) // held
+	p.outcome(p.key("", runesKey("h")))   // back to the default listing
+	p.app.Update(inclusive())             // the held reply of the inclusive reading
+	v := ansi.Strip(p.app.View())
+	if strings.Contains(v, "/ws/only") || strings.Contains(v, "hidden,") || p.app.conv.inclusive {
+		t.Errorf("a reply of an earlier reading was drawn:\n%s", v)
 	}
-	a.conv.loaded = false
-	a.conv.epoch = epoch + 1
-	a.Update(workspacesMsg{gen: a.gen, epoch: epoch, items: []wire.WorkspaceItem{{Workspace: str("/stale"), Conversations: 1}}})
-	if a.conv.loaded || strings.Contains(a.View(), "/stale") {
-		t.Fatal("a reply of an earlier reading was drawn")
+}
+
+// While an h reading fails the list shows the error, and no row of the other kind.
+func TestWorkspacesHShowsErrorOfFailedReading(t *testing.T) {
+	p := startProxied(t, true)
+	p.conv("/ws/here", "visible")
+	p.enter("/workspaces")
+	p.workspaceListLoaded()
+	p.log.Fail(func(r enginetest.SentRequest) bool { return r.Type == wire.RequestWorkspaces })
+	p.outcome(p.key("", runesKey("h")))
+	v := ansi.Strip(p.app.View())
+	if p.app.conv.err == nil || len(p.app.conv.workspaces.items) != 0 || strings.Contains(v, "conversation  /ws/here") {
+		t.Errorf("err %v, items %+v, view:\n%s", p.app.conv.err, p.app.conv.workspaces.items, v)
+	}
+	if want := formatRefusal(p.app.conv.err); !strings.Contains(v, want) {
+		t.Errorf("the error %q is not drawn:\n%s", want, v)
 	}
 }
 
@@ -120,13 +138,31 @@ func TestWorkspacesHintLineAndHelpNameH(t *testing.T) {
 	}
 }
 
-// Over a draft with steps of undo, h leaves the draft and its steps as they are.
+// Over a draft with steps of undo, h and back, n and x leave the draft and its
+// steps as they are, with the engine reading the list each time.
 func TestWorkspacesHLeavesDraftAndUndoSteps(t *testing.T) {
-	a := workspacesApp(t, wire.WorkspaceItem{Workspace: str("/a"), Conversations: 1})
+	p := startProxied(t, true)
+	p.conv("/ws/here", "visible")
+	p.enter("/workspaces")
+	p.workspaceListLoaded()
+	a := p.app
+	a.input.SetValue("first")
+	a.undo.push(a.saveInput())
 	a.input.SetValue("draft")
 	steps := len(a.undo.steps)
-	for _, k := range []string{"h", "n", "x"} {
-		press(a, runesKey(k))
+	if steps == 0 {
+		t.Fatal("no step of undo to keep")
+	}
+	m := p.log.Mark()
+	p.outcome(p.key("", runesKey("h")))
+	p.outcome(p.key("", runesKey("h")))
+	for _, k := range []string{"n", "x"} {
+		if cmd := p.key("", runesKey(k)); cmd != nil {
+			t.Errorf("%q returned a command", k)
+		}
+	}
+	if got := p.workspaceKinds(m); len(got) != 2 || !got[0] || got[1] {
+		t.Errorf("kinds: %v", got)
 	}
 	wantInput(t, a, "draft")
 	if len(a.undo.steps) != steps || a.conv == nil {
