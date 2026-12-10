@@ -105,6 +105,7 @@ var keyHelp = []string{
 	"Enter (conversations)     switch to the selected conversation",
 	"n (conversations)         start a new conversation",
 	"h (conversation list)     default or inclusive listing",
+	"h (workspaces)            default or inclusive listing, with counts of hidden",
 	"x (conversation list)     hide or show the selected conversation",
 	"Tab (conversation list)   keys back from the filter",
 	"Up, Down                  scroll a tab or this panel; select a participant",
