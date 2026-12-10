@@ -713,7 +713,7 @@ func TestFreshDBSchemaVersion4(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to query schema version: %v", err)
 	}
-	if version != 35 {
+	if version != 36 {
 		t.Errorf("expected schema version 35, got %d", version)
 	}
 }
@@ -871,7 +871,7 @@ func TestUpgradePathV2ToV3(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to query schema version: %v", err)
 	}
-	if version != 35 {
+	if version != 36 {
 		t.Errorf("expected schema version 35 after upgrade, got %d", version)
 	}
 
@@ -1208,7 +1208,7 @@ func TestUpgradePathV1ToV2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to query schema version: %v", err)
 	}
-	if version != 35 {
+	if version != 36 {
 		t.Errorf("expected schema version 35 after upgrade, got %d", version)
 	}
 

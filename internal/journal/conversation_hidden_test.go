@@ -440,6 +440,9 @@ func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T)
 		if name == "schema_version" {
 			continue // gains the row for this migration
 		}
+		if name == "turns" {
+			continue // gains retry_of from the later migration 036
+		}
 		if before[name] != after[name] {
 			t.Errorf("table %s changed:\nbefore: %s\nafter:  %s", name, before[name], after[name])
 		}
