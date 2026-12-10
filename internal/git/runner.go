@@ -149,6 +149,10 @@ type Command struct {
 	// trailerConfig passes again, as explicit values, the captured values by which git finds a
 	// message's trailer block (trailerOverrides), for a process that asks git for one.
 	trailerConfig bool
+
+	// hooksDir, when set, is the hooks directory the process is given in place of the runner's
+	// empty one. Only a push with push_hooks sets it (PushRequest.Hooks).
+	hooksDir string
 }
 
 // Option is a named option with a value.
@@ -352,7 +356,22 @@ func (r *Runner) environment() []string { return r.environmentWith(nil, false) }
 // environmentWith is environment with extra variables set over it, and with the captured trailer
 // configuration when trailers is set.
 func (r *Runner) environmentWith(extra map[string]string, trailers bool) []string {
+	return r.environmentFor(extra, trailers, "")
+}
+
+// environmentFor is environmentWith for a process given hooksDir as its hooks directory; "" is the
+// runner's own, empty one.
+func (r *Runner) environmentFor(extra map[string]string, trailers bool, hooksDir string) []string {
 	env := r.baseEnvironment()
+	if hooksDir != "" {
+		overrides := explicitOverrides(r.hooks, nil)
+		for i := range overrides {
+			if overrides[i][0] == "core.hooksPath" {
+				overrides[i][1] = hooksDir
+			}
+		}
+		setOverrides(env, overrides)
+	}
 	r.mu.Lock()
 	if r.operationFile != "" {
 		env["GIT_CONFIG_GLOBAL"] = r.operationFile
@@ -360,6 +379,11 @@ func (r *Runner) environmentWith(extra map[string]string, trailers bool) []strin
 	if c := r.captured; c != nil {
 		// The table's keys with a subsection, for each subsection the capture holds.
 		overrides := explicitOverrides(r.hooks, c)
+		for i := range overrides {
+			if hooksDir != "" && overrides[i][0] == "core.hooksPath" {
+				overrides[i][1] = hooksDir
+			}
+		}
 		if c.attributesPath != "" {
 			// The repository's own core.attributesFile outranks the operation file, and a ~/ in
 			// it would expand against the runner's empty home; the resolved path outranks it.
@@ -496,7 +520,7 @@ func (r *Runner) process(c Command, timeout time.Duration, extra map[string]stri
 	return Process{
 		Path:    r.binary,
 		Args:    append(global, args...),
-		Env:     r.environmentWith(extra, c.trailerConfig),
+		Env:     r.environmentFor(extra, c.trailerConfig, c.hooksDir),
 		Dir:     r.workTree,
 		Stdin:   c.Stdin,
 		Timeout: timeout,
