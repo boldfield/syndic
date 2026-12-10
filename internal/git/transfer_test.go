@@ -472,13 +472,59 @@ func TestBatchSSH(t *testing.T) {
 		"ssh -i /k":                   "ssh -o BatchMode=yes -i /k",
 		"/usr/bin/ssh -F /c":          "/usr/bin/ssh -o BatchMode=yes -F /c",
 		"plink -batch":                "plink -batch",
-		"'/odd path/ssh' -i k":        "'/odd path/ssh' -i k",
 		"  ssh  ":                     "ssh -o BatchMode=yes",
 		"/opt/wrap/my-ssh --flag arg": "/opt/wrap/my-ssh --flag arg",
+		// The program quoted, in either style, with an escape, or joined from pieces.
+		"'/odd path/ssh' -i k":        "'/odd path/ssh' -o BatchMode=yes -i k",
+		"\"/odd path/ssh\" -F c":      "\"/odd path/ssh\" -o BatchMode=yes -F c",
+		"/odd\\ path/ssh -i k":        "/odd\\ path/ssh -o BatchMode=yes -i k",
+		"\"/odd \\\" path/ssh\" -i k": "\"/odd \\\" path/ssh\" -o BatchMode=yes -i k",
+		"'ssh'":                       "'ssh' -o BatchMode=yes",
+		"/usr/bin/'ssh' -i k":         "/usr/bin/'ssh' -o BatchMode=yes -i k",
+		"'/odd path/plink' -batch":    "'/odd path/plink' -batch",
+		// Whitespace other than a space, and an operator, end the program's word.
+		"ssh\t-i\tk":            "ssh -o BatchMode=yes\t-i\tk",
+		"'/odd path/ssh'\t-i k": "'/odd path/ssh' -o BatchMode=yes\t-i k",
+		"\tssh \t -i k\t":       "ssh -o BatchMode=yes \t -i k",
+		"ssh;echo done":         "ssh -o BatchMode=yes;echo done",
+		// Assignments before the program are the shell's, and the program follows them.
+		"SSH_AUTH_SOCK=/s ssh -i k": "SSH_AUTH_SOCK=/s ssh -o BatchMode=yes -i k",
+		"A=1\tB='x y' ssh":          "A=1\tB='x y' ssh -o BatchMode=yes",
+		"'A=1' -i k":                "'A=1' -i k",
+		"1A=1 ssh":                  "1A=1 ssh",
+		// What the engine cannot follow is left as it is; capture refuses it before any transfer.
+		"$SSH -i k":           "$SSH -i k",
+		"\"$HOME/ssh\" -i k":  "\"$HOME/ssh\" -i k",
+		"'/odd path/ssh -i k": "'/odd path/ssh -i k",
+		"/opt/*/ssh":          "/opt/*/ssh",
+		"ssh\\":               "ssh\\",
 	} {
 		if got := batchSSH(line); got != want {
 			t.Errorf("batchSSH(%q) = %q, want %q", line, got, want)
 		}
+	}
+}
+
+func TestFetchRunsAQuotedSSHCommandInBatchMode(t *testing.T) {
+	// The configured ssh is quoted, and its options are separated by tabs: it still runs, and in
+	// batch mode, with the engine's option before the operator's. (A quoted path holding a space
+	// is covered by TestBatchSSH: capture places each piece of such a word as a possible program,
+	// and refuses the line when a piece lands in the work tree, so no transfer sees one here.)
+	marker := filepath.Join(t.TempDir(), "marker")
+	ssh := filepath.Join(t.TempDir(), "bin", "ssh")
+	xferMarkerProgram(t, ssh, marker, "ssh: could not resolve", 255)
+	f := newTransferFixture(t, "[core]\n\tsshCommand = \""+ssh+"\"\t-o\tConnectTimeout=1\n")
+
+	if res := f.fetch(f.planTo("ssh://git@example.invalid/r.git", f.c1)); res.Status != FetchFailed {
+		t.Fatalf("fetch over ssh = %+v", res)
+	}
+	got, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("the quoted SSH command did not run: %v", err)
+	}
+	args := strings.Fields(string(got))
+	if len(args) < 4 || args[0] != "-o" || args[1] != "BatchMode=yes" || args[2] != "-o" || args[3] != "ConnectTimeout=1" {
+		t.Errorf("ssh ran with %q, want batch mode first and the operator's options after", got)
 	}
 }
 

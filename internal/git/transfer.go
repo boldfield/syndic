@@ -66,19 +66,104 @@ func (r *Runner) transferEnvironment() map[string]string {
 	return map[string]string{"GIT_SSH_COMMAND": batchSSH(line), "GCM_INTERACTIVE": "never"}
 }
 
-// batchSSH adds -o BatchMode=yes to an SSH command line whose program is ssh. Any other program is
-// the operator's, left as it is; nothing can prompt through it, because the terminal and the
-// ask-pass programs are off.
+// batchSSH adds -o BatchMode=yes to an SSH command line whose program is ssh, directly after the
+// program: ssh keeps the first value it is given for an option, so the engine's wins over any later
+// one of the operator's. The program is the line's first word as the shell that runs the line reads
+// it: quoted in either style, with escapes, separated by a space or a tab, after any leading
+// variable assignments. A line the engine cannot follow (an expansion, a substitution, an unclosed
+// quote) is left as it is; capture refuses such a line before any transfer, because it cannot place
+// the programs the line names. Any other program is the operator's, left as it is; nothing can
+// prompt through git itself, because the terminal and the ask-pass programs are off.
 func batchSSH(line string) string {
 	line = strings.TrimSpace(line)
-	word, rest, _ := strings.Cut(line, " ")
-	if strings.ContainsAny(word, "\"'\\$`") || filepath.Base(word) != "ssh" {
-		return line
+	at := 0
+	for {
+		word, end, ok := leadingShellWord(line[at:])
+		if !ok || word == "" {
+			return line
+		}
+		end += at
+		if isShellAssignment(line[at:end]) {
+			at = end
+			for at < len(line) && (line[at] == ' ' || line[at] == '\t') {
+				at++
+			}
+			continue
+		}
+		if filepath.Base(word) != "ssh" {
+			return line
+		}
+		return line[:end] + " -o BatchMode=yes" + line[end:]
 	}
-	if rest == "" {
-		return word + " -o BatchMode=yes"
+}
+
+// leadingShellWord reads the first word of a command line as a POSIX shell does: its value with
+// quotes and escapes removed, and the index just past it in the line, where an unquoted space, tab
+// or operator ends it. It reports false for what it cannot follow: a parameter or a command
+// substitution, a pattern, an unclosed quote, or an escape at the end of the line.
+func leadingShellWord(s string) (word string, end int, ok bool) {
+	var b strings.Builder
+	quote := byte(0)
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case quote == '\'':
+			if ch == '\'' {
+				quote = 0
+				continue
+			}
+			b.WriteByte(ch)
+		case quote == '"':
+			switch ch {
+			case '"':
+				quote = 0
+				continue
+			case '$', '`':
+				return "", 0, false
+			case '\\':
+				if i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
+					i++
+					ch = s[i]
+				}
+			}
+			b.WriteByte(ch)
+		case ch == '\'' || ch == '"':
+			quote = ch
+		case ch == '\\':
+			if i+1 >= len(s) {
+				return "", 0, false
+			}
+			i++
+			b.WriteByte(s[i])
+		case ch == ' ' || ch == '\t' || strings.IndexByte(shellOperators, ch) >= 0:
+			return b.String(), i, true
+		case strings.IndexByte("$`*?[", ch) >= 0:
+			return "", 0, false
+		default:
+			b.WriteByte(ch)
+		}
 	}
-	return word + " -o BatchMode=yes " + rest
+	if quote != 0 {
+		return "", 0, false
+	}
+	return b.String(), len(s), true
+}
+
+// isShellAssignment reports whether a word, as written, is a variable assignment the shell applies
+// to the command that follows: a name of letters, digits and underscores, then an unquoted "=".
+func isShellAssignment(raw string) bool {
+	name, _, found := strings.Cut(raw, "=")
+	if !found || name == "" || (name[0] >= '0' && name[0] <= '9') {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		switch c := name[i]; {
+		case c == '_', c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // authFailure matches what git and SSH print when a credential is missing or refused. The
