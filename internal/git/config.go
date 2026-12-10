@@ -69,6 +69,10 @@ type Captured struct {
 	// gitDir, commonDir and topLevel are the repository's directory, its common directory and the
 	// top of its work tree, absolute.
 	gitDir, commonDir, topLevel string
+	// objectFormat is the repository's object format as git reports it ("sha1" or "sha256"): the
+	// one its own configuration file declares, which git reads without following an include. A
+	// Captured built without a capture has "", read as SHA-1.
+	objectFormat string
 }
 
 // Capture reads the effective configuration of the repository once, with the file each value came
@@ -100,15 +104,15 @@ func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured,
 	if err != nil {
 		return nil, err
 	}
-	dirs, err := read(Command{Name: "rev-parse", Flags: []string{"--absolute-git-dir", "--git-common-dir", "--show-toplevel"}})
+	dirs, err := read(Command{Name: "rev-parse", Flags: []string{"--absolute-git-dir", "--git-common-dir", "--show-toplevel", "--show-object-format"}})
 	if err != nil {
 		return nil, err
 	}
 	lines := strings.Split(strings.TrimSpace(string(dirs)), "\n")
-	if len(lines) != 3 {
+	if len(lines) != 4 {
 		return nil, fmt.Errorf("git: unexpected rev-parse output %q", dirs)
 	}
-	gitDir, commonDir, topLevel := lines[0], lines[1], lines[2]
+	gitDir, commonDir, topLevel, objectFormat := lines[0], lines[1], lines[2], lines[3]
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(r.workTree, commonDir)
 	}
@@ -120,7 +124,7 @@ func (r *Runner) Capture(ctx context.Context, timeout time.Duration) (*Captured,
 	}
 	c := &Captured{
 		Entries: entries, hashes: map[string]string{}, operatorHome: r.operatorHome,
-		gitDir: gitDir, commonDir: commonDir, topLevel: topLevel,
+		gitDir: gitDir, commonDir: commonDir, topLevel: topLevel, objectFormat: objectFormat,
 	}
 
 	files := map[string]bool{
