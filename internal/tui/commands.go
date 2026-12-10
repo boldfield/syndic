@@ -104,6 +104,8 @@ var keyHelp = []string{
 	"Up, Down (conversations)  select a conversation of this directory",
 	"Enter (conversations)     switch to the selected conversation",
 	"n (conversations)         start a new conversation",
+	"h (conversation list)     default or inclusive listing",
+	"Tab (conversation list)   keys back from the filter",
 	"Up, Down                  scroll a tab or this panel; select a participant",
 	"PgUp, PgDn                scroll the active tab, or this panel",
 	"Home, End (transcript)    go to the first or the last line",

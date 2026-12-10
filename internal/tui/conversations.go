@@ -260,12 +260,13 @@ func (a *App) onSwitch(msg switchMsg) (tea.Model, tea.Cmd) {
 	return a, tea.Batch(cmds...)
 }
 
-// conversationsMsg carries the list /conversations asked for.
+// conversationsMsg carries one reading of the list /conversations asked for.
 type conversationsMsg struct {
-	gen   int
-	epoch int // which opening of the list asked
-	items []wire.ConversationSummary
-	err   error
+	gen       int
+	epoch     int  // the number of the reading that asked
+	inclusive bool // the kind of listing it read
+	items     []wire.ConversationSummary
+	err       error
 }
 
 // cmdConversations opens the list and reads every directory's conversations;
@@ -276,27 +277,48 @@ func cmdConversations(a *App, _ []string) tea.Cmd {
 		return nil
 	}
 	a.cancelSearch()
+	a.conv = &convChooser{sel: -1}
+	return a.readConversations()
+}
+
+// readConversations starts a new reading of the open list, in the kind it has,
+// from the first page. Every reading has its own number, so a reply of an
+// earlier one is not drawn.
+func (a *App) readConversations() tea.Cmd {
 	a.convEpoch++
-	a.conv = &convChooser{sel: -1, epoch: a.convEpoch}
-	gen, epoch, cl, ctx := a.gen, a.convEpoch, a.cl, a.ctx
+	c := a.conv
+	c.epoch = a.convEpoch
+	c.loaded, c.err, c.items = false, nil, nil
+	gen, epoch, cl, ctx, inclusive := a.gen, a.convEpoch, a.cl, a.ctx, c.inclusive
 	return func() tea.Msg {
 		var items []wire.ConversationSummary
-		err := eachConversation(ctx, cl, nil, false, func(c wire.ConversationSummary) bool {
+		err := eachConversation(ctx, cl, nil, inclusive, func(c wire.ConversationSummary) bool {
 			items = append(items, c)
 			return true
 		})
-		return conversationsMsg{gen: gen, epoch: epoch, items: items, err: err}
+		return conversationsMsg{gen: gen, epoch: epoch, inclusive: inclusive, items: items, err: err}
 	}
 }
 
-// onConversations fills the list once. A list closed meanwhile stays closed, and a reply to an earlier opening is dropped.
+// onConversations fills the list once. A list closed meanwhile stays closed,
+// and a reply of a reading that is not the current one is not drawn; whatever
+// it brought is still seen.
 func (a *App) onConversations(msg conversationsMsg) (tea.Model, tea.Cmd) {
-	a.noteListed(msg.items, false) // seen, whether or not the list is drawn
+	a.noteListed(msg.items, msg.inclusive) // seen, whether or not the list is drawn
 	if msg.gen != a.gen || a.conv == nil || a.conv.loaded || msg.epoch != a.conv.epoch {
 		return a, nil
 	}
-	a.conv.loaded, a.conv.err, a.conv.items = true, msg.err, msg.items
+	c := a.conv
+	selected := c.selID
+	c.selID = ""
+	c.loaded, c.err, c.items = true, msg.err, msg.items
 	a.resetSel()
+	for i, r := range c.visible() {
+		if selected != "" && r.ID == selected && a.selectable(r) {
+			c.sel = i
+			break
+		}
+	}
 	return a, nil
 }
 
