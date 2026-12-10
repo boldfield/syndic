@@ -21,6 +21,9 @@ type WorkspaceRow struct {
 	LastSubmittedDigits int
 	// Running is whether one or more turns are open in any of them.
 	Running bool
+	// HiddenConversations is how many of the conversations are hidden; it is
+	// set only by an inclusive listing, where the counts above are of all.
+	HiddenConversations int
 	// Cursor resumes the listing after this entry.
 	Cursor string
 }
@@ -34,23 +37,40 @@ type WorkspacePage struct {
 
 // Workspace cursors stand for a position in the order and not for an entry:
 // "n" is after the null entry, "w" and the unpadded URL-safe base64 of the
-// text is after that workspace.
+// text is after that workspace. A cursor of an inclusive listing has "h" before
+// either form; one from before v22 is a default cursor.
 const (
-	workspaceCursorNull = "n"
-	workspaceCursorText = "w"
+	workspaceCursorNull      = "n"
+	workspaceCursorText      = "w"
+	workspaceCursorInclusive = "h"
 )
 
-func workspaceCursor(workspace *string) string {
-	if workspace == nil {
-		return workspaceCursorNull
+func workspaceCursor(workspace *string, includeHidden bool) string {
+	cursor := workspaceCursorNull
+	if workspace != nil {
+		cursor = workspaceCursorText + base64.RawURLEncoding.EncodeToString([]byte(*workspace))
 	}
-	return workspaceCursorText + base64.RawURLEncoding.EncodeToString([]byte(*workspace))
+	if includeHidden {
+		return workspaceCursorInclusive + cursor
+	}
+	return cursor
 }
 
 // parseWorkspaceCursor returns the position a cursor stands for: afterNull is
 // true for a position after the null entry, and otherwise after is the text
 // the position follows. An empty cursor is the beginning.
-func parseWorkspaceCursor(cursor string) (start bool, after string, afterNull bool, err error) {
+// A cursor of the other kind than includeHidden is ErrMalformedCursor.
+func parseWorkspaceCursor(cursor string, includeHidden bool) (start bool, after string, afterNull bool, err error) {
+	inclusive := strings.HasPrefix(cursor, workspaceCursorInclusive)
+	if inclusive {
+		cursor = cursor[len(workspaceCursorInclusive):]
+	}
+	if cursor != "" && inclusive != includeHidden {
+		return false, "", false, fmt.Errorf("workspace cursor of the other listing: %w", ErrMalformedCursor)
+	}
+	if inclusive && cursor == "" {
+		return false, "", false, fmt.Errorf("invalid workspace cursor: %w", ErrMalformedCursor)
+	}
 	switch {
 	case cursor == "":
 		return true, "", false, nil
@@ -71,23 +91,28 @@ func parseWorkspaceCursor(cursor string) (start bool, after string, afterNull bo
 // in the order of their text as bytes, the null entry first, from the position
 // cursor stands for. Two conversations are in one workspace when their
 // recorded texts are equal byte for byte.
-func (s *Store) ListWorkspacesPage(cursor string, limit int) (page WorkspacePage, err error) {
+func (s *Store) ListWorkspacesPage(cursor string, limit int, includeHidden bool) (page WorkspacePage, err error) {
 	err = s.Tx(func(tx *Tx) error {
 		var txErr error
-		page, txErr = tx.ListWorkspacesPage(cursor, limit)
+		page, txErr = tx.ListWorkspacesPage(cursor, limit, includeHidden)
 		return txErr
 	})
 	return page, err
 }
 
 // ListWorkspacesPage implements Store.ListWorkspacesPage.
-func (tx *Tx) ListWorkspacesPage(cursor string, limit int) (WorkspacePage, error) {
+//
+// A default listing (includeHidden false) counts only conversations that are
+// not hidden and lists only workspaces that have one; an inclusive listing
+// counts every conversation and says how many are hidden.
+func (tx *Tx) ListWorkspacesPage(cursor string, limit int, includeHidden bool) (WorkspacePage, error) {
 	limit = min(max(limit, 1), 200)
-	start, after, afterNull, err := parseWorkspaceCursor(cursor)
+	start, after, afterNull, err := parseWorkspaceCursor(cursor, includeHidden)
 	if err != nil {
 		return WorkspacePage{}, err
 	}
 
+	const hiddenNow = `COALESCE((SELECT ch.hidden FROM conversation_hidden ch WHERE ch.conversation_id = c.id ORDER BY ch.seq DESC LIMIT 1), 0)`
 	// The BINARY collation compares text as bytes, and NULL sorts first.
 	where := "1=1"
 	var args []any
@@ -98,8 +123,11 @@ func (tx *Tx) ListWorkspacesPage(cursor string, limit int) (WorkspacePage, error
 		where = "c.workspace > CAST(? AS TEXT)"
 		args = append(args, after)
 	}
+	if !includeHidden {
+		where += " AND " + hiddenNow + " = 0"
+	}
 	args = append(args, limit+1) // one lookahead entry tells whether more remain
-	rows, err := tx.tx.Query(`SELECT c.workspace, COUNT(*) FROM conversations c WHERE `+where+
+	rows, err := tx.tx.Query(`SELECT c.workspace, COUNT(*), SUM(`+hiddenNow+`) FROM conversations c WHERE `+where+
 		` GROUP BY c.workspace ORDER BY c.workspace COLLATE BINARY LIMIT ?`, args...)
 	if err != nil {
 		return WorkspacePage{}, fmt.Errorf("query workspaces: %w", err)
@@ -109,14 +137,17 @@ func (tx *Tx) ListWorkspacesPage(cursor string, limit int) (WorkspacePage, error
 	for rows.Next() {
 		var ws sql.NullString
 		var row WorkspaceRow
-		if err := rows.Scan(&ws, &row.Conversations); err != nil {
+		if err := rows.Scan(&ws, &row.Conversations, &row.HiddenConversations); err != nil {
 			return WorkspacePage{}, fmt.Errorf("scan workspace: %w", err)
 		}
 		if ws.Valid {
 			text := ws.String
 			row.Workspace = &text
 		}
-		row.Cursor = workspaceCursor(row.Workspace)
+		if !includeHidden {
+			row.HiddenConversations = 0
+		}
+		row.Cursor = workspaceCursor(row.Workspace, includeHidden)
 		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -159,6 +190,9 @@ func (tx *Tx) ListWorkspacesPage(cursor string, limit int) (WorkspacePage, error
 		turnArgs = append(turnArgs, *last)
 	} else {
 		turnWhere += " AND c.workspace IS NULL"
+	}
+	if !includeHidden {
+		turnWhere += " AND " + hiddenNow + " = 0"
 	}
 	trows, err := tx.tx.Query(`SELECT c.workspace, t.submitted_at, t.terminal_state IS NULL
 		FROM turns t JOIN conversations c ON c.id = t.conversation_id WHERE `+turnWhere, turnArgs...)

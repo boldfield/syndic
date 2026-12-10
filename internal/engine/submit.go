@@ -359,6 +359,18 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		}
 	}
 
+	// The thinkers of a deliberate preset are refused as the author is,
+	// with participant_unavailable.
+	unavailableCode := wire.ErrorCodeAuthorUnavailable
+	if eff.Preset.Mode == config.ModeDeliberate {
+		unavailableCode = wire.ErrorCodeParticipantUnavail
+	}
+	for _, id := range thinkers {
+		if refused := e.participantUnavailable(unavailableCode, id, e.clock.Now().UTC().Add(eff.Deadlines.Turn.Duration)); refused != nil {
+			return wire.SubmitReply{}, refused
+		}
+	}
+
 	// Check tool capability requirement: tool-granted roles must have tool_calls: yes
 	if len(eff.Preset.Tools) > 0 {
 		if mp := e.built.Participants[author]; mp.ToolCalls != transport.TriYes {
@@ -429,6 +441,20 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			return refusal(wire.ErrorCodeWorkspaceMismatch)
 		case err != nil:
 			return err
+		}
+		if req.ConversationID != nil {
+			// v22 section 2, "A submit shows it again": read here, beside
+			// the adoption, so the later commit of a hiding and this
+			// admission decides. A refusal below rolls the row back.
+			hidden, err := tx.ConversationHidden(convID)
+			if err != nil {
+				return err
+			}
+			if hidden.Hidden {
+				if _, err := tx.ChangeConversationHidden(convID, false, nil); err != nil {
+					return err
+				}
+			}
 		}
 		if req.ConversationID == nil {
 			if err := emit("", wire.EventKindConversationCreated, wire.EvConversationCreated{ConversationID: convID}); err != nil {
@@ -599,4 +625,28 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		reply.QuickProfile = strPtr(eff.QuickProfile)
 	}
 	return reply, nil
+}
+
+// participantUnavailable is the refusal, with code, of a submit whose author,
+// proposer, critic or integrator cannot be sent to: suspended, or cooling until the turn's deadline or past it (v10
+// section 6). It is nil when the turn may be accepted; a cooldown that ends
+// first leaves the turn queued behind it. e.mu is held.
+func (e *Engine) participantUnavailable(code, author string, deadline time.Time) *wire.Error {
+	refuse := func(cause string) *wire.Error {
+		w := refusal(code)
+		w.Participant = strPtr(author)
+		w.Cause = strPtr(cause)
+		return w
+	}
+	if cause, suspended := e.suspendedCause(author); suspended {
+		return refuse(cause)
+	}
+	if c, cooling := e.scopeCooling(author); cooling && (c.Unbounded || !c.NotBefore.Before(deadline)) {
+		w := refuse("rate_limited")
+		if !c.Unbounded {
+			w.Until = strPtr(c.NotBefore.UTC().Format(cooldownTime))
+		}
+		return w
+	}
+	return nil
 }

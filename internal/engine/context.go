@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/boldfield/syndic/internal/history"
 	"github.com/boldfield/syndic/internal/journal"
@@ -14,15 +15,30 @@ import (
 
 // historyLabel is the label an earlier turn's answer carries. A turn that
 // ended without an answer has none to label; its state is in the document, and
-// the label records only whether its preset reviewed.
-func historyLabel(t journal.HistoryTurn) string {
+// the label records only whether its preset reviewed. An answer approved by
+// fewer than all required reviewers says by how many (v10 delta section 5).
+// required is the preset's number of required reviewers, read only for such a
+// turn.
+func historyLabel(t journal.HistoryTurn, required func() (int, error)) (string, error) {
 	switch {
 	case t.State == StateOverridden:
-		return "human override"
+		return "human override", nil
 	case t.State == StateSoloComplete || t.Mode == modeSolo:
-		return "unreviewed (solo)"
+		return "unreviewed (solo)", nil
 	}
-	return "reviewed"
+	list, reduced := strings.CutPrefix(t.Reason, reasonApprovedReduced)
+	if !reduced || t.State != StateApproved {
+		return "reviewed", nil
+	}
+	m, err := required()
+	if err != nil {
+		return "", fmt.Errorf("engine: history turn %s preset: %w", t.ID, err)
+	}
+	n := m - len(strings.Split(list, ","))
+	if n < 1 || n >= m {
+		return "", fmt.Errorf("engine: history turn %s: reason %q does not fit %d required reviewers", t.ID, t.Reason, m)
+	}
+	return history.ReducedLabel(n, m), nil
 }
 
 // renderHistory builds the canonical history document of a conversation from
@@ -36,15 +52,35 @@ func renderHistory(tx *journal.Tx, conversationID string, contextFromTurn *strin
 	if err != nil {
 		return nil, nil, err
 	}
-	doc := history.NewV2()
+	doc := history.NewV3()
+	manifests := map[string][]byte{}
 	tainted := make(map[string]bool, len(turns))
 	for _, t := range turns {
+		label, err := historyLabel(t, func() (int, error) {
+			manifest, ok := manifests[t.RunID]
+			if !ok {
+				run, err := tx.GetRun(t.RunID)
+				if err != nil {
+					return 0, err
+				}
+				manifest = run.Manifest
+				manifests[t.RunID] = manifest
+			}
+			eff, err := effectiveFromManifest(manifest, t.Preset, t.QuickProfile)
+			if err != nil {
+				return 0, err
+			}
+			return len(eff.Preset.EffectiveRequiredReviewers()), nil
+		})
+		if err != nil {
+			return nil, nil, err
+		}
 		ht := history.Turn{
 			ID:     t.ID,
 			State:  t.State,
 			Input:  []byte(t.Input),
 			Answer: []byte(t.Answer),
-			Label:  historyLabel(t),
+			Label:  label,
 		}
 		if err := addChanges(tx, &ht); err != nil {
 			return nil, nil, err

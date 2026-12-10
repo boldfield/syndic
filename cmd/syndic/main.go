@@ -51,6 +51,13 @@ func main() {
 		}
 		exitCode := cmdConversations(convCmd, args)
 		os.Exit(exitCode)
+	case "workspaces":
+		wsCmd := flag.NewFlagSet("workspaces", flag.ContinueOnError)
+		wsCmd.Usage = func() {
+			fmt.Fprintf(os.Stderr, "usage: syndic workspaces\n")
+			wsCmd.PrintDefaults()
+		}
+		os.Exit(cmdWorkspaces(wsCmd, args))
 	case "run":
 		runCmd := flag.NewFlagSet("run", flag.ContinueOnError)
 		runCmd.Usage = func() {
@@ -74,7 +81,7 @@ func routeArgs(args []string) (subcommand string, rest []string, ok bool) {
 		return "tui", nil, true
 	}
 	switch first := args[0]; {
-	case first == "tui" || first == "probe" || first == "conversations" || first == "run" || first == "mcp":
+	case first == "tui" || first == "probe" || first == "conversations" || first == "workspaces" || first == "run" || first == "mcp":
 		return first, args[1:], true
 	case strings.HasPrefix(first, "-"):
 		return "tui", args, true

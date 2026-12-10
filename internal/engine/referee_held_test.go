@@ -543,8 +543,8 @@ func TestNoRefereeRequestToASuspendedMember(t *testing.T) {
 			turnID := hh.submit(t, k, "s1")
 			hh.settle(t, turnID)
 			ds := hh.decisions(t, k, turnID)
-			if len(ds) != 1 || ds[0].verdict != journal.RefereeDeny {
-				t.Fatalf("%s row %q: decisions %+v, want one deny", k.name, row, ds)
+			if len(ds) != 1 || ds[0].verdict != journal.RefereeDeny || ds[0].reason != "referee_unavailable" {
+				t.Fatalf("%s row %q: decisions %+v, want one deny with reason referee_unavailable", k.name, row, ds)
 			}
 			if n := len(refereeAttempts(t, hh.Harness, turnID)); n != 0 {
 				t.Fatalf("%s row %q: %d referee requests sent to a suspended member", k.name, row, n)

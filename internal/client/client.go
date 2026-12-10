@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -243,6 +244,34 @@ func (c *Client) Release(ctx context.Context, req wire.ReleaseRequest) (wire.Rel
 	return reply, nil
 }
 
+// Resume asks the engine to resume suspended rows, and to clear cooldowns when
+// req says so.
+func (c *Client) Resume(ctx context.Context, req wire.ResumeRequest) (wire.ResumeReply, error) {
+	var reply wire.ResumeReply
+	body, err := c.doRequest(ctx, wire.RequestResume, req)
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal resume reply: %w", err)
+	}
+	return reply, nil
+}
+
+// Suspend asks the engine to suspend a participant's, a member's or an
+// endpoint's rows.
+func (c *Client) Suspend(ctx context.Context, req wire.SuspendRequest) (wire.SuspendReply, error) {
+	var reply wire.SuspendReply
+	body, err := c.doRequest(ctx, wire.RequestSuspend, req)
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal suspend reply: %w", err)
+	}
+	return reply, nil
+}
+
 func (c *Client) Turn(ctx context.Context, turnID string) (wire.TurnReply, error) {
 	var reply wire.TurnReply
 	body, err := c.doRequest(ctx, wire.RequestTurn, wire.TurnRequest{TurnID: turnID})
@@ -394,7 +423,10 @@ func (c *Client) Content(ctx context.Context, ref string) ([]byte, error) {
 	return result, nil
 }
 
-func (c *Client) Conversations(ctx context.Context, workspace *string, cursor string, limit int) (wire.ConversationsReply, error) {
+// Conversations asks for a page of conversations. includeHidden is the kind of
+// listing, and a walk sends the same kind on every page: a cursor belongs to
+// the kind it was given in.
+func (c *Client) Conversations(ctx context.Context, workspace *string, cursor string, limit int, includeHidden bool) (wire.ConversationsReply, error) {
 	var reply wire.ConversationsReply
 	var cursorPtr *string
 	if cursor != "" {
@@ -404,6 +436,8 @@ func (c *Client) Conversations(ctx context.Context, workspace *string, cursor st
 		Workspace: workspace,
 		Cursor:    cursorPtr,
 		Limit:     &limit,
+
+		IncludeHidden: includeHidden,
 	})
 	if err != nil {
 		return reply, err
@@ -414,14 +448,15 @@ func (c *Client) Conversations(ctx context.Context, workspace *string, cursor st
 	return reply, nil
 }
 
-// Workspaces asks for a page of the workspaces that have a conversation.
-func (c *Client) Workspaces(ctx context.Context, cursor string, limit int) (wire.WorkspacesReply, error) {
+// Workspaces asks for a page of the workspaces that have a conversation;
+// includeHidden asks for the inclusive listing, whose cursors are its own.
+func (c *Client) Workspaces(ctx context.Context, cursor string, limit int, includeHidden bool) (wire.WorkspacesReply, error) {
 	var reply wire.WorkspacesReply
 	var cursorPtr *string
 	if cursor != "" {
 		cursorPtr = &cursor
 	}
-	body, err := c.doRequest(ctx, wire.RequestWorkspaces, wire.WorkspacesRequest{Cursor: cursorPtr, Limit: &limit})
+	body, err := c.doRequest(ctx, wire.RequestWorkspaces, wire.WorkspacesRequest{Cursor: cursorPtr, Limit: &limit, IncludeHidden: includeHidden})
 	if err != nil {
 		return reply, err
 	}
@@ -465,6 +500,51 @@ func (c *Client) conversationName(ctx context.Context, req wire.ConversationName
 	}
 	if err := json.Unmarshal(body, &reply); err != nil {
 		return reply, fmt.Errorf("unmarshal conversation_name reply: %w", err)
+	}
+	return reply, nil
+}
+
+// ConversationHidden reads whether the conversation whose whole id is id is
+// hidden.
+func (c *Client) ConversationHidden(ctx context.Context, id string) (wire.ConversationHiddenReply, error) {
+	return c.conversationHidden(ctx, wire.ConversationHiddenRequest{ID: id})
+}
+
+// SetConversationHidden hides or shows the conversation whose whole id is id.
+// A set that gets no reply of its own has an unknown outcome and is never
+// sent again by the client; the caller reads the state to learn it.
+func (c *Client) SetConversationHidden(ctx context.Context, id string, hidden bool) (wire.ConversationHiddenReply, error) {
+	return c.conversationHidden(ctx, wire.ConversationHiddenRequest{ID: id, Hidden: &hidden})
+}
+
+func (c *Client) conversationHidden(ctx context.Context, req wire.ConversationHiddenRequest) (wire.ConversationHiddenReply, error) {
+	var reply wire.ConversationHiddenReply
+	body, err := c.doRequest(ctx, wire.RequestConversationHidden, req)
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal conversation_hidden reply: %w", err)
+	}
+	return reply, nil
+}
+
+// SetWorkspaceHidden hides or shows every conversation whose recorded workspace
+// is now workspace, or that has none when workspace is nil. The text is sent
+// unchanged: one that is not valid UTF-8 is refused before anything is sent. A
+// set that gets no reply of its own has an unknown outcome and is never sent
+// again by the client.
+func (c *Client) SetWorkspaceHidden(ctx context.Context, workspace *string, hidden bool) (wire.WorkspaceHiddenReply, error) {
+	var reply wire.WorkspaceHiddenReply
+	if workspace != nil && !utf8.ValidString(*workspace) {
+		return reply, &givenUpError{cause: errors.New("workspace is not valid UTF-8")}
+	}
+	body, err := c.doRequest(ctx, wire.RequestWorkspaceHidden, wire.WorkspaceHiddenRequest{Workspace: workspace, Hidden: hidden})
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal workspace_hidden reply: %w", err)
 	}
 	return reply, nil
 }

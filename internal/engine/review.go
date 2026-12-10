@@ -318,10 +318,15 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 func (e *Engine) runReviewers(t *openTurn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.excuseBeforeDispatch(t); err != nil {
+	itemReason, err := e.excuseBeforeDispatch(t)
+	if err != nil {
 		failureReason := reasonReviewerFailed + "excusal:error"
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 		e.finishLocked(t, StateIncomplete, failureReason)
+		return
+	}
+	if itemReason != "" {
+		e.finishLocked(t, StateIncomplete, itemReason)
 		return
 	}
 	if reason, broken := t.floorBroken(); broken {
@@ -356,6 +361,15 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 			e.finishBudget(t, r)
 			e.releaseLocked(id)
 			return
+		}
+		// A dispatch removed from the queue because the reviewer became
+		// suspended, before any request of its review was sent.
+		if errors.Is(err, errMemberSuspended) && t.excusalAllowed() {
+			if cause, ok := e.suspendedCause(id); ok {
+				e.excuseReviewer(t, id, "suspended:"+cause, nil, true)
+				e.releaseLocked(id)
+				return
+			}
 		}
 		failureReason := reasonReviewerFailed + id + ":" + failStatus(err)
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
@@ -406,6 +420,11 @@ func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string
 		return err
 	})
 	if err != nil {
+		// A repair that cannot be sent for a cooldown that outlasts the
+		// turn fails the reviewer, never excuses it.
+		if errors.Is(err, errScopeCooling) && e.coolingPastDeadline(t, orig.participant) {
+			err = errRateLimited
+		}
 		if e.requeueCooling(t, orig.participant, err, func() { e.startRepair(t, orig, original) }) {
 			return
 		}
@@ -648,6 +667,16 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 			t.reviewerCalls = map[string]int{}
 		}
 		t.reviewerCalls[id] += out.used
+		if t.excusalAllowed() {
+			// It became suspended while the tools ran, or is cooling past
+			// the deadline: its continuation cannot be sent and none is
+			// created.
+			if cause, ok := e.continuationBlock(t, id); ok {
+				e.excuseReviewer(t, id, cause, &d.attemptID, false)
+				e.releaseLocked(id)
+				return
+			}
+		}
 		e.releaseLocked(id)
 		step := &reviewerStep{prior: d.req, res: res, out: out, delimiter: d.delimiter}
 		if err := e.schedule(t, id, func() { e.startReviewerStep(t, id, step) }); err != nil {
@@ -668,6 +697,14 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 	d, err := e.dispatchReviewer(t, id, step, false)
 	if err != nil {
+		if (errors.Is(err, errMemberSuspended) || errors.Is(err, errScopeCooling)) && t.excusalAllowed() {
+			if cause, ok := e.continuationBlock(t, id); ok {
+				prior := step.prior.Envelope.AttemptID
+				e.excuseReviewer(t, id, cause, &prior, false)
+				e.releaseLocked(id)
+				return
+			}
+		}
 		if e.requeueCooling(t, id, err, func() { e.startReviewerStep(t, id, step) }) {
 			return
 		}
@@ -862,6 +899,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 	var quarantined, approvedNow, exceeded, revise bool
 	var endState, endReason, kind string
 	var repair bool
+	var excusedCause string
 	var evidenceResults map[string]string
 	var acceptedEvidence string
 	var term *terminal
@@ -872,6 +910,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		quarantined, approvedNow, revise, endState, endReason, kind = false, false, false, "", "", ""
 		repair, step, exceeded, term, held = false, false, false, nil, nil
+		excusedCause = ""
 		evidenceResults, acceptedEvidence = nil, ""
 		accepted, err := e.acceptResult(tx, t, d.attemptID, d.req.Envelope.Epoch, outputOf(res))
 		if err != nil {
@@ -923,6 +962,38 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 			return err
 		}
 		if gate != nil {
+			// An attempt that finally fails in an excusable class excuses its
+			// reviewer, unless it is a repair: the review had returned its
+			// result by then.
+			if cause, ok := failureExcusal(fail); ok && t.excusalAllowed() {
+				attempt, err := tx.GetAttempt(d.attemptID)
+				if err != nil {
+					return err
+				}
+				item, open, err := openItemReason(tx, t, d.participant)
+				if err != nil {
+					return err
+				}
+				if attempt.RepairOf == nil && open {
+					// An open item is never excused: the turn ends with it.
+					endState, endReason = StateIncomplete, item
+					term, err = e.endIn(tx, emit, t, endState, endReason)
+					return err
+				}
+				if attempt.RepairOf == nil && t.excusalAllowed() {
+					excusedCause = cause
+					if err := e.excuseIn(tx, emit, t, d.participant, cause, &d.attemptID); err != nil {
+						return err
+					}
+					if endState, endReason, revise, err = e.afterExcusal(tx, t, d.participant); err != nil {
+						return err
+					}
+					if endState != "" {
+						term, err = e.endIn(tx, emit, t, endState, endReason)
+					}
+					return err
+				}
+			}
 			endState, endReason = StateIncomplete, reasonReviewerFailed+d.participant+":"+authorFailedStatus(res, gate)
 			term, err = e.endIn(tx, emit, t, endState, endReason)
 			return err
@@ -997,7 +1068,11 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 			default:
 				kind = resultApprove
 				approvedNow = true
-				if e.allApproved(t, d.participant) {
+				approvable, err := e.approvable(tx, t, d.participant)
+				if err != nil {
+					return err
+				}
+				if approvable {
 					endState, endReason = StateApproved, t.approvedReason()
 				}
 			}
@@ -1063,6 +1138,9 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		// Only a verdict's text is delivered at the terminal; a lookup
 		// step's text stays in the journal.
 		return nil, true
+	}
+	if excusedCause != "" {
+		t.applyExcusal(d.participant, excusedCause)
 	}
 	if t.outputs == nil {
 		t.outputs = map[string]string{}

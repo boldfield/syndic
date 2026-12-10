@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	ProtocolVersion     = 1
+	ProtocolVersion     = 2
 	MaxFrameBytes       = 1 << 20 // 1 MiB
 	MaxContentPageBytes = 262144  // 256 KiB
 	// MaxConversationListSize is the maximum number of conversation summaries that may be
@@ -31,6 +31,10 @@ func ConversationListLimit(limit *int) int {
 	}
 	return *limit
 }
+
+// ErrVersion is returned, with the frame, when a frame's envelope version is
+// not ProtocolVersion.
+var ErrVersion = errors.New("unsupported protocol version")
 
 var ErrFrameTooLarge = errors.New("frame exceeds 1 MiB")
 
@@ -134,7 +138,9 @@ func (r *Reader) Read() (Frame, error) {
 	}
 
 	if f.V != ProtocolVersion {
-		return Frame{}, errors.New("unsupported protocol version")
+		// The frame is returned with the error so a handshake can answer
+		// a client of another version in kind.
+		return f, ErrVersion
 	}
 
 	return f, nil
@@ -158,6 +164,10 @@ type Error struct {
 	LastSeq      *int64          `json:"last_seq,omitempty"`
 	Ceiling      *int            `json:"ceiling,omitempty"`
 	Route        *string         `json:"route,omitempty"`
+	// Cause and Until say why an author_unavailable refusal was made and,
+	// for a cooldown, when it ends (v10 section 6).
+	Cause *string `json:"cause,omitempty"`
+	Until *string `json:"until,omitempty"`
 	// Paths names the change-set paths a base_changed refusal found not at
 	// their base.
 	Paths []string `json:"paths,omitempty"`
@@ -329,6 +339,48 @@ type Participant struct {
 	// the canary and shape checks are skipped for its calls (v9 delta,
 	// section 8).
 	MCPFileEgress []string `json:"mcp_file_egress,omitempty"`
+	// Health is the row that is not healthy, the endpoint's when both are
+	// (v10 delta, section 9); absent when neither is.
+	Health *ParticipantHealth `json:"health,omitempty"`
+	// Cooling is the cooldown the participant is under; absent when none.
+	Cooling *ParticipantCooling `json:"cooling,omitempty"`
+}
+
+// ParticipantHealth is the health row a participant shows. Row is "member" or
+// "endpoint".
+type ParticipantHealth struct {
+	Row        string      `json:"row"`
+	Cause      string      `json:"cause"`
+	Since      string      `json:"since"`
+	NextCheck  *string     `json:"next_check,omitempty"`
+	Streak     int         `json:"streak"`
+	LastResult *LastResult `json:"last_result,omitempty"`
+}
+
+// LastResult is what a result sent under a stale generation left on a row.
+type LastResult struct {
+	Class           string `json:"class"`
+	TransportStatus string `json:"transport_status"`
+	At              string `json:"at"`
+}
+
+// ParticipantCooling is the cooldown a participant is under: Until is absent
+// when it is unbounded.
+type ParticipantCooling struct {
+	Until     *string `json:"until,omitempty"`
+	Unbounded bool    `json:"unbounded,omitempty"`
+	Cause     string  `json:"cause"`
+}
+
+// StatusHealth is one member_health row in the status reply.
+type StatusHealth struct {
+	Endpoint   string  `json:"endpoint"`
+	Model      string  `json:"model"`
+	State      string  `json:"state"`
+	Cause      string  `json:"cause,omitempty"`
+	Streak     int     `json:"streak"`
+	NextCheck  *string `json:"next_check,omitempty"`
+	Generation int64   `json:"generation"`
 }
 
 // MCPOff is one MCP tool that is not offered, with the reason.
@@ -413,6 +465,10 @@ type StatusReply struct {
 	// MCPServers lists every configured MCP server, sorted by name (v9
 	// delta, sections 8 and 10).
 	MCPServers []MCPServerStatus `json:"mcp_servers,omitempty"`
+	// Cooldowns are the unexpired cooldown records; Health every health row
+	// (v10 delta, section 9).
+	Cooldowns []CooldownRecord `json:"cooldowns,omitempty"`
+	Health    []StatusHealth   `json:"health,omitempty"`
 }
 
 // MCPServerStatus is the participants reply's account of one MCP server:
@@ -987,6 +1043,9 @@ type ConversationsRequest struct {
 	Workspace *string `json:"workspace,omitempty"`
 	Cursor    *string `json:"cursor,omitempty"`
 	Limit     *int    `json:"limit,omitempty"`
+	// IncludeHidden asks for the inclusive listing (v22 section 3). The engine
+	// reads the member from the request's own bytes, not through this field.
+	IncludeHidden bool `json:"include_hidden,omitempty"`
 }
 
 type ConversationSummary struct {
@@ -1000,6 +1059,10 @@ type ConversationSummary struct {
 	// Name is what the list says of the conversation's name: not at all (the
 	// member is missing), none (null), or the text.
 	Name ListedName `json:"name,omitzero"`
+	// Hidden is on every item of an inclusive listing but one that, alone on
+	// its page, did not fit with it; nil is "the list does not say", not false.
+	// A default listing never carries it.
+	Hidden *bool `json:"hidden,omitempty"`
 }
 
 // ListedName keeps apart the three things an item of conversations can say of
@@ -1031,6 +1094,9 @@ type ConversationsReply struct {
 type WorkspacesRequest struct {
 	Cursor *string `json:"cursor,omitempty"`
 	Limit  *int    `json:"limit,omitempty"`
+	// IncludeHidden asks for the inclusive listing (v22 section 3). The engine
+	// reads the member from the request's own bytes, not through this field.
+	IncludeHidden bool `json:"include_hidden,omitempty"`
 }
 
 // WorkspaceItem is one workspace. Workspace is null for the conversations that
@@ -1041,6 +1107,10 @@ type WorkspaceItem struct {
 	Conversations   int     `json:"conversations"`
 	LastSubmittedAt *string `json:"last_submitted_at"`
 	Running         bool    `json:"running"`
+	// HiddenConversations is on every item of an inclusive listing: how many
+	// of the workspace's conversations are hidden. A default listing never
+	// carries it.
+	HiddenConversations *int `json:"hidden_conversations,omitempty"`
 }
 
 type WorkspacesReply struct {
@@ -1079,6 +1149,40 @@ type ConversationNameReply struct {
 	ID   string  `json:"id"`
 	Name *string `json:"name"`
 	Seq  int64   `json:"seq"`
+}
+
+// ConversationHiddenRequest is what a client sends to read (Hidden nil) or set
+// whether a conversation is hidden. The engine reads the body from its own
+// bytes, not through this type.
+type ConversationHiddenRequest struct {
+	ID     string `json:"id"`
+	Hidden *bool  `json:"hidden,omitempty"`
+}
+
+// ConversationHiddenReply is the reply to both a read and a set: whether the
+// conversation is hidden now and the seq of the newest change of that, 0 when
+// it was never changed.
+type ConversationHiddenReply struct {
+	ID     string `json:"id"`
+	Hidden bool   `json:"hidden"`
+	Seq    int64  `json:"seq"`
+}
+
+// WorkspaceHiddenRequest is what a client sends to hide or show every
+// conversation a workspace has now. Workspace nil stands for the conversations
+// with no workspace. The engine reads the body from its own bytes, not through
+// this type.
+type WorkspaceHiddenRequest struct {
+	Workspace *string `json:"workspace"`
+	Hidden    bool    `json:"hidden"`
+}
+
+// WorkspaceHiddenReply carries the two values as sent and how many
+// conversations a row was stored for.
+type WorkspaceHiddenReply struct {
+	Workspace *string `json:"workspace"`
+	Hidden    bool    `json:"hidden"`
+	Changed   int     `json:"changed"`
 }
 
 type ConversationTurnSummary struct {
@@ -1368,6 +1472,12 @@ const (
 	// RequestConversationName reads, sets or removes a conversation's name
 	// (v21 section 2).
 	RequestConversationName = "conversation_name"
+	// RequestConversationHidden reads or sets whether a conversation is
+	// hidden (v22 section 2).
+	RequestConversationHidden = "conversation_hidden"
+	// RequestWorkspaceHidden hides or shows every conversation a workspace has
+	// now (v22 section 2).
+	RequestWorkspaceHidden = "workspace_hidden"
 	// RequestConversationSelect resolves an id, a prefix or a name to one
 	// conversation (v21 section 2).
 	RequestConversationSelect = "conversation_select"
@@ -1413,6 +1523,8 @@ const (
 	ErrorCodeNoSuchMember        = "no_such_member"
 	ErrorCodeNoSuchEndpoint      = "no_such_endpoint"
 	ErrorCodeNoSuchScope         = "no_such_scope"
+	ErrorCodeAuthorUnavailable   = "author_unavailable"
+	ErrorCodeParticipantUnavail  = "participant_unavailable"
 )
 
 // The reasons of an invalid_name error (v21 section 2, "The text").

@@ -115,7 +115,7 @@ func convTurns(t *testing.T, s *suite, c *client.Client, convID string) []wire.C
 
 func convList(t *testing.T, s *suite, c *client.Client, workspace *string) []wire.ConversationSummary {
 	t.Helper()
-	reply, err := c.Conversations(s.ctx(), workspace, "", wire.MaxConversationListSize)
+	reply, err := c.Conversations(s.ctx(), workspace, "", wire.MaxConversationListSize, false)
 	if err != nil {
 		t.Fatalf("conversations: %v", err)
 	}
@@ -782,7 +782,7 @@ func TestContext_CanonicalDocument(t *testing.T) {
 	doc := frozenDoc(t, s, second.ContextHash)
 
 	// The document's layout: its first line, then length-prefixed fields.
-	want := "syndic-history/v2\n" +
+	want := "syndic-history/v3\n" +
 		field("turn", first.TurnID) + field("state", engine.StateApproved) +
 		field("input", "first question") + field("answer", "answer to first question") + field("label", "reviewed")
 	if string(doc) != want {

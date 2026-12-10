@@ -30,7 +30,7 @@ func TestDialSuccess(t *testing.T) {
 
 		reply, _ := wire.NewReply("", wire.HelloReply{
 			EngineVersion: "1.0",
-			Protocol:      1,
+			Protocol:      wire.ProtocolVersion,
 			RunID:         "run-1",
 			RunFirstSeq:   0,
 			RosterHash:    "hash1",
@@ -86,7 +86,7 @@ func TestDialContextCancellation(t *testing.T) {
 		if frame.Type == wire.RequestHello {
 			reply, _ := wire.NewReply("", wire.HelloReply{
 				EngineVersion: "1.0",
-				Protocol:      1,
+				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
 				RunFirstSeq:   0,
 				RosterHash:    "hash1",
@@ -139,7 +139,7 @@ func TestConcurrentRequests(t *testing.T) {
 		if frame.Type == wire.RequestHello {
 			reply, _ := wire.NewReply("", wire.HelloReply{
 				EngineVersion: "1.0",
-				Protocol:      1,
+				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
 				RunFirstSeq:   0,
 				RosterHash:    "hash1",
@@ -219,7 +219,7 @@ func TestErrorReply(t *testing.T) {
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0",
-					Protocol:      1,
+					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
 					RunFirstSeq:   0,
 					RosterHash:    "hash1",
@@ -284,7 +284,7 @@ func TestContent(t *testing.T) {
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0",
-					Protocol:      1,
+					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
 					RunFirstSeq:   0,
 					RosterHash:    "hash1",
@@ -357,7 +357,7 @@ func TestContentSHA256Mismatch(t *testing.T) {
 		if frame.Type == wire.RequestHello {
 			reply, _ := wire.NewReply("", wire.HelloReply{
 				EngineVersion: "1.0",
-				Protocol:      1,
+				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
 				RunFirstSeq:   0,
 				RosterHash:    "hash1",
@@ -404,7 +404,7 @@ func TestContentShortFinalPage(t *testing.T) {
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0",
-					Protocol:      1,
+					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
 					RunFirstSeq:   0,
 					RosterHash:    "hash1",
@@ -463,7 +463,7 @@ func TestSubscribeAndNextEvent(t *testing.T) {
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0",
-					Protocol:      1,
+					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
 					RunFirstSeq:   0,
 					RosterHash:    "hash1",
@@ -543,7 +543,7 @@ func TestEventBetweenRequestAndReply(t *testing.T) {
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0",
-					Protocol:      1,
+					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
 					RunFirstSeq:   0,
 					RosterHash:    "hash1",
@@ -630,7 +630,7 @@ func TestErrorFrameWithNoID(t *testing.T) {
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0",
-					Protocol:      1,
+					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
 					RunFirstSeq:   0,
 					RosterHash:    "hash1",
@@ -728,7 +728,7 @@ func TestConnectionCloseWithWaitingRequest(t *testing.T) {
 		if frame.Type == wire.RequestHello {
 			reply, _ := wire.NewReply("", wire.HelloReply{
 				EngineVersion: "1.0",
-				Protocol:      1,
+				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
 				RunFirstSeq:   0,
 				RosterHash:    "hash1",
@@ -829,7 +829,7 @@ func TestConnectionCloseWithWaitingNextEvent(t *testing.T) {
 func TestDialRejectsNonHelloReply(t *testing.T) {
 	cases := map[string]any{
 		"status reply":   wire.StatusReply{RunID: "not-a-hello"},
-		"wrong protocol": wire.HelloReply{Protocol: 2, RunID: "run-1"},
+		"wrong protocol": wire.HelloReply{Protocol: 1, RunID: "run-1"},
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -864,7 +864,7 @@ func TestContextCancellation(t *testing.T) {
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0",
-					Protocol:      1,
+					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
 					RunFirstSeq:   0,
 					RosterHash:    "hash1",
@@ -912,7 +912,7 @@ func TestAlreadyCancelledContextThenSuccessfulRequest(t *testing.T) {
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0",
-					Protocol:      1,
+					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
 					RunFirstSeq:   0,
 					RosterHash:    "hash1",
@@ -967,7 +967,7 @@ func TestUnknownEventKind(t *testing.T) {
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0",
-					Protocol:      1,
+					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
 					RunFirstSeq:   0,
 					RosterHash:    "hash1",
@@ -1104,7 +1104,7 @@ func helloThen(rest func(frame wire.Frame, w *wire.Writer) bool) func(*wire.Read
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{Protocol: 1, RunID: "run-1"})
+				reply, _ := wire.NewReply("", wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1"})
 				_ = w.Write(reply)
 				continue
 			}

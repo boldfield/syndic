@@ -254,3 +254,7 @@ func isNameControl(r rune) bool {
 	}
 	return false
 }
+
+// IsNameControl reports whether r is a character the name rules refuse as a
+// control character (v21 section 2).
+func IsNameControl(r rune) bool { return isNameControl(r) }

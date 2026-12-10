@@ -258,6 +258,9 @@ type Engine struct {
 	// beforeSendHook lets tests act between a retry's slot being granted and
 	// the checks that precede its send. e.mu is not held.
 	beforeSendHook func(attemptID string)
+	// beforeRefereeBeginHook lets tests act between a referee's gate and the
+	// Tx that begins its request.
+	beforeRefereeBeginHook func()
 	// crashHook lets tests stop the engine between the terminal Tx and the
 	// Adapter.Cancel calls: when it returns true no call is made and nothing
 	// further is written. It is set before any request.
@@ -1179,8 +1182,14 @@ func (e *Engine) manifestEffective(row *journal.TurnRow) (config.Effective, erro
 	if err != nil {
 		return config.Effective{}, fmt.Errorf("get run %s: %w", row.RunID, err)
 	}
+	return effectiveFromManifest(run.Manifest, row.Preset, row.QuickProfile)
+}
+
+// effectiveFromManifest resolves a preset and quick profile against a run's
+// manifest.
+func effectiveFromManifest(manifest []byte, preset, quick string) (config.Effective, error) {
 	var m manifestRoster
-	if err := json.Unmarshal(run.Manifest, &m); err != nil {
+	if err := json.Unmarshal(manifest, &m); err != nil {
 		return config.Effective{}, fmt.Errorf("unmarshal manifest: %w", err)
 	}
 	budgets := func(b *manifestBudgets) *config.Budgets {
@@ -1210,7 +1219,7 @@ func (e *Engine) manifestEffective(row *journal.TurnRow) (config.Effective, erro
 		r.Quick[name] = config.QuickProfile{Preset: q.Preset, Drafts: q.Drafts, Budgets: budgets(q.Budgets)}
 	}
 	r.ApplyDefaults()
-	return r.Resolve(row.Preset, row.QuickProfile)
+	return r.Resolve(preset, quick)
 }
 
 // extractParticipantInfoFromManifest reads a participant's pool, endpoint and

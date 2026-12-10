@@ -323,6 +323,15 @@ type DeliveryInput struct {
 	CandidateHash   string
 	ReviewerOutputs []ReviewerOutput
 	OpenBlocks      []OpenBlock
+	// Excused are the reviewers excused in the round that approved, in roster
+	// order. Each is told to every recipient on a line of its own.
+	Excused []Excused
+}
+
+// Excused is one reviewer excused from the approving round and its cause.
+type Excused struct {
+	Participant string
+	Cause       string
 }
 
 // Delivery returns messages for terminal delivery.
@@ -332,7 +341,11 @@ func Delivery(in DeliveryInput) []transport.Message {
 	var userContent string
 	userContent += fmt.Sprintf("Terminal State: %s\n", in.TerminalState)
 	userContent += fmt.Sprintf("Terminal Reason: %s\n", in.TerminalReason)
-	userContent += fmt.Sprintf("Candidate Hash: %s\n\n", in.CandidateHash)
+	userContent += fmt.Sprintf("Candidate Hash: %s\n", in.CandidateHash)
+	for _, x := range in.Excused {
+		userContent += fmt.Sprintf("Excused: %s did not review the approved candidate: %s\n", x.Participant, x.Cause)
+	}
+	userContent += "\n"
 
 	userContent += "Reviewer Outputs:\n"
 	for _, ro := range in.ReviewerOutputs {
@@ -378,6 +391,11 @@ type RevisionFeedback struct {
 	// parsed for the envelope version actually received (v1 or v2). When
 	// empty, a valid v1 envelope in Output is parsed instead.
 	Evidence string
+	// NotReviewed is the cause for which this reviewer was excused from the
+	// round and did not review the candidate (v10 delta section 5, Rounds). It
+	// is set instead of Output; the author receives one engine-written line and
+	// none of the reviewer's text.
+	NotReviewed string
 }
 
 // OpenBlockForRevision represents an open block from a previous round that persists into a revision round.
@@ -556,6 +574,10 @@ func AuthorRevision(in AuthorRevisionInput) ([]transport.Message, error) {
 		delimBegin := fmt.Sprintf("===== %s BEGIN FEEDBACK %s =====", in.Delimiter, reviewerLabel)
 		delimEnd := fmt.Sprintf("===== %s END FEEDBACK %s =====", in.Delimiter, reviewerLabel)
 
+		if feedback.NotReviewed != "" {
+			fmt.Fprintf(&feedbackContent, "%s did not review this candidate: %s\n\n", reviewerLabel, feedback.NotReviewed)
+			continue
+		}
 		fmt.Fprintf(&feedbackContent, "%s\n", delimBegin)
 		feedbackContent.WriteString(feedback.Output)
 		feedbackContent.WriteString("\n")

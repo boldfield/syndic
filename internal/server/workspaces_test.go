@@ -111,7 +111,7 @@ func listAllWorkspaces(t *testing.T, c *client.Client, limit int) [][]wire.Works
 		if i > 50 {
 			t.Fatal("paging does not terminate")
 		}
-		reply, err := c.Workspaces(ctxT(t), cursor, limit)
+		reply, err := c.Workspaces(ctxT(t), cursor, limit, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,7 @@ func TestWorkspacesCountsAndRunning(t *testing.T) {
 	wsTurn(t, h, c1, "2026-03-01T10:00:02Z", true)
 	wsTurn(t, h, c2, "2026-03-01T10:00:03Z", true)
 
-	reply, err := c.Workspaces(ctxT(t), "", 0)
+	reply, err := c.Workspaces(ctxT(t), "", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestWorkspacesLastSubmittedIsLatestByTime(t *testing.T) {
 	// Conversations with no turn.
 	wsConversation(t, h, strp("/no-turn"))
 
-	reply, err := c.Workspaces(ctxT(t), "", 0)
+	reply, err := c.Workspaces(ctxT(t), "", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestWorkspacesAdoption(t *testing.T) {
 
 	list := func() []wire.WorkspaceItem {
 		t.Helper()
-		reply, err := c.Workspaces(ctxT(t), "", 0)
+		reply, err := c.Workspaces(ctxT(t), "", 0, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -324,7 +324,7 @@ func TestWorkspaceWhoseDirectoryIsRemovedIsStillListed(t *testing.T) {
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.Workspaces(ctxT(t), "", 0)
+	got, err := c.Workspaces(ctxT(t), "", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestWorkspacesAreByteForByte(t *testing.T) {
 	wsConversation(t, h, strp("/z"))
 	wsConversation(t, h, strp("/does/not/exist/any/more"))
 
-	reply, err := c.Workspaces(ctxT(t), "", 0)
+	reply, err := c.Workspaces(ctxT(t), "", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestWorkspacesNullEntryGoneBetweenPages(t *testing.T) {
 	wsConversation(t, h, strp("/b"))
 	wsConversation(t, h, strp("/c"))
 
-	first, err := c.Workspaces(ctxT(t), "", 1)
+	first, err := c.Workspaces(ctxT(t), "", 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestWorkspacesNullEntryGoneBetweenPages(t *testing.T) {
 	if first.NextCursor == nil {
 		t.Fatal("no cursor after the null entry")
 	}
-	second, err := c.Workspaces(ctxT(t), *first.NextCursor, 1)
+	second, err := c.Workspaces(ctxT(t), *first.NextCursor, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +404,7 @@ func TestWorkspacesNullEntryGoneBetweenPages(t *testing.T) {
 
 	// The null entry is gone; the same cursor still leads to the same place.
 	wsAdopt(t, h, only, "/a")
-	again, err := c.Workspaces(ctxT(t), *first.NextCursor, 1)
+	again, err := c.Workspaces(ctxT(t), *first.NextCursor, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestWorkspacesNullEntryGoneBetweenPages(t *testing.T) {
 	// The cursor of a workspace that lost its last conversation continues from
 	// its place.
 	wsAdopt(t, h, wsConversation(t, h, nil), "/zzz")
-	next, err := c.Workspaces(ctxT(t), *second.NextCursor, 10)
+	next, err := c.Workspaces(ctxT(t), *second.NextCursor, 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestWorkspacesMalformedCursor(t *testing.T) {
 	c := s.dial()
 	wsConversation(t, h, strp("/a"))
 	for _, cursor := range []string{"x", "n ", "nn", "w*", "wA", "w=", "0,1,abc", " "} {
-		_, err := c.Workspaces(ctxT(t), cursor, 10)
+		_, err := c.Workspaces(ctxT(t), cursor, 10, false)
 		if err == nil {
 			t.Errorf("cursor %q: no error", cursor)
 			continue
@@ -505,7 +505,7 @@ func TestWorkspacesLongerRunFitsWhereShorterDoesNot(t *testing.T) {
 	wsConversation(t, h, &long)
 	wsConversation(t, h, strp("/b"))
 
-	reply, err := c.Workspaces(ctxT(t), "", 0)
+	reply, err := c.Workspaces(ctxT(t), "", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,14 +517,14 @@ func TestWorkspacesLongerRunFitsWhereShorterDoesNot(t *testing.T) {
 	// would not fit with its own.
 	third := "/c" + strings.Repeat("x", 650_000)
 	wsConversation(t, h, &third)
-	reply, err = c.Workspaces(ctxT(t), "", 0)
+	reply, err = c.Workspaces(ctxT(t), "", 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(reply.Items) != 2 || reply.NextCursor == nil {
 		t.Fatalf("page = %d items, cursor %v", len(reply.Items), reply.NextCursor)
 	}
-	rest, err := c.Workspaces(ctxT(t), *reply.NextCursor, 0)
+	rest, err := c.Workspaces(ctxT(t), *reply.NextCursor, 0, false)
 	if err != nil || len(rest.Items) != 1 || *rest.Items[0].Workspace != third || rest.NextCursor != nil {
 		t.Fatalf("next page = %+v, %v", rest, err)
 	}
@@ -538,7 +538,7 @@ func TestWorkspacesFitsInNoRun(t *testing.T) {
 	wsConversation(t, h, &huge)
 	wsConversation(t, h, strp("/b"))
 
-	_, err := c.Workspaces(ctxT(t), "", 0)
+	_, err := c.Workspaces(ctxT(t), "", 0, false)
 	wantCode(t, err, wire.ErrorCodeFrame)
 
 	r := s.raw()
@@ -555,7 +555,7 @@ func TestWorkspacesOnlyOneThatDoesNotFit(t *testing.T) {
 	c := s.dial()
 	huge := "/a" + strings.Repeat("x", wire.MaxFrameBytes)
 	wsConversation(t, h, &huge)
-	_, err := c.Workspaces(ctxT(t), "", 0)
+	_, err := c.Workspaces(ctxT(t), "", 0, false)
 	wantCode(t, err, wire.ErrorCodeFrame)
 }
 
@@ -610,13 +610,13 @@ func TestWorkspacesBetweenPages(t *testing.T) {
 		wsConversation(t, h, strp("/a"))
 		wsConversation(t, h, strp("/b"))
 		cc := wsConversation(t, h, strp("/c"))
-		first, err := c.Workspaces(ctxT(t), "", 1)
+		first, err := c.Workspaces(ctxT(t), "", 1, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		wantNames(t, first.Items, "/a")
 		wsTurn(t, h, cc, "2026-05-01T00:00:00Z", false)
-		rest, err := c.Workspaces(ctxT(t), *first.NextCursor, 10)
+		rest, err := c.Workspaces(ctxT(t), *first.NextCursor, 10, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -632,14 +632,14 @@ func TestWorkspacesBetweenPages(t *testing.T) {
 		wsConversation(t, h, strp("/b"))
 		wsConversation(t, h, strp("/d"))
 		wsConversation(t, h, strp("/f"))
-		first, err := c.Workspaces(ctxT(t), "", 2)
+		first, err := c.Workspaces(ctxT(t), "", 2, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		wantNames(t, first.Items, "/b", "/d")
 		wsConversation(t, h, strp("/a"))
 		wsConversation(t, h, strp("/e"))
-		rest, err := c.Workspaces(ctxT(t), *first.NextCursor, 10)
+		rest, err := c.Workspaces(ctxT(t), *first.NextCursor, 10, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -664,7 +664,7 @@ func TestWorkspacesBetweenPages(t *testing.T) {
 				adopter := wsConversation(t, h, nil)
 				wsConversation(t, h, strp("/m"))
 				wsConversation(t, h, strp("/y"))
-				last, err := c.Workspaces(ctxT(t), "", 1)
+				last, err := c.Workspaces(ctxT(t), "", 1, false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -673,7 +673,7 @@ func TestWorkspacesBetweenPages(t *testing.T) {
 					t.Fatalf("null entry counts %d", last.Items[0].Conversations)
 				}
 				if tc.pagesMade == 2 {
-					if last, err = c.Workspaces(ctxT(t), *last.NextCursor, 1); err != nil {
+					if last, err = c.Workspaces(ctxT(t), *last.NextCursor, 1, false); err != nil {
 						t.Fatal(err)
 					}
 					wantNames(t, last.Items, "/m")
@@ -682,7 +682,7 @@ func TestWorkspacesBetweenPages(t *testing.T) {
 					}
 				}
 				wsAdopt(t, h, adopter, tc.dir)
-				rest, err := c.Workspaces(ctxT(t), *last.NextCursor, 10)
+				rest, err := c.Workspaces(ctxT(t), *last.NextCursor, 10, false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -701,18 +701,18 @@ func TestWorkspacesBetweenPages(t *testing.T) {
 		wsConversation(t, h, strp("/a"))
 		wsConversation(t, h, strp("/c"))
 		wsConversation(t, h, strp("/d"))
-		first, err := c.Workspaces(ctxT(t), "", 1)
+		first, err := c.Workspaces(ctxT(t), "", 1, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		wantNames(t, first.Items, "<null>")
-		second, err := c.Workspaces(ctxT(t), *first.NextCursor, 2)
+		second, err := c.Workspaces(ctxT(t), *first.NextCursor, 2, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		wantNames(t, second.Items, "/a", "/c")
 		wsAdopt(t, h, conv, "/b")
-		rest, err := c.Workspaces(ctxT(t), *second.NextCursor, 10)
+		rest, err := c.Workspaces(ctxT(t), *second.NextCursor, 10, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -735,7 +735,7 @@ func TestWorkspacesFeatureAndAvailability(t *testing.T) {
 	})
 	t.Run("answered while probing", func(t *testing.T) {
 		c := serve(t, probingEngine{h.Engine}, h.Store, h.Hub).dial()
-		reply, err := c.Workspaces(ctxT(t), "", 0)
+		reply, err := c.Workspaces(ctxT(t), "", 0, false)
 		if err != nil || len(reply.Items) != 1 {
 			t.Fatalf("reply = %+v, %v", reply, err)
 		}
@@ -746,7 +746,7 @@ func TestWorkspacesFeatureAndAvailability(t *testing.T) {
 		if c.HelloHasFeature(wire.FeatureWorkspaces) || !c.HelloHasFeature(wire.FeatureConversationNames) {
 			t.Fatalf("features = %v", c.Hello().Features)
 		}
-		_, err := c.Workspaces(ctxT(t), "", 0)
+		_, err := c.Workspaces(ctxT(t), "", 0, false)
 		wantCode(t, err, wire.ErrorCodeBadRequest)
 	})
 	t.Run("handshake requires no feature", func(t *testing.T) {
@@ -758,7 +758,7 @@ func TestWorkspacesFeatureAndAvailability(t *testing.T) {
 	t.Run("reads only", func(t *testing.T) {
 		before := totalTurns(t, h.Store)
 		c := serve(t, h.Engine, h.Store, h.Hub).dial()
-		if _, err := c.Workspaces(ctxT(t), "", 0); err != nil {
+		if _, err := c.Workspaces(ctxT(t), "", 0, false); err != nil {
 			t.Fatal(err)
 		}
 		if totalTurns(t, h.Store) != before {

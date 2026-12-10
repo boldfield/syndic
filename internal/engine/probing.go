@@ -324,6 +324,188 @@ type probeDispatch struct {
 	limit   int
 	slots   map[string]int
 	current string // attempt id of the request in flight, "" when none
+
+	// genEndpoint and genMember are the generations of the endpoint row and
+	// the member row at the latest send, for the generation rule of v10
+	// section 4. cooled holds the steps whose cooldown is recorded.
+	genEndpoint, genMember int64
+	cooled                 map[string]bool
+	// applied: the request in flight got its response, which was applied to
+	// health. closed: its attempt was closed, as a request that got a response
+	// the next request followed.
+	applied, closed bool
+}
+
+// scope is the endpoint name and model the probe's requests are governed by.
+func (d *probeDispatch) scope() (endpoint, model string) {
+	return d.t.endpoint.Name, d.t.model
+}
+
+// refuseSend is the gate before every probe request, read in the Tx that
+// precedes the send (v10 section 3, "What it stops"; section 4, "Effect"): the
+// member is not suspended and its scope is not cooling. A request that may not
+// be sent is not sent: the adapter reports the error as ErrNotSent. e.mu is
+// held.
+func (d *probeDispatch) refuseSend(tx *journal.Tx) error {
+	endpoint, model := d.scope()
+	if _, suspended, err := d.e.suspendedRow(tx, endpoint, model); err != nil {
+		return err
+	} else if suspended {
+		return errMemberSuspended
+	}
+	if _, cooling, err := d.e.coolingUntil(tx, endpoint, model); err != nil {
+		return err
+	} else if cooling {
+		return errScopeCooling
+	}
+	return nil
+}
+
+// sendGenerations reads the generations of the rows the next request is
+// governed by, creating either row when it does not exist. e.mu is held.
+func (d *probeDispatch) sendGenerations(tx *journal.Tx) (endpoint, member int64, err error) {
+	if d.e.roster == nil {
+		return 0, 0, nil
+	}
+	name, model := d.scope()
+	if _, found := d.e.findEndpoint(name); !found {
+		return 0, 0, nil
+	}
+	whole, err := tx.GetHealthRow(name, "")
+	if err != nil {
+		return 0, 0, err
+	}
+	m, err := tx.GetHealthRow(name, model)
+	if err != nil {
+		return 0, 0, err
+	}
+	return whole.Generation, m.Generation, nil
+}
+
+// afterResponse is the probe's AfterResponse hook. In one Tx it closes the
+// request's attempt, applies the response to the health rows under the
+// generations read at its send, and records the cooldown it requires, all
+// before the probe's next request (v10 section 6). It reports whether the
+// next request may be sent: false when the gate would refuse it.
+func (d *probeDispatch) afterResponse(r transport.ProbeResponse) bool {
+	d.e.mu.Lock()
+	defer d.e.mu.Unlock()
+	f := &failure{class: r.FailureClass, serverWait: r.ServerWait, httpStatus: r.Status}
+	allowed := true
+	err := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if err := d.applyHealth(tx, emit, d.healthFailure(f)); err != nil {
+			return err
+		}
+		if f.statesCooldown() && !d.cooled[r.Step] {
+			if err := d.cooldownTx(tx, emit, f); err != nil {
+				return err
+			}
+		}
+		allowed = d.refuseSend(tx) == nil
+		return nil
+	})
+	if err != nil {
+		log.Printf("engine: probe response %s: %v", r.Step, err)
+		return false
+	}
+	d.applied = true
+	if f.statesCooldown() {
+		if d.cooled == nil {
+			d.cooled = map[string]bool{}
+		}
+		d.cooled[r.Step] = true
+	}
+	return allowed
+}
+
+// healthFailure is the failure a response is applied to health as: nil for
+// one that is not a failure.
+func (d *probeDispatch) healthFailure(f *failure) *failure {
+	if f.class == transport.FailureClassNone {
+		return nil
+	}
+	return f
+}
+
+// cooldownTx records the cooldown f requires in tx. e.mu is held.
+func (d *probeDispatch) cooldownTx(tx *journal.Tx, emit hub.Emit, f *failure) error {
+	now := d.e.clock.Now().UTC()
+	notBefore, unbounded, ok := d.e.cooldownUntil(now, f, 1)
+	if !ok {
+		return nil
+	}
+	endpoint, model := d.scope()
+	return d.e.recordCooldownFor(tx, emit, endpoint, model, f, now, notBefore, unbounded)
+}
+
+// recordCooldown records the cooldown the response of step requires, once for
+// a step, in its own Tx. e.mu is held.
+func (d *probeDispatch) recordCooldown(step string, f *failure) error {
+	if d.cooled[step] {
+		return nil
+	}
+	err := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error { return d.cooldownTx(tx, emit, f) })
+	if err != nil {
+		return err
+	}
+	if d.cooled == nil {
+		d.cooled = map[string]bool{}
+	}
+	d.cooled[step] = true
+	return nil
+}
+
+// recordHealth applies the settled error of the probe's last request.
+func (d *probeDispatch) recordHealth(tx *journal.Tx, emit hub.Emit, err error, transportStatus string) error {
+	var f *failure
+	if err != nil && !errors.Is(err, transport.ErrIncompleteProbe) {
+		f = &failure{transportStatus: transportStatus}
+		var pe *transport.ProbeStepError
+		if errors.As(err, &pe) {
+			f.class, f.httpStatus = pe.FailureClass, pe.Status
+		}
+		if errors.Is(err, transport.ErrProbeStopped) && f.class == transport.FailureClassNone {
+			f = nil // a response that stated a wait but was not a failure
+		}
+	}
+	return d.applyHealth(tx, emit, f)
+}
+
+// applyHealth applies one request's result (f nil: a success) to the health
+// rows by the table of v10 section 4, under the generation rule: the result
+// changes a row only if it was sent under the row's present generation. A
+// probe owns no trial, so a row in trial is left to the attempt that does.
+// e.mu is held.
+func (d *probeDispatch) applyHealth(tx *journal.Tx, emit hub.Emit, f *failure) error {
+	if d.e.roster == nil {
+		return nil
+	}
+	endpoint, model := d.scope()
+	if _, found := d.e.findEndpoint(endpoint); !found {
+		return nil
+	}
+	res := transport.CompleteResult{TransportStatus: transport.TransportStatusOK}
+	endpointEffect, memberEffect := healthEffects(res, f)
+	last := journal.LastResult{TransportStatus: transport.TransportStatusOK, At: d.e.clock.Now().UTC()}
+	if f != nil {
+		last.Class, last.TransportStatus = string(effectiveClass(f)), f.transportStatus
+	}
+	for _, t := range []struct {
+		model  string
+		gen    int64
+		effect healthEffect
+	}{
+		{"", d.genEndpoint, endpointEffect},
+		{model, d.genMember, memberEffect},
+	} {
+		if t.effect.kind == effectNone {
+			continue
+		}
+		if err := d.e.applyHealth(tx, emit, "", endpoint, t.model, t.gen, t.effect, last); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // beforeSend is the probe's BeforeSend hook. It settles the previous request
@@ -331,12 +513,24 @@ type probeDispatch struct {
 // Tx, writes the next request's attempt row and takes a slot in the pool. A
 // failure sends nothing: the adapter reports it as ErrNotSent.
 func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
+	d.e.mu.Lock()
+	defer d.e.mu.Unlock()
+	// The previous request was sent and answered, whether or not the next may
+	// be sent: its attempt is closed in a Tx of its own, ahead of the gate.
+	if d.current != "" && !d.closed {
+		err := d.e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+			return tx.CompleteProbeAttempt(d.current, string(transport.StatusComplete), transport.TransportStatusOK)
+		})
+		if err != nil {
+			return err
+		}
+		d.closed = true
+	}
 	var next string
+	var genEndpoint, genMember int64
 	err := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		if d.current != "" {
-			if err := tx.CompleteProbeAttempt(d.current, string(transport.StatusComplete), transport.TransportStatusOK); err != nil {
-				return err
-			}
+		if err := d.refuseSend(tx); err != nil {
+			return err
 		}
 		if d.current == "" && d.slots[d.pool] >= d.limit {
 			return fmt.Errorf("pool %q has no free slot", d.pool)
@@ -351,16 +545,21 @@ func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
 			Step:        req.Step,
 		})
 		next = id
+		if err != nil {
+			return err
+		}
+		genEndpoint, genMember, err = d.sendGenerations(tx)
 		return err
 	})
 	if err != nil {
-		// The Tx rolled back, so the previous attempt is still pending.
 		return err
 	}
 	if d.current == "" {
 		d.slots[d.pool]++
 	}
 	d.current = next
+	d.applied, d.closed = false, false
+	d.genEndpoint, d.genMember = genEndpoint, genMember
 	return nil
 }
 
@@ -371,14 +570,36 @@ func (d *probeDispatch) beforeSend(req *transport.ProbeRequest) error {
 // slot taken, so a restart never resends. Classified failures keep their
 // transport status for reporting. It reports whether a hold was opened.
 func (d *probeDispatch) settle(err error) (held bool) {
+	d.e.mu.Lock()
+	defer d.e.mu.Unlock()
 	if d.current == "" {
 		return false
 	}
-	id := d.current
-	d.current = ""
+	// The last response's cooldown is recorded even where the adapter did
+	// not tell AfterResponse of it.
+	var pe *transport.ProbeStepError
+	if errors.As(err, &pe) {
+		if f := (&failure{class: pe.FailureClass, serverWait: pe.ServerWait, httpStatus: pe.Status}); f.statesCooldown() {
+			if cerr := d.recordCooldown(pe.Step, f); cerr != nil {
+				log.Printf("engine: record probe cooldown: %v", cerr)
+			}
+		}
+	}
+	if d.closed {
+		// The attempt was closed by the response the next request followed;
+		// that request was refused and sent nothing.
+		d.current, d.applied, d.closed = "", false, false
+		d.slots[d.pool]--
+		if d.e.suspensionPending || d.e.trialPending || d.e.throttlePending {
+			d.e.settleHealth()
+		}
+		return false
+	}
+	id, applied := d.current, d.applied
+	d.current, d.applied = "", false
 	status, transportStatus, hold := string(transport.StatusComplete), transport.TransportStatusOK, false
 	switch {
-	case err == nil, errors.Is(err, transport.ErrIncompleteProbe):
+	case err == nil, errors.Is(err, transport.ErrIncompleteProbe), errors.Is(err, transport.ErrProbeStopped):
 	case errors.Is(err, transport.ErrNotSent):
 		status, transportStatus = string(transport.StatusError), statusNotSentPrefix+err.Error()
 	case errors.Is(err, transport.ErrUnreachable):
@@ -395,6 +616,11 @@ func (d *probeDispatch) settle(err error) (held bool) {
 	txErr := d.e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		if err := tx.CompleteProbeAttempt(id, status, transportStatus); err != nil {
 			return err
+		}
+		if !applied {
+			if err := d.recordHealth(tx, emit, err, transportStatus); err != nil {
+				return err
+			}
 		}
 		if !hold {
 			return nil
@@ -419,6 +645,9 @@ func (d *probeDispatch) settle(err error) (held bool) {
 	}
 	if !hold {
 		d.slots[d.pool]--
+	}
+	if d.e.suspensionPending || d.e.trialPending || d.e.throttlePending {
+		d.e.settleHealth()
 	}
 	return hold
 }
@@ -464,8 +693,10 @@ func (e *Engine) probeOne(ctx context.Context, roster *config.Roster, t *probeTa
 		Timeout:           e.probeTimeout,
 		AssumedContextLen: t.contextLen,
 		BeforeSend:        d.beforeSend,
+		AfterResponse:     d.afterResponse,
 	}
 	record, err := t.adapter.Probe(ctx, t.endpoint.Name, t.model, opts)
+	err = stoppedReason(err)
 	held := d.settle(err)
 	if held {
 		blocked[t.pool] = true
@@ -549,6 +780,27 @@ func (e *Engine) writeProbeEvidence(record transport.CapabilityRecord, ep config
 		}
 	}
 	return exp, errors.Join(errs...)
+}
+
+// stoppedReason gives a probe the gate stopped after a configuration rejection
+// the error v5 section 1a classes that response by: 401 and 403 are
+// unauthorized, 404 is model unavailable.
+func stoppedReason(err error) error {
+	var pe *transport.ProbeStepError
+	if !errors.Is(err, transport.ErrProbeStopped) || !errors.As(err, &pe) {
+		return err
+	}
+	reason := transport.ErrUnauthorized
+	switch pe.Status {
+	case 401, 403:
+	case 404:
+		reason = transport.ErrModelUnavailable
+	default:
+		return err
+	}
+	stepErr := *pe
+	stepErr.Err = reason
+	return &stepErr
 }
 
 // probeFailureReason is the reason a probe error leaves in probe_failed:<reason>.

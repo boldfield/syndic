@@ -539,36 +539,40 @@ func replyFits(id string, body any) bool {
 	return err == nil && len(data)+1 <= wire.MaxFrameBytes
 }
 
-// dropNamesThatDoNotFit leaves the name off an item that, alone on its page,
-// fits a frame without it and not with it, so that the list does not fail
-// where it worked before names. The cursor measured is the one the item's page
-// would carry: the item's own, or next for the last item.
-func dropNamesThatDoNotFit(id string, items []wire.ConversationSummary, itemCursors []string, next string) {
-	for i := range items {
-		cursor := next
-		if i < len(items)-1 {
-			cursor = itemCursors[i]
-		}
-		alone := &wire.ConversationsReply{Items: items[i : i+1]}
-		if cursor != "" {
-			alone.NextCursor = &cursor
-		}
-		if replyFits(id, alone) {
+// reduceToFitAlone returns item in the first form that, alone on its page
+// with cursor, fits a frame: with name only, then hidden only, then neither.
+// A member the item does not carry is not a form of its own. ok is false when
+// no form fits.
+func reduceToFitAlone(id string, item wire.ConversationSummary, cursor string) (wire.ConversationSummary, bool) {
+	alone := &wire.ConversationsReply{Items: []wire.ConversationSummary{item}}
+	if cursor != "" {
+		alone.NextCursor = &cursor
+	}
+	for _, keep := range []struct{ name, hidden bool }{{true, false}, {false, true}, {false, false}} {
+		if (keep.name && !item.Name.Listed) || (keep.hidden && item.Hidden == nil) {
 			continue
 		}
-		bare := items[i]
-		bare.Name = wire.ListedName{}
-		alone.Items = []wire.ConversationSummary{bare}
+		form := item
+		if !keep.name {
+			form.Name = wire.ListedName{}
+		}
+		if !keep.hidden {
+			form.Hidden = nil
+		}
+		alone.Items = []wire.ConversationSummary{form}
 		if replyFits(id, alone) {
-			items[i] = bare
+			return form, true
 		}
 	}
+	return item, false
 }
 
 // fitConversationsPage keeps the longest prefix of items whose reply fits in
 // one frame. A page that is cut resumes after the last kept item, through
 // itemCursors[i]; one that is not keeps next. A first item that does not fit
-// alone is errReplyTooLarge.
+// alone is left without members as reduceToFitAlone says, and is
+// errReplyTooLarge when no form fits. Members are left off only an item that is
+// alone on the page sent, never to put another item on a page.
 func fitConversationsPage(id string, items []wire.ConversationSummary, itemCursors []string, next string) (*wire.ConversationsReply, error) {
 	reply := &wire.ConversationsReply{Items: items}
 	if next != "" {
@@ -589,15 +593,27 @@ func fitConversationsPage(id string, items []wire.ConversationSummary, itemCurso
 		}
 	}
 	if lo == 0 {
-		return nil, errReplyTooLarge
+		cursor := next
+		if len(items) > 1 {
+			cursor = itemCursors[0]
+		}
+		form, ok := reduceToFitAlone(id, items[0], cursor)
+		if !ok {
+			return nil, errReplyTooLarge
+		}
+		reply := &wire.ConversationsReply{Items: []wire.ConversationSummary{form}}
+		if cursor != "" {
+			reply.NextCursor = &cursor
+		}
+		return reply, nil
 	}
 	cursor := itemCursors[lo-1]
 	return &wire.ConversationsReply{Items: items[:lo], NextCursor: &cursor}, nil
 }
 
 // listConversations answers a conversations request from the journal.
-func listConversations(store *journal.Store, id string, workspace *string, cursor string, limit int, names bool) (*wire.ConversationsReply, error) {
-	page, err := store.ListConversationsPage(workspace, cursor, limit)
+func listConversations(store *journal.Store, id string, workspace *string, cursor string, limit int, names, includeHidden bool) (*wire.ConversationsReply, error) {
+	page, err := store.ListConversationsPage(workspace, cursor, limit, includeHidden)
 	if err != nil {
 		return nil, err
 	}
@@ -619,9 +635,10 @@ func listConversations(store *journal.Store, id string, workspace *string, curso
 		if names {
 			items[i].Name = wire.ListedName{Listed: true, Text: c.Name}
 		}
-	}
-	if names {
-		dropNamesThatDoNotFit(id, items, page.ItemCursors, page.NextCursor)
+		if includeHidden {
+			hidden := c.Hidden
+			items[i].Hidden = &hidden
+		}
 	}
 	return fitConversationsPage(id, items, page.ItemCursors, page.NextCursor)
 }
@@ -705,8 +722,12 @@ func selectConversation(store *journal.Store, id, selector, workspace string) (*
 
 // workspaceItem is the wire form of one workspace: the instant in UTC with the
 // fraction the journal recorded, which stands for exactly that instant.
-func workspaceItem(r journal.WorkspaceRow) wire.WorkspaceItem {
+func workspaceItem(r journal.WorkspaceRow, includeHidden bool) wire.WorkspaceItem {
 	item := wire.WorkspaceItem{Workspace: r.Workspace, Conversations: r.Conversations, Running: r.Running}
+	if includeHidden {
+		hidden := r.HiddenConversations
+		item.HiddenConversations = &hidden
+	}
 	if r.LastSubmittedAt != nil {
 		layout := "2006-01-02T15:04:05"
 		if r.LastSubmittedDigits > 0 {
@@ -725,14 +746,14 @@ func workspaceItem(r journal.WorkspaceRow) wire.WorkspaceItem {
 // not to fit from another. When items remain and no run fits, the reply is
 // errReplyTooLarge; when none remain, it is an empty page with no cursor, or
 // errReplyTooLarge if even that does not fit.
-func listWorkspaces(store *journal.Store, id, cursor string, limit int) (*wire.WorkspacesReply, error) {
-	page, err := store.ListWorkspacesPage(cursor, limit)
+func listWorkspaces(store *journal.Store, id, cursor string, limit int, includeHidden bool) (*wire.WorkspacesReply, error) {
+	page, err := store.ListWorkspacesPage(cursor, limit, includeHidden)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]wire.WorkspaceItem, len(page.Rows))
 	for i, r := range page.Rows {
-		items[i] = workspaceItem(r)
+		items[i] = workspaceItem(r, includeHidden)
 	}
 	if len(items) == 0 {
 		reply := &wire.WorkspacesReply{Items: items}

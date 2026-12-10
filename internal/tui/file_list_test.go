@@ -322,7 +322,18 @@ func TestChosenTokensAreSubmittedAsThePendingSet(t *testing.T) {
 	d.until("the list from the engine, for this workspace", func(string) bool {
 		return a.fileListOpen() && strings.Contains(a.View(), "main.go") && strings.Contains(a.View(), "map.go")
 	})
-	d.send(keyOf(tea.KeyDown))
+	// The engine lists a directory in its own order, so find the row of
+	// map.go and move to it with the keys a user would press.
+	want := slices.IndexFunc(a.files.entries, func(e wire.FileEntry) bool { return e.Path == "map.go" })
+	if want < 0 {
+		t.Fatalf("map.go is not in the list: %v", a.files.entries)
+	}
+	for a.fileListSel() < want {
+		d.send(keyOf(tea.KeyDown))
+	}
+	for a.fileListSel() > want {
+		d.send(keyOf(tea.KeyUp))
+	}
 	d.send(keyOf(tea.KeyTab))
 	d.until("the token", func(string) bool { return a.input.Value() == "check @map.go" })
 	d.send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" @main.go")}) // typed, not chosen

@@ -73,6 +73,10 @@ type Options struct {
 	// AfterNameRead is called with the request id of a change just after it
 	// has read the conversation's name, before it asks the journal to change it.
 	AfterNameRead func(requestID string)
+	// AfterHiddenRead is called with the request id of a conversation_hidden
+	// change just after it has read the conversation's state, before it asks
+	// the journal to change it.
+	AfterHiddenRead func(requestID string)
 	// WithholdNameReply is asked, with the request id, once a
 	// conversation_name request has been carried through and is about to be
 	// answered, whether its answer is to be kept from the client. An answer
@@ -93,16 +97,17 @@ type Options struct {
 
 // Server serves the control socket protocol.
 type Server struct {
-	paths         lockfile.Paths
-	engine        Engine
-	store         *journal.Store
-	hub           *hub.Hub
-	frameObserver func(encodedLen int)
-	afterNameStop func(requestID string)
-	afterNameRead func(requestID string)
-	withholdName  func(requestID string) bool
-	withheld      map[string]bool
-	turnStates    turnStates
+	paths           lockfile.Paths
+	engine          Engine
+	store           *journal.Store
+	hub             *hub.Hub
+	frameObserver   func(encodedLen int)
+	afterNameStop   func(requestID string)
+	afterNameRead   func(requestID string)
+	afterHiddenRead func(requestID string)
+	withholdName    func(requestID string) bool
+	withheld        map[string]bool
+	turnStates      turnStates
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -113,16 +118,17 @@ type Server struct {
 // New creates a new Server.
 func New(o Options) *Server {
 	return &Server{
-		paths:         o.Paths,
-		engine:        o.Engine,
-		store:         o.Store,
-		hub:           o.Hub,
-		frameObserver: o.FrameObserver,
-		afterNameStop: o.AfterNameStoppingTest,
-		afterNameRead: o.AfterNameRead,
-		withholdName:  o.WithholdNameReply,
-		withheld:      withheldFeatures(o.WithholdFeatures),
-		conns:         make(map[*connection]bool),
+		paths:           o.Paths,
+		engine:          o.Engine,
+		store:           o.Store,
+		hub:             o.Hub,
+		frameObserver:   o.FrameObserver,
+		afterNameStop:   o.AfterNameStoppingTest,
+		afterNameRead:   o.AfterNameRead,
+		afterHiddenRead: o.AfterHiddenRead,
+		withholdName:    o.WithholdNameReply,
+		withheld:        withheldFeatures(o.WithholdFeatures),
+		conns:           make(map[*connection]bool),
 	}
 }
 
@@ -738,6 +744,8 @@ func (c *connection) handshake() bool {
 	if err != nil {
 		if errors.Is(err, wire.ErrFrameTooLarge) {
 			c.rejectOversized()
+		} else if errors.Is(err, wire.ErrVersion) {
+			c.finish(frame.ID, wire.Error{Code: wire.ErrorCodeProtocol}, 0, handshakeGrace)
 		} else {
 			c.shutdown()
 		}
@@ -858,30 +866,50 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "content", reply, err)
 	case wire.RequestConversations:
 		// Reads go to the journal, not the engine, so they answer in every run state.
-		var req wire.ConversationsRequest
+		// include_hidden is read from the body's own bytes (v22 section 2), so
+		// the request is decoded without that member.
+		var req struct {
+			Workspace *string `json:"workspace"`
+			Cursor    *string `json:"cursor"`
+			Limit     *int    `json:"limit"`
+		}
 		if !c.decode(frame, &req) {
+			return
+		}
+		includeHidden, ok := includeHiddenMember(frame.Body)
+		if !ok {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 			return
 		}
 		cursor := ""
 		if req.Cursor != nil {
 			cursor = *req.Cursor
 		}
-		reply, err := listConversations(c.server.store, frame.ID, req.Workspace, cursor, wire.ConversationListLimit(req.Limit), c.server.has(wire.FeatureConversationNames))
+		reply, err := listConversations(c.server.store, frame.ID, req.Workspace, cursor, wire.ConversationListLimit(req.Limit), c.server.has(wire.FeatureConversationNames), includeHidden)
 		c.respond(frame.ID, "conversations", reply, err)
 	case wire.RequestWorkspaces:
 		if !c.server.has(wire.FeatureWorkspaces) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 			return
 		}
-		var req wire.WorkspacesRequest
+		// include_hidden is read from the body's own bytes (v22 section 2).
+		var req struct {
+			Cursor *string `json:"cursor"`
+			Limit  *int    `json:"limit"`
+		}
 		if !c.decode(frame, &req) {
+			return
+		}
+		includeHidden, ok := includeHiddenMember(frame.Body)
+		if !ok {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 			return
 		}
 		cursor := ""
 		if req.Cursor != nil {
 			cursor = *req.Cursor
 		}
-		reply, err := listWorkspaces(c.server.store, frame.ID, cursor, wire.ConversationListLimit(req.Limit))
+		reply, err := listWorkspaces(c.server.store, frame.ID, cursor, wire.ConversationListLimit(req.Limit), includeHidden)
 		c.respond(frame.ID, "workspaces", reply, err)
 	case wire.RequestConversation:
 		var req wire.ConversationRequest
@@ -896,6 +924,10 @@ func (c *connection) handleRequest(frame wire.Frame) {
 			return
 		}
 		c.handleConversationName(frame)
+	case wire.RequestConversationHidden:
+		c.handleConversationHidden(frame)
+	case wire.RequestWorkspaceHidden:
+		c.handleWorkspaceHidden(frame)
 	case wire.RequestConversationSelect:
 		if !c.server.has(wire.FeatureConversationSelect) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})

@@ -206,7 +206,7 @@ func resolveConversation(ctx context.Context, cl *client.Client, prefix, workspa
 func eachConversation(ctx context.Context, cl *client.Client, workspace *string, visit func(wire.ConversationSummary) bool) error {
 	cursor := ""
 	for {
-		reply, err := cl.Conversations(ctx, workspace, cursor, wire.MaxConversationListSize)
+		reply, err := cl.Conversations(ctx, workspace, cursor, wire.MaxConversationListSize, false)
 		if err != nil {
 			return err
 		}

@@ -368,7 +368,7 @@ func adoptBySubmit(t *testing.T, proxy, id, dir string) {
 		t.Error(err)
 		return
 	}
-	list, err := cl.Conversations(ctx, &dir, "", 0)
+	list, err := cl.Conversations(ctx, &dir, "", 0, false)
 	if err != nil {
 		t.Error(err)
 		return
