@@ -156,10 +156,13 @@ func (r *Runner) Fetch(ctx context.Context, plan Plan, refspec string, timeout t
 		return FetchResult{Status: FetchFailed, Reason: err.Error(), ExitCode: ls.ExitCode, Stderr: ls.Stderr}, nil
 	}
 
-	f, res, err := r.contact(ctx, Command{Name: "fetch", Operands: []string{url, refspec}}, timeout)
+	f, res, err := r.contact(ctx, Command{Name: "fetch", Flags: []string{"--no-write-fetch-head"}, Operands: []string{url, refspec}}, timeout)
 	if err != nil || res != nil {
 		return orFailed(res), err
 	}
+	// The endpoint was contacted twice, so a branch deleted between the contacts can leave an
+	// older tracking ref equal to the advertised commit (nothing is pruned); the push's
+	// remote-enforced condition is what protects correctness in that window.
 	if err := r.checkTracking(ctx, plan.Remote, branches, timeout); err != nil {
 		if errors.Is(err, ErrArgument) || CodeOf(err) != "" {
 			return FetchResult{}, err
