@@ -23,7 +23,7 @@ type fakeWorkspacesAPI struct {
 }
 
 func (f *fakeWorkspacesAPI) HelloHasFeature(name string) bool {
-	return f.feature && name == wire.FeatureWorkspaces
+	return f.feature && (name == wire.FeatureWorkspaces || name == wire.FeatureConversationHidden)
 }
 
 func (f *fakeWorkspacesAPI) Workspaces(_ context.Context, _ string, _ int, _ bool) (wire.WorkspacesReply, error) {
@@ -49,7 +49,7 @@ func TestWorkspacesCommandSortsAndEscapes(t *testing.T) {
 		}},
 	}}
 	var out, errOut bytes.Buffer
-	if code := runWorkspaces(context.Background(), api, &out, &errOut); code != 0 {
+	if code := runWorkspaces(context.Background(), api, false, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	want := strings.Join([]string{
@@ -70,7 +70,7 @@ func TestWorkspacesCommandSortsAndEscapes(t *testing.T) {
 func TestWorkspacesCommandWithoutFeatureExits2(t *testing.T) {
 	api := &fakeWorkspacesAPI{}
 	var out, errOut bytes.Buffer
-	if code := runWorkspaces(context.Background(), api, &out, &errOut); code != 2 {
+	if code := runWorkspaces(context.Background(), api, false, &out, &errOut); code != 2 {
 		t.Errorf("exit %d, want 2", code)
 	}
 	if api.calls != 0 {
@@ -91,7 +91,7 @@ func TestWorkspacesRoutes(t *testing.T) {
 // runWorkspacesEntry runs the command's own entry against the engine socket,
 // from a directory with no conversation, and returns its exit code and what it
 // wrote to stdout and stderr.
-func runWorkspacesEntry(t *testing.T, socket string) (int, string, string) {
+func runWorkspacesEntry(t *testing.T, socket string, args ...string) (int, string, string) {
 	t.Helper()
 	// The command finds the engine by the runtime directory.
 	runtimeDir, err := os.MkdirTemp("", "ws") // a socket path has a length limit
@@ -125,7 +125,7 @@ func runWorkspacesEntry(t *testing.T, socket string) (int, string, string) {
 	savedOut, savedErr := os.Stdout, os.Stderr
 	wOut, outCh := capture(&os.Stdout)
 	wErr, errCh := capture(&os.Stderr)
-	code := cmdWorkspaces(flag.NewFlagSet("workspaces", flag.ContinueOnError), nil)
+	code := cmdWorkspaces(flag.NewFlagSet("workspaces", flag.ContinueOnError), args)
 	os.Stdout, os.Stderr = savedOut, savedErr
 	_ = wOut.Close()
 	_ = wErr.Close()

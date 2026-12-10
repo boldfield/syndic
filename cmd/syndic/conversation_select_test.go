@@ -25,18 +25,32 @@ type fakeAPI struct {
 	pageSize int
 	err      error
 	calls    []*string // the workspace filter of each list request
+
+	noHiding    bool            // the engine's hello lacks conversation_hidden
+	hidden      map[string]bool // what conversation_hidden answers
+	unsaid      map[string]bool // rows the inclusive listing sends without hidden
+	hiddenErr   error           // fails every conversation_hidden read
+	hiddenReads []string        // the id of each conversation_hidden read
 }
 
-func (f *fakeAPI) Conversations(_ context.Context, workspace *string, cursor string, _ int, _ bool) (wire.ConversationsReply, error) {
+func (f *fakeAPI) Conversations(_ context.Context, workspace *string, cursor string, _ int, includeHidden bool) (wire.ConversationsReply, error) {
 	f.calls = append(f.calls, workspace)
 	if f.err != nil {
 		return wire.ConversationsReply{}, f.err
 	}
 	var items []wire.ConversationSummary
 	for _, c := range f.convs {
-		if workspace == nil || c.Workspace == nil || *c.Workspace == *workspace {
-			items = append(items, c)
+		if workspace != nil && c.Workspace != nil && *c.Workspace != *workspace {
+			continue
 		}
+		if f.hidden[c.ID] && !includeHidden {
+			continue
+		}
+		if includeHidden && !f.unsaid[c.ID] {
+			isHidden := f.hidden[c.ID]
+			c.Hidden = &isHidden
+		}
+		items = append(items, c)
 	}
 	start := 0
 	if cursor != "" {
@@ -209,7 +223,7 @@ func TestListConversationsPrintsWorkspaceOfEveryOne(t *testing.T) {
 		pageSize: 2,
 	}
 	var out bytes.Buffer
-	if err := listConversations(context.Background(), api, nil, &out); err != nil {
+	if err := listConversations(context.Background(), api, nil, false, &out); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -230,7 +244,7 @@ func TestListConversationsFiltersToWorkspace(t *testing.T) {
 	api := &fakeAPI{convs: []wire.ConversationSummary{conv("c1", ws("/a")), conv("c3", ws("/b"))}}
 	var out bytes.Buffer
 	w := "/a"
-	if err := listConversations(context.Background(), api, &w, &out); err != nil {
+	if err := listConversations(context.Background(), api, &w, false, &out); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, "c1") || strings.Contains(got, "c3") {
@@ -290,7 +304,7 @@ func TestListConversationsPrintsNameInQuotes(t *testing.T) {
 	null.Name = wire.ListedName{Listed: true}
 	api := &fakeAPI{convs: []wire.ConversationSummary{named("c1", `Say "hi" \ bye`), conv("c2", ws("/a")), null}, pageSize: 1}
 	var out bytes.Buffer
-	if err := listConversations(context.Background(), api, nil, &out); err != nil {
+	if err := listConversations(context.Background(), api, nil, false, &out); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
@@ -370,4 +384,16 @@ func TestConversationFlagAmbiguousNameExitsAsAnAmbiguousPrefixDoes(t *testing.T)
 	if _, code := chooseConversation(context.Background(), socket, startupFlags{conversation: "no-such-conversation"}, "/w/here"); code != 2 {
 		t.Errorf("an unknown selector exits %d, want 2", code)
 	}
+}
+
+func (f *fakeAPI) HelloHasFeature(name string) bool {
+	return !f.noHiding && name == wire.FeatureConversationHidden
+}
+
+func (f *fakeAPI) ConversationHidden(_ context.Context, id string) (wire.ConversationHiddenReply, error) {
+	f.hiddenReads = append(f.hiddenReads, id)
+	if f.hiddenErr != nil {
+		return wire.ConversationHiddenReply{}, f.hiddenErr
+	}
+	return wire.ConversationHiddenReply{ID: id, Hidden: f.hidden[id]}, nil
 }
