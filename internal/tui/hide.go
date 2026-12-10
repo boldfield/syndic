@@ -31,6 +31,16 @@ func cmdUnhide(a *App, args []string) tea.Cmd { return a.hideCommand("/unhide", 
 // there is no conversation, and nothing is sent; so too when the connection's
 // hello lacks the feature.
 func (a *App) hideCommand(word string, hide bool, args []string) tea.Cmd {
+	if hide && a.cl != nil && len(args) == 0 && a.conversationID != "" {
+		if blocked, late := a.blockingSubmit(a.conversationID); blocked {
+			if late {
+				a.say("/hide: a submit to this conversation may have been sent and has no reply or turn yet, and it can still be admitted; nothing is sent. This can last: `x` in the conversation list and `syndic hide` hide a conversation without moving the chat, and a submit admitted late shows it again all the same")
+			} else {
+				a.say("/hide: a submit to this conversation has no reply or turn yet, and it could be admitted after the hiding; nothing is sent. Enter /hide again once it has its outcome")
+			}
+			return nil
+		}
+	}
 	switch {
 	case len(args) > 0:
 		a.refusal = "usage: " + word
@@ -48,16 +58,6 @@ func (a *App) hideCommand(word string, hide bool, args []string) tea.Cmd {
 		}
 		a.say(word + ": there is nothing to " + verb + " yet; the first submit creates a conversation")
 		return nil
-	}
-	if hide {
-		if blocked, late := a.blockingSubmit(a.conversationID); blocked {
-			if late {
-				a.say("/hide: a submit to this conversation may have been sent and has no reply or turn yet, and it can still be admitted; nothing is sent. This can last: `x` in the conversation list and `syndic hide` hide a conversation without moving the chat, and a submit admitted late shows it again all the same")
-			} else {
-				a.say("/hide: a submit to this conversation has no reply or turn yet, and it could be admitted after the hiding; nothing is sent. Enter /hide again once it has its outcome")
-			}
-			return nil
-		}
 	}
 	cl, ctx, conv, opening := a.cl, a.ctx, a.conversationID, a.opening
 	if hide {

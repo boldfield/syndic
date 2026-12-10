@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/wire"
@@ -55,9 +56,7 @@ func TestHideWaitsForTheSubmitsReply(t *testing.T) {
 	sub := submitHeld(t, r, "next")
 	hideRefused(t, r, "no reply or turn yet")
 	_, cmd := r.app.Update(submitMsg{sub: sub, turnID: "turn-b", conversationID: id})
-	if cmd != nil {
-		_ = cmd // the tick
-	}
+	wantNoHideFrom(t, cmd)
 	if len(r.app.submitsOut) != 0 {
 		t.Fatal("the reply did not give the submit its outcome")
 	}
@@ -71,8 +70,39 @@ func TestHideWaitsForTheSubmitsTurnSeen(t *testing.T) {
 	id := openedConversation(t, r, "hello")
 	sub := submitHeld(t, r, "next")
 	hideRefused(t, r, "no reply or turn yet")
-	turnSeen(t, r, sub, "turn-b", id)
+	f := chatFrame(t, 90, wire.EventKindTurnSubmitted, wire.EvTurnSubmitted{TurnID: "turn-b", SubmissionID: sub.id, ConversationID: id})
+	_, cmd := r.app.Update(eventMsg{gen: r.app.gen, frame: f})
+	wantNoHideFrom(t, cmd)
 	enterHide(t, r, "/hide")
+}
+
+// wantNoHideFrom runs what a handled message returned and fails when it
+// sends a /hide by itself.
+func wantNoHideFrom(t *testing.T, cmd tea.Cmd) {
+	t.Helper()
+	if cmd == nil {
+		return
+	}
+	var walk func(msg tea.Msg)
+	walk = func(msg tea.Msg) {
+		switch m := msg.(type) {
+		case hideReplyMsg:
+			t.Fatalf("a /hide went out by itself: %+v", m)
+		case tea.BatchMsg:
+			for _, c := range m {
+				if c != nil {
+					walk(c())
+				}
+			}
+		}
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	select {
+	case msg := <-done:
+		walk(msg)
+	case <-time.After(50 * time.Millisecond): // a tick that has not fired sends nothing
+	}
 }
 
 // A submit the library reports never sent does not block /hide; a refusal is
@@ -116,6 +146,20 @@ func TestHideStaysUnavailableForALateSubmit(t *testing.T) {
 	r.run(r.app.reconnect())
 	r.until("connected", func(string) bool { return r.app.state.ConnState == ConnStateConnected })
 	check("after reconnection")
+	r.stop()
+	serveNames(t, r.paths, noFeaturesEngine{r.h.Engine}, r.h, nil)
+	r.run(r.app.reconnect())
+	r.until("connected without the feature", func(string) bool {
+		return r.app.state.ConnState == ConnStateConnected && !r.app.cl.HelloHasFeature(wire.FeatureConversationHidden)
+	})
+	check("after reconnection to an engine without the feature")
+	r.stop()
+	serveNames(t, r.paths, r.h.Engine, r.h, nil)
+	r.run(r.app.reconnect())
+	r.until("connected with the feature", func(string) bool {
+		return r.app.state.ConnState == ConnStateConnected && r.app.cl.HelloHasFeature(wire.FeatureConversationHidden)
+	})
+	check("after reconnection to an engine with the feature again")
 	r.command("/switch "+other[:8], "switched to conversation "+other[:8])
 	r.command("/switch "+id[:8], "switched to conversation "+id[:8])
 	check("after leaving and opening again")
@@ -160,6 +204,9 @@ func TestPromptIsHeldWhileHideIsUndecided(t *testing.T) {
 	}
 	if got := hideNotice(r.app); !strings.Contains(got, "/hide") || !strings.Contains(got, "draft is kept") {
 		t.Fatalf("the notice %q does not say why", got)
+	}
+	if view := r.app.View(); !strings.Contains(view, "draft is kept") || !strings.Contains(view, "my draft") {
+		t.Fatalf("the view does not show the held draft and why:\n%s", view)
 	}
 	if r.app.input.Value() != "my draft" || len(r.app.submitsOut) != 0 {
 		t.Fatal("the draft was not kept as typed")
