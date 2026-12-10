@@ -115,9 +115,7 @@ func TestChooserHKeepsTheSelectedRow(t *testing.T) {
 	p.app.Update(runesKey("nomatch"))
 	p.app.Update(tabKey())
 	p.outcome(p.key("", runesKey("h")))
-	p.app.conv.filter = ""
-	p.app.resetSel()
-	if got := selectedID(p.app); got != p.app.conv.visible()[0].ID {
+	if got := selectedID(p.app); got != "" {
 		t.Errorf("a stale selection %q was restored", got)
 	}
 }
@@ -130,14 +128,11 @@ func TestChooserEnterOnHiddenRowOnALaterPage(t *testing.T) {
 	p.enter("/conversations")
 	p.until("list", func(string) bool { return p.app.conv != nil && p.app.conv.loaded })
 	p.outcome(p.key("", runesKey("h")))
-	found := false
-	for i, r := range p.app.conv.visible() {
-		if r.ID == hidden {
-			p.app.conv.sel, found = i, true
+	for i := 0; selectedID(p.app) != hidden; i++ {
+		if i > len(p.app.conv.visible()) {
+			t.Fatal("the hidden row is not in the inclusive listing")
 		}
-	}
-	if !found {
-		t.Fatal("the hidden row is not in the inclusive listing")
+		p.app.Update(tea.KeyMsg{Type: tea.KeyDown})
 	}
 	m := p.log.Mark()
 	p.send(tea.KeyMsg{Type: tea.KeyEnter})
@@ -174,8 +169,12 @@ func TestChooserCurrentReadingFailsAfterOlderSucceeded(t *testing.T) {
 	if p.app.conv.err == nil || len(p.app.conv.items) != 0 {
 		t.Errorf("err %v, items %+v", p.app.conv.err, p.app.conv.items)
 	}
-	if v := p.app.View(); strings.Contains(v, "olderrow") {
+	v := p.app.View()
+	if strings.Contains(v, "olderrow") {
 		t.Errorf("a row of the older reading is drawn:\n%s", v)
+	}
+	if want := formatRefusal(p.app.conv.err); !strings.Contains(v, want) {
+		t.Errorf("the error %q is not drawn:\n%s", want, v)
 	}
 }
 
@@ -228,12 +227,17 @@ func TestChooserHChangesKindMarksHiddenAndEnterOpensWithoutShowing(t *testing.T)
 		t.Errorf("%d rows marked, want 1", marked)
 	}
 	// The mark is not text the filter matches.
-	p.app.conv.filter = "hidden]"
+	p.app.Update(runesKey("/"))
+	for range "one" {
+		p.app.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	p.app.Update(runesKey("hidden]"))
 	if rows := p.app.conv.visible(); len(rows) != 0 {
 		t.Errorf("the mark matched the filter: %+v", rows)
 	}
-	p.app.conv.filter = "hidden one"
-	p.app.resetSel()
+	p.app.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	p.app.Update(runesKey(" one"))
+	p.app.Update(tabKey())
 	if selectedID(p.app) != hidden {
 		t.Fatalf("selected %q, want the hidden row", selectedID(p.app))
 	}
