@@ -178,7 +178,9 @@ func submissionHash(req wire.SubmitRequest) (string, error) {
 		// Attachments is omitted when empty, so a request without them hashes
 		// as it did before the member existed.
 		Attachments []string `json:"attachments,omitempty"`
-	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments})
+		// RetryOf is omitted when empty, for the same reason.
+		RetryOf string `json:"retry_of,omitempty"`
+	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments, req.RetryOf})
 	if err != nil {
 		return "", err
 	}
@@ -267,6 +269,14 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			reply.QuickProfile = strPtr(prior.QuickProfile)
 		}
 		return reply, nil
+	}
+
+	// Until the retry is built, a retry submit is refused rather than treated
+	// as an ordinary submit of an empty input.
+	if req.RetryOf != "" {
+		bad := refusal(wire.ErrorCodeBadRequest)
+		bad.Detail = strPtr("retry_unsupported")
+		return wire.SubmitReply{}, bad
 	}
 
 	if werr := ValidateAttachmentPaths(req.Attachments); werr != nil {
