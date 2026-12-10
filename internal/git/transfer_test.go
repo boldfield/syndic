@@ -365,6 +365,13 @@ func TestFetchThatFailsOrIsCutShortIsReportedAsSuch(t *testing.T) {
 		}
 	}
 
+	// The read of the remote-tracking refs after the fetch: no answer is read from it, and its
+	// failed wait is not the fetch failing.
+	f.rec.override = unconfirmedFailingOn("for-each-ref", waitFailed)
+	if res, err := f.r.Fetch(context.Background(), f.plan(f.c1), TrackingRefspec("origin"), testTimeout); err != nil || res.Status != FetchInterrupted || !res.ContainmentUnconfirmed || len(res.Branches) != 0 {
+		t.Errorf("containment unconfirmed with a failed wait in for-each-ref: %+v, %v", res, err)
+	}
+
 	f.rec.override = func(_ context.Context, p Process) (Outcome, error, bool) {
 		if hasArg(p, "fetch") {
 			return Outcome{ExitCode: 1, Stderr: []byte("fatal: Authentication failed for 'https://example.invalid/r.git/'")}, nil, true
@@ -736,23 +743,44 @@ func unconfirmedOn(name string) func(context.Context, Process) (Outcome, error, 
 	}
 }
 
+// unconfirmedFailingOn is unconfirmedOn for a process whose wait also failed: the starter returns
+// an unconfirmed containment together with err, and the process runs no further.
+func unconfirmedFailingOn(name string, err error) func(context.Context, Process) (Outcome, error, bool) {
+	return func(_ context.Context, p Process) (Outcome, error, bool) {
+		if !hasArg(p, name) {
+			return Outcome{}, nil, false
+		}
+		return Outcome{ExitCode: -1, ContainmentUnconfirmed: true}, err, true
+	}
+}
+
 func TestPushWhoseAncestryTestIsUnconfirmedIsUnknownAndSendsNothing(t *testing.T) {
-	f := newTransferFixture(t, "")
-	f.git(f.work, "push", "-q", "origin", "main")
-	c2 := commitFile(t, f.work, "b.txt", "2")
-	f.rec.override = unconfirmedOn("merge-base")
-	res := f.push(PushRequest{Plan: f.plan(c2), Evidence: PushEvidence{FetchNumber: 1, DestinationCommit: f.c1}})
-	if res.Kind != PushUnknown || res.Kind.Definitive() || !res.ContainmentUnconfirmed {
-		t.Fatalf("push = %+v", res)
-	}
-	if n := len(f.rec.with("push")); n != 0 {
-		t.Errorf("%d push processes started", n)
-	}
-	if f.remoteTip() != f.c1 {
-		t.Errorf("the remote moved")
-	}
-	if _, err := f.r.IsAncestor(context.Background(), f.c1, c2, testTimeout); !errors.Is(err, ErrContainmentUnconfirmed) {
-		t.Errorf("IsAncestor: err = %v", err)
+	for _, tc := range []struct {
+		name     string
+		override func(context.Context, Process) (Outcome, error, bool)
+	}{
+		{"unconfirmed", unconfirmedOn("merge-base")},
+		{"unconfirmed with a failed wait", unconfirmedFailingOn("merge-base", errors.New("wait failed"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTransferFixture(t, "")
+			f.git(f.work, "push", "-q", "origin", "main")
+			c2 := commitFile(t, f.work, "b.txt", "2")
+			f.rec.override = tc.override
+			res, err := f.r.Push(context.Background(), PushRequest{Plan: f.plan(c2), Evidence: PushEvidence{FetchNumber: 1, DestinationCommit: f.c1}}, testTimeout)
+			if err != nil || res.Kind != PushUnknown || res.Kind.Definitive() || !res.ContainmentUnconfirmed {
+				t.Fatalf("push = %+v, %v", res, err)
+			}
+			if n := len(f.rec.with("push")); n != 0 {
+				t.Errorf("%d push processes started", n)
+			}
+			if f.remoteTip() != f.c1 {
+				t.Errorf("the remote moved")
+			}
+			if _, err := f.r.IsAncestor(context.Background(), f.c1, c2, testTimeout); !errors.Is(err, ErrContainmentUnconfirmed) {
+				t.Errorf("IsAncestor: err = %v", err)
+			}
+		})
 	}
 }
 
@@ -875,15 +903,20 @@ func TestOutgoingCommits(t *testing.T) {
 	}
 
 	// The test for a shallow repository, and the listing.
+	// Each alone, and with a failed wait.
 	for _, command := range []string{"rev-parse", "rev-list"} {
-		f.rec.override = unconfirmedOn(command)
-		n := len(f.rec.started)
-		got, err := f.r.OutgoingCommits(ctx, c3, []string{f.c1}, testTimeout)
-		if err != nil || !got.ContainmentUnconfirmed || got.Unknown || len(got.Commits) != 0 {
-			t.Errorf("containment unconfirmed in %s: %+v, %v", command, got, err)
-		}
-		if command == "rev-parse" && len(f.rec.started)-n != 1 {
-			t.Errorf("%d processes started after an unconfirmed rev-parse", len(f.rec.started)-n-1)
+		for _, override := range []func(context.Context, Process) (Outcome, error, bool){
+			unconfirmedOn(command), unconfirmedFailingOn(command, errors.New("wait failed")),
+		} {
+			f.rec.override = override
+			n := len(f.rec.started)
+			got, err := f.r.OutgoingCommits(ctx, c3, []string{f.c1}, testTimeout)
+			if err != nil || !got.ContainmentUnconfirmed || got.Unknown || len(got.Commits) != 0 {
+				t.Errorf("containment unconfirmed in %s: %+v, %v", command, got, err)
+			}
+			if command == "rev-parse" && len(f.rec.started)-n != 1 {
+				t.Errorf("%d processes started after an unconfirmed rev-parse", len(f.rec.started)-n-1)
+			}
 		}
 	}
 }
