@@ -5,6 +5,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
@@ -375,4 +376,15 @@ func (e *Engine) NotifyTrials() {
 // begins it. Call it before the first request.
 func (e *Engine) SetBeforeRefereeBeginHook(f func()) {
 	e.beforeRefereeBeginHook = f
+}
+
+// RetryContextInputs builds a source turn's retry-note inputs and answer text
+// from the journal, as the submit transaction does.
+func RetryContextInputs(store *journal.Store, sourceID string) (answer string, note prompt.RetryNoteInput, err error) {
+	err = store.Tx(func(tx *journal.Tx) error {
+		in, err := retryContextInputsFor(tx, sourceID)
+		answer, note = in.Answer, in.Note
+		return err
+	})
+	return answer, note, err
 }
