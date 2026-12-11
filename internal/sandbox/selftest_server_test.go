@@ -57,17 +57,19 @@ func driveServers(t *testing.T, fake *sandbox.Fake, fail sandbox.SelfTestCheck, 
 				}
 			}
 			_, _ = sp.ServerOut().Write([]byte(reply))
+			_ = sp.ServerOut().Close()
 		}
 	}()
 	return probes
 }
 
-// serverScripts returns n scripts of a server that stays up long enough to
-// answer its probe before it exits.
+// serverScripts returns n scripts of a server that exits when the driver has
+// answered and closed its output, so no timing can end an instance before it
+// is answered; Runtime only bounds an instance nobody answers.
 func serverScripts(n int) []sandbox.FakeScript {
 	out := make([]sandbox.FakeScript, n)
 	for i := range out {
-		out[i] = sandbox.FakeScript{Runtime: 50 * time.Millisecond}
+		out[i] = sandbox.FakeScript{Runtime: 3 * time.Second, ExitWhenServerDone: true}
 	}
 	return out
 }
