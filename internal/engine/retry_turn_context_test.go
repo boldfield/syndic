@@ -135,6 +135,54 @@ func TestRetryTurnContextOversizedFirstRequestIsRefused(t *testing.T) {
 	}
 }
 
+// Case 13, review mode, at the boundary: the same request in the same
+// conversation fits its author without the context, and the retry, whose
+// author request carries the context, is refused for the author as an
+// oversized request is. Nothing is stored for the refusal.
+func TestRetryTurnContextRefusedWhereTheRequestAloneFits(t *testing.T) {
+	answer := strings.Repeat("a", 120000)
+	h := attachedHarness(t, map[string][]fake.Step{
+		"author":   {enginetest.Reply(answer), enginetest.Reply("b")},
+		"reviewer": {blockStep("b1")},
+	})
+	zero := 0
+	first := presetIn("s1", "review", nil)
+	first.MaxRounds = &zero
+	src := submitReply(t, h, first)
+	row := waitEnded(t, h, src.TurnID)
+	if row.CandidateID == "" {
+		t.Fatalf("source ended %q %q without a candidate", row.TerminalState, row.TerminalReason)
+	}
+	turns := turnCount(t, h, src.ConversationID)
+	calls := len(h.Adapters["author"].Calls())
+
+	_, err := h.Engine.Submit(retryReq("r1", src.TurnID))
+	we := wantBudgetError(t, err, "context")
+	if we.Participant == nil || *we.Participant != "author" || *we.Admission <= *we.Limit {
+		t.Fatalf("refusal = %+v", we)
+	}
+	wantNoSubmission(t, h, "r1")
+	if n := turnCount(t, h, src.ConversationID); n != turns {
+		t.Fatalf("%d turns, want %d", n, turns)
+	}
+	if got := len(h.Adapters["author"].Calls()); got != calls {
+		t.Fatalf("author dispatched after the refusal")
+	}
+
+	// Without the context the same request, in the same conversation and
+	// under the same preset, is admitted.
+	plain := presetIn("p1", "review", nil)
+	plain.Input = first.Input
+	plain.ConversationID = &src.ConversationID
+	plain.MaxRounds = &zero
+	reply, err := h.Engine.Submit(plain)
+	if err != nil {
+		t.Fatalf("the request without the context was refused: %v", err)
+	}
+	_ = h.Engine.Cancel(reply.TurnID)
+	waitEnded(t, h, reply.TurnID)
+}
+
 // Case 14, canary: the retry turn's screener is seeded with the whole context
 // at submit, so the first web request of the turn that carries a line of it is
 // refused by the canary before anything is sent.
@@ -211,8 +259,8 @@ allow_web_with_read = true
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, note, ok := sh.Engine.OpenRetryContext(); ok && !strings.Contains(note, diffLine) {
-		t.Fatalf("the note holds no line of the source's diff: %q", note)
+	if _, note, ok := sh.Engine.OpenRetryContext(); !ok || !strings.Contains(note, diffLine) {
+		t.Fatalf("the note holds no line of the source's diff: %q, open %v", note, ok)
 	}
 	wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 	calls := toolCalls(t, sh.Harness, reply.TurnID)
