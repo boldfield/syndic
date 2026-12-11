@@ -59,6 +59,25 @@ round. Terminal reasons `approved_reduced:<ids>` and
 - Feature `"retry"` (`wire.FeatureRetry`) will be listed in `hello.features`
   by an engine that accepts `retry_of`; it is not listed yet.
 
+- `conversation_hidden{id, hidden?}` (v22 delta) reads the hidden state of a
+  conversation when `hidden` is absent and sets it when present; the reply is
+  `{id, hidden, seq}`, where `seq` is that of the row that holds the state, or
+  0 for a conversation never changed. Setting what is already so adds no row.
+  Errors: `bad_request`, `not_found`, `stopping` (a change only), `frame`.
+- `workspace_hidden{workspace, hidden}` hides or shows every conversation the
+  workspace has now, `workspace` being text compared as given or null for the
+  conversations with no workspace; the reply is `{workspace, hidden,
+  changed}`. A conversation created or adopted there later is not touched.
+- `conversations` and `workspaces` take `include_hidden: true`. Without it, a
+  hidden conversation is not an item (and a workspace of only hidden ones is
+  not listed); with it, each conversation item carries `hidden` and each
+  workspace item `hidden_conversations`. A cursor made by one kind of listing
+  is `bad_request` in the other.
+- Feature `"conversation_hidden"` (`wire.FeatureConversationHidden`) is listed
+  in `hello.features` by an engine that has all of the above, and a submit
+  newly admitted to a hidden conversation shows it again. Hiding is not
+  deleting and not a control of access.
+
 The client library exposes these as `Client.Resume` and `Client.Suspend`.
 
 ## Events

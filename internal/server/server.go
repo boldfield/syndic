@@ -77,6 +77,10 @@ type Options struct {
 	// change just after it has read the conversation's state, before it asks
 	// the journal to change it.
 	AfterHiddenRead func(requestID string)
+	// AfterWorkspaceHiddenChecks is called with the request id of a
+	// workspace_hidden change just after it has passed its checks, before it
+	// asks the journal to change the workspace.
+	AfterWorkspaceHiddenChecks func(requestID string)
 	// WithholdNameReply is asked, with the request id, once a
 	// conversation_name request has been carried through and is about to be
 	// answered, whether its answer is to be kept from the client. An answer
@@ -97,17 +101,18 @@ type Options struct {
 
 // Server serves the control socket protocol.
 type Server struct {
-	paths           lockfile.Paths
-	engine          Engine
-	store           *journal.Store
-	hub             *hub.Hub
-	frameObserver   func(encodedLen int)
-	afterNameStop   func(requestID string)
-	afterNameRead   func(requestID string)
-	afterHiddenRead func(requestID string)
-	withholdName    func(requestID string) bool
-	withheld        map[string]bool
-	turnStates      turnStates
+	paths                      lockfile.Paths
+	engine                     Engine
+	store                      *journal.Store
+	hub                        *hub.Hub
+	frameObserver              func(encodedLen int)
+	afterNameStop              func(requestID string)
+	afterNameRead              func(requestID string)
+	afterHiddenRead            func(requestID string)
+	afterWorkspaceHiddenChecks func(requestID string)
+	withholdName               func(requestID string) bool
+	withheld                   map[string]bool
+	turnStates                 turnStates
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -118,17 +123,18 @@ type Server struct {
 // New creates a new Server.
 func New(o Options) *Server {
 	return &Server{
-		paths:           o.Paths,
-		engine:          o.Engine,
-		store:           o.Store,
-		hub:             o.Hub,
-		frameObserver:   o.FrameObserver,
-		afterNameStop:   o.AfterNameStoppingTest,
-		afterNameRead:   o.AfterNameRead,
-		afterHiddenRead: o.AfterHiddenRead,
-		withholdName:    o.WithholdNameReply,
-		withheld:        withheldFeatures(o.WithholdFeatures),
-		conns:           make(map[*connection]bool),
+		paths:                      o.Paths,
+		engine:                     o.Engine,
+		store:                      o.Store,
+		hub:                        o.Hub,
+		frameObserver:              o.FrameObserver,
+		afterNameStop:              o.AfterNameStoppingTest,
+		afterNameRead:              o.AfterNameRead,
+		afterHiddenRead:            o.AfterHiddenRead,
+		afterWorkspaceHiddenChecks: o.AfterWorkspaceHiddenChecks,
+		withholdName:               o.WithholdNameReply,
+		withheld:                   withheldFeatures(o.WithholdFeatures),
+		conns:                      make(map[*connection]bool),
 	}
 }
 
