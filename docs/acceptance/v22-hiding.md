@@ -18,9 +18,13 @@ orders over the control socket), `internal/server.TestWorkspaceHiddenLoneSurroga
 pre-v22 bytes in `internal/server.TestConversationReplyIsTheSameWhenHidden` (row 79),
 `cmd/syndic.TestSelectLatestSkipsAHiddenConversationWithTheLatestSubmit` (row 35: the
 workspace's latest submit is to a hidden conversation, and a conversation with no workspace is
-not opened by default) and `internal/tui.TestChooserFilterHoldingTheKeyboardKeepsTheOtherKeysAsBefore`
-(row 63: the arrow keys, `n`, `/`, Esc and the armed detach with the filter holding the
-keyboard) and the ledger test itself. No behaviour changed in HD-17.
+not opened by default), `internal/tui.TestChooserFilterHoldingTheKeyboardKeepsTheOtherKeysAsBefore`
+(row 63: the arrow keys, `n`, `/`, Esc, and the armed detach with the filter holding the
+keyboard: the first Ctrl-C or Ctrl-D arms and leaves the list, the filter and the selection as
+they were, and the second detaches),
+`internal/tui.TestChooserFilterHoldingTheKeyboardEnterSwitchesToTheSelectedRow` (row 63: Enter
+on the selected row of the filtered list switches to it and closes the list) and the ledger
+test itself. No behaviour changed in HD-17.
 
 Lines not covered, and lines that fail:
 
@@ -131,7 +135,7 @@ Lines not covered, and lines that fail:
 | A current reading that fails after an older one succeeded: the error, and no row. | `internal/tui.TestChooserCurrentReadingFailsAfterOlderSucceeded`, `internal/tui.TestChooserReadingsAreNumbered` |
 | `x` refused, with the list since closed: reported as a refusal. `x` that may have been sent, with no reply: not known, not sent again; after reconnection the open list is read again where the new `hello` has the feature, and the TUI says it could not be refreshed where not; the chat does not move. | `internal/tui.TestChooserReplyOfAChangeWhateverBecameOfTheList`, `internal/tui.TestChooserXWithNoAnswer`, `internal/tui.TestChooserXWithNoAnswerAfterReconnection` |
 | `Enter` on a hidden row whose workspace walk reaches it on a later page: every page inclusive, no `conversation_select`, opened, still hidden. | `internal/tui.TestChooserEnterOnHiddenRowOnALaterPage` |
-| With the filter holding the keyboard, `h` and `x` are added to the filter and nothing else happens; `n`, `/`, the arrow keys, `Enter`, `Esc` and the armed detach are as before. | `internal/tui.TestChooserHWhileFilteringIsFilterText`, `internal/tui.TestChooserXWhileFilteringIsFilterText`, `internal/tui.TestChooserFilter`, `internal/tui.TestChooserEscCloses`, `internal/tui.TestExitArmedStatesKeepEverythingAsItWas`, `internal/tui.TestChooserFilterHoldingTheKeyboardKeepsTheOtherKeysAsBefore` |
+| With the filter holding the keyboard, `h` and `x` are added to the filter and nothing else happens; `n`, `/`, the arrow keys, `Enter`, `Esc` and the armed detach are as before. | `internal/tui.TestChooserHWhileFilteringIsFilterText`, `internal/tui.TestChooserXWhileFilteringIsFilterText`, `internal/tui.TestChooserFilter`, `internal/tui.TestChooserEscCloses`, `internal/tui.TestExitArmedStatesKeepEverythingAsItWas`, `internal/tui.TestChooserFilterHoldingTheKeyboardKeepsTheOtherKeysAsBefore`, `internal/tui.TestChooserFilterHoldingTheKeyboardEnterSwitchesToTheSelectedRow` |
 | A row sent without `hidden`: marked not known until its read answers, then marked by the answer; the read failing, the mark stays and the TUI says so. The filter text `hidden` does not match a row by its mark. | `internal/tui.TestChooserRowsSentWithoutHiddenAreReadAndMarked`, `internal/tui.TestChooserFailedRowReadLeavesTheRowNotKnown`, `internal/tui.TestChooserHChangesKindMarksHiddenAndEnterOpensWithoutShowing` |
 | A read of the list that completes after the list was closed, after it was opened again, and after `h`: dropped. | `internal/tui.TestChooserReadingOfClosedReopenedOrChangedListIsDropped` |
 | `/workspaces`: `h` and back, the counts shown; `n` and `x` do nothing; over a draft with steps of undo, the draft and its steps are as v21 leaves them. | `internal/tui.TestWorkspacesHTogglesKindAndShowsHiddenCounts`, `internal/tui.TestWorkspacesHLeavesDraftAndUndoSteps`, `internal/tui.TestWorkspacesHWithoutTheFeatureSendsNothing` |
