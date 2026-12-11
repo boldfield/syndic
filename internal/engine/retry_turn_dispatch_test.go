@@ -498,6 +498,62 @@ func TestRetryTurnDispatchDeliberateProposersOnly(t *testing.T) {
 	}
 }
 
+// Case 2 for a proposer (v23 delta section 3): after a lookup step, and after
+// the step that reaches the bound and adds the engine's limit message, the
+// proposer's system message is the first request's and the two retry messages
+// stand where they stood, byte for byte, before the appended messages.
+func TestRetryTurnDispatchDeliberateProposerContinuationsKeepContext(t *testing.T) {
+	dir := workspaceDir(t)
+	h := enginetest.New(t, deliberateToolRoster("2"), map[string][]fake.Step{
+		"author": {
+			enginetest.Reply("source answer"),
+			enginetest.Reply("author proposal"), enginetest.Reply("author critique"), enginetest.Reply(deliberateEnvelope),
+		},
+		"reviewer": {
+			blockStep("b1"),
+			lookupStep(readCall("r1")), lookupStep(readCall("r2")), enginetest.Reply("reviewer proposal"),
+			enginetest.Reply("reviewer critique"), approveStep(),
+		},
+	})
+	zero := 0
+	first := toolReq("s1", "review", dir)
+	first.MaxRounds = &zero
+	src := submitReply(t, h, first)
+	waitEnded(t, h, src.TurnID)
+	before := len(requestsOf(h, "reviewer"))
+
+	deliberate := "deliberate"
+	retry := retryReq("r1", src.TurnID)
+	retry.Preset = &deliberate
+	retry.Workspace = dir
+	reply := submitReply(t, h, retry)
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+
+	reqs := requestsOf(h, "reviewer")[before:]
+	if len(reqs) < 3 {
+		t.Fatalf("%d reviewer requests, want the first and two continuations", len(reqs))
+	}
+	firstMsgs := reqs[0].Messages
+	_, note := wantRetryFirstRequest(t, firstMsgs, "source answer")
+	for i, r := range reqs[1:3] {
+		next := r.Messages
+		if len(next) <= len(firstMsgs) || !reflect.DeepEqual(next[:len(firstMsgs)], firstMsgs) {
+			t.Fatalf("continuation %d does not keep the first request's messages byte for byte", i+1)
+		}
+		if !strings.Contains(next[0].Content, retryTurnSystemParagraph) {
+			t.Fatalf("continuation %d lost the replaced paragraph", i+1)
+		}
+		for _, m := range next[len(firstMsgs):] {
+			if m.Content == note || strings.Contains(m.Content, retryTurnSystemParagraph) {
+				t.Fatalf("continuation %d repeats the context after the note", i+1)
+			}
+		}
+	}
+	if len(reqs[2].Tools) != 0 || !strings.Contains(reqs[2].Messages[len(reqs[2].Messages)-1].Content, "No further lookups are available") {
+		t.Fatalf("the second continuation does not end with the limit statement")
+	}
+}
+
 // Case 11: a deliberate source retried under a review preset: the context
 // holds the source's integrated answer and no proposal, critique or
 // disposition.
