@@ -5,6 +5,9 @@ import (
 	"fmt"
 
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/prompt"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -88,4 +91,49 @@ func retryTurnAttachments(tx *journal.Tx, sourceID string) ([]journal.Attachment
 // from its record, before the transaction reads them.
 func retryTurnHasAttachments(row *journal.TurnRow) bool {
 	return row.AttachmentsHash != "" && row.AttachmentsHash != "none"
+}
+
+// retryTurnContext is a retry turn's context (v23 delta section 3): the two
+// messages placed after the request in every first request that carries it.
+// It is built once, in the submit transaction, and kept on the open turn. It
+// is held in memory only: an engine that restarts ends every open turn
+// incomplete (engine_restart), so no restart needs it back, and nothing about
+// it is journaled at submit.
+type retryTurnContext struct {
+	Answer string // the assistant message: the source's last candidate
+	Note   string // the user message: the retry note
+}
+
+// buildRetryTurnContext builds the context from the journal as it stands in
+// the submit transaction, drawing the delimiter from the engine's randomness.
+func (e *Engine) buildRetryTurnContext(tx *journal.Tx, sourceID string) (*retryTurnContext, error) {
+	in, err := retryContextInputsFor(tx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	note, err := prompt.RetryNote(in.Note, e.rand)
+	if err != nil {
+		return nil, fmt.Errorf("engine: retry note: %w", err)
+	}
+	return &retryTurnContext{Answer: in.Answer, Note: note}, nil
+}
+
+// applyTo returns msgs as a first request that carries the context is sent:
+// the two messages after the request and the retry paragraph of the system
+// message. A nil context returns msgs unchanged.
+func (c *retryTurnContext) applyTo(msgs []transport.Message) []transport.Message {
+	if c == nil {
+		return msgs
+	}
+	return prompt.WithRetrySystem(prompt.WithRetryContext(msgs, c.Answer, c.Note))
+}
+
+// seedRetryTurnCanary adds the whole context to the turn's screener, as an
+// attachment's bytes are added.
+func seedRetryTurnCanary(s *tools.URLScreener, c *retryTurnContext) {
+	if c == nil {
+		return
+	}
+	s.AddBytes(tools.RouteSnapshotRead, []byte(c.Answer))
+	s.AddBytes(tools.RouteSnapshotRead, []byte(c.Note))
 }

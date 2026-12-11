@@ -30,6 +30,7 @@ type openTurn struct {
 	contextHash     string              // hash of the frozen history; empty when none
 	attachmentBytes int                 // length of the attachment block every request carries; zero for none
 	attachments     []prompt.Attachment // the stored attachments, ascending by path; every request of the turn carries them
+	retryContext    *retryTurnContext   // a retry turn's two messages, built once at submit; nil for any other turn
 	eff             config.Effective
 	attemptDeadline time.Duration
 	turnDeadline    time.Time
@@ -444,6 +445,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		rec                                    budgetRecord
 		attachments                            []journal.AttachmentContent
 		stored                                 []prompt.Attachment
+		retryContext                           *retryTurnContext
 	)
 	// The attachment policy needs only the roster, so it runs before the
 	// transaction and before any file is opened.
@@ -545,8 +547,16 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			}
 		}
 		seedAttachmentCanary(screener, attachments)
+		if source != nil {
+			// Built once, here, from the journal as it stands; nothing later
+			// rebuilds it. It seeds the canary whole.
+			if retryContext, err = e.buildRetryTurnContext(tx, source.ID); err != nil {
+				return err
+			}
+			seedRetryTurnCanary(screener, retryContext)
+		}
 		tainted = tainted || e.roster.GrantsFileTools(eff.Preset) || len(attachments) > 0
-		if rec, err = e.projectBudget(eff, input, doc, maxRounds, attachmentBlockBytes(attachments)); err != nil {
+		if rec, err = e.projectBudget(eff, input, doc, maxRounds, attachmentBlockBytes(attachments), retryContext); err != nil {
 			return err
 		}
 		budgetJSON, err := json.Marshal(rec)
@@ -643,6 +653,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		contextHash:     contextHash,
 		attachmentBytes: attachmentBlockBytes(attachments),
 		attachments:     stored,
+		retryContext:    retryContext,
 		eff:             eff,
 		attemptDeadline: attempt,
 		turnDeadline:    turnDeadline,
