@@ -21,6 +21,9 @@ type chatInput struct {
 	selectedDrawerTurnID string                          // ID of the selected turn in the drawer, or empty if drawer not open
 	missedTerminalEvents map[string]string               // turn ids -> outcome, for reconnect notices
 	missedTerminalTimes  map[string]string               // turn ids -> timestamp, for reconnect notices
+	opened               []string                        // the opened turns of the last opening, oldest first
+	holding              bool                            // a first load is in progress: the opened turns are not drawn
+	openedSettled        bool                            // the first load ended: an opened turn with no record is drawn as one row
 }
 
 // userMark begins a user input in column 0.
@@ -109,6 +112,75 @@ func chatTurns(s State) []string {
 		return ids[i] < ids[j]
 	})
 	return ids
+}
+
+// chatSlot is one place in the chat: a turn, or an opened turn whose record was not read.
+type chatSlot struct {
+	id     string
+	unread bool
+}
+
+// chatSlots is the places the chat draws, in order, from the turns it holds
+// (v6 addendum 8, sections 2 and 3). The opened turns are left out while the
+// first load lasts; after it, an opened turn that has no record takes a place
+// of its own. held reports that opened turns were left out, so that the first
+// turn drawn is not the first of the chat.
+func chatSlots(s State, ids []string, in chatInput) (slots []chatSlot, held bool) {
+	if len(in.opened) == 0 || (!in.holding && !in.openedSettled) {
+		for _, id := range ids {
+			slots = append(slots, chatSlot{id: id})
+		}
+		return slots, false
+	}
+	opened := map[string]bool{}
+	for _, id := range in.opened {
+		opened[id] = true
+	}
+	if in.holding {
+		for _, id := range ids {
+			if !opened[id] {
+				slots = append(slots, chatSlot{id: id})
+			}
+		}
+		return slots, true
+	}
+	present := map[string]bool{}
+	for _, id := range ids {
+		present[id] = true
+	}
+	missing := false
+	for _, id := range in.opened {
+		if !present[id] {
+			missing = true
+		}
+	}
+	if !missing {
+		for _, id := range ids {
+			slots = append(slots, chatSlot{id: id})
+		}
+		return slots, false
+	}
+	for _, id := range in.opened {
+		slots = append(slots, chatSlot{id: id, unread: !present[id]})
+	}
+	for _, id := range ids {
+		if !opened[id] {
+			slots = append(slots, chatSlot{id: id})
+		}
+	}
+	return slots, false
+}
+
+// unreadRows is the one row of an opened turn whose record was not read.
+func unreadRows(id string) ([]string, []FollowRow) {
+	l := "turn " + shortID(id) + ": record not read"
+	n := utf8.RuneCountInString(l)
+	return []string{l}, []FollowRow{{Item: id + "/unread", Char: 0, End: n}}
+}
+
+// loadingRow is the row that stands for the opened turns while they load.
+func loadingRow(k, n int) string {
+	return fmt.Sprintf("loading conversation: %d of %d turns", k, n)
 }
 
 // trimmedTurns is the set of turns before the trim point: the one this
