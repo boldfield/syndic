@@ -162,24 +162,32 @@ func TestRetryTurnSubmitNeverReplaysThroughLegacyHash(t *testing.T) {
 func TestRetryTurnSubmitRefusals(t *testing.T) {
 	h, _, src := retrySource(t)
 	other := submitSolo(t, h, wire.SubmitRequest{SubmissionID: "solo1", Input: "x", Preset: strRef("solo")})
-	counts := tableCounts(t, h)
 	elsewhere := "some-other-conversation"
-	member := func(name string, req wire.SubmitRequest, detail string) {
+	member := func(req wire.SubmitRequest, detail string) {
 		t.Helper()
+		counts := tableCounts(t, h)
 		_, err := h.Engine.Submit(req)
 		_ = wantRefusalDetail(t, err, wire.ErrorCodeBadRequest, detail)
 		wantNoSubmission(t, h, req.SubmissionID)
-		_ = name
+		wantUnchanged(t, h, counts)
+	}
+	notRetryable := func(req wire.SubmitRequest, code, detail string) {
+		t.Helper()
+		counts := tableCounts(t, h)
+		_, err := h.Engine.Submit(req)
+		_ = wantRefusalDetail(t, err, code, detail)
+		wantNoSubmission(t, h, req.SubmissionID)
+		wantUnchanged(t, h, counts)
 	}
 	req := retryReq("m1", src.TurnID)
 	req.Input = "words"
-	member("input", req, "retry_member:input")
+	member(req, "retry_member:input")
 	req = retryReq("m2", src.TurnID)
 	req.Attachments = []string{"/abs/../bad"}
-	member("attachments", req, "retry_member:attachments")
+	member(req, "retry_member:attachments")
 	req = retryReq("m3", src.TurnID)
 	req.ConversationID = &elsewhere
-	member("conversation", req, "retry_member:conversation_id")
+	member(req, "retry_member:conversation_id")
 	req = retryReq("m4", src.TurnID)
 	req.ConversationID = &src.ConversationID
 	if _, err := h.Engine.Submit(req); err != nil {
@@ -190,18 +198,14 @@ func TestRetryTurnSubmitRefusals(t *testing.T) {
 	// Combinations.
 	req = retryReq("c1", "no-such-turn")
 	req.Input = "words"
-	member("combined", req, "retry_member:input")
+	member(req, "retry_member:input")
 	req = retryReq("c2", "no-such-turn")
 	req.ConversationID = &elsewhere
-	_, err := h.Engine.Submit(req)
-	_ = wantRefusalDetail(t, err, wire.ErrorCodeNotFound, "retry_turn_unknown")
+	notRetryable(req, wire.ErrorCodeNotFound, "retry_turn_unknown")
 	req = retryReq("c3", other.TurnID)
 	req.ConversationID = &elsewhere
-	_, err = h.Engine.Submit(req)
-	_ = wantRefusalDetail(t, err, wire.ErrorCodeNotRetryable, "state:solo_complete")
-	_, err = h.Engine.Submit(retryReq("c4", "no-such-turn"))
-	_ = wantRefusalDetail(t, err, wire.ErrorCodeNotFound, "retry_turn_unknown")
-	_ = counts
+	notRetryable(req, wire.ErrorCodeNotRetryable, "state:solo_complete")
+	notRetryable(retryReq("c4", "no-such-turn"), wire.ErrorCodeNotFound, "retry_turn_unknown")
 }
 
 func mustTurn(t *testing.T, h *enginetest.Harness, submissionID string) string {
@@ -261,30 +265,107 @@ func TestRetryTurnSubmitStates(t *testing.T) {
 	retry := submitReply(t, h, retryReq("r", mid.TurnID))
 	wantEnd(t, h, retry.TurnID, engine.StateApproved, "all_approved")
 
-	// Approved, overridden and unknown.
+	// Approved.
 	_, err = h.Engine.Submit(retryReq("r2", retry.TurnID))
 	_ = wantRefusalDetail(t, err, wire.ErrorCodeNotRetryable, "state:approved")
 }
 
-// Case 9: a source overridden between the first read and the transaction.
-func TestRetryTurnSubmitSourceOverriddenBeforeTransaction(t *testing.T) {
+// Case 5: a source already overridden when the submit first reads it.
+func TestRetryTurnSubmitSourceAlreadyOverridden(t *testing.T) {
 	h, _, src := retrySource(t)
-	var counts map[string]int
-	h.Engine.SetRetryTurnBeforeTxHook(func() {
-		if err := h.Store.Tx(func(tx *journal.Tx) error {
-			if _, err := tx.BumpEpoch(src.TurnID); err != nil {
-				return err
-			}
-			return tx.OverrideTurn(src.TurnID, "gone")
-		}); err != nil {
-			t.Error(err)
-		}
-		counts = tableCounts(t, h)
-	})
+	if err := h.Engine.Override(src.TurnID, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	counts := tableCounts(t, h)
 	_, err := h.Engine.Submit(retryReq("r1", src.TurnID))
 	_ = wantRefusalDetail(t, err, wire.ErrorCodeNotRetryable, "state:overridden")
 	wantNoSubmission(t, h, "r1")
 	wantUnchanged(t, h, counts)
+}
+
+// Case 1: the source's state, reason, candidate, blocks and a non-empty change
+// set are as they were after a retry.
+func TestRetryTurnSubmitLeavesSourceChangeSet(t *testing.T) {
+	author := []fake.Step{
+		toolStepWith(writeCall("c1", "n1.txt", "one\n"), writeCall("c2", "n2.txt", "two\n")),
+		enginetest.Reply(authorText), enginetest.Reply(revisedText),
+		enginetest.Reply(authorText), enginetest.Reply(revisedText),
+	}
+	reviewer := []fake.Step{blockStep("b1"), v2Verdict("1", "block", "b2", "b1 maintained"), blockStep("b1"), v2Verdict("1", "block", "b2", "b1 maintained")}
+	h := enginetest.New(t, toolRoster("5"), map[string][]fake.Step{"author": author, "reviewer": reviewer})
+	one := 1
+	req := toolReq("s1", "readreview", workspaceDir(t))
+	req.MaxRounds = &one
+	src := submitReply(t, h, req)
+	before := waitEnded(t, h, src.TurnID)
+	if before.TerminalState != engine.StateIncomplete || before.TerminalReason != "rounds_exhausted" || before.CandidateID == "" {
+		t.Fatalf("source ended %q %q", before.TerminalState, before.TerminalReason)
+	}
+	csBefore, err := h.Store.ChangeSetForTurn(src.TurnID)
+	if err != nil || len(csBefore.Paths) == 0 {
+		t.Fatalf("change set %+v, %v", csBefore, err)
+	}
+	blocksBefore, err := h.Store.OpenBlocks(src.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := submitReply(t, h, retryReq("r1", src.TurnID))
+	waitEnded(t, h, reply.TurnID)
+	after, err := h.Store.GetTurn(src.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csAfter, err := h.Store.ChangeSetForTurn(src.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocksAfter, err := h.Store.OpenBlocks(src.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(csBefore, csAfter) || !reflect.DeepEqual(blocksBefore, blocksAfter) {
+		t.Fatalf("the source changed: %+v -> %+v; change set %+v -> %+v", before, after, csBefore, csAfter)
+	}
+}
+
+// Case 7: the source's preset and quick profile are used only when the submit
+// carries neither member; either member, even empty, is the submit's own.
+func TestRetryTurnSubmitPresetAndProfileMembers(t *testing.T) {
+	steps := func(n int, s fake.Step) []fake.Step {
+		out := make([]fake.Step, n)
+		for i := range out {
+			out[i] = s
+		}
+		return out
+	}
+	h := enginetest.New(t, enginetest.RosterTOML+"\n[quick.rq]\npreset = \"review\"\n[quick.rq.budgets]\nreviewer_max_output_tokens = 256\n", map[string][]fake.Step{
+		"author":   steps(8, enginetest.Reply(authorText)),
+		"reviewer": steps(8, blockStep("b1")),
+	})
+	src := submitReply(t, h, wire.SubmitRequest{SubmissionID: "s", Input: "q", QuickProfile: strRef("rq")})
+	if row := waitEnded(t, h, src.TurnID); row.TerminalState != engine.StateIncomplete {
+		t.Fatalf("source ended %q", row.TerminalState)
+	}
+	profile := func(id string, preset, quick *string) *string {
+		t.Helper()
+		req := retryReq(id, src.TurnID)
+		req.Preset, req.QuickProfile = preset, quick
+		reply := submitReply(t, h, req)
+		waitEnded(t, h, reply.TurnID)
+		return reply.QuickProfile
+	}
+	if got := profile("n", nil, nil); got == nil || *got != "rq" {
+		t.Fatalf("neither member: quick_profile = %v, want the source's", got)
+	}
+	if got := profile("e", strRef(""), nil); got != nil {
+		t.Fatalf("empty preset member: quick_profile = %v, want none", *got)
+	}
+	if got := profile("q", nil, strRef("")); got != nil {
+		t.Fatalf("empty quick_profile member: quick_profile = %v, want none", *got)
+	}
+	if got := profile("p", strRef("review"), nil); got != nil {
+		t.Fatalf("preset member: quick_profile = %v, want none", *got)
+	}
 }
 
 // Case 7: the preset.

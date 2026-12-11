@@ -329,7 +329,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	if req.QuickProfile != nil {
 		quickName = *req.QuickProfile
 	}
-	if source != nil && presetName == "" && quickName == "" {
+	if source != nil && req.Preset == nil && req.QuickProfile == nil {
 		presetName, quickName = source.Preset, source.QuickProfile
 	}
 	eff, err := e.roster.Resolve(presetName, quickName)
