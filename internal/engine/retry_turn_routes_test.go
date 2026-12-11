@@ -6,6 +6,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -126,5 +127,97 @@ func TestRetryFeedbackRouteCancelledRevisionAfterRosterChange(t *testing.T) {
 	}
 	if r := note.Reviewers[1]; !strings.Contains(r.Output, "verdict: approve") {
 		t.Fatalf("reviewer 2 = %+v, want r2's approval", r)
+	}
+}
+
+func twoRoundRoster() string {
+	return strings.Replace(reviewRoster("author", "r1", "r2"), "max_rounds = 0", "max_rounds = 1", 1)
+}
+
+// retryLookupStep records a call of the reviewer's own under its attempt, as a tool
+// loop would, then returns what reply builds from the id of its result.
+func retryLookupStep(h **enginetest.Harness, body string, ids *[]string, reply func(req transport.CompleteRequest, resultID string) string) fake.Step {
+	return enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		var rid string
+		err := (*h).Store.Tx(func(tx *journal.Tx) error {
+			call, err := tx.RecordToolCall(req.Envelope.AttemptID, 0, "prov_r", "reviewer_lookup", "read", []byte(`{"q":"x"}`))
+			if err != nil {
+				return err
+			}
+			res, err := tx.RecordToolResult(call.ID, journal.ToolCallExecuted, []byte(body), "")
+			if err != nil {
+				return err
+			}
+			rid = res.ID
+			return nil
+		})
+		if err != nil {
+			panic(err)
+		}
+		*ids = append(*ids, rid)
+		return reply(req, rid)
+	})
+}
+
+// A reviewer that fails in the final round and still has a block open from an
+// earlier round: the did-not-review line, then that block.
+func TestRetryFeedbackRouteFailedWithEarlierOpenBlock(t *testing.T) {
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), enginetest.Reply(revisedText)},
+		"r1":     {blockStep("b1"), excusalClassStep(transport.FailureClassLocal)},
+		"r2":     {approveStep(), v2Verdict("1", "approve", "")},
+	}
+	h := enginetest.New(t, twoRoundRoster(), scripts)
+	turn := submitReview(t, h, "s1")
+	row := waitEnded(t, h, turn)
+	if !strings.HasPrefix(row.TerminalReason, "reviewer_failed:r1:") {
+		t.Fatalf("ended %q %q", row.TerminalState, row.TerminalReason)
+	}
+	_, note := retryInputsOf(t, h, turn)
+	r1 := note.Reviewers[0]
+	if !strings.HasPrefix(r1.NotReviewed, "failed: ") || r1.Output != "" || len(r1.OpenBlocks) != 1 {
+		t.Fatalf("reviewer 1 = %+v, want the failure line and the open block", r1)
+	}
+}
+
+// A verdict of a later round that maintains an earlier block whose evidence
+// cites a result the new verdict does not repeat: the results that follow the
+// output are those the revision dispatch would place, and no others.
+func TestRetryFeedbackRouteMaintainedBlockCitedResults(t *testing.T) {
+	var h *enginetest.Harness
+	var ids []string
+	r1 := []fake.Step{
+		retryLookupStep(&h, "first lookup", &ids, func(req transport.CompleteRequest, rid string) string {
+			return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "see "+rid, "fix it", "r")
+		}),
+		retryLookupStep(&h, "second lookup", &ids, func(req transport.CompleteRequest, rid string) string {
+			return strings.Join([]string{"VERDICT v2", "candidate: " + req.Envelope.CandidateHash, "attempt: " + req.Envelope.AttemptID,
+				"round: 1", "block-state: b1 maintained", "verdict: block", "severity: high", "block_id: b2", "evidence: see " + rid,
+				"remedy: fix it too", "reason: r", "END VERDICT"}, "\n")
+		}),
+	}
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), enginetest.Reply(revisedText)},
+		"r1":     r1,
+		"r2":     {approveStep(), v2Verdict("1", "approve", "")},
+	}
+	h = enginetest.New(t, twoRoundRoster(), scripts)
+	turn := submitReview(t, h, "s1")
+	wantEnd(t, h, turn, engine.StateIncomplete, "rounds_exhausted")
+	if len(ids) != 2 {
+		t.Fatalf("lookups = %v", ids)
+	}
+	_, note := retryInputsOf(t, h, turn)
+	got := note.Reviewers[0].CitedResults
+	if len(got) != 2 {
+		t.Fatalf("cited = %+v, want the results of both lookups (%v)", got, ids)
+	}
+	for _, c := range got {
+		if c.ID != ids[0] && c.ID != ids[1] {
+			t.Fatalf("cited %+v is not one of %v", c, ids)
+		}
+	}
+	if len(note.Reviewers[1].CitedResults) != 0 {
+		t.Fatalf("reviewer 2 cited %+v", note.Reviewers[1].CitedResults)
 	}
 }
