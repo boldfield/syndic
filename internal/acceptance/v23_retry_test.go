@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -165,6 +166,20 @@ func TestV23RetryThroughTheSocket(t *testing.T) {
 	}
 	if !reflect.DeepEqual(turn.Attachments, source.Attachments) {
 		t.Fatalf("retry attachments %+v, want the source's %+v", turn.Attachments, source.Attachments)
+	}
+	if source.InputRef == nil || turn.InputRef == nil {
+		t.Fatalf("input refs: source %v, retry %v, want both", source.InputRef, turn.InputRef)
+	}
+	sourceInput, err := c.Content(s.ctx(), *source.InputRef)
+	if err != nil {
+		t.Fatalf("read the source's input: %v", err)
+	}
+	retryInput, err := c.Content(s.ctx(), *turn.InputRef)
+	if err != nil {
+		t.Fatalf("read the retry's input: %v", err)
+	}
+	if string(sourceInput) != v23Input || !bytes.Equal(retryInput, sourceInput) {
+		t.Fatalf("retry input %q, want the source's %q byte for byte", retryInput, sourceInput)
 	}
 	if reply.ConversationID == "" || reply.Preset != "review" {
 		t.Fatalf("retry reply %+v, want the source's conversation and preset", reply)
