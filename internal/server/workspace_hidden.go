@@ -33,6 +33,9 @@ func (c *connection) handleWorkspaceHidden(frame wire.Frame) {
 		return
 	}
 	hidden := value == "true"
+	if hook := c.server.afterWorkspaceHiddenChecks; hook != nil {
+		hook(frame.ID)
+	}
 
 	change, err := c.server.store.ChangeWorkspaceHidden(workspace, hidden, func(changed int) bool {
 		return replyFits(frame.ID, wire.WorkspaceHiddenReply{Workspace: workspace, Hidden: hidden, Changed: changed})
