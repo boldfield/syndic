@@ -304,10 +304,16 @@ func TestRetryTurnContextDeliberateAdmitsWhatFitsEveryProposer(t *testing.T) {
 	}
 
 	h := enginetest.New(t, roster(lo-50), map[string][]fake.Step{
-		"author": {enginetest.Reply(strings.Repeat("c", 30000))},
-		"reviewer": {enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
-			return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "e", "remedy", "reason")
-		})},
+		"author": {
+			enginetest.Reply(strings.Repeat("c", 30000)),
+			enginetest.Reply("author proposal"), enginetest.Reply("author critique"), enginetest.Reply(deliberateEnvelope),
+		},
+		"reviewer": {
+			enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+				return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "e", "remedy", "reason")
+			}),
+			enginetest.Reply("reviewer proposal"), enginetest.Reply("reviewer critique"), approveStep(),
+		},
 	})
 	zero := 0
 	first := presetIn("s1", "review", nil)
@@ -327,8 +333,15 @@ func TestRetryTurnContextDeliberateAdmitsWhatFitsEveryProposer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a context that fits every proposer was refused: %v", err)
 	}
-	_ = h.Engine.Cancel(reply.TurnID)
-	waitEnded(t, h, reply.TurnID)
+	// Let the turn run: the real proposer requests, with the context, are
+	// admitted and sent, as the projection says.
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	for _, role := range []string{"author", "reviewer"} {
+		reqs := requestsOf(h, role)
+		if len(reqs) != 4 || !hasRetryContext(reqs[1]) {
+			t.Fatalf("%s: %d requests, the proposer's request carries the context = %v", role, len(reqs), len(reqs) > 1 && hasRetryContext(reqs[1]))
+		}
+	}
 	if len(reply.Phases) != len(plain.Phases) {
 		t.Fatalf("phases %d vs %d", len(reply.Phases), len(plain.Phases))
 	}
