@@ -528,6 +528,26 @@ func TestConversationReplyIsTheSameWhenHidden(t *testing.T) {
 		return string(f.Body)
 	}
 	before := read()
+	// The bytes are those of an engine from before the delta: the id and the
+	// turns, each turn's id and state, and no member for hiding.
+	var shape struct {
+		Turns []struct {
+			ID string `json:"id"`
+		} `json:"turns"`
+	}
+	if err := json.Unmarshal([]byte(before), &shape); err != nil || len(shape.Turns) != 3 {
+		t.Fatalf("reply = %s, %v", before, err)
+	}
+	pre := `{"id":` + jsonString(id) + `,"turns":[`
+	for i, turn := range shape.Turns {
+		if i > 0 {
+			pre += ","
+		}
+		pre += `{"id":` + jsonString(turn.ID) + `,"state":"incomplete"}`
+	}
+	if pre += `]}`; before != pre {
+		t.Fatalf("reply is not the bytes from before the delta:\n%s\n%s", before, pre)
+	}
 	hideConversation(t, h.Store, id, true)
 	if after := read(); after != before {
 		t.Fatalf("reply changed by hiding:\n%s\n%s", before, after)

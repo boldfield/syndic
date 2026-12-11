@@ -12,6 +12,10 @@ not quote its line verbatim and in order, or if a named test does not exist. Eve
 against the fake adapter or a fake engine; none contacts a real endpoint or needs a credential.
 
 The tests HD-17 added to close a gap are
+`internal/server.TestWorkspaceHiddenAndConversationHiddenAtOnceOverTheSocket` (row 16, both
+orders over the control socket), `internal/server.TestWorkspaceHiddenLoneSurrogateWhileStopping`
+(row 13), `internal/server.TestWorkspaceHiddenNoChangeReplyThatExactlyFits` (row 14), the pinned
+pre-v22 bytes in `internal/server.TestConversationReplyIsTheSameWhenHidden` (row 79),
 `cmd/syndic.TestSelectLatestSkipsAHiddenConversationWithTheLatestSubmit` (row 35: the
 workspace's latest submit is to a hidden conversation, and a conversation with no workspace is
 not opened by default) and `internal/tui.TestChooserFilterHoldingTheKeyboardKeepsTheOtherKeysAsBefore`
@@ -23,14 +27,11 @@ Lines not covered, and lines that fail:
 - Not covered: none.
 - Failing: none.
 - Narrower than the line's wording, noted rather than weakened: row 8, the apply's journal rows
-  are not compared with a run without the change (its reply state and file bytes are); row 13,
-  the stopping case of a lone surrogate is shown with a bad `hidden` as well; row 14, an exact-fit
-  reply for a `workspace_hidden` that would store nothing is not shown, only the one byte over;
-  row 16, the two orders are shown at the journal with a held transaction and not as two socket
-  requests in flight; row 19, a refused submit is shown for `workspace_mismatch`; row 21, the
-  orders of commit are run one after the other; row 78, the legacy client that fails earlier, at
-  the read, is not shown; row 79, `conversation{id}` is compared on one engine with the
-  conversation hidden and not, not with bytes pinned from an engine before the delta.
+  are not compared with a run without the change (its reply state and file bytes are); row 19, a
+  refused submit is shown for `workspace_mismatch`, the one refusal a hidden conversation can
+  meet in the admitting transaction of the tests' fixtures; row 21, the orders of commit are run
+  one after the other, each pair shown at the journal; row 78, "either can fail earlier, at the
+  read" is permissive wording, so the failure at the read is not made a case of its own.
 
 ## Members
 
@@ -58,10 +59,10 @@ Lines not covered, and lines that fail:
 | Three conversations in a workspace, one hidden: `hidden: true` returns `changed: 2` and all three read hidden; the same request again returns `changed: 0` and adds no row. | `internal/server.TestWorkspaceHiddenChangesWorkspaceAtOnce`, `internal/journal.TestWorkspaceHiddenCountsAndNoWorkspace` |
 | `workspace: null` changes the conversations with no workspace and no other. A workspace no conversation has returns `changed: 0`. | `internal/server.TestWorkspaceHiddenChangesWorkspaceAtOnce`, `internal/journal.TestWorkspaceHiddenCountsAndNoWorkspace` |
 | An absent `workspace`, the empty string, a number; an absent `hidden`: each `bad_request`, nothing stored. | `internal/server.TestWorkspaceHiddenMembers` |
-| `"workspace":"/tmp/\ud800"`, with conversations recorded in `/tmp/` followed by U+FFFD: `bad_request`, and none of them changed; while the engine is `stopping`, `stopping`; with a bad `hidden` as well, `bad_request` for the workspace. `"workspace":"/tmp/\ufffd"` and the same with the character written as itself: those conversations are changed. A workspace text with spaces at its ends matches only a workspace recorded with them. | `internal/server.TestWorkspaceHiddenTextIsExact`, `internal/server.TestWorkspaceHiddenOrderOfRefusals`, `internal/server.TestWorkspaceHiddenClientRefusesInvalidUTF8`, `internal/client.TestSetWorkspaceHiddenInvalidUTF8IsNeverSent` |
-| The order of refusals, by pairs of faults as above: request id, `stopping`, `workspace`, `hidden`, the reply's size. A reply that exactly fits, and one that does not, as above. | `internal/server.TestWorkspaceHiddenOrderOfRefusals`, `internal/server.TestWorkspaceHiddenReplyFrameBound` |
+| `"workspace":"/tmp/\ud800"`, with conversations recorded in `/tmp/` followed by U+FFFD: `bad_request`, and none of them changed; while the engine is `stopping`, `stopping`; with a bad `hidden` as well, `bad_request` for the workspace. `"workspace":"/tmp/\ufffd"` and the same with the character written as itself: those conversations are changed. A workspace text with spaces at its ends matches only a workspace recorded with them. | `internal/server.TestWorkspaceHiddenTextIsExact`, `internal/server.TestWorkspaceHiddenOrderOfRefusals`, `internal/server.TestWorkspaceHiddenLoneSurrogateWhileStopping`, `internal/server.TestWorkspaceHiddenClientRefusesInvalidUTF8`, `internal/client.TestSetWorkspaceHiddenInvalidUTF8IsNeverSent` |
+| The order of refusals, by pairs of faults as above: request id, `stopping`, `workspace`, `hidden`, the reply's size. A reply that exactly fits, and one that does not, as above. | `internal/server.TestWorkspaceHiddenOrderOfRefusals`, `internal/server.TestWorkspaceHiddenReplyFrameBound`, `internal/server.TestWorkspaceHiddenNoChangeReplyThatExactlyFits` |
 | A fault injected after the first row is written leaves no conversation changed. | `internal/journal.TestWorkspaceHiddenFaultAfterFirstRowChangesNothing` |
-| A `workspace_hidden` and a `conversation_hidden` for one of its conversations, sent at once in either order, leave the state the later transaction set, and no conversation half changed. | `internal/journal.TestWorkspaceHiddenAndConversationHiddenEitherOrder` |
+| A `workspace_hidden` and a `conversation_hidden` for one of its conversations, sent at once in either order, leave the state the later transaction set, and no conversation half changed. | `internal/journal.TestWorkspaceHiddenAndConversationHiddenEitherOrder`, `internal/server.TestWorkspaceHiddenAndConversationHiddenAtOnceOverTheSocket` |
 | A conversation created in the workspace after the request, and one that adopts it after, is not hidden, and the default `workspaces` lists the workspace for it with a count of one. | `internal/server.TestWorkspaceHiddenLaterConversationIsNotHidden`, `internal/server.TestWorkspacesListsWorkspaceForConversationCreatedAfterHiding` |
 
 ## A submit

@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"github.com/boldfield/syndic/internal/server"
 	"strings"
 	"testing"
 
@@ -349,4 +350,101 @@ func TestWorkspaceHiddenLaterConversationIsNotHidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantAllHidden(t, h.Store, adopter, false)
+}
+
+// v22 section 6, "A workspace at once": a workspace_hidden and a
+// conversation_hidden for one of its conversations, sent at once over the
+// socket in either order, leave the state the later transaction set and no
+// conversation half changed.
+func TestWorkspaceHiddenAndConversationHiddenAtOnceOverTheSocket(t *testing.T) {
+	// The conversation_hidden is held after its read, the workspace_hidden
+	// goes through, then the held change is let through: it is the later
+	// transaction and shows only its conversation.
+	t.Run("workspace_hidden first", func(t *testing.T) {
+		h := newHarness(t)
+		ids := createIn(t, h.Store, strPtr("/w/a"), 3)
+		if _, err := h.Store.ChangeConversationHidden(ids[0], true, nil); err != nil {
+			t.Fatal(err)
+		}
+		read, release := make(chan string, 1), make(chan struct{})
+		s := serveWith(t, h.Engine, h.Store, h.Hub, func(o *server.Options) {
+			o.AfterHiddenRead = func(id string) {
+				read <- id
+				<-release
+			}
+		})
+		r := s.raw()
+		r.hello()
+		r.sendRaw(`"c"`, wire.RequestConversationHidden, `{"id":`+jsonString(ids[0])+`,"hidden":false}`)
+		<-read
+		r.sendRaw(`"w"`, wire.RequestWorkspaceHidden, `{"workspace":"/w/a","hidden":true}`)
+		if f := r.read(); f.Type != "reply" || f.ID != "w" {
+			t.Fatalf("frame = %s %s, want the workspace reply", f.Type, f.Body)
+		}
+		close(release)
+		if f := r.read(); f.Type != "reply" || f.ID != "c" {
+			t.Fatalf("frame = %s %s, want the conversation reply", f.Type, f.Body)
+		}
+		wantAllHidden(t, h.Store, ids[:1], false)
+		wantAllHidden(t, h.Store, ids[1:], true)
+	})
+	// The conversation_hidden goes through and the workspace_hidden is sent
+	// behind it: the workspace change is the later transaction and every
+	// conversation is hidden.
+	t.Run("conversation_hidden first", func(t *testing.T) {
+		h := newHarness(t)
+		ids := createIn(t, h.Store, strPtr("/w/a"), 3)
+		if _, err := h.Store.ChangeConversationHidden(ids[0], true, nil); err != nil {
+			t.Fatal(err)
+		}
+		s := serve(t, h.Engine, h.Store, h.Hub)
+		r := s.raw()
+		r.hello()
+		r.sendRaw(`"c"`, wire.RequestConversationHidden, `{"id":`+jsonString(ids[0])+`,"hidden":false}`)
+		if f := r.read(); f.Type != "reply" || f.ID != "c" {
+			t.Fatalf("frame = %s %s, want the conversation reply", f.Type, f.Body)
+		}
+		r.sendRaw(`"w"`, wire.RequestWorkspaceHidden, `{"workspace":"/w/a","hidden":true}`)
+		if f := r.read(); f.Type != "reply" || f.ID != "w" {
+			t.Fatalf("frame = %s %s, want the workspace reply", f.Type, f.Body)
+		}
+		wantAllHidden(t, h.Store, ids, true)
+	})
+}
+
+// v22 section 6: a workspace that is a lone surrogate, while the engine is
+// stopping, is refused stopping and nothing changes.
+func TestWorkspaceHiddenLoneSurrogateWhileStopping(t *testing.T) {
+	h := newHarness(t)
+	ids := createIn(t, h.Store, strPtr("/tmp/�"), 1)
+	s := serve(t, stoppingEngine{h.Engine}, h.Store, h.Hub)
+	r := s.raw()
+	r.hello()
+	r.workspaceRequest(`{"workspace":"/tmp/\ud800","hidden":true}`)
+	r.wantRefusal(wire.ErrorCodeStopping, "")
+	wantAllHidden(t, h.Store, ids, false)
+}
+
+// v22 section 6: a workspace_hidden that would store nothing, whose reply
+// exactly fits, is answered with changed 0 and stores nothing.
+func TestWorkspaceHiddenNoChangeReplyThatExactlyFits(t *testing.T) {
+	h := newHarness(t)
+	ids := createIn(t, h.Store, strPtr("/w/a"), 2)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	r := s.raw()
+	r.hello()
+	body := `{"workspace":"/w/a","hidden":false}`
+	exact := idForReplyLen(t, wire.MaxFrameBytes, func(rid string) int {
+		return replyLen(t, rid, wire.WorkspaceHiddenReply{Workspace: strPtr("/w/a"), Hidden: false, Changed: 0})
+	})
+	r.sendRaw(quoteID(exact), wire.RequestWorkspaceHidden, body)
+	f := r.read()
+	var got wire.WorkspaceHiddenReply
+	if f.Type != "reply" || f.ID != exact || json.Unmarshal(f.Body, &got) != nil || got.Changed != 0 || got.Hidden {
+		t.Fatalf("frame = %s %.80s, want the reply with changed 0", f.Type, f.Body)
+	}
+	wantAllHidden(t, h.Store, ids, false)
+	if seq := wantNewestSeq(t, h.Store, ids); seq != 0 {
+		t.Fatalf("a row was stored: seq %d", seq)
+	}
 }
