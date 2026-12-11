@@ -26,6 +26,13 @@ type FakeScript struct {
 	// Runtime is how long the shell runs from start to exit, counting the
 	// chunk delays; the shell exits after its last chunk if that is later.
 	Runtime time.Duration
+	// ExitWhenServerDone, for a command started with Spec.ServerPipes, makes
+	// the shell exit as soon as the server's side of its standard output is
+	// closed with FakeServerProcess.ServerOut().Close(), after its chunks
+	// have been written, instead of at Runtime. Runtime is then only the
+	// upper bound on how long an unanswered shell lives. Without
+	// Spec.ServerPipes it has no effect.
+	ExitWhenServerDone bool
 	// Exit is the status of a shell that exits by itself.
 	Exit ExitStatus
 	// IgnoreTerm makes SIGTERM end nothing; SIGKILL still does.
@@ -136,6 +143,9 @@ func (f *Fake) Start(ctx context.Context, spec Spec) (Process, error) {
 		descDead: make(chan struct{}),
 		exited:   make(chan struct{}),
 	}
+	if script.ExitWhenServerDone && spec.ServerPipes {
+		p.serverDone = make(chan struct{})
+	}
 	p.pending.cond = sync.NewCond(&p.pending.mu)
 	go p.run(time.Now())
 	go p.drain()
@@ -169,6 +179,7 @@ type FakeServerProcess struct {
 	outR, errR *io.PipeReader
 	outW, errW *io.PipeWriter
 	closeOnce  sync.Once
+	serverOut  *fakeServerOut
 }
 
 func newFakeServerProcess(p *fakeProcess) *FakeServerProcess {
@@ -176,6 +187,7 @@ func newFakeServerProcess(p *fakeProcess) *FakeServerProcess {
 	sp.inR, sp.inW = io.Pipe()
 	sp.outR, sp.outW = io.Pipe()
 	sp.errR, sp.errW = io.Pipe()
+	sp.serverOut = &fakeServerOut{w: sp.outW, done: p.serverDone}
 	return sp
 }
 
@@ -192,7 +204,9 @@ func (p *FakeServerProcess) Stderr() io.ReadCloser { return p.errR }
 func (p *FakeServerProcess) ServerIn() io.Reader { return p.inR }
 
 // ServerOut is what the server writes as its standard output.
-func (p *FakeServerProcess) ServerOut() io.Writer { return p.outW }
+// Closing it ends the engine's standard output, and ends the shell when the
+// script says ExitWhenServerDone.
+func (p *FakeServerProcess) ServerOut() io.WriteCloser { return p.serverOut }
 
 // ServerErr is what the server writes as its standard error.
 func (p *FakeServerProcess) ServerErr() io.Writer { return p.errW }
@@ -201,6 +215,26 @@ func (p *FakeServerProcess) ServerErr() io.Writer { return p.errW }
 func (p *FakeServerProcess) Terminate(sig syscall.Signal) error {
 	err := p.fakeProcess.Terminate(sig)
 	p.closeOnce.Do(func() { _ = p.outW.Close(); _ = p.errW.Close() })
+	return err
+}
+
+// fakeServerOut is the server's end of standard output; Close also tells the
+// shell that its server has finished.
+type fakeServerOut struct {
+	w    *io.PipeWriter
+	done chan struct{} // nil unless the script says ExitWhenServerDone
+	once sync.Once
+}
+
+func (o *fakeServerOut) Write(b []byte) (int, error) { return o.w.Write(b) }
+
+func (o *fakeServerOut) Close() error {
+	err := o.w.Close()
+	o.once.Do(func() {
+		if o.done != nil {
+			close(o.done)
+		}
+	})
 	return err
 }
 
@@ -229,7 +263,10 @@ type fakeProcess struct {
 	killed   chan struct{} // closed by the first Terminate that ends the shell
 	descDead chan struct{} // closed when the holding descendant ends
 	exited   chan struct{} // closed when the shell has exited
-	status   ExitStatus
+	// serverDone is closed when the test closes the server's output; nil
+	// unless the script says ExitWhenServerDone.
+	serverDone chan struct{}
+	status     ExitStatus
 
 	// pending stands in for the kernel pipe buffer: the shell's writes land
 	// here and never block, so shell exit, Wait and Terminate do not depend
@@ -251,7 +288,7 @@ func (p *fakeProcess) run(start time.Time) {
 		p.emit(c.Data)
 	}
 	if rest := p.script.Runtime - time.Since(start); rest > 0 {
-		p.sleep(rest)
+		p.sleepOrServerDone(rest)
 	}
 
 	p.mu.Lock()
@@ -302,6 +339,17 @@ func (p *fakeProcess) drain() {
 		if _, err := p.pw.Write(c); err != nil {
 			return
 		}
+	}
+}
+
+// sleepOrServerDone is sleep that also ends when the server is done.
+func (p *fakeProcess) sleepOrServerDone(d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-p.killed:
+	case <-p.serverDone:
 	}
 }
 
