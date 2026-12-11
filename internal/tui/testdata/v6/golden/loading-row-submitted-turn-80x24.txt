@@ -1,0 +1,24 @@
+[chat]  transcript  participants  changes
+conversation convB, 4 turns · workspace /work                   0 earlier · 100%
+────────────────────────────────────────────────────────────────────────────────
+loading conversation: 1 of 3 turns
+────────────────────────────────────────────────────────────────────────────────
+› next question
+submitted turn in progress
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+
+┃
+submitted                                    ctrl+o: reviews  tab: switch  /help

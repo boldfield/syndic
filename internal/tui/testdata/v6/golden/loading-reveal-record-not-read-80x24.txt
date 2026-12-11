@@ -1,0 +1,24 @@
+[chat]  transcript  participants  changes
+conversation convB, 3 turns · workspace /work                   0 earlier · 100%
+────────────────────────────────────────────────────────────────────────────────
+
+› question-t1
+✓ approved by rev against abcdef123456
+  answer
+turn t2: record not read
+────────────────────────────────────────────────────────────────────────────────
+› question-t3
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+turn: read failed
+┃
+review · idle                                ctrl+o: reviews  tab: switch  /help
