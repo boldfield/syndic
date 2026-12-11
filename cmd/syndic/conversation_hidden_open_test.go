@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/boldfield/syndic/internal/client"
+	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/wire"
@@ -264,5 +265,66 @@ func TestLegacyClientRunToAHiddenConversation(t *testing.T) {
 	}
 	if isHiddenConv(t, h, hidden) {
 		t.Error("the submit did not show the conversation again")
+	}
+}
+
+// v22 section 6, "Selection, the default and opening": in a workspace whose
+// latest submit is to a hidden conversation, the conversation opened when none
+// is named is the one v5 would choose among the others; where the others have
+// no submit it is still one of them, and a conversation with no workspace is
+// not opened by default.
+func TestSelectLatestSkipsAHiddenConversationWithTheLatestSubmit(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil)
+	sock, _ := serveRecorded(t, h, true)
+	older := namedConv(t, h, "/w/here", "")
+	newer := namedConv(t, h, "/w/here", "")
+	latest := namedConv(t, h, "/w/here", "")
+	none := func() string {
+		var id string
+		if err := h.Store.Tx(func(tx *journal.Tx) (err error) { id, err = tx.CreateConversation(nil); return err }); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}()
+	for i, id := range []string{older, newer, none, latest} {
+		submitAt(t, h, id, "2026-12-0"+string(rune('1'+i))+"T00:00:00Z")
+	}
+	hideConv(t, h, latest)
+	cl, err := client.Dial(context.Background(), sock, "syndic-tui", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cl.Close() })
+	open, err := selectConversation(context.Background(), cl, startupFlags{}, "/w/here")
+	if err != nil || open == nil || open.id != newer {
+		t.Fatalf("%+v, %v; want %s, the latest submit among those not hidden", open, err, newer)
+	}
+	hideConv(t, h, newer)
+	hideConv(t, h, older)
+	open, err = selectConversation(context.Background(), cl, startupFlags{}, "/w/here")
+	if err != nil || open != nil {
+		t.Errorf("all hidden: %+v, %v; want none, and never the conversation with no workspace (%s)", open, err, none)
+	}
+}
+
+// submitAt writes a finished turn in the conversation, submitted at the time.
+func submitAt(t *testing.T, h *enginetest.Harness, conv, at string) {
+	t.Helper()
+	var turn string
+	err := h.Store.Tx(func(tx *journal.Tx) error {
+		run, _, err := tx.CreateRun([]byte(`{}`))
+		if err != nil {
+			return err
+		}
+		if turn, err = tx.CreateTurnWithConversation(run, "solo", nil, conv); err != nil {
+			return err
+		}
+		return tx.EndTurn(turn, engine.StateIncomplete, "cancelled")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DB.Conn().Exec(`UPDATE turns SET submitted_at = ? WHERE id = ?`, at, turn); err != nil {
+		t.Fatal(err)
 	}
 }

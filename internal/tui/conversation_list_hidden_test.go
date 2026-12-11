@@ -358,3 +358,85 @@ func TestChooserReadingOfClosedReopenedOrChangedListIsDropped(t *testing.T) {
 		t.Error("the current reading was not drawn")
 	}
 }
+
+// v22 section 6, "The TUI": with the filter holding the keyboard, h and x are
+// added to the filter and nothing else happens, and n, /, the arrow keys, Esc
+// and the armed detach are as before: n and / are text, the arrows move the
+// selection, Esc closes the list, and Ctrl-C or Ctrl-D arms the detach without
+// changing the list and detaches when pressed again. Enter is
+// TestChooserFilterHoldingTheKeyboardEnterSwitchesToTheSelectedRow.
+func TestChooserFilterHoldingTheKeyboardKeepsTheOtherKeysAsBefore(t *testing.T) {
+	a := chooserApp(t)
+	a.Update(runesKey("/"))
+	a.Update(runesKey("question"))
+	first := selectedID(a)
+	a.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if second := selectedID(a); second == "" || second == first || !a.conv.filtering {
+		t.Errorf("Down: selected %q after %q, filtering %v", second, first, a.conv.filtering)
+	}
+	a.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if got := selectedID(a); got != first {
+		t.Errorf("Up: selected %q, want %q", got, first)
+	}
+	for _, k := range []string{"h", "x", "n", "/"} {
+		if _, cmd := a.Update(runesKey(k)); cmd != nil {
+			t.Errorf("%s while filtering sent something", k)
+		}
+	}
+	if a.conv == nil || !a.conv.filtering || a.conv.filter != "questionhxn/" || a.conv.inclusive {
+		t.Fatalf("filter %q, filtering %v, inclusive %v", a.conv.filter, a.conv.filtering, a.conv.inclusive)
+	}
+	// The armed detach: the first Ctrl-C or Ctrl-D arms and leaves the list,
+	// the filter and the selection as they were; the second detaches.
+	for _, key := range []tea.KeyMsg{keyCtrlC, keyCtrlD} {
+		c := chooserApp(t)
+		c.Update(runesKey("/"))
+		c.Update(runesKey("question"))
+		c.Update(tea.KeyMsg{Type: tea.KeyDown})
+		before := selectedID(c)
+		armOnce(t, c, key)
+		if c.conv == nil || !c.conv.filtering || c.conv.filter != "question" || selectedID(c) != before {
+			t.Fatalf("%s changed the list: %+v, selected %q, want %q", key, c.conv, selectedID(c), before)
+		}
+		if cmd := press(c, key); !isQuit(cmd) {
+			t.Errorf("%s pressed again while filtering did not detach", key)
+		}
+	}
+	b := chooserApp(t)
+	b.Update(runesKey("/"))
+	b.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if b.conv != nil {
+		t.Error("Esc did not close the list while filtering")
+	}
+}
+
+// v22 section 6, "The TUI": with the filter holding the keyboard, Enter is as
+// before: it switches to the selected row of the filtered list and closes it.
+func TestChooserFilterHoldingTheKeyboardEnterSwitchesToTheSelectedRow(t *testing.T) {
+	r := startConvRig(t, 4)
+	runTurn(t, r.driver, "first question")
+	first := r.app.conversationID
+	r.command("/new", "new conversation")
+	runTurn(t, r.driver, "second question")
+	second := r.app.conversationID
+
+	r.command("/conversations", "first question", "second question")
+	r.send(runesKey("/"))
+	for _, c := range "first" {
+		r.send(runesKey(string(c)))
+	}
+	if !r.app.conv.filtering {
+		t.Fatal("the filter does not hold the keyboard")
+	}
+	if got := r.app.conv.visible(); len(got) != 1 || got[0].ID != first || selectedID(r.app) != first {
+		t.Fatalf("filter keeps %v, selected %q, want %s", got, selectedID(r.app), first)
+	}
+	r.send(tea.KeyMsg{Type: tea.KeyEnter})
+	r.until("the switch", func(string) bool { return r.app.conversationID == first })
+	if r.app.conv != nil {
+		t.Error("the list stayed open after Enter")
+	}
+	if r.app.conversationID == second {
+		t.Error("still on the second conversation")
+	}
+}
