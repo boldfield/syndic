@@ -57,8 +57,8 @@ round. Terminal reasons `approved_reduced:<ids>` and
   of v23 delta section 2: `bad_request` `retry_member:<name>`, `not_found`
   `retry_turn_unknown`, or `not_retryable`.
 - Error `not_retryable` is the refusal of a turn that cannot be retried.
-- Feature `"retry"` (`wire.FeatureRetry`) will be listed in `hello.features`
-  by an engine that accepts `retry_of`; it is not listed yet.
+- Feature `"retry"` (`wire.FeatureRetry`) is listed in `hello.features` by an
+  engine that accepts `retry_of`.
 
 - `conversation_hidden{id, hidden?}` (v22 delta) reads the hidden state of a
   conversation when `hidden` is absent and sets it when present; the reply is
