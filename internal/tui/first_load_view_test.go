@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -308,21 +309,24 @@ func TestLoadingRowRecordsAlreadyHeld(t *testing.T) {
 }
 
 // Case 11: at the narrowest width the chat has (40) the row of a real opening
-// stays one row, within the terminal. It outgrows 40 cells only with a count
-// past a million turns, so the opening is given none of a connection (no read
-// is sent). No count the first load can have makes the row wider than 40 cells,
-// so the cut at the right is the View clip every row of chrome has.
+// is cut at the right and stays one row. It outgrows 40 cells only with a count
+// past a million turns, so the opening is given no connection (no read
+// is sent); the cut is the View clip every row of chrome has.
 func TestLoadingRowOneRowAtNarrowWidth(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a ten-million-turn opening")
+	}
 	a := chatRig(t, 40, 24)
 	a.cl = nil
-	ids := make([]string, 1000000)
+	ids := make([]string, 10000000)
 	for i := range ids {
-		ids[i] = fmt.Sprintf("t%d", i)
+		ids[i] = strconv.Itoa(i)
 	}
 	a.openConversation("convB", ids)
 	f := frameOf(a)
-	if strings.Count(f, "loading conv") != 1 || !strings.Contains(f, "loading conversation: 0 of 1000000 turns") {
-		t.Fatalf("the row is not one row:\n%s", f)
+	// The whole row is 41 cells; at 40 the last cell is cut and nothing wraps.
+	if strings.Count(f, "loading conv") != 1 || !strings.Contains(f, "\nloading conversation: 0 of 10000000 turn\n") {
+		t.Fatalf("the row is not one row cut at the right:\n%s", f)
 	}
 	for _, l := range strings.Split(f, "\n") {
 		if ansi.StringWidth(l) > 40 {
