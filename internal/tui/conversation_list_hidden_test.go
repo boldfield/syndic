@@ -358,3 +358,40 @@ func TestChooserReadingOfClosedReopenedOrChangedListIsDropped(t *testing.T) {
 		t.Error("the current reading was not drawn")
 	}
 }
+
+// v22 section 6, "The TUI": with the filter holding the keyboard, h and x are
+// added to the filter and nothing else happens, and n, /, the arrow keys, Esc
+// and the armed detach are as before: n and / are text, the arrows move the
+// selection, Esc closes the list, and Ctrl-C is not text.
+func TestChooserFilterHoldingTheKeyboardKeepsTheOtherKeysAsBefore(t *testing.T) {
+	a := chooserApp(t)
+	a.Update(runesKey("/"))
+	a.Update(runesKey("question"))
+	first := selectedID(a)
+	a.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if second := selectedID(a); second == "" || second == first || !a.conv.filtering {
+		t.Errorf("Down: selected %q after %q, filtering %v", second, first, a.conv.filtering)
+	}
+	a.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if got := selectedID(a); got != first {
+		t.Errorf("Up: selected %q, want %q", got, first)
+	}
+	for _, k := range []string{"h", "x", "n", "/"} {
+		if _, cmd := a.Update(runesKey(k)); cmd != nil {
+			t.Errorf("%s while filtering sent something", k)
+		}
+	}
+	if a.conv == nil || !a.conv.filtering || a.conv.filter != "questionhxn/" || a.conv.inclusive {
+		t.Fatalf("filter %q, filtering %v, inclusive %v", a.conv.filter, a.conv.filtering, a.conv.inclusive)
+	}
+	a.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if a.conv != nil && a.conv.filter != "questionhxn/" {
+		t.Errorf("Ctrl-C was taken as text: %q", a.conv.filter)
+	}
+	b := chooserApp(t)
+	b.Update(runesKey("/"))
+	b.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if b.conv != nil {
+		t.Error("Esc did not close the list while filtering")
+	}
+}
