@@ -3,7 +3,6 @@ package engine
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/boldfield/syndic/internal/journal"
@@ -226,7 +225,6 @@ func retryCitedResults(tx *journal.Tx, turnID, participant string, q journal.Qua
 		return nil, err
 	}
 	ids := prompt.CitedResultIDs(prompt.RevisionFeedback{Output: q.Text, Results: known, Evidence: openEvidence})
-	slices.Sort(ids)
 	out := make([]prompt.RetryToolResult, 0, len(ids))
 	for _, rid := range ids {
 		out = append(out, prompt.RetryToolResult{ID: rid, Content: known[rid]})
