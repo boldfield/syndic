@@ -341,6 +341,9 @@ func (a *App) chatIn() chatInput {
 		dumb:                 a.terminalCapabilities.Dumb,
 		missedTerminalEvents: a.missedTerminalEvents,
 		missedTerminalTimes:  a.missedTerminalEventsTm,
+		opened:               a.openedTurns(),
+		holding:              a.firstLoadInProgress(),
+		openedSettled:        a.firstLoad != nil && a.firstLoad.state == firstLoadEnded,
 	}
 	if a.reviewsDrawer.IsOpen() {
 		ci.selectedDrawerTurnID = a.reviewsDrawer.selectedTurnID()
@@ -1788,7 +1791,12 @@ func (a *App) onTurn(msg turnMsg) (tea.Model, tea.Cmd) {
 	if !a.readLands(msg.id, msg.seq, msg.err != nil) {
 		return a, nil
 	}
+	loading := a.firstLoadInProgress()
 	a.settleFirstLoad(msg.id, msg.seq, msg.err != nil)
+	if loading && !a.firstLoadInProgress() {
+		// The opened turns are drawn at once, with the chat at its bottom.
+		a.chatFollow.End()
+	}
 	if msg.err != nil {
 		a.refusal = "turn: " + formatRefusal(msg.err)
 		return a, nil
@@ -1979,10 +1987,15 @@ func (a *App) isTerminalTooSmall() bool {
 
 // answerHeight is the lines of the chat tab below its conversation header.
 func (a *App) answerHeight() int {
+	h := max(a.bodyHeight()-1, 0)
 	if a.chatHeight > 0 {
-		return a.chatHeight
+		h = a.chatHeight
 	}
-	return max(a.bodyHeight()-1, 0)
+	if a.firstLoadInProgress() {
+		// The loading row takes one of the rows below the conversation line.
+		h = max(h-1, 0)
+	}
+	return h
 }
 
 // chatLayout is the chat as drawn at the current width, with the first row the tab shows,
@@ -2334,6 +2347,10 @@ func (a *App) View() string {
 
 	if a.tab == tabChat && len(a.panel) == 0 && a.conv == nil {
 		answerHeight := max(bodyHeight-1, 0)
+		loading := a.firstLoadInProgress()
+		if loading {
+			answerHeight = max(answerHeight-1, 0)
+		}
 		start := chat.first
 		// The window is copied: the rows are kept, and the clipping below writes to its lines.
 		total := max(len(chat.lines), 1)
@@ -2350,7 +2367,12 @@ func (a *App) View() string {
 		if !chat.bottom && chat.count > 0 {
 			info = fmt.Sprintf("↓ %d new lines · %s", chat.count, info)
 		}
-		lines = append([]string{a.conversationLine(w, info)}, lines[:answerHeight]...)
+		head := []string{a.conversationLine(w, info)}
+		if loading {
+			k, n := a.firstLoadCount()
+			head = append(head, loadingRow(k, n))
+		}
+		lines = append(head, lines[:answerHeight]...)
 	}
 	for len(lines) < bodyHeight {
 		lines = append(lines, "")

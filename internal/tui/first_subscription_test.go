@@ -126,6 +126,7 @@ func openedOnHistory(t *testing.T, fed bool) map[string]string {
 	for _, turn := range []string{"t1", "t2"} {
 		a.Update(turnMsg{gen: a.gen, id: turn, turn: records[turn]})
 	}
+	endFirstLoad(a)
 	a.Update(evidenceMsg{gen: a.gen, turn: "t2", items: evidence})
 	return renderTabs(t, a, transcripts)
 }

@@ -207,13 +207,17 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 	if c != nil {
 		c.live = false
 	}
-	for i, id := range ids {
-		first := i == 0
+	slots, held := chatSlots(s, ids, in)
+	for i, slot := range slots {
+		id := slot.id
+		first := i == 0 && !held
 		lastTurn = len(lines)
 		starts = append(starts, lastTurn)
 		var tl []string
 		var tr []FollowRow
-		if c == nil {
+		if slot.unread {
+			tl, tr = unreadRows(id)
+		} else if c == nil {
 			tl, tr = turnRows(s, in, id, first, trimmed[id], in.answer(id))
 		} else {
 			ai := in.answer(id)
