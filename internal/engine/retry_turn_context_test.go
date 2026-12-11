@@ -23,11 +23,17 @@ import (
 func TestRetryTurnContextKeptUnchangedAfterOverride(t *testing.T) {
 	h, _, src := retrySource(t)
 	var before, after [2]string
-	h.Engine.SetBeforeStartHook(func(string) {
+	h.Engine.SetBeforeStartHook(func(turnID string) {
 		// Runs with the engine lock held, on the retry turn's first dispatch
 		// only: the source has ended.
 		if before[0] != "" {
 			return
+		}
+		// Nothing of the context is announced at submit.
+		for _, ev := range h.Events() {
+			if p, ok := ev.Payload.(*wire.EvMessageAppended); ok && p.TurnID == turnID && p.Sender != "user" {
+				t.Errorf("a retry message was announced before the first dispatch: %+v", p)
+			}
 		}
 		a, n, ok := h.Engine.OpenRetryContextHeld()
 		if !ok {
@@ -53,11 +59,6 @@ func TestRetryTurnContextKeptUnchangedAfterOverride(t *testing.T) {
 	answer, in, err := engine.RetryContextInputs(h.Store, src.TurnID)
 	if err != nil || answer != before[0] || len(in.Reviewers) == 0 {
 		t.Fatalf("inputs = %q %+v, %v", answer, in, err)
-	}
-	for _, ev := range h.Events() {
-		if p, ok := ev.Payload.(*wire.EvMessageAppended); ok && (p.SHA256 == sha(before[0]) || p.SHA256 == sha(before[1])) {
-			t.Fatalf("a retry message was announced: %+v", p)
-		}
 	}
 }
 
