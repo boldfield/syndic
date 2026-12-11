@@ -1,9 +1,11 @@
 package tui
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
+	"errors"
 	"reflect"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -291,4 +293,40 @@ func TestFirstLoadNewConversationWithConnectionDown(t *testing.T) {
 	wantCount(t, a, 0, 0, false)
 	a.Update(connectedMsg{gen: a.gen, cl: cl, status: wire.StatusReply{}})
 	wantCount(t, a, 0, 0, false)
+}
+
+// A reconnect partway through, after one opened turn settled, keeps it
+// settled; the replacement reads settle the rest and the first read's late
+// reply, of the earlier connection, counts for nothing.
+func TestFirstLoadReconnectPartwayKeepsSettled(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	seq := openHeld(a, "convB", "t1", "t2")
+	landRead(a, "t1", seq["t1"], recordOf(a, "appliable"))
+	oldGen := a.gen
+	reconnectApp(t, a)
+	wantCount(t, a, 1, 2, true)
+	if a.recSync["t2"].began <= seq["t2"] {
+		t.Fatal("the reconnect began no replacement read of the awaited turn")
+	}
+	a.Update(turnMsg{gen: oldGen, id: "t2", seq: seq["t2"], turn: recordOf(a, "appliable")})
+	wantCount(t, a, 1, 2, true)
+	landRead(a, "t2", a.recSync["t2"].began, recordOf(a, "appliable"))
+	wantCount(t, a, 2, 2, false)
+}
+
+// A failed read that fails either check, the connection's or readLands's,
+// settles nothing; one that passes both settles.
+func TestFirstLoadObsoleteFailureSettlesNothing(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	seq := openHeld(a, "convB", "t1", "t2")
+	landRead(a, "t1", seq["t1"], recordOf(a, "appliable"))
+	// Superseded by a later read of the same turn: readLands drops it.
+	later := a.beginReadSeq("t2")
+	failRead(a, "t2", seq["t2"])
+	wantCount(t, a, 1, 2, true)
+	// A failure of an earlier connection: the generation check drops it.
+	a.Update(turnMsg{gen: a.gen - 1, id: "t2", seq: later, err: errors.New("read failed")})
+	wantCount(t, a, 1, 2, true)
+	failRead(a, "t2", later)
+	wantCount(t, a, 2, 2, false)
 }
