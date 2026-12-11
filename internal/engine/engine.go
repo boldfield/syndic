@@ -252,6 +252,9 @@ type Engine struct {
 	// was limited by allowance, when the turn ends.
 	allowanceHook func(limited bool)
 
+	// retryTurnBeforeTxHook lets tests act between a retry submit's first
+	// read of its source and the submit transaction.
+	retryTurnBeforeTxHook func()
 	// beforeStartHook lets tests act after the queue has decided a dispatch
 	// may be sent and taken its slot, and before the Tx that begins it.
 	beforeStartHook func(participant string)
