@@ -22,6 +22,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -534,10 +535,9 @@ func cappedToolProgressLines(s State, turnID string, width int, plainMode bool) 
 		if hidden == 1 {
 			row = "1 earlier tool call not shown"
 		}
+		row = contentPrefix + row
 		if width > 0 {
-			row = SafeTextWithPrefix(row, width)[0]
-		} else {
-			row = contentPrefix + row
+			row = ansi.Truncate(row, width, "")
 		}
 		if !plainMode {
 			row = earlierToolCallsStyle.Render(row)
