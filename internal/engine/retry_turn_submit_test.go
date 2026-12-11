@@ -283,6 +283,29 @@ func TestRetryTurnSubmitSourceAlreadyOverridden(t *testing.T) {
 	wantUnchanged(t, h, counts)
 }
 
+// Case 9: the source is overridden between the first read and the submit
+// transaction (through the test seam); the transaction's own read refuses it
+// and nothing is stored.
+func TestRetryTurnSubmitSourceOverriddenBeforeTransaction(t *testing.T) {
+	h, _, src := retrySource(t)
+	var counts map[string]int
+	h.Engine.SetRetryTurnBeforeTxHook(func() {
+		// The engine's lock is held here, so the override is written
+		// directly through the store.
+		if err := h.Store.Tx(func(tx *journal.Tx) error {
+			return tx.OverrideTurn(src.TurnID, "gone")
+		}); err != nil {
+			t.Error(err)
+		}
+		// Counted after the override: the submit itself must add nothing.
+		counts = tableCounts(t, h)
+	})
+	_, err := h.Engine.Submit(retryReq("r1", src.TurnID))
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeNotRetryable, "state:overridden")
+	wantNoSubmission(t, h, "r1")
+	wantUnchanged(t, h, counts)
+}
+
 // Case 1: the source's state, reason, candidate, blocks and a non-empty change
 // set are as they were after a retry.
 func TestRetryTurnSubmitLeavesSourceChangeSet(t *testing.T) {
