@@ -275,3 +275,47 @@ func TestFakeConcurrent(t *testing.T) {
 		t.Errorf("starts %d, terminations %d", len(f.Starts()), len(f.Terminations()))
 	}
 }
+
+func TestFakeExitWhenServerDone(t *testing.T) {
+	spec := Spec{ServerPipes: true}
+	f := NewFake(0,
+		FakeScript{Runtime: time.Hour, ExitWhenServerDone: true, Exit: ExitStatus{Code: 4}},
+		FakeScript{Runtime: 100 * time.Millisecond, ExitWhenServerDone: true})
+
+	// Answered: the shell outlives any delay of the server, and exits
+	// right after the server closes its output.
+	p := startFake(t, f, spec)
+	waited := make(chan ExitStatus, 1)
+	go func() { st, _ := p.Wait(); waited <- st }()
+	select {
+	case <-waited:
+		t.Fatal("the shell exited before its server was done")
+	case <-time.After(150 * time.Millisecond):
+	}
+	sp := f.Server(0)
+	go func() {
+		_, _ = sp.ServerOut().Write([]byte("hi"))
+		_ = sp.ServerOut().Close()
+	}()
+	if got := readChunks(t, p.(*FakeServerProcess).Stdout()); !reflect.DeepEqual(got, []string{"hi"}) {
+		t.Errorf("stdout %q", got)
+	}
+	select {
+	case st := <-waited:
+		if st != (ExitStatus{Code: 4}) {
+			t.Errorf("status %+v", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the shell did not exit after its server was done")
+	}
+
+	// Unanswered: the shell still ends, at Runtime.
+	q := startFake(t, f, spec)
+	done := make(chan struct{})
+	go func() { _, _ = q.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an unanswered shell outlived its runtime")
+	}
+}
