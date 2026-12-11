@@ -219,6 +219,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 		defs = nil
 	}
 	var first []transport.Message
+	var retry *retryTurnContext
 	if step == nil {
 		var pm []transport.Message
 		if pm, err = prompt.Proposal(t.history, t.input, e.rand); err != nil {
@@ -228,6 +229,10 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 		if err != nil {
 			return transport.CompleteRequest{}, err
 		}
+		// A retry turn's every proposer carries the same context after the
+		// request; a continuation keeps it through the earlier messages.
+		first = t.retryContext.applyTo(first)
+		retry = t.retryContext
 	}
 	msgs, request, err := e.phaseRequest(first, t.input, step, boundSpent)
 	if err != nil {
@@ -264,6 +269,9 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 			SHA256:  sum,
 			ByteLen: int64(size),
 		}); err != nil {
+			return err
+		}
+		if err := appendRetryTurnMessages(tx, emit, t.id, phaseProposal, []string{id}, retry); err != nil {
 			return err
 		}
 		attemptID, err = e.beginSend(tx, journal.AttemptParams{

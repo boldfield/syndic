@@ -400,3 +400,265 @@ func TestRetryTurnDispatchContinuationsKeepContext(t *testing.T) {
 		t.Fatalf("the note is journaled %d times, want once", notes)
 	}
 }
+
+// Case 11 and the deliberate parts of cases 2 and 12a: every proposer's first
+// request holds the same two retry messages, byte for byte; each proposer's
+// request message is followed in the journal by such a pair, announced before
+// that proposer's attempt; no critique, integration or review request carries
+// either message, and a proposal that quotes the note reaches critique and
+// integration whole.
+func TestRetryTurnDispatchDeliberateProposersOnly(t *testing.T) {
+	quoted := retryQuotedCandidate + " quoted proposal"
+	h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
+		"author": {
+			enginetest.Reply("source answer"),
+			enginetest.Reply("author proposal"), enginetest.Reply("author critique"), enginetest.Reply(deliberateEnvelope),
+		},
+		"reviewer": {
+			blockStep("b1"),
+			enginetest.Reply(quoted), enginetest.Reply("reviewer critique"), approveStep(),
+		},
+	})
+	zero := 0
+	first := presetIn("s1", "review", nil)
+	first.MaxRounds = &zero
+	src := submitReply(t, h, first)
+	waitEnded(t, h, src.TurnID)
+	authorBefore, reviewerBefore := len(requestsOf(h, "author")), len(requestsOf(h, "reviewer"))
+
+	deliberate := "deliberate"
+	retry := retryReq("r1", src.TurnID)
+	retry.Preset = &deliberate
+	reply := submitReply(t, h, retry)
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+
+	author := requestsOf(h, "author")[authorBefore:]
+	reviewer := requestsOf(h, "reviewer")[reviewerBefore:]
+	if len(author) != 3 || len(reviewer) != 3 {
+		t.Fatalf("%d author and %d reviewer requests, want 3 each", len(author), len(reviewer))
+	}
+	answer, note := wantRetryFirstRequest(t, author[0].Messages, "source answer")
+	for _, req := range []transport.CompleteRequest{author[0], reviewer[0]} {
+		if !strings.Contains(req.Messages[0].Content, retryTurnSystemParagraph) || strings.Contains(req.Messages[0].Content, retryTurnOrdinaryParagraph) {
+			t.Fatalf("a proposer's system message lacks the replaced paragraph: %q", req.Messages[0].Content)
+		}
+	}
+	a, r := author[0].Messages, reviewer[0].Messages
+	if !reflect.DeepEqual(a[len(a)-3:], r[len(r)-3:]) || !reflect.DeepEqual(a, r) {
+		t.Fatalf("the proposers' requests differ:\n%+v\n%+v", a, r)
+	}
+	// The later requests of the turn carry neither message nor the paragraph.
+	for i, req := range []transport.CompleteRequest{author[1], author[2], reviewer[1], reviewer[2]} {
+		if hasRetryContext(req) {
+			t.Fatalf("request %d of the later phases carries the retry context", i)
+		}
+	}
+	// The quoted proposal reaches the other's critique and the integration whole.
+	if u := author[1].Messages[len(author[1].Messages)-1].Content; !strings.Contains(u, quoted) {
+		t.Fatal("the critique request lacks the quoted proposal whole")
+	}
+	if u := author[2].Messages[len(author[2].Messages)-1].Content; !strings.Contains(u, quoted) {
+		t.Fatal("the integration request lacks the quoted proposal whole")
+	}
+
+	// The journal: after each proposer's request message, a pair with its
+	// phase and recipients, announced before that proposer's attempt.
+	rows := messageRows(t, h, reply.TurnID)
+	var pairs int
+	for i, row := range rows {
+		if row.content != answer {
+			continue
+		}
+		pairs++
+		if i == 0 || i+1 >= len(rows) || rows[i+1].content != note || rows[i-1].sender != "user" {
+			t.Fatalf("the pair at %d is not directly after a request message: %+v", i, rows)
+		}
+		if row.sender != "engine" || rows[i+1].sender != "engine" || row.phase != rows[i-1].phase || rows[i+1].phase != rows[i-1].phase || row.recipients != rows[i-1].recipients || rows[i+1].recipients != rows[i-1].recipients {
+			t.Fatalf("the pair at %d differs from its request message in sender, phase or recipients: %+v", i, rows)
+		}
+	}
+	if pairs != 2 {
+		t.Fatalf("%d pairs journaled, want one per proposer", pairs)
+	}
+	_, kinds := messageEvents(h, reply.TurnID)
+	var run []string
+	for _, k := range kinds {
+		if strings.HasPrefix(k, "attempt:") {
+			want := 1
+			if k == "attempt:proposal" {
+				want = 3
+			}
+			if len(run) != want {
+				t.Fatalf("%d message events before %s, want %d: %v", len(run), k, want, kinds)
+			}
+			run = nil
+			continue
+		}
+		run = append(run, k)
+	}
+}
+
+// Case 2 for a proposer (v23 delta section 3): after a lookup step, and after
+// the step that reaches the bound and adds the engine's limit message, the
+// proposer's system message is the first request's and the two retry messages
+// stand where they stood, byte for byte, before the appended messages.
+func TestRetryTurnDispatchDeliberateProposerContinuationsKeepContext(t *testing.T) {
+	dir := workspaceDir(t)
+	h := enginetest.New(t, deliberateToolRoster("2"), map[string][]fake.Step{
+		"author": {
+			enginetest.Reply("source answer"),
+			enginetest.Reply("author proposal"), enginetest.Reply("author critique"), enginetest.Reply(deliberateEnvelope),
+		},
+		"reviewer": {
+			blockStep("b1"),
+			lookupStep(readCall("r1")), lookupStep(readCall("r2")), enginetest.Reply("reviewer proposal"),
+			enginetest.Reply("reviewer critique"), approveStep(),
+		},
+	})
+	zero := 0
+	first := toolReq("s1", "review", dir)
+	first.MaxRounds = &zero
+	src := submitReply(t, h, first)
+	waitEnded(t, h, src.TurnID)
+	before := len(requestsOf(h, "reviewer"))
+
+	deliberate := "deliberate"
+	retry := retryReq("r1", src.TurnID)
+	retry.Preset = &deliberate
+	retry.Workspace = dir
+	reply := submitReply(t, h, retry)
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+
+	reqs := requestsOf(h, "reviewer")[before:]
+	if len(reqs) < 3 {
+		t.Fatalf("%d reviewer requests, want the first and two continuations", len(reqs))
+	}
+	firstMsgs := reqs[0].Messages
+	_, note := wantRetryFirstRequest(t, firstMsgs, "source answer")
+	for i, r := range reqs[1:3] {
+		next := r.Messages
+		if len(next) <= len(firstMsgs) || !reflect.DeepEqual(next[:len(firstMsgs)], firstMsgs) {
+			t.Fatalf("continuation %d does not keep the first request's messages byte for byte", i+1)
+		}
+		if !strings.Contains(next[0].Content, retryTurnSystemParagraph) {
+			t.Fatalf("continuation %d lost the replaced paragraph", i+1)
+		}
+		for _, m := range next[len(firstMsgs):] {
+			if m.Content == note || strings.Contains(m.Content, retryTurnSystemParagraph) {
+				t.Fatalf("continuation %d repeats the context after the note", i+1)
+			}
+		}
+	}
+	if len(reqs[2].Tools) != 0 || !strings.Contains(reqs[2].Messages[len(reqs[2].Messages)-1].Content, "No further lookups are available") {
+		t.Fatalf("the second continuation does not end with the limit statement")
+	}
+}
+
+// Case 11: a deliberate source retried under a review preset: the context
+// holds the source's integrated answer and no proposal, critique or
+// disposition.
+func TestRetryTurnDispatchDeliberateSourceUnderReview(t *testing.T) {
+	envelope := "=== SYNDIC ANSWER ===\nintegrated answer\n=== SYNDIC DISPOSITION ===\nadopted all of it"
+	h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
+		"author": {
+			enginetest.Reply("proposal alpha"), enginetest.Reply("critique alpha"), enginetest.Reply(envelope),
+			enginetest.Reply("retried answer"),
+		},
+		"reviewer": {
+			enginetest.Reply("proposal beta"), enginetest.Reply("critique beta"), blockStep("b1"),
+			approveStep(),
+		},
+	})
+	src := submitDeliberateRounds(t, h, 0)
+	waitEnded(t, h, src)
+	authorBefore := len(requestsOf(h, "author"))
+
+	review := "review"
+	retry := retryReq("r1", src)
+	retry.Preset = &review
+	reply := submitReply(t, h, retry)
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+
+	author := requestsOf(h, "author")[authorBefore:]
+	if len(author) != 1 {
+		t.Fatalf("%d author requests, want 1", len(author))
+	}
+	answer, note := wantRetryFirstRequest(t, author[0].Messages, "integrated answer")
+	for _, text := range []string{"proposal alpha", "proposal beta", "critique alpha", "critique beta", "adopted all of it"} {
+		if strings.Contains(answer, text) || strings.Contains(note, text) {
+			t.Fatalf("the retry context holds %q", text)
+		}
+	}
+}
+
+// Case 11 for a revision: a deliberate retry turn's integrator revision and
+// re-review carry neither retry message, and the integrator's revision
+// request has the system message v8 gives an ordinary turn's revision.
+func TestRetryTurnDispatchDeliberateRevisionWithoutContext(t *testing.T) {
+	h := enginetest.New(t, deliberateRoster(""), map[string][]fake.Step{
+		"author": {
+			enginetest.Reply("source answer"),
+			enginetest.Reply("author proposal"), enginetest.Reply("author critique"),
+			enginetest.Reply(deliberateEnvelope), enginetest.Reply(revisedEnvelope),
+			enginetest.Reply("p1"), enginetest.Reply("c1"),
+			enginetest.Reply(deliberateEnvelope), enginetest.Reply(revisedEnvelope),
+		},
+		"reviewer": {
+			blockStep("b1"),
+			enginetest.Reply("reviewer proposal"), enginetest.Reply("reviewer critique"),
+			blockStep("b2"), v2Verdict("1", "approve", "", "b2 withdrawn"),
+			enginetest.Reply("p2"), enginetest.Reply("c2"),
+			blockStep("b3"), v2Verdict("1", "approve", "", "b3 withdrawn"),
+		},
+	})
+	zero, one := 0, 1
+	first := presetIn("s1", "review", nil)
+	first.MaxRounds = &zero
+	src := submitReply(t, h, first)
+	waitEnded(t, h, src.TurnID)
+	authorBefore, reviewerBefore := len(requestsOf(h, "author")), len(requestsOf(h, "reviewer"))
+
+	deliberate := "deliberate"
+	retry := retryReq("r1", src.TurnID)
+	retry.Preset = &deliberate
+	retry.MaxRounds = &one
+	reply := submitReply(t, h, retry)
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+
+	author := requestsOf(h, "author")[authorBefore:]
+	reviewer := requestsOf(h, "reviewer")[reviewerBefore:]
+	if len(author) != 4 || len(reviewer) != 4 {
+		t.Fatalf("%d author and %d reviewer requests, want 4 each", len(author), len(reviewer))
+	}
+	if !hasRetryContext(author[0]) {
+		t.Fatal("the integrator's proposal request lacks the retry context")
+	}
+	rev := author[3]
+	var sawFeedback bool
+	for _, m := range rev.Messages {
+		sawFeedback = sawFeedback || strings.Contains(m.Content, "b2")
+	}
+	if !sawFeedback {
+		t.Fatalf("the fourth author request is not the revision: %+v", rev.Messages)
+	}
+	if hasRetryContext(rev) {
+		t.Fatalf("the integrator's revision request carries the retry context: %+v", rev.Messages)
+	}
+	if hasRetryContext(reviewer[3]) {
+		t.Fatal("the re-review request carries the retry context")
+	}
+
+	// An ordinary deliberate turn's revision has the same system message.
+	plain, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "what is the answer?", Preset: &deliberate, MaxRounds: &one})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, plain.TurnID, engine.StateApproved, "all_approved")
+	ordinary := requestsOf(h, "author")[authorBefore+4:]
+	if len(ordinary) != 4 || hasRetryContext(ordinary[3]) {
+		t.Fatalf("the ordinary deliberate turn sent %d author requests", len(ordinary))
+	}
+	if !reflect.DeepEqual(rev.Messages[0], ordinary[3].Messages[0]) {
+		t.Fatalf("the retry turn's revision system message %q differs from an ordinary revision's %q", rev.Messages[0].Content, ordinary[3].Messages[0].Content)
+	}
+}
