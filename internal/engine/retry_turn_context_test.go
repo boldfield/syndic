@@ -172,6 +172,58 @@ func TestRetryTurnContextSeedsCanaryAtSubmit(t *testing.T) {
 	sh.wantNothingSent(t, reply.TurnID)
 }
 
+// Case 14, canary, the change set: the source wrote a file, so the note holds
+// its diff. The retry runs under a preset that gives web to a file-tainted
+// conversation; a web request carrying a line of that diff is refused by the
+// canary, a line only the note holds (the answer does not).
+func TestRetryTurnContextCanaryStopsALineOfTheSourceDiff(t *testing.T) {
+	diffLine := "a line only the written file holds, long enough"
+	roster := searchRoster(searchTable + `
+[presets.webtainted]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["web"]
+allow_web_with_read = true
+`)
+	sh := newSearchHarness(t, roster, map[string][]fake.Step{
+		"author": {
+			toolStepWith(writeCall("c1", "n.txt", diffLine+"\n")), enginetest.Reply(authorText),
+			toolStepWith(searchCall("c2", diffLine)), enginetest.Reply("final answer"),
+		},
+		"reviewer": {blockStep("b1")},
+	})
+	zero := 0
+	first := toolReq("s1", "webreview", workspaceDir(t))
+	first.MaxRounds = &zero
+	src := submitReply(t, sh.Harness, first)
+	row := waitEnded(t, sh.Harness, src.TurnID)
+	if row.CandidateID == "" || !row.FileTainted {
+		t.Fatalf("source ended %q %q, candidate %q, tainted %v", row.TerminalState, row.TerminalReason, row.CandidateID, row.FileTainted)
+	}
+	if cs, err := sh.Store.ChangeSetForTurn(src.TurnID); err != nil || len(cs.Paths) == 0 {
+		t.Fatalf("source change set %+v, %v", cs, err)
+	}
+	preset := "webtainted"
+	req := retryReq("r1", src.TurnID)
+	req.Preset = &preset
+	reply, err := sh.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, note, ok := sh.Engine.OpenRetryContext(); ok && !strings.Contains(note, diffLine) {
+		t.Fatalf("the note holds no line of the source's diff: %q", note)
+	}
+	wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	calls := toolCalls(t, sh.Harness, reply.TurnID)
+	wantCalls(t, calls, [2]string{journal.ToolCallError, tools.ErrCodeRefused})
+	text, err := sh.Store.Content(calls[0].Result.ResultSHA256)
+	if err != nil || !strings.Contains(string(text), tools.RuleCanary) {
+		t.Fatalf("refusal text %q err %v, want the canary rule named", text, err)
+	}
+	sh.wantNothingSent(t, reply.TurnID)
+}
+
 // Case 13, deliberate mode: the context is priced once for each proposer and
 // for no other request, so a context that fits every proposer is admitted
 // where it would not fit beside the integrator's own request.
