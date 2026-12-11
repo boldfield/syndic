@@ -333,6 +333,9 @@ func TestRetryTurnSubmitLeavesSourceChangeSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := submitReply(t, h, retryReq("r1", src.TurnID))
+	if reply.Preset != "readreview" {
+		t.Fatalf("retry preset = %q, want the source's readreview", reply.Preset)
+	}
 	waitEnded(t, h, reply.TurnID)
 	after, err := h.Store.GetTurn(src.TurnID)
 	if err != nil {
