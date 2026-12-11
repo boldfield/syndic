@@ -4,9 +4,10 @@ package tui
 type firstLoadState int
 
 const (
-	firstLoadNone    firstLoadState = iota // no opening with turns is on record
-	firstLoadRunning                       // an opened turn is still awaited
-	firstLoadEnded                         // the first moment none was awaited has passed
+	firstLoadNone      firstLoadState = iota // no opening with turns is on record
+	firstLoadRunning                         // an opened turn is still awaited
+	firstLoadEnded                           // the first moment none was awaited has passed
+	firstLoadAbandoned                       // an opening or a new conversation ended it while awaited
 )
 
 // firstLoad is the record of the first load of the last opening: the opened
@@ -34,6 +35,8 @@ func (a *App) beginFirstLoad(turnIDs []string) {
 	}
 	if len(fl.turns) > 0 {
 		fl.state = firstLoadRunning
+	} else if a.firstLoadInProgress() {
+		fl.state = firstLoadAbandoned
 	}
 	a.firstLoad = fl
 }

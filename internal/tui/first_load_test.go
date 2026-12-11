@@ -1,6 +1,7 @@
 package tui
 
 import (
+	tea "github.com/charmbracelet/bubbletea"
 	"reflect"
 	"testing"
 
@@ -151,4 +152,143 @@ func TestFirstLoadOpenedWithTheConnectionDown(t *testing.T) {
 func (a *App) beginReadSeq(turn string) int {
 	a.beginRead(turn)
 	return a.readSeq
+}
+
+// reconnectApp loses the connection and brings one up, as the run loop does.
+func reconnectApp(t *testing.T, a *App) {
+	t.Helper()
+	a.reconnect()
+	a.Update(connectedMsg{gen: a.gen, cl: dialApplyEngine(t, &applyEngine{}), status: wire.StatusReply{}})
+}
+
+// A /budget typed, sent and answered is not a read: it settles nothing, and
+// the read of the last awaited turn, held, still ends the first load.
+func TestFirstLoadBudgetReplySettlesNothing(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	seq := openHeld(a, "convB", "t1", "t2")
+	landRead(a, "t1", seq["t1"], recordOf(a, "appliable"))
+	a.state.CurrentTurn = "t2"
+	typeRunes(a, "/budget")
+	cmd := press(a, tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("/budget sent nothing")
+	}
+	runCmd(t, a, cmd)
+	wantCount(t, a, 1, 2, true)
+	landRead(a, "t2", seq["t2"], recordOf(a, "appliable"))
+	wantCount(t, a, 2, 2, false)
+}
+
+// Case 7: once ended, losing and regaining the connection begins nothing again.
+func TestFirstLoadEndedStaysEndedAcrossReconnect(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	seq := openHeld(a, "convB", "t1", "t2")
+	landRead(a, "t1", seq["t1"], recordOf(a, "appliable"))
+	failRead(a, "t2", seq["t2"])
+	wantCount(t, a, 2, 2, false)
+	reconnectApp(t, a)
+	wantCount(t, a, 2, 2, false)
+	landRead(a, "t2", a.recSync["t2"].began, recordOf(a, "appliable"))
+	wantCount(t, a, 2, 2, false)
+	if !a.openedTurnRead("t2") {
+		t.Fatal("a later read of the failed turn was not recorded")
+	}
+}
+
+// Case 10: reopening a conversation whose records are already held awaits the
+// new opening's own reads, not what is held.
+func TestFirstLoadReopenWithRecordsHeld(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	first := openHeld(a, "convB", "t1", "t2")
+	landRead(a, "t1", first["t1"], recordOf(a, "appliable"))
+	landRead(a, "t2", first["t2"], recordOf(a, "appliable"))
+	wantCount(t, a, 2, 2, false)
+	again := openHeld(a, "convB", "t1", "t2")
+	wantCount(t, a, 0, 2, true)
+	if a.openedTurnRead("t1") {
+		t.Fatal("a record held from the earlier opening counted as read")
+	}
+	landRead(a, "t1", first["t1"], recordOf(a, "appliable"))
+	wantCount(t, a, 0, 2, true)
+	landRead(a, "t1", again["t1"], recordOf(a, "appliable"))
+	landRead(a, "t2", again["t2"], recordOf(a, "appliable"))
+	wantCount(t, a, 2, 2, false)
+}
+
+// Case 12: /new typed, and a reconnect before the held reply would have arrived.
+func TestFirstLoadAbandonedByTypedNewAndReconnect(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	seq := openHeld(a, "convB", "t1", "t2")
+	typeRunes(a, "/new")
+	press(a, tea.KeyMsg{Type: tea.KeyEnter})
+	if a.firstLoad == nil || a.firstLoad.state != firstLoadAbandoned {
+		t.Fatalf("first load not recorded as abandoned: %+v", a.firstLoad)
+	}
+	wantCount(t, a, 0, 0, false)
+	reconnectApp(t, a)
+	landRead(a, "t1", seq["t1"], recordOf(a, "appliable"))
+	landRead(a, "t2", seq["t2"], recordOf(a, "appliable"))
+	wantCount(t, a, 0, 0, false)
+	if a.openedTurnRead("t1") {
+		t.Fatal("a late reply of an abandoned first load counted")
+	}
+}
+
+func TestFirstLoadAbandonedByReconnectBeforeNewOpening(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	seq := openHeld(a, "convB", "t1")
+	cmdNew(a, nil)
+	reconnectApp(t, a)
+	// The held reply of the old connection is dropped by its gen.
+	a.Update(turnMsg{gen: a.gen - 1, id: "t1", seq: seq["t1"], turn: recordOf(a, "appliable")})
+	wantCount(t, a, 0, 0, false)
+}
+
+// Deliverable 4: the /hide transition abandons a first load in progress.
+func TestFirstLoadAbandonedByHideTransition(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	seq := openHeld(a, "convB", "t1", "t2")
+	a.Update(hideReplyMsg{conv: "convB", hide: true, opening: a.opening, cl: a.cl,
+		reply: wire.ConversationHiddenReply{ID: "convB", Hidden: true, Seq: 1}})
+	if a.conversationID != "" {
+		t.Fatalf("the hide did not leave the conversation: %q", a.conversationID)
+	}
+	wantCount(t, a, 0, 0, false)
+	if a.firstLoad.state != firstLoadAbandoned {
+		t.Fatal("first load not recorded as abandoned")
+	}
+	landRead(a, "t1", seq["t1"], recordOf(a, "appliable"))
+	wantCount(t, a, 0, 0, false)
+}
+
+// Cases 6 and 9 with the connection down: the connection coming up, through
+// Update, begins one read per opened turn and the load ends when they land.
+func TestFirstLoadConnectionDownThenUp(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	cl := a.cl
+	a.cl = nil
+	a.openConversation("convB", []string{"t1", "t2"})
+	wantCount(t, a, 0, 2, true)
+	before := a.readSeq
+	a.Update(connectedMsg{gen: a.gen, cl: cl, status: wire.StatusReply{}})
+	if a.readSeq-before != 2 {
+		t.Fatalf("connecting began %d reads, want one per opened turn", a.readSeq-before)
+	}
+	landRead(a, "t1", a.recSync["t1"].began, recordOf(a, "appliable"))
+	wantCount(t, a, 1, 2, true)
+	landRead(a, "t2", a.recSync["t2"].began, recordOf(a, "appliable"))
+	wantCount(t, a, 2, 2, false)
+}
+
+// Case 9: a new conversation with the connection down begins no first load,
+// and the connection coming up begins none.
+func TestFirstLoadNewConversationWithConnectionDown(t *testing.T) {
+	a := syncRig(t, &applyEngine{}, 100, 30)
+	cl := a.cl
+	a.cl = nil
+	typeRunes(a, "/new")
+	press(a, tea.KeyMsg{Type: tea.KeyEnter})
+	wantCount(t, a, 0, 0, false)
+	a.Update(connectedMsg{gen: a.gen, cl: cl, status: wire.StatusReply{}})
+	wantCount(t, a, 0, 0, false)
 }
