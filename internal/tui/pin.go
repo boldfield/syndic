@@ -2,10 +2,6 @@ package tui
 
 import "strings"
 
-// pinningOn switches the pin off for the tests that compare a frame with the same content
-// laid out with nothing pinned.
-var pinningOn = true
-
 // pinnedProgressRow says which row of the chat's content, if any, is drawn over the first
 // row of the chat's area in this frame (v6 addendum 9, section 2). rows are the content's
 // rows as the frame laid them out, first is the first row shown, height is the number of

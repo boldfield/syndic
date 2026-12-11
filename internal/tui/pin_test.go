@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,15 +10,22 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// pinApp is a chat of 9 rows whose turn t1 runs, with n tool calls, after an ended turn.
+// pinApp is a chat at 80x24 (17 rows for the chat) whose turn t1 runs, with n tool calls whose
+// names are long enough to wrap onto several rows, after an ended turn.
 func pinApp(t *testing.T, n int) *App {
 	t.Helper()
-	a := chatFollowApp(t)
+	a := chatApp(t)
+	a.workDir, a.conversationID, a.convTurns = "/ws", "0123456789abcdef", 2
+	if a.answerHeight() != 17 {
+		t.Fatalf("answer height = %d, want 17", a.answerHeight())
+	}
 	addTurn(a, "t0", 1, "approved", "first", "short")
 	addTurn(a, "t1", 2, "author_dispatched", "second", "")
 	a.state.CurrentTurn = "t1"
 	a.state.Attempts["at1"] = AttemptInfo{ID: "at1", TurnID: "t1", Participant: "alice", Phase: "author"}
-	a.state = plainCalls(a.state, 0, n)
+	for i := 0; i < n; i++ {
+		a.state = authorCall(a.state, int64(1+2*i), fmt.Sprintf("p%02d", i), fmt.Sprintf("tool%02d_%s", i, strings.Repeat("x", 120)))
+	}
 	a.chatLaidOut, a.chatKeptValid = false, false
 	return a
 }
@@ -46,8 +54,8 @@ func count(lines []string, s string) int {
 
 // withoutPin is the window the content gives with nothing pinned, as rendered text.
 func withoutPin(a *App) ([]string, string) {
-	pinningOn = false
-	defer func() { pinningOn = true }()
+	a.pinOff = true
+	defer func() { a.pinOff = false }()
 	return window(a), conversationLine(a)
 }
 
@@ -102,6 +110,7 @@ func TestPinnedRowFollowsScrollingUp(t *testing.T) { // cases 4 and 5 (below the
 	l := a.layoutChat()
 	pi := progressIdx(t, l)
 	a.View()
+	prevCovered, _ := withoutPin(a)
 	for step := 1; ; step++ {
 		press(a, tea.KeyMsg{Type: tea.KeyUp})
 		l = a.layoutChat()
@@ -113,8 +122,9 @@ func TestPinnedRowFollowsScrollingUp(t *testing.T) { // cases 4 and 5 (below the
 			if got[0] != strip(pi) || got[1] != off[1] {
 				t.Fatalf("step %d: first %q second %q", step, got[0], got[1])
 			}
-			if step > 1 && got[1] != off[1] {
-				t.Fatalf("step %d: covered row not second", step)
+			// the row covered at the step before is now the second row
+			if got[1] != prevCovered[0] {
+				t.Fatalf("step %d: second row %q, the row covered before was %q", step, got[1], prevCovered[0])
 			}
 		case l.first == pi:
 			// the boundary: the progress row is the window's first row, drawn once
@@ -122,6 +132,7 @@ func TestPinnedRowFollowsScrollingUp(t *testing.T) { // cases 4 and 5 (below the
 				t.Fatalf("boundary: progress row drawn %d times", count(got, strip(pi)))
 			}
 		}
+		prevCovered = off
 		if l.first == pi {
 			break
 		}
@@ -164,16 +175,30 @@ func TestNothingPinnedWhenProgressRowIsBelowTheWindow(t *testing.T) { // case 5
 
 func TestNothingPinnedAfterTheTurnEnds(t *testing.T) { // case 7
 	a := pinApp(t, 20)
-	a.View()
+	l := a.layoutChat()
+	pi := progressIdx(t, l)
+	if _, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true, false); !ok {
+		t.Fatal("setup: the running turn is not pinned")
+	}
+	progress := strings.TrimRight(ansi.Strip(l.lines[pi]), " ")
+	if window(a)[0] != progress {
+		t.Fatalf("setup: first row %q, want the progress row %q", window(a)[0], progress)
+	}
 	addTurn(a, "t1", 2, "approved", "second", "the answer")
 	a.state.CurrentTurn = ""
-	l := a.layoutChat()
+	l = a.layoutChat()
 	if i, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true, false); ok {
 		t.Fatalf("pinned row %d after the turn ended", i)
 	}
+	got := window(a)
+	if got[0] != strings.TrimRight(ansi.Strip(l.lines[l.first]), " ") {
+		t.Errorf("first row %q is not the content's own %q", got[0], ansi.Strip(l.lines[l.first]))
+	}
 	v := ansi.Strip(a.View())
-	if strings.Contains(v, "tool") || strings.Contains(v, "earlier tool call") {
-		t.Errorf("tool-call lines after the turn ended:\n%s", v)
+	for _, bad := range []string{progress, "turn in progress", "tool0", "earlier tool call"} {
+		if strings.Contains(v, bad) {
+			t.Errorf("%q after the turn ended:\n%s", bad, v)
+		}
 	}
 	if !strings.Contains(v, "the answer") {
 		t.Errorf("outcome missing:\n%s", v)
@@ -181,16 +206,31 @@ func TestNothingPinnedAfterTheTurnEnds(t *testing.T) { // case 7
 }
 
 func TestDraftTallerThanTheAreaIsNotPinned(t *testing.T) { // case 13
-	a := chatFollowApp(t)
+	a := pinApp(t, 0)
 	a.SetDraftsEnabled(true)
-	addTurn(a, "t1", 2, "author_dispatched", "second", "")
-	a.state.CurrentTurn = "t1"
-	a.state.Attempts["at1"] = AttemptInfo{ID: "at1", TurnID: "t1", Participant: "alice", Phase: "author"}
-	a.chatLaidOut, a.chatKeptValid = false, false
+	a.state.Attempts["at1"] = AttemptInfo{ID: "at1", TurnID: "t1", Participant: "alice", Phase: "author", Status: "complete"}
 	a.content.Store("text:at1", numbered("draft line", 40), nil)
+	a.chatLaidOut, a.chatKeptValid = false, false
 	l := a.layoutChat()
+	pi := progressIdx(t, l)
+	if len(l.lines) <= a.answerHeight() || pi < len(l.lines)-4 {
+		t.Fatalf("setup: %d rows, progress at %d: no draft taller than the area", len(l.lines), pi)
+	}
+	if !l.bottom || pi < l.first {
+		t.Fatalf("setup: bottom %t, progress %d, first %d", l.bottom, pi, l.first)
+	}
 	if _, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true, false); ok {
-		t.Errorf("pinned with the progress row shown (progress %d first %d)", progressIdx(t, l), l.first)
+		t.Errorf("pinned with the progress row shown (progress %d first %d)", pi, l.first)
+	}
+	got := window(a)
+	text := strings.Join(got, "\n")
+	d, p := strings.LastIndex(text, "draft line 39"), strings.LastIndex(text, "turn in progress")
+	if d < 0 || p < d {
+		t.Errorf("the progress row is not shown after the draft:\n%s", text)
+	}
+	off, _ := withoutPin(a)
+	if text != strings.Join(off, "\n") {
+		t.Errorf("window differs from the unpinned one:\n%s", text)
 	}
 }
 
