@@ -309,7 +309,7 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 				addAnswer(bodyRaw(in.content, refs[0]))
 			}
 		}
-		add("progress", append([]string{progressLine(s, turnID, in.now, in.plainMode)}, toolProgressLines(s, turnID, in.width)...)...)
+		add("progress", append([]string{progressLine(s, turnID, in.now, in.plainMode)}, cappedToolProgressLines(s, turnID, in.width, in.plainMode)...)...)
 	}
 	return items
 }

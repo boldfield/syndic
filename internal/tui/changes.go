@@ -22,6 +22,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -488,12 +489,10 @@ func execOutputLines(c ToolCallInfo, width int) []string {
 	return SafeTextWithPrefix(c.Output, width)
 }
 
-// toolProgressLines are the lines the chat's progress line is followed by
-// while the turn runs: one per tool call.
-// A positive width wraps each line to it, so the decision and outcome that
-// follow a long command stay visible.
-func toolProgressLines(s State, turnID string, width int) []string {
-	var lines []string
+// toolEntryTexts are the tool entries of a turn in this frame, one text per
+// call that draws a line, in sortedCalls' order.
+func toolEntryTexts(s State, turnID string) []string {
+	var texts []string
 	provider := providerCallLines(s, turnID)
 	for _, c := range sortedCalls(s, turnID) {
 		text := toolLine(s, c, false)
@@ -503,10 +502,55 @@ func toolProgressLines(s State, turnID string, width int) []string {
 			}
 			text = line
 		}
+		texts = append(texts, text)
+	}
+	return texts
+}
+
+// toolProgressLines are the lines the chat's progress line is followed by
+// while the turn runs: one per tool call.
+// A positive width wraps each line to it, so the decision and outcome that
+// follow a long command stay visible.
+func toolProgressLines(s State, turnID string, width int) []string {
+	var lines []string
+	for _, text := range toolEntryTexts(s, turnID) {
 		lines = append(lines, wrapProgress(text, width)...)
 	}
 	return lines
 }
+
+// maxRunningToolEntries is how many tool entries a running turn draws in the
+// chat: the last eight, whatever the terminal's height.
+const maxRunningToolEntries = 8
+
+// cappedToolProgressLines are toolProgressLines for the chat's running-turn
+// item: only the last eight entries, and above them, when there are more, one
+// dim row that says how many are not drawn.
+func cappedToolProgressLines(s State, turnID string, width int, plainMode bool) []string {
+	texts := toolEntryTexts(s, turnID)
+	var lines []string
+	if hidden := len(texts) - maxRunningToolEntries; hidden > 0 {
+		texts = texts[hidden:]
+		row := fmt.Sprintf("%d earlier tool calls not shown", hidden)
+		if hidden == 1 {
+			row = "1 earlier tool call not shown"
+		}
+		row = contentPrefix + row
+		if width > 0 {
+			row = ansi.Truncate(row, width, "")
+		}
+		if !plainMode {
+			row = earlierToolCallsStyle.Render(row)
+		}
+		lines = append(lines, row)
+	}
+	for _, text := range texts {
+		lines = append(lines, wrapProgress(text, width)...)
+	}
+	return lines
+}
+
+var earlierToolCallsStyle = lipgloss.NewStyle().Foreground(colourDim)
 
 // verdictCalls are the calls whose results a verdict received, in the order
 // the verdict lists them.
