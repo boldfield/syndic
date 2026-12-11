@@ -388,3 +388,10 @@ func RetryContextInputs(store *journal.Store, sourceID string) (answer string, n
 	})
 	return answer, note, err
 }
+
+// SetRetryTurnBeforeTxHook installs a hook that runs after a retry submit has
+// read its source and before the submit transaction. It runs with the
+// engine's lock held.
+func (e *Engine) SetRetryTurnBeforeTxHook(f func()) {
+	e.retryTurnBeforeTxHook = f
+}
