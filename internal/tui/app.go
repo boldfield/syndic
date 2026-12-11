@@ -164,9 +164,10 @@ type App struct {
 	conversationID string   // the open conversation; empty until the first submit creates one
 	convTurns      int      // turns the open conversation holds
 	openTurns      []string // turns the conversation held when it was opened, oldest first
-	roundsIsSet    bool     // a round limit was set, by --rounds or /rounds
-	rounds         int      // round limit for this process
-	roundsSource   string   // where the round limit came from: "--rounds" or "/rounds"
+	firstLoad      *firstLoad
+	roundsIsSet    bool   // a round limit was set, by --rounds or /rounds
+	rounds         int    // round limit for this process
+	roundsSource   string // where the round limit came from: "--rounds" or "/rounds"
 
 	// Notification state: process-scoped, not persisted
 	notify                 bool              // /notify on|off; default false
@@ -1787,6 +1788,7 @@ func (a *App) onTurn(msg turnMsg) (tea.Model, tea.Cmd) {
 	if !a.readLands(msg.id, msg.seq, msg.err != nil) {
 		return a, nil
 	}
+	a.settleFirstLoad(msg.id, msg.seq, msg.err != nil)
 	if msg.err != nil {
 		a.refusal = "turn: " + formatRefusal(msg.err)
 		return a, nil
