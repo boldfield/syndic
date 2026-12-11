@@ -1968,8 +1968,8 @@ func ptrString(s string) *string { return &s }
 func ptrTo(s string) *string { return &s }
 
 // A submit that omits input is accepted by the server's decoding when it
-// carries retry_of (v23 delta, section 6, case 6); the engine refuses it
-// retry_unsupported until the retry is built.
+// carries retry_of (v23 delta, section 6, case 6); the engine then judges the
+// source and refuses an unknown one.
 func TestSubmitWithoutInputWithRetryOfReachesEngine(t *testing.T) {
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
@@ -1981,8 +1981,8 @@ func TestSubmitWithoutInputWithRetryOfReachesEngine(t *testing.T) {
 	}
 	f := r.read()
 	var e wire.Error
-	if f.Type != "error" || json.Unmarshal(f.Body, &e) != nil || e.Code != wire.ErrorCodeBadRequest || e.Detail == nil || *e.Detail != "retry_unsupported" {
-		t.Fatalf("reply = %s %s, want bad_request retry_unsupported", f.Type, f.Body)
+	if f.Type != "error" || json.Unmarshal(f.Body, &e) != nil || e.Code != wire.ErrorCodeNotFound || e.Detail == nil || *e.Detail != "retry_turn_unknown" {
+		t.Fatalf("reply = %s %s, want not_found retry_turn_unknown", f.Type, f.Body)
 	}
 
 	if err := r.w.Write(wire.Frame{ID: "r2", Type: wire.RequestSubmit, Body: json.RawMessage(`{"submission_id":"x"}`)}); err != nil {
