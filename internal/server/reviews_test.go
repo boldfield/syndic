@@ -409,3 +409,58 @@ accept_unknown_truncation = true
 		t.Fatalf("excused = %+v", got.Excused)
 	}
 }
+
+// The turn reply carries retry_of for a turn created with it through the
+// journal, and an ordinary turn's reply omits it (v23 delta, section 2).
+func TestTurnReplyCarriesRetryOf(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{
+		"author":   {enginetest.Reply(authorText)},
+		"reviewer": {approve()},
+	})
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+	reply, err := c.Submit(ctx, reviewReq("retry-of-src"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, h, reply.TurnID)
+
+	var retryID string
+	err = h.Store.Tx(func(tx *journal.Tx) error {
+		src, err := tx.GetTurn(reply.TurnID)
+		if err != nil {
+			return err
+		}
+		retryID, err = tx.CreateEngineTurn(journal.TurnParams{
+			RunID: src.RunID, Mode: "review", SubmissionID: "retry-of-retry", SubmissionHash: "h",
+			ConversationID: src.ConversationID, Input: "x", RetryOf: reply.TurnID,
+		})
+		if err != nil {
+			return err
+		}
+		return tx.EndTurn(retryID, engine.StateIncomplete, "test")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := c.Turn(ctx, retryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RetryOf != reply.TurnID {
+		t.Fatalf("retry_of = %q, want %q", got.RetryOf, reply.TurnID)
+	}
+	plain, err := c.Turn(ctx, reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.RetryOf != "" {
+		t.Fatalf("ordinary turn retry_of = %q", plain.RetryOf)
+	}
+	raw, _ := json.Marshal(plain)
+	if strings.Contains(string(raw), "retry_of") {
+		t.Fatalf("ordinary reply carries retry_of: %s", raw)
+	}
+}

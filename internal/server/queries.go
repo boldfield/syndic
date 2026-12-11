@@ -112,6 +112,8 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 		OpenBlocks: []wire.OpenBlock{},
 	}
 
+	reply.RetryOf = turn.RetryOf
+
 	if turn.QuickProfile != "" {
 		reply.QuickProfile = &turn.QuickProfile
 	}
