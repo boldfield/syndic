@@ -87,6 +87,9 @@ func drawnTurns(f string) int { return strings.Count(f, turnDrawn) }
 func TestLoadingRowHoldsTurnsBackThenRevealsThem(t *testing.T) {
 	a := chatRig(t, 100, 30)
 	seq := openHeld(a, "convB", "t1", "t2", "t3")
+	for _, id := range []string{"t1", "t2", "t3"} {
+		a.inputs[id] = "question-" + id
+	}
 	wantLoading(t, a, 0, 3)
 	landRead(a, "t3", seq["t3"], recordOf(a, "appliable"))
 	wantLoading(t, a, 1, 3)
@@ -96,6 +99,10 @@ func TestLoadingRowHoldsTurnsBackThenRevealsThem(t *testing.T) {
 	f := wantNoLoading(t, a)
 	if drawnTurns(f) != 3 {
 		t.Fatalf("want three turns:\n%s", f)
+	}
+	i1, i2, i3 := strings.Index(f, "question-t1"), strings.Index(f, "question-t2"), strings.Index(f, "question-t3")
+	if i1 < 0 || i1 > i2 || i2 > i3 {
+		t.Fatalf("the turns are not oldest first:\n%s", f)
 	}
 	if !a.chatFollow.AtBottom() {
 		t.Fatal("the chat is not at its bottom after the reveal")
@@ -300,31 +307,32 @@ func TestLoadingRowRecordsAlreadyHeld(t *testing.T) {
 	wantNoLoading(t, a)
 }
 
-// Case 11: at a width too small the row is cut at the right and stays one row.
-func TestLoadingRowCutAtNarrowWidth(t *testing.T) {
+// Case 11: at the narrowest width the chat has (40) the row of a real opening
+// stays one row, within the terminal. It outgrows 40 cells only with a count
+// past a million turns, so the opening is given none of a connection (no read
+// is sent). No count the first load can have makes the row wider than 40 cells,
+// so the cut at the right is the View clip every row of chrome has.
+func TestLoadingRowOneRowAtNarrowWidth(t *testing.T) {
 	a := chatRig(t, 40, 24)
-	openHeld(a, "convB", "t1")
-	// A count wide enough that the row does not fit in 40 cells.
-	const n = 100000
-	a.firstLoad.turns = make([]string, n)
-	a.firstLoad.awaited = map[string]bool{}
+	a.cl = nil
+	ids := make([]string, 1000000)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("t%d", i)
+	}
+	a.openConversation("convB", ids)
 	f := frameOf(a)
-	want := "loading conversation: 100000 of 100000 turns"
-	row := ""
-	for _, l := range strings.Split(f, "\n") {
-		if strings.HasPrefix(l, "loading conv") {
-			row = l
-		}
-	}
-	if row == "" || !strings.HasPrefix(want, strings.TrimRight(row, " ")) || len([]rune(row)) > 40 || strings.TrimRight(row, " ") == want {
-		t.Fatalf("the row is not cut at the right:\n%s", f)
-	}
-	if strings.Count(f, "loading conv") != 1 {
+	if strings.Count(f, "loading conv") != 1 || !strings.Contains(f, "loading conversation: 0 of 1000000 turns") {
 		t.Fatalf("the row is not one row:\n%s", f)
+	}
+	for _, l := range strings.Split(f, "\n") {
+		if ansi.StringWidth(l) > 40 {
+			t.Fatalf("a row is wider than the terminal: %q", l)
+		}
 	}
 }
 
-// Case 12: /new during a first load, the held reply and a reconnect.
+// Case 12: /new during a first load, the held reply and a reconnect: the late
+// replies draw nothing and move nothing.
 func TestLoadingRowNewConversationDuringLoad(t *testing.T) {
 	for _, reconnect := range []bool{false, true} {
 		a := chatRig(t, 100, 30)
@@ -333,23 +341,34 @@ func TestLoadingRowNewConversationDuringLoad(t *testing.T) {
 		typeRunes(a, "/new")
 		press(a, tea.KeyMsg{Type: tea.KeyEnter})
 		before := wantNoLoading(t, a)
+		first, atBottom := a.layoutChat().first, a.chatFollow.AtBottom()
 		if reconnect {
 			reconnectApp(t, a)
 		}
 		landRead(a, "t1", seq["t1"], recordOf(a, "appliable"))
 		failRead(a, "t2", seq["t2"])
-		if got := wantNoLoading(t, a); drawnTurns(got) != 0 || strings.Contains(got, "record not read") {
+		got := wantNoLoading(t, a)
+		if drawnTurns(got) != 0 || strings.Contains(got, "record not read") {
 			t.Fatalf("a late reply drew something:\n%s\nbefore:\n%s", got, before)
+		}
+		if a.layoutChat().first != first || a.chatFollow.AtBottom() != atBottom {
+			t.Fatalf("a late reply moved the chat (reconnect %v)", reconnect)
 		}
 	}
 }
 
-// Case 13: /budget settles nothing and draws nothing.
+// Case 13: /budget typed and answered settles nothing and draws no opened turn.
 func TestLoadingRowBudgetReply(t *testing.T) {
 	a := chatRig(t, 100, 30)
 	seq := openHeld(a, "convB", "t1", "t2")
 	landRead(a, "t1", seq["t1"], recordOf(a, "appliable"))
-	a.Update(turnMsg{gen: a.gen, id: "t2", turn: recordOf(a, "appliable")})
+	a.state.CurrentTurn = "t2"
+	typeRunes(a, "/budget")
+	cmd := press(a, tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("/budget sent nothing")
+	}
+	runCmd(t, a, cmd)
 	wantLoading(t, a, 1, 2)
 	landRead(a, "t2", seq["t2"], recordOf(a, "appliable"))
 	wantNoLoading(t, a)
@@ -383,4 +402,49 @@ func TestLoadingRowFrame80x24(t *testing.T) {
 	seq := openHeld(a, "convB", "t1", "t2", "t3")
 	landRead(a, "t2", seq["t2"], recordOf(a, "appliable"))
 	assertGolden(t, "loading-row-80x24", frameOf(a))
+}
+
+// A click on a review count below the loading row opens the turn drawn there,
+// not the turn the unfiltered list has at that index.
+func TestLoadingRowReviewCountClickTargetsSubmittedTurn(t *testing.T) {
+	a := chatRig(t, 100, 30)
+	a.mouseEnabled = true
+	openHeld(a, "convB", "t1", "t2")
+	addTurn(a, "tnew", 9, "approved", "later question", "later answer")
+	a.state.Scope.Turns["tnew"] = true
+	a.state.Scope.Order = append(a.state.Scope.Order, "tnew")
+	approveBy(a, "tnew", "rev")
+	three := 3
+	a.reviewCounts["tnew"] = &three
+	wantLoadingRow(t, a, 0, 2)
+	x, y := where(t, a, "3 reviews")
+	click(a, x+1, y)
+	if !a.reviewsDrawer.IsOpen() || a.reviewsDrawer.selectedTurnID() != "tnew" {
+		t.Fatalf("drawer open %v on %q, want tnew", a.reviewsDrawer.IsOpen(), a.reviewsDrawer.selectedTurnID())
+	}
+}
+
+// After the reveal, a row for an unread opened turn is a place of its own: the
+// review count of the turn below it is still the one clicked.
+func TestLoadingRowReviewCountClickAfterUnreadRow(t *testing.T) {
+	a := chatRig(t, 100, 30)
+	a.mouseEnabled = true
+	seq := openHeld(a, "convB", "t1", "t2")
+	addTurn(a, "tnew", 9, "approved", "later question", "later answer")
+	a.state.Scope.Turns["tnew"] = true
+	a.state.Scope.Order = append(a.state.Scope.Order, "tnew")
+	approveBy(a, "tnew", "rev")
+	three := 3
+	a.reviewCounts["tnew"] = &three
+	delete(a.state.Turns, "t1")
+	failRead(a, "t1", seq["t1"])
+	landRead(a, "t2", seq["t2"], recordOf(a, "appliable"))
+	if f := wantNoLoading(t, a); !strings.Contains(f, "turn t1: record not read") {
+		t.Fatalf("no unread row:\n%s", f)
+	}
+	x, y := where(t, a, "3 reviews")
+	click(a, x+1, y)
+	if !a.reviewsDrawer.IsOpen() || a.reviewsDrawer.selectedTurnID() != "tnew" {
+		t.Fatalf("drawer open %v on %q, want tnew", a.reviewsDrawer.IsOpen(), a.reviewsDrawer.selectedTurnID())
+	}
 }

@@ -115,6 +115,10 @@ func (a *App) reviewCountAt(x, y int, hs heights) (string, bool) {
 	// Below the tab bar the chat's first line names the conversation, and the
 	// fallback rule row follows it.
 	row := y - hs.TabBar - 1 - hs.Rules/2
+	if a.firstLoadInProgress() {
+		// The loading row sits below the conversation line.
+		row--
+	}
 	if row < 0 || row >= a.answerHeight() {
 		return "", false
 	}
@@ -122,14 +126,19 @@ func (a *App) reviewCountAt(x, y int, hs heights) (string, bool) {
 	if idx >= len(lines) {
 		return "", false
 	}
-	ids := chatTurns(a.state)
+	// starts holds one row per slot the chat draws, which is not always chatTurns.
+	slots, _ := chatSlots(a.state, chatTurns(a.state), a.chatIn())
+	ids := make([]string, len(slots))
+	for i, sl := range slots {
+		ids[i] = sl.id
+	}
 	turn := -1
 	for i, s := range starts {
 		if s <= idx {
 			turn = i
 		}
 	}
-	if turn < 0 || turn >= len(ids) {
+	if turn < 0 || turn >= len(ids) || slots[turn].unread {
 		return "", false
 	}
 	count := a.reviewCounts[ids[turn]]
