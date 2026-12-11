@@ -142,6 +142,7 @@ func applyRig(t *testing.T, e *applyEngine) (*App, string) {
 	// The turn is of the open conversation, and its entry on the changes tab is expanded.
 	a.openConversation("conv-1", []string{"t1"})
 	a.setEntryExpanded("t1", true)
+	endFirstLoad(a) // the rig is not about a first load: /apply and /discard name the turn on screen
 	return a, dir
 }
 
