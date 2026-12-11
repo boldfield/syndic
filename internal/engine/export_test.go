@@ -213,7 +213,7 @@ func (e *Engine) ProjectBudget(preset, input string) (wire.SubmitReply, error) {
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
-	rec, err := e.projectBudget(eff, input, nil, 0, 0)
+	rec, err := e.projectBudget(eff, input, nil, 0, 0, nil)
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
@@ -227,7 +227,7 @@ func (e *Engine) ProjectBudgetAttached(preset, input string, maxRounds, attBytes
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
-	rec, err := e.projectBudget(eff, input, nil, maxRounds, attBytes)
+	rec, err := e.projectBudget(eff, input, nil, maxRounds, attBytes, nil)
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
@@ -394,4 +394,35 @@ func RetryContextInputs(store *journal.Store, sourceID string) (answer string, n
 // engine's lock held.
 func (e *Engine) SetRetryTurnBeforeTxHook(f func()) {
 	e.retryTurnBeforeTxHook = f
+}
+
+// OpenRetryContext returns the retry context the open turn keeps; ok is false
+// when no turn is open or it carries none.
+func (e *Engine) OpenRetryContext() (answer, note string, ok bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.OpenRetryContextHeld()
+}
+
+// OpenRetryContextHeld is OpenRetryContext for a hook that runs with the
+// engine's lock held.
+func (e *Engine) OpenRetryContextHeld() (answer, note string, ok bool) {
+	if e.open == nil || e.open.retryContext == nil {
+		return "", "", false
+	}
+	return e.open.retryContext.Answer, e.open.retryContext.Note, true
+}
+
+// ProjectBudgetRetry is ProjectBudget for a retry turn whose context is the
+// given answer and note.
+func (e *Engine) ProjectBudgetRetry(preset, input, answer, note string) (wire.SubmitReply, error) {
+	eff, err := e.roster.Resolve(preset, "")
+	if err != nil {
+		return wire.SubmitReply{}, err
+	}
+	rec, err := e.projectBudget(eff, input, nil, 0, 0, &retryTurnContext{Answer: answer, Note: note})
+	if err != nil {
+		return wire.SubmitReply{}, err
+	}
+	return wire.SubmitReply{EstimatedTokens: int64(rec.Projected), Phases: rec.Phases}, nil
 }
