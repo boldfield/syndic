@@ -176,3 +176,8 @@ func WithRetrySystem(msgs []transport.Message) []transport.Message {
 	}
 	return out
 }
+
+// CitedResultIDs returns, in sorted order, the ids of the results the author
+// revision dispatch places after a reviewer's output: the selection the
+// dispatch itself uses, so the retry note and a revision never differ.
+func CitedResultIDs(f RevisionFeedback) []string { return citedResultIDs(f) }
