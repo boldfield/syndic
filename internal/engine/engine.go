@@ -255,6 +255,9 @@ type Engine struct {
 	// retryTurnBeforeTxHook lets tests act between a retry submit's first
 	// read of its source and the submit transaction.
 	retryTurnBeforeTxHook func()
+	// beforeRunTurnHook lets tests act after a submit has opened its turn and
+	// before the turn's first dispatch is scheduled. It runs without e.mu.
+	beforeRunTurnHook func()
 	// beforeStartHook lets tests act after the queue has decided a dispatch
 	// may be sent and taken its slot, and before the Tx that begins it.
 	beforeStartHook func(participant string)

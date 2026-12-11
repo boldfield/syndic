@@ -3,6 +3,7 @@ package engine_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/prompt"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -60,21 +62,39 @@ func TestRetryTurnContextKeptUnchangedAfterOverride(t *testing.T) {
 }
 
 // A retry turn cancelled before its first dispatch leaves no retry-message
-// row and no event for one.
+// row and no event for one. The turn's goroutine is held after the submit
+// returned and before it schedules the first dispatch; the cancel lands there.
 func TestRetryTurnContextCancelledBeforeDispatchJournalsNothing(t *testing.T) {
 	h, _, src := retrySource(t)
-	var kept [2]string
-	h.Engine.SetBeforeStartHook(func(string) {
-		if kept[0] == "" {
-			kept[0], kept[1], _ = h.Engine.OpenRetryContextHeld()
-		}
-	})
+	sent := len(h.Adapters["author"].Calls())
+	release := make(chan struct{})
+	h.Engine.SetBeforeRunTurnHook(func() { <-release })
 	reply := submitReply(t, h, retryReq("r1", src.TurnID))
-	_ = h.Engine.Cancel(reply.TurnID)
-	waitEnded(t, h, reply.TurnID)
+	turnID := reply.TurnID
+	answer, note, ok := h.Engine.OpenRetryContext()
+	if !ok || answer != authorText || !strings.HasPrefix(note, prompt.RetryNotePrefix) {
+		t.Fatalf("context = %q %q, %v", answer, note, ok)
+	}
+	if err := h.Engine.Cancel(turnID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	row := waitEnded(t, h, turnID)
+	if row.TerminalState != engine.StateCancelled {
+		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
+	}
+	if got := len(h.Adapters["author"].Calls()); got != sent {
+		t.Fatalf("author called %d times for the cancelled retry turn", got-sent)
+	}
+	// What the turn holds is the request as for any turn; no row or event
+	// carries the answer or the note.
+	var rows int
+	if err := h.DB.Conn().QueryRow(`SELECT COUNT(*) FROM messages WHERE turn_id = ? AND (content_hash IN (?, ?) OR NOT (sender = 'user' AND phase = 'author'))`, turnID, sha(answer), sha(note)).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("retry-message rows = %d, %v", rows, err)
+	}
 	for _, ev := range h.Events() {
-		if p, ok := ev.Payload.(*wire.EvMessageAppended); ok && p.TurnID == reply.TurnID && kept[0] != "" && (p.SHA256 == sha(kept[0]) || p.SHA256 == sha(kept[1])) {
-			t.Fatalf("event for a retry message: %+v", p)
+		if p, ok := ev.Payload.(*wire.EvMessageAppended); ok && p.TurnID == turnID && (p.Sender != "user" || p.SHA256 == sha(answer) || p.SHA256 == sha(note)) {
+			t.Fatalf("message event for a cancelled retry turn: %+v", p)
 		}
 	}
 }
@@ -115,38 +135,128 @@ func TestRetryTurnContextOversizedFirstRequestIsRefused(t *testing.T) {
 	}
 }
 
-// Case 13, deliberate mode: the estimate grows by the context once for each
-// proposer and not for any other phase.
-func TestRetryTurnContextProjectionDeliberate(t *testing.T) {
-	h := enginetest.New(t, deliberateRoster(""), nil)
-	plain, err := h.Engine.ProjectBudget("deliberate", testInput)
+// Case 14, canary: the retry turn's screener is seeded with the whole context
+// at submit, so the first web request of the turn that carries a line of it is
+// refused by the canary before anything is sent.
+func TestRetryTurnContextSeedsCanaryAtSubmit(t *testing.T) {
+	sh := newSearchHarness(t, searchRoster(searchTable), map[string][]fake.Step{
+		"author": {
+			enginetest.Reply(longLine),
+			toolStepWith(searchCall("c1", longLine)),
+			enginetest.Reply("final answer"),
+		},
+		"reviewer": {blockStep("b1")},
+	})
+	zero := 0
+	first := presetIn("s1", "review", nil)
+	first.MaxRounds = &zero
+	src := submitReply(t, sh.Harness, first)
+	row := waitEnded(t, sh.Harness, src.TurnID)
+	if row.CandidateID == "" || row.FileTainted {
+		t.Fatalf("source ended %q %q, candidate %q, tainted %v", row.TerminalState, row.TerminalReason, row.CandidateID, row.FileTainted)
+	}
+	preset := "webonly"
+	req := retryReq("r1", src.TurnID)
+	req.Preset = &preset
+	reply, err := sh.Engine.Submit(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, note := strings.Repeat("a", 3000), strings.Repeat("n", 2000)
-	with, err := h.Engine.ProjectBudgetRetry("deliberate", testInput, answer, note)
+	wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	calls := toolCalls(t, sh.Harness, reply.TurnID)
+	wantCalls(t, calls, [2]string{journal.ToolCallError, tools.ErrCodeRefused})
+	text, err := sh.Store.Content(calls[0].Result.ResultSHA256)
+	if err != nil || !strings.Contains(string(text), tools.RuleCanary) {
+		t.Fatalf("refusal text %q err %v, want the canary rule named", text, err)
+	}
+	sh.wantNothingSent(t, reply.TurnID)
+}
+
+// Case 13, deliberate mode: the context is priced once for each proposer and
+// for no other request, so a context that fits every proposer is admitted
+// where it would not fit beside the integrator's own request.
+func TestRetryTurnContextDeliberateAdmitsWhatFitsEveryProposer(t *testing.T) {
+	roster := func(proposerOut int) string {
+		return deliberateRoster(withBudgets("", "integrator_max_output_tokens = 1000",
+			fmt.Sprintf("proposer_max_output_tokens = %d", proposerOut), fmt.Sprintf("critique_max_output_tokens = %d", proposerOut)))
+	}
+	// The largest proposer output the plain integration request still fits.
+	fits := func(out int) bool {
+		_, err := enginetest.New(t, roster(out), nil).Engine.ProjectBudget("deliberate", testInput)
+		return err == nil
+	}
+	lo, hi := 1000, 20000
+	if !fits(lo) || fits(hi) {
+		t.Fatalf("bounds do not bracket the integration limit")
+	}
+	for hi-lo > 1 {
+		if mid := (lo + hi) / 2; fits(mid) {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	// Past the limit by a margin far smaller than the context: the integration
+	// request, with the context beside it, would not fit.
+	if fits(lo + 300) {
+		t.Fatal("integration request has room beyond the margin")
+	}
+
+	h := enginetest.New(t, roster(lo-50), map[string][]fake.Step{
+		"author": {enginetest.Reply(strings.Repeat("c", 30000))},
+		"reviewer": {enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+			return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "e", "remedy", "reason")
+		})},
+	})
+	zero := 0
+	first := presetIn("s1", "review", nil)
+	first.MaxRounds = &zero
+	src := submitReply(t, h, first)
+	if row := waitEnded(t, h, src.TurnID); row.CandidateID == "" {
+		t.Fatalf("source ended %q %q without a candidate", row.TerminalState, row.TerminalReason)
+	}
+	plain, err := h.Engine.ProjectBudget("deliberate", first.Input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plain.Phases) != len(with.Phases) || len(plain.Phases) == 0 {
-		t.Fatalf("phases %d vs %d", len(plain.Phases), len(with.Phases))
+	preset := "deliberate"
+	req := retryReq("r1", src.TurnID)
+	req.Preset = &preset
+	reply, err := h.Engine.Submit(req)
+	if err != nil {
+		t.Fatalf("a context that fits every proposer was refused: %v", err)
 	}
-	proposers := 0
-	for i, p := range with.Phases {
-		grew := with.Phases[i].EstimatedTokens - plain.Phases[i].EstimatedTokens
+	_ = h.Engine.Cancel(reply.TurnID)
+	waitEnded(t, h, reply.TurnID)
+	if len(reply.Phases) != len(plain.Phases) {
+		t.Fatalf("phases %d vs %d", len(reply.Phases), len(plain.Phases))
+	}
+	// The conversation's earlier turn adds a little to every request; the
+	// context, some thousands of tokens, to the proposers' alone.
+	var growth, others []int64
+	for i, p := range reply.Phases {
+		grew := p.EstimatedTokens - plain.Phases[i].EstimatedTokens
 		if p.Phase == "proposal" {
-			proposers++
-			if grew <= 0 {
-				t.Fatalf("proposal %s grew by %d", p.Participant, grew)
-			}
-			continue
-		}
-		if grew != 0 {
-			t.Fatalf("%s %s grew by %d, it carries no retry context", p.Phase, p.Participant, grew)
+			growth = append(growth, grew)
+		} else {
+			others = append(others, grew)
 		}
 	}
-	if proposers < 2 {
-		t.Fatalf("%d proposers", proposers)
+	for _, g := range others {
+		if g > 300 {
+			t.Fatalf("a request that carries no retry context grew by %d: %+v", g, reply.Phases)
+		}
+	}
+	if len(growth) < 2 || growth[0] <= 0 {
+		t.Fatalf("proposal growth = %v", growth)
+	}
+	if growth[0] < 5000 {
+		t.Fatalf("proposal growth %v is not the context's", growth)
+	}
+	for _, g := range growth {
+		if g != growth[0] {
+			t.Fatalf("proposers priced unequally: %v", growth)
+		}
 	}
 }
 

@@ -426,3 +426,10 @@ func (e *Engine) ProjectBudgetRetry(preset, input, answer, note string) (wire.Su
 	}
 	return wire.SubmitReply{EstimatedTokens: int64(rec.Projected), Phases: rec.Phases}, nil
 }
+
+// SetBeforeRunTurnHook installs a hook that runs on the turn's goroutine after
+// its submit returned and before its first dispatch is scheduled. It runs
+// without the engine's lock. Call it before the first request.
+func (e *Engine) SetBeforeRunTurnHook(f func()) {
+	e.beforeRunTurnHook = f
+}
