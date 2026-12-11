@@ -135,14 +135,55 @@ func TestCallsThatDrawNoRowAreNotCounted(t *testing.T) {
 	}
 }
 
-// runningApp is the progress rig laid out 80 by 24 with colour on, as the
-// chat draws a running turn, holding state s.
+// capApp is the progress rig laid out 80 by 24, holding state s. Colour is
+// capable but the profile is ASCII, so frames are deterministic; see
+// colourCapApp for a frame with colour sequences.
 func capApp(t *testing.T, s State) *App {
 	t.Helper()
 	a := progressRig(t)
 	a.width, a.height = 80, 24
 	setState(a, s)
 	return a
+}
+
+// colourCapApp is capApp with colour on: a colour-capable terminal and a
+// true-colour profile, so the chat draws the running item styled.
+func colourCapApp(t *testing.T, s State) *App {
+	t.Helper()
+	a := capApp(t, s)
+	a.terminalCapabilities.Color = true
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(termenv.Ascii) })
+	setState(a, s)
+	if a.plainMode() {
+		t.Fatal("colour frame is drawn in plain mode")
+	}
+	return a
+}
+
+func TestEarlierToolCallsRowIsDimNotFaintInTheColourFrame(t *testing.T) {
+	a := colourCapApp(t, plainCalls(cappedRig(t), 0, 12))
+	raw := a.View()
+	var row string
+	for _, l := range strings.Split(raw, "\n") {
+		if strings.Contains(ansi.Strip(l), "4 earlier tool calls not shown") {
+			row = l
+		}
+	}
+	if row == "" {
+		t.Fatalf("no omission row:\n%s", ansi.Strip(raw))
+	}
+	if strings.Contains(row, "\x1b[2m") || strings.Contains(row, ";2m") {
+		t.Errorf("omission row uses Faint: %q", row)
+	}
+	want := lipgloss.NewStyle().Foreground(colourDim).Render("x")
+	seq := want[:strings.Index(want, "x")]
+	if seq == "" || !strings.Contains(row, seq) {
+		t.Errorf("omission row lacks the dim colour %q: %q", seq, row)
+	}
+	if strings.Contains(ansi.Strip(raw), "tool03") || !strings.Contains(ansi.Strip(raw), "tool11") {
+		t.Errorf("colour frame draws the wrong entries:\n%s", ansi.Strip(raw))
+	}
 }
 
 func setState(a *App, s State) {
@@ -351,7 +392,32 @@ func TestEntryLeavesAndTheCountFollows(t *testing.T) {
 					if strings.Contains(second, "earlier tool call") || len(rows) != 8 {
 						t.Errorf("nine to eight:\n%s", second)
 					}
+					// every remaining entry is drawn, by name
+					for _, name := range toolEntryTexts(a.state, "t1") {
+						if !strings.Contains(second, strings.TrimSpace(name)) {
+							t.Errorf("entry %q not drawn:\n%s", name, second)
+						}
+					}
 				} else {
+					// exactly the last eight of the nine, in order
+					entries := toolEntryTexts(a.state, "t1")
+					if len(entries) != 9 {
+						t.Fatalf("entries %d", len(entries))
+					}
+					last := -1
+					for i, name := range entries {
+						at := strings.Index(second, strings.TrimSpace(name))
+						if i == 0 {
+							if at >= 0 {
+								t.Errorf("first entry %q drawn:\n%s", name, second)
+							}
+							continue
+						}
+						if at < 0 || at < last {
+							t.Errorf("entry %d %q missing or out of order:\n%s", i, name, second)
+						}
+						last = at
+					}
 					if !strings.Contains(second, "  1 earlier tool call not shown") || strings.Contains(second, "2 earlier") || len(rows) != 9 {
 						t.Errorf("ten to nine:\n%s", second)
 					}
