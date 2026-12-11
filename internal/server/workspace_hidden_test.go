@@ -2,11 +2,11 @@ package server_test
 
 import (
 	"encoding/json"
-	"github.com/boldfield/syndic/internal/server"
 	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/server"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -388,23 +388,31 @@ func TestWorkspaceHiddenAndConversationHiddenAtOnceOverTheSocket(t *testing.T) {
 		wantAllHidden(t, h.Store, ids[:1], false)
 		wantAllHidden(t, h.Store, ids[1:], true)
 	})
-	// The conversation_hidden goes through and the workspace_hidden is sent
-	// behind it: the workspace change is the later transaction and every
-	// conversation is hidden.
+	// The workspace_hidden is held after its checks, the conversation_hidden
+	// goes through, then the held change is let through: the workspace change
+	// is the later transaction and every conversation is hidden.
 	t.Run("conversation_hidden first", func(t *testing.T) {
 		h := newHarness(t)
 		ids := createIn(t, h.Store, strPtr("/w/a"), 3)
 		if _, err := h.Store.ChangeConversationHidden(ids[0], true, nil); err != nil {
 			t.Fatal(err)
 		}
-		s := serve(t, h.Engine, h.Store, h.Hub)
+		checked, release := make(chan string, 1), make(chan struct{})
+		s := serveWith(t, h.Engine, h.Store, h.Hub, func(o *server.Options) {
+			o.AfterWorkspaceHiddenChecks = func(id string) {
+				checked <- id
+				<-release
+			}
+		})
 		r := s.raw()
 		r.hello()
+		r.sendRaw(`"w"`, wire.RequestWorkspaceHidden, `{"workspace":"/w/a","hidden":true}`)
+		<-checked
 		r.sendRaw(`"c"`, wire.RequestConversationHidden, `{"id":`+jsonString(ids[0])+`,"hidden":false}`)
 		if f := r.read(); f.Type != "reply" || f.ID != "c" {
 			t.Fatalf("frame = %s %s, want the conversation reply", f.Type, f.Body)
 		}
-		r.sendRaw(`"w"`, wire.RequestWorkspaceHidden, `{"workspace":"/w/a","hidden":true}`)
+		close(release)
 		if f := r.read(); f.Type != "reply" || f.ID != "w" {
 			t.Fatalf("frame = %s %s, want the workspace reply", f.Type, f.Body)
 		}

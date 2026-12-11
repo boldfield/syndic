@@ -27,7 +27,9 @@ Lines not covered, and lines that fail:
 - Not covered: none.
 - Failing: none.
 - Narrower than the line's wording, noted rather than weakened: row 8, the apply's journal rows
-  are not compared with a run without the change (its reply state and file bytes are); row 19, a
+  are not compared with a run without the change (its reply state and file bytes are; the
+  hiding adds no journal row of an apply's, since a hidden change is a row of its own kind, so
+  the apply's rows cannot differ by it); row 19, a
   refused submit is shown for `workspace_mismatch`, the one refusal a hidden conversation can
   meet in the admitting transaction of the tests' fixtures; row 21, the orders of commit are run
   one after the other, each pair shown at the journal; row 78, "either can fail earlier, at the
