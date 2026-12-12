@@ -128,6 +128,102 @@ func execLines(s State, width int) []string {
 	return out
 }
 
+// resumeLine is the command that resumes the participant's row: the endpoint
+// row's resumes the endpoint, a member row's the participant.
+func resumeLine(p ParticipantInfo) string {
+	if p.Health != nil && p.Health.Row == "endpoint" && p.Endpoint != "" {
+		return "/resume endpoint " + p.Endpoint
+	}
+	return "/resume " + p.ID
+}
+
+// engineTime shows an RFC 3339 time the engine sent, with how far it is from
+// now; a string that does not parse is shown as sent.
+func engineTime(raw string, now time.Time) string {
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return raw
+	}
+	rel := formatAge(now.Sub(t)) + " ago"
+	if t.After(now) {
+		rel = "in " + formatAge(t.Sub(now))
+	}
+	return t.UTC().Format("2006-01-02 15:04:05Z") + " (" + rel + ")"
+}
+
+// cooldownEnd is a cooldown's end: its time, or "until cleared" when unbounded.
+func cooldownEnd(until *string, unbounded bool, now time.Time) string {
+	if unbounded || until == nil {
+		return "until cleared"
+	}
+	return "until " + engineTime(*until, now)
+}
+
+// healthEntry is the lines for one participant that is not healthy or is
+// cooling: its state, the cause, the row, since, the next check, the last
+// result and the line that would resume it. Every string comes from the
+// engine; each line leaves this function through wrapIndented, which wraps
+// through safe text.
+func healthEntry(p ParticipantInfo, now time.Time) []string {
+	var lines []string
+	if h := p.Health; h != nil {
+		lines = append(lines, fmt.Sprintf("%s: %s, cause %s, %s row, since %s", p.ID, p.State, orDash(h.Cause), h.Row, engineTime(h.Since, now)))
+		next := "none"
+		if h.NextCheck != nil {
+			next = engineTime(*h.NextCheck, now)
+		}
+		detail := "next check " + next
+		if h.LastResult != nil {
+			r := h.LastResult
+			detail += fmt.Sprintf("; last result %s %s at %s", r.Class, orDash(r.TransportStatus), engineTime(r.At, now))
+		} else {
+			detail += "; last result none"
+		}
+		lines = append(lines, "  "+detail, "  resume: "+resumeLine(p))
+	}
+	if c := p.Cooling; c != nil {
+		head := p.ID + ": cooling, cause " + orDash(c.Cause) + ", " + cooldownEnd(c.Until, c.Unbounded, now)
+		lines = append(lines, head)
+	}
+	return lines
+}
+
+// healthLines is the participants tab's account of every participant that is
+// not healthy, and of every cooldown with its end. Lines wrap to width.
+func healthLines(s State, width int, now time.Time) []string {
+	var raw []string
+	for _, id := range participantIDs(s) {
+		raw = append(raw, healthEntry(s.Participants[id], now)...)
+	}
+	if s.Status != nil && len(s.Status.Cooldowns) > 0 {
+		raw = append(raw, "cooldowns:")
+		for _, c := range s.Status.Cooldowns {
+			line := fmt.Sprintf("  %s %s, cause %s, %s", c.ScopeKey, orDash(c.Model), orDash(c.Cause), cooldownEnd(c.NotBefore, c.Unbounded, now))
+			raw = append(raw, line, "    /resume scope "+c.ScopeKey+" clear-cooldown")
+		}
+	}
+	var out []string
+	for _, l := range raw {
+		out = append(out, wrapIndented(l, width)...)
+	}
+	return out
+}
+
+// wrapIndented wraps a line to width cells, keeping its leading spaces on
+// every continuation line.
+func wrapIndented(l string, width int) []string {
+	indent := len(l) - len(strings.TrimLeft(l, " "))
+	if indent >= width {
+		indent = 0
+	}
+	pad := strings.Repeat(" ", indent)
+	var out []string
+	for _, w := range wrapText(strings.TrimLeft(l, " "), width-indent) {
+		out = append(out, pad+w)
+	}
+	return out
+}
+
 // execHolder reports whether a preset gives the participant exec.
 func execHolder(s State, id string) bool {
 	return s.Status != nil && s.Status.Exec != nil && slices.Contains(s.Status.Exec.Participants, id)
@@ -199,6 +295,7 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 	if exposed := webFileParticipants(s); len(exposed) > 0 {
 		head = append(head, "web + file content: allowed for "+strings.Join(exposed, ", ")+"; pre-send checks + referee")
 	}
+	head = append(head, healthLines(s, width, now)...)
 	head = append(head, execLines(s, width)...)
 	head = append(head, deliberateLines(s)...)
 	// The chat's banner strip folds past maxBannerLines into "+<n> more";

@@ -359,7 +359,7 @@ func (a *App) fetchAnswerContent() tea.Cmd {
 
 // transcriptIn gathers what the transcript tab needs.
 func (a *App) transcriptIn() transcriptInput {
-	return transcriptInput{items: a.tItems, content: a.content, quarantined: a.quarantined, blockDetail: a.blockDetail, reloading: a.tLoading || a.tReload}
+	return transcriptInput{items: a.tItems, content: a.content, quarantined: a.quarantined, blockDetail: a.blockDetail, reloading: a.tLoading || a.tReload, now: a.now()}
 }
 
 // fetchTranscriptContent starts the fetches the transcript tab is waiting on.
@@ -667,6 +667,27 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		a.tStale = a.tStale || m.String() == "tab" || m.String() == "shift+tab"
 	case tickMsg, drawerFrameMsg:
+		// A waiting retry counts down on the clock, so the tab is drawn again
+		// on every tick while one is recorded; a wait that is over is
+		// forgotten here, which draws the tab once more without its line.
+		now := a.now()
+		var attempts map[string]AttemptInfo
+		for id, ai := range a.state.Attempts {
+			if ai.RetryN <= 0 {
+				continue
+			}
+			a.tStale = true
+			if !now.Before(ai.RetryUntil) {
+				if attempts == nil {
+					attempts = copyMap(a.state.Attempts)
+				}
+				ai.RetryN, ai.RetryUntil = 0, time.Time{}
+				attempts[id] = ai
+			}
+		}
+		if attempts != nil {
+			a.state.Attempts = attempts
+		}
 	default:
 		a.tStale = true
 	}
@@ -1689,7 +1710,8 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch msg.frame.Kind {
-	case wire.EventKindEngineStarted, wire.EventKindParticipantState, wire.EventKindCapacity:
+	case wire.EventKindEngineStarted, wire.EventKindParticipantState, wire.EventKindCapacity,
+		wire.EventKindMemberHealth, wire.EventKindCooldown, wire.EventKindCooldownCleared:
 		cmds = append(cmds, a.requestStatus())
 	case wire.EventKindTurnSubmitted:
 		var body wire.EvTurnSubmitted
@@ -1709,7 +1731,7 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		if json.Unmarshal(msg.frame.Body, &body) == nil {
 			cmds = append(cmds, a.transcriptTrigger(body.TurnID))
 		}
-	case wire.EventKindAttemptBegun, wire.EventKindAttemptCompleted, wire.EventKindAttemptUnknown:
+	case wire.EventKindAttemptBegun, wire.EventKindAttemptCompleted, wire.EventKindAttemptUnknown, wire.EventKindAttemptWait:
 		var body struct {
 			AttemptID string `json:"attempt_id"`
 		}
