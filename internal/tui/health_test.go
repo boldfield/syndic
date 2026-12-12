@@ -133,14 +133,15 @@ func TestMergeStatusCarriesHealth(t *testing.T) {
 
 func TestResumeAndSuspendUsage(t *testing.T) {
 	for line, want := range map[string]string{
-		"/resume scope x":         "usage: /resume",
-		"/resume endpoint":        "usage: /resume",
-		"/resume a b":             "usage: /resume",
-		"/resume clear-cooldown":  "usage: /resume",
-		"/suspend":                "usage: /suspend",
-		"/suspend rev":            "usage: /suspend",
-		"/suspend endpoint cloud": "usage: /suspend",
-		"/suspend endpoint":       "usage: /suspend",
+		"/resume scope x":                       "usage: /resume",
+		"/resume endpoint":                      "usage: /resume",
+		"/resume a b":                           "usage: /resume",
+		"/resume clear-cooldown":                "usage: /resume",
+		"/resume endpoint cloud clear-cooldown": "clear-cooldown is accepted with a participant or a scope",
+		"/suspend":                              "usage: /suspend",
+		"/suspend rev":                          "usage: /suspend",
+		"/suspend endpoint cloud":               "usage: /suspend",
+		"/suspend endpoint":                     "usage: /suspend",
 	} {
 		a := NewApp(context.Background(), "/nonexistent")
 		dispatch(a, line)
@@ -272,5 +273,29 @@ func TestRetryWaitEndedBeforeFirstTickIsRemoved(t *testing.T) {
 	a.Update(tickMsg{})
 	if v := a.View(); strings.Contains(v, "retry 1 in") {
 		t.Fatalf("an ended wait still shows after the first tick:\n%s", v)
+	}
+}
+
+func TestResumeEndpointClearCooldownIsRefusedAndSendsNothing(t *testing.T) {
+	r := newRig(t)
+	r.waitConnected(t)
+	r.typeLine("/suspend reviewer maintenance")
+	untilView(t, r, "Suspend reviewer?")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	untilView(t, r, "suspended reviewer: ")
+	r.typeLine("/resume endpoint local clear-cooldown")
+	untilView(t, r, "clear-cooldown is accepted with a participant or a scope")
+	r.until(t, "no confirmation", func(a *App) (string, bool) {
+		return "", a.question == nil
+	})
+	if !suspended(t, r, "reviewer") {
+		t.Fatal("resumed by a refused command")
+	}
+	r.typeLine("/resume reviewer clear-cooldown")
+	untilView(t, r, "Resume and clear the cooldown?")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	untilView(t, r, "resumed reviewer: ")
+	if suspended(t, r, "reviewer") {
+		t.Fatal("still suspended after resume with clear-cooldown")
 	}
 }

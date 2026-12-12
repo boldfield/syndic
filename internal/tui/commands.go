@@ -169,11 +169,17 @@ func cmdQuit(a *App, _ []string) tea.Cmd { return a.quit() }
 // clearCooldownWord is the word that makes a /resume also clear cooldowns.
 const clearCooldownWord = "clear-cooldown"
 
-const resumeUsage = "usage: /resume | /resume <participant> [clear-cooldown] | /resume endpoint <name> [clear-cooldown] | /resume scope <name> clear-cooldown"
+const resumeUsage = "usage: /resume | /resume <participant> [clear-cooldown] | /resume endpoint <name> | /resume scope <name> clear-cooldown"
+
+// endpointClearRefusal answers /resume endpoint <name> clear-cooldown: the
+// engine accepts clear_cooldown with a participant or a scope, not an
+// endpoint, so the TUI says so and sends nothing.
+const endpointClearRefusal = "clear-cooldown is accepted with a participant or a scope: /resume <participant> clear-cooldown | /resume scope <name> clear-cooldown"
 
 // cmdResume with no argument forces the same reconnect a lost connection
-// gets. With one it resumes a participant's, an endpoint's or (with
-// clear-cooldown) a scope's rows; clear-cooldown asks for a confirmation.
+// gets. With one it resumes a participant's or an endpoint's rows, or (with
+// clear-cooldown) clears a participant's or a scope's cooldowns;
+// clear-cooldown asks for a confirmation.
 func cmdResume(a *App, args []string) tea.Cmd {
 	if len(args) == 0 {
 		return a.reconnect()
@@ -186,6 +192,10 @@ func cmdResume(a *App, args []string) tea.Cmd {
 	var what string
 	switch {
 	case len(args) == 2 && args[0] == "endpoint":
+		if clear {
+			a.refusal = endpointClearRefusal
+			return nil
+		}
 		req.Endpoint, what = &args[1], "endpoint "+args[1]
 	case len(args) == 2 && args[0] == "scope":
 		if !clear {
