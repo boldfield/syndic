@@ -19,6 +19,7 @@ type commandHandler func(a *App, args []string) tea.Cmd
 var commands = map[string]commandHandler{
 	"quit":          cmdQuit,
 	"resume":        cmdResume,
+	"suspend":       cmdSuspend,
 	"mode":          cmdMode,
 	"quick":         cmdQuick,
 	"participants":  cmdParticipants,
@@ -72,7 +73,8 @@ var commandHelp = []string{
 	"/raw on|off               show answers unrendered (on) or as Markdown (off)",
 	"/notify on|off            ring the terminal on a live terminal event",
 	"/mouse on|off             enable or disable mouse input for tabs and drawer",
-	"/resume                   reconnect to the engine",
+	"/resume [<what>]          reconnect; or resume a participant, endpoint or scope",
+	"/suspend <what> <reason>  suspend <participant>|endpoint <n>; asks first",
 	"/quit                     leave; an open turn keeps running",
 	"/help                     this list",
 }
@@ -166,8 +168,219 @@ func dispatch(a *App, line string) tea.Cmd {
 
 func cmdQuit(a *App, _ []string) tea.Cmd { return a.quit() }
 
-// cmdResume forces the same reconnect a lost connection gets.
-func cmdResume(a *App, _ []string) tea.Cmd { return a.reconnect() }
+// clearCooldownWord is the last word of a /resume that also clears cooldowns.
+const clearCooldownWord = "clear-cooldown"
+
+const resumeUsage = "usage: /resume | /resume <participant> [clear-cooldown] | /resume endpoint <name> | /resume scope <name> clear-cooldown"
+
+// endpointClearCooldown answers /resume endpoint <name> clear-cooldown. The
+// engine clears cooldowns for a participant, a member or a scope and refuses
+// the request for an endpoint (v10 delta, section 3; OQ-20, the operator's
+// ruling of December 12, 2026), so nothing is sent and the forms that clear
+// are named.
+const endpointClearCooldown = "clear-cooldown is accepted with a participant or a scope: /resume <participant> clear-cooldown | /resume scope <name> clear-cooldown"
+
+// rosterHas reports whether the roster the engine last sent names the
+// participant. The roster reserves no id, so a participant may be called
+// "endpoint", "scope" or "clear-cooldown"; /resume and /suspend read the
+// participant forms first when the roster names the word, so every id the
+// participants tab prints a /resume line for is reachable.
+func rosterHas(a *App, id string) bool {
+	_, ok := a.state.Participants[id]
+	return ok
+}
+
+// rosterHasEndpoint reports whether the roster the engine last sent has a
+// participant on the endpoint.
+func rosterHasEndpoint(a *App, name string) bool {
+	for _, p := range a.state.Participants {
+		if p.Endpoint == name {
+			return true
+		}
+	}
+	return false
+}
+
+// cmdResume with no argument forces the same reconnect a lost connection
+// gets. With arguments it is the operator's resume (v10 delta, section 4):
+// a participant's suspended rows, or an endpoint's row, move to trial; with
+// clear-cooldown the cooldowns that stop the participant, or every cooldown
+// of a named scope, are deleted too, after a confirmation. The reply's rows
+// are shown.
+func cmdResume(a *App, args []string) tea.Cmd {
+	if len(args) == 0 {
+		return a.reconnect()
+	}
+	var req wire.ResumeRequest
+	var what string
+	// "/resume <id>" and "/resume <id> clear-cooldown" are the participant's
+	// when the roster names <id>, whatever the word; the keyword forms are
+	// read only otherwise.
+	if len(args) == 1 && rosterHas(a, args[0]) {
+		req.Participant, what = &args[0], args[0]
+		return resumeCmd(a, req, what)
+	}
+	if len(args) == 2 && args[1] == clearCooldownWord && rosterHas(a, args[0]) {
+		req.Participant, what, req.ClearCooldown = &args[0], args[0], true
+		return resumeCmd(a, req, what)
+	}
+	clear := args[len(args)-1] == clearCooldownWord
+	if clear {
+		args = args[:len(args)-1]
+	}
+	switch {
+	case len(args) == 2 && args[0] == "endpoint":
+		if clear {
+			a.refusal = endpointClearCooldown
+			return nil
+		}
+		req.Endpoint, what = &args[1], "endpoint "+args[1]
+	case len(args) == 2 && args[0] == "scope":
+		if !clear {
+			a.refusal = resumeUsage
+			return nil
+		}
+		req.Scope, what = &args[1], "scope "+args[1]
+	case len(args) == 1 && args[0] != "endpoint" && args[0] != "scope":
+		req.Participant, what = &args[0], args[0]
+	default:
+		a.refusal = resumeUsage
+		return nil
+	}
+	req.ClearCooldown = clear
+	return resumeCmd(a, req, what)
+}
+
+// resumeCmd sends the resume, after a confirmation when it clears cooldowns,
+// and shows the reply's rows.
+func resumeCmd(a *App, req wire.ResumeRequest, what string) tea.Cmd {
+	if a.cl == nil {
+		a.refusal = "engine: not connected"
+		return nil
+	}
+	gen, cl := a.gen, a.cl
+	send := func(*App) tea.Cmd {
+		return func() tea.Msg {
+			reply, err := cl.Resume(context.Background(), req)
+			if err != nil {
+				return commandMsg{gen: gen, err: err}
+			}
+			return commandMsg{gen: gen, text: resumeText(what, req, reply)}
+		}
+	}
+	if !req.ClearCooldown {
+		return send(a)
+	}
+	ask := "resume " + what + " and clear the cooldowns that stop it?"
+	if req.Scope != nil {
+		ask = "clear every cooldown of " + what + "?"
+	}
+	a.ask(&question{
+		lines: []string{
+			safeLine(ask),
+			"A cooldown is the provider's stated wait. Clearing it says the limit is gone;",
+			"the next send may be refused again, and the cooldown recorded again.",
+			"",
+			"Clear the cooldown? (y/n)",
+		},
+		yes: send,
+		no: func(a *App) tea.Cmd {
+			a.refusal = "resume cancelled; nothing sent"
+			return nil
+		},
+	})
+	return nil
+}
+
+// rowsText lists the rows a resume or suspend changed as
+// "<endpoint>/<model>: <state>", or says none changed.
+func rowsText(rows []wire.HealthRowRef) string {
+	if len(rows) == 0 {
+		return "no rows changed"
+	}
+	parts := make([]string, len(rows))
+	for i, r := range rows {
+		parts[i] = r.Endpoint + "/" + r.Model + ": " + r.State
+	}
+	return strings.Join(parts, ", ")
+}
+
+// resumeText is the line a resume reply shows: the rows moved and, when
+// asked for, the cooldowns cleared.
+func resumeText(what string, req wire.ResumeRequest, reply wire.ResumeReply) string {
+	text := "resumed " + what + ": " + rowsText(reply.Rows)
+	if req.Scope != nil {
+		text = what // a scope has no rows to move
+	}
+	if req.ClearCooldown {
+		noun := "cooldowns"
+		if reply.CooldownsCleared == 1 {
+			noun = "cooldown"
+		}
+		text += fmt.Sprintf("; %d %s cleared", reply.CooldownsCleared, noun)
+	}
+	return safeLine(text)
+}
+
+const suspendUsage = "usage: /suspend <participant> <reason> | /suspend endpoint <name> <reason>"
+
+// suspendsEndpoint reports whether a /suspend's words are the endpoint form,
+// "endpoint <name> <reason>". When the roster names a participant "endpoint"
+// the words are that participant's, with the reason after it, unless <name>
+// is an endpoint the roster has.
+func suspendsEndpoint(a *App, args []string) bool {
+	if len(args) < 3 || args[0] != "endpoint" {
+		return false
+	}
+	return !rosterHas(a, "endpoint") || rosterHasEndpoint(a, args[1])
+}
+
+// cmdSuspend suspends a participant's member row, or an endpoint's row, with
+// the reason, after a confirmation (v10 delta, sections 4 and 10). Until the
+// confirmation is answered yes nothing is sent. The reply's rows are shown.
+func cmdSuspend(a *App, args []string) tea.Cmd {
+	var req wire.SuspendRequest
+	var what string
+	switch {
+	case suspendsEndpoint(a, args):
+		req.Endpoint, what, args = &args[1], "endpoint "+args[1], args[2:]
+	case len(args) >= 2 && (args[0] != "endpoint" || rosterHas(a, "endpoint")):
+		req.Participant, what, args = &args[0], args[0], args[1:]
+	default:
+		a.refusal = suspendUsage
+		return nil
+	}
+	req.Reason = strings.Join(args, " ")
+	if a.cl == nil {
+		a.refusal = "engine: not connected"
+		return nil
+	}
+	gen, cl := a.gen, a.cl
+	a.ask(&question{
+		lines: []string{
+			safeLine("suspend " + what + "?"),
+			"No attempt is dispatched to it, an attempt waiting on it ends, and it is",
+			"not checked, until /resume. A request already in flight is not cancelled.",
+			safeLine("reason: " + req.Reason),
+			"",
+			safeLine("Suspend " + what + "? (y/n)"),
+		},
+		yes: func(*App) tea.Cmd {
+			return func() tea.Msg {
+				reply, err := cl.Suspend(context.Background(), req)
+				if err != nil {
+					return commandMsg{gen: gen, err: err}
+				}
+				return commandMsg{gen: gen, text: safeLine("suspended " + what + ": " + rowsText(reply.Rows))}
+			}
+		},
+		no: func(a *App) tea.Cmd {
+			a.refusal = "suspend cancelled; nothing sent"
+			return nil
+		},
+	})
+	return nil
+}
 
 func cmdHelp(a *App, _ []string) tea.Cmd {
 	a.panel = append([]string{"commands:"}, commandHelp...)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/boldfield/syndic/internal/wire"
@@ -28,6 +29,7 @@ type transcriptInput struct {
 	quarantined map[string]bool           // attempts whose result arrived late
 	blockDetail map[string]wire.OpenBlock // evidence and remedy by block id
 	reloading   bool                      // a newer snapshot of the items is on its way
+	now         time.Time                 // the clock a waiting retry counts down on
 }
 
 // transcriptLines renders the whole transcript tab for the turn, unclipped,
@@ -136,6 +138,9 @@ func headerParts(s State, in transcriptInput, it wire.TranscriptItem) []string {
 			status = "running"
 		}
 		parts := []string{"attempt " + id, ai.Participant, ai.Phase, "status " + status}
+		if wait := retryWait(ai, in.now); wait != "" {
+			parts = append(parts, wait)
+		}
 		if ai.TransportStatus != "" && ai.TransportStatus != "ok" {
 			parts = append(parts, "transport "+ai.TransportStatus)
 		}
@@ -163,6 +168,23 @@ func headerParts(s State, in transcriptInput, it wire.TranscriptItem) []string {
 		return []string{"message", m.Sender, m.Phase}
 	}
 	return []string{"message " + id}
+}
+
+// retryWait is the header part of an attempt that waits to retry: "retry n in
+// <seconds>", n being the retry's number from attempt_wait and the seconds
+// those left of the wait at now, rounded up. It is "" for an attempt that
+// waits for none, that has ended, or whose wait is over: the engine emits no
+// event when the retry is sent, so the end of the wait is the clock's
+// (open-questions.md, OQ-19).
+func retryWait(ai AttemptInfo, now time.Time) string {
+	if ai.RetryN <= 0 || attemptDone(ai) {
+		return ""
+	}
+	left := ai.RetryUntil.Sub(now)
+	if left <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("retry %d in %ds", ai.RetryN, int64((left+time.Second-1)/time.Second))
 }
 
 // wrapHeader lays the parts of a header out on lines of at most width cells,
