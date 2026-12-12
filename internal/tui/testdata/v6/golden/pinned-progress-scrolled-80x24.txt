@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation 01234567, 2 turns · workspace /ws                   1 earlier · 81%
+────────────────────────────────────────────────────────────────────────────────
+⠋ turn in progress: author_dispatched, 98m0s
+  22 earlier tool calls not shown
+  author tool22 executed
+  author tool23 executed
+  author tool24 executed
+  author tool25 executed
+  author tool26 executed
+  author tool27 executed
+  author tool28 executed
+  author tool29 executed
+────────────────────────────────────────────────────────────────────────────────
+› third
+✓ approved by  against abcdef123456
+  later line 0
+  later line 1
+  later line 2
+  later line 3
+────────────────────────────────────────────────────────────────────────────────
+
+┃
+review · author_dispatched · 98m0s           ctrl+o: reviews  tab: switch  /help
