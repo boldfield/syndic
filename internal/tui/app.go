@@ -103,6 +103,7 @@ type App struct {
 	chatLaidOut          bool                                  // the chat follow holds the chat's rows as they are now: no message was handled since layoutChat
 	chatKept             chatKeptRows                          // the rows of the last layout, valid while chatLaidOut holds
 	chatKeptValid        bool                                  // the last message only scrolled the chat, so chatKept is still the rows it draws
+	pinOff               bool                                  // tests only: draw the window with nothing pinned, to compare frames
 	chatScrolled         bool                                  // the message being handled moved the chat and nothing else
 	chatInputOnly        bool                                  // the key being handled went to the input and nothing else
 	chatTurnRows         chatTurnCache                         // the rows of each ended turn, for the messages that changed other turns
@@ -2002,6 +2003,7 @@ func (a *App) answerHeight() int {
 // whether it is at the bottom and how many rows are new.
 type chatLayout struct {
 	lines  []string
+	rows   []FollowRow
 	starts []int
 	first  int
 	bottom bool
@@ -2059,7 +2061,7 @@ func (a *App) layoutChat() chatLayout {
 		first, bottom, count = a.chatFollow.LayoutShared(rows, a.answerHeight())
 	}
 	a.chatLaidOut = true
-	return chatLayout{lines, starts, first, bottom, count}
+	return chatLayout{lines, rows, starts, first, bottom, count}
 }
 
 // moveChat moves the chat on its rows as they are now. The View after the last message
@@ -2360,6 +2362,11 @@ func (a *App) View() string {
 		}
 		for len(lines) < answerHeight {
 			lines = append(lines, "")
+		}
+		// The running turn's progress row, when it is above the window, is drawn over the
+		// window's first row; the window itself was decided without it (v6 addendum 9).
+		if i, ok := pinnedProgressRow(chat.rows, start, answerHeight, true, loading); ok && !a.pinOff && i < len(chat.lines) {
+			lines[0] = chat.lines[i]
 		}
 		// The first line of the chat names the open conversation, and at its
 		// right how many turns are above the view and where the view stands.
