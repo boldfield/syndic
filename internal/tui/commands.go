@@ -175,8 +175,9 @@ const resumeUsage = "usage: /resume | /resume <participant> [clear-cooldown] | /
 
 // endpointClearCooldown answers /resume endpoint <name> clear-cooldown. The
 // engine clears cooldowns for a participant, a member or a scope and refuses
-// the request for an endpoint (v10 delta, section 3), so nothing is sent and
-// the forms that clear are named.
+// the request for an endpoint (v10 delta, section 3; OQ-20, the operator's
+// ruling of December 12, 2026), so nothing is sent and the forms that clear
+// are named.
 const endpointClearCooldown = "clear-cooldown is accepted with a participant or a scope: /resume <participant> clear-cooldown | /resume scope <name> clear-cooldown"
 
 // cmdResume with no argument forces the same reconnect a lost connection
