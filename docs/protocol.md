@@ -55,8 +55,12 @@ round. Terminal reasons `approved_reduced:<ids>` and
   `turn_submitted` and the `turn` reply carry `retry_of` when the turn is a
   retry, and omit it otherwise. A submit with `retry_of` is refused in the order
   of v23 delta section 2: `bad_request` `retry_member:<name>`, `not_found`
-  `retry_turn_unknown`, or `not_retryable`.
-- Error `not_retryable` is the refusal of a turn that cannot be retried.
+  `retry_turn_unknown`, or `not_retryable`. `<name>` is `input` (not empty), `attachments` (not empty) or `conversation_id` (not the source's). The order is `input`, `attachments`, `retry_turn_unknown`, `not_retryable`, `conversation_id`. When `preset` and `quick_profile`
+  are both absent the source's are used.
+- Error `not_retryable` is the refusal of a turn that cannot be retried. Its
+  detail is `state:<state>` when the turn's state is not `incomplete` or
+  `cancelled` (an open turn reports `state:open`), and `no_candidate` when it
+  has no frozen candidate.
 - Feature `"retry"` (`wire.FeatureRetry`) is listed in `hello.features` by an
   engine that accepts `retry_of`.
 
