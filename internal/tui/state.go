@@ -114,6 +114,7 @@ type TurnInfo struct {
 	Budget          *wire.BudgetRecord      // the turn record's budget figures, once the record says
 	Attachments     []wire.AttachmentRecord // the attachments the engine admitted, once the record says
 	WebFileAllowed  bool                    // the record states web and file content were combined
+	RetryOf         string                  // the turn this one retries, from turn_submitted or the record
 	AuthorTools     *wire.AuthorTools       // the author's tool account for the latest round, from the event or the record, the later replacing the earlier
 
 	// The two round sources each count from the turn's start, so Round takes
@@ -353,6 +354,7 @@ func apply(s State, f wire.Frame) State {
 				ModeOverride:    s.ModeSubmissionID != "" && s.ModeSubmissionID == body.SubmissionID,
 				SubmittedAt:     frameTime,
 				SubmitSeq:       f.Seq,
+				RetryOf:         body.RetryOf,
 				EstimatedTokens: body.EstimatedTokens,
 				ReviewerStates:  make(map[string]string),
 				MaxRounds:       s.maxRounds(),
@@ -948,6 +950,9 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	}
 	if turn.InputRef != nil {
 		ti.InputRef = *turn.InputRef
+	}
+	if turn.RetryOf != "" {
+		ti.RetryOf = turn.RetryOf
 	}
 	// Both are fixed at admission, so a record that omits one never takes it
 	// away, and the two are updated independently.

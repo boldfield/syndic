@@ -1,0 +1,40 @@
+[chat]  transcript  participants
+conversation: new (created at the first submit) · workspace /home/agent/.odonian/wt-worker-75b796dbbc-8bvft-boldfield-sy
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+› question 1 about the code
+  retry of turn 01234567
+✓ approved by  against abcdef123456
+  A short answer.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+┃
+review · idle                                                                        ctrl+o: reviews  tab: switch  /help

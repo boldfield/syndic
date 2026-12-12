@@ -3,9 +3,13 @@ package tui
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // changeOneTurn is a step that changes one turn of the chat, or what draws it, and not the others.
@@ -58,6 +62,9 @@ func oneTurnChanges() []changeOneTurn {
 			a.state.Scope = &TurnScope{ConversationID: "c2", Turns: map[string]bool{"t2": true, "t3": true, "t7": true}, Order: []string{"t3", "t2", "t7"}}
 		}},
 		{"a switch back", func(a *App) { a.state.Scope = nil }},
+		{"a retry turn's record is read", func(a *App) {
+			a.state = MergeTurn(a.state, "t4", &wire.TurnReply{State: "approved", RetryOf: "t3-source-turn-id"}, time.Time{})
+		}},
 	}
 }
 
@@ -159,5 +166,56 @@ func BenchmarkChatTypedKeyAndView(b *testing.B) {
 				a.View()
 			}
 		})
+	}
+}
+
+// Case 16: a retry turn shows `retry of turn <id>` under its input, also when its rows were cached
+// before the record said so; the source and an ordinary turn draw no such line.
+func TestRetryTurnShowsItsSourceUnderItsInput(t *testing.T) {
+	a := longChatApp(t, 6)
+	a.chatTurnRows.rows(a.state, a.chatIn())
+	before := a.View()
+	if strings.Contains(before, "retry of turn") {
+		t.Fatalf("an ordinary turn draws the line:\n%s", before)
+	}
+	a.state = MergeTurn(a.state, "t4", &wire.TurnReply{State: "approved", RetryOf: "t3-source-turn-id"}, time.Time{})
+	a.chatLaidOut, a.chatKeptValid = false, false
+	lines, _, _, _ := a.chatTurnRows.rows(a.state, a.chatIn())
+	want := contentPrefix + "retry of turn t3-sourc"
+	n := 0
+	for _, l := range lines {
+		if strings.Contains(l, "retry of turn") {
+			n++
+			if l != want {
+				t.Errorf("line %q, want %q", l, want)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d retry lines, want 1", n)
+	}
+}
+
+// The line is drawn for a turn whose retry_of came from turn_submitted, with the source not loaded.
+func TestRetryTurnFromTurnSubmittedDrawsItsLineGolden(t *testing.T) {
+	asciiProfile(t)
+	a := longChatApp(t, 0)
+	addTurn(a, "t1", 1, "approved", "question 1 about the code", "A short answer.")
+	ti := a.state.Turns["t1"]
+	ti.RetryOf = "0123456789abcdef"
+	a.state.Turns["t1"] = ti
+	v := a.View()
+	if !strings.Contains(v, "  retry of turn 01234567\n") && !strings.Contains(v, "  retry of turn 01234567 ") {
+		t.Fatalf("no retry line:\n%s", v)
+	}
+	assertGolden(t, "retry-turn-line-120x40", v)
+}
+
+// turn_submitted carries retry_of into the turn's info.
+func TestTurnSubmittedRecordsRetryOf(t *testing.T) {
+	var s State
+	s = apply(s, chatFrame(t, 1, wire.EventKindTurnSubmitted, wire.EvTurnSubmitted{TurnID: "t1", SubmissionID: "s2", RetryOf: "t1"}))
+	if got := s.Turns["t1"].RetryOf; got != "t1" {
+		t.Fatalf("RetryOf %q, want t1", got)
 	}
 }
