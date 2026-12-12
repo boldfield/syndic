@@ -587,6 +587,7 @@ func TestFileNameSanitized(t *testing.T) {
 		Endpoint:       "my endpoint",
 		Model:          "org/llama3:8b-q4",
 		AdapterVersion: "1.0.0",
+		ObservedAt:     fixedObservedAt,
 	}
 	rawPath, err := WriteRaw(record, tempDir)
 	if err != nil {
