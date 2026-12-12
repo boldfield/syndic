@@ -2348,11 +2348,8 @@ func (a *App) View() string {
 	}
 
 	if a.tab == tabChat && len(a.panel) == 0 && a.conv == nil {
-		answerHeight := max(bodyHeight-1, 0)
+		answerHeight := a.answerHeight() // the layout's own count, loading row and tests' chatHeight included
 		loading := a.firstLoadInProgress()
-		if loading {
-			answerHeight = max(answerHeight-1, 0)
-		}
 		start := chat.first
 		// The window is copied: the rows are kept, and the clipping below writes to its lines.
 		total := max(len(chat.lines), 1)
@@ -2365,7 +2362,7 @@ func (a *App) View() string {
 		}
 		// The running turn's progress row, when it is above the window, is drawn over the
 		// window's first row; the window itself was decided without it (v6 addendum 9).
-		if i, ok := pinnedProgressRow(chat.rows, start, answerHeight, true, loading); ok && !a.pinOff && i < len(chat.lines) {
+		if i, ok := pinnedProgressRow(chat.rows, start, answerHeight, true); ok && !a.pinOff && i < len(chat.lines) {
 			lines[0] = chat.lines[i]
 		}
 		// The first line of the chat names the open conversation, and at its
