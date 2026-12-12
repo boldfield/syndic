@@ -180,6 +180,27 @@ const resumeUsage = "usage: /resume | /resume <participant> [clear-cooldown] | /
 // are named.
 const endpointClearCooldown = "clear-cooldown is accepted with a participant or a scope: /resume <participant> clear-cooldown | /resume scope <name> clear-cooldown"
 
+// rosterHas reports whether the roster the engine last sent names the
+// participant. The roster reserves no id, so a participant may be called
+// "endpoint", "scope" or "clear-cooldown"; /resume and /suspend read the
+// participant forms first when the roster names the word, so every id the
+// participants tab prints a /resume line for is reachable.
+func rosterHas(a *App, id string) bool {
+	_, ok := a.state.Participants[id]
+	return ok
+}
+
+// rosterHasEndpoint reports whether the roster the engine last sent has a
+// participant on the endpoint.
+func rosterHasEndpoint(a *App, name string) bool {
+	for _, p := range a.state.Participants {
+		if p.Endpoint == name {
+			return true
+		}
+	}
+	return false
+}
+
 // cmdResume with no argument forces the same reconnect a lost connection
 // gets. With arguments it is the operator's resume (v10 delta, section 4):
 // a participant's suspended rows, or an endpoint's row, move to trial; with
@@ -190,12 +211,23 @@ func cmdResume(a *App, args []string) tea.Cmd {
 	if len(args) == 0 {
 		return a.reconnect()
 	}
+	var req wire.ResumeRequest
+	var what string
+	// "/resume <id>" and "/resume <id> clear-cooldown" are the participant's
+	// when the roster names <id>, whatever the word; the keyword forms are
+	// read only otherwise.
+	if len(args) == 1 && rosterHas(a, args[0]) {
+		req.Participant, what = &args[0], args[0]
+		return resumeCmd(a, req, what)
+	}
+	if len(args) == 2 && args[1] == clearCooldownWord && rosterHas(a, args[0]) {
+		req.Participant, what, req.ClearCooldown = &args[0], args[0], true
+		return resumeCmd(a, req, what)
+	}
 	clear := args[len(args)-1] == clearCooldownWord
 	if clear {
 		args = args[:len(args)-1]
 	}
-	var req wire.ResumeRequest
-	var what string
 	switch {
 	case len(args) == 2 && args[0] == "endpoint":
 		if clear {
@@ -216,6 +248,12 @@ func cmdResume(a *App, args []string) tea.Cmd {
 		return nil
 	}
 	req.ClearCooldown = clear
+	return resumeCmd(a, req, what)
+}
+
+// resumeCmd sends the resume, after a confirmation when it clears cooldowns,
+// and shows the reply's rows.
+func resumeCmd(a *App, req wire.ResumeRequest, what string) tea.Cmd {
 	if a.cl == nil {
 		a.refusal = "engine: not connected"
 		return nil
@@ -230,7 +268,7 @@ func cmdResume(a *App, args []string) tea.Cmd {
 			return commandMsg{gen: gen, text: resumeText(what, req, reply)}
 		}
 	}
-	if !clear {
+	if !req.ClearCooldown {
 		return send(a)
 	}
 	ask := "resume " + what + " and clear the cooldowns that stop it?"
@@ -286,6 +324,17 @@ func resumeText(what string, req wire.ResumeRequest, reply wire.ResumeReply) str
 
 const suspendUsage = "usage: /suspend <participant> <reason> | /suspend endpoint <name> <reason>"
 
+// suspendsEndpoint reports whether a /suspend's words are the endpoint form,
+// "endpoint <name> <reason>". When the roster names a participant "endpoint"
+// the words are that participant's, with the reason after it, unless <name>
+// is an endpoint the roster has.
+func suspendsEndpoint(a *App, args []string) bool {
+	if len(args) < 3 || args[0] != "endpoint" {
+		return false
+	}
+	return !rosterHas(a, "endpoint") || rosterHasEndpoint(a, args[1])
+}
+
 // cmdSuspend suspends a participant's member row, or an endpoint's row, with
 // the reason, after a confirmation (v10 delta, sections 4 and 10). Until the
 // confirmation is answered yes nothing is sent. The reply's rows are shown.
@@ -293,9 +342,9 @@ func cmdSuspend(a *App, args []string) tea.Cmd {
 	var req wire.SuspendRequest
 	var what string
 	switch {
-	case len(args) >= 3 && args[0] == "endpoint":
+	case suspendsEndpoint(a, args):
 		req.Endpoint, what, args = &args[1], "endpoint "+args[1], args[2:]
-	case len(args) >= 2 && args[0] != "endpoint":
+	case len(args) >= 2 && (args[0] != "endpoint" || rosterHas(a, "endpoint")):
 		req.Participant, what, args = &args[0], args[0], args[1:]
 	default:
 		a.refusal = suspendUsage

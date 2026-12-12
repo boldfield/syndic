@@ -10,6 +10,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-runewidth"
 
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -402,4 +404,107 @@ func TestResumeClearCooldownAsksFirst(t *testing.T) {
 	untilView(t, r, "clear every cooldown of scope nowhere?")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	untilView(t, r, "no_such_scope")
+}
+
+// The roster reserves no participant id, so a participant may be called
+// "endpoint", "scope" or "clear-cooldown". /resume and /suspend read the
+// participant forms first when the roster names the word, so the /resume
+// line the participants tab prints for such a participant sends.
+
+func TestKeywordParticipantIDsAreReadFromTheRoster(t *testing.T) {
+	keyworded := func() *App {
+		a := NewApp(context.Background(), "/nonexistent")
+		a.state.Participants["endpoint"] = ParticipantInfo{ID: "endpoint", Endpoint: "local"}
+		a.state.Participants["scope"] = ParticipantInfo{ID: "scope", Endpoint: "local"}
+		a.state.Participants["clear-cooldown"] = ParticipantInfo{ID: "clear-cooldown", Endpoint: "local"}
+		return a
+	}
+	// Each is a participant's or an endpoint's form, so it reaches the
+	// connection check instead of the usage line.
+	for _, line := range []string{
+		"/resume endpoint", "/resume endpoint clear-cooldown",
+		"/resume scope", "/resume scope clear-cooldown",
+		"/resume clear-cooldown", "/resume clear-cooldown clear-cooldown",
+		"/resume endpoint local", "/resume scope k clear-cooldown",
+		"/suspend endpoint maintenance", "/suspend endpoint back soon", "/suspend endpoint local maintenance",
+	} {
+		a := keyworded()
+		if cmd := dispatch(a, line); cmd != nil || a.refusal != "engine: not connected" || a.question != nil {
+			t.Errorf("%s: refusal %q, question %v", line, a.refusal, a.question)
+		}
+	}
+	// Without such a participant the words are still the incomplete keyword
+	// forms.
+	for _, line := range []string{"/resume endpoint", "/resume scope clear-cooldown", "/suspend endpoint maintenance"} {
+		a := NewApp(context.Background(), "/nonexistent")
+		a.state.Participants["rev"] = ParticipantInfo{ID: "rev", Endpoint: "local"}
+		if cmd := dispatch(a, line); cmd != nil || !strings.Contains(a.refusal, "usage: ") {
+			t.Errorf("%s: refusal %q", line, a.refusal)
+		}
+	}
+	// The endpoint's clear-cooldown is still refused, even with a participant
+	// of that name, when the line is the endpoint form.
+	a := keyworded()
+	if cmd := dispatch(a, "/resume endpoint local clear-cooldown"); cmd != nil || !strings.Contains(a.refusal, "clear-cooldown is accepted with a participant or a scope") {
+		t.Errorf("refusal %q", a.refusal)
+	}
+}
+
+// keywordRig is a rig whose reviewer is called id instead.
+func keywordRig(t *testing.T, id string) *rig {
+	t.Helper()
+	roster := strings.NewReplacer(`id = "reviewer"`, `id = "`+id+`"`, `required_reviewers = ["reviewer"]`, `required_reviewers = ["`+id+`"]`).Replace(enginetest.RosterTOML)
+	h := enginetest.New(t, roster, map[string][]fake.Step{"author": {enginetest.Reply(answerText)}, id: {approve()}})
+	return startAnswerRig(t, h)
+}
+
+func TestParticipantNamedEndpointIsSuspendedAndResumed(t *testing.T) {
+	r := keywordRig(t, "endpoint")
+	r.typeLine("/suspend endpoint maintenance window")
+	untilView(t, r, "Suspend endpoint? (y/n)", "reason: maintenance window")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	untilView(t, r, "suspended endpoint: local/llama3: suspended")
+	if !suspended(t, r, "endpoint") {
+		t.Fatal("the participant endpoint is not suspended")
+	}
+	r.typeLine("/participants")
+	untilView(t, r, "endpoint: suspended, cause operator, member row", "resume: /resume endpoint")
+	// The line the tab prints resumes it.
+	r.typeLine("/resume endpoint")
+	untilView(t, r, "resumed endpoint: local/llama3: trial")
+	if suspended(t, r, "endpoint") {
+		t.Fatal("the participant endpoint is still suspended")
+	}
+	r.typeLine("/resume endpoint clear-cooldown")
+	untilView(t, r, "resume endpoint and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	untilView(t, r, "resumed endpoint: no rows changed; 0 cooldowns cleared")
+	// A name the roster has as an endpoint is still the endpoint form.
+	r.typeLine("/suspend endpoint local maintenance")
+	untilView(t, r, "Suspend endpoint local? (y/n)")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	untilView(t, r, "suspend cancelled; nothing sent")
+	r.typeLine("/resume endpoint local")
+	untilView(t, r, "resumed endpoint local: no rows changed")
+}
+
+func TestParticipantNamedScopeIsResumed(t *testing.T) {
+	r := keywordRig(t, "scope")
+	r.typeLine("/resume scope")
+	untilView(t, r, "resumed scope: no rows changed")
+	r.typeLine("/resume scope clear-cooldown")
+	untilView(t, r, "resume scope and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	untilView(t, r, "resumed scope: no rows changed; 0 cooldowns cleared")
+	// A named scope is still the scope form.
+	r.typeLine("/resume scope nowhere clear-cooldown")
+	untilView(t, r, "clear every cooldown of scope nowhere?")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	untilView(t, r, "resume cancelled; nothing sent")
+	r.typeLine("/suspend scope maintenance")
+	untilView(t, r, "Suspend scope? (y/n)")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	untilView(t, r, "suspended scope: local/llama3: suspended")
+	r.typeLine("/participants")
+	untilView(t, r, "scope: suspended, cause operator, member row", "resume: /resume scope")
 }

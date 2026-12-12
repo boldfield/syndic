@@ -264,7 +264,7 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 | `/raw on\|off` | Show answers as plain text instead of rendered Markdown. |
 | `/notify on\|off` | Ring the terminal bell when a turn ends. Off by default. |
 | `/mouse on\|off` | Enable the mouse for tabs and the drawer. Off by default. |
-| `/resume [<participant> [clear-cooldown]\|endpoint <name>\|scope <name> clear-cooldown]` | Without an argument, reconnect to the daemon. With one, move a suspended participant's rows, or an endpoint's row, to trial. `clear-cooldown` also deletes the cooldowns that stop the participant, or every cooldown of the named scope, after a confirmation. |
+| `/resume [<participant> [clear-cooldown]\|endpoint <name>\|scope <name> clear-cooldown]` | Without an argument, reconnect to the daemon. With one, move a suspended participant's rows, or an endpoint's row, to trial. `clear-cooldown` also deletes the cooldowns that stop the participant, or every cooldown of the named scope, after a confirmation. A participant the roster calls `endpoint` or `scope` is still `/resume <participant>`. |
 | `/suspend <participant>\|endpoint <name> <reason>` | Suspend a participant's member row, or an endpoint's row, after a confirmation. Nothing is sent to it until `/resume`. |
 | `/quit` | Detach. A running turn keeps running. |
 | `/help` | List commands, flags and keys. |
