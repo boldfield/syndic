@@ -287,6 +287,11 @@ const FeatureConversationSelect = "conversation_select"
 // FeatureWorkspaces is the hello feature of the workspaces request.
 const FeatureWorkspaces = "workspaces"
 
+// FeatureConversationHidden is the hello feature of hiding: the
+// conversation_hidden and workspace_hidden requests, include_hidden on the two
+// listings, and the showing of a hidden conversation by a newly admitted submit.
+const FeatureConversationHidden = "conversation_hidden"
+
 type StatusRequest struct{}
 
 type Participant struct {
@@ -578,6 +583,22 @@ type SubmitRequest struct {
 	// Attachments are at most 8 workspace-relative paths the engine reads at
 	// submit and sends with the turn.
 	Attachments []string `json:"attachments,omitempty"`
+	// RetryOf is the id of the turn this submit retries (v23 delta, section
+	// 2); empty for an ordinary submit. A retry may omit Input.
+	RetryOf string `json:"retry_of,omitempty"`
+}
+
+// MarshalJSON omits input from a retry submit that carries none, so the
+// client can send one; any other request encodes with its input as always.
+func (r SubmitRequest) MarshalJSON() ([]byte, error) {
+	type plain SubmitRequest
+	if r.RetryOf != "" && r.Input == "" {
+		return json.Marshal(struct {
+			plain
+			Input *string `json:"input,omitempty"`
+		}{plain: plain(r)})
+	}
+	return json.Marshal(plain(r))
 }
 
 type SubmitReply struct {
@@ -960,6 +981,8 @@ type TurnReply struct {
 	// Excused is every reviewer left out of a round, in round and then
 	// roster order; absent when none was (v10 delta, section 5).
 	Excused []Excusal `json:"excused,omitempty"`
+	// RetryOf is the turn this one retries; absent for an ordinary turn.
+	RetryOf string `json:"retry_of,omitempty"`
 }
 
 // ContentRef is the content ref of stored tool evidence with the given
@@ -1043,6 +1066,9 @@ type ConversationsRequest struct {
 	Workspace *string `json:"workspace,omitempty"`
 	Cursor    *string `json:"cursor,omitempty"`
 	Limit     *int    `json:"limit,omitempty"`
+	// IncludeHidden asks for the inclusive listing (v22 section 3). The engine
+	// reads the member from the request's own bytes, not through this field.
+	IncludeHidden bool `json:"include_hidden,omitempty"`
 }
 
 type ConversationSummary struct {
@@ -1056,6 +1082,10 @@ type ConversationSummary struct {
 	// Name is what the list says of the conversation's name: not at all (the
 	// member is missing), none (null), or the text.
 	Name ListedName `json:"name,omitzero"`
+	// Hidden is on every item of an inclusive listing but one that, alone on
+	// its page, did not fit with it; nil is "the list does not say", not false.
+	// A default listing never carries it.
+	Hidden *bool `json:"hidden,omitempty"`
 }
 
 // ListedName keeps apart the three things an item of conversations can say of
@@ -1087,6 +1117,9 @@ type ConversationsReply struct {
 type WorkspacesRequest struct {
 	Cursor *string `json:"cursor,omitempty"`
 	Limit  *int    `json:"limit,omitempty"`
+	// IncludeHidden asks for the inclusive listing (v22 section 3). The engine
+	// reads the member from the request's own bytes, not through this field.
+	IncludeHidden bool `json:"include_hidden,omitempty"`
 }
 
 // WorkspaceItem is one workspace. Workspace is null for the conversations that
@@ -1097,6 +1130,10 @@ type WorkspaceItem struct {
 	Conversations   int     `json:"conversations"`
 	LastSubmittedAt *string `json:"last_submitted_at"`
 	Running         bool    `json:"running"`
+	// HiddenConversations is on every item of an inclusive listing: how many
+	// of the workspace's conversations are hidden. A default listing never
+	// carries it.
+	HiddenConversations *int `json:"hidden_conversations,omitempty"`
 }
 
 type WorkspacesReply struct {
@@ -1295,6 +1332,8 @@ type EvTurnSubmitted struct {
 	QuickProfile    *string `json:"quick_profile,omitempty"`
 	EstimatedTokens int64   `json:"estimated_tokens"`
 	ConversationID  string  `json:"conversation_id"`
+	// RetryOf is the turn this one retries; absent for an ordinary turn.
+	RetryOf string `json:"retry_of,omitempty"`
 }
 
 type EvConversationCreated struct {
@@ -1511,6 +1550,7 @@ const (
 	ErrorCodeNoSuchScope         = "no_such_scope"
 	ErrorCodeAuthorUnavailable   = "author_unavailable"
 	ErrorCodeParticipantUnavail  = "participant_unavailable"
+	ErrorCodeNotRetryable        = "not_retryable"
 )
 
 // The reasons of an invalid_name error (v21 section 2, "The text").
@@ -1706,3 +1746,6 @@ var EventKinds = []string{
 	EventKindIntegrationDispatched,
 	EventKindAuthorTools,
 }
+
+// FeatureRetry is the hello feature of retry (v23 delta, section 2).
+const FeatureRetry = "retry"

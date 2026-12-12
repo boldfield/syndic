@@ -18,6 +18,9 @@ import (
 // runTurn hands the turn's author dispatch to the scheduler. The dispatch
 // runs at once when the author's pool has a free slot and queues otherwise.
 func (e *Engine) runTurn(t *openTurn) {
+	if hook := e.beforeRunTurnHook; hook != nil {
+		hook()
+	}
 	// What the turn offers is decided before anything is dispatched, from the
 	// pin file read at submit and a listing taken now.
 	e.prepareMCPTurn(t)
@@ -208,7 +211,7 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		t.toolLimited = limited
 		// A continuation is a later dispatch of a round already started: it
 		// is checked by reservation alone, never by the round's projection.
-		req, attemptID, err = e.dispatchAuthorWith(t, msgs, defs, request, state, senderEngine, false, accountContinue)
+		req, attemptID, err = e.dispatchAuthorWith(t, msgs, defs, request, state, senderEngine, false, accountContinue, nil)
 		if err == nil && t.mode == config.ModeDeliberate && !t.revising {
 			t.integrationAttempt = attemptID
 		}
@@ -260,6 +263,7 @@ func (e *Engine) adapterForAttempt(h *hold) transport.Adapter {
 // revision_dispatched, all in one transaction. e.mu is held.
 func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string, error) {
 	var msgs []transport.Message
+	var retry *retryTurnContext
 	state, request := StateAuthorDispatched, t.input
 	if t.revising {
 		var err error
@@ -278,6 +282,9 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 		if err != nil {
 			return transport.CompleteRequest{}, "", err
 		}
+		// A retry turn's first request carries its context after the request.
+		msgs = t.retryContext.applyTo(msgs)
+		retry = t.retryContext
 	}
 	// The integrator's set is the preset's tools, in integration and in every
 	// revision, under one bound per turn.
@@ -290,7 +297,7 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 	}
 	t.toolLimited = limited
 	t.allowanceLimited = false
-	return e.dispatchAuthorWith(t, msgs, defs, request, state, senderUser, t.revising, accountBuild)
+	return e.dispatchAuthorWith(t, msgs, defs, request, state, senderUser, t.revising, accountBuild, retry)
 }
 
 // dispatchAuthorWith records the request message, from sender to the author,
@@ -298,7 +305,7 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 // budget and emits the turn state, all in one transaction. roundStart marks
 // the first author attempt of a revision round, which also requires the
 // round's projection to fit what is left of the turn budget. e.mu is held.
-func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs []transport.Tool, request, state, sender string, roundStart bool, stage accountStage) (transport.CompleteRequest, string, error) {
+func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs []transport.Tool, request, state, sender string, roundStart bool, stage accountStage, retry *retryTurnContext) (transport.CompleteRequest, string, error) {
 	var p config.Participant
 	for _, candidate := range e.roster.Participants {
 		if candidate.ID == t.author {
@@ -347,6 +354,9 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 			SHA256:  sum,
 			ByteLen: int64(size),
 		}); err != nil {
+			return err
+		}
+		if err := appendRetryTurnMessages(tx, emit, t.id, phaseAuthor, []string{t.author}, retry); err != nil {
 			return err
 		}
 		attemptID, err = e.beginSend(tx, journal.AttemptParams{

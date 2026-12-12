@@ -126,7 +126,7 @@ func (p *proxied) otherConversations(want string) {
 	p.t.Helper()
 	const others, probePad = 120, 1000
 	p.conv("/other/"+strings.Repeat("x", probePad), "")
-	list, err := dial(p.t, p.paths).Conversations(p.app.ctx, nil, "", wire.MaxConversationListSize)
+	list, err := dial(p.t, p.paths).Conversations(p.app.ctx, nil, "", wire.MaxConversationListSize, false)
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func (p *proxied) otherConversations(want string) {
 	list = wire.ConversationsReply{}
 	direct := dial(p.t, p.paths)
 	for cursor := ""; ; {
-		page, err := direct.Conversations(p.app.ctx, nil, cursor, wire.MaxConversationListSize)
+		page, err := direct.Conversations(p.app.ctx, nil, cursor, wire.MaxConversationListSize, false)
 		if err != nil {
 			p.t.Fatal(err)
 		}

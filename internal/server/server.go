@@ -77,6 +77,10 @@ type Options struct {
 	// change just after it has read the conversation's state, before it asks
 	// the journal to change it.
 	AfterHiddenRead func(requestID string)
+	// AfterWorkspaceHiddenChecks is called with the request id of a
+	// workspace_hidden change just after it has passed its checks, before it
+	// asks the journal to change the workspace.
+	AfterWorkspaceHiddenChecks func(requestID string)
 	// WithholdNameReply is asked, with the request id, once a
 	// conversation_name request has been carried through and is about to be
 	// answered, whether its answer is to be kept from the client. An answer
@@ -97,17 +101,18 @@ type Options struct {
 
 // Server serves the control socket protocol.
 type Server struct {
-	paths           lockfile.Paths
-	engine          Engine
-	store           *journal.Store
-	hub             *hub.Hub
-	frameObserver   func(encodedLen int)
-	afterNameStop   func(requestID string)
-	afterNameRead   func(requestID string)
-	afterHiddenRead func(requestID string)
-	withholdName    func(requestID string) bool
-	withheld        map[string]bool
-	turnStates      turnStates
+	paths                      lockfile.Paths
+	engine                     Engine
+	store                      *journal.Store
+	hub                        *hub.Hub
+	frameObserver              func(encodedLen int)
+	afterNameStop              func(requestID string)
+	afterNameRead              func(requestID string)
+	afterHiddenRead            func(requestID string)
+	afterWorkspaceHiddenChecks func(requestID string)
+	withholdName               func(requestID string) bool
+	withheld                   map[string]bool
+	turnStates                 turnStates
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -118,17 +123,18 @@ type Server struct {
 // New creates a new Server.
 func New(o Options) *Server {
 	return &Server{
-		paths:           o.Paths,
-		engine:          o.Engine,
-		store:           o.Store,
-		hub:             o.Hub,
-		frameObserver:   o.FrameObserver,
-		afterNameStop:   o.AfterNameStoppingTest,
-		afterNameRead:   o.AfterNameRead,
-		afterHiddenRead: o.AfterHiddenRead,
-		withholdName:    o.WithholdNameReply,
-		withheld:        withheldFeatures(o.WithholdFeatures),
-		conns:           make(map[*connection]bool),
+		paths:                      o.Paths,
+		engine:                     o.Engine,
+		store:                      o.Store,
+		hub:                        o.Hub,
+		frameObserver:              o.FrameObserver,
+		afterNameStop:              o.AfterNameStoppingTest,
+		afterNameRead:              o.AfterNameRead,
+		afterHiddenRead:            o.AfterHiddenRead,
+		afterWorkspaceHiddenChecks: o.AfterWorkspaceHiddenChecks,
+		withholdName:               o.WithholdNameReply,
+		withheld:                   withheldFeatures(o.WithholdFeatures),
+		conns:                      make(map[*connection]bool),
 	}
 }
 
@@ -782,7 +788,11 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "status", status, err)
 	case wire.RequestSubmit:
 		var req wire.SubmitRequest
-		if !c.decode(frame, &req, "submission_id", "input") {
+		required := []string{"submission_id", "input"}
+		if hasRetryOf(frame.Body) {
+			required = []string{"submission_id"}
+		}
+		if !c.decode(frame, &req, required...) {
 			return
 		}
 		reply, err := c.server.engine.Submit(req)
@@ -866,30 +876,50 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "content", reply, err)
 	case wire.RequestConversations:
 		// Reads go to the journal, not the engine, so they answer in every run state.
-		var req wire.ConversationsRequest
+		// include_hidden is read from the body's own bytes (v22 section 2), so
+		// the request is decoded without that member.
+		var req struct {
+			Workspace *string `json:"workspace"`
+			Cursor    *string `json:"cursor"`
+			Limit     *int    `json:"limit"`
+		}
 		if !c.decode(frame, &req) {
+			return
+		}
+		includeHidden, ok := includeHiddenMember(frame.Body)
+		if !ok {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 			return
 		}
 		cursor := ""
 		if req.Cursor != nil {
 			cursor = *req.Cursor
 		}
-		reply, err := listConversations(c.server.store, frame.ID, req.Workspace, cursor, wire.ConversationListLimit(req.Limit), c.server.has(wire.FeatureConversationNames))
+		reply, err := listConversations(c.server.store, frame.ID, req.Workspace, cursor, wire.ConversationListLimit(req.Limit), c.server.has(wire.FeatureConversationNames), includeHidden)
 		c.respond(frame.ID, "conversations", reply, err)
 	case wire.RequestWorkspaces:
 		if !c.server.has(wire.FeatureWorkspaces) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 			return
 		}
-		var req wire.WorkspacesRequest
+		// include_hidden is read from the body's own bytes (v22 section 2).
+		var req struct {
+			Cursor *string `json:"cursor"`
+			Limit  *int    `json:"limit"`
+		}
 		if !c.decode(frame, &req) {
+			return
+		}
+		includeHidden, ok := includeHiddenMember(frame.Body)
+		if !ok {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
 			return
 		}
 		cursor := ""
 		if req.Cursor != nil {
 			cursor = *req.Cursor
 		}
-		reply, err := listWorkspaces(c.server.store, frame.ID, cursor, wire.ConversationListLimit(req.Limit))
+		reply, err := listWorkspaces(c.server.store, frame.ID, cursor, wire.ConversationListLimit(req.Limit), includeHidden)
 		c.respond(frame.ID, "workspaces", reply, err)
 	case wire.RequestConversation:
 		var req wire.ConversationRequest
@@ -982,6 +1012,21 @@ func (c *connection) decode(frame wire.Frame, req any, required ...string) bool 
 		return false
 	}
 	return true
+}
+
+// hasRetryOf reports whether a submit body carries a non-empty retry_of, which
+// lets it omit input; the engine judges the rest. An empty retry_of does not,
+// so it is refused as a submit without input, as the engine's guard agrees.
+func hasRetryOf(body json.RawMessage) bool {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil {
+		return false
+	}
+	var id string
+	if json.Unmarshal(members["retry_of"], &id) != nil {
+		return false
+	}
+	return id != ""
 }
 
 func (c *connection) badRequest(id string, cause error) {

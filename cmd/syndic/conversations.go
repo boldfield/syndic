@@ -21,6 +21,7 @@ const noWorkspace = "(no workspace)"
 
 func cmdConversations(fs *flag.FlagSet, args []string) int {
 	all := fs.Bool("all", false, "list every conversation with its workspace, not only those of the current directory")
+	hidden := fs.Bool("hidden", false, "also list hidden conversations, marking each one")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -55,8 +56,26 @@ func cmdConversations(fs *flag.FlagSet, args []string) int {
 	}
 	defer func() { _ = cl.Close() }()
 
-	if err := listConversations(ctx, cl, workspace, os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+	return runConversations(ctx, cl, workspace, *hidden, os.Stdout, os.Stderr)
+}
+
+// conversationListAPI is the part of the engine client that listing
+// conversations uses; the hidden read and the feature are for --hidden.
+type conversationListAPI interface {
+	conversationAPI
+	ConversationHidden(ctx context.Context, id string) (wire.ConversationHiddenReply, error)
+	HelloHasFeature(name string) bool
+}
+
+// runConversations lists the conversations and returns the command's exit
+// code: 2 for --hidden against an engine without hiding, 1 for a failure.
+func runConversations(ctx context.Context, api conversationListAPI, workspace *string, includeHidden bool, stdout, stderr io.Writer) int {
+	if includeHidden && !api.HelloHasFeature(wire.FeatureConversationHidden) {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", errHidingUnsupported)
+		return 2
+	}
+	if err := listConversations(ctx, api, workspace, includeHidden, stdout); err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	return 0
@@ -64,9 +83,30 @@ func cmdConversations(fs *flag.FlagSet, args []string) int {
 
 // listConversations prints one line per conversation, latest activity first,
 // following every page: id, last activity, turn count, workspace, name in quotes
-// when it has one, preview.
-func listConversations(ctx context.Context, api conversationAPI, workspace *string, w io.Writer) error {
-	return eachConversation(ctx, api, workspace, func(c wire.ConversationSummary) bool {
+// when it has one, preview. With includeHidden the listing is the inclusive
+// one and a hidden conversation is marked; a row the engine sent without
+// `hidden` is read with conversation_hidden, and if that read fails the
+// listing fails and the row is not printed as not hidden.
+func listConversations(ctx context.Context, api conversationListAPI, workspace *string, includeHidden bool, w io.Writer) error {
+	var readErr error
+	err := eachConversation(ctx, api, workspace, includeHidden, func(c wire.ConversationSummary) bool {
+		hidden := ""
+		if includeHidden {
+			isHidden := false
+			if c.Hidden != nil {
+				isHidden = *c.Hidden
+			} else {
+				reply, err := api.ConversationHidden(ctx, c.ID)
+				if err != nil {
+					readErr = fmt.Errorf("list conversations: read whether %s is hidden: %w", c.ID, err)
+					return false
+				}
+				isHidden = reply.Hidden
+			}
+			if isHidden {
+				hidden = " hidden"
+			}
+		}
 		ws := noWorkspace
 		if c.Workspace != nil {
 			ws = *c.Workspace
@@ -79,9 +119,13 @@ func listConversations(ctx context.Context, api conversationAPI, workspace *stri
 		if c.Name.Text != nil {
 			text = quotedName(*c.Name.Text) + " " + text
 		}
-		_, _ = fmt.Fprintf(w, "%s  %s  %d turns%s  %s  %s\n", c.ID, c.LastSubmittedAt, c.TurnCount, running, ws, text)
+		_, _ = fmt.Fprintf(w, "%s  %s  %d turns%s%s  %s  %s\n", c.ID, c.LastSubmittedAt, c.TurnCount, running, hidden, ws, text)
 		return true
 	})
+	if readErr != nil {
+		return readErr
+	}
+	return err
 }
 
 // quotedName writes a name in double quotes, a `"` as `\"` and a `\` as `\\`.

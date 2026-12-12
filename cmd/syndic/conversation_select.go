@@ -22,7 +22,7 @@ var errSelection = errors.New("cannot select that conversation")
 
 // conversationAPI is the part of the engine client that choosing a conversation uses.
 type conversationAPI interface {
-	Conversations(ctx context.Context, workspace *string, cursor string, limit int) (wire.ConversationsReply, error)
+	Conversations(ctx context.Context, workspace *string, cursor string, limit int, includeHidden bool) (wire.ConversationsReply, error)
 	Conversation(ctx context.Context, idPrefix string) (wire.ConversationReply, error)
 }
 
@@ -197,7 +197,9 @@ func selectByPrefix(ctx context.Context, api conversationAPI, prefix, workspace 
 		return nil, fmt.Errorf("conversation %q: %w", prefix, err)
 	}
 	var found *wire.ConversationSummary
-	err = eachConversation(ctx, api, nil, func(c wire.ConversationSummary) bool {
+	// A hidden conversation is listed only by the inclusive listing, so the
+	// walk that checks the workspace asks for it where the engine has hiding.
+	err = eachConversation(ctx, api, nil, hasHiding(api), func(c wire.ConversationSummary) bool {
 		if c.ID == conv.ID {
 			found = &c
 			return false
@@ -220,7 +222,7 @@ func selectByPrefix(ctx context.Context, api conversationAPI, prefix, workspace 
 // submit, which the engine lists first.
 func selectLatest(ctx context.Context, api conversationAPI, workspace string) (*openConversation, error) {
 	var latest string
-	err := eachConversation(ctx, api, &workspace, func(c wire.ConversationSummary) bool {
+	err := eachConversation(ctx, api, &workspace, false, func(c wire.ConversationSummary) bool {
 		if c.Workspace == nil || *c.Workspace != workspace {
 			return true
 		}
@@ -237,12 +239,18 @@ func selectLatest(ctx context.Context, api conversationAPI, workspace string) (*
 	return &openConversation{id: conv.ID, turns: turnIDs(conv)}, nil
 }
 
+// hasHiding reports whether the connection's hello has conversation_hidden.
+func hasHiding(api conversationAPI) bool {
+	f, ok := api.(interface{ HelloHasFeature(string) bool })
+	return ok && f.HelloHasFeature(wire.FeatureConversationHidden)
+}
+
 // eachConversation calls visit for every listed conversation, following
 // next_cursor, until visit returns false or the list ends.
-func eachConversation(ctx context.Context, api conversationAPI, workspace *string, visit func(wire.ConversationSummary) bool) error {
+func eachConversation(ctx context.Context, api conversationAPI, workspace *string, includeHidden bool, visit func(wire.ConversationSummary) bool) error {
 	cursor := ""
 	for {
-		reply, err := api.Conversations(ctx, workspace, cursor, 200)
+		reply, err := api.Conversations(ctx, workspace, cursor, 200, includeHidden)
 		if err != nil {
 			return fmt.Errorf("list conversations: %w", err)
 		}

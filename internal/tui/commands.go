@@ -42,11 +42,15 @@ var commands = map[string]commandHandler{
 	"apply":         cmdApply,
 	"discard":       cmdDiscard,
 	"name":          cmdNameUnrecognised,
+	"hide":          cmdHide,
+	"unhide":        cmdUnhide,
 }
 
 // commandHelp is one line per command, in the order /help lists them.
 var commandHelp = []string{
 	"/name [<text>|--clear]    show, set or remove this conversation's name",
+	"/hide                     hide this conversation and leave it for a new one",
+	"/unhide                   show this conversation again; it stays open",
 	"/new                      start a new conversation; a running turn continues",
 	"/conversations            list conversations; other directories dimmed",
 	"/workspaces               list workspaces, latest activity first; read-only",
@@ -102,6 +106,10 @@ var keyHelp = []string{
 	"Up, Down (conversations)  select a conversation of this directory",
 	"Enter (conversations)     switch to the selected conversation",
 	"n (conversations)         start a new conversation",
+	"h (conversation list)     default or inclusive listing",
+	"h (workspaces)            default or inclusive listing, with counts of hidden",
+	"x (conversation list)     hide or show the selected conversation",
+	"Tab (conversation list)   keys back from the filter",
 	"Up, Down                  scroll a tab or this panel; select a participant",
 	"PgUp, PgDn                scroll the active tab, or this panel",
 	"Home, End (transcript)    go to the first or the last line",
@@ -459,11 +467,30 @@ func (a *App) say(line string) {
 
 // cmdApply opens the apply form: nothing is written until the human has the
 // frozen diff on screen and chooses Apply.
-func cmdApply(a *App, _ []string) tea.Cmd { return a.openApplyForm() }
+func cmdApply(a *App, _ []string) tea.Cmd {
+	if a.refuseWhileLoading() {
+		return nil
+	}
+	return a.openApplyForm()
+}
+
+// refuseWhileLoading refuses /apply and /discard off the changes tab during a
+// first load, when the turn they would name is not on screen (v6 addendum 8,
+// section 2). It comes before every other refusal those commands make.
+func (a *App) refuseWhileLoading() bool {
+	if a.tab == tabChanges || !a.firstLoadInProgress() {
+		return false
+	}
+	a.refusal = "the conversation is loading; nothing sent"
+	return true
+}
 
 // cmdDiscard discards the change set of the turn on screen. It writes nothing
 // and keeps every path's outcome.
 func cmdDiscard(a *App, _ []string) tea.Cmd {
+	if a.refuseWhileLoading() {
+		return nil
+	}
 	turn := a.commandTurn()
 	ti, ok := a.state.Turns[turn]
 	switch {

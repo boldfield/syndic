@@ -23,6 +23,10 @@ type ConversationRow struct {
 	// Name is the name of the newest conversation_names row by seq; nil when
 	// the conversation has no row or its newest row removed the name.
 	Name *string
+	// Hidden is whether the conversation is hidden in the state its page was
+	// read from. It is set only by an inclusive listing; a default listing
+	// has no hidden row, so it leaves it false.
+	Hidden bool
 }
 
 // TurnInConversation represents a turn in a conversation with its state.
@@ -37,6 +41,13 @@ var ErrAmbiguousConversationID = errors.New("ambiguous conversation ID")
 
 // ErrWorkspaceMismatch is returned when a conversation's workspace doesn't match the requested one.
 var ErrWorkspaceMismatch = errors.New("workspace_mismatch")
+
+// inclusiveCursorMarker begins the cursor of an inclusive listing. The cursor
+// of a default listing is the form before v22, "snapshot,key,id", whose first
+// field is a number; the marker is not a digit, so an engine that reads only
+// that form refuses an inclusive cursor instead of reading the marker as part
+// of a field.
+const inclusiveCursorMarker = "h"
 
 // ErrMalformedCursor is returned when a pagination cursor is invalid.
 var ErrMalformedCursor = errors.New("malformed cursor")
@@ -157,9 +168,10 @@ func (s *Store) ListConversations(workspace *string, cursor string, limit int) (
 // first page). Later pages order by activity as of that snapshot, so turns submitted
 // between pages never move an unseen conversation across the cursor: every
 // conversation present at the first page appears exactly once across all pages.
-// Cursor format: "snapshot,key,id".
+// Cursor format: "snapshot,key,id", with inclusiveCursorMarker before it in an
+// inclusive listing (see ListConversationsPage).
 func (tx *Tx) ListConversations(workspace *string, cursor string, limit int) ([]ConversationRow, string, error) {
-	page, err := tx.ListConversationsPage(workspace, cursor, limit)
+	page, err := tx.ListConversationsPage(workspace, cursor, limit, false)
 	if err != nil {
 		return nil, "", err
 	}
@@ -177,18 +189,23 @@ type ConversationPage struct {
 
 // ListConversationsPage is ListConversations plus a resume cursor per row,
 // all taken inside the transaction that picked the snapshot.
-func (s *Store) ListConversationsPage(workspace *string, cursor string, limit int) (page ConversationPage, err error) {
+func (s *Store) ListConversationsPage(workspace *string, cursor string, limit int, includeHidden bool) (page ConversationPage, err error) {
 	err = s.Tx(func(tx *Tx) error {
 		var txErr error
-		page, txErr = tx.ListConversationsPage(workspace, cursor, limit)
+		page, txErr = tx.ListConversationsPage(workspace, cursor, limit, includeHidden)
 		return txErr
 	})
 	return page, err
 }
 
 // ListConversationsPage implements ListConversations; see there for the
-// cursor and snapshot rules.
-func (tx *Tx) ListConversationsPage(workspace *string, cursor string, limit int) (ConversationPage, error) {
+// cursor and snapshot rules. A default listing (includeHidden false) leaves
+// hidden conversations out before limit is applied; an inclusive one lists
+// every conversation and sets Hidden on each row. A cursor belongs to its kind
+// of listing: an inclusive cursor starts with inclusiveCursorMarker, which the
+// three-field form before v22 cannot read as a snapshot, and a cursor of the
+// other kind is ErrMalformedCursor.
+func (tx *Tx) ListConversationsPage(workspace *string, cursor string, limit int, includeHidden bool) (ConversationPage, error) {
 	if limit < 1 {
 		limit = 1
 	}
@@ -199,6 +216,11 @@ func (tx *Tx) ListConversationsPage(workspace *string, cursor string, limit int)
 	var snap, cursorKey int64
 	var cursorID string
 	if cursor != "" {
+		inclusive := strings.HasPrefix(cursor, inclusiveCursorMarker)
+		if inclusive != includeHidden {
+			return ConversationPage{}, fmt.Errorf("cursor of the other kind of listing: %w", ErrMalformedCursor)
+		}
+		cursor = strings.TrimPrefix(cursor, inclusiveCursorMarker)
 		parts := strings.SplitN(cursor, ",", 3)
 		if len(parts) != 3 || parts[2] == "" {
 			return ConversationPage{}, fmt.Errorf("invalid cursor format: %w", ErrMalformedCursor)
@@ -218,6 +240,8 @@ func (tx *Tx) ListConversationsPage(workspace *string, cursor string, limit int)
 	// key: rowid of the conversation's latest turn within the snapshot; -1 when none.
 	const key = `COALESCE((SELECT MAX(tk.rowid) FROM turns tk WHERE tk.conversation_id = c.id AND tk.rowid <= @snap), -1)`
 
+	const hiddenNow = `COALESCE((SELECT ch.hidden FROM conversation_hidden ch WHERE ch.conversation_id = c.id ORDER BY ch.seq DESC LIMIT 1), 0)`
+
 	where := "1=1"
 	args := []any{sql.Named("snap", snap), sql.Named("limit", limit+1)} // one lookahead row tells us whether another page exists
 	if workspace != nil && *workspace == "" {
@@ -226,13 +250,16 @@ func (tx *Tx) ListConversationsPage(workspace *string, cursor string, limit int)
 		where += " AND c.workspace = @workspace"
 		args = append(args, sql.Named("workspace", *workspace))
 	}
+	if !includeHidden {
+		where += " AND " + hiddenNow + " = 0"
+	}
 	// A nil workspace includes every conversation; only automatic selection excludes legacy NULL-workspace rows.
 	if cursor != "" {
 		where += " AND (" + key + " < @ckey OR (" + key + " = @ckey AND c.id > @cid))"
 		args = append(args, sql.Named("ckey", cursorKey), sql.Named("cid", cursorID))
 	}
 
-	rows, err := tx.tx.Query(`SELECT `+convColumns+`, `+key+` FROM conversations c WHERE `+where+
+	rows, err := tx.tx.Query(`SELECT `+convColumns+`, `+key+`, `+hiddenNow+` FROM conversations c WHERE `+where+
 		` ORDER BY `+key+` DESC, c.id ASC LIMIT @limit`, args...)
 	if err != nil {
 		return ConversationPage{}, fmt.Errorf("query conversations: %w", err)
@@ -243,10 +270,12 @@ func (tx *Tx) ListConversationsPage(workspace *string, cursor string, limit int)
 	var keys []int64
 	for rows.Next() {
 		var k int64
-		c, err := scanConvRow(rows.Scan, &k)
+		var hidden bool
+		c, err := scanConvRow(rows.Scan, &k, &hidden)
 		if err != nil {
 			return ConversationPage{}, fmt.Errorf("scan conversation: %w", err)
 		}
+		c.Hidden = includeHidden && hidden
 		conversations = append(conversations, *c)
 		keys = append(keys, k)
 	}
@@ -259,8 +288,12 @@ func (tx *Tx) ListConversationsPage(workspace *string, cursor string, limit int)
 		conversations = conversations[:limit]
 	}
 	page := ConversationPage{Rows: conversations, ItemCursors: make([]string, len(conversations))}
+	prefix := ""
+	if includeHidden {
+		prefix = inclusiveCursorMarker
+	}
 	for i, c := range conversations {
-		page.ItemCursors[i] = fmt.Sprintf("%d,%d,%s", snap, keys[i], c.ID)
+		page.ItemCursors[i] = fmt.Sprintf("%s%d,%d,%s", prefix, snap, keys[i], c.ID)
 	}
 	if more {
 		page.NextCursor = page.ItemCursors[limit-1]
@@ -347,6 +380,7 @@ func (tx *Tx) SelectConversation(selector, workspace string) (string, error) {
 	rows, err := tx.tx.Query(`SELECT c.id FROM conversations c
 		WHERE substr(c.id, 1, length(?1)) = ?1
 		OR ((c.workspace IS NULL OR c.workspace = ?2)
+			AND COALESCE((SELECT ch.hidden FROM conversation_hidden ch WHERE ch.conversation_id = c.id ORDER BY ch.seq DESC LIMIT 1), 0) = 0
 			AND (SELECT cn.name FROM conversation_names cn WHERE cn.conversation_id = c.id ORDER BY cn.seq DESC LIMIT 1) = CAST(?1 AS TEXT))
 		LIMIT 2`, selector, workspace)
 	if err != nil {

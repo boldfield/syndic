@@ -52,29 +52,38 @@ type App struct {
 	state         State
 	tab           tab
 	input         textarea.Model
-	killBuf       string           // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
-	killRun       bool             // the last key was a kill, so the next kill joins killBuf
-	killPrev      bool             // killRun as the current key found it
-	undo          undoList         // the steps of undo for the main input
-	history       inputHistory     // the texts submitted from the main input in this process; never written to disk
-	walk          *historyWalk     // the walk through the history under way, or nil
-	search        *historySearch   // the Ctrl+R search under way, or nil
-	recalled      *inputState      // the recalled entry no list opens on until the input differs from it, or nil
-	exitArmed     bool             // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
-	refusal       string           // the one-line message under the body: a refusal, or what a command did
-	panel         []string         // lines shown in place of the tab until dismissed: /help, /why, the release warning
-	panelRow      int              // first visible line of the panel; PgUp and PgDn move it
-	nameSeqs      map[string]int64 // the highest seq seen in a conversation_name reply, per conversation
-	convName      *string          // the open conversation's name, when it is known
-	nameUnknown   []string         // conversations whose change of name had no answer, to be read once connected
-	convNameKnown bool             // a reply has set convName for the open conversation
-	conv          *convChooser     // the open /conversations list, or nil
-	convEpoch     int              // counts openings of the list, to drop late replies
-	question      *question        // the yes/no question being answered: a quick profile approval or provisional deadlines
-	questions     []*question      // questions waiting behind it, or behind confirm
-	confirm       confirmPrompt    // a confirmation prompt waiting for its reason; it takes the next line typed
-	applyForm     *applyForm       // the /apply choice form, bound to one change set
-	reasonForm    *reasonForm      // a form prompting for a required reason (Huh or fallback)
+	killBuf       string                        // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
+	killRun       bool                          // the last key was a kill, so the next kill joins killBuf
+	killPrev      bool                          // killRun as the current key found it
+	undo          undoList                      // the steps of undo for the main input
+	history       inputHistory                  // the texts submitted from the main input in this process; never written to disk
+	walk          *historyWalk                  // the walk through the history under way, or nil
+	search        *historySearch                // the Ctrl+R search under way, or nil
+	recalled      *inputState                   // the recalled entry no list opens on until the input differs from it, or nil
+	exitArmed     bool                          // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
+	refusal       string                        // the one-line message under the body: a refusal, or what a command did
+	panel         []string                      // lines shown in place of the tab until dismissed: /help, /why, the release warning
+	panelRow      int                           // first visible line of the panel; PgUp and PgDn move it
+	nameSeqs      map[string]int64              // the highest seq seen in a conversation_name reply, per conversation
+	convName      *string                       // the open conversation's name, when it is known
+	submitsOut    map[string]*outstandingSubmit // submits this TUI sent that have no outcome yet, by submission id
+	hideHolds     map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
+	hiddenSeqs    map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
+	hidesPending  map[string]int                // /hide requests of a conversation not yet decided
+	hideConflicts map[string]int                // what was seen that conflicts with leaving, per conversation with a /hide pending
+	showsOut      map[string]int                // changes by this TUI that would show a conversation and have no outcome yet
+	hideWaits     []*hideDecision               // /hide requests that succeeded and wait for such a change
+	hiddenUnknown []hiddenPending               // conversations whose /hide or /unhide had no answer, to be read once connected
+	opening       int                           // counts the openings of the chat: a conversation opened again is another opening
+	nameUnknown   []string                      // conversations whose change of name had no answer, to be read once connected
+	convNameKnown bool                          // a reply has set convName for the open conversation
+	conv          *convChooser                  // the open /conversations list, or nil
+	convEpoch     int                           // counts openings of the list, to drop late replies
+	question      *question                     // the yes/no question being answered: a quick profile approval or provisional deadlines
+	questions     []*question                   // questions waiting behind it, or behind confirm
+	confirm       confirmPrompt                 // a confirmation prompt waiting for its reason; it takes the next line typed
+	applyForm     *applyForm                    // the /apply choice form, bound to one change set
+	reasonForm    *reasonForm                   // a form prompting for a required reason (Huh or fallback)
 
 	statusRefreshPending bool
 	statusDirty          bool // a trigger arrived while a refresh was in flight
@@ -94,6 +103,7 @@ type App struct {
 	chatLaidOut          bool                                  // the chat follow holds the chat's rows as they are now: no message was handled since layoutChat
 	chatKept             chatKeptRows                          // the rows of the last layout, valid while chatLaidOut holds
 	chatKeptValid        bool                                  // the last message only scrolled the chat, so chatKept is still the rows it draws
+	pinOff               bool                                  // tests only: draw the window with nothing pinned, to compare frames
 	chatScrolled         bool                                  // the message being handled moved the chat and nothing else
 	chatInputOnly        bool                                  // the key being handled went to the input and nothing else
 	chatTurnRows         chatTurnCache                         // the rows of each ended turn, for the messages that changed other turns
@@ -136,6 +146,7 @@ type App struct {
 	baseDone    map[string]int            // the begin order of the check whose result each turn shows
 	recSync     map[string]recordSync     // the record reads of each turn: only the one begun last counts
 	readSeq     int                       // the sequence of the last record read begun
+	discardsOut map[string]int            // of those, the discards: the rest are applies
 	commandsOut map[string]int            // apply and discard sent and not completed, by turn and change set
 	refused     []refusedCommand          // refused commands waiting for their record to settle
 
@@ -155,9 +166,10 @@ type App struct {
 	conversationID string   // the open conversation; empty until the first submit creates one
 	convTurns      int      // turns the open conversation holds
 	openTurns      []string // turns the conversation held when it was opened, oldest first
-	roundsIsSet    bool     // a round limit was set, by --rounds or /rounds
-	rounds         int      // round limit for this process
-	roundsSource   string   // where the round limit came from: "--rounds" or "/rounds"
+	firstLoad      *firstLoad
+	roundsIsSet    bool   // a round limit was set, by --rounds or /rounds
+	rounds         int    // round limit for this process
+	roundsSource   string // where the round limit came from: "--rounds" or "/rounds"
 
 	// Notification state: process-scoped, not persisted
 	notify                 bool              // /notify on|off; default false
@@ -331,6 +343,9 @@ func (a *App) chatIn() chatInput {
 		dumb:                 a.terminalCapabilities.Dumb,
 		missedTerminalEvents: a.missedTerminalEvents,
 		missedTerminalTimes:  a.missedTerminalEventsTm,
+		opened:               a.openedTurns(),
+		holding:              a.firstLoadInProgress(),
+		openedSettled:        a.firstLoad != nil && a.firstLoad.state == firstLoadEnded,
 	}
 	if a.reviewsDrawer.IsOpen() {
 		ci.selectedDrawerTurnID = a.reviewsDrawer.selectedTurnID()
@@ -792,6 +807,14 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onWhy(msg)
 	case nameReplyMsg:
 		return a.onNameReply(msg)
+	case hiddenReadMsg:
+		return a.onHiddenRead(msg)
+	case hideReplyMsg:
+		return a.onHideReply(msg)
+	case listChangeMsg:
+		return a.onListChange(msg)
+	case rowReadMsg:
+		return a.onRowRead(msg)
 	case conversationNameMsg:
 		return a.onConversationName(msg)
 	case switchMsg:
@@ -1322,6 +1345,10 @@ func (a *App) enter() tea.Cmd {
 		a.clearInput()
 		return dispatch(a, line)
 	}
+	if a.holdsPrompt() {
+		a.say("a /hide of this conversation has no decision yet; the draft is kept and nothing is submitted")
+		return nil
+	}
 	if a.cl == nil {
 		a.refusal = "engine: not connected"
 		return nil
@@ -1360,6 +1387,14 @@ func (a *App) enter() tea.Cmd {
 // send submits under a new submission id.
 func (a *App) send(sub submission) tea.Cmd {
 	sub.id = uuid.NewString()
+	if !sub.openingSet {
+		sub.opening, sub.openingSet = a.opening, true
+	}
+	conv := ""
+	if sub.conversationID != nil {
+		conv = *sub.conversationID
+	}
+	a.submitStarted(sub.id, conv)
 	if a.state.Scope != nil {
 		a.state.Scope.Submissions[sub.id] = true
 	}
@@ -1402,6 +1437,7 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 	if errors.As(msg.err, &we) && we.Code == wire.ErrorCodeProvisional && !msg.sub.allowProvisional {
 		return a.onProvisional(msg.sub)
 	}
+	a.submitAnswered(msg)
 	if msg.err != nil {
 		if errors.As(msg.err, &we) && we.Code == wire.ErrorCodeBusy {
 			// The open turn may be another conversation's, after /new or /switch.
@@ -1409,6 +1445,18 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 			return nil
 		}
 		a.refusal = formatRefusal(msg.err)
+		return nil
+	}
+	a.inputs[msg.turnID] = msg.sub.input
+	a.state.TurnConversation = withTurnConversation(a.state.TurnConversation, msg.turnID, msg.conversationID)
+	// A reply that belongs to an earlier opening does not move the screen:
+	// the conversation was left since, and what is typed now is not its input.
+	if msg.sub.openingSet && msg.sub.opening != a.opening {
+		if !isTerminalState(a.state.TurnState[msg.turnID]) && a.state.CurrentTurn == "" {
+			a.state.CurrentTurn = msg.turnID
+			a.ensureTurnInfo()
+			return a.ensureTick()
+		}
 		return nil
 	}
 	// The reply names the conversation the turn joined; later submits continue it.
@@ -1421,8 +1469,6 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 	if a.state.Scope != nil {
 		a.state.Scope.add(msg.turnID)
 	}
-	a.inputs[msg.turnID] = msg.sub.input
-	a.state.TurnConversation = withTurnConversation(a.state.TurnConversation, msg.turnID, msg.conversationID)
 	a.convTurns++
 	a.clearInput()
 	a.discardUndo()
@@ -1458,6 +1504,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	}
 	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID)}
 	cmds = append(cmds, a.afterReconnectNames()...)
+	cmds = append(cmds, a.afterReconnectHidden()...)
 	open := ""
 	for _, id := range msg.status.TurnsOpen {
 		if a.state.inScope(id) {
@@ -1468,7 +1515,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	// What was outstanding on the old connection never completes, and its reads
 	// are fenced off: every record of the scope is read again. A refusal whose
 	// record had not settled is left as the refusal it was shown as.
-	a.commandsOut, a.refused = nil, nil
+	a.commandsOut, a.discardsOut, a.refused = nil, nil, nil
 	// The chat shows every turn of the conversation, so each turn's record is read.
 	firstRead := a.readSeq + 1
 	cmds = append(cmds, a.beginScopeReads()...)
@@ -1663,6 +1710,8 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 	case wire.EventKindTurnSubmitted:
 		var body wire.EvTurnSubmitted
 		if json.Unmarshal(msg.frame.Body, &body) == nil {
+			a.submitSeen(body.SubmissionID)
+			a.noteSeenAgain(body.ConversationID)
 			// The record carries the configured turn deadline and token limit.
 			cmds = append(cmds, a.beginRead(body.TurnID))
 		}
@@ -1758,6 +1807,12 @@ func (a *App) onTurn(msg turnMsg) (tea.Model, tea.Cmd) {
 	}
 	if !a.readLands(msg.id, msg.seq, msg.err != nil) {
 		return a, nil
+	}
+	loading := a.firstLoadInProgress()
+	a.settleFirstLoad(msg.id, msg.seq, msg.err != nil)
+	if loading && !a.firstLoadInProgress() {
+		// The opened turns are drawn at once, with the chat at its bottom.
+		a.chatFollow.End()
 	}
 	if msg.err != nil {
 		a.refusal = "turn: " + formatRefusal(msg.err)
@@ -1863,6 +1918,7 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 // hello shows a new run; status is fetched on every connect.
 func (a *App) reconnect() tea.Cmd {
 	a.gen++
+	a.hiddenSeqs = nil // the numbers of another connection's journal say nothing of these
 	if a.cl != nil {
 		_ = a.cl.Close()
 		a.cl = nil
@@ -1948,16 +2004,22 @@ func (a *App) isTerminalTooSmall() bool {
 
 // answerHeight is the lines of the chat tab below its conversation header.
 func (a *App) answerHeight() int {
+	h := max(a.bodyHeight()-1, 0)
 	if a.chatHeight > 0 {
-		return a.chatHeight
+		h = a.chatHeight
 	}
-	return max(a.bodyHeight()-1, 0)
+	if a.firstLoadInProgress() {
+		// The loading row takes one of the rows below the conversation line.
+		h = max(h-1, 0)
+	}
+	return h
 }
 
 // chatLayout is the chat as drawn at the current width, with the first row the tab shows,
 // whether it is at the bottom and how many rows are new.
 type chatLayout struct {
 	lines  []string
+	rows   []FollowRow
 	starts []int
 	first  int
 	bottom bool
@@ -2015,7 +2077,7 @@ func (a *App) layoutChat() chatLayout {
 		first, bottom, count = a.chatFollow.LayoutShared(rows, a.answerHeight())
 	}
 	a.chatLaidOut = true
-	return chatLayout{lines, starts, first, bottom, count}
+	return chatLayout{lines, rows, starts, first, bottom, count}
 }
 
 // moveChat moves the chat on its rows as they are now. The View after the last message
@@ -2302,7 +2364,8 @@ func (a *App) View() string {
 	}
 
 	if a.tab == tabChat && len(a.panel) == 0 && a.conv == nil {
-		answerHeight := max(bodyHeight-1, 0)
+		answerHeight := a.answerHeight() // the layout's own count, loading row and tests' chatHeight included
+		loading := a.firstLoadInProgress()
 		start := chat.first
 		// The window is copied: the rows are kept, and the clipping below writes to its lines.
 		total := max(len(chat.lines), 1)
@@ -2313,13 +2376,23 @@ func (a *App) View() string {
 		for len(lines) < answerHeight {
 			lines = append(lines, "")
 		}
+		// The running turn's progress row, when it is above the window, is drawn over the
+		// window's first row; the window itself was decided without it (v6 addendum 9).
+		if i, ok := pinnedProgressRow(chat.rows, start, answerHeight, true); ok && !a.pinOff && i < len(chat.lines) {
+			lines[0] = chat.lines[i]
+		}
 		// The first line of the chat names the open conversation, and at its
 		// right how many turns are above the view and where the view stands.
 		info := fmt.Sprintf("%d earlier · %d%%", turnsAbove(chat.starts, total, start), scrollPercent(total, answerHeight, start))
 		if !chat.bottom && chat.count > 0 {
 			info = fmt.Sprintf("↓ %d new lines · %s", chat.count, info)
 		}
-		lines = append([]string{a.conversationLine(w, info)}, lines[:answerHeight]...)
+		head := []string{a.conversationLine(w, info)}
+		if loading {
+			k, n := a.firstLoadCount()
+			head = append(head, loadingRow(k, n))
+		}
+		lines = append(head, lines[:answerHeight]...)
 	}
 	for len(lines) < bodyHeight {
 		lines = append(lines, "")

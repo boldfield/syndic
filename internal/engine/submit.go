@@ -30,6 +30,7 @@ type openTurn struct {
 	contextHash     string              // hash of the frozen history; empty when none
 	attachmentBytes int                 // length of the attachment block every request carries; zero for none
 	attachments     []prompt.Attachment // the stored attachments, ascending by path; every request of the turn carries them
+	retryContext    *retryTurnContext   // a retry turn's two messages, built once at submit; nil for any other turn
 	eff             config.Effective
 	attemptDeadline time.Duration
 	turnDeadline    time.Time
@@ -178,7 +179,9 @@ func submissionHash(req wire.SubmitRequest) (string, error) {
 		// Attachments is omitted when empty, so a request without them hashes
 		// as it did before the member existed.
 		Attachments []string `json:"attachments,omitempty"`
-	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments})
+		// RetryOf is omitted when empty, for the same reason.
+		RetryOf string `json:"retry_of,omitempty"`
+	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments, req.RetryOf})
 	if err != nil {
 		return "", err
 	}
@@ -269,8 +272,11 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		return reply, nil
 	}
 
-	if werr := ValidateAttachmentPaths(req.Attachments); werr != nil {
-		return wire.SubmitReply{}, werr
+	// A retry submit sends no attachments, so their paths are not validated.
+	if req.RetryOf == "" {
+		if werr := ValidateAttachmentPaths(req.Attachments); werr != nil {
+			return wire.SubmitReply{}, werr
+		}
 	}
 
 	if e.stopping {
@@ -302,12 +308,30 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		return wire.SubmitReply{}, orphanedErr
 	}
 
+	// A retry submit is tested next, before the preset is resolved. From
+	// there the source's input, attachments and conversation stand where a
+	// submit's own would.
+	var source *journal.TurnRow
+	input, conversationID := req.Input, req.ConversationID
+	if req.RetryOf != "" {
+		if source, err = e.retryTurnSource(req); err != nil {
+			return wire.SubmitReply{}, err
+		}
+		input, conversationID = "", &source.ConversationID
+		if source.Input != nil {
+			input = *source.Input
+		}
+	}
+
 	presetName, quickName := "", ""
 	if req.Preset != nil {
 		presetName = *req.Preset
 	}
 	if req.QuickProfile != nil {
 		quickName = *req.QuickProfile
+	}
+	if source != nil && req.Preset == nil && req.QuickProfile == nil {
+		presetName, quickName = source.Preset, source.QuickProfile
 	}
 	eff, err := e.roster.Resolve(presetName, quickName)
 	switch {
@@ -421,17 +445,32 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		rec                                    budgetRecord
 		attachments                            []journal.AttachmentContent
 		stored                                 []prompt.Attachment
+		retryContext                           *retryTurnContext
 	)
 	// The attachment policy needs only the roster, so it runs before the
 	// transaction and before any file is opened.
-	if len(req.Attachments) > 0 {
+	if len(req.Attachments) > 0 || (source != nil && retryTurnHasAttachments(source)) {
 		if we := attachmentEgressRefusal(e.roster, eff); we != nil {
 			return wire.SubmitReply{}, we
 		}
 	}
+	if e.retryTurnBeforeTxHook != nil {
+		e.retryTurnBeforeTxHook()
+	}
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		var err error
-		convID, err = tx.AdoptConversation(req.ConversationID, req.Workspace)
+		if source != nil {
+			// The source is read again: an override since the first read ends
+			// its retryability, and nothing is stored.
+			current, err := tx.GetTurn(source.ID)
+			if err != nil {
+				return err
+			}
+			if refused := retryTurnNotRetryable(current); refused != nil {
+				return refused
+			}
+		}
+		convID, err = tx.AdoptConversation(conversationID, req.Workspace)
 		switch {
 		case errors.Is(err, journal.ErrNoSuchContent):
 			unknown := refusal(wire.ErrorCodeNotFound)
@@ -442,7 +481,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		case err != nil:
 			return err
 		}
-		if req.ConversationID != nil {
+		if conversationID != nil {
 			// v22 section 2, "A submit shows it again": read here, beside
 			// the adoption, so the later commit of a hiding and this
 			// admission decides. A refusal below rolls the row back.
@@ -456,7 +495,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 				}
 			}
 		}
-		if req.ConversationID == nil {
+		if conversationID == nil {
 			if err := emit("", wire.EventKindConversationCreated, wire.EvConversationCreated{ConversationID: convID}); err != nil {
 				return err
 			}
@@ -493,17 +532,31 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			return we
 		}
 		// Policy, history included, has run: only now are files opened.
-		var werr *wire.Error
-		attachments, werr, err = e.readSubmitAttachments(workspace, req.Attachments)
-		if err != nil {
-			return err
-		}
-		if werr != nil {
-			return werr
+		if source != nil {
+			if attachments, err = retryTurnAttachments(tx, source.ID); err != nil {
+				return err
+			}
+		} else {
+			var werr *wire.Error
+			attachments, werr, err = e.readSubmitAttachments(workspace, req.Attachments)
+			if err != nil {
+				return err
+			}
+			if werr != nil {
+				return werr
+			}
 		}
 		seedAttachmentCanary(screener, attachments)
+		if source != nil {
+			// Built once, here, from the journal as it stands; nothing later
+			// rebuilds it. It seeds the canary whole.
+			if retryContext, err = e.buildRetryTurnContext(tx, source.ID); err != nil {
+				return err
+			}
+			seedRetryTurnCanary(screener, retryContext)
+		}
 		tainted = tainted || e.roster.GrantsFileTools(eff.Preset) || len(attachments) > 0
-		if rec, err = e.projectBudget(eff, req.Input, doc, maxRounds, attachmentBlockBytes(attachments)); err != nil {
+		if rec, err = e.projectBudget(eff, input, doc, maxRounds, attachmentBlockBytes(attachments), retryContext); err != nil {
 			return err
 		}
 		budgetJSON, err := json.Marshal(rec)
@@ -529,7 +582,8 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		}
 		turnID, err = tx.CreateEngineTurn(journal.TurnParams{
 			ConversationID:    convID,
-			Input:             req.Input,
+			Input:             input,
+			RetryOf:           req.RetryOf,
 			ContextHash:       ctxHash,
 			FileTainted:       tainted,
 			Attachments:       attachments,
@@ -573,6 +627,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			Preset:          eff.PresetName,
 			EstimatedTokens: int64(rec.Projected),
 			ConversationID:  convID,
+			RetryOf:         req.RetryOf,
 		}
 		if eff.QuickProfile != "" {
 			submitted.QuickProfile = strPtr(eff.QuickProfile)
@@ -593,11 +648,12 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		id:              turnID,
 		mode:            eff.Preset.Mode,
 		author:          author,
-		input:           req.Input,
+		input:           input,
 		history:         doc,
 		contextHash:     contextHash,
 		attachmentBytes: attachmentBlockBytes(attachments),
 		attachments:     stored,
+		retryContext:    retryContext,
 		eff:             eff,
 		attemptDeadline: attempt,
 		turnDeadline:    turnDeadline,

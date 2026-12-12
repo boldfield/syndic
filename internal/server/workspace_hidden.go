@@ -33,6 +33,9 @@ func (c *connection) handleWorkspaceHidden(frame wire.Frame) {
 		return
 	}
 	hidden := value == "true"
+	if hook := c.server.afterWorkspaceHiddenChecks; hook != nil {
+		hook(frame.ID)
+	}
 
 	change, err := c.server.store.ChangeWorkspaceHidden(workspace, hidden, func(changed int) bool {
 		return replyFits(frame.ID, wire.WorkspaceHiddenReply{Workspace: workspace, Hidden: hidden, Changed: changed})
@@ -46,6 +49,27 @@ func (c *connection) handleWorkspaceHidden(frame wire.Frame) {
 		return
 	}
 	c.respond(frame.ID, "workspace_hidden", wire.WorkspaceHiddenReply{Workspace: workspace, Hidden: hidden, Changed: change.Changed}, nil)
+}
+
+// includeHiddenMember finds the body's include_hidden member from its own
+// bytes: absent is false, one member holding JSON true or false is that value,
+// and anything else (null, another value, or more than one member of the key)
+// is not ok.
+func includeHiddenMember(body []byte) (includeHidden, ok bool) {
+	count, value, err := wire.FindMember(body, "include_hidden")
+	if err != nil || count > 1 {
+		return false, false
+	}
+	if count == 0 {
+		return false, true
+	}
+	switch string(bytes.TrimSpace(value)) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
 }
 
 // workspaceMember finds the body's workspace member from its own bytes: exactly

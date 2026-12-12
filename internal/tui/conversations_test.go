@@ -24,6 +24,7 @@ type convRig struct {
 	rec   *engineRig
 	h     *enginetest.Harness
 	paths lockfile.Paths
+	stop  func() // ends the engine's server
 }
 
 func startConvRig(t *testing.T, n int, opts ...Option) *convRig {
@@ -35,7 +36,7 @@ func startConvRig(t *testing.T, n int, opts ...Option) *convRig {
 	}
 	h := enginetest.New(t, enginetest.RosterTOML, scripts)
 	paths := newPaths(t)
-	startServer(t, paths, h.Engine, h)
+	stop := serveNames(t, paths, h.Engine, h, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	rec := &engineRig{}
@@ -45,7 +46,7 @@ func startConvRig(t *testing.T, n int, opts ...Option) *convRig {
 	d.app.Update(resizeMsg(80, 24))
 	d.run(d.app.Init())
 	d.until("connected", func(string) bool { return d.app.state.ConnState == ConnStateConnected && d.strip() != "" })
-	return &convRig{driver: d, rec: rec, h: h, paths: paths}
+	return &convRig{driver: d, rec: rec, h: h, paths: paths, stop: stop}
 }
 
 // command runs a command line and waits until the view shows every part.
@@ -89,7 +90,7 @@ func TestHelpListsCommandsAndKeys(t *testing.T) {
 	}
 	// Every command and key line is shown on some page.
 	seen := v
-	for range 9 {
+	for range 11 {
 		a.update(tea.KeyMsg{Type: tea.KeyPgDown})
 		seen += "\n" + a.View()
 	}

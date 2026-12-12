@@ -32,6 +32,7 @@ func (a *App) onProvisional(sub submission) tea.Cmd {
 			return tea.Batch(cmds...)
 		},
 		no: func(a *App) tea.Cmd {
+			delete(a.submitsOut, sub.id)
 			a.refusal = "provisional deadlines not accepted; nothing sent"
 			return nil
 		},
@@ -48,6 +49,7 @@ func (a *App) resendProvisional(sub submission) tea.Cmd {
 		return nil
 	}
 	sub.allowProvisional = true
+	delete(a.submitsOut, sub.id) // the refused one is answered; the resend is a submit of its own
 	return a.send(sub)
 }
 

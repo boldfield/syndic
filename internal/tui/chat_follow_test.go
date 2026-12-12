@@ -223,6 +223,7 @@ func TestChatStartsAtTheBottom(t *testing.T) {
 	// A conversation opened or switched to, and a tab shown, start at the bottom too.
 	pressN(a, tea.KeyHome, 1)
 	a.openConversation("c2", []string{"t1", "t2", "t3", "t4"})
+	endFirstLoad(a)
 	wantLastRow(t, a, "a conversation opened")
 	pressN(a, tea.KeyHome, 1)
 	a.setTab(tabTranscript)

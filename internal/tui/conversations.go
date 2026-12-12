@@ -27,11 +27,13 @@ const engineMaxRounds = 5
 func (a *App) openConversation(id string, turnIDs []string) {
 	a.discardUndo()
 	a.recalled = nil
+	a.opening++
 	a.conversationID = id
 	a.convName = nil
 	a.convNameKnown = false
 	a.convTurns = len(turnIDs)
 	a.openTurns = turnIDs
+	a.beginFirstLoad(turnIDs)
 	scope := &TurnScope{ConversationID: id, Turns: map[string]bool{}, Submissions: map[string]bool{}}
 	for _, t := range turnIDs {
 		scope.add(t)
@@ -90,8 +92,9 @@ type switchMsg struct {
 	gen      int
 	conv     wire.ConversationReply
 	err      error
-	lookup   bool // the error is a failure of the conversation_select lookup
-	tooLarge bool // the lookup request did not fit a frame and was not sent
+	lookup   bool                       // the error is a failure of the conversation_select lookup
+	tooLarge bool                       // the lookup request did not fit a frame and was not sent
+	listed   []wire.ConversationSummary // the items the workspace check walked, from an inclusive listing
 }
 
 const switchUsage = "usage: /switch <id or name>"
@@ -137,8 +140,8 @@ func (a *App) switchTo(text string, lookup bool) tea.Cmd {
 			}
 			text = id
 		}
-		conv, err := resolveConversation(ctx, cl, text, ws)
-		return switchMsg{gen: gen, conv: conv, err: err}
+		conv, listed, err := resolveConversationListed(ctx, cl, text, ws, cl.HelloHasFeature(wire.FeatureConversationHidden))
+		return switchMsg{gen: gen, conv: conv, err: err, listed: listed}
 	}
 }
 
@@ -174,17 +177,21 @@ func lookUpConversation(ctx context.Context, cl *client.Client, selector, worksp
 	return reply.ID, nil
 }
 
-// resolveConversation reads the conversation whose id, or unique prefix of
-// one, is text, as --conversation does: an unknown or ambiguous prefix, or a
-// conversation whose workspace is another directory, is refused. A null
-// workspace matches any directory.
-func resolveConversation(ctx context.Context, cl *client.Client, prefix, workspace string) (wire.ConversationReply, error) {
+// resolveConversationListed reads the conversation whose id, or unique prefix
+// of one, is prefix, as --conversation does: an unknown or ambiguous prefix, or
+// a conversation of another workspace, is refused; a null workspace matches any
+// directory. includeHidden is the kind of listing it walks, since a hidden
+// conversation is listed only by the inclusive one. It also returns every item
+// the walk handled, so that the TUI sees them whatever becomes of the answer.
+func resolveConversationListed(ctx context.Context, cl *client.Client, prefix, workspace string, includeHidden bool) (wire.ConversationReply, []wire.ConversationSummary, error) {
 	conv, err := cl.Conversation(ctx, prefix)
 	if err != nil {
-		return conv, err
+		return conv, nil, err
 	}
 	var found *wire.ConversationSummary
-	err = eachConversation(ctx, cl, nil, func(c wire.ConversationSummary) bool {
+	var listed []wire.ConversationSummary
+	err = eachConversation(ctx, cl, nil, includeHidden, func(c wire.ConversationSummary) bool {
+		listed = append(listed, c)
 		if c.ID == conv.ID {
 			found = &c
 		}
@@ -192,21 +199,21 @@ func resolveConversation(ctx context.Context, cl *client.Client, prefix, workspa
 	})
 	switch {
 	case err != nil:
-		return conv, err
+		return conv, listed, err
 	case found == nil:
-		return conv, fmt.Errorf("conversation %q is not listed", prefix)
+		return conv, listed, fmt.Errorf("conversation %q is not listed", prefix)
 	case found.Workspace != nil && *found.Workspace != workspace:
-		return conv, fmt.Errorf("conversation %s belongs to %s, not %s", shortID(conv.ID), *found.Workspace, workspace)
+		return conv, listed, fmt.Errorf("conversation %s belongs to %s, not %s", shortID(conv.ID), *found.Workspace, workspace)
 	}
-	return conv, nil
+	return conv, listed, nil
 }
 
 // eachConversation calls visit for every listed conversation, following
 // next_cursor, until visit returns false or the list ends.
-func eachConversation(ctx context.Context, cl *client.Client, workspace *string, visit func(wire.ConversationSummary) bool) error {
+func eachConversation(ctx context.Context, cl *client.Client, workspace *string, includeHidden bool, visit func(wire.ConversationSummary) bool) error {
 	cursor := ""
 	for {
-		reply, err := cl.Conversations(ctx, workspace, cursor, wire.MaxConversationListSize)
+		reply, err := cl.Conversations(ctx, workspace, cursor, wire.MaxConversationListSize, includeHidden)
 		if err != nil {
 			return err
 		}
@@ -223,6 +230,7 @@ func eachConversation(ctx context.Context, cl *client.Client, workspace *string,
 }
 
 func (a *App) onSwitch(msg switchMsg) (tea.Model, tea.Cmd) {
+	a.noteListed(msg.listed, true) // seen, whether or not the switch goes on
 	if msg.gen != a.gen {
 		return a, nil
 	}
@@ -253,12 +261,13 @@ func (a *App) onSwitch(msg switchMsg) (tea.Model, tea.Cmd) {
 	return a, tea.Batch(cmds...)
 }
 
-// conversationsMsg carries the list /conversations asked for.
+// conversationsMsg carries one reading of the list /conversations asked for.
 type conversationsMsg struct {
-	gen   int
-	epoch int // which opening of the list asked
-	items []wire.ConversationSummary
-	err   error
+	gen       int
+	epoch     int  // the number of the reading that asked
+	inclusive bool // the kind of listing it read
+	items     []wire.ConversationSummary
+	err       error
 }
 
 // cmdConversations opens the list and reads every directory's conversations;
@@ -269,27 +278,52 @@ func cmdConversations(a *App, _ []string) tea.Cmd {
 		return nil
 	}
 	a.cancelSearch()
+	a.conv = &convChooser{sel: -1}
+	return a.readConversations()
+}
+
+// readConversations starts a new reading of the open list, in the kind it has,
+// from the first page. Every reading has its own number, so a reply of an
+// earlier one is not drawn.
+func (a *App) readConversations() tea.Cmd {
 	a.convEpoch++
-	a.conv = &convChooser{sel: -1, epoch: a.convEpoch}
-	gen, epoch, cl, ctx := a.gen, a.convEpoch, a.cl, a.ctx
+	c := a.conv
+	c.epoch = a.convEpoch
+	c.loaded, c.err, c.items = false, nil, nil
+	gen, epoch, cl, ctx, inclusive := a.gen, a.convEpoch, a.cl, a.ctx, c.inclusive
 	return func() tea.Msg {
 		var items []wire.ConversationSummary
-		err := eachConversation(ctx, cl, nil, func(c wire.ConversationSummary) bool {
+		err := eachConversation(ctx, cl, nil, inclusive, func(c wire.ConversationSummary) bool {
 			items = append(items, c)
 			return true
 		})
-		return conversationsMsg{gen: gen, epoch: epoch, items: items, err: err}
+		return conversationsMsg{gen: gen, epoch: epoch, inclusive: inclusive, items: items, err: err}
 	}
 }
 
-// onConversations fills the list once. A list closed meanwhile stays closed, and a reply to an earlier opening is dropped.
+// onConversations fills the list once. A list closed meanwhile stays closed,
+// and a reply of a reading that is not the current one is not drawn; whatever
+// it brought is still seen.
 func (a *App) onConversations(msg conversationsMsg) (tea.Model, tea.Cmd) {
+	a.noteListed(msg.items, msg.inclusive) // seen, whether or not the list is drawn
 	if msg.gen != a.gen || a.conv == nil || a.conv.loaded || msg.epoch != a.conv.epoch {
 		return a, nil
 	}
-	a.conv.loaded, a.conv.err, a.conv.items = true, msg.err, msg.items
+	c := a.conv
+	selected := c.selID
+	c.selID = ""
+	c.loaded, c.err, c.items = true, msg.err, msg.items
 	a.resetSel()
-	return a, nil
+	for i, r := range c.visible() {
+		if selected != "" && r.ID == selected && a.selectable(r) {
+			c.sel = i
+			break
+		}
+	}
+	if msg.err != nil || !msg.inclusive {
+		return a, nil
+	}
+	return a, a.readRowsCmd(msg.epoch, msg.items)
 }
 
 // activity shows a last_submitted_at time in local time, to the minute.

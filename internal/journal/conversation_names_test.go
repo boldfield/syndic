@@ -222,7 +222,7 @@ func TestConversationRowCarriesName(t *testing.T) {
 	other := newNamedConversation(t, store)
 	mustChange(t, store, named, strPtr("listed"))
 
-	page, err := store.ListConversationsPage(nil, "", 10)
+	page, err := store.ListConversationsPage(nil, "", 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -394,3 +394,162 @@ func TestConversationSelectRequestIsSizedBeforeSending(t *testing.T) {
 	prepared.Drop()
 	wantNotSelected(t, c, "still-open", "/w", "not_found")
 }
+
+func hideConversation(t *testing.T, store *journal.Store, id string, hidden bool) {
+	t.Helper()
+	if _, err := store.ChangeConversationHidden(id, hidden, func(int64) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// v22 section 6, "Selection, the default and opening", lines one and two, and
+// the hello feature name.
+func TestConversationSelectHiddenNameIsNotEligible(t *testing.T) {
+	h := newHarness(t)
+	ws := selectWorkspace
+	a := selectConversationIn(t, h.Store, &ws)
+	b := selectConversationIn(t, h.Store, &ws)
+	requireNoIDStartsWith(t, []string{a, b}, "fix", "Fix", " fix", "fix ")
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+
+	if !c.HelloHasFeature(wire.FeatureConversationHidden) {
+		t.Fatalf("hello features = %v, want conversation_hidden", c.Hello().Features)
+	}
+	nameConversation(t, h.Store, a, str("fix"))
+	nameConversation(t, h.Store, b, str("fix"))
+	wantNotSelected(t, c, "fix", ws, wire.ErrorCodeAmbiguous)
+
+	hideConversation(t, h.Store, a, true)
+	wantSelected(t, c, "fix", ws, b)
+	// A full id, hidden or not, and a prefix no name stands in the way of.
+	wantSelected(t, c, a, ws, a)
+	wantSelected(t, c, a[:len(a)-1], ws, a)
+
+	hideConversation(t, h.Store, b, true)
+	wantNotSelected(t, c, "fix", ws, "not_found")
+
+	hideConversation(t, h.Store, a, false)
+	wantSelected(t, c, "fix", ws, a)
+}
+
+func TestConversationSelectHiddenIDPrefixStaysACandidate(t *testing.T) {
+	h := newHarness(t)
+	ws := selectWorkspace
+	hidden := selectConversationIn(t, h.Store, &ws)
+	other := selectConversationIn(t, h.Store, &ws)
+	// The shortest prefix of hidden that other does not begin with.
+	prefix := ""
+	for n := 1; n <= len(hidden); n++ {
+		if !strings.HasPrefix(other, hidden[:n]) {
+			prefix = hidden[:n]
+			break
+		}
+	}
+	if prefix == "" {
+		t.Fatalf("ids %s and %s are the same", hidden, other)
+	}
+	hideConversation(t, h.Store, hidden, true)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+
+	// Only the hidden id begins with the text: it is found.
+	wantSelected(t, c, prefix, ws, hidden)
+	// The same text is the eligible name of another conversation: ambiguous.
+	nameConversation(t, h.Store, other, str(prefix))
+	wantNotSelected(t, c, prefix, ws, wire.ErrorCodeAmbiguous)
+}
+
+func TestConversationSelectPrefixSharedWithHiddenIDIsAmbiguous(t *testing.T) {
+	h := newHarness(t)
+	ws := selectWorkspace
+	// Conversations are made until two ids share a first character.
+	var ids []string
+	hidden, shared := "", ""
+	for len(ids) < 200 && shared == "" {
+		ids = append(ids, selectConversationIn(t, h.Store, &ws))
+		seen := map[string]string{}
+		for _, id := range ids {
+			if first, ok := seen[id[:1]]; ok {
+				hidden, shared = first, id[:1]
+				break
+			}
+			seen[id[:1]] = id
+		}
+	}
+	if shared == "" {
+		t.Fatalf("no two ids share a first character in %d ids", len(ids))
+	}
+	hideConversation(t, h.Store, hidden, true)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+
+	wantNotSelected(t, c, shared, ws, wire.ErrorCodeAmbiguous)
+}
+
+// v22 section 6, "Nothing for a model, and compatibility": hiding does not
+// change the bytes of the reply to conversation{id}.
+func TestConversationReplyIsTheSameWhenHidden(t *testing.T) {
+	h := newHarness(t)
+	ws := selectWorkspace
+	id := selectConversationIn(t, h.Store, &ws)
+	err := h.Store.Tx(func(tx *journal.Tx) error {
+		run, _, err := tx.CreateRun([]byte(`{}`))
+		if err != nil {
+			return err
+		}
+		for i := 0; i < 3; i++ {
+			turn, err := tx.CreateTurnWithConversation(run, "solo", nil, id)
+			if err != nil {
+				return err
+			}
+			if err := tx.EndTurn(turn, engine.StateIncomplete, "cancelled"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	r := s.raw()
+	r.hello()
+	read := func() string {
+		t.Helper()
+		r.sendRaw(`"same"`, wire.RequestConversation, `{"id":`+jsonString(id)+`}`)
+		f, err := r.r.Read()
+		if err != nil {
+			t.Fatalf("read frame: %v", err)
+		}
+		if f.Type != "reply" {
+			t.Fatalf("frame = %s %s", f.Type, f.Body)
+		}
+		return string(f.Body)
+	}
+	before := read()
+	// The bytes are those of an engine from before the delta: the id and the
+	// turns, each turn's id and state, and no member for hiding.
+	var shape struct {
+		Turns []struct {
+			ID string `json:"id"`
+		} `json:"turns"`
+	}
+	if err := json.Unmarshal([]byte(before), &shape); err != nil || len(shape.Turns) != 3 {
+		t.Fatalf("reply = %s, %v", before, err)
+	}
+	pre := `{"id":` + jsonString(id) + `,"turns":[`
+	for i, turn := range shape.Turns {
+		if i > 0 {
+			pre += ","
+		}
+		pre += `{"id":` + jsonString(turn.ID) + `,"state":"incomplete"}`
+	}
+	if pre += `]}`; before != pre {
+		t.Fatalf("reply is not the bytes from before the delta:\n%s\n%s", before, pre)
+	}
+	hideConversation(t, h.Store, id, true)
+	if after := read(); after != before {
+		t.Fatalf("reply changed by hiding:\n%s\n%s", before, after)
+	}
+}

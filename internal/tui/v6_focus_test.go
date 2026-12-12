@@ -402,6 +402,7 @@ func TestV6ChooserThroughUpdateAndView(t *testing.T) {
 	r.send(tea.KeyMsg{Type: tea.KeyDown})
 	r.send(tea.KeyMsg{Type: tea.KeyEnter})
 	r.until("the switch to the first conversation", func(string) bool { return r.app.conversationID == first })
+	r.until("the first load of the switch", func(string) bool { return !r.app.firstLoadInProgress() })
 	v = r.app.View()
 	if r.app.conv != nil || strings.Contains(v, "Enter switch") {
 		t.Errorf("the chooser stayed open after Enter:\n%s", v)

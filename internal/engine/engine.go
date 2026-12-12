@@ -252,6 +252,12 @@ type Engine struct {
 	// was limited by allowance, when the turn ends.
 	allowanceHook func(limited bool)
 
+	// retryTurnBeforeTxHook lets tests act between a retry submit's first
+	// read of its source and the submit transaction.
+	retryTurnBeforeTxHook func()
+	// beforeRunTurnHook lets tests act after a submit has opened its turn and
+	// before the turn's first dispatch is scheduled. It runs without e.mu.
+	beforeRunTurnHook func()
 	// beforeStartHook lets tests act after the queue has decided a dispatch
 	// may be sent and taken its slot, and before the Tx that begins it.
 	beforeStartHook func(participant string)
@@ -874,7 +880,7 @@ func (e *Engine) Hello() wire.HelloReply {
 		RosterHash:    e.built.RosterHash,
 		ManifestHash:  manifestHash,
 		State:         e.runState,
-		Features:      []string{wire.FeatureConversationNames, wire.FeatureConversationSelect, wire.FeatureWorkspaces},
+		Features:      []string{wire.FeatureConversationNames, wire.FeatureConversationSelect, wire.FeatureWorkspaces, wire.FeatureConversationHidden, wire.FeatureRetry},
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 
 // admissionTables are the records a committed attachment submit writes; a
 // refused submit leaves every count as it found it.
-var admissionTables = []string{"turns", "conversations", "turn_attachments", "observations", "tool_content", "events"}
+var admissionTables = []string{"turns", "conversations", "turn_attachments", "observations", "tool_content", "events", "history_documents"}
 
 func tableCounts(t *testing.T, h *enginetest.Harness) map[string]int {
 	t.Helper()

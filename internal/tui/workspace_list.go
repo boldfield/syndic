@@ -20,7 +20,7 @@ type workspaceList struct {
 // workspacesMsg carries the list /workspaces asked for.
 type workspacesMsg struct {
 	gen   int
-	epoch int
+	epoch int // the number of the reading that asked
 	items []wire.WorkspaceItem
 	err   error
 }
@@ -36,14 +36,24 @@ func cmdWorkspaces(a *App, _ []string) tea.Cmd {
 		return nil
 	}
 	a.cancelSearch()
+	a.conv = &convChooser{sel: -1, workspaces: &workspaceList{}}
+	return a.readWorkspaces()
+}
+
+// readWorkspaces starts a new reading of the open list, in the kind it has,
+// from the first page. Every reading has its own number, so a reply of an
+// earlier one is not drawn.
+func (a *App) readWorkspaces() tea.Cmd {
 	a.convEpoch++
-	a.conv = &convChooser{sel: -1, epoch: a.convEpoch, workspaces: &workspaceList{}}
-	gen, epoch, cl, ctx := a.gen, a.convEpoch, a.cl, a.ctx
+	c := a.conv
+	c.epoch = a.convEpoch
+	c.loaded, c.err, c.workspaces.items, c.workspaces.scroll = false, nil, nil, 0
+	gen, epoch, cl, ctx, inclusive := a.gen, a.convEpoch, a.cl, a.ctx, c.inclusive
 	return func() tea.Msg {
 		var items []wire.WorkspaceItem
 		cursor := ""
 		for {
-			reply, err := cl.Workspaces(ctx, cursor, wire.MaxConversationListSize)
+			reply, err := cl.Workspaces(ctx, cursor, wire.MaxConversationListSize, inclusive)
 			if err != nil {
 				return workspacesMsg{gen: gen, epoch: epoch, err: err}
 			}
@@ -69,7 +79,8 @@ func (a *App) onWorkspaces(msg workspacesMsg) (tea.Model, tea.Cmd) {
 }
 
 // workspaceKey handles a key while the list of workspaces is open. It is
-// read-only: there is nothing to choose, filter or start. Ctrl+C and Ctrl+D
+// read-only: there is nothing to choose, filter or start; h is its one key
+// besides scrolling. Ctrl+C and Ctrl+D
 // are not the list's.
 func (a *App) workspaceKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	w := a.conv.workspaces
@@ -79,6 +90,16 @@ func (a *App) workspaceKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		return nil, nil, false
 	case "esc", "enter":
 		a.closeConversations()
+	case "h":
+		if msg.Type != tea.KeyRunes || msg.Paste {
+			return a, nil, true
+		}
+		if a.cl == nil || !a.cl.HelloHasFeature(wire.FeatureConversationHidden) {
+			a.say("h: " + hideUnsupported)
+			return a, nil, true
+		}
+		a.conv.inclusive = !a.conv.inclusive
+		return a, a.readWorkspaces(), true
 	case "up":
 		w.scroll--
 	case "down":
@@ -115,7 +136,11 @@ func (a *App) workspaceRow(item wire.WorkspaceItem) string {
 	if item.Conversations == 1 {
 		noun = "conversation"
 	}
-	return fmt.Sprintf("%s %s  %d %s%s  %s", mark, when, item.Conversations, noun, running, name)
+	hidden := ""
+	if a.conv != nil && a.conv.inclusive && item.HiddenConversations != nil && *item.HiddenConversations > 0 {
+		hidden = fmt.Sprintf(", %d hidden", *item.HiddenConversations)
+	}
+	return fmt.Sprintf("%s %s  %d %s%s%s  %s", mark, when, item.Conversations, noun, hidden, running, name)
 }
 
 // workspaceLines draws the list in at most rows lines of width: a title, a
@@ -139,7 +164,7 @@ func (a *App) workspaceLines(rows, width int) []string {
 			out = append(out, ansi.Truncate("  "+a.workspaceRow(w.items[i]), width, "…"))
 		}
 	}
-	out = append(out, ansi.Truncate("↑ ↓ PgUp PgDn scroll · Enter or Esc close", width, "…"))
+	out = append(out, ansi.Truncate("↑ ↓ PgUp PgDn scroll · h hidden · Enter or Esc close", width, "…"))
 	if len(out) > rows && rows > 0 {
 		out = append(out[:rows-1], out[len(out)-1])
 	}

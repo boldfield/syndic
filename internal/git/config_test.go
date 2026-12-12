@@ -25,6 +25,13 @@ type configFixture struct {
 
 func newConfigFixture(t *testing.T, globalConfig string) *configFixture {
 	t.Helper()
+	return newConfigFixtureOf(t, globalConfig, "")
+}
+
+// newConfigFixtureOf is newConfigFixture with the repository made under the named object format
+// ("sha1" or "sha256"); "" is git's default.
+func newConfigFixtureOf(t *testing.T, globalConfig, objectFormat string) *configFixture {
+	t.Helper()
 	home := isolate(t)
 	bin, err := exec.LookPath("git")
 	if err != nil {
@@ -35,7 +42,11 @@ func newConfigFixture(t *testing.T, globalConfig string) *configFixture {
 		t.Fatal(err)
 	}
 	tree := t.TempDir()
-	init := exec.Command(bin, "init", "-q", tree)
+	initArgs := []string{"init", "-q"}
+	if objectFormat != "" {
+		initArgs = append(initArgs, "--object-format="+objectFormat)
+	}
+	init := exec.Command(bin, append(initArgs, tree)...)
 	// The repository is made under the temporary area alone: no ambient git variable, and no
 	// system or user configuration (a template directory there would shape the repository).
 	init.Env = []string{

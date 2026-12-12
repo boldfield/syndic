@@ -129,6 +129,8 @@ type submission struct {
 	maxRounds        *int
 	contextFromTurn  *string
 	attachments      []string // workspace-relative paths the engine reads at accept
+	opening          int      // the opening of the chat the submit was made in, when openingSet
+	openingSet       bool
 }
 
 // submitCmd sends the submission, first showing the request to observe if it is set.

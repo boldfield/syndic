@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/wire"
@@ -62,5 +63,29 @@ func TestSetWorkspaceHiddenOutcomes(t *testing.T) {
 	_ = c2.Close()
 	if err := <-call; OutcomeOf(err) != OutcomeNoReply {
 		t.Fatalf("outcome of %v = %v, want no reply", err, OutcomeOf(err))
+	}
+}
+
+// Submit sends retry_of and leaves input out of a retry submit that has none.
+func TestSubmitSendsRetryOfWithoutInput(t *testing.T) {
+	c, srv, w, _ := newPipeClient(t)
+	call := make(chan error, 1)
+	go func() {
+		_, err := c.Submit(context.Background(), wire.SubmitRequest{SubmissionID: "s", Workspace: "w", RetryOf: "t1"})
+		call <- err
+	}()
+	f := readFrame(t, srv)
+	if f.Type != wire.RequestSubmit {
+		t.Fatalf("frame = %s, want submit", f.Type)
+	}
+	if want := `{"submission_id":"s","workspace":"w","retry_of":"t1"}`; string(f.Body) != want {
+		t.Fatalf("body = %s, want %s", f.Body, want)
+	}
+	reply, _ := wire.NewReply(f.ID, json.RawMessage(`{}`))
+	if err := w.Write(reply); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-call; err != nil {
+		t.Fatal(err)
 	}
 }

@@ -17,6 +17,8 @@ jobs:
           go-version-file: go.mod
       - name: Check design document immutability
         run: bash scripts/check-design-immutability.sh
+      - name: Check the published Pages site
+        run: bash scripts/check-pages.sh
       - run: make fmt-check
       - run: go build ./...
       - run: go vet ./...

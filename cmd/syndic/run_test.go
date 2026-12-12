@@ -157,7 +157,7 @@ func dialRun(t *testing.T, socket string) *client.Client {
 func conversationWorkspace(t *testing.T, socket, conversationID string) *string {
 	t.Helper()
 	cl := dialRun(t, socket)
-	reply, err := cl.Conversations(context.Background(), nil, "", 100)
+	reply, err := cl.Conversations(context.Background(), nil, "", 100, false)
 	if err != nil {
 		t.Fatal(err)
 	}

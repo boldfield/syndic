@@ -243,6 +243,8 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 | `/new` | Start a new conversation. |
 | `/conversations` | Choose among this directory's conversations. |
 | `/name [<text>\|--clear]` | Show this conversation's name (`/name` alone), set it (`/name <text>`) or remove it (`/name --clear`). |
+| `/hide` | Hide this conversation and leave it for an empty one the next submit creates; the notice names the id, and `/switch <id>` opens it again. A running turn or apply continues. |
+| `/unhide` | Show this conversation again; it stays open. |
 | `/switch <id or name>` | Open the conversation with this id, a unique prefix of it, or this name. |
 | `/workspaces` | List the workspaces that have a conversation, latest activity first. Read-only. |
 | `/trim <turn>` | Leave the turns before this one out of later history, after a confirmation. |
@@ -274,6 +276,10 @@ A conversation can be given a name once it exists, that is, after its first prom
 `/switch` and both `--conversation` flags (`syndic --conversation` and `syndic run --conversation`) take a selector: an id, a unique prefix of one, or a name. A full id always wins. A name is looked up among the conversations of the directory and those with no workspace. Names need not be unique: when two of those conversations share the name, it is refused as ambiguous until one is chosen by id or renamed. A name of a conversation of another directory is not found. These need an engine that supports `conversation_select`; against an older one, only an id or a prefix is understood.
 
 `/workspaces` and `syndic workspaces` list every workspace that has a conversation, latest activity first, whether or not its directory still exists. Conversations with no workspace are listed as `(no workspace)`. They need an engine that supports `workspaces`; without it `/workspaces` says so and `syndic workspaces` exits 2.
+
+Hiding takes a conversation out of the lists and out of the default choice, and nothing else. `/hide` hides the open conversation and leaves it for an empty one, as `/new` does; `/unhide` shows it again and keeps it open. In the conversation list `h` changes between the default list and one that includes hidden conversations (marked), `x` hides the selected row's conversation or, on a hidden one, shows it, without moving the chat, and `Tab` gives the keyboard from the filter back to the list, keeping the filter's text and the selection (`/` gives it to the filter again). While the filter has the keyboard, `h` and `x` are text. In `/workspaces`, `h` adds the count of hidden conversations to each row. `syndic hide` and `syndic unhide` do the same from the command line, by name (hide only), id or prefix, or for a whole workspace with `--workspace <dir>` (the text as given, not made absolute) or `--no-workspace`; they print how many conversations changed. Exit codes: 0 for a success, a count of 0 included; 2 for a usage error, an engine without hiding, `not_found` and `ambiguous`; 1 for any other refusal or failure, and for a change that may have been sent and had no reply (it is reported as not known and is not sent again). All of this needs an engine that supports `conversation_hidden`; without it the TUI says hiding is not supported and the commands exit 2.
+
+Hiding is not deleting, and it is not a control of access: nothing is removed, and anyone who has a conversation's id reaches it as before. A hidden conversation is reached by its id, or a prefix of it, and not by its name: it gives up its name for selection while it is hidden, and keeps it. Opening one by id with `/switch` or `syndic --conversation` leaves it hidden. A submit to a hidden conversation shows it again. Hiding a workspace hides the conversations it has now; a conversation created there later, or one that adopts the directory later, is not hidden and brings the workspace back into the list. Hiding changes nothing a model sees.
 
 The daemon runs one turn at a time, across all conversations. A prompt submitted while another turn is running is refused as busy.
 
@@ -519,8 +525,10 @@ The `[mcp]` table also takes these limits, with their defaults: `max_definition_
 |---|---|
 | `syndic` | Open the terminal interface. Flags: `--new`, `--conversation <id, prefix or name>`, `--rounds <n>`, `--notify`, `--mouse`. |
 | `syndic tui` | The explicit name of the same command, and it takes the same flags. Any other first argument that is not a subcommand and does not start with `-` is an `unknown subcommand` error. |
-| `syndic conversations` | List this directory's conversations, with the name of a named one in quotes. `--all` lists every directory's. |
-| `syndic workspaces` | List the workspaces that have a conversation, latest activity first. Runs from any directory. |
+| `syndic conversations` | List this directory's conversations, with the name of a named one in quotes. `--all` lists every directory's. `--hidden` lists the hidden ones too and marks them; it exits 2 against an engine without hiding. |
+| `syndic workspaces` | List the workspaces that have a conversation, latest activity first. Runs from any directory. `--hidden` also counts hidden conversations, printing `, <n> hidden` after the count where it is not zero, and lists a workspace that has only hidden ones; it exits 2 against an engine without hiding. |
+| `syndic hide <selector>` | Hide a conversation: a name from this directory, or an id or prefix of any. Also `--workspace <dir>` (the text as given) and `--no-workspace` to hide a workspace's conversations; each prints how many changed. Exits 2 against an engine without hiding. |
+| `syndic unhide <id>` | Show a hidden conversation again: a full id or a prefix, never a name. Also `--workspace <dir>` and `--no-workspace`. |
 | `syndic probe` | Probe one model: `--endpoint <name> --model <name>`. The daemon must be stopped. Also `--roster`, `--journal`, `--secrets-dir`, `--raw-dir`, `--export-dir`, `--context-tokens`, `--skip-overlength`, `--skip-calibration`. |
 | `syndic mcp inspect <server>` | List an MCP server's tools without changing anything. |
 | `syndic mcp pin <server>` | Record the tool definitions you accept. Asks before replacing one that changed. |

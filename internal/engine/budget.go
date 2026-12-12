@@ -297,9 +297,9 @@ func (e *Engine) participantBudgets(eff config.Effective, ids []string) (map[str
 // attachment block of attBytes bytes; a delivery does not. No tool
 // calls or results are projected: those attempts are reserved when they are
 // dispatched.
-func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.Document, maxRounds, attBytes int) (budgetRecord, error) {
+func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.Document, maxRounds, attBytes int, retry *retryTurnContext) (budgetRecord, error) {
 	if eff.Preset.Mode == config.ModeDeliberate {
-		return e.projectDeliberate(eff, input, doc, attBytes)
+		return e.projectDeliberate(eff, input, doc, attBytes, retry)
 	}
 	ids := []string{eff.Preset.Author}
 	ids = append(ids, eff.Preset.RequiredReviewers...)
@@ -346,6 +346,8 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 	if err != nil {
 		return budgetRecord{}, err
 	}
+	// A retry turn's author request carries the retry context, priced as sent.
+	authorMsgs = retry.applyTo(authorMsgs)
 	if err := fits(author, authorMsgs, defs.author, authorOut); err != nil {
 		return budgetRecord{}, err
 	}
@@ -831,7 +833,7 @@ func (r fixedReader) Read(p []byte) (int, error) {
 // Proposal, critique and review requests carry the definitions the preset's
 // reviewer_tools gives; integration carries those of tools; a repair or a
 // delivery carries none.
-func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *history.Document, attBytes int) (budgetRecord, error) {
+func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *history.Document, attBytes int, retry *retryTurnContext) (budgetRecord, error) {
 	proposers := eff.Preset.DeliberateProposers()
 	integrator := eff.Preset.DeliberateIntegrator()
 	reviewers := eff.Preset.EffectiveRequiredReviewers()
@@ -891,6 +893,8 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		if err != nil {
 			return budgetRecord{}, err
 		}
+		// Each proposer's request carries the retry context; no other does.
+		pm = retry.applyTo(pm)
 		if err := fits(phaseProposal, pb, pm, defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
 			return budgetRecord{}, err
 		}

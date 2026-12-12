@@ -14,7 +14,9 @@ import (
 // filter instead of acting as keys.
 type convChooser struct {
 	items     []wire.ConversationSummary
-	epoch     int    // which opening of the list this is
+	epoch     int    // the number of the current reading of the list
+	inclusive bool   // the list shows the inclusive listing
+	selID     string // the selected row's id, kept across a reading again
 	loaded    bool   // the list has arrived, empty or not
 	err       error  // why it could not be read
 	filtering bool   // letters edit the filter
@@ -104,6 +106,10 @@ func (a *App) conversationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	}
 	c := a.conv
 	k := msg.String()
+	if k == "tab" {
+		c.filtering = false
+		return a, nil, true
+	}
 	switch k {
 	case "ctrl+c", "ctrl+d":
 		return nil, nil, false
@@ -138,11 +144,73 @@ func (a *App) conversationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	switch k {
 	case "/":
 		c.filtering = true
+	case "h":
+		if msg.Type != tea.KeyRunes || msg.Paste {
+			return a, nil, true
+		}
+		if a.cl == nil || !a.cl.HelloHasFeature(wire.FeatureConversationHidden) {
+			a.say("h: " + hideUnsupported)
+			return a, nil, true
+		}
+		c.inclusive = !c.inclusive
+		return a, a.rereadConversations(), true
+	case "x":
+		if msg.Type != tea.KeyRunes || msg.Paste {
+			return a, nil, true
+		}
+		return a, a.changeSelectedHidden(), true
 	case "n":
 		a.closeConversations()
 		return a, cmdNew(a, nil), true
 	}
 	return a, nil, true
+}
+
+// rereadConversations reads the open list again from its first page, in the
+// kind it has, keeping the row selected, if it is still listed. While a
+// reading is loading, the row selected before it is still the one to keep.
+func (a *App) rereadConversations() tea.Cmd {
+	c := a.conv
+	if c.loaded {
+		c.selID = ""
+		if rows := c.visible(); c.sel >= 0 && c.sel < len(rows) {
+			c.selID = rows[c.sel].ID
+		}
+	}
+	return a.readConversations()
+}
+
+// listOpen says whether a conversation list of conversations is open and can be
+// read again on the connection now.
+func (a *App) listOpen() bool {
+	return a.conv != nil && a.conv.workspaces == nil && a.cl != nil
+}
+
+// changeSelectedHidden is x: it hides the selected row's conversation if it is
+// not hidden, and shows it if it is. Where it has no effect it sends nothing.
+func (a *App) changeSelectedHidden() tea.Cmd {
+	c := a.conv
+	if a.cl == nil || !a.cl.HelloHasFeature(wire.FeatureConversationHidden) {
+		a.say("x: " + hideUnsupported)
+		return nil
+	}
+	rows := c.visible()
+	if !c.inclusive || !c.loaded || c.sel < 0 || c.sel >= len(rows) {
+		return nil
+	}
+	row := rows[c.sel]
+	if !a.selectable(row) || row.Hidden == nil {
+		return nil
+	}
+	hide := !*row.Hidden
+	if !hide {
+		a.showStarted(row.ID)
+	}
+	cl, ctx, conv := a.cl, a.ctx, row.ID
+	return func() tea.Msg {
+		reply, err := cl.SetConversationHidden(ctx, conv, hide)
+		return listChangeMsg{conv: conv, hide: hide, cl: cl, reply: reply, err: err}
+	}
 }
 
 // enterConversationSelection switches to the selected conversation. A
@@ -173,6 +241,12 @@ func (a *App) conversationRow(c wire.ConversationSummary) string {
 		label = *c.Name.Text
 	}
 	line := fmt.Sprintf("%s %-8s  %s  %d turns%s  %s", mark, shortID(c.ID), activity(c.LastSubmittedAt), c.TurnCount, running, safeLine(label))
+	if c.Hidden != nil && *c.Hidden {
+		line += "  [hidden]"
+	}
+	if c.Hidden == nil && a.conv != nil && a.conv.inclusive {
+		line += "  [hidden: not known]"
+	}
 	if !a.selectable(c) {
 		line += "  [" + safeLine(*c.Workspace) + "]"
 	}
@@ -194,9 +268,9 @@ func (a *App) conversationLines(rows, width int) []string {
 			title += "▏"
 		}
 	}
-	keys := "↑ ↓ select · Enter switch · n new · / filter · Esc close"
+	keys := "↑ ↓ select · Enter switch · n new · / filter · h hidden · x hide/show · Esc close"
 	if c.filtering {
-		keys = "type to filter · ↑ ↓ select · Enter switch · Esc close"
+		keys = "type to filter · ↑ ↓ select · Enter switch · Tab keys · Esc close"
 	}
 	out := []string{ansi.Truncate(title, width, "…")}
 	body := max(rows-2, 0)

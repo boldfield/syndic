@@ -32,6 +32,7 @@ func effectRig(t *testing.T, e *applyEngine, state string) *App {
 	}
 	a.state.Turns["t1"] = ti
 	a.openConversation("conv-1", []string{"t1"})
+	endFirstLoad(a)
 	return a
 }
 
