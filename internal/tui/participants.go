@@ -128,6 +128,122 @@ func execLines(s State, width int) []string {
 	return out
 }
 
+// engineTimeLayout is how the tab writes a time the engine sent.
+const engineTimeLayout = "2006-01-02 15:04:05Z"
+
+// engineTime shows an RFC 3339 time the engine sent, with its distance from
+// now: "(in 5m0s)" or "(3m20s ago)". A value that does not parse is shown as
+// sent, through safe text.
+func engineTime(raw string, now time.Time) string {
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return plain(raw)
+	}
+	rel := formatAge(now.Sub(t)) + " ago"
+	if t.After(now) {
+		rel = "in " + formatAge(t.Sub(now))
+	}
+	return t.UTC().Format(engineTimeLayout) + " (" + rel + ")"
+}
+
+// cooldownEnd is a cooldown's end: "until <time>", or "until cleared" for an
+// unbounded one, which only clear-cooldown ends (v10 delta, section 3).
+func cooldownEnd(until *string, unbounded bool, now time.Time) string {
+	if unbounded || until == nil {
+		return "until cleared"
+	}
+	return "until " + engineTime(*until, now)
+}
+
+// resumeLine is the command that resumes the participant's row that is not
+// healthy: the endpoint row's resumes the endpoint, a member row's the
+// participant (v10 delta, section 4, "Operator").
+func resumeLine(p ParticipantInfo) string {
+	if p.Health != nil && p.Health.Row == "endpoint" && p.Endpoint != "" {
+		return "/resume endpoint " + plain(p.Endpoint)
+	}
+	return "/resume " + plain(p.ID)
+}
+
+// scopeName is the rate_limit_scope a scope key names, and whether it names
+// one: "name:<scope>" does, a derived identity does not. Only a named scope
+// can be cleared with /resume scope.
+func scopeName(scopeKey string) (string, bool) {
+	return strings.CutPrefix(scopeKey, "name:")
+}
+
+// healthEntry is the tab's account of one participant that is not healthy or
+// is under a cooldown: its state, the cause, which row, since, the next check,
+// the last result and the /resume line that resumes it; and, for a cooldown,
+// the cause, its end and the line that clears it. Every value the engine sent
+// goes through plain, so a line holds safe text before it is wrapped.
+func healthEntry(p ParticipantInfo, now time.Time) []string {
+	var lines []string
+	if h := p.Health; h != nil {
+		lines = append(lines, fmt.Sprintf("%s: %s, cause %s, %s row, since %s", plain(p.ID), plain(orDash(p.State)), plain(orDash(h.Cause)), plain(orDash(h.Row)), engineTime(h.Since, now)))
+		next := "none"
+		if h.NextCheck != nil {
+			next = engineTime(*h.NextCheck, now)
+		}
+		last := "none"
+		if r := h.LastResult; r != nil {
+			last = plain(orDash(r.Class)) + " " + plain(orDash(r.TransportStatus)) + " at " + engineTime(r.At, now)
+		}
+		lines = append(lines, "  next check "+next+"; last result "+last, "  resume: "+resumeLine(p))
+	}
+	if c := p.Cooling; c != nil {
+		lines = append(lines,
+			fmt.Sprintf("%s: cooling, cause %s, %s", plain(p.ID), plain(orDash(c.Cause)), cooldownEnd(c.Until, c.Unbounded, now)),
+			"  clear: /resume "+plain(p.ID)+" "+clearCooldownWord)
+	}
+	return lines
+}
+
+// healthLines is the participants tab's account of every participant that is
+// not healthy or is cooling, in id order, then of every cooldown record the
+// participants reply lists with its end, each with the /resume scope line
+// that clears it when its scope is a named one. Each line is wrapped to width
+// with its indent kept.
+func healthLines(s State, width int, now time.Time) []string {
+	var lines []string
+	for _, id := range participantIDs(s) {
+		lines = append(lines, healthEntry(s.Participants[id], now)...)
+	}
+	if s.Status != nil && len(s.Status.Cooldowns) > 0 {
+		lines = append(lines, "cooldowns:")
+		for _, c := range s.Status.Cooldowns {
+			lines = append(lines, fmt.Sprintf("  %s %s, cause %s, %s", plain(orDash(c.ScopeKey)), plain(orDash(c.Model)), plain(orDash(c.Cause)), cooldownEnd(c.NotBefore, c.Unbounded, now)))
+			if c.Identity != "" && c.Identity != c.ScopeKey {
+				lines = append(lines, "    identity "+plain(c.Identity))
+			}
+			if name, ok := scopeName(c.ScopeKey); ok {
+				lines = append(lines, "    clear: /resume scope "+plain(name)+" "+clearCooldownWord)
+			}
+		}
+	}
+	var out []string
+	for _, l := range lines {
+		out = append(out, wrapIndented(l, width)...)
+	}
+	return out
+}
+
+// wrapIndented wraps a line of safe text to width cells, giving every
+// continuation line the indent of the first. wrapText escapes what it wraps,
+// which leaves text that is already safe unchanged.
+func wrapIndented(l string, width int) []string {
+	indent := len(l) - len(strings.TrimLeft(l, " "))
+	if indent >= width {
+		indent = 0
+	}
+	pad := strings.Repeat(" ", indent)
+	var out []string
+	for _, w := range wrapText(l[indent:], width-indent) {
+		out = append(out, pad+w)
+	}
+	return out
+}
+
 // execHolder reports whether a preset gives the participant exec.
 func execHolder(s State, id string) bool {
 	return s.Status != nil && s.Status.Exec != nil && slices.Contains(s.Status.Exec.Participants, id)
@@ -196,6 +312,7 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 	if unprobed := countUnprobed(s); unprobed > 0 {
 		head = append(head, fmt.Sprintf("participants: %d unprobed", unprobed))
 	}
+	head = append(head, healthLines(s, width, now)...)
 	if exposed := webFileParticipants(s); len(exposed) > 0 {
 		head = append(head, "web + file content: allowed for "+strings.Join(exposed, ", ")+"; pre-send checks + referee")
 	}

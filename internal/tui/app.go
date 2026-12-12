@@ -359,7 +359,7 @@ func (a *App) fetchAnswerContent() tea.Cmd {
 
 // transcriptIn gathers what the transcript tab needs.
 func (a *App) transcriptIn() transcriptInput {
-	return transcriptInput{items: a.tItems, content: a.content, quarantined: a.quarantined, blockDetail: a.blockDetail, reloading: a.tLoading || a.tReload}
+	return transcriptInput{items: a.tItems, content: a.content, quarantined: a.quarantined, blockDetail: a.blockDetail, reloading: a.tLoading || a.tReload, now: a.now()}
 }
 
 // fetchTranscriptContent starts the fetches the transcript tab is waiting on.
@@ -604,6 +604,36 @@ func (a *App) transcriptTrigger(turnID string) tea.Cmd {
 	return cmd
 }
 
+// forgetEndedWaits is called on the clock. A waiting retry's line counts down
+// on it, so it reports true, and the transcript is drawn again, while any
+// attempt holds a wait, whether or not the wait has ended: a wait that ends
+// between two ticks is drawn once more, without its line, on the first tick
+// after it. That attempt's wait is then forgotten, so later ticks leave the
+// transcript alone until something else changes it.
+func (a *App) forgetEndedWaits() bool {
+	now := a.now()
+	redraw := false
+	var attempts map[string]AttemptInfo
+	for id, ai := range a.state.Attempts {
+		if ai.RetryN <= 0 {
+			continue
+		}
+		redraw = true
+		if now.Before(ai.RetryUntil) && !attemptDone(ai) {
+			continue
+		}
+		if attempts == nil {
+			attempts = copyMap(a.state.Attempts)
+		}
+		ai.RetryN, ai.RetryUntil = 0, time.Time{}
+		attempts[id] = ai
+	}
+	if attempts != nil {
+		a.state.Attempts = attempts
+	}
+	return redraw
+}
+
 // refreshTranscript renders the tab again when something it shows changed, and
 // keeps the view where it was, or at the bottom if it was there.
 func (a *App) refreshTranscript() {
@@ -667,6 +697,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		a.tStale = a.tStale || m.String() == "tab" || m.String() == "shift+tab"
 	case tickMsg, drawerFrameMsg:
+		a.tStale = a.tStale || a.forgetEndedWaits()
 	default:
 		a.tStale = true
 	}
@@ -1695,7 +1726,10 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch msg.frame.Kind {
-	case wire.EventKindEngineStarted, wire.EventKindParticipantState, wire.EventKindCapacity:
+	case wire.EventKindEngineStarted, wire.EventKindParticipantState, wire.EventKindCapacity,
+		wire.EventKindMemberHealth, wire.EventKindCooldown, wire.EventKindCooldownCleared:
+		// A health row or a cooldown changed: the participants reply carries
+		// what the tab shows of them (v10 delta, section 9).
 		cmds = append(cmds, a.requestStatus())
 	case wire.EventKindTurnSubmitted:
 		var body wire.EvTurnSubmitted

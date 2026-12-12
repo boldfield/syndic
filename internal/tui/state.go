@@ -61,6 +61,13 @@ type ParticipantInfo struct {
 	WebFile bool
 	// SearchOff is why web_search is not offered to the participant.
 	SearchOff string
+	// Endpoint is the participant's endpoint, as the roster names it.
+	Endpoint string
+	// Health is the row that is not healthy, the endpoint's when both are
+	// (v10 delta, section 9); nil when the participant is healthy.
+	Health *wire.ParticipantHealth
+	// Cooling is the cooldown the participant is under; nil when none.
+	Cooling *wire.ParticipantCooling
 }
 
 // ProbeSubjectInfo holds information about a probe target that isn't a participant.
@@ -143,6 +150,11 @@ type AttemptInfo struct {
 	ScrubCount          int
 	VerdictClass        string // validation status of the verdict recorded for it
 	VerdictParsed       bool
+	// RetryN is the retry the attempt waits for, from its last attempt_wait,
+	// and RetryUntil the time that wait ends (the frame's time plus
+	// delay_ms). RetryN is 0 when the attempt waits for none.
+	RetryN     int
+	RetryUntil time.Time
 }
 
 // VerdictInfo is one recorded verdict: its classification and whether its
@@ -477,6 +489,7 @@ func apply(s State, f wire.Frame) State {
 			if ai, ok := attempts[body.AttemptID]; ok {
 				ai.Status = body.Status
 				ai.TransportStatus = body.TransportStatus
+				ai.RetryN, ai.RetryUntil = 0, time.Time{}
 				ai.ScrubCount = body.ScrubCount
 				if body.Usage != nil {
 					ai.ReportedPrompt = body.Usage.PromptTokens
@@ -487,12 +500,30 @@ func apply(s State, f wire.Frame) State {
 			s.Attempts = attempts
 		}
 
+	case wire.EventKindAttemptWait:
+		var body wire.EvAttemptWait
+		if json.Unmarshal(f.Body, &body) == nil {
+			attempts := copyMap(s.Attempts)
+			if ai, ok := attempts[body.AttemptID]; ok {
+				// The wait ends delay_ms after the frame's time (v10 delta,
+				// section 2). A frame with no usable time gives nothing to
+				// count down from, so the attempt is left as it was.
+				if at, err := time.Parse(time.RFC3339Nano, f.At); err == nil {
+					ai.RetryN = body.N
+					ai.RetryUntil = at.Add(time.Duration(body.DelayMs) * time.Millisecond)
+					attempts[body.AttemptID] = ai
+				}
+			}
+			s.Attempts = attempts
+		}
+
 	case wire.EventKindAttemptUnknown:
 		var body wire.EvAttemptUnknown
 		if json.Unmarshal(f.Body, &body) == nil {
 			attempts := copyMap(s.Attempts)
 			if ai, ok := attempts[body.AttemptID]; ok {
 				ai.Status = "unknown"
+				ai.RetryN, ai.RetryUntil = 0, time.Time{}
 				attempts[body.AttemptID] = ai
 			}
 			s.Attempts = attempts
@@ -806,6 +837,9 @@ func MergeStatus(s State, status *wire.StatusReply) State {
 			WebOff:                   webOff,
 			WebFile:                  p.WebFile,
 			SearchOff:                searchOff,
+			Endpoint:                 p.Endpoint,
+			Health:                   p.Health,
+			Cooling:                  p.Cooling,
 		}
 	}
 	s.Participants = participants
