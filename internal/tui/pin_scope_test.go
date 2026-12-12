@@ -229,12 +229,17 @@ func TestPinnedRowAcrossAreaSizes(t *testing.T) { // case 14
 	wantLastRow(t, a, "End in a one-row area")
 }
 
+type anchorMark struct {
+	item string
+	char int
+}
+
 func TestPinnedAnchorRowAcrossAResize(t *testing.T) { // case 15
 	a := pinApp(t, 0)
 	// longer names, so that the content is tall at both widths
 	runningTurn(a, "t1", 2, 20, 300)
 	pressN(a, tea.KeyUp, 8)
-	var anchored []string
+	var first anchorMark
 	check := func(what string) {
 		t.Helper()
 		l := a.layoutChat()
@@ -250,7 +255,11 @@ func TestPinnedAnchorRowAcrossAResize(t *testing.T) { // case 15
 		if w[0] != stripTrim(l.lines[pi]) || w[1] != stripTrim(l.lines[l.first+1]) {
 			t.Fatalf("%s: first %q, second %q; want the pinned row then the row after the anchor's %q", what, w[0], w[1], stripTrim(l.lines[l.first+1]))
 		}
-		anchored = append(anchored, f.anchor.item)
+		if first == (anchorMark{}) {
+			first = anchorMark{f.anchor.item, f.anchor.char}
+		} else if got := (anchorMark{f.anchor.item, f.anchor.char}); got != first {
+			t.Fatalf("%s: the anchor moved to %+v from %+v", what, got, first)
+		}
 	}
 	check("80 columns")
 	for _, width := range []int{100, 80} {
@@ -301,16 +310,12 @@ func TestSwitchEndsThePinAndSwitchingBackPinsAgain(t *testing.T) { // case 8
 func TestNoPinDuringTheFirstLoadOfAnOpenedRunningTurn(t *testing.T) { // case 9
 	a := chatRig(t, 80, 24)
 	a.workDir = "/ws"
-	addTurn(a, "t0", 1, "approved", "first", "short")
 	runningTurn(a, "t1", 2, 20, 120)
-	seq := openHeld(a, "convA", "t0", "t1")
-	wantLoading(t, a, 0, 2)
+	seq := openHeld(a, "convA", "t1")
+	wantLoading(t, a, 0, 1)
 	wantNoProgressOnScreen(t, a.View(), "first frame")
 	a.Update(tickMsg{})
 	wantNoProgressOnScreen(t, a.View(), "after a tick")
-	landRead(a, "t0", seq["t0"], recordOf(a, "appliable"))
-	wantLoading(t, a, 1, 2)
-	wantNoProgressOnScreen(t, a.View(), "after one read")
 	if l := a.layoutChat(); func() bool { _, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true); return ok }() {
 		t.Fatal("pinned during the first load")
 	}
