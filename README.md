@@ -283,6 +283,12 @@ Hiding takes a conversation out of the lists and out of the default choice, and 
 
 Hiding is not deleting, and it is not a control of access: nothing is removed, and anyone who has a conversation's id reaches it as before. A hidden conversation is reached by its id, or a prefix of it, and not by its name: it gives up its name for selection while it is hidden, and keeps it. Opening one by id with `/switch` or `syndic --conversation` leaves it hidden. A submit to a hidden conversation shows it again. Hiding a workspace hides the conversations it has now; a conversation created there later, or one that adopts the directory later, is not hidden and brings the workspace back into the list. Hiding changes nothing a model sees.
 
+### Retrying a turn
+
+`/retry` starts a new turn for the same request as a turn that ended `incomplete` or `cancelled` and has a candidate: with no argument the last turn of the open conversation, or the turn named by an id or unique prefix. The new turn is an ordinary turn with its own run, reviewers, rounds, budget and end. It takes the earlier turn's input, attachments and conversation, and, unless you pick a preset with `/mode` or a quick profile, its preset. Its author is also shown the earlier turn's last candidate and what its reviewers said of it, with the diffs of any change set; its reviewers see what the reviewers of any turn see. In the chat the new turn shows `retry of turn <id>` under its input.
+
+The earlier turn stays as it ended. It keeps its candidate and its change set, and can still be overridden, applied after an override, or discarded; approval of the new turn is approval of its own candidate by its own reviewers. A turn that ended before any candidate was frozen cannot be retried (the engine refuses it as `not_retryable`); submit the request again. Text in the input is left alone. `/retry` needs an engine that supports `retry`; without it the TUI says so and sends nothing.
+
 The daemon runs one turn at a time, across all conversations. A prompt submitted while another turn is running is refused as busy.
 
 Every turn sends the conversation so far to the models. When it no longer fits a participant's context the prompt is refused; use `/trim` to leave older turns out, or `/new`.

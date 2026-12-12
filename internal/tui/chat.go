@@ -315,6 +315,9 @@ func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answer
 		input = append(input, l)
 	}
 	turn = append(turn, chatItem{id: "input", lines: input, undrawn: inputUndrawn})
+	if of := s.Turns[id].RetryOf; of != "" {
+		turn = append(turn, chatItem{id: "retry-of", lines: []string{contentPrefix + "retry of turn " + shortID(of)}})
+	}
 	if att := attachmentLines(s.Turns[id], in.width); len(att) > 0 {
 		turn = append(turn, chatItem{id: "attachments", lines: att})
 	}

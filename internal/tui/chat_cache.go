@@ -56,6 +56,7 @@ type turnKey struct {
 	records string
 	input   string // what the user typed, when this process submitted the turn
 	typed   bool
+	retryOf string  // the turn this one retries, whose line is drawn under the input
 	inBody  bodyKey // the body behind the turn's input ref, when nothing was typed
 	ansBody bodyKey // the body behind the turn's answer ref, when it has one
 	atBody  bodyKey // the body behind the turn's account ref, when it has one
@@ -157,6 +158,7 @@ func chatTurnKey(s State, in chatInput, rec turnRecords, id string, first, trimm
 	}
 	k := turnKey{
 		records: string(records),
+		retryOf: ti.RetryOf,
 		width:   in.width,
 		plain:   ai.plainMode,
 		raw:     ai.rawMode,
