@@ -1,5 +1,5 @@
 [chat]  transcript  participants
-conversation: new (created at the first submit) · workspace /home/agent/.odonian/wt-worker-75b796dbbc-8bvft-boldfield-sy
+conversation: new (created at the first submit) · workspace /ws                                         0 earlier · 100%
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 › question 1 about the code

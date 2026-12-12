@@ -200,6 +200,7 @@ func TestRetryTurnShowsItsSourceUnderItsInput(t *testing.T) {
 func TestRetryTurnFromTurnSubmittedDrawsItsLineGolden(t *testing.T) {
 	asciiProfile(t)
 	a := longChatApp(t, 0)
+	a.workDir = "/ws"
 	addTurn(a, "t1", 1, "approved", "question 1 about the code", "A short answer.")
 	ti := a.state.Turns["t1"]
 	ti.RetryOf = "0123456789abcdef"
