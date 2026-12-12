@@ -14,6 +14,12 @@ import (
 	"github.com/boldfield/syndic/internal/transport"
 )
 
+// fixedObservedAt is the one ObservedAt every test record carries. Its
+// serialized form (2024-01-02T03:04:05Z) has no fractional digits and contains
+// none of the substrings the tests in this file search a serialized export for,
+// so a wall-clock time can never collide with a searched sentinel or port.
+var fixedObservedAt = time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+
 // TestGuardSentinel verifies that sentinel strings in Raw
 // do not appear in the redacted export (even when in both headers and body).
 func TestGuardSentinel(t *testing.T) {
@@ -30,7 +36,7 @@ func TestGuardSentinel(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 		ServerVersion:  sentinelVersion,
 		Raw:            json.RawMessage(rawJSON),
 	}
@@ -72,7 +78,7 @@ func TestCorporateHostExcluded(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -117,7 +123,7 @@ func TestLocalHostIncluded(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -158,7 +164,7 @@ func TestLANHostIncluded(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -189,7 +195,7 @@ func TestIPv6LocalHostIncluded(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -220,7 +226,7 @@ func TestCloudHostExcluded(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -260,7 +266,7 @@ func TestSerializedExportContainsRedactionMarkers(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -325,7 +331,7 @@ func TestWriteRawFilePermissions(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	path, err := WriteRaw(record, tempDir)
@@ -365,7 +371,7 @@ func TestWriteRawNoOverwrite(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	path1, err := WriteRaw(record, tempDir)
@@ -469,7 +475,7 @@ func TestEndpointMismatch(t *testing.T) {
 		Endpoint:       "endpoint-a",
 		Model:          "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -491,7 +497,7 @@ func TestAuthSecretReference(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -523,7 +529,7 @@ func TestExtraHeadersReferences(t *testing.T) {
 		Identity:       transport.NewUnknownIdentity(),
 		ReportedModel:  "test-model",
 		AdapterVersion: "1.0.0",
-		ObservedAt:     time.Now(),
+		ObservedAt:     fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -1450,7 +1456,7 @@ func TestOverLengthClassifierExported(t *testing.T) {
 		OverLength:           "rejected:context",
 		OverLengthClassifier: "status 400 or 413 with body containing context signals",
 		AdapterVersion:       "1.0.0",
-		ObservedAt:           time.Now(),
+		ObservedAt:           fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -1496,7 +1502,7 @@ func TestOverLengthFinishReasonExported(t *testing.T) {
 		OverLengthClassifier:   "classification rule",
 		OverLengthFinishReason: "stop",
 		AdapterVersion:         "1.0.0",
-		ObservedAt:             time.Now(),
+		ObservedAt:             fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -1542,7 +1548,7 @@ func TestOverLengthFinishReasonEmpty(t *testing.T) {
 		OverLengthClassifier:   "classification rule",
 		OverLengthFinishReason: "",
 		AdapterVersion:         "1.0.0",
-		ObservedAt:             time.Now(),
+		ObservedAt:             fixedObservedAt,
 	}
 
 	profile := config.EndpointProfile{
@@ -1657,7 +1663,7 @@ func TestExportIncludesToolCalls(t *testing.T) {
 				ReportedModel:  "test-model",
 				ToolCalls:      tc.toolCalls,
 				AdapterVersion: "1.0.0",
-				ObservedAt:     time.Now(),
+				ObservedAt:     fixedObservedAt,
 				Raw:            json.RawMessage("{}"),
 			}
 
