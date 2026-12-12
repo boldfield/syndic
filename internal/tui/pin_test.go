@@ -16,7 +16,7 @@ func pinApp(t *testing.T, n int) *App {
 	t.Helper()
 	a := chatApp(t)
 	a.workDir, a.conversationID, a.convTurns = "/ws", "0123456789abcdef", 2
-	if a.answerHeight() != 17 {
+	if !a.bandOn() && a.answerHeight() != 17 {
 		t.Fatalf("answer height = %d, want 17", a.answerHeight())
 	}
 	addTurn(a, "t0", 1, "approved", "first", "short")
@@ -177,7 +177,7 @@ func TestNothingPinnedAfterTheTurnEnds(t *testing.T) { // case 7
 	a := pinApp(t, 20)
 	l := a.layoutChat()
 	pi := progressIdx(t, l)
-	if _, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true, false); !ok {
+	if _, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true); !ok {
 		t.Fatal("setup: the running turn is not pinned")
 	}
 	progress := strings.TrimRight(ansi.Strip(l.lines[pi]), " ")
@@ -187,7 +187,7 @@ func TestNothingPinnedAfterTheTurnEnds(t *testing.T) { // case 7
 	addTurn(a, "t1", 2, "approved", "second", "the answer")
 	a.state.CurrentTurn = ""
 	l = a.layoutChat()
-	if i, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true, false); ok {
+	if i, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true); ok {
 		t.Fatalf("pinned row %d after the turn ended", i)
 	}
 	got := window(a)
@@ -219,7 +219,7 @@ func TestDraftTallerThanTheAreaIsNotPinned(t *testing.T) { // case 13
 	if !l.bottom || pi < l.first {
 		t.Fatalf("setup: bottom %t, progress %d, first %d", l.bottom, pi, l.first)
 	}
-	if _, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true, false); ok {
+	if _, ok := pinnedProgressRow(l.rows, l.first, a.answerHeight(), true); ok {
 		t.Errorf("pinned with the progress row shown (progress %d first %d)", pi, l.first)
 	}
 	got := window(a)
@@ -237,18 +237,18 @@ func TestDraftTallerThanTheAreaIsNotPinned(t *testing.T) { // case 13
 func TestPinnedRowConditions(t *testing.T) { // the function's inputs
 	rows := []FollowRow{{Item: "t0/blank"}, {Item: "t1/progress"}, {Item: "t1/progress"}, {Item: "t1/x"}}
 	for _, c := range []struct {
-		first, height   int
-		onChat, loading bool
-		want            bool
+		first, height int
+		onChat        bool
+		want          bool
 	}{
-		{2, 5, true, false, true}, {1, 5, true, false, false}, {0, 5, true, false, false},
-		{2, 1, true, false, false}, {2, 2, true, false, true}, {2, 5, false, false, false}, {2, 5, true, true, false},
+		{2, 5, true, true}, {1, 5, true, false}, {0, 5, true, false},
+		{2, 1, true, false}, {2, 2, true, true}, {2, 5, false, false},
 	} {
-		if i, ok := pinnedProgressRow(rows, c.first, c.height, c.onChat, c.loading); ok != c.want || (ok && i != 1) {
+		if i, ok := pinnedProgressRow(rows, c.first, c.height, c.onChat); ok != c.want || (ok && i != 1) {
 			t.Errorf("%+v: got %d %t", c, i, ok)
 		}
 	}
-	if _, ok := pinnedProgressRow(rows[:1], 1, 5, true, false); ok {
+	if _, ok := pinnedProgressRow(rows[:1], 1, 5, true); ok {
 		t.Error("pinned without a progress row")
 	}
 }
