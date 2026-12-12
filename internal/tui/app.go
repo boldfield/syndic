@@ -1432,7 +1432,10 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 		a.refusal = formatRefusal(msg.err)
 		return nil
 	}
-	a.inputs[msg.turnID] = msg.sub.input
+	if msg.sub.retryOf == "" {
+		// A retry turn's input is the source's, read from the turn's record.
+		a.inputs[msg.turnID] = msg.sub.input
+	}
 	a.state.TurnConversation = withTurnConversation(a.state.TurnConversation, msg.turnID, msg.conversationID)
 	// A reply that belongs to an earlier opening does not move the screen:
 	// the conversation was left since, and what is typed now is not its input.
@@ -1455,8 +1458,11 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 		a.state.Scope.add(msg.turnID)
 	}
 	a.convTurns++
-	a.clearInput()
-	a.discardUndo()
+	if msg.sub.retryOf == "" {
+		// A retry submits neither the text in the input nor its attachments.
+		a.clearInput()
+		a.discardUndo()
+	}
 	a.state.NextPreset = "" // /mode applies to one submit
 	if isTerminalState(a.state.TurnState[msg.turnID]) {
 		return nil

@@ -248,6 +248,7 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 | `/switch <id or name>` | Open the conversation with this id, a unique prefix of it, or this name. |
 | `/workspaces` | List the workspaces that have a conversation, latest activity first. Read-only. |
 | `/trim <turn>` | Leave the turns before this one out of later history, after a confirmation. |
+| `/retry [<turn>]` | Submit the last turn of this conversation, or the named one, again: a new turn for the same request whose author is given the earlier candidate and what its reviewers said. The text in the input is left alone. |
 | `/mode <preset>` | Use this preset for the next prompt only. |
 | `/quick <name>\|off` | Select or deselect a quick profile for this client. |
 | `/rounds [n]` | Show the revisions allowed per turn, or set them for this client. |
