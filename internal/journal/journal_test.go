@@ -1710,7 +1710,10 @@ func TestStoreAppendMessageHashAndSequence(t *testing.T) {
 func TestStoreRecoverPending(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db1 := openMigratedCopy(t, dbPath)
+	db1, err := journal.Open(dbPath)
+	if err != nil {
+		t.Fatalf("failed to open database: %v", err)
+	}
 
 	store := journal.NewStore(db1)
 

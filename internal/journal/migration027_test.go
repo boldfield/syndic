@@ -85,7 +85,7 @@ func TestMigration027UpgradeKeepsHistoryDocument(t *testing.T) {
 		{ID: "t2", State: "solo_complete", Input: "second input", Answer: "second answer"},
 	})
 
-	db, err := journal.OpenUnsynced(path)
+	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}

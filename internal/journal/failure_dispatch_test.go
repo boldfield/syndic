@@ -169,7 +169,7 @@ func TestMigration030UpgradeKeepsOldRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := journal.OpenUnsynced(path)
+	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}

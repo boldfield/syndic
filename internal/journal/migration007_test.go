@@ -59,7 +59,7 @@ func TestMigration007UpgradeFromV6(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := journal.OpenUnsynced(path)
+	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -571,7 +571,7 @@ func TestMigration007LegacyTurnBytesPreserved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := journal.OpenUnsynced(path)
+	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -713,7 +713,7 @@ func TestMigration007FreshAndUpgradeConverge(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	upgraded, err := journal.OpenUnsynced(path)
+	upgraded, err := journal.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}

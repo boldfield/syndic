@@ -248,7 +248,7 @@ func TestMigration026OldJournalHasNoAccount(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err := journal.OpenUnsynced(path)
+	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}

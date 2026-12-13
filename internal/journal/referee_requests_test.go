@@ -124,7 +124,10 @@ func TestRefereeRequestRoundTripAcrossReopen(t *testing.T) {
 	sort.Strings(names)
 
 	path := filepath.Join(t.TempDir(), "referee.db")
-	db := openMigratedCopy(t, path)
+	db, err := journal.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := journal.NewStore(db)
 	ids := beginRefereeAttempts(t, store, len(names))
 	err = store.Tx(func(tx *journal.Tx) error {
@@ -401,7 +404,7 @@ func TestMigration028OldJournalHasNoRefereeRequest(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err := journal.OpenUnsynced(path)
+	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}

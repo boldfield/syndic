@@ -56,7 +56,7 @@ func TestMigration010RebuildPreservesAttempts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := journal.OpenUnsynced(path)
+	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}

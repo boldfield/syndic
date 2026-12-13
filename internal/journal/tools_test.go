@@ -367,7 +367,10 @@ func TestAtomicRecordAndEventRollback(t *testing.T) {
 // ContentRange's content ref.
 func TestHashAddressedEvidenceSurvivesRestart(t *testing.T) {
 	path := t.TempDir() + "/tools.db"
-	db := openMigratedCopy(t, path)
+	db, err := journal.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := journal.NewStore(db)
 	f := buildToolsTurn(t, store)
 
@@ -380,7 +383,7 @@ func TestHashAddressedEvidenceSurvivesRestart(t *testing.T) {
 
 	var callID string
 	var obsFile, obsDir, obsAbsent journal.Observation
-	err := store.Tx(func(tx *journal.Tx) error {
+	err = store.Tx(func(tx *journal.Tx) error {
 		call, err := tx.RecordToolCall(f.author, 0, "c0", "read_file", "read", args)
 		if err != nil {
 			return err
