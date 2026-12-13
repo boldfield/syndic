@@ -211,44 +211,54 @@ func cmdResume(a *App, args []string) tea.Cmd {
 	if len(args) == 0 {
 		return a.reconnect()
 	}
-	var req wire.ResumeRequest
-	var what string
-	// "/resume <id>" and "/resume <id> clear-cooldown" are the participant's
-	// when the roster names <id>, whatever the word; the keyword forms are
-	// read only otherwise.
-	if len(args) == 1 && rosterHas(a, args[0]) {
-		req.Participant, what = &args[0], args[0]
-		return resumeCmd(a, req, what)
-	}
-	if len(args) == 2 && args[1] == clearCooldownWord && rosterHas(a, args[0]) {
-		req.Participant, what, req.ClearCooldown = &args[0], args[0], true
-		return resumeCmd(a, req, what)
-	}
-	clear := args[len(args)-1] == clearCooldownWord
-	if clear {
-		args = args[:len(args)-1]
-	}
-	switch {
-	case len(args) == 2 && args[0] == "endpoint":
-		if clear {
-			a.refusal = endpointClearCooldown
-			return nil
-		}
-		req.Endpoint, what = &args[1], "endpoint "+args[1]
-	case len(args) == 2 && args[0] == "scope":
-		if !clear {
-			a.refusal = resumeUsage
-			return nil
-		}
-		req.Scope, what = &args[1], "scope "+args[1]
-	case len(args) == 1 && args[0] != "endpoint" && args[0] != "scope":
-		req.Participant, what = &args[0], args[0]
-	default:
-		a.refusal = resumeUsage
+	req, what, refusal := parseResume(a, args)
+	if refusal != "" {
+		a.refusal = refusal
 		return nil
 	}
-	req.ClearCooldown = clear
 	return resumeCmd(a, req, what)
+}
+
+// parseResume reads a /resume's words as the request and the name of what
+// it resumes, or as the refusal to show. The roster reserves no name, so the
+// grammar is settled as a whole (the operator's ruling of December 12, 2026):
+//
+//   - "<participant>" and "<participant> clear-cooldown" are the
+//     participant's, whatever the id, unless the id is "endpoint" or "scope"
+//     and the roster names no such participant. A roster participant's id
+//     wins over the keyword reading.
+//   - Otherwise "endpoint <name>" and "scope <name> clear-cooldown" are the
+//     keyword forms, and the word after "endpoint" or "scope" is always the
+//     name, "endpoint", "scope" and "clear-cooldown" included.
+//   - "clear-cooldown" is a modifier only after a complete target: a
+//     participant's id, "endpoint <name>" or "scope <name>". Anywhere else
+//     it is a name.
+//   - "endpoint <name> clear-cooldown" sends nothing and names the two forms
+//     that clear (OQ-20, the operator's ruling of December 12, 2026).
+//
+// Every /resume line the participants tab prints is one of these forms, so
+// each dispatches to the row it was printed for. The one line two rows can
+// share is "/resume endpoint clear-cooldown", when the roster has both a
+// participant called endpoint and an endpoint called clear-cooldown; it is
+// the participant's, by the first rule.
+func parseResume(a *App, args []string) (req wire.ResumeRequest, what, refusal string) {
+	clear := args[len(args)-1] == clearCooldownWord
+	keyword := args[0] == "endpoint" || args[0] == "scope"
+	if fits := len(args) == 1 || (len(args) == 2 && clear); fits && (!keyword || rosterHas(a, args[0])) {
+		req.Participant, req.ClearCooldown = &args[0], len(args) == 2
+		return req, args[0], ""
+	}
+	switch {
+	case args[0] == "endpoint" && len(args) == 2:
+		req.Endpoint, what = &args[1], "endpoint "+args[1]
+	case args[0] == "endpoint" && len(args) == 3 && clear:
+		return req, "", endpointClearCooldown
+	case args[0] == "scope" && len(args) == 3 && clear:
+		req.Scope, what, req.ClearCooldown = &args[1], "scope "+args[1], true
+	default:
+		return req, "", resumeUsage
+	}
+	return req, what, ""
 }
 
 // resumeCmd sends the resume, after a confirmation when it clears cooldowns,
@@ -338,6 +348,9 @@ func suspendsEndpoint(a *App, args []string) bool {
 // cmdSuspend suspends a participant's member row, or an endpoint's row, with
 // the reason, after a confirmation (v10 delta, sections 4 and 10). Until the
 // confirmation is answered yes nothing is sent. The reply's rows are shown.
+// The first word is the participant's id, whatever it is, unless it is
+// "endpoint" and the words are the endpoint form (suspendsEndpoint); the
+// word after "endpoint" is then the name, whatever it is.
 func cmdSuspend(a *App, args []string) tea.Cmd {
 	var req wire.SuspendRequest
 	var what string
