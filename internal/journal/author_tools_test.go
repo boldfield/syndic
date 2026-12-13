@@ -209,6 +209,7 @@ func TestAuthorToolAccountOfPrecedingTurn(t *testing.T) {
 // seeds a turn, upgrades through journal.Open, and checks that the turn reads
 // as having no account.
 func TestMigration026OldJournalHasNoAccount(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {

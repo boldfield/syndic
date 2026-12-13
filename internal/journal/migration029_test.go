@@ -18,6 +18,7 @@ import (
 // append-only triggers still refuse an update or a delete of an old row and of
 // a new one, and that the constraints on the new columns hold.
 func TestMigration029UpgradeLeavesOldRowsAbsent(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {

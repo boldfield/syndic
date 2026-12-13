@@ -11,10 +11,7 @@ import (
 func cdStore(t *testing.T) (*journal.Store, string) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "cd.db")
-	db, err := journal.Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openMigratedCopy(t, p)
 	t.Cleanup(func() { _ = db.Close() })
 	return journal.NewStore(db), p
 }

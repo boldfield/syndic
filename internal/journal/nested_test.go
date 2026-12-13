@@ -119,6 +119,7 @@ func TestNestedErrorUndoesScopeOnly(t *testing.T) {
 }
 
 func TestNestedContainsRefusedStatements(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(tx *Tx, turnID string) error{
 		"check": func(tx *Tx, turnID string) error {
 			_, err := tx.tx.Exec(`INSERT INTO attempts (id, turn_id, participant, phase, epoch, dispatched_at, state) VALUES ('bad-a', ?, 'p', 'x', 0, 'now', 'bogus')`, turnID)
@@ -216,6 +217,7 @@ func (tx *Tx) lastMessageSeq(t *testing.T, turnID string) int64 {
 }
 
 func TestNestedInsideNested(t *testing.T) {
+	t.Parallel()
 	t.Run("inner fails, outer succeeds", func(t *testing.T) {
 		store, _ := nestedStore(t)
 		err := store.Tx(func(tx *Tx) error {

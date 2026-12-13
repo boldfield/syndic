@@ -367,10 +367,7 @@ func TestAtomicRecordAndEventRollback(t *testing.T) {
 // ContentRange's content ref.
 func TestHashAddressedEvidenceSurvivesRestart(t *testing.T) {
 	path := t.TempDir() + "/tools.db"
-	db, err := journal.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openMigratedCopy(t, path)
 	store := journal.NewStore(db)
 	f := buildToolsTurn(t, store)
 
@@ -383,7 +380,7 @@ func TestHashAddressedEvidenceSurvivesRestart(t *testing.T) {
 
 	var callID string
 	var obsFile, obsDir, obsAbsent journal.Observation
-	err = store.Tx(func(tx *journal.Tx) error {
+	err := store.Tx(func(tx *journal.Tx) error {
 		call, err := tx.RecordToolCall(f.author, 0, "c0", "read_file", "read", args)
 		if err != nil {
 			return err
@@ -1181,19 +1178,17 @@ func TestVerdictEvidenceReceivedAfterVerdictRefused(t *testing.T) {
 // Many observations and staged paths, including names with every awkward
 // byte, round-trip through a restart and rebuild from their hashes.
 func TestToolRecordsAtScale(t *testing.T) {
+	t.Parallel()
 	n := 1500
 	if testing.Short() {
 		n = 150
 	}
 	path := t.TempDir() + "/scale.db"
-	db, err := journal.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openMigratedCopy(t, path)
 	store := journal.NewStore(db)
 	f := buildToolsTurn(t, store)
 	contents := map[string][]byte{}
-	err = store.Tx(func(tx *journal.Tx) error {
+	err := store.Tx(func(tx *journal.Tx) error {
 		for i := 0; i < n; i++ {
 			p := fmt.Sprintf("dir/%04d\n\xff:%d", i, i)
 			base := []byte(fmt.Sprintf("base %d", i))

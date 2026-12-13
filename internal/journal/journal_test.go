@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/journal"
@@ -769,6 +771,7 @@ func TestForeignKeyConstraintWithNullableTurnID(t *testing.T) {
 }
 
 func TestUpgradePathV2ToV3(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 
@@ -1121,6 +1124,7 @@ func TestOpenOnMigratedDBNoChange(t *testing.T) {
 }
 
 func TestUpgradePathV1ToV2(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 
@@ -1361,15 +1365,79 @@ func TestWithdrawnAgainstHashConstraint(t *testing.T) {
 	}
 }
 
-// openTestDB opens a database in a temporary directory for testing
-func openTestDB(t *testing.T) (*journal.DB, func()) {
+// migratedTemplate builds, once per test binary, a fully migrated database
+// file with no WAL state left behind. openTestDB copies it for every test, so
+// the migrations are applied once rather than once per test.
+var (
+	migratedTemplateOnce sync.Once
+	migratedTemplatePath string
+	migratedTemplateErr  error
+)
+
+func migratedTemplate() (string, error) {
+	migratedTemplateOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "journal-template-")
+		if err != nil {
+			migratedTemplateErr = err
+			return
+		}
+		path := filepath.Join(dir, "template.db")
+		db, err := journal.Open(path)
+		if err != nil {
+			migratedTemplateErr = err
+			return
+		}
+		// Fold the WAL into the main file so the file alone is the database.
+		if _, err := db.Conn().Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			_ = db.Close()
+			migratedTemplateErr = err
+			return
+		}
+		migratedTemplateErr = db.Close()
+		migratedTemplatePath = path
+	})
+	return migratedTemplatePath, migratedTemplateErr
+}
+
+// TestMain removes the shared template database after the run.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if migratedTemplatePath != "" {
+		_ = os.RemoveAll(filepath.Dir(migratedTemplatePath))
+	}
+	os.Exit(code)
+}
+
+// openMigratedCopy writes a copy of the migrated template database to path
+// and opens it. The copy is private to the caller; tests that reopen path
+// afterwards get the same file.
+func openMigratedCopy(t *testing.T, path string) *journal.DB {
 	t.Helper()
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
+	template, err := migratedTemplate()
+	if err != nil {
+		t.Fatalf("failed to build migrated template database: %v", err)
+	}
+	data, err := os.ReadFile(template)
+	if err != nil {
+		t.Fatalf("failed to read template database: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("failed to copy template database: %v", err)
+	}
+	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatalf("failed to open database: %v", err)
 	}
+	return db
+}
+
+// openTestDB opens a private, fully migrated database in a temporary
+// directory for testing. It copies a database migrated once per test binary;
+// tests of Open, migrations, schema versions or durability call journal.Open
+// themselves.
+func openTestDB(t *testing.T) (*journal.DB, func()) {
+	t.Helper()
+	db := openMigratedCopy(t, filepath.Join(t.TempDir(), "test.db"))
 	return db, func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close database: %v", err)
@@ -1401,10 +1469,7 @@ func setupTestData(t *testing.T, conn *sql.DB, runID, turnID string) {
 func TestStoreCreateRunHashCorrectness(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1433,10 +1498,7 @@ func TestStoreCreateRunHashCorrectness(t *testing.T) {
 func TestStoreCreateRunInvalidJSON(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1445,7 +1507,7 @@ func TestStoreCreateRunInvalidJSON(t *testing.T) {
 
 	store := journal.NewStore(db)
 
-	_, _, err = store.CreateRun([]byte(`invalid json`))
+	_, _, err := store.CreateRun([]byte(`invalid json`))
 	if err == nil {
 		t.Errorf("expected error for invalid JSON, but got none")
 	}
@@ -1454,10 +1516,7 @@ func TestStoreCreateRunInvalidJSON(t *testing.T) {
 func TestStoreCreateRunSecondConnectionVisibility(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db1, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db1 := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db1.Close(); err != nil {
 			t.Logf("failed to close db1: %v", err)
@@ -1495,10 +1554,7 @@ func TestStoreCreateRunSecondConnectionVisibility(t *testing.T) {
 func TestStoreCompleteAttemptTwiceError(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1545,10 +1601,7 @@ func TestStoreCompleteAttemptTwiceError(t *testing.T) {
 func TestStoreCompleteAttemptRejectsNonPending(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1587,10 +1640,7 @@ func TestStoreCompleteAttemptRejectsNonPending(t *testing.T) {
 func TestStoreMarkUnknownRejectsNonPending(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1629,10 +1679,7 @@ func TestStoreMarkUnknownRejectsNonPending(t *testing.T) {
 func TestStoreAppendMessageHashAndSequence(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1704,10 +1751,7 @@ func TestStoreAppendMessageHashAndSequence(t *testing.T) {
 func TestStoreRecoverPending(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db1, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db1 := openMigratedCopy(t, dbPath)
 
 	store := journal.NewStore(db1)
 
@@ -1771,10 +1815,7 @@ func TestStoreRecoverPending(t *testing.T) {
 func TestStoreSetTurnTerminalRejectsAlreadyTerminal(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1808,10 +1849,7 @@ func TestStoreSetTurnTerminalRejectsAlreadyTerminal(t *testing.T) {
 func TestStoreQuarantineLateOutputPreservesTerminalState(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1861,10 +1899,7 @@ func TestStoreQuarantineLateOutputPreservesTerminalState(t *testing.T) {
 func TestStoreQuarantineLateOutputRejectsCompleted(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1903,10 +1938,7 @@ func TestStoreQuarantineLateOutputRejectsCompleted(t *testing.T) {
 func TestStoreGetRunParsesCURRENT_TIMESTAMP(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1934,10 +1966,7 @@ func TestStoreGetRunParsesCURRENT_TIMESTAMP(t *testing.T) {
 func TestStoreGetAttemptParsesDates(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -1974,10 +2003,7 @@ func TestStoreGetAttemptParsesDates(t *testing.T) {
 
 func TestStoreBeginAttemptVisibleFromSecondConnection(t *testing.T) {
 	dbPath := t.TempDir() + "/test.db"
-	db1, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db1 := openMigratedCopy(t, dbPath)
 	defer func() {
 		if err := db1.Close(); err != nil {
 			t.Logf("failed to close db1: %v", err)
@@ -2018,10 +2044,7 @@ func TestStoreBeginAttemptVisibleFromSecondConnection(t *testing.T) {
 }
 
 func TestStoreQuarantineLateOutputOnUnknownAttempt(t *testing.T) {
-	db, err := journal.Open(t.TempDir() + "/test.db")
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, t.TempDir()+"/test.db")
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)
@@ -2068,10 +2091,7 @@ func TestStoreQuarantineLateOutputOnUnknownAttempt(t *testing.T) {
 }
 
 func TestStoreAppendEventWithoutTurn(t *testing.T) {
-	db, err := journal.Open(t.TempDir() + "/test.db")
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	db := openMigratedCopy(t, t.TempDir()+"/test.db")
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close db: %v", err)

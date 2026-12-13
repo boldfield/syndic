@@ -143,6 +143,7 @@ func TestAbandonProbingEngineRuns(t *testing.T) {
 // database and checks the rebuilt runs table keeps its rows, its kind
 // default, the immutability trigger and the foreign key from turns.
 func TestMigration009RebuildPreservesRuns(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {

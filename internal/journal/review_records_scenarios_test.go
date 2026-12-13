@@ -116,6 +116,8 @@ func TestReviewRecordsOversizedAtScale(t *testing.T) {
 	}
 	for _, accept := range []bool{true, false} {
 		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {
+			// Each case has its own database, so the two run side by side.
+			t.Parallel()
 			db, cleanup := openTestDB(t)
 			defer cleanup()
 			store := journal.NewStore(db)
@@ -171,6 +173,7 @@ func TestReviewRecordsOversizedAtScale(t *testing.T) {
 // Five reviewers over six rounds, each block carrying large evidence and
 // remedy, page completely in bounded frames and every ref fetches intact.
 func TestReviewRecordsLargeContentPaging(t *testing.T) {
+	t.Parallel()
 	size := 600 << 10
 	if testing.Short() {
 		size = 8 << 10

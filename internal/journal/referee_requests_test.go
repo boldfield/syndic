@@ -124,10 +124,7 @@ func TestRefereeRequestRoundTripAcrossReopen(t *testing.T) {
 	sort.Strings(names)
 
 	path := filepath.Join(t.TempDir(), "referee.db")
-	db, err := journal.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openMigratedCopy(t, path)
 	store := journal.NewStore(db)
 	ids := beginRefereeAttempts(t, store, len(names))
 	err = store.Tx(func(tx *journal.Tx) error {
@@ -187,14 +184,11 @@ func indexOf(xs []string, x string) int {
 // definitions records their absence and reads back with none.
 func TestRefereeRequestNoDefinitions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "referee.db")
-	db, err := journal.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openMigratedCopy(t, path)
 	store := journal.NewStore(db)
 	ids := beginRefereeAttempts(t, store, 2)
 	msgs := []transport.Message{{Role: "system", Content: "s"}, {Role: "user", Content: "u"}}
-	err = store.Tx(func(tx *journal.Tx) error {
+	err := store.Tx(func(tx *journal.Tx) error {
 		if err := tx.WriteRefereeRequest(ids[0], msgs, nil); err != nil {
 			return err
 		}
@@ -225,10 +219,7 @@ func TestRefereeRequestNoDefinitions(t *testing.T) {
 // each distinct value is held once in the content store and both read back.
 func TestRefereeRequestSharedContentStoredOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "referee.db")
-	db, err := journal.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openMigratedCopy(t, path)
 	store := journal.NewStore(db)
 	ids := beginRefereeAttempts(t, store, 2)
 	system := "a system prompt shared by both attempts"
@@ -239,7 +230,7 @@ func TestRefereeRequestSharedContentStoredOnce(t *testing.T) {
 		{Role: "tool", ToolCallID: "c1", Content: system},
 	}
 	defs := tools.All()
-	err = store.Tx(func(tx *journal.Tx) error {
+	err := store.Tx(func(tx *journal.Tx) error {
 		for _, id := range ids {
 			if err := tx.WriteRefereeRequest(id, msgs, defs); err != nil {
 				return err
@@ -284,10 +275,7 @@ func TestRefereeRequestSharedContentStoredOnce(t *testing.T) {
 // an attempt is refused, that the rows cannot be changed or removed, and that
 // only a referee attempt takes a record.
 func TestRefereeRequestWrittenOnceAndImmutable(t *testing.T) {
-	db, err := journal.Open(filepath.Join(t.TempDir(), "referee.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openMigratedCopy(t, filepath.Join(t.TempDir(), "referee.db"))
 	defer func() { _ = db.Close() }()
 	store := journal.NewStore(db)
 	ids := beginRefereeAttempts(t, store, 1)
@@ -298,7 +286,7 @@ func TestRefereeRequestWrittenOnceAndImmutable(t *testing.T) {
 	if err := store.Tx(func(tx *journal.Tx) error { return tx.WriteRefereeRequest(ids[0], msgs, tools.All()) }); err != nil {
 		t.Fatal(err)
 	}
-	err = store.Tx(func(tx *journal.Tx) error { return tx.WriteRefereeRequest(ids[0], msgs[:1], nil) })
+	err := store.Tx(func(tx *journal.Tx) error { return tx.WriteRefereeRequest(ids[0], msgs[:1], nil) })
 	if err == nil || !strings.Contains(err.Error(), "already written") {
 		t.Fatalf("second write = %v; want refused", err)
 	}
@@ -350,10 +338,7 @@ func TestRefereeRequestWrittenOnceAndImmutable(t *testing.T) {
 // TestRefereeRequestRefusesInexactValue checks that a definition holding a
 // value the record cannot rebuild with its type is refused, not narrowed.
 func TestRefereeRequestRefusesInexactValue(t *testing.T) {
-	db, err := journal.Open(filepath.Join(t.TempDir(), "referee.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := openMigratedCopy(t, filepath.Join(t.TempDir(), "referee.db"))
 	defer func() { _ = db.Close() }()
 	store := journal.NewStore(db)
 	ids := beginRefereeAttempts(t, store, 1)
@@ -361,7 +346,7 @@ func TestRefereeRequestRefusesInexactValue(t *testing.T) {
 		Name:       "odd",
 		Parameters: map[string]interface{}{"enum": []int{1, 2}},
 	}}}
-	err = store.Tx(func(tx *journal.Tx) error {
+	err := store.Tx(func(tx *journal.Tx) error {
 		return tx.WriteRefereeRequest(ids[0], []transport.Message{{Role: "user", Content: "u"}}, defs)
 	})
 	if err == nil || !strings.Contains(err.Error(), "cannot be recorded exactly") {
@@ -376,6 +361,7 @@ func TestRefereeRequestRefusesInexactValue(t *testing.T) {
 // hand, seeds a referee attempt, upgrades through journal.Open, and checks
 // that the attempt reads as having no record, without an error.
 func TestMigration028OldJournalHasNoRefereeRequest(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {

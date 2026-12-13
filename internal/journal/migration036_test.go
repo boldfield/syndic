@@ -59,6 +59,7 @@ func turnsWithoutRetryOf(t *testing.T, conn *sql.DB) string {
 // for byte as it was, that turns differs only by the added column, and that
 // the column is immutable.
 func TestMigration036UpgradeLeavesEveryRowAsItWasAndRetryOfEmpty(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {

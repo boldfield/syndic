@@ -36,6 +36,7 @@ func TestMigration004FreshVersion(t *testing.T) {
 }
 
 func TestMigration004UpgradeFromV3(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/test.db"
 	conn, err := sql.Open("sqlite", path)
 	if err != nil {

@@ -26,6 +26,7 @@ func TestMigration007FreshVersion(t *testing.T) {
 }
 
 func TestMigration007UpgradeFromV6(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/test.db"
 	conn, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -530,6 +531,7 @@ var v6Tables = []string{
 // table, upgrades, and asserts every pre-existing column (including each
 // journal_seq) is identical afterwards and each turn got its own conversation.
 func TestMigration007LegacyTurnBytesPreserved(t *testing.T) {
+	t.Parallel()
 	path, conn := buildV6DB(t)
 
 	mustExec(t, conn, `INSERT INTO runs (id, manifest, manifest_hash, kind) VALUES ('r1', '{"a":1}', 'mh', 'engine')`)
@@ -703,6 +705,7 @@ func schemaSnapshot(t *testing.T, conn *sql.DB) map[string]string {
 // TestMigration007FreshAndUpgradeConverge compares the complete schema of a
 // fresh database against a v6 database upgraded by Open, in both directions.
 func TestMigration007FreshAndUpgradeConverge(t *testing.T) {
+	t.Parallel()
 	fresh, cleanup := openTestDB(t)
 	defer cleanup()
 

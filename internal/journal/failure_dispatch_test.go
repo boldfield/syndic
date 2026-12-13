@@ -127,6 +127,7 @@ func TestWaitingStateAndStartListings(t *testing.T) {
 // with an unfinished attempt and a dispatch row; they read as in flight and
 // the new columns are absent.
 func TestMigration030UpgradeKeepsOldRows(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {

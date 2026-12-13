@@ -267,6 +267,7 @@ func TestDeliberationPhaseHashAndEvents(t *testing.T) {
 // and checks every row survives and an old turn reads back with null mode
 // fields.
 func TestMigration018UpgradeKeepsRows(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {

@@ -29,6 +29,7 @@ func historyHash(t *testing.T, turns []journal.HistoryTurn) (string, string) {
 // journal.Open, and checks that the history document and its hash are the
 // same before and after, and that the column is immutable.
 func TestMigration027UpgradeKeepsHistoryDocument(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {

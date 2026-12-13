@@ -15,6 +15,7 @@ import (
 // both are unchanged, that class exec is now admitted and an unknown class is
 // not, and that the rebuilt table keeps its append-only triggers.
 func TestMigration017UpgradeRetainsToolCalls(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {

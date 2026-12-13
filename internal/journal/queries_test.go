@@ -149,6 +149,7 @@ func build004(t *testing.T) string {
 }
 
 func TestMigration005OverV004ProbeRows(t *testing.T) {
+	t.Parallel()
 	path := build004(t)
 	db, err := journal.Open(path)
 	if err != nil {
@@ -506,6 +507,7 @@ func TestTranscriptMessageItemRefUsableForContent(t *testing.T) {
 }
 
 func TestTranscriptPageLegacyRowsFirst(t *testing.T) {
+	t.Parallel()
 	path := build004(t)
 	db, err := journal.Open(path)
 	if err != nil {
@@ -695,6 +697,7 @@ func TestContentRangeNoSuchContent(t *testing.T) {
 }
 
 func TestListAttemptsDispatchOrder(t *testing.T) {
+	t.Parallel()
 	path := build004(t)
 	db, err := journal.Open(path)
 	if err != nil {

@@ -367,6 +367,7 @@ func dumpExistingTables(t *testing.T, conn *sql.DB, tables []string) map[string]
 // through journal.Open: the new table exists and is empty, and every existing
 // table's schema and rows read back byte for byte as they were.
 func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
 	if err != nil {
