@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +18,10 @@ import (
 
 func openAttachStore(t *testing.T, path string) (*journal.DB, *journal.Store) {
 	t.Helper()
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		db := openMigratedCopy(t, path)
+		return db, journal.NewStore(db)
+	}
 	db, err := journal.Open(path)
 	if err != nil {
 		t.Fatal(err)

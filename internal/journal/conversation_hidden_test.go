@@ -123,6 +123,7 @@ func TestConversationHiddenUnknownID(t *testing.T) {
 
 // Order is by seq, not set_at, and survives closing and opening the journal.
 func TestConversationHiddenOrderIgnoresSetAtAndSurvivesReopen(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "hidden.db")
 	db, err := journal.Open(path)
 	if err != nil {
@@ -369,7 +370,7 @@ func dumpExistingTables(t *testing.T, conn *sql.DB, tables []string) map[string]
 func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +424,7 @@ func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T)
 		t.Fatal(err)
 	}
 
-	db, err := journal.Open(path)
+	db, err := journal.OpenUnsynced(path)
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}

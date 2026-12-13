@@ -28,7 +28,7 @@ func TestMigration007FreshVersion(t *testing.T) {
 func TestMigration007UpgradeFromV6(t *testing.T) {
 	t.Parallel()
 	path := t.TempDir() + "/test.db"
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestMigration007UpgradeFromV6(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := journal.Open(path)
+	db, err := journal.OpenUnsynced(path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -449,7 +449,7 @@ func TestSetLatestCandidateTurnUpdateFailureRollsBack(t *testing.T) {
 func buildV6DB(t *testing.T) (string, *sql.DB) {
 	t.Helper()
 	path := t.TempDir() + "/v6.db"
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +571,7 @@ func TestMigration007LegacyTurnBytesPreserved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := journal.Open(path)
+	db, err := journal.OpenUnsynced(path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -713,7 +713,7 @@ func TestMigration007FreshAndUpgradeConverge(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	upgraded, err := journal.Open(path)
+	upgraded, err := journal.OpenUnsynced(path)
 	if err != nil {
 		t.Fatal(err)
 	}

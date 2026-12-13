@@ -19,7 +19,7 @@ import (
 func TestMigration014UpgradeRetainsData(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestMigration014UpgradeRetainsData(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := journal.Open(path)
+	db, err := journal.OpenUnsynced(path)
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}

@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/journal"
 )
 
 func TestOpenCreatesSchema(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 
@@ -398,6 +398,7 @@ func TestForeignKeyConstraints(t *testing.T) {
 }
 
 func TestForeignKeyEnforcedOnNewConnection(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 	db, err := journal.Open(dbPath)
@@ -697,6 +698,7 @@ func TestMissingEnumCheckConstraints(t *testing.T) {
 }
 
 func TestFreshDBSchemaVersion4(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 	db, err := journal.Open(dbPath)
@@ -966,6 +968,7 @@ func TestEventsImmutabilityAfterMigration(t *testing.T) {
 }
 
 func TestOpenOnMigratedDBNoChange(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 
@@ -1365,46 +1368,10 @@ func TestWithdrawnAgainstHashConstraint(t *testing.T) {
 	}
 }
 
-// migratedTemplate builds, once per test binary, a fully migrated database
-// file with no WAL state left behind. openTestDB copies it for every test, so
-// the migrations are applied once rather than once per test.
-var (
-	migratedTemplateOnce sync.Once
-	migratedTemplatePath string
-	migratedTemplateErr  error
-)
-
-func migratedTemplate() (string, error) {
-	migratedTemplateOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "journal-template-")
-		if err != nil {
-			migratedTemplateErr = err
-			return
-		}
-		path := filepath.Join(dir, "template.db")
-		db, err := journal.Open(path)
-		if err != nil {
-			migratedTemplateErr = err
-			return
-		}
-		// Fold the WAL into the main file so the file alone is the database.
-		if _, err := db.Conn().Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-			_ = db.Close()
-			migratedTemplateErr = err
-			return
-		}
-		migratedTemplateErr = db.Close()
-		migratedTemplatePath = path
-	})
-	return migratedTemplatePath, migratedTemplateErr
-}
-
 // TestMain removes the shared template database after the run.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if migratedTemplatePath != "" {
-		_ = os.RemoveAll(filepath.Dir(migratedTemplatePath))
-	}
+	journal.RemoveMigratedTemplate()
 	os.Exit(code)
 }
 
@@ -1413,16 +1380,8 @@ func TestMain(m *testing.M) {
 // afterwards get the same file.
 func openMigratedCopy(t *testing.T, path string) *journal.DB {
 	t.Helper()
-	template, err := migratedTemplate()
-	if err != nil {
-		t.Fatalf("failed to build migrated template database: %v", err)
-	}
-	data, err := os.ReadFile(template)
-	if err != nil {
-		t.Fatalf("failed to read template database: %v", err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("failed to copy template database: %v", err)
+	if err := journal.CopyMigratedTemplate(path); err != nil {
+		t.Fatalf("failed to copy migrated template database: %v", err)
 	}
 	db, err := journal.Open(path)
 	if err != nil {
@@ -2214,6 +2173,7 @@ func TestGetReviewerOpenBlockIDsAcrossRounds(t *testing.T) {
 // per-commit sync and keeps the pragmas Open sets, and that Open keeps the
 // sync on.
 func TestOpenUnsyncedSkipsOnlyTheSync(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		open func(string) (*journal.DB, error)

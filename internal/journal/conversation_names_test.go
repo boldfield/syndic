@@ -167,6 +167,7 @@ func TestConversationNameUnknownID(t *testing.T) {
 
 // Order is by seq, not set_at, and survives closing and opening the journal.
 func TestConversationNameOrderIgnoresSetAtAndSurvivesReopen(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "names.db")
 	db, err := journal.Open(path)
 	if err != nil {

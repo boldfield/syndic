@@ -38,7 +38,7 @@ func TestMigration004FreshVersion(t *testing.T) {
 func TestMigration004UpgradeFromV3(t *testing.T) {
 	t.Parallel()
 	path := t.TempDir() + "/test.db"
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestMigration004UpgradeFromV3(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := journal.Open(path)
+	db, err := journal.OpenUnsynced(path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

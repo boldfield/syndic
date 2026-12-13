@@ -31,7 +31,7 @@ func historyHash(t *testing.T, turns []journal.HistoryTurn) (string, string) {
 func TestMigration027UpgradeKeepsHistoryDocument(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestMigration027UpgradeKeepsHistoryDocument(t *testing.T) {
 		{ID: "t2", State: "solo_complete", Input: "second input", Answer: "second answer"},
 	})
 
-	db, err := journal.Open(path)
+	db, err := journal.OpenUnsynced(path)
 	if err != nil {
 		t.Fatalf("upgrade: %v", err)
 	}

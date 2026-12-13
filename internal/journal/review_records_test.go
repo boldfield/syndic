@@ -244,6 +244,7 @@ func TestReviewRecordsWrittenAtAcceptance(t *testing.T) {
 }
 
 func TestReviewRecordsSurviveReopen(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/test.db"
 	db, err := journal.Open(path)
 	if err != nil {
@@ -262,6 +263,7 @@ func TestReviewRecordsSurviveReopen(t *testing.T) {
 }
 
 func TestReviewRecordsOversizedShortForm(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

@@ -3,6 +3,7 @@ package journal
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -11,7 +12,11 @@ var errScopeTest = errors.New("scope test failure")
 
 func nestedStore(t *testing.T) (*Store, string) {
 	t.Helper()
-	db, err := Open(t.TempDir() + "/test.db")
+	path := filepath.Join(t.TempDir(), "test.db")
+	if err := CopyMigratedTemplate(path); err != nil {
+		t.Fatalf("copy migrated template: %v", err)
+	}
+	db, err := Open(path)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

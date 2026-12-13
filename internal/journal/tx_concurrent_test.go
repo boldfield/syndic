@@ -12,6 +12,9 @@ import (
 func TestTxConcurrentSerializedCounter(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
+	if err := CopyMigratedTemplate(dbPath); err != nil {
+		t.Fatalf("failed to copy migrated template: %v", err)
+	}
 	db, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("failed to open database: %v", err)
