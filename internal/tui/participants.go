@@ -155,6 +155,18 @@ func cooldownEnd(until *string, unbounded bool, now time.Time) string {
 	return "until " + engineTime(*until, now)
 }
 
+// participantTarget is how /resume and /suspend name the participant: the
+// bare id, or "participant <id>" when the id is itself one of the words that
+// begin a named form, since the bare form cannot name such a participant
+// (OQ-21). The tab prints this so that every line it prints is read as the
+// row it was printed for.
+func participantTarget(id string) string {
+	if isTargetWord(id) {
+		return wordParticipant + " " + plain(id)
+	}
+	return plain(id)
+}
+
 // resumeLine is the command that resumes the participant's row that is not
 // healthy: the endpoint row's resumes the endpoint, a member row's the
 // participant (v10 delta, section 4, "Operator").
@@ -162,7 +174,7 @@ func resumeLine(p ParticipantInfo) string {
 	if p.Health != nil && p.Health.Row == "endpoint" && p.Endpoint != "" {
 		return "/resume endpoint " + plain(p.Endpoint)
 	}
-	return "/resume " + plain(p.ID)
+	return "/resume " + participantTarget(p.ID)
 }
 
 // scopeName is the rate_limit_scope a scope key names, and whether it names
@@ -194,7 +206,7 @@ func healthEntry(p ParticipantInfo, now time.Time) []string {
 	if c := p.Cooling; c != nil {
 		lines = append(lines,
 			fmt.Sprintf("%s: cooling, cause %s, %s", plain(p.ID), plain(orDash(c.Cause)), cooldownEnd(c.Until, c.Unbounded, now)),
-			"  clear: /resume "+plain(p.ID)+" "+clearCooldownWord)
+			"  clear: /resume "+participantTarget(p.ID)+" "+clearCooldownWord)
 	}
 	return lines
 }

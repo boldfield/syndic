@@ -268,21 +268,30 @@ func TestRetryWaitEndedBeforeFirstTickIsRemoved(t *testing.T) {
 
 func TestResumeAndSuspendUsageSendsNothing(t *testing.T) {
 	for line, want := range map[string]string{
-		"/resume scope x":                          "usage: /resume",
-		"/resume scope x y":                        "usage: /resume",
-		"/resume endpoint":                         "usage: /resume",
-		"/resume endpoint x y":                     "usage: /resume",
-		"/resume scope":                            "usage: /resume",
-		"/resume scope clear-cooldown":             "usage: /resume",
-		"/resume a b":                              "usage: /resume",
-		"/resume a b c":                            "usage: /resume",
+		"/resume scope x":              "usage: /resume",
+		"/resume scope x y":            "usage: /resume",
+		"/resume endpoint":             "usage: /resume",
+		"/resume endpoint x y":         "usage: /resume",
+		"/resume scope":                "usage: /resume",
+		"/resume scope clear-cooldown": "usage: /resume",
+		"/resume participant":          "usage: /resume",
+		"/resume participant x y":      "usage: /resume",
+		"/resume participant x clear-cooldown clear-cooldown": "usage: /resume",
+		"/resume a b":   "usage: /resume",
+		"/resume a b c": "usage: /resume",
 		"/resume a clear-cooldown clear-cooldown":  "usage: /resume",
 		"/resume endpoint cloud clear-cooldown":    "clear-cooldown is accepted with a participant or a scope",
 		"/resume endpoint endpoint clear-cooldown": "clear-cooldown is accepted with a participant or a scope",
-		"/suspend":                                 "usage: /suspend",
-		"/suspend rev":                             "usage: /suspend",
-		"/suspend endpoint cloud":                  "usage: /suspend",
-		"/suspend endpoint":                        "usage: /suspend",
+		"/suspend":                 "usage: /suspend",
+		"/suspend rev":             "usage: /suspend",
+		"/suspend endpoint cloud":  "usage: /suspend",
+		"/suspend endpoint":        "usage: /suspend",
+		"/suspend participant":     "usage: /suspend",
+		"/suspend participant rev": "usage: /suspend",
+		// A scope cannot be suspended, and "scope" is a target word, so the
+		// bare form cannot name a participant called scope.
+		"/suspend scope k because": "usage: /suspend",
+		"/suspend scope because":   "usage: /suspend",
 	} {
 		a := NewApp(context.Background(), "/nonexistent")
 		if cmd := dispatch(a, line); cmd != nil || a.question != nil {
@@ -294,11 +303,17 @@ func TestResumeAndSuspendUsageSendsNothing(t *testing.T) {
 	}
 	// Well-formed, but not connected: refused before any confirmation.
 	for _, line := range []string{
-		"/suspend rev because", "/suspend endpoint cloud because", "/resume rev", "/resume rev clear-cooldown", "/resume endpoint cloud", "/resume scope k clear-cooldown",
-		// A keyword where a name goes is a name.
-		"/resume clear-cooldown", "/resume clear-cooldown clear-cooldown", "/resume endpoint clear-cooldown", "/resume endpoint endpoint",
-		"/resume endpoint scope", "/resume scope scope clear-cooldown", "/resume scope endpoint clear-cooldown", "/resume scope clear-cooldown clear-cooldown",
-		"/suspend endpoint endpoint because", "/suspend endpoint clear-cooldown because", "/suspend clear-cooldown because", "/suspend scope because",
+		"/suspend rev because", "/suspend participant rev because", "/suspend endpoint cloud because",
+		"/resume rev", "/resume rev clear-cooldown", "/resume participant rev", "/resume participant rev clear-cooldown",
+		"/resume endpoint cloud", "/resume scope k clear-cooldown",
+		// The word after a target word is a name, whatever it is, and a
+		// first word that is not a target word is a participant's id.
+		"/resume clear-cooldown", "/resume clear-cooldown clear-cooldown",
+		"/resume endpoint clear-cooldown", "/resume endpoint endpoint", "/resume endpoint scope", "/resume endpoint participant",
+		"/resume participant endpoint", "/resume participant scope clear-cooldown", "/resume participant participant", "/resume participant clear-cooldown",
+		"/resume scope scope clear-cooldown", "/resume scope endpoint clear-cooldown", "/resume scope participant clear-cooldown", "/resume scope clear-cooldown clear-cooldown",
+		"/suspend endpoint endpoint because", "/suspend endpoint clear-cooldown because", "/suspend endpoint scope because", "/suspend endpoint participant because",
+		"/suspend clear-cooldown because", "/suspend participant endpoint because", "/suspend participant scope back soon", "/suspend participant participant because",
 	} {
 		a := NewApp(context.Background(), "/nonexistent")
 		if cmd := dispatch(a, line); cmd != nil || a.refusal != "engine: not connected" || a.question != nil {
@@ -315,8 +330,8 @@ func TestResumeAndSuspendReplyText(t *testing.T) {
 		reply wire.ResumeReply
 		want  string
 	}{
-		{"rev", wire.ResumeRequest{Participant: strp("rev")}, wire.ResumeReply{Rows: rows}, `resumed rev: cloud/*: trial, cloud/m\x1b: trial`},
-		{"rev", wire.ResumeRequest{Participant: strp("rev"), ClearCooldown: true}, wire.ResumeReply{Rows: rows[:1], CooldownsCleared: 1}, "resumed rev: cloud/*: trial; 1 cooldown cleared"},
+		{"participant rev", wire.ResumeRequest{Participant: strp("rev")}, wire.ResumeReply{Rows: rows}, `resumed participant rev: cloud/*: trial, cloud/m\x1b: trial`},
+		{"participant rev", wire.ResumeRequest{Participant: strp("rev"), ClearCooldown: true}, wire.ResumeReply{Rows: rows[:1], CooldownsCleared: 1}, "resumed participant rev: cloud/*: trial; 1 cooldown cleared"},
 		{"endpoint cloud", wire.ResumeRequest{Endpoint: strp("cloud")}, wire.ResumeReply{}, "resumed endpoint cloud: no rows changed"},
 		{"scope k", wire.ResumeRequest{Scope: strp("k"), ClearCooldown: true}, wire.ResumeReply{CooldownsCleared: 2}, "scope k; 2 cooldowns cleared"},
 	} {
@@ -346,7 +361,7 @@ func TestSuspendUnconfirmedSendsNothing(t *testing.T) {
 	r := newRig(t)
 	r.waitConnected(t)
 	r.typeLine("/suspend reviewer maintenance window")
-	untilView(t, r, "Suspend reviewer? (y/n)", "reason: maintenance window")
+	untilView(t, r, "Suspend participant reviewer? (y/n)", "reason: maintenance window")
 	if suspended(t, r, "reviewer") {
 		t.Fatal("suspended before the confirmation")
 	}
@@ -356,7 +371,7 @@ func TestSuspendUnconfirmedSendsNothing(t *testing.T) {
 		t.Fatal("suspended after answering no")
 	}
 	r.typeLine("/suspend reviewer maintenance window")
-	untilView(t, r, "Suspend reviewer? (y/n)")
+	untilView(t, r, "Suspend participant reviewer? (y/n)")
 	send(r, tea.KeyMsg{Type: tea.KeyEsc})
 	untilView(t, r, "suspend cancelled; nothing sent")
 	if suspended(t, r, "reviewer") {
@@ -368,16 +383,16 @@ func TestSuspendThenResumeShowsOnTheParticipantsTab(t *testing.T) {
 	r := newRig(t)
 	r.waitConnected(t)
 	r.typeLine("/suspend reviewer maintenance")
-	untilView(t, r, "Suspend reviewer? (y/n)")
+	untilView(t, r, "Suspend participant reviewer? (y/n)")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	untilView(t, r, "suspended reviewer: local/llama3: suspended")
+	untilView(t, r, "suspended participant reviewer: local/llama3: suspended")
 	if !suspended(t, r, "reviewer") {
 		t.Fatal("not suspended after yes")
 	}
 	r.typeLine("/participants")
 	untilView(t, r, "reviewer: suspended, cause operator, member row, since ", "next check ", "; last result none", "resume: /resume reviewer")
 	r.typeLine("/resume reviewer")
-	untilView(t, r, "resumed reviewer: local/llama3: trial")
+	untilView(t, r, "resumed participant reviewer: local/llama3: trial")
 	if suspended(t, r, "reviewer") {
 		t.Fatal("still suspended after resume")
 	}
@@ -407,13 +422,13 @@ func TestResumeClearCooldownAsksFirst(t *testing.T) {
 	r := newRig(t)
 	r.waitConnected(t)
 	r.typeLine("/resume reviewer clear-cooldown")
-	untilView(t, r, "resume reviewer and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
+	untilView(t, r, "resume participant reviewer and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
 	untilView(t, r, "resume cancelled; nothing sent")
 	r.typeLine("/resume reviewer clear-cooldown")
 	untilView(t, r, "Clear the cooldown? (y/n)")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	untilView(t, r, "resumed reviewer: no rows changed; 0 cooldowns cleared")
+	untilView(t, r, "resumed participant reviewer: no rows changed; 0 cooldowns cleared")
 	// A scope the roster does not name is the engine's refusal, shown as sent.
 	r.typeLine("/resume scope nowhere clear-cooldown")
 	untilView(t, r, "clear every cooldown of scope nowhere?")
@@ -421,47 +436,44 @@ func TestResumeClearCooldownAsksFirst(t *testing.T) {
 	untilView(t, r, "no_such_scope")
 }
 
-// The roster reserves no participant id, so a participant may be called
-// "endpoint", "scope" or "clear-cooldown". /resume and /suspend read the
-// participant forms first when the roster names the word, so the /resume
-// line the participants tab prints for such a participant sends.
+// The roster reserves no participant id, endpoint name or scope name, so
+// "participant", "endpoint", "scope" and "clear-cooldown" are each a valid
+// name of any of the three. The grammar is positional and does not consult
+// the roster (OQ-21): a participant whose id is a target word is named
+// "participant <id>", and the participants tab prints that form for it.
 
-func TestKeywordParticipantIDsAreReadFromTheRoster(t *testing.T) {
-	keyworded := func() *App {
-		a := NewApp(context.Background(), "/nonexistent")
-		a.state.Participants["endpoint"] = ParticipantInfo{ID: "endpoint", Endpoint: "local"}
-		a.state.Participants["scope"] = ParticipantInfo{ID: "scope", Endpoint: "local"}
-		a.state.Participants["clear-cooldown"] = ParticipantInfo{ID: "clear-cooldown", Endpoint: "local"}
-		return a
-	}
-	// Each is a participant's or an endpoint's form, so it reaches the
-	// connection check instead of the usage line.
-	for _, line := range []string{
-		"/resume endpoint", "/resume endpoint clear-cooldown",
-		"/resume scope", "/resume scope clear-cooldown",
-		"/resume clear-cooldown", "/resume clear-cooldown clear-cooldown",
-		"/resume endpoint local", "/resume scope k clear-cooldown",
-		"/suspend endpoint maintenance", "/suspend endpoint back soon", "/suspend endpoint local maintenance",
-	} {
-		a := keyworded()
-		if cmd := dispatch(a, line); cmd != nil || a.refusal != "engine: not connected" || a.question != nil {
-			t.Errorf("%s: refusal %q, question %v", line, a.refusal, a.question)
+func TestTabNamesAKeywordParticipantWithTheParticipantWord(t *testing.T) {
+	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	for _, id := range []string{"participant", "endpoint", "scope", "clear-cooldown", "rev"} {
+		want := "/resume " + id
+		if id == "participant" || id == "endpoint" || id == "scope" {
+			want = "/resume participant " + id
 		}
-	}
-	// Without such a participant the words are still the incomplete keyword
-	// forms.
-	for _, line := range []string{"/resume endpoint", "/resume scope clear-cooldown", "/suspend endpoint maintenance"} {
-		a := NewApp(context.Background(), "/nonexistent")
-		a.state.Participants["rev"] = ParticipantInfo{ID: "rev", Endpoint: "local"}
-		if cmd := dispatch(a, line); cmd != nil || !strings.Contains(a.refusal, "usage: ") {
-			t.Errorf("%s: refusal %q", line, a.refusal)
+		p := ParticipantInfo{ID: id, State: "suspended", Endpoint: "local",
+			Health:  &wire.ParticipantHealth{Row: "member", Cause: "operator", Since: "2026-11-19T23:00:00Z"},
+			Cooling: &wire.ParticipantCooling{Unbounded: true, Cause: "throttled"},
 		}
-	}
-	// The endpoint's clear-cooldown is still refused, even with a participant
-	// of that name, when the line is the endpoint form.
-	a := keyworded()
-	if cmd := dispatch(a, "/resume endpoint local clear-cooldown"); cmd != nil || !strings.Contains(a.refusal, "clear-cooldown is accepted with a participant or a scope") {
-		t.Errorf("refusal %q", a.refusal)
+		out := strings.Join(healthEntry(p, now), "\n")
+		for _, line := range []string{"  resume: " + want + "\n", "  clear: " + want + " clear-cooldown"} {
+			if !strings.Contains(out, line) {
+				t.Errorf("%s: no %q in\n%s", id, line, out)
+			}
+		}
+		// Each printed line is read as that participant's.
+		for _, c := range []struct {
+			line  string
+			clear bool
+		}{{want, false}, {want + " clear-cooldown", true}} {
+			req, what, refusal := parseResume(strings.Fields(c.line)[1:])
+			if refusal != "" || resumeKey(req) != wantResume(id, "", "", c.clear) || what != "participant "+id {
+				t.Errorf("%s: parsed as %s, what %q, refusal %q", c.line, resumeKey(req), what, refusal)
+			}
+		}
+		// The endpoint row's line names the endpoint, whatever the id.
+		p.Health.Row = "endpoint"
+		if got := resumeLine(p); got != "/resume endpoint local" {
+			t.Errorf("%s: endpoint row line %q", id, got)
+		}
 	}
 }
 
@@ -475,26 +487,39 @@ func keywordRig(t *testing.T, id string) *rig {
 
 func TestParticipantNamedEndpointIsSuspendedAndResumed(t *testing.T) {
 	r := keywordRig(t, "endpoint")
+	// The bare form cannot name it: "endpoint" is the target word, so this
+	// is the endpoint form with no name, and the next an endpoint called
+	// maintenance with the reason "window".
+	r.typeLine("/resume endpoint")
+	untilView(t, r, "usage: /resume")
 	r.typeLine("/suspend endpoint maintenance window")
-	untilView(t, r, "Suspend endpoint? (y/n)", "reason: maintenance window")
+	untilView(t, r, "Suspend endpoint maintenance? (y/n)", "reason: window")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	untilView(t, r, "suspend cancelled; nothing sent")
+	if suspended(t, r, "endpoint") {
+		t.Fatal("the participant endpoint was suspended")
+	}
+	// The participant form names it, and the confirmation says so.
+	r.typeLine("/suspend participant endpoint maintenance window")
+	untilView(t, r, "Suspend participant endpoint? (y/n)", "reason: maintenance window")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	untilView(t, r, "suspended endpoint: local/llama3: suspended")
+	untilView(t, r, "suspended participant endpoint: local/llama3: suspended")
 	if !suspended(t, r, "endpoint") {
 		t.Fatal("the participant endpoint is not suspended")
 	}
 	r.typeLine("/participants")
-	untilView(t, r, "endpoint: suspended, cause operator, member row", "resume: /resume endpoint")
+	untilView(t, r, "endpoint: suspended, cause operator, member row", "resume: /resume participant endpoint")
 	// The line the tab prints resumes it.
-	r.typeLine("/resume endpoint")
-	untilView(t, r, "resumed endpoint: local/llama3: trial")
+	r.typeLine("/resume participant endpoint")
+	untilView(t, r, "resumed participant endpoint: local/llama3: trial")
 	if suspended(t, r, "endpoint") {
 		t.Fatal("the participant endpoint is still suspended")
 	}
-	r.typeLine("/resume endpoint clear-cooldown")
-	untilView(t, r, "resume endpoint and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
+	r.typeLine("/resume participant endpoint clear-cooldown")
+	untilView(t, r, "resume participant endpoint and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	untilView(t, r, "resumed endpoint: no rows changed; 0 cooldowns cleared")
-	// A name the roster has as an endpoint is still the endpoint form.
+	untilView(t, r, "resumed participant endpoint: no rows changed; 0 cooldowns cleared")
+	// The endpoint forms are what they always are.
 	r.typeLine("/suspend endpoint local maintenance")
 	untilView(t, r, "Suspend endpoint local? (y/n)")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
@@ -506,22 +531,30 @@ func TestParticipantNamedEndpointIsSuspendedAndResumed(t *testing.T) {
 func TestParticipantNamedScopeIsResumed(t *testing.T) {
 	r := keywordRig(t, "scope")
 	r.typeLine("/resume scope")
-	untilView(t, r, "resumed scope: no rows changed")
-	r.typeLine("/resume scope clear-cooldown")
-	untilView(t, r, "resume scope and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
+	untilView(t, r, "usage: /resume")
+	r.typeLine("/resume participant scope")
+	untilView(t, r, "resumed participant scope: no rows changed")
+	r.typeLine("/resume participant scope clear-cooldown")
+	untilView(t, r, "resume participant scope and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	untilView(t, r, "resumed scope: no rows changed; 0 cooldowns cleared")
-	// A named scope is still the scope form.
+	untilView(t, r, "resumed participant scope: no rows changed; 0 cooldowns cleared")
+	// The scope form is what it always is.
 	r.typeLine("/resume scope nowhere clear-cooldown")
 	untilView(t, r, "clear every cooldown of scope nowhere?")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
 	untilView(t, r, "resume cancelled; nothing sent")
+	// A scope cannot be suspended; the participant called scope can.
 	r.typeLine("/suspend scope maintenance")
-	untilView(t, r, "Suspend scope? (y/n)")
+	untilView(t, r, "usage: /suspend")
+	if suspended(t, r, "scope") {
+		t.Fatal("the participant scope was suspended by the bare form")
+	}
+	r.typeLine("/suspend participant scope maintenance")
+	untilView(t, r, "Suspend participant scope? (y/n)")
 	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	untilView(t, r, "suspended scope: local/llama3: suspended")
+	untilView(t, r, "suspended participant scope: local/llama3: suspended")
 	r.typeLine("/participants")
-	untilView(t, r, "scope: suspended, cause operator, member row", "resume: /resume scope")
+	untilView(t, r, "scope: suspended, cause operator, member row", "resume: /resume participant scope")
 }
 
 // resumeKey is a resume request as one comparable line.
@@ -533,77 +566,84 @@ func wantResume(participant, endpoint, scope string, clear bool) string {
 	return fmt.Sprintf("participant=%q endpoint=%q scope=%q clear=%v", participant, endpoint, scope, clear)
 }
 
-// The /resume grammar as a whole (the operator's ruling of December 12,
-// 2026): the word after endpoint or scope is always the name; clear-cooldown
-// is a modifier only after a complete target; a roster participant's id wins
-// over a keyword reading; endpoint <name> clear-cooldown sends nothing.
+// The /resume grammar (OQ-21): the target is read by position, the word
+// after a target word is always the name, one clear-cooldown may follow a
+// participant, must follow a scope and may not follow an endpoint (OQ-20),
+// and the roster changes nothing.
 func TestResumeGrammar(t *testing.T) {
 	const usage, refused = "usage: /resume", "clear-cooldown is accepted with a participant or a scope"
-	for _, c := range []struct {
+	cases := []struct {
 		line    string
-		roster  []string // participant ids the roster has
-		want    string   // the request, or the refusal
+		want    string // the request, or the refusal
 		refusal bool
 	}{
-		{"rev", nil, wantResume("rev", "", "", false), false},
-		{"rev clear-cooldown", nil, wantResume("rev", "", "", true), false},
-		{"endpoint cloud", nil, wantResume("", "cloud", "", false), false},
-		{"scope k clear-cooldown", nil, wantResume("", "", "k", true), false},
-		{"endpoint cloud clear-cooldown", nil, refused, true},
-		// The word after endpoint or scope is the name, whatever it is.
-		{"endpoint clear-cooldown", nil, wantResume("", "clear-cooldown", "", false), false},
-		{"endpoint endpoint", nil, wantResume("", "endpoint", "", false), false},
-		{"endpoint scope", nil, wantResume("", "scope", "", false), false},
-		{"scope clear-cooldown clear-cooldown", nil, wantResume("", "", "clear-cooldown", true), false},
-		{"scope scope clear-cooldown", nil, wantResume("", "", "scope", true), false},
-		{"scope endpoint clear-cooldown", nil, wantResume("", "", "endpoint", true), false},
-		{"endpoint clear-cooldown clear-cooldown", nil, refused, true},
-		{"endpoint endpoint clear-cooldown", nil, refused, true},
-		// clear-cooldown with no complete target before it is a name.
-		{"clear-cooldown", nil, wantResume("clear-cooldown", "", "", false), false},
-		{"clear-cooldown clear-cooldown", nil, wantResume("clear-cooldown", "", "", true), false},
-		// Incomplete keyword forms, with no participant of the keyword's name.
-		{"endpoint", nil, usage, true},
-		{"scope", nil, usage, true},
-		{"scope clear-cooldown", nil, usage, true},
-		{"scope k", nil, usage, true},
-		{"endpoint k x", nil, usage, true},
-		{"scope k x", nil, usage, true},
-		{"rev x", nil, usage, true},
-		{"rev x clear-cooldown", nil, usage, true},
-		// A roster participant's id wins over the keyword reading.
-		{"endpoint", []string{"endpoint"}, wantResume("endpoint", "", "", false), false},
-		{"endpoint clear-cooldown", []string{"endpoint"}, wantResume("endpoint", "", "", true), false},
-		{"scope", []string{"scope"}, wantResume("scope", "", "", false), false},
-		{"scope clear-cooldown", []string{"scope"}, wantResume("scope", "", "", true), false},
-		// Words the participant form does not fit are still the keyword forms.
-		{"endpoint cloud", []string{"endpoint"}, wantResume("", "cloud", "", false), false},
-		{"endpoint endpoint", []string{"endpoint"}, wantResume("", "endpoint", "", false), false},
-		{"endpoint cloud clear-cooldown", []string{"endpoint"}, refused, true},
-		{"scope k clear-cooldown", []string{"scope"}, wantResume("", "", "k", true), false},
-		{"scope scope clear-cooldown", []string{"scope"}, wantResume("", "", "scope", true), false},
-		{"scope k", []string{"scope"}, usage, true},
-		// A participant of another name changes nothing.
-		{"endpoint clear-cooldown", []string{"rev", "clear-cooldown"}, wantResume("", "clear-cooldown", "", false), false},
-		{"endpoint", []string{"scope"}, usage, true},
-	} {
-		a := NewApp(context.Background(), "/nonexistent")
-		for _, id := range c.roster {
-			a.state.Participants[id] = ParticipantInfo{ID: id, Endpoint: "local"}
-		}
-		req, what, refusal := parseResume(a, strings.Fields(c.line))
-		name := fmt.Sprintf("/resume %s with roster %v", c.line, c.roster)
+		{"rev", wantResume("rev", "", "", false), false},
+		{"rev clear-cooldown", wantResume("rev", "", "", true), false},
+		{"participant rev", wantResume("rev", "", "", false), false},
+		{"participant rev clear-cooldown", wantResume("rev", "", "", true), false},
+		{"endpoint cloud", wantResume("", "cloud", "", false), false},
+		{"scope k clear-cooldown", wantResume("", "", "k", true), false},
+		{"endpoint cloud clear-cooldown", refused, true},
+		// The word after a target word is the name, whatever it is.
+		{"endpoint clear-cooldown", wantResume("", "clear-cooldown", "", false), false},
+		{"endpoint endpoint", wantResume("", "endpoint", "", false), false},
+		{"endpoint scope", wantResume("", "scope", "", false), false},
+		{"endpoint participant", wantResume("", "participant", "", false), false},
+		{"participant endpoint", wantResume("endpoint", "", "", false), false},
+		{"participant scope clear-cooldown", wantResume("scope", "", "", true), false},
+		{"participant participant", wantResume("participant", "", "", false), false},
+		{"participant clear-cooldown", wantResume("clear-cooldown", "", "", false), false},
+		{"participant clear-cooldown clear-cooldown", wantResume("clear-cooldown", "", "", true), false},
+		{"scope clear-cooldown clear-cooldown", wantResume("", "", "clear-cooldown", true), false},
+		{"scope scope clear-cooldown", wantResume("", "", "scope", true), false},
+		{"scope endpoint clear-cooldown", wantResume("", "", "endpoint", true), false},
+		{"scope participant clear-cooldown", wantResume("", "", "participant", true), false},
+		{"endpoint clear-cooldown clear-cooldown", refused, true},
+		{"endpoint endpoint clear-cooldown", refused, true},
+		// A first word that is not a target word is a participant's id.
+		{"clear-cooldown", wantResume("clear-cooldown", "", "", false), false},
+		{"clear-cooldown clear-cooldown", wantResume("clear-cooldown", "", "", true), false},
+		// A target word with no name, a scope without clear-cooldown, and
+		// any word that is not clear-cooldown after the target.
+		{"participant", usage, true},
+		{"endpoint", usage, true},
+		{"scope", usage, true},
+		{"scope clear-cooldown", usage, true},
+		{"scope k", usage, true},
+		{"participant k x", usage, true},
+		{"endpoint k x", usage, true},
+		{"scope k x", usage, true},
+		{"scope k clear-cooldown x", usage, true},
+		{"rev x", usage, true},
+		{"rev x clear-cooldown", usage, true},
+		{"rev clear-cooldown clear-cooldown", usage, true},
+	}
+	for _, c := range cases {
+		words := strings.Fields(c.line)
+		req, what, refusal := parseResume(words)
 		if c.refusal {
 			if !strings.Contains(refusal, c.want) || what != "" {
-				t.Errorf("%s: refusal %q, what %q; want refusal %q", name, refusal, what, c.want)
+				t.Errorf("/resume %s: refusal %q, what %q; want refusal %q", c.line, refusal, what, c.want)
 			}
-			continue
+		} else {
+			kind, name, _, _ := target(words)
+			if refusal != "" || resumeKey(req) != c.want || what != kind+" "+name {
+				t.Errorf("/resume %s: %s, what %q, refusal %q; want %s", c.line, resumeKey(req), what, refusal, c.want)
+			}
 		}
-		if refusal != "" || resumeKey(req) != c.want {
-			t.Errorf("%s: %s, refusal %q; want %s", name, resumeKey(req), refusal, c.want)
+		// Dispatched with a roster whose participants are called by every
+		// one of the words, the reading is the same: a well-formed line
+		// reaches the connection check, the rest show their refusal.
+		a := NewApp(context.Background(), "/nonexistent")
+		for _, id := range []string{"participant", "endpoint", "scope", "clear-cooldown", "rev"} {
+			a.state.Participants[id] = ParticipantInfo{ID: id, Endpoint: "clear-cooldown"}
 		}
-		if what == "" || !strings.HasSuffix(c.line, what) && !strings.HasPrefix(c.line, what) {
-			t.Errorf("%s: what = %q", name, what)
+		want := "engine: not connected"
+		if c.refusal {
+			want = c.want
+		}
+		if cmd := dispatch(a, "/resume "+c.line); cmd != nil || a.question != nil || !strings.Contains(a.refusal, want) {
+			t.Errorf("/resume %s with a keyword roster: refusal %q, want %q", c.line, a.refusal, want)
 		}
 	}
 }
@@ -629,10 +669,49 @@ tokens_per_byte_max = 1.0
 [presets.review]`, 1)
 }
 
-// collisionRig runs an App, through a recording proxy, on an engine with the
-// collisionRoster of name, whose scope has two cooldowns on record before the
-// App connects: one on every model, which stops the participant, and one on
-// a model no participant uses, which only the scope's clear removes.
+// mixedRoster is the enginetest roster with its reviewer called endpoint, on
+// the endpoint local, and its author moved to a second endpoint called
+// clear-cooldown: the two names for which "/resume endpoint clear-cooldown"
+// once had two readings (OQ-21).
+func mixedRoster() string {
+	roster := strings.Replace(enginetest.RosterTOML, "id = \"author\"\nmodel = \"llama2\"\nroute = \"api\"\nendpoint = \"local\"",
+		"id = \"author\"\nmodel = \"llama2\"\nroute = \"api\"\nendpoint = \"clear-cooldown\"", 1)
+	roster = strings.NewReplacer(`id = "reviewer"`, `id = "endpoint"`, `required_reviewers = ["reviewer"]`, `required_reviewers = ["endpoint"]`).Replace(roster)
+	return strings.Replace(roster, "[presets.review]", `[[endpoints]]
+name = "clear-cooldown"
+base_url = "http://localhost:11435/v1"
+declared_location = "local"
+declared_execution = "local"
+declared_billing = "none"
+network_dependency = "none"
+dialect = "chat_completions_v1"
+models = ["llama2"]
+tokens_per_byte_max = 1.0
+
+[presets.review]`, 1)
+}
+
+// proxyRig runs an App on the harness's engine through a recording proxy,
+// so a test can read the requests the App sent.
+func proxyRig(t *testing.T, h *enginetest.Harness) (*rig, *enginetest.RequestLog) {
+	t.Helper()
+	paths := newPaths(t)
+	r := &rig{h: h, paths: paths, seen: &seen{}}
+	r.srv = startServer(t, paths, h.Engine, h)
+	socket, log := enginetest.RecordingProxy(t, paths.Socket)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	r.app = NewApp(ctx, socket)
+	r.tm = teatest.NewTestModel(t, &probe{app: r.app}, teatest.WithInitialTermSize(80, 60))
+	t.Cleanup(func() { _ = r.tm.Quit() })
+	r.waitConnected(t)
+	return r, log
+}
+
+// collisionRig is a proxyRig on an engine with the collisionRoster of name,
+// whose scope has two cooldowns on record before the App connects: one on
+// every model, which stops the participant, and one on a model no
+// participant uses, which only the scope's clear removes.
 func collisionRig(t *testing.T, name string) (*rig, *enginetest.RequestLog) {
 	t.Helper()
 	h := enginetest.New(t, collisionRoster(name), map[string][]fake.Step{"author": {enginetest.Reply(answerText)}, name: {approve()}})
@@ -647,17 +726,7 @@ func collisionRig(t *testing.T, name string) (*rig, *enginetest.RequestLog) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	paths := newPaths(t)
-	r := &rig{h: h, paths: paths, seen: &seen{}}
-	r.srv = startServer(t, paths, h.Engine, h)
-	socket, log := enginetest.RecordingProxy(t, paths.Socket)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	r.app = NewApp(ctx, socket)
-	r.tm = teatest.NewTestModel(t, &probe{app: r.app}, teatest.WithInitialTermSize(80, 60))
-	t.Cleanup(func() { _ = r.tm.Quit() })
-	r.waitConnected(t)
-	return r, log
+	return proxyRig(t, h)
 }
 
 // untilTabCommand waits for the participants tab to print the exact command
@@ -705,20 +774,28 @@ func noneSent(t *testing.T, log *enginetest.RequestLog, mark int, typ string) {
 	}
 }
 
-// For a participant, an endpoint and a scope called endpoint, scope and
-// clear-cooldown, the exact /resume line the participants tab prints for the
-// row sends the request for that row, and so do the matching /suspend forms.
+// For a participant, an endpoint and a scope each called participant,
+// endpoint, scope and clear-cooldown, the exact /resume line the participants
+// tab prints for the row sends the request for that row, the matching
+// /suspend forms do the same, and each confirmation and answer names the
+// kind of target with its name (OQ-21).
 func TestTabResumeLinesForKeywordNamesSend(t *testing.T) {
-	for _, name := range []string{"endpoint", "scope", "clear-cooldown"} {
+	for _, name := range []string{"participant", "endpoint", "scope", "clear-cooldown"} {
 		t.Run(name, func(t *testing.T) {
 			r, log := collisionRig(t, name)
+			// How the participant is named: the bare id, or "participant
+			// <id>" when the id is a target word.
+			pt := name
+			if name != "clear-cooldown" {
+				pt = "participant " + name
+			}
 			// The participant: /suspend <participant> <reason>, then the
 			// member row's line.
 			mark := log.Mark()
-			r.typeLine("/suspend " + name + " maintenance window")
-			untilView(t, r, "Suspend "+name+"? (y/n)", "reason: maintenance window")
+			r.typeLine("/suspend " + pt + " maintenance window")
+			untilView(t, r, "Suspend participant "+name+"? (y/n)", "reason: maintenance window")
 			send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-			untilView(t, r, "suspended "+name+": "+name+"/llama3: suspended")
+			untilView(t, r, "suspended participant "+name+": "+name+"/llama3: suspended")
 			var sus wire.SuspendRequest
 			sentRequest(t, log, mark, wire.RequestSuspend, &sus)
 			if deref(sus.Participant) != name || sus.Endpoint != nil || sus.Reason != "maintenance window" {
@@ -726,10 +803,10 @@ func TestTabResumeLinesForKeywordNamesSend(t *testing.T) {
 			}
 			r.typeLine("/participants")
 			untilView(t, r, name+": suspended, cause operator, member row")
-			line := untilTabCommand(t, r, "resume: ", "/resume "+name)
+			line := untilTabCommand(t, r, "resume: ", "/resume "+pt)
 			mark = log.Mark()
 			r.typeLine(line)
-			untilView(t, r, "resumed "+name+": "+name+"/llama3: trial")
+			untilView(t, r, "resumed participant "+name+": "+name+"/llama3: trial")
 			var res wire.ResumeRequest
 			sentRequest(t, log, mark, wire.RequestResume, &res)
 			if got := resumeKey(res); got != wantResume(name, "", "", false) {
@@ -765,14 +842,14 @@ func TestTabResumeLinesForKeywordNamesSend(t *testing.T) {
 			// The participant's cooldown: the clear line under its cooling
 			// entry, confirmed.
 			untilView(t, r, name+": cooling, cause throttled, until cleared")
-			line = untilTabCommand(t, r, "clear: ", "/resume "+name+" clear-cooldown")
+			line = untilTabCommand(t, r, "clear: ", "/resume "+pt+" clear-cooldown")
 			scopeLine := untilTabCommand(t, r, "clear: ", "/resume scope "+name+" clear-cooldown")
 			mark = log.Mark()
 			r.typeLine(line)
-			untilView(t, r, "resume "+name+" and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
+			untilView(t, r, "resume participant "+name+" and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
 			noneSent(t, log, mark, wire.RequestResume)
 			send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-			untilView(t, r, "resumed "+name+": no rows changed; 1 cooldown cleared")
+			untilView(t, r, "resumed participant "+name+": no rows changed; 1 cooldown cleared")
 			res = wire.ResumeRequest{}
 			sentRequest(t, log, mark, wire.RequestResume, &res)
 			if got := resumeKey(res); got != wantResume(name, "", "", true) {
@@ -792,4 +869,91 @@ func TestTabResumeLinesForKeywordNamesSend(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With a participant called endpoint and a different participant on an
+// endpoint called clear-cooldown, "/resume endpoint clear-cooldown" once had
+// two readings. Under OQ-21 the tab prints "/resume participant endpoint"
+// for the participant's row and "/resume endpoint clear-cooldown" for the
+// endpoint's, each line run exactly as printed sends the request for the
+// row it was printed for, and the confirmations name the kind of target.
+func TestMixedKeywordRosterLinesResumeTheirOwnRows(t *testing.T) {
+	h := enginetest.New(t, mixedRoster(), map[string][]fake.Step{"author": {enginetest.Reply(answerText)}, "endpoint": {approve()}})
+	r, log := proxyRig(t, h)
+	// The participant called endpoint, by the participant form.
+	mark := log.Mark()
+	r.typeLine("/suspend participant endpoint maintenance window")
+	untilView(t, r, "Suspend participant endpoint? (y/n)", "reason: maintenance window")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	untilView(t, r, "suspended participant endpoint: local/llama3: suspended")
+	var sus wire.SuspendRequest
+	sentRequest(t, log, mark, wire.RequestSuspend, &sus)
+	if deref(sus.Participant) != "endpoint" || sus.Endpoint != nil {
+		t.Fatalf("suspend sent %+v", sus)
+	}
+	// The endpoint called clear-cooldown.
+	mark = log.Mark()
+	r.typeLine("/suspend endpoint clear-cooldown maintenance")
+	untilView(t, r, "Suspend endpoint clear-cooldown? (y/n)", "reason: maintenance")
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	untilView(t, r, "suspended endpoint clear-cooldown: clear-cooldown/*: suspended")
+	sus = wire.SuspendRequest{}
+	sentRequest(t, log, mark, wire.RequestSuspend, &sus)
+	if deref(sus.Endpoint) != "clear-cooldown" || sus.Participant != nil {
+		t.Fatalf("suspend sent %+v", sus)
+	}
+	if !suspended(t, r, "endpoint") || !suspended(t, r, "author") {
+		t.Fatal("not both suspended")
+	}
+	// The tab prints one line per row, each naming its own row.
+	r.typeLine("/participants")
+	untilView(t, r, "endpoint: suspended, cause operator, member row", "author: suspended, cause operator, endpoint row")
+	participantLine := untilTabCommand(t, r, "resume: ", "/resume participant endpoint")
+	endpointLine := untilTabCommand(t, r, "resume: ", "/resume endpoint clear-cooldown")
+	// The endpoint row's line, exactly as printed, resumes the endpoint and
+	// leaves the participant called endpoint suspended.
+	mark = log.Mark()
+	r.typeLine(endpointLine)
+	untilView(t, r, "resumed endpoint clear-cooldown: clear-cooldown/*: trial")
+	var res wire.ResumeRequest
+	sentRequest(t, log, mark, wire.RequestResume, &res)
+	if got := resumeKey(res); got != wantResume("", "clear-cooldown", "", false) {
+		t.Fatalf("%s sent %s", endpointLine, got)
+	}
+	if suspended(t, r, "author") {
+		t.Fatal("the endpoint row is still suspended")
+	}
+	if !suspended(t, r, "endpoint") {
+		t.Fatal("the endpoint's line resumed the participant called endpoint")
+	}
+	// The participant row's line resumes the participant.
+	mark = log.Mark()
+	r.typeLine(participantLine)
+	untilView(t, r, "resumed participant endpoint: local/llama3: trial")
+	res = wire.ResumeRequest{}
+	sentRequest(t, log, mark, wire.RequestResume, &res)
+	if got := resumeKey(res); got != wantResume("endpoint", "", "", false) {
+		t.Fatalf("%s sent %s", participantLine, got)
+	}
+	if suspended(t, r, "endpoint") {
+		t.Fatal("the participant endpoint is still suspended")
+	}
+	// With clear-cooldown the confirmation names the participant, and the
+	// request is the participant's.
+	mark = log.Mark()
+	r.typeLine(participantLine + " clear-cooldown")
+	untilView(t, r, "resume participant endpoint and clear the cooldowns that stop it?", "Clear the cooldown? (y/n)")
+	noneSent(t, log, mark, wire.RequestResume)
+	send(r, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	untilView(t, r, "resumed participant endpoint: no rows changed; 0 cooldowns cleared")
+	res = wire.ResumeRequest{}
+	sentRequest(t, log, mark, wire.RequestResume, &res)
+	if got := resumeKey(res); got != wantResume("endpoint", "", "", true) {
+		t.Fatalf("%s clear-cooldown sent %s", participantLine, got)
+	}
+	// The endpoint's line takes no clear-cooldown (OQ-20): nothing is sent.
+	mark = log.Mark()
+	r.typeLine(endpointLine + " clear-cooldown")
+	untilView(t, r, "clear-cooldown is accepted with a participant or a scope")
+	noneSent(t, log, mark, wire.RequestResume)
 }
