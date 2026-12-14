@@ -272,6 +272,23 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		return reply, nil
 	}
 
+	// A closed id is never admitted (v24 delta, section 2). The engine's lock
+	// is held from here to the admission's transaction, and a close takes the
+	// same lock, so exactly one of them wins for an id.
+	var closedAt time.Time
+	var closed bool
+	if err := e.store.Tx(func(tx *journal.Tx) (err error) {
+		closedAt, closed, err = tx.SubmissionClosed(req.SubmissionID)
+		return err
+	}); err != nil {
+		return wire.SubmitReply{}, err
+	}
+	if closed {
+		refused := refusal(wire.ErrorCodeSubmissionClosed)
+		refused.ClosedAt = strPtr(closedAt.UTC().Format(time.RFC3339Nano))
+		return wire.SubmitReply{}, refused
+	}
+
 	// A retry submit sends no attachments, so their paths are not validated.
 	if req.RetryOf == "" {
 		if werr := ValidateAttachmentPaths(req.Attachments); werr != nil {

@@ -2,6 +2,7 @@ package acceptance
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -304,4 +305,30 @@ func frameOnlyRequestIDLength(t *testing.T) int {
 	}
 	t.Fatal("no request id length makes only the frame refusal fit")
 	return 0
+}
+
+// Case 3 of section 6, over the socket: a close of an unseen id, then a submit
+// of it is refused submission_closed with the first closed_at, and creates no
+// turn, conversation, event or dispatch.
+func TestSubmission_ClosedIdIsNeverAdmitted(t *testing.T) {
+	t.Parallel()
+	s := submissionSuite(t)
+	p := s.rawPeer(t, true)
+	closed := p.submission("c1", closeBody("never-admitted"))
+	if closed.Outcome != wire.SubmissionClosed || closed.ClosedAt == "" {
+		t.Fatalf("close = %+v", closed)
+	}
+	before := s.counts(t)
+	c := s.Dial(t)
+	_, err := c.Submit(s.ctx(), wire.SubmitRequest{SubmissionID: "never-admitted", Input: "what is the answer?"})
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrorCodeSubmissionClosed || we.ClosedAt == nil || *we.ClosedAt != closed.ClosedAt {
+		t.Fatalf("submit of a closed id = %v, want submission_closed at %s", err, closed.ClosedAt)
+	}
+	if s.counts(t) != before {
+		t.Fatal("a refused submit changed the journal")
+	}
+	if got := p.submission("c2", idBody("never-admitted")); got.Outcome != wire.SubmissionClosed {
+		t.Fatalf("lookup after the refusal = %+v", got)
+	}
 }
