@@ -139,7 +139,7 @@ func TestSubmission_LookupAdmittedUnknownAndBusy(t *testing.T) {
 		t.Fatalf("a lookup changed the journal or dispatched: %+v then %+v", before, after)
 	}
 	release()
-	s.WaitTerminal(open)
+	s.budgetsSettled(t, c, open)
 
 	// And after it ends.
 	before = s.counts(t).rows()
@@ -168,7 +168,7 @@ func TestSubmission_LookupAdmittedUnknownAndBusy(t *testing.T) {
 		t.Fatalf("a lookup of an unseen id changed the journal: %+v then %+v", before, after)
 	}
 	later := s.Submit(t, c, "never-seen")
-	s.WaitTerminal(later)
+	s.budgetsSettled(t, c, later)
 	if got = p.submission("r5", idBody("never-seen")); got.Outcome != wire.SubmissionAdmitted || got.TurnID != later {
 		t.Fatalf("lookup after the later submit = %+v, want admitted for %s", got, later)
 	}
@@ -181,9 +181,9 @@ func TestSubmission_LookupAdmittedUnknownAndBusy(t *testing.T) {
 		t.Fatalf("lookup of an id refused busy = %+v, want unknown", got)
 	}
 	releaseHolder()
-	s.WaitTerminal(holder)
+	s.budgetsSettled(t, c, holder)
 	again := s.Submit(t, c, "busy-1")
-	s.WaitTerminal(again)
+	s.budgetsSettled(t, c, again)
 	if got = p.submission("r7", idBody("busy-1")); got.Outcome != wire.SubmissionAdmitted || got.TurnID != again {
 		t.Fatalf("lookup after the id was admitted later = %+v", got)
 	}
