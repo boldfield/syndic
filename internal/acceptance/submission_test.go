@@ -46,13 +46,6 @@ func (s *suite) counts(t *testing.T) journalCounts {
 	return c
 }
 
-// rows is counts without what a turn's own deliveries still add after it has
-// ended (events and dispatches); the rows a request could add stay.
-func (c journalCounts) rows() journalCounts {
-	c.events, c.lastSeq, c.dispatches = 0, 0, 0
-	return c
-}
-
 // sendSubmission writes a submission frame's bytes as given: the request id's
 // spelling and the body are the test's, as no client library builds them.
 func (p *rawPeer) sendSubmission(requestID, bodyJSON string) {
@@ -142,7 +135,7 @@ func TestSubmission_LookupAdmittedUnknownAndBusy(t *testing.T) {
 	s.budgetsSettled(t, c, open)
 
 	// And after it ends.
-	before = s.counts(t).rows()
+	before = s.counts(t)
 	if got = p.submission("r2", idBody("open-1")); got.Outcome != wire.SubmissionAdmitted || got.TurnID != open || got.ConversationID != conversation {
 		t.Fatalf("lookup after the turn ended = %+v", got)
 	}
@@ -151,7 +144,7 @@ func TestSubmission_LookupAdmittedUnknownAndBusy(t *testing.T) {
 	if got = p.submission("r3", closeBody("open-1")); got.Outcome != wire.SubmissionAdmitted || got.TurnID != open || got.ConversationID != conversation {
 		t.Fatalf("close of an admitted id = %+v", got)
 	}
-	if after := s.counts(t).rows(); after != before {
+	if after := s.counts(t); after != before {
 		t.Fatalf("a lookup and a close of an admitted id changed the journal or dispatched: %+v then %+v", before, after)
 	}
 	if replay, err := c.Submit(s.ctx(), wire.SubmitRequest{SubmissionID: "open-1", Input: "what is the answer?"}); err != nil || replay.TurnID != open {

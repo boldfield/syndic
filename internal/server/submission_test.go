@@ -73,7 +73,7 @@ func TestSubmissionFormBeforeState(t *testing.T) {
 		{"lone surrogate", `{"submission_id":"\ud800","close":true}`, ""},
 		{"too long", `{"submission_id":"` + longID + `","close":true}`, wire.DetailSubmissionIDTooLong},
 		{"repeated", `{"submission_id":"A","submission_id":"A","close":true}`, ""},
-		{"repeated in another spelling", `{"submission_id":"A","submission_id":"B","close":true}`, ""},
+		{"repeated in another spelling", `{"submission_id":"A","\u0073ubmission_id":"B","close":true}`, ""},
 		{"close repeated", `{"submission_id":"A","close":true,"close":true}`, ""},
 		{"close false", `{"submission_id":"A","close":false}`, ""},
 		{"close a string", `{"submission_id":"A","close":"true"}`, ""},
