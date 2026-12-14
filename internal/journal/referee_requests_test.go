@@ -3,7 +3,6 @@ package journal_test
 import (
 	"database/sql"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -82,6 +81,7 @@ func readRefereeRequest(t *testing.T, store *journal.Store, attemptID string) (r
 // "Recording" cases, closes and reopens the journal, and checks that each
 // reads back equal, field for field, to what was written.
 func TestRefereeRequestRoundTripAcrossReopen(t *testing.T) {
+	t.Parallel()
 	readDefs, err := tools.ForGroups([]string{tools.GroupRead}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -186,6 +186,7 @@ func indexOf(xs []string, x string) int {
 // TestRefereeRequestNoDefinitions checks that a request with no tool
 // definitions records their absence and reads back with none.
 func TestRefereeRequestNoDefinitions(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "referee.db")
 	db, err := journal.Open(path)
 	if err != nil {
@@ -224,6 +225,7 @@ func TestRefereeRequestNoDefinitions(t *testing.T) {
 // requests share their contents, arguments and definitions, and checks that
 // each distinct value is held once in the content store and both read back.
 func TestRefereeRequestSharedContentStoredOnce(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "referee.db")
 	db, err := journal.Open(path)
 	if err != nil {
@@ -284,10 +286,8 @@ func TestRefereeRequestSharedContentStoredOnce(t *testing.T) {
 // an attempt is refused, that the rows cannot be changed or removed, and that
 // only a referee attempt takes a record.
 func TestRefereeRequestWrittenOnceAndImmutable(t *testing.T) {
-	db, err := journal.Open(filepath.Join(t.TempDir(), "referee.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	db := journal.OpenMigrated(t, filepath.Join(t.TempDir(), "referee.db"))
 	defer func() { _ = db.Close() }()
 	store := journal.NewStore(db)
 	ids := beginRefereeAttempts(t, store, 1)
@@ -298,7 +298,7 @@ func TestRefereeRequestWrittenOnceAndImmutable(t *testing.T) {
 	if err := store.Tx(func(tx *journal.Tx) error { return tx.WriteRefereeRequest(ids[0], msgs, tools.All()) }); err != nil {
 		t.Fatal(err)
 	}
-	err = store.Tx(func(tx *journal.Tx) error { return tx.WriteRefereeRequest(ids[0], msgs[:1], nil) })
+	err := store.Tx(func(tx *journal.Tx) error { return tx.WriteRefereeRequest(ids[0], msgs[:1], nil) })
 	if err == nil || !strings.Contains(err.Error(), "already written") {
 		t.Fatalf("second write = %v; want refused", err)
 	}
@@ -350,10 +350,8 @@ func TestRefereeRequestWrittenOnceAndImmutable(t *testing.T) {
 // TestRefereeRequestRefusesInexactValue checks that a definition holding a
 // value the record cannot rebuild with its type is refused, not narrowed.
 func TestRefereeRequestRefusesInexactValue(t *testing.T) {
-	db, err := journal.Open(filepath.Join(t.TempDir(), "referee.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	db := journal.OpenMigrated(t, filepath.Join(t.TempDir(), "referee.db"))
 	defer func() { _ = db.Close() }()
 	store := journal.NewStore(db)
 	ids := beginRefereeAttempts(t, store, 1)
@@ -361,7 +359,7 @@ func TestRefereeRequestRefusesInexactValue(t *testing.T) {
 		Name:       "odd",
 		Parameters: map[string]interface{}{"enum": []int{1, 2}},
 	}}}
-	err = store.Tx(func(tx *journal.Tx) error {
+	err := store.Tx(func(tx *journal.Tx) error {
 		return tx.WriteRefereeRequest(ids[0], []transport.Message{{Role: "user", Content: "u"}}, defs)
 	})
 	if err == nil || !strings.Contains(err.Error(), "cannot be recorded exactly") {
@@ -376,30 +374,12 @@ func TestRefereeRequestRefusesInexactValue(t *testing.T) {
 // hand, seeds a referee attempt, upgrades through journal.Open, and checks
 // that the attempt reads as having no record, without an error.
 func TestMigration028OldJournalHasNoRefereeRequest(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	copyOldJournal(t, path, 27)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob("migrations/0*.sql")
-	if err != nil || len(files) < 28 {
-		t.Fatalf("migration files = %v, %v", files, err)
-	}
-	sort.Strings(files)
-	for i, f := range files[:27] {
-		content, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Exec(string(content)); err != nil {
-			t.Fatalf("apply %s: %v", f, err)
-		}
-		if _, err := conn.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, stmt := range []string{
 		`INSERT INTO runs (id, manifest, manifest_hash) VALUES ('r1', '{}', 'mh')`,

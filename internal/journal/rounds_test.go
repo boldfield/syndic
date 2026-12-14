@@ -23,6 +23,7 @@ func newRoundFixture(t *testing.T) *roundFixture {
 }
 
 func TestGetRoundInfo(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 	info, err := f.store.GetRoundInfo(f.turnID)
 	if err != nil {
@@ -40,6 +41,7 @@ func TestGetRoundInfo(t *testing.T) {
 }
 
 func TestCanAdvanceRound(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 	can, err := f.store.CanAdvanceRound(f.turnID)
 	if err != nil {
@@ -51,6 +53,7 @@ func TestCanAdvanceRound(t *testing.T) {
 }
 
 func TestLatestCandidate(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 	candidateID1, _, err := f.store.LatestCandidate(f.turnID)
 	if err != nil {
@@ -78,6 +81,7 @@ func TestLatestCandidate(t *testing.T) {
 }
 
 func TestCandidateForRound(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 	cid, err := f.store.CreateCandidate(f.turnID, "c1", "H1")
 	if err != nil {
@@ -102,6 +106,7 @@ func TestCandidateForRound(t *testing.T) {
 }
 
 func TestBlocksForRound(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 	attemptID, err := f.store.BeginAttempt(f.turnID, "reviewer", "review", 1, nil, "")
 	if err != nil {
@@ -136,6 +141,7 @@ func TestBlocksForRound(t *testing.T) {
 }
 
 func TestAdvanceRoundBumpsEpoch(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 
 	cid1, err := f.store.SetLatestCandidate(f.turnID, "c1", "H1", 0, "")
@@ -165,6 +171,7 @@ func TestAdvanceRoundBumpsEpoch(t *testing.T) {
 }
 
 func TestBlocksPersistAcrossRounds(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 
 	attemptID1, err := f.store.BeginAttempt(f.turnID, "reviewer1", "review", 0, nil, "")
@@ -229,6 +236,7 @@ func TestBlocksPersistAcrossRounds(t *testing.T) {
 }
 
 func TestApprovalsDoNotTransferAcrossRounds(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 
 	attemptID1, err := f.store.BeginAttempt(f.turnID, "reviewer1", "review", 0, nil, "")
@@ -299,6 +307,7 @@ func TestApprovalsDoNotTransferAcrossRounds(t *testing.T) {
 }
 
 func TestLatestCandidateFollowsTurnPointer(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 
 	cid1, err := f.store.SetLatestCandidate(f.turnID, "c1", "H1", 0, "")
@@ -324,6 +333,7 @@ func TestLatestCandidateFollowsTurnPointer(t *testing.T) {
 }
 
 func TestWithdrawBlockValidatesReviewerOwnership(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 
 	attemptID, err := f.store.BeginAttempt(f.turnID, "reviewer1", "review", 0, nil, "")
@@ -367,6 +377,7 @@ func TestWithdrawBlockValidatesReviewerOwnership(t *testing.T) {
 }
 
 func TestWithdrawBlockRejectsStaleHash(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 
 	attemptID, err := f.store.BeginAttempt(f.turnID, "reviewer1", "review", 0, nil, "")
@@ -400,6 +411,7 @@ func TestWithdrawBlockRejectsStaleHash(t *testing.T) {
 }
 
 func TestLateResultsAreQuarantinedAfterRoundAdvance(t *testing.T) {
+	t.Parallel()
 	f := newRoundFixture(t)
 
 	attemptID1, err := f.store.BeginAttempt(f.turnID, "reviewer1", "review", 0, nil, "")

@@ -2,9 +2,7 @@ package journal_test
 
 import (
 	"database/sql"
-	"os"
 	"path/filepath"
-	"sort"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/journal"
@@ -15,30 +13,12 @@ import (
 // both are unchanged, that class exec is now admitted and an unknown class is
 // not, and that the rebuilt table keeps its append-only triggers.
 func TestMigration017UpgradeRetainsToolCalls(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	copyOldJournal(t, path, 16)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob("migrations/0*.sql")
-	if err != nil || len(files) < 17 {
-		t.Fatalf("migration files = %v, %v", files, err)
-	}
-	sort.Strings(files)
-	for i, f := range files[:16] {
-		content, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Exec(string(content)); err != nil {
-			t.Fatalf("apply %s: %v", f, err)
-		}
-		if _, err := conn.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
-			t.Fatal(err)
-		}
 	}
 	const sum = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a" // SHA-256 of "{}"
 	for _, stmt := range []string{

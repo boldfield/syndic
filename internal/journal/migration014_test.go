@@ -17,8 +17,9 @@ import (
 // upgrades it through journal.Open, and checks that every seeded row survives,
 // the version is 14, and the new tables accept records against the old rows.
 func TestMigration014UpgradeRetainsData(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}

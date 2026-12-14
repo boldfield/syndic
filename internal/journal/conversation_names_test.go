@@ -34,6 +34,7 @@ func mustChange(t *testing.T, store *journal.Store, id string, name *string) jou
 }
 
 func TestConversationNameSetReplaceRemove(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -73,6 +74,7 @@ func TestConversationNameSetReplaceRemove(t *testing.T) {
 }
 
 func TestConversationNameUnchangedWritesNothing(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -93,6 +95,7 @@ func TestConversationNameUnchangedWritesNothing(t *testing.T) {
 }
 
 func TestConversationNameIdenticalChangesAtOnceAddOneRow(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -126,6 +129,7 @@ func TestConversationNameIdenticalChangesAtOnceAddOneRow(t *testing.T) {
 }
 
 func TestConversationNameDecline(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -152,6 +156,7 @@ func TestConversationNameDecline(t *testing.T) {
 }
 
 func TestConversationNameUnknownID(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -167,6 +172,7 @@ func TestConversationNameUnknownID(t *testing.T) {
 
 // Order is by seq, not set_at, and survives closing and opening the journal.
 func TestConversationNameOrderIgnoresSetAtAndSurvivesReopen(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "names.db")
 	db, err := journal.Open(path)
 	if err != nil {
@@ -215,6 +221,7 @@ func TestConversationNameOrderIgnoresSetAtAndSurvivesReopen(t *testing.T) {
 }
 
 func TestConversationRowCarriesName(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

@@ -27,6 +27,7 @@ func createStoredInputTurn(t *testing.T, store *journal.Store, runID, sub, input
 // A turn's input is stored when it is created, including the empty input, and
 // cannot be changed or cleared afterwards.
 func TestStoredTurnInputIsKeptAndImmutable(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -57,6 +58,7 @@ func TestStoredTurnInputIsKeptAndImmutable(t *testing.T) {
 // A turn that ended before any dispatch has no message, and its stored input
 // is what history and the conversation preview carry.
 func TestHistoryCarriesStoredInputOfTurnEndedBeforeDispatch(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

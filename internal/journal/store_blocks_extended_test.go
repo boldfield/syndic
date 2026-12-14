@@ -6,6 +6,7 @@ import (
 )
 
 func TestGetBlockState(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	f.openBlock(t, "b1", "H1")
 
@@ -22,6 +23,7 @@ func TestGetBlockState(t *testing.T) {
 }
 
 func TestGetBlocksByState(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	f.openBlock(t, "b1", "H1")
 
@@ -43,6 +45,7 @@ func TestGetBlocksByState(t *testing.T) {
 }
 
 func TestAllBlocksForTurn(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	cid1, err := f.store.SetLatestCandidate(f.turnID, "c1", "H1", 0, "")
 	if err != nil {
@@ -72,6 +75,7 @@ func TestAllBlocksForTurn(t *testing.T) {
 }
 
 func TestWithdrawnBlocksAgainstHash(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	cid1, err := f.store.SetLatestCandidate(f.turnID, "c1", "H1", 0, "")
 	if err != nil {
@@ -112,6 +116,7 @@ func TestWithdrawnBlocksAgainstHash(t *testing.T) {
 }
 
 func TestBlocksForCandidate(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	f.openBlock(t, "b1", "H1")
 
@@ -133,6 +138,7 @@ func TestBlocksForCandidate(t *testing.T) {
 }
 
 func TestBlockStatePersistence(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	cid1, err := f.store.SetLatestCandidate(f.turnID, "c1", "H1", 0, "")
 	if err != nil {

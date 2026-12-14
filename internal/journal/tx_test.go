@@ -12,6 +12,7 @@ import (
 // TestTxErrorRollback verifies that if fn returns an error, the transaction is rolled back
 // and neither the turn nor the attempt are persisted.
 func TestTxErrorRollback(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -58,6 +59,7 @@ func TestTxErrorRollback(t *testing.T) {
 // TestTxErrorRollbackWithAttempt verifies that creating a turn and attempt, then returning
 // an error, leaves neither row persisted.
 func TestTxErrorRollbackWithAttempt(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -115,6 +117,7 @@ func TestTxErrorRollbackWithAttempt(t *testing.T) {
 // TestTxPanicRollback verifies that if fn panics, the transaction is rolled back,
 // no rows are persisted, and the panic is re-raised.
 func TestTxPanicRollback(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -171,6 +174,7 @@ func TestTxPanicRollback(t *testing.T) {
 // TestTxCommitVisibility verifies that a successful Tx commits all changes and they are
 // visible through the Store afterwards.
 func TestTxCommitVisibility(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -248,6 +252,7 @@ func TestTxCommitVisibility(t *testing.T) {
 // TestTxErrorsIsPreserved verifies that an error returned by fn satisfies errors.Is
 // against the original error at the call site.
 func TestTxErrorsIsPreserved(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -279,6 +284,7 @@ func TestTxErrorsIsPreserved(t *testing.T) {
 // TestTxCommitWithMultipleOperations verifies that multiple Tx operations are all committed
 // atomically when fn succeeds.
 func TestTxCommitWithMultipleOperations(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 

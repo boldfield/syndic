@@ -12,6 +12,7 @@ import (
 )
 
 func TestOpenCreatesSchema(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 
@@ -74,6 +75,7 @@ func createTestConversation(t *testing.T, conn *sql.DB, id string) {
 }
 
 func TestEnumCheckConstraints(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -122,6 +124,7 @@ func TestEnumCheckConstraints(t *testing.T) {
 }
 
 func TestAttemptEnumCheckConstraints(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -203,6 +206,7 @@ func TestAttemptEnumCheckConstraints(t *testing.T) {
 }
 
 func TestImmutableTables(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -279,6 +283,7 @@ func TestImmutableTables(t *testing.T) {
 }
 
 func TestRawOutputImmutability(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -316,6 +321,7 @@ func TestRawOutputImmutability(t *testing.T) {
 }
 
 func TestRawOutputClearingPrevented(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -353,6 +359,7 @@ func TestRawOutputClearingPrevented(t *testing.T) {
 }
 
 func TestManifestImmutability(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -381,6 +388,7 @@ func TestManifestImmutability(t *testing.T) {
 }
 
 func TestForeignKeyConstraints(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -396,6 +404,7 @@ func TestForeignKeyConstraints(t *testing.T) {
 }
 
 func TestForeignKeyEnforcedOnNewConnection(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 	db, err := journal.Open(dbPath)
@@ -424,6 +433,7 @@ func TestForeignKeyEnforcedOnNewConnection(t *testing.T) {
 }
 
 func TestNullableFields(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -468,6 +478,7 @@ func TestNullableFields(t *testing.T) {
 }
 
 func TestMissingEnumCheckConstraints(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -695,6 +706,7 @@ func TestMissingEnumCheckConstraints(t *testing.T) {
 }
 
 func TestFreshDBSchemaVersion4(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 	db, err := journal.Open(dbPath)
@@ -719,6 +731,7 @@ func TestFreshDBSchemaVersion4(t *testing.T) {
 }
 
 func TestNullTurnIDInsert(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -744,6 +757,7 @@ func TestNullTurnIDInsert(t *testing.T) {
 }
 
 func TestForeignKeyConstraintWithNullableTurnID(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -769,11 +783,12 @@ func TestForeignKeyConstraintWithNullableTurnID(t *testing.T) {
 }
 
 func TestUpgradePathV2ToV3(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 
 	// Create v2 database manually
-	conn, err := sql.Open("sqlite", dbPath)
+	conn, err := sql.Open("sqlite", dbPath+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -915,6 +930,7 @@ func TestUpgradePathV2ToV3(t *testing.T) {
 }
 
 func TestEventsImmutabilityAfterMigration(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -963,6 +979,7 @@ func TestEventsImmutabilityAfterMigration(t *testing.T) {
 }
 
 func TestOpenOnMigratedDBNoChange(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 
@@ -1121,11 +1138,12 @@ func TestOpenOnMigratedDBNoChange(t *testing.T) {
 }
 
 func TestUpgradePathV1ToV2(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 
 	// Create v1 database manually
-	conn, err := sql.Open("sqlite", dbPath)
+	conn, err := sql.Open("sqlite", dbPath+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -1246,6 +1264,7 @@ func TestUpgradePathV1ToV2(t *testing.T) {
 }
 
 func TestWithdrawnAgainstHashConstraint(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -1361,12 +1380,25 @@ func TestWithdrawnAgainstHashConstraint(t *testing.T) {
 	}
 }
 
-// openTestDB opens a database in a temporary directory for testing
+// openTestDB opens a private, fully migrated database in a temporary
+// directory for testing: a copy of the migrated template, without the sync of
+// each commit (see journal.OpenMigrated).
 func openTestDB(t *testing.T) (*journal.DB, func()) {
 	t.Helper()
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
+	db := journal.OpenMigrated(t, t.TempDir()+"/test.db")
+	return db, func() {
+		if err := db.Close(); err != nil {
+			t.Logf("failed to close database: %v", err)
+		}
+	}
+}
+
+// openFreshJournal opens a new database in a temporary directory through
+// journal.Open, applying every migration, for the tests that assert the schema
+// version a fresh journal reaches: they open it as production does.
+func openFreshJournal(t *testing.T) (*journal.DB, func()) {
+	t.Helper()
+	db, err := journal.Open(t.TempDir() + "/test.db")
 	if err != nil {
 		t.Fatalf("failed to open database: %v", err)
 	}
@@ -1399,17 +1431,9 @@ func setupTestData(t *testing.T, conn *sql.DB, runID, turnID string) {
 }
 
 func TestStoreCreateRunHashCorrectness(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1431,27 +1455,20 @@ func TestStoreCreateRunHashCorrectness(t *testing.T) {
 }
 
 func TestStoreCreateRunInvalidJSON(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
-	_, _, err = store.CreateRun([]byte(`invalid json`))
+	_, _, err := store.CreateRun([]byte(`invalid json`))
 	if err == nil {
 		t.Errorf("expected error for invalid JSON, but got none")
 	}
 }
 
 func TestStoreCreateRunSecondConnectionVisibility(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 	db1, err := journal.Open(dbPath)
@@ -1493,17 +1510,9 @@ func TestStoreCreateRunSecondConnectionVisibility(t *testing.T) {
 }
 
 func TestStoreCompleteAttemptTwiceError(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1543,17 +1552,9 @@ func TestStoreCompleteAttemptTwiceError(t *testing.T) {
 }
 
 func TestStoreCompleteAttemptRejectsNonPending(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1585,17 +1586,9 @@ func TestStoreCompleteAttemptRejectsNonPending(t *testing.T) {
 }
 
 func TestStoreMarkUnknownRejectsNonPending(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1627,17 +1620,9 @@ func TestStoreMarkUnknownRejectsNonPending(t *testing.T) {
 }
 
 func TestStoreAppendMessageHashAndSequence(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1702,6 +1687,7 @@ func TestStoreAppendMessageHashAndSequence(t *testing.T) {
 }
 
 func TestStoreRecoverPending(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	dbPath := tempDir + "/test.db"
 	db1, err := journal.Open(dbPath)
@@ -1769,17 +1755,9 @@ func TestStoreRecoverPending(t *testing.T) {
 }
 
 func TestStoreSetTurnTerminalRejectsAlreadyTerminal(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1806,17 +1784,9 @@ func TestStoreSetTurnTerminalRejectsAlreadyTerminal(t *testing.T) {
 }
 
 func TestStoreQuarantineLateOutputPreservesTerminalState(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1859,17 +1829,9 @@ func TestStoreQuarantineLateOutputPreservesTerminalState(t *testing.T) {
 }
 
 func TestStoreQuarantineLateOutputRejectsCompleted(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1901,17 +1863,9 @@ func TestStoreQuarantineLateOutputRejectsCompleted(t *testing.T) {
 }
 
 func TestStoreGetRunParsesCURRENT_TIMESTAMP(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1932,17 +1886,9 @@ func TestStoreGetRunParsesCURRENT_TIMESTAMP(t *testing.T) {
 }
 
 func TestStoreGetAttemptParsesDates(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := journal.Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 
@@ -1973,6 +1919,7 @@ func TestStoreGetAttemptParsesDates(t *testing.T) {
 }
 
 func TestStoreBeginAttemptVisibleFromSecondConnection(t *testing.T) {
+	t.Parallel()
 	dbPath := t.TempDir() + "/test.db"
 	db1, err := journal.Open(dbPath)
 	if err != nil {
@@ -2018,15 +1965,9 @@ func TestStoreBeginAttemptVisibleFromSecondConnection(t *testing.T) {
 }
 
 func TestStoreQuarantineLateOutputOnUnknownAttempt(t *testing.T) {
-	db, err := journal.Open(t.TempDir() + "/test.db")
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 	runID, _, err := store.CreateRun([]byte(`{}`))
@@ -2068,15 +2009,9 @@ func TestStoreQuarantineLateOutputOnUnknownAttempt(t *testing.T) {
 }
 
 func TestStoreAppendEventWithoutTurn(t *testing.T) {
-	db, err := journal.Open(t.TempDir() + "/test.db")
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Logf("failed to close db: %v", err)
-		}
-	}()
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
 
 	store := journal.NewStore(db)
 	if err := store.AppendEvent("startup", []byte(`{"a":1}`)); err != nil {
@@ -2109,6 +2044,7 @@ func insertTurnFor(t *testing.T, conn *sql.DB, turnID, runID, mode string) {
 }
 
 func TestGetReviewerOpenBlockIDsAcrossRounds(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -2194,6 +2130,7 @@ func TestGetReviewerOpenBlockIDsAcrossRounds(t *testing.T) {
 // per-commit sync and keeps the pragmas Open sets, and that Open keeps the
 // sync on.
 func TestOpenUnsyncedSkipsOnlyTheSync(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		open func(string) (*journal.DB, error)
