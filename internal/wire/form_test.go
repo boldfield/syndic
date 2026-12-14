@@ -57,7 +57,8 @@ func TestReadMembersNull(t *testing.T) {
 }
 
 func TestReadMembersNotObject(t *testing.T) {
-	for _, body := range []string{``, `[]`, `"x"`, `{"a":1`, `{"a":1} x`, `{a:1}`, `{"a" 1}`} {
+	for _, body := range []string{``, `[]`, `"x"`, `{"a":1`, `{"a":1} x`, `{a:1}`, `{"a" 1}`,
+		`{"name":tru}`, `{"name":01}`, `{"name":{"x":1]}`, `{"name":"ok","bad":"\x"}`, `{"a":[1,,]}`, "{\"a\":\"\xff\"}"} {
 		if _, err := ReadMembers([]byte(body), false, "a"); err == nil {
 			t.Errorf("%q accepted", body)
 		}

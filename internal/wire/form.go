@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"unicode/utf8"
 )
@@ -58,6 +59,9 @@ type Member struct {
 func ReadMembers(body []byte, nullIsAbsent bool, names ...string) (map[string]Member, error) {
 	found := make(map[string]Member, len(names))
 	seen := make(map[string]bool, len(names))
+	if !json.Valid(body) || !utf8.Valid(body) {
+		return nil, errNotObject
+	}
 	i := skipSpace(body, 0)
 	if i >= len(body) || body[i] != '{' {
 		return nil, errNotObject
