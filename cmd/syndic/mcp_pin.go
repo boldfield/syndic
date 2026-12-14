@@ -43,8 +43,9 @@ type mcpTarget struct {
 	secretsDir string
 }
 
-// loadMCPTarget loads and validates the roster and finds the named server.
-func loadMCPTarget(rosterFlag, secretsFlag, name string) (*mcpTarget, int) {
+// loadMCPRoster loads and validates the roster and builds the target's shared
+// parts: everything but the server.
+func loadMCPRoster(rosterFlag, secretsFlag string) (*mcpTarget, int) {
 	rosterPath := resolveRosterPath(rosterFlag)
 	r, err := config.Load(rosterPath)
 	if err != nil {
@@ -55,29 +56,46 @@ func loadMCPTarget(rosterFlag, secretsFlag, name string) (*mcpTarget, int) {
 		fmt.Fprintf(os.Stderr, "error: roster validation failed:\n%v\n", err)
 		return nil, 2
 	}
-	var srv config.MCPServer
-	ok := false
-	if r.MCP != nil {
-		srv, ok = r.MCP.Servers[name]
-	}
-	if !ok {
-		fmt.Fprintf(os.Stderr, "error: no mcp server %q in the roster\n", name)
-		return nil, 2
-	}
 	t := &mcpTarget{
-		name:    name,
-		srv:     srv,
 		roster:  r,
 		pinPath: filepath.Join(filepath.Dir(rosterPath), mcp.PinFileName),
 		secrets: config.NewEnvFileResolver(resolveSecretsDir(secretsFlag)),
 
 		secretsDir: resolveSecretsDir(secretsFlag),
 	}
-	if r.MCP.MaxTools != nil {
+	if r.MCP != nil && r.MCP.MaxTools != nil {
 		t.opts.MaxTools = *r.MCP.MaxTools
 	}
-	if r.MCP.MaxDefinitionBytes != nil {
+	if r.MCP != nil && r.MCP.MaxDefinitionBytes != nil {
 		t.opts.MaxDefinitionBytes = *r.MCP.MaxDefinitionBytes
+	}
+	return t, 0
+}
+
+// forServer returns a copy of the target for one server of the roster.
+func (t *mcpTarget) forServer(name string) (*mcpTarget, bool) {
+	if t.roster.MCP == nil {
+		return nil, false
+	}
+	srv, ok := t.roster.MCP.Servers[name]
+	if !ok {
+		return nil, false
+	}
+	c := *t
+	c.name, c.srv = name, srv
+	return &c, true
+}
+
+// loadMCPTarget loads and validates the roster and finds the named server.
+func loadMCPTarget(rosterFlag, secretsFlag, name string) (*mcpTarget, int) {
+	base, code := loadMCPRoster(rosterFlag, secretsFlag)
+	if base == nil {
+		return nil, code
+	}
+	t, ok := base.forServer(name)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "error: no mcp server %q in the roster\n", name)
+		return nil, 2
 	}
 	return t, 0
 }
