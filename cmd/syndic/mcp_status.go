@@ -95,7 +95,17 @@ func writeMCPStatus(w io.Writer, server string, ls *mcp.Listing, listErr error, 
 		}
 	}
 	say(w, "%s\n", line)
+	notOffered := map[string]error{}
+	for _, lt := range ls.Tools {
+		if lt.Definition == nil {
+			notOffered[lt.Name] = lt.NotOffered
+		}
+	}
 	for _, name := range bad {
+		if states[name] == statusNotOffered && notOffered[name] != nil {
+			say(w, "  %s: %s: %v\n", name, states[name], notOffered[name])
+			continue
+		}
 		say(w, "  %s: %s\n", name, states[name])
 	}
 	if counts[statusNoPin] > 0 || counts[statusPinMismatch] > 0 {

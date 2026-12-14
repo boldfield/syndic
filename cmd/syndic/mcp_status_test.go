@@ -72,9 +72,39 @@ func statusLister(t *testing.T, results map[string]func() (*mcp.Listing, error))
 	return &called
 }
 
-func statusRun(base *mcpTarget, names ...string) (int, string, string) {
+// statusGuard records the pin file's bytes and the roster directory's files;
+// the returned function fails the test if either changed.
+func statusGuard(t *testing.T, base *mcpTarget) func() {
+	t.Helper()
+	dir := filepath.Dir(base.pinPath)
+	names := func() string {
+		entries, _ := os.ReadDir(dir)
+		var n []string
+		for _, e := range entries {
+			n = append(n, e.Name())
+		}
+		return strings.Join(n, ",")
+	}
+	beforeBytes, beforeErr := os.ReadFile(base.pinPath)
+	beforeNames := names()
+	return func() {
+		t.Helper()
+		afterBytes, afterErr := os.ReadFile(base.pinPath)
+		if (beforeErr == nil) != (afterErr == nil) || !bytes.Equal(beforeBytes, afterBytes) {
+			t.Fatal("pin file changed")
+		}
+		if got := names(); got != beforeNames {
+			t.Fatalf("roster directory files changed: %q -> %q", beforeNames, got)
+		}
+	}
+}
+
+func statusRun(t *testing.T, base *mcpTarget, names ...string) (int, string, string) {
+	t.Helper()
+	check := statusGuard(t, base)
 	var out, errw bytes.Buffer
 	code := runMCPStatus(context.Background(), base, names, &out, &errw)
+	check()
 	return code, out.String(), errw.String()
 }
 
@@ -90,7 +120,7 @@ func TestStatusEveryServerInOrderAllOK(t *testing.T) {
 	before, _ := os.ReadFile(base.pinPath)
 	called := statusLister(t, map[string]func() (*mcp.Listing, error){"alpha": fixed(ls), "zeta": fixed(ls)})
 
-	code, out, _ := statusRun(base)
+	code, out, _ := statusRun(t, base)
 	if code != 0 || strings.Join(*called, ",") != "alpha,zeta" {
 		t.Fatalf("code=%d called=%v", code, *called)
 	}
@@ -112,12 +142,12 @@ func TestStatusNamedServersInGivenOrderAndUnknownName(t *testing.T) {
 	ls := statusListing(t, map[string]string{"t": "x"})
 	called := statusLister(t, map[string]func() (*mcp.Listing, error){"a": fixed(ls), "b": fixed(ls), "c": fixed(ls)})
 
-	statusRun(base, "c", "a")
+	statusRun(t, base, "c", "a")
 	if strings.Join(*called, ",") != "c,a" {
 		t.Fatalf("called=%v", *called)
 	}
 	*called = nil
-	code, out, errw := statusRun(base, "a", "nope")
+	code, out, errw := statusRun(t, base, "a", "nope")
 	if code != 2 || len(*called) != 0 || out != "" || !strings.Contains(errw, `no mcp server "nope"`) {
 		t.Fatalf("code=%d called=%v out=%q err=%q", code, *called, out, errw)
 	}
@@ -129,7 +159,7 @@ func TestStatusNoServers(t *testing.T) {
 		statusBase(t, nil),
 		{roster: &config.Roster{}, pinPath: filepath.Join(t.TempDir(), mcp.PinFileName)},
 	} {
-		code, out, _ := statusRun(base)
+		code, out, _ := statusRun(t, base)
 		if code != 0 || out != "no mcp servers in the roster\n" || len(*called) != 0 {
 			t.Fatalf("code=%d out=%q", code, out)
 		}
@@ -157,9 +187,9 @@ func TestStatusEachStateCountedAndPinHint(t *testing.T) {
 	listed.Tools = append(listed.Tools, hid.Tools...)
 	statusLister(t, map[string]func() (*mcp.Listing, error){"aivo": fixed(listed)})
 
-	code, out, _ := statusRun(base, "aivo")
+	code, out, _ := statusRun(t, base, "aivo")
 	want := "aivo: 5 listed, 5 in the roster, 1 ok, 1 absent_from_listing, 1 not_offered, 1 no_pin, 1 pin_mismatch\n" +
-		"  changed: pin_mismatch\n  gone: absent_from_listing\n  hidden: not_offered\n  nopin: no_pin\n" +
+		"  changed: pin_mismatch\n  gone: absent_from_listing\n  hidden: not_offered: " + hid.Tools[0].NotOffered.Error() + "\n  nopin: no_pin\n" +
 		"  run: syndic mcp pin aivo\n"
 	if code != 1 || out != want {
 		t.Fatalf("code=%d\n%s\nwant\n%s", code, out, want)
@@ -175,7 +205,7 @@ func TestStatusEachStateCountedAndPinHint(t *testing.T) {
 func TestStatusNoPinHintAbsentWithoutNoPinOrMismatch(t *testing.T) {
 	base := statusBase(t, map[string]map[string]string{"s": {"gone": "read"}})
 	statusLister(t, map[string]func() (*mcp.Listing, error){"s": fixed(statusListing(t, map[string]string{"x": "1"}))})
-	code, out, _ := statusRun(base)
+	code, out, _ := statusRun(t, base)
 	if code != 1 || strings.Contains(out, "run:") || !strings.Contains(out, "1 absent_from_listing") {
 		t.Fatalf("code=%d out=%s", code, out)
 	}
@@ -189,7 +219,7 @@ func TestStatusListingFailureDoesNotStopTheRest(t *testing.T) {
 		"a": func() (*mcp.Listing, error) { return nil, errors.New("refused: no login") },
 		"b": fixed(ls),
 	})
-	code, out, _ := statusRun(base)
+	code, out, _ := statusRun(t, base)
 	want := "a: listing_failed: refused: no login\nb: 1 listed, 1 in the roster, 1 ok\n"
 	if code != 1 || out != want || len(*called) != 2 {
 		t.Fatalf("code=%d out=%q", code, out)
@@ -203,7 +233,7 @@ func TestStatusInvalidPinFile(t *testing.T) {
 	}
 	ls := statusListing(t, map[string]string{"t": "x", "u": "x"})
 	called := statusLister(t, map[string]func() (*mcp.Listing, error){"a": fixed(ls), "b": fixed(ls)})
-	code, out, errw := statusRun(base)
+	code, out, errw := statusRun(t, base)
 	if code != 1 || len(*called) != 2 || strings.Count(errw, "error:") != 1 {
 		t.Fatalf("code=%d called=%v err=%q", code, *called, errw)
 	}
@@ -227,8 +257,11 @@ func TestStatusInterruptStops(t *testing.T) {
 		cancel()
 		return nil, context.Canceled
 	}
+	check := statusGuard(t, base)
 	var out, errw bytes.Buffer
-	if code := runMCPStatus(ctx, base, nil, &out, &errw); code != 1 || len(called) != 1 {
+	code := runMCPStatus(ctx, base, nil, &out, &errw)
+	check()
+	if code != 1 || len(called) != 1 {
 		t.Fatalf("code=%d called=%v", code, called)
 	}
 }
