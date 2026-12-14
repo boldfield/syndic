@@ -1966,6 +1966,11 @@ func TestV24MembersAbsentEncodeAsBefore(t *testing.T) {
 			`{"id":"c","created_at":"2026-12-01T10:00:00Z","workspace":"/w","last_submitted_at":"2026-12-01T11:00:00Z","turn_count":2,"running":false,"preview":"p"}`,
 		},
 		{
+			"turn reply",
+			TurnReply{State: "approved", Mode: "quick", Preset: "p", ScrubCount: 1, EstimatedPromptTokens: 7},
+			`{"state":"approved","mode":"quick","preset":"p","deadlines":{"attempt":0,"turn":0},"attempts":null,"scrub_count":1,"estimated_prompt_tokens":7,"verdicts":null,"open_blocks":null,"budget":{"exhausted":false}}`,
+		},
+		{
 			"budget refusal",
 			Error{Code: ErrorCodeBudget, Budget: ptrString("context"), Participant: ptrString("a"), Admission: ptrInt64(10), Limit: ptrInt64(5)},
 			`{"code":"budget","participant":"a","budget":"context","admission":10,"limit":5}`,
