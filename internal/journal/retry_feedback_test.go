@@ -8,6 +8,7 @@ import (
 )
 
 func TestQualifyingVerdictOn(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	t.Cleanup(cleanup)
 	setupTestData(t, db.Conn(), "run-1", "turn-1")
@@ -83,6 +84,7 @@ func TestQualifyingVerdictOn(t *testing.T) {
 }
 
 func TestCandidateContent(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	t.Cleanup(cleanup)
 	setupTestData(t, db.Conn(), "run-1", "turn-1")

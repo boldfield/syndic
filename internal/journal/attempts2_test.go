@@ -34,6 +34,7 @@ func createTestRunAndTurn(t *testing.T, db *journal.DB, store *journal.Store) (s
 
 // TestBeginAttemptWithRoundTrip verifies BeginAttemptWith and GetAttempt round-trip all fields.
 func TestBeginAttemptWithRoundTrip(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -147,6 +148,7 @@ func TestBeginAttemptWithRoundTrip(t *testing.T) {
 
 // TestBeginAttemptWithRepairOfRoundTrip verifies that non-empty RepairOf values round-trip correctly.
 func TestBeginAttemptWithRepairOfRoundTrip(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -209,6 +211,7 @@ func TestBeginAttemptWithRepairOfRoundTrip(t *testing.T) {
 
 // TestRecordRetryDispatch verifies retry dispatch recording and state enforcement.
 func TestRecordRetryDispatch(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -309,6 +312,7 @@ func TestRecordRetryDispatch(t *testing.T) {
 
 // TestSetAttemptUsageGateCommentary verifies usage, gate, and commentary round-trip.
 func TestSetAttemptUsageGateCommentary(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -387,6 +391,7 @@ func TestSetAttemptUsageGateCommentary(t *testing.T) {
 
 // TestOpenHoldUnreleasedHolds verifies hold opening and unreleased holds querying.
 func TestOpenHoldUnreleasedHolds(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -452,6 +457,7 @@ func TestOpenHoldUnreleasedHolds(t *testing.T) {
 
 // TestHoldGroupJSONEquality verifies that identical groups with different ordering serialize the same.
 func TestHoldGroupJSONEquality(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -542,6 +548,7 @@ func TestHoldGroupJSONEquality(t *testing.T) {
 
 // TestReleaseHold verifies hold release and error conditions.
 func TestReleaseHold(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -654,6 +661,7 @@ func TestReleaseHold(t *testing.T) {
 
 // TestOpenHoldTxRollback verifies that a transaction error leaves no hold.
 func TestOpenHoldTxRollback(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -710,6 +718,7 @@ func TestOpenHoldTxRollback(t *testing.T) {
 
 // TestOpenBlockFor verifies block opening with namespaced IDs and reviewer block ID storage.
 func TestOpenBlockFor(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -811,6 +820,7 @@ func TestOpenBlockFor(t *testing.T) {
 
 // TestOpenHoldEmptyGroup verifies that opening a hold with empty group errors.
 func TestOpenHoldEmptyGroup(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -850,6 +860,7 @@ func TestOpenHoldEmptyGroup(t *testing.T) {
 
 // TestOpenHoldDuplicateAttempt verifies that opening a second hold for same attempt errors.
 func TestOpenHoldDuplicateAttempt(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -896,6 +907,7 @@ func TestOpenHoldDuplicateAttempt(t *testing.T) {
 }
 
 func TestSetAttemptEstimate(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 

@@ -3,9 +3,7 @@ package journal_test
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 
@@ -59,30 +57,12 @@ func turnsWithoutRetryOf(t *testing.T, conn *sql.DB) string {
 // for byte as it was, that turns differs only by the added column, and that
 // the column is immutable.
 func TestMigration036UpgradeLeavesEveryRowAsItWasAndRetryOfEmpty(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	copyOldJournal(t, path, 35)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob("migrations/0*.sql")
-	if err != nil || len(files) < 36 {
-		t.Fatalf("migration files = %v, %v", files, err)
-	}
-	sort.Strings(files)
-	for i, f := range files[:35] {
-		content, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Exec(string(content)); err != nil {
-			t.Fatalf("apply %s: %v", f, err)
-		}
-		if _, err := conn.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, stmt := range []string{
 		`INSERT INTO runs (id, manifest, manifest_hash) VALUES ('r1', '{}', 'mh')`,

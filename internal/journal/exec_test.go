@@ -53,6 +53,7 @@ func recordExec(t *testing.T, store *journal.Store, f execFixture) {
 }
 
 func TestExecCallAndResultRoundTrip(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -117,6 +118,7 @@ func TestExecCallAndResultRoundTrip(t *testing.T) {
 }
 
 func TestExecOutcomes(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -163,6 +165,7 @@ func TestExecOutcomes(t *testing.T) {
 }
 
 func TestRefereeDecisionAndReads(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -252,6 +255,7 @@ func TestRefereeDecisionAndReads(t *testing.T) {
 }
 
 func TestExecConnectionsAndClose(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -320,6 +324,7 @@ func TestExecConnectionsAndClose(t *testing.T) {
 }
 
 func TestExecTablesAreAppendOnly(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -386,6 +391,7 @@ func TestExecTablesAreAppendOnly(t *testing.T) {
 }
 
 func TestExecOutcomeExcludesResultInBothOrders(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{journal.ExecAbandoned, journal.ExecContainmentUnverified} {
 		t.Run("result then "+kind, func(t *testing.T) {
 			db, cleanup := openTestDB(t)

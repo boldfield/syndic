@@ -4,9 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
-	"sort"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/journal"
@@ -18,30 +16,12 @@ import (
 // append-only triggers still refuse an update or a delete of an old row and of
 // a new one, and that the constraints on the new columns hold.
 func TestMigration029UpgradeLeavesOldRowsAbsent(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	copyOldJournal(t, path, 28)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob("migrations/0*.sql")
-	if err != nil || len(files) < 29 {
-		t.Fatalf("migration files = %v, %v", files, err)
-	}
-	sort.Strings(files)
-	for i, f := range files[:28] {
-		content, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Exec(string(content)); err != nil {
-			t.Fatalf("apply %s: %v", f, err)
-		}
-		if _, err := conn.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
-			t.Fatal(err)
-		}
 	}
 	const sum = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a" // SHA-256 of "{}"
 	for _, stmt := range []string{
@@ -195,6 +175,7 @@ func TestMigration029UpgradeLeavesOldRowsAbsent(t *testing.T) {
 // members and one of each without, and checks the rows read back and the
 // events carry the members only where they were recorded.
 func TestToolRoomMembersRoundTrip(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -299,6 +280,7 @@ func TestToolRoomMembersRoundTrip(t *testing.T) {
 
 // A command recorded without the bound has no such member in its row or event.
 func TestExecCallWithoutBoundHasNoMember(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

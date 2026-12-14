@@ -14,7 +14,8 @@ import (
 )
 
 func TestMigration007FreshVersion(t *testing.T) {
-	db, cleanup := openTestDB(t)
+	t.Parallel()
+	db, cleanup := openFreshJournal(t)
 	defer cleanup()
 	var v int
 	if err := db.Conn().QueryRow("SELECT MAX(version) FROM schema_version").Scan(&v); err != nil {
@@ -26,8 +27,9 @@ func TestMigration007FreshVersion(t *testing.T) {
 }
 
 func TestMigration007UpgradeFromV6(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/test.db"
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite", path+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +97,7 @@ func TestMigration007UpgradeFromV6(t *testing.T) {
 }
 
 func TestMigration007ConversationsTable(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -108,6 +111,7 @@ func TestMigration007ConversationsTable(t *testing.T) {
 }
 
 func TestMigration007TurnsColumns(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -121,6 +125,7 @@ func TestMigration007TurnsColumns(t *testing.T) {
 }
 
 func TestMigration007CandidatesColumns(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -134,6 +139,7 @@ func TestMigration007CandidatesColumns(t *testing.T) {
 }
 
 func TestCreateConversation(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -154,6 +160,7 @@ func TestCreateConversation(t *testing.T) {
 }
 
 func TestCreateConversationNullWorkspace(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -173,6 +180,7 @@ func TestCreateConversationNullWorkspace(t *testing.T) {
 }
 
 func TestSetTurnContextHash(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -198,6 +206,7 @@ func TestSetTurnContextHash(t *testing.T) {
 }
 
 func TestSetTurnFileTainted(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -221,6 +230,7 @@ func TestSetTurnFileTainted(t *testing.T) {
 }
 
 func TestSetLatestCandidateWithRound(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -279,6 +289,7 @@ func TestSetLatestCandidateWithRound(t *testing.T) {
 }
 
 func TestSetLatestCandidateValidation(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -334,6 +345,7 @@ func TestSetLatestCandidateValidation(t *testing.T) {
 // succeeded (candidate row inserted, turns.candidate_id updated) and asserts the
 // whole transaction rolls back.
 func TestAtomicRoundCandidateRollback(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -409,6 +421,7 @@ func TestAtomicRoundCandidateRollback(t *testing.T) {
 // TestSetLatestCandidateTurnUpdateFailureRollsBack makes the turns UPDATE (the
 // second write) fail after the candidate INSERT succeeded.
 func TestSetLatestCandidateTurnUpdateFailureRollsBack(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -448,7 +461,7 @@ func TestSetLatestCandidateTurnUpdateFailureRollsBack(t *testing.T) {
 func buildV6DB(t *testing.T) (string, *sql.DB) {
 	t.Helper()
 	path := t.TempDir() + "/v6.db"
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite", path+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,6 +543,7 @@ var v6Tables = []string{
 // table, upgrades, and asserts every pre-existing column (including each
 // journal_seq) is identical afterwards and each turn got its own conversation.
 func TestMigration007LegacyTurnBytesPreserved(t *testing.T) {
+	t.Parallel()
 	path, conn := buildV6DB(t)
 
 	mustExec(t, conn, `INSERT INTO runs (id, manifest, manifest_hash, kind) VALUES ('r1', '{"a":1}', 'mh', 'engine')`)
@@ -703,7 +717,8 @@ func schemaSnapshot(t *testing.T, conn *sql.DB) map[string]string {
 // TestMigration007FreshAndUpgradeConverge compares the complete schema of a
 // fresh database against a v6 database upgraded by Open, in both directions.
 func TestMigration007FreshAndUpgradeConverge(t *testing.T) {
-	fresh, cleanup := openTestDB(t)
+	t.Parallel()
+	fresh, cleanup := openFreshJournal(t)
 	defer cleanup()
 
 	path, conn := buildV6DB(t)
@@ -738,6 +753,7 @@ func TestMigration007FreshAndUpgradeConverge(t *testing.T) {
 
 // TestTurnConversationIntegrity covers NULL, orphan and delete of a referenced row.
 func TestTurnConversationIntegrity(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()

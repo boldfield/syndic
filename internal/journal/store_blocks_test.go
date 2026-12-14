@@ -52,6 +52,7 @@ func (f *blockFixture) openIDs(t *testing.T) []string {
 }
 
 func TestBlockSurvivesRevisionAndWithdrawal(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	cid1, err := f.store.SetLatestCandidate(f.turnID, "c1", "H1", 0, "")
 	if err != nil {
@@ -100,6 +101,7 @@ func TestBlockSurvivesRevisionAndWithdrawal(t *testing.T) {
 }
 
 func TestOverrideBlock(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	f.openBlock(t, "b1", "H1")
 	if err := f.store.OverrideBlock("b1"); err != nil {
@@ -120,6 +122,7 @@ func TestOverrideBlock(t *testing.T) {
 }
 
 func TestOpenBlockRequiresBlockVerdict(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	for _, parsed := range []string{"approve", ""} {
 		vid, err := f.store.RecordVerdict(f.attemptID, "H1", parsed, "r", "valid")
@@ -136,6 +139,7 @@ func TestOpenBlockRequiresBlockVerdict(t *testing.T) {
 }
 
 func TestRecordVerdictValidationStatus(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	for _, status := range []string{"valid", "rejected", "malformed", "revision_request"} {
 		vid, err := f.store.RecordVerdict(f.attemptID, "H1", "block", "r", status)
@@ -159,6 +163,7 @@ func TestRecordVerdictValidationStatus(t *testing.T) {
 }
 
 func TestCreateCandidateStoresHash(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	id, err := f.store.CreateCandidate(f.turnID, "body", "given-hash")
 	if err != nil {

@@ -13,8 +13,9 @@ import (
 // database and checks the rebuilt attempts table keeps its rows and their
 // dependents, and now accepts a probe attempt that belongs to a run.
 func TestMigration010RebuildPreservesAttempts(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +95,7 @@ func TestMigration010RebuildPreservesAttempts(t *testing.T) {
 }
 
 func TestProbeAttemptRoundTrip(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

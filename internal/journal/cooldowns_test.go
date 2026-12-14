@@ -8,7 +8,18 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 )
 
+// cdStore opens a fresh journal, a copy of the migrated template.
 func cdStore(t *testing.T) (*journal.Store, string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "cd.db")
+	db := journal.OpenMigrated(t, p)
+	t.Cleanup(func() { _ = db.Close() })
+	return journal.NewStore(db), p
+}
+
+// cdStoreOpened is cdStore for a test that restarts the journal: it creates
+// the journal through journal.Open, as a restart test always has.
+func cdStoreOpened(t *testing.T) (*journal.Store, string) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "cd.db")
 	db, err := journal.Open(p)
@@ -37,6 +48,7 @@ func rec(t *testing.T, tx *journal.Tx, scope, id, model string, d time.Duration,
 }
 
 func TestCooldownLaterNotBeforeStandsEitherOrder(t *testing.T) {
+	t.Parallel()
 	for _, order := range [][2]time.Duration{{time.Hour, 2 * time.Hour}, {2 * time.Hour, time.Hour}} {
 		s, _ := cdStore(t)
 		cdTx(t, s, func(tx *journal.Tx) {
@@ -51,6 +63,7 @@ func TestCooldownLaterNotBeforeStandsEitherOrder(t *testing.T) {
 }
 
 func TestCooldownUnboundedOutlastsBounded(t *testing.T) {
+	t.Parallel()
 	s, _ := cdStore(t)
 	cdTx(t, s, func(tx *journal.Tx) {
 		rec(t, tx, "k", "i", "*", 24*time.Hour, false, "b")
@@ -64,6 +77,7 @@ func TestCooldownUnboundedOutlastsBounded(t *testing.T) {
 }
 
 func TestCooldownSharedScopeTwoIdentitiesSurviveRename(t *testing.T) {
+	t.Parallel()
 	for _, aFirst := range []bool{true, false} {
 		s, _ := cdStore(t)
 		cdTx(t, s, func(tx *journal.Tx) {
@@ -94,6 +108,7 @@ func TestCooldownSharedScopeTwoIdentitiesSurviveRename(t *testing.T) {
 }
 
 func TestCooldownMatchModelsAndMaximum(t *testing.T) {
+	t.Parallel()
 	s, _ := cdStore(t)
 	cdTx(t, s, func(tx *journal.Tx) {
 		rec(t, tx, "k", "i", "*", time.Hour, false, "scope")
@@ -114,6 +129,7 @@ func TestCooldownMatchModelsAndMaximum(t *testing.T) {
 }
 
 func TestCooldownExpiredDeletedOnRead(t *testing.T) {
+	t.Parallel()
 	s, _ := cdStore(t)
 	cdTx(t, s, func(tx *journal.Tx) {
 		rec(t, tx, "k", "i", "*", time.Hour, false, "x")
@@ -128,7 +144,8 @@ func TestCooldownExpiredDeletedOnRead(t *testing.T) {
 }
 
 func TestCooldownClearAndRestart(t *testing.T) {
-	s, p := cdStore(t)
+	t.Parallel()
+	s, p := cdStoreOpened(t)
 	cdTx(t, s, func(tx *journal.Tx) {
 		rec(t, tx, "name:X", "idA", "*", time.Hour, false, "a")
 		rec(t, tx, "name:X", "idB", "m", 0, true, "b")

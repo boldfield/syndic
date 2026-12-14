@@ -10,12 +10,8 @@ import (
 // that reads a shared counter (turns.epoch), increments it, and writes it back
 // all serialize correctly through the mutex, ending with the counter at 20.
 func TestTxConcurrentSerializedCounter(t *testing.T) {
-	tempDir := t.TempDir()
-	dbPath := tempDir + "/test.db"
-	db, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("failed to open database: %v", err)
-	}
+	t.Parallel()
+	db := openMigrated(t, t.TempDir()+"/test.db")
 	defer func() {
 		if err := db.Close(); err != nil {
 			t.Logf("failed to close database: %v", err)

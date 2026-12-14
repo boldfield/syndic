@@ -3,15 +3,14 @@ package journal_test
 import (
 	"database/sql"
 	"errors"
-	"os"
 	"path/filepath"
-	"sort"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/journal"
 )
 
 func TestDispositionNamesItsRoundAndCandidate(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -65,6 +64,7 @@ func TestDispositionNamesItsRoundAndCandidate(t *testing.T) {
 }
 
 func TestProposalRecordedTwiceIsRefused(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -111,6 +111,7 @@ func TestProposalRecordedTwiceIsRefused(t *testing.T) {
 }
 
 func TestDeliberationItemsOrderAndPaging(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -196,6 +197,7 @@ func TestDeliberationItemsOrderAndPaging(t *testing.T) {
 }
 
 func TestDeliberationPhaseHashAndEvents(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -267,30 +269,12 @@ func TestDeliberationPhaseHashAndEvents(t *testing.T) {
 // and checks every row survives and an old turn reads back with null mode
 // fields.
 func TestMigration018UpgradeKeepsRows(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	copyOldJournal(t, path, 17)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob("migrations/0*.sql")
-	if err != nil || len(files) < 18 {
-		t.Fatalf("migration files = %v, %v", files, err)
-	}
-	sort.Strings(files)
-	for i, f := range files[:17] {
-		content, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Exec(string(content)); err != nil {
-			t.Fatalf("apply %s: %v", f, err)
-		}
-		if _, err := conn.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, stmt := range []string{
 		`INSERT INTO runs (id, manifest, manifest_hash) VALUES ('r1', '{}', 'mh')`,
@@ -332,6 +316,7 @@ func TestMigration018UpgradeKeepsRows(t *testing.T) {
 }
 
 func TestDispositionRoundMustMatchCandidate(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -350,6 +335,7 @@ func TestDispositionRoundMustMatchCandidate(t *testing.T) {
 }
 
 func TestItemParticipantMustMatchAttempt(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

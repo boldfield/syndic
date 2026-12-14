@@ -8,7 +8,8 @@ import (
 )
 
 func TestHealthGenerationsNeverRepeatAcrossRestart(t *testing.T) {
-	s, p := cdStore(t)
+	t.Parallel()
+	s, p := cdStoreOpened(t)
 	seen := map[int64]bool{}
 	note := func(g int64) {
 		t.Helper()
@@ -59,6 +60,7 @@ func TestHealthGenerationsNeverRepeatAcrossRestart(t *testing.T) {
 }
 
 func TestHealthTrialOwnership(t *testing.T) {
+	t.Parallel()
 	s, _ := cdStore(t)
 	now := time.Now()
 	cdTx(t, s, func(tx *journal.Tx) {
@@ -116,6 +118,7 @@ func TestHealthTrialOwnership(t *testing.T) {
 }
 
 func TestHealthStreakAndLastResult(t *testing.T) {
+	t.Parallel()
 	s, _ := cdStore(t)
 	at := time.Date(2026, 12, 1, 1, 2, 3, 0, time.UTC)
 	cdTx(t, s, func(tx *journal.Tx) {

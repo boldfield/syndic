@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 // Replacing the stored text behind a record's refs changes neither what the
 // drawer lists nor the agreement between each ref and the bytes it retrieves.
 func TestReviewRecordsContentRefsSurviveSourceReplacement(t *testing.T) {
+	t.Parallel()
 	for _, accept := range []bool{true, false} {
 		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {
 			db, cleanup := openTestDB(t)
@@ -110,16 +112,30 @@ func buildBig(t *testing.T, store *journal.Store, n int, accept bool) (turn stri
 // round-trips, whether its record was written at acceptance or materialized
 // later from the structured rows.
 func TestReviewRecordsOversizedAtScale(t *testing.T) {
+	t.Parallel()
 	n := 3000
 	if testing.Short() {
 		n = 150
 	}
 	for _, accept := range []bool{true, false} {
 		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {
-			db, cleanup := openTestDB(t)
-			defer cleanup()
+			t.Parallel()
+			// Journaling the blocks is setup, built once per test binary.
+			path := filepath.Join(t.TempDir(), "test.db")
+			turn := journal.CopyFixture(t, fmt.Sprintf("buildBig n=%d accept=%v", n, accept), path, func(t *testing.T, path string) string {
+				db := journal.OpenMigrated(t, path)
+				turn := buildBig(t, journal.NewStore(db), n, accept)
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return turn
+			})
+			db, err := journal.OpenUnsynced(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
 			store := journal.NewStore(db)
-			turn := buildBig(t, store, n, accept)
 			roster := []string{"r1", "r2"}
 			var items []journal.ReviewItem
 			cursor := ""
@@ -171,6 +187,7 @@ func TestReviewRecordsOversizedAtScale(t *testing.T) {
 // Five reviewers over six rounds, each block carrying large evidence and
 // remedy, page completely in bounded frames and every ref fetches intact.
 func TestReviewRecordsLargeContentPaging(t *testing.T) {
+	t.Parallel()
 	size := 600 << 10
 	if testing.Short() {
 		size = 8 << 10
@@ -277,6 +294,7 @@ func TestReviewRecordsLargeContentPaging(t *testing.T) {
 
 // A solo turn and a turn whose reviewers all failed list nothing.
 func TestReviewRecordsEmptyTurns(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

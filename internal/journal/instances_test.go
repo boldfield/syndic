@@ -8,6 +8,7 @@ import (
 )
 
 func TestMCPInstanceLifecycle(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -61,6 +62,7 @@ func TestMCPInstanceLifecycle(t *testing.T) {
 }
 
 func TestMCPMarksAndClear(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -126,6 +128,7 @@ func TestMCPMarksAndClear(t *testing.T) {
 }
 
 func TestMCPConnections(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
