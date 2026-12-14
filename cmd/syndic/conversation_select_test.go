@@ -92,7 +92,8 @@ func (f *fakeAPI) Conversation(_ context.Context, prefix string) (wire.Conversat
 }
 
 func conv(id string, workspace *string) wire.ConversationSummary {
-	return wire.ConversationSummary{ID: id, Workspace: workspace, LastSubmittedAt: "2026-01-01T00:00:00Z", TurnCount: 2, Preview: "p-" + id}
+	lastAt := "2026-01-01T00:00:00Z"
+	return wire.ConversationSummary{ID: id, Workspace: workspace, LastSubmittedAt: &lastAt, TurnCount: 2, Preview: "p-" + id}
 }
 
 func ws(s string) *string { return &s }

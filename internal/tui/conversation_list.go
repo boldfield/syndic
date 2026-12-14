@@ -240,7 +240,11 @@ func (a *App) conversationRow(c wire.ConversationSummary) string {
 	if c.Name.Text != nil {
 		label = *c.Name.Text
 	}
-	line := fmt.Sprintf("%s %-8s  %s  %d turns%s  %s", mark, shortID(c.ID), activity(c.LastSubmittedAt), c.TurnCount, running, safeLine(label))
+	last := ""
+	if c.LastSubmittedAt != nil {
+		last = *c.LastSubmittedAt
+	}
+	line := fmt.Sprintf("%s %-8s  %s  %d turns%s  %s", mark, shortID(c.ID), activity(last), c.TurnCount, running, safeLine(label))
 	if c.Hidden != nil && *c.Hidden {
 		line += "  [hidden]"
 	}

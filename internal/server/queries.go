@@ -621,9 +621,10 @@ func listConversations(store *journal.Store, id string, workspace *string, curso
 	}
 	items := make([]wire.ConversationSummary, len(page.Rows))
 	for i, c := range page.Rows {
-		lastSubmittedAt := ""
+		var lastSubmittedAt *string
 		if c.LastSubmittedAt != nil {
-			lastSubmittedAt = c.LastSubmittedAt.Format(time.RFC3339)
+			at := c.LastSubmittedAt.Format(time.RFC3339)
+			lastSubmittedAt = &at
 		}
 		items[i] = wire.ConversationSummary{
 			ID:              c.ID,
