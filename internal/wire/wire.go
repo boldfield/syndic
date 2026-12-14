@@ -175,6 +175,19 @@ type Error struct {
 	// and why (v6 section 4).
 	Path   *string `json:"path,omitempty"`
 	Reason *string `json:"reason,omitempty"`
+	// ClosedAt is when a closed submission_id was closed, on a
+	// submission_closed refusal (v24 delta, section 2).
+	ClosedAt *string `json:"closed_at,omitempty"`
+	// ManifestHash is the run's current manifest hash, on a
+	// configuration_changed refusal (v24 delta, section 4).
+	ManifestHash *string `json:"manifest_hash,omitempty"`
+	// ConversationID names the conversation a creation_conflict refusal found
+	// stored for the creation_id (v24 delta, section 3).
+	ConversationID *string `json:"conversation_id,omitempty"`
+	// FitsWithoutHistory, on a budget refusal of the context budget, says
+	// whether the projection with no history is within the limit (v24 delta,
+	// section 4). A pointer so that false is still sent.
+	FitsWithoutHistory *bool `json:"fits_without_history,omitempty"`
 }
 
 func (e *Error) Error() string {
@@ -586,6 +599,10 @@ type SubmitRequest struct {
 	// RetryOf is the id of the turn this submit retries (v23 delta, section
 	// 2); empty for an ordinary submit. A retry may omit Input.
 	RetryOf string `json:"retry_of,omitempty"`
+	// RequireManifestHash makes the submit conditional on the run's
+	// manifest_hash being equal to it (v24 delta, section 4); empty when the
+	// submit has no condition.
+	RequireManifestHash string `json:"require_manifest_hash,omitempty"`
 }
 
 // MarshalJSON omits input from a retry submit that carries none, so the
@@ -983,6 +1000,16 @@ type TurnReply struct {
 	Excused []Excusal `json:"excused,omitempty"`
 	// RetryOf is the turn this one retries; absent for an ordinary turn.
 	RetryOf string `json:"retry_of,omitempty"`
+	// TurnID, ConversationID and SubmissionID say which turn this is, of
+	// which conversation, and which submit made it; SubmissionID is absent for
+	// a turn that has none (v24 delta, section 2).
+	TurnID         string `json:"turn_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	SubmissionID   string `json:"submission_id,omitempty"`
+	// AnswerRef is the content ref of the bytes a later turn's history would
+	// carry as this turn's answer; present exactly for an approved,
+	// overridden or solo_complete turn (v24 delta, section 2).
+	AnswerRef *string `json:"answer_ref,omitempty"`
 }
 
 // ContentRef is the content ref of stored tool evidence with the given
@@ -1072,10 +1099,12 @@ type ConversationsRequest struct {
 }
 
 type ConversationSummary struct {
-	ID              string  `json:"id"`
-	CreatedAt       string  `json:"created_at"`
-	Workspace       *string `json:"workspace"`
-	LastSubmittedAt string  `json:"last_submitted_at"`
+	ID        string  `json:"id"`
+	CreatedAt string  `json:"created_at"`
+	Workspace *string `json:"workspace"`
+	// LastSubmittedAt is null for a conversation with no turn (v24 delta,
+	// section 3); a client that reads it into a string reads the empty string.
+	LastSubmittedAt *string `json:"last_submitted_at"`
 	TurnCount       int     `json:"turn_count"`
 	Running         bool    `json:"running"`
 	Preview         string  `json:"preview"`
@@ -1086,6 +1115,16 @@ type ConversationSummary struct {
 	// its page, did not fit with it; nil is "the list does not say", not false.
 	// A default listing never carries it.
 	Hidden *bool `json:"hidden,omitempty"`
+	// Parent is the fork point of a child conversation; absent for a root
+	// (v24 delta, section 3).
+	Parent *ConversationParent `json:"parent,omitempty"`
+}
+
+// ConversationParent is the fork point of a child conversation: the parent
+// and the parent's turn it was forked at.
+type ConversationParent struct {
+	ConversationID string `json:"conversation_id"`
+	TurnID         string `json:"turn_id"`
 }
 
 // ListedName keeps apart the three things an item of conversations can say of
@@ -1212,6 +1251,9 @@ type ConversationTurnSummary struct {
 	ID          string `json:"id"`
 	State       string `json:"state"`
 	ReviewCount *int   `json:"review_count,omitempty"`
+	// SubmissionID is the submit that made the turn; absent for a turn that
+	// has none (v24 delta, section 2).
+	SubmissionID string `json:"submission_id,omitempty"`
 }
 
 type ConversationReply struct {
@@ -1220,6 +1262,12 @@ type ConversationReply struct {
 	// The frame cap (MaxFrameBytes) bounds the reply size; a turn list that does not fit
 	// is refused with error{code: "frame"} as specified in the v4 delta's Framing section.
 	Turns []ConversationTurnSummary `json:"turns"`
+	// Parent is the fork point of a child conversation, absent for a root;
+	// Inherited is the count of inherited turns, present for a child (v24
+	// delta, section 3). A child forked at its parent's first turn inherits
+	// none of the grandparent's, so a count of 0 is still sent.
+	Parent    *ConversationParent `json:"parent,omitempty"`
+	Inherited *int                `json:"inherited,omitempty"`
 }
 
 // Event body types
@@ -1509,6 +1557,15 @@ const (
 	// RequestWorkspaces lists the workspaces that have a conversation (v21
 	// section 3).
 	RequestWorkspaces = "workspaces"
+	// RequestSubmission looks a submit up, or closes its id (v24 delta,
+	// section 2). Not served yet.
+	RequestSubmission = "submission"
+	// RequestConversationCreate creates a conversation, a root or a fork (v24
+	// delta, section 3). Not served yet.
+	RequestConversationCreate = "conversation_create"
+	// RequestPreset reads what a preset is under the run's manifest (v24
+	// delta, section 4). Not served yet.
+	RequestPreset = "preset"
 )
 
 // String constants for error codes
@@ -1551,6 +1608,10 @@ const (
 	ErrorCodeAuthorUnavailable   = "author_unavailable"
 	ErrorCodeParticipantUnavail  = "participant_unavailable"
 	ErrorCodeNotRetryable        = "not_retryable"
+	ErrorCodeSubmissionClosed    = "submission_closed"
+	ErrorCodeConfigChanged       = "configuration_changed"
+	ErrorCodeCreationConflict    = "creation_conflict"
+	ErrorCodeNotForkable         = "not_forkable"
 )
 
 // The reasons of an invalid_name error (v21 section 2, "The text").
@@ -1749,3 +1810,88 @@ var EventKinds = []string{
 
 // FeatureRetry is the hello feature of retry (v23 delta, section 2).
 const FeatureRetry = "retry"
+
+// The hello features of v24 (delta, section 5). hello does not list them
+// until the engine has the whole of each.
+const (
+	// FeatureSubmissions: the submission request, submission_closed, and
+	// turn_id, conversation_id, submission_id and answer_ref in replies.
+	FeatureSubmissions = "submissions"
+	// FeatureForks: conversation_create, parent and inherited.
+	FeatureForks = "forks"
+	// FeaturePresets: the preset request, require_manifest_hash and
+	// fits_without_history.
+	FeaturePresets = "presets"
+)
+
+// The outcomes of a submission reply (v24 delta, section 2).
+const (
+	SubmissionAdmitted = "admitted"
+	SubmissionClosed   = "closed"
+	SubmissionUnknown  = "unknown"
+)
+
+// SubmissionRequest looks a submit up by its id, or with Close closes the id
+// so that no turn is ever created for it (v24 delta, section 2).
+type SubmissionRequest struct {
+	SubmissionID string `json:"submission_id"`
+	// Close, when present, is the JSON value true.
+	Close bool `json:"close,omitempty"`
+}
+
+// SubmissionReply says what became of a submission_id. TurnID and
+// ConversationID are present for admitted, ClosedAt for closed.
+type SubmissionReply struct {
+	SubmissionID   string `json:"submission_id"`
+	Outcome        string `json:"outcome"`
+	TurnID         string `json:"turn_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	ClosedAt       string `json:"closed_at,omitempty"`
+}
+
+// ConversationCreateRequest creates a conversation, a root with no turn or,
+// with FromTurn, a child forked at that turn (v24 delta, section 3). A member
+// that is absent and one that is null are the same.
+type ConversationCreateRequest struct {
+	CreationID string  `json:"creation_id"`
+	Workspace  *string `json:"workspace,omitempty"`
+	FromTurn   *string `json:"from_turn,omitempty"`
+	Name       *string `json:"name,omitempty"`
+}
+
+// ConversationCreateReply names the conversation. Created is false for a
+// replay of a stored creation_id. Parent is present for a child.
+type ConversationCreateReply struct {
+	ConversationID string              `json:"conversation_id"`
+	Created        bool                `json:"created"`
+	Parent         *ConversationParent `json:"parent,omitempty"`
+}
+
+// PresetRequest reads one preset (v24 delta, section 4).
+type PresetRequest struct {
+	Name string `json:"name"`
+}
+
+// PresetReply is a preset as a turn submitted now with its name and no quick
+// profile would run under it. Participants are named by id. Every member
+// except FileHolding is fixed by ManifestHash for the preset's name;
+// FileHolding is not, and is always sent, empty as [] when no server is
+// file-holding.
+type PresetReply struct {
+	Name         string   `json:"name"`
+	ManifestHash string   `json:"manifest_hash"`
+	Mode         string   `json:"mode"`
+	Author       string   `json:"author,omitempty"`
+	Proposers    []string `json:"proposers,omitempty"`
+	Integrator   string   `json:"integrator,omitempty"`
+	// RequiredReviewers and MinReviewers are after the engine's own
+	// resolution, including those a deliberate preset implies.
+	RequiredReviewers []string `json:"required_reviewers"`
+	MinReviewers      int      `json:"min_reviewers"`
+	// Tools and ReviewerTools are the grants as the roster spells them.
+	Tools            []string `json:"tools"`
+	ReviewerTools    []string `json:"reviewer_tools"`
+	AllowWebWithRead bool     `json:"allow_web_with_read"`
+	NetworkAllow     []string `json:"network_allow"`
+	FileHolding      []string `json:"file_holding"`
+}

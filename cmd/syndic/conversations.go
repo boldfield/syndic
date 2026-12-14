@@ -119,7 +119,11 @@ func listConversations(ctx context.Context, api conversationListAPI, workspace *
 		if c.Name.Text != nil {
 			text = quotedName(*c.Name.Text) + " " + text
 		}
-		_, _ = fmt.Fprintf(w, "%s  %s  %d turns%s%s  %s  %s\n", c.ID, c.LastSubmittedAt, c.TurnCount, running, hidden, ws, text)
+		last := "-"
+		if c.LastSubmittedAt != nil {
+			last = *c.LastSubmittedAt
+		}
+		_, _ = fmt.Fprintf(w, "%s  %s  %d turns%s%s  %s  %s\n", c.ID, last, c.TurnCount, running, hidden, ws, text)
 		return true
 	})
 	if readErr != nil {

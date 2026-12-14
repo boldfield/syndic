@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1124,7 +1125,7 @@ func TestConversationsReplyJSON(t *testing.T) {
 		ID:              "conv-123",
 		CreatedAt:       "2026-11-21T10:00:00Z",
 		Workspace:       ptrString("/home/user"),
-		LastSubmittedAt: "2026-11-21T11:00:00Z",
+		LastSubmittedAt: ptrString("2026-11-21T11:00:00Z"),
 		TurnCount:       3,
 		Running:         false,
 		Preview:         "What is 2+2?",
@@ -1398,7 +1399,7 @@ func TestConversationSummaryWithNullWorkspace(t *testing.T) {
 		ID:              "conv-123",
 		CreatedAt:       "2026-11-21T10:00:00Z",
 		Workspace:       nil, // null workspace for pre-migration conversations
-		LastSubmittedAt: "2026-11-21T11:00:00Z",
+		LastSubmittedAt: ptrString("2026-11-21T11:00:00Z"),
 		TurnCount:       1,
 		Running:         false,
 		Preview:         "first turn",
@@ -1427,7 +1428,7 @@ func TestConversationSummaryWithNullWorkspace(t *testing.T) {
 		t.Fatalf("Failed to unmarshal to struct: %v", err)
 	}
 
-	if roundtripped != summary {
+	if !reflect.DeepEqual(roundtripped, summary) {
 		t.Errorf("Roundtrip failed: %+v != %+v", summary, roundtripped)
 	}
 }
@@ -1552,7 +1553,7 @@ func TestConversationsReplyRoundTrip(t *testing.T) {
 			ID:              "conv-1",
 			CreatedAt:       "2026-11-21T10:00:00Z",
 			Workspace:       ptrString("/home/user1"),
-			LastSubmittedAt: "2026-11-21T11:00:00Z",
+			LastSubmittedAt: ptrString("2026-11-21T11:00:00Z"),
 			TurnCount:       3,
 			Running:         false,
 			Preview:         "First conversation",
@@ -1561,7 +1562,7 @@ func TestConversationsReplyRoundTrip(t *testing.T) {
 			ID:              "conv-2",
 			CreatedAt:       "2026-11-21T09:00:00Z",
 			Workspace:       nil, // null workspace for pre-migration conversations
-			LastSubmittedAt: "2026-11-21T10:00:00Z",
+			LastSubmittedAt: ptrString("2026-11-21T10:00:00Z"),
 			TurnCount:       1,
 			Running:         false,
 			Preview:         "Second conversation",
@@ -1611,7 +1612,7 @@ func TestConversationsReplyWithoutCursor(t *testing.T) {
 				ID:              "conv-1",
 				CreatedAt:       "2026-11-21T10:00:00Z",
 				Workspace:       ptrString("/home/user"),
-				LastSubmittedAt: "2026-11-21T11:00:00Z",
+				LastSubmittedAt: ptrString("2026-11-21T11:00:00Z"),
 				TurnCount:       1,
 				Running:         false,
 				Preview:         "Only conversation",
@@ -1660,7 +1661,7 @@ func TestFrameWithConversationsReplyExceedsMaxSize(t *testing.T) {
 			ID:              fmt.Sprintf("conv-%d", i),
 			CreatedAt:       "2026-11-21T10:00:00Z",
 			Workspace:       &ws,
-			LastSubmittedAt: "2026-11-21T11:00:00Z",
+			LastSubmittedAt: ptrString("2026-11-21T11:00:00Z"),
 			TurnCount:       999,
 			Running:         false,
 			Preview:         strings.Repeat("x", 500), // long preview
@@ -1921,5 +1922,225 @@ func TestRetrySubmitMayOmitInput(t *testing.T) {
 	b, _ = json.Marshal(SubmitRequest{SubmissionID: "s", Input: "more", Workspace: "w", RetryOf: "t1"})
 	if want := `{"submission_id":"s","input":"more","workspace":"w","retry_of":"t1"}`; string(b) != want {
 		t.Errorf("retry submit with input = %s, want %s", b, want)
+	}
+}
+
+// marshalString encodes v and fails the test on error.
+func marshalString(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return string(b)
+}
+
+// TestV24MembersAbsentEncodeAsBefore pins the bytes of each shape v24 changes
+// when none of the new members is set (v24 delta section 6, line 1).
+func TestV24MembersAbsentEncodeAsBefore(t *testing.T) {
+	zeroTurn := marshalString(t, TurnReply{})
+	for _, key := range []string{"turn_id", "conversation_id", "submission_id", "answer_ref"} {
+		if strings.Contains(zeroTurn, `"`+key+`"`) {
+			t.Errorf("zero TurnReply carries %s: %s", key, zeroTurn)
+		}
+	}
+
+	cases := []struct {
+		name string
+		v    any
+		want string
+	}{
+		{
+			"submit request",
+			SubmitRequest{SubmissionID: "s", Input: "hi", Workspace: "/w"},
+			`{"submission_id":"s","input":"hi","workspace":"/w"}`,
+		},
+		{
+			"conversation reply",
+			ConversationReply{ID: "c", Turns: []ConversationTurnSummary{{ID: "t", State: "approved"}}},
+			`{"id":"c","turns":[{"id":"t","state":"approved"}]}`,
+		},
+		{
+			"conversations item with a turn",
+			ConversationSummary{ID: "c", CreatedAt: "2026-12-01T10:00:00Z", Workspace: ptrString("/w"), LastSubmittedAt: ptrString("2026-12-01T11:00:00Z"), TurnCount: 2, Preview: "p"},
+			`{"id":"c","created_at":"2026-12-01T10:00:00Z","workspace":"/w","last_submitted_at":"2026-12-01T11:00:00Z","turn_count":2,"running":false,"preview":"p"}`,
+		},
+		{
+			"budget refusal",
+			Error{Code: ErrorCodeBudget, Budget: ptrString("context"), Participant: ptrString("a"), Admission: ptrInt64(10), Limit: ptrInt64(5)},
+			`{"code":"budget","participant":"a","budget":"context","admission":10,"limit":5}`,
+		},
+	}
+	for _, c := range cases {
+		if got := marshalString(t, c.v); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+}
+
+func ptrInt64(n int64) *int64 { return &n }
+
+// TestTurnReplyV24MembersOmittedWhenAbsent checks the turn reply's encoding
+// against a decode of itself into the type as it was before v24.
+func TestTurnReplyV24MembersOmittedWhenAbsent(t *testing.T) {
+	b := marshalString(t, TurnReply{State: "open"})
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(b), &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"turn_id", "conversation_id", "submission_id", "answer_ref"} {
+		if _, ok := m[key]; ok {
+			t.Errorf("TurnReply carries %s when unset", key)
+		}
+	}
+	full := marshalString(t, TurnReply{State: "approved", TurnID: "t", ConversationID: "c", SubmissionID: "s", AnswerRef: ptrString("content:x")})
+	for _, want := range []string{`"turn_id":"t"`, `"conversation_id":"c"`, `"submission_id":"s"`, `"answer_ref":"content:x"`} {
+		if !strings.Contains(full, want) {
+			t.Errorf("TurnReply lacks %s: %s", want, full)
+		}
+	}
+}
+
+// TestConversationsItemWithNoTurnEncodesNull: last_submitted_at is null for a
+// conversation with no turn, and a client of the old string member reads it as
+// the empty string (v24 delta section 3, amendment 1).
+func TestConversationsItemWithNoTurnEncodesNull(t *testing.T) {
+	b := marshalString(t, ConversationSummary{ID: "c", CreatedAt: "2026-12-01T10:00:00Z"})
+	want := `{"id":"c","created_at":"2026-12-01T10:00:00Z","workspace":null,"last_submitted_at":null,"turn_count":0,"running":false,"preview":""}`
+	if b != want {
+		t.Fatalf("got %s\nwant %s", b, want)
+	}
+	var old struct {
+		ID              string  `json:"id"`
+		CreatedAt       string  `json:"created_at"`
+		Workspace       *string `json:"workspace"`
+		LastSubmittedAt string  `json:"last_submitted_at"`
+		TurnCount       int     `json:"turn_count"`
+		Running         bool    `json:"running"`
+		Preview         string  `json:"preview"`
+	}
+	if err := json.Unmarshal([]byte(b), &old); err != nil {
+		t.Fatalf("old client decode: %v", err)
+	}
+	if old.LastSubmittedAt != "" {
+		t.Errorf("old client read %q, want the empty string", old.LastSubmittedAt)
+	}
+	var cur ConversationSummary
+	if err := json.Unmarshal([]byte(b), &cur); err != nil || cur.LastSubmittedAt != nil {
+		t.Errorf("current decode: %v, %v", err, cur.LastSubmittedAt)
+	}
+}
+
+// TestOlderClientDecodesV24Replies: each changed reply, with every new member
+// set, decodes into the type as it was before v24 (section 5).
+func TestOlderClientDecodesV24Replies(t *testing.T) {
+	zero := 0
+	type oldTurn struct {
+		State string `json:"state"`
+	}
+	type oldConversation struct {
+		ID    string `json:"id"`
+		Turns []struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"turns"`
+	}
+	type oldItem struct {
+		ID string `json:"id"`
+	}
+	type oldError struct {
+		Code   string  `json:"code"`
+		Budget *string `json:"budget"`
+		Limit  *int64  `json:"limit"`
+	}
+	parent := &ConversationParent{ConversationID: "p", TurnID: "pt"}
+	var turn oldTurn
+	if err := json.Unmarshal([]byte(marshalString(t, TurnReply{State: "approved", TurnID: "t", ConversationID: "c", SubmissionID: "s", AnswerRef: ptrString("r")})), &turn); err != nil || turn.State != "approved" {
+		t.Errorf("turn: %v %+v", err, turn)
+	}
+	var conv oldConversation
+	if err := json.Unmarshal([]byte(marshalString(t, ConversationReply{ID: "c", Turns: []ConversationTurnSummary{{ID: "t", State: "approved", SubmissionID: "s"}}, Parent: parent, Inherited: &zero})), &conv); err != nil || conv.ID != "c" || len(conv.Turns) != 1 || conv.Turns[0].ID != "t" {
+		t.Errorf("conversation: %v %+v", err, conv)
+	}
+	var item oldItem
+	if err := json.Unmarshal([]byte(marshalString(t, ConversationSummary{ID: "c", Parent: parent})), &item); err != nil || item.ID != "c" {
+		t.Errorf("item: %v %+v", err, item)
+	}
+	var e oldError
+	f := false
+	if err := json.Unmarshal([]byte(marshalString(t, Error{Code: ErrorCodeBudget, Budget: ptrString("context"), Limit: ptrInt64(5), FitsWithoutHistory: &f})), &e); err != nil || e.Code != "budget" || *e.Limit != 5 {
+		t.Errorf("error: %v %+v", err, e)
+	}
+}
+
+func TestV24ErrorMembers(t *testing.T) {
+	f := false
+	b := marshalString(t, Error{Code: ErrorCodeBudget, FitsWithoutHistory: &f})
+	if b != `{"code":"budget","fits_without_history":false}` {
+		t.Errorf("false must still be sent: %s", b)
+	}
+	b = marshalString(t, Error{Code: ErrorCodeSubmissionClosed, ClosedAt: ptrString("t")})
+	if b != `{"code":"submission_closed","closed_at":"t"}` {
+		t.Errorf("closed_at: %s", b)
+	}
+	b = marshalString(t, Error{Code: ErrorCodeConfigChanged, ManifestHash: ptrString("h")})
+	if b != `{"code":"configuration_changed","manifest_hash":"h"}` {
+		t.Errorf("manifest_hash: %s", b)
+	}
+	b = marshalString(t, Error{Code: ErrorCodeCreationConflict, ConversationID: ptrString("c")})
+	if b != `{"code":"creation_conflict","conversation_id":"c"}` {
+		t.Errorf("conversation_id: %s", b)
+	}
+	for code, want := range map[string]string{ErrorCodeSubmissionClosed: "submission_closed", ErrorCodeConfigChanged: "configuration_changed", ErrorCodeCreationConflict: "creation_conflict", ErrorCodeNotForkable: "not_forkable"} {
+		if code != want {
+			t.Errorf("code %q, want %q", code, want)
+		}
+	}
+}
+
+func TestV24SubmitRequireManifestHash(t *testing.T) {
+	b := marshalString(t, SubmitRequest{SubmissionID: "s", Input: "i", Workspace: "/w", RequireManifestHash: "h"})
+	if b != `{"submission_id":"s","input":"i","workspace":"/w","require_manifest_hash":"h"}` {
+		t.Errorf("got %s", b)
+	}
+}
+
+func TestV24RequestsAndReplies(t *testing.T) {
+	if RequestSubmission != "submission" || RequestConversationCreate != "conversation_create" || RequestPreset != "preset" {
+		t.Error("request names")
+	}
+	if FeatureSubmissions != "submissions" || FeatureForks != "forks" || FeaturePresets != "presets" {
+		t.Error("feature names")
+	}
+	cases := []struct {
+		name string
+		v    any
+		want string
+	}{
+		{"lookup", SubmissionRequest{SubmissionID: "s"}, `{"submission_id":"s"}`},
+		{"close", SubmissionRequest{SubmissionID: "s", Close: true}, `{"submission_id":"s","close":true}`},
+		{"unknown", SubmissionReply{SubmissionID: "s", Outcome: SubmissionUnknown}, `{"submission_id":"s","outcome":"unknown"}`},
+		{"admitted", SubmissionReply{SubmissionID: "s", Outcome: SubmissionAdmitted, TurnID: "t", ConversationID: "c"}, `{"submission_id":"s","outcome":"admitted","turn_id":"t","conversation_id":"c"}`},
+		{"closed", SubmissionReply{SubmissionID: "s", Outcome: SubmissionClosed, ClosedAt: "x"}, `{"submission_id":"s","outcome":"closed","closed_at":"x"}`},
+		{"create root", ConversationCreateRequest{CreationID: "k"}, `{"creation_id":"k"}`},
+		{"create fork", ConversationCreateRequest{CreationID: "k", FromTurn: ptrString("t"), Name: ptrString("")}, `{"creation_id":"k","from_turn":"t","name":""}`},
+		{"created", ConversationCreateReply{ConversationID: "c", Created: false}, `{"conversation_id":"c","created":false}`},
+		{"created child", ConversationCreateReply{ConversationID: "c", Created: true, Parent: &ConversationParent{ConversationID: "p", TurnID: "t"}}, `{"conversation_id":"c","created":true,"parent":{"conversation_id":"p","turn_id":"t"}}`},
+		{"preset request", PresetRequest{Name: "n"}, `{"name":"n"}`},
+		{"preset", PresetReply{Name: "n", ManifestHash: "h", Mode: "review", Author: "a", RequiredReviewers: []string{"r"}, MinReviewers: 1, Tools: []string{}, ReviewerTools: []string{}, NetworkAllow: []string{}, FileHolding: []string{}},
+			`{"name":"n","manifest_hash":"h","mode":"review","author":"a","required_reviewers":["r"],"min_reviewers":1,"tools":[],"reviewer_tools":[],"allow_web_with_read":false,"network_allow":[],"file_holding":[]}`},
+	}
+	for _, c := range cases {
+		if got := marshalString(t, c.v); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+	zero := 0
+	b := marshalString(t, ConversationReply{ID: "c", Turns: []ConversationTurnSummary{}, Parent: &ConversationParent{ConversationID: "p", TurnID: "t"}, Inherited: &zero})
+	if b != `{"id":"c","turns":[],"parent":{"conversation_id":"p","turn_id":"t"},"inherited":0}` {
+		t.Errorf("conversation reply: %s", b)
+	}
+	if b := marshalString(t, ConversationTurnSummary{ID: "t", State: "open", SubmissionID: "s"}); b != `{"id":"t","state":"open","submission_id":"s"}` {
+		t.Errorf("turn item: %s", b)
 	}
 }

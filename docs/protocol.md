@@ -85,6 +85,41 @@ round. Terminal reasons `approved_reduced:<ids>` and
 
 The client library exposes these as `Client.Resume` and `Client.Suspend`.
 
+## v24: submissions, forks and presets
+
+The v24 delta (`docs/design/v24-delta-forks-and-submissions.md`) is on the wire
+as types and constants only. **Not yet served:** the engine answers the three
+request names below as an unknown request, `hello` does not list the three
+features, and no refusal below is sent. The protocol version is unchanged.
+
+- `submission{submission_id, close?}` (`wire.RequestSubmission`) replies
+  `{submission_id, outcome, turn_id?, conversation_id?, closed_at?}`;
+  `outcome` is `admitted`, `closed` or `unknown`. `close`, when present, is
+  `true`. Not yet served.
+- `conversation_create{creation_id, workspace?, from_turn?, name?}`
+  (`wire.RequestConversationCreate`) replies `{conversation_id, created,
+  parent?}`; `parent` is `{conversation_id, turn_id}`. Not yet served.
+- `preset{name}` (`wire.RequestPreset`) replies `{name, manifest_hash, mode,
+  author?, proposers?, integrator?, required_reviewers, min_reviewers, tools,
+  reviewer_tools, allow_web_with_read, network_allow, file_holding}`. Not yet
+  served.
+- `submit` gains `require_manifest_hash?`, omitted when empty. Not yet honoured.
+- The `turn` reply gains `turn_id`, `conversation_id`, `submission_id` and
+  `answer_ref`; each item of the `conversation` reply's `turns` gains
+  `submission_id`; the `conversation` reply gains `parent` and `inherited`;
+  each `conversations` item gains `parent`. Each is omitted when absent. Not
+  yet sent.
+- `last_submitted_at` of a `conversations` item is JSON `null` for a
+  conversation with no turn (Go: `*string`). A client that decodes it into a
+  string reads the empty string. An item with a turn is encoded as before.
+- Error codes `submission_closed{closed_at}`, `configuration_changed{
+  manifest_hash}`, `creation_conflict{conversation_id}` and `not_forkable`
+  (detail `state:open` for an open turn). A `budget` refusal gains
+  `fits_without_history`, a boolean that is sent when false. None is sent yet.
+- Features `"submissions"`, `"forks"` and `"presets"`
+  (`wire.FeatureSubmissions`, `wire.FeatureForks`, `wire.FeaturePresets`) are
+  not yet listed in `hello.features`.
+
 ## Events
 
 Each event's members are listed; `?` marks an optional member, absent when it
