@@ -11,10 +11,7 @@ var errScopeTest = errors.New("scope test failure")
 
 func nestedStore(t *testing.T) (*Store, string) {
 	t.Helper()
-	db, err := Open(t.TempDir() + "/test.db")
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	db := openMigrated(t, t.TempDir()+"/test.db")
 	t.Cleanup(func() { _ = db.Close() })
 	store := NewStore(db)
 	runID, _, err := store.CreateRun(json.RawMessage(`{}`))
@@ -79,6 +76,7 @@ func wantKinds(t *testing.T, got []string, want ...string) {
 }
 
 func TestNestedSuccessCommits(t *testing.T) {
+	t.Parallel()
 	store, _ := nestedStore(t)
 	err := store.Tx(func(tx *Tx) error {
 		if err := nestedEvent(tx, "before"); err != nil {
@@ -96,6 +94,7 @@ func TestNestedSuccessCommits(t *testing.T) {
 }
 
 func TestNestedErrorUndoesScopeOnly(t *testing.T) {
+	t.Parallel()
 	store, _ := nestedStore(t)
 	err := store.Tx(func(tx *Tx) error {
 		if err := nestedEvent(tx, "before"); err != nil {
@@ -119,6 +118,7 @@ func TestNestedErrorUndoesScopeOnly(t *testing.T) {
 }
 
 func TestNestedContainsRefusedStatements(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(tx *Tx, turnID string) error{
 		"check": func(tx *Tx, turnID string) error {
 			_, err := tx.tx.Exec(`INSERT INTO attempts (id, turn_id, participant, phase, epoch, dispatched_at, state) VALUES ('bad-a', ?, 'p', 'x', 0, 'now', 'bogus')`, turnID)
@@ -165,6 +165,7 @@ func TestNestedContainsRefusedStatements(t *testing.T) {
 }
 
 func TestNestedJournalSequenceNoGap(t *testing.T) {
+	t.Parallel()
 	store, turnID := nestedStore(t)
 	var failedSeq, laterSeq int64
 	err := store.Tx(func(tx *Tx) error {
@@ -216,6 +217,7 @@ func (tx *Tx) lastMessageSeq(t *testing.T, turnID string) int64 {
 }
 
 func TestNestedInsideNested(t *testing.T) {
+	t.Parallel()
 	t.Run("inner fails, outer succeeds", func(t *testing.T) {
 		store, _ := nestedStore(t)
 		err := store.Tx(func(tx *Tx) error {
@@ -267,6 +269,7 @@ func TestNestedInsideNested(t *testing.T) {
 }
 
 func TestNestedPanicRollsBackTransaction(t *testing.T) {
+	t.Parallel()
 	store, _ := nestedStore(t)
 	func() {
 		defer func() {

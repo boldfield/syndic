@@ -15,6 +15,7 @@ func mcpInput(attempt string) journal.MCPCallInput {
 }
 
 func TestMCPCallLifecycle(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -53,6 +54,7 @@ func TestMCPCallLifecycle(t *testing.T) {
 }
 
 func TestMCPAbandonedAndValidation(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -87,6 +89,7 @@ func TestMCPAbandonedAndValidation(t *testing.T) {
 // The workspace view of a call served on a workspace copy is recorded with
 // the call and read back with it; a call with no copy has none.
 func TestMCPCallView(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -125,6 +128,7 @@ func TestMCPCallView(t *testing.T) {
 }
 
 func TestMCPPinFileAndProviderNames(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

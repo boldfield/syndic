@@ -11,6 +11,7 @@ import (
 )
 
 func TestCreateEngineRun(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -46,6 +47,7 @@ func TestCreateEngineRun(t *testing.T) {
 }
 
 func TestCreateRunStillUsesProbeKind(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -70,6 +72,7 @@ func TestCreateRunStillUsesProbeKind(t *testing.T) {
 }
 
 func TestLatestProbeRecordBareFormat(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -98,6 +101,7 @@ func TestLatestProbeRecordBareFormat(t *testing.T) {
 }
 
 func TestLatestProbeRecordWrappedFormat(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -126,6 +130,7 @@ func TestLatestProbeRecordWrappedFormat(t *testing.T) {
 }
 
 func TestLatestProbeRecordPreferWrapped(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -163,6 +168,7 @@ func TestLatestProbeRecordPreferWrapped(t *testing.T) {
 }
 
 func TestLatestProbeRecordMultipleEndpoints(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -222,6 +228,7 @@ func TestLatestProbeRecordMultipleEndpoints(t *testing.T) {
 }
 
 func TestLatestProbeRecordIgnoresEngineRuns(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -245,6 +252,7 @@ func TestLatestProbeRecordIgnoresEngineRuns(t *testing.T) {
 }
 
 func TestLatestProbeRecordEmptyFieldsDoNotMatch(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -269,6 +277,7 @@ func TestLatestProbeRecordEmptyFieldsDoNotMatch(t *testing.T) {
 }
 
 func TestCreateEngineTurnRoundTrip(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -358,6 +367,7 @@ func TestCreateEngineTurnRoundTrip(t *testing.T) {
 }
 
 func TestCreateEngineTurnNanosecondPrecision(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -404,6 +414,7 @@ func TestCreateEngineTurnNanosecondPrecision(t *testing.T) {
 }
 
 func TestCreateEngineTurnDuplicateSubmissionID(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -456,6 +467,7 @@ func TestCreateEngineTurnDuplicateSubmissionID(t *testing.T) {
 }
 
 func TestFindSubmission(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -511,6 +523,7 @@ func TestFindSubmission(t *testing.T) {
 }
 
 func TestOpenTurns(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -588,6 +601,7 @@ func TestOpenTurns(t *testing.T) {
 }
 
 func TestSetTurnBudget(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -651,6 +665,7 @@ func TestSetTurnBudget(t *testing.T) {
 }
 
 func TestGetTurnNullableColumns(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -722,6 +737,7 @@ func TestGetTurnNullableColumns(t *testing.T) {
 }
 
 func TestCreateEngineTurnRequiresSubmissionID(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -750,6 +766,7 @@ func TestCreateEngineTurnRequiresSubmissionID(t *testing.T) {
 }
 
 func TestAllocateEngineRun(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -787,6 +804,7 @@ func TestAllocateEngineRun(t *testing.T) {
 }
 
 func TestFinalizeEngineRunManifest(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -825,6 +843,7 @@ func TestFinalizeEngineRunManifest(t *testing.T) {
 }
 
 func TestManifestImmutabilityAfterFinalize(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -853,6 +872,7 @@ func TestManifestImmutabilityAfterFinalize(t *testing.T) {
 }
 
 func TestAllocateAndFinalizeLifecycle(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -897,6 +917,7 @@ func TestAllocateAndFinalizeLifecycle(t *testing.T) {
 }
 
 func TestFinalizeWithInvalidJSON(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 

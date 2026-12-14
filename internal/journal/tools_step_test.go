@@ -112,6 +112,7 @@ func countKind(kinds []string, kind string) int {
 // The calls of an accepted tool step are journaled as accepted intent in the
 // order returned, each with its event, and only once.
 func TestRecordToolStep(t *testing.T) {
+	t.Parallel()
 	f := newStepFixture(t)
 	if !f.accept(t, f.epoch, "tool_calls") {
 		t.Fatal("step not accepted")
@@ -153,6 +154,7 @@ func TestRecordToolStep(t *testing.T) {
 // answering it can be journaled; a call of an executable class still needs a
 // name, and a step holding such a call is journaled not at all.
 func TestRecordToolStepNamelessCall(t *testing.T) {
+	t.Parallel()
 	f := newStepFixture(t)
 	if !f.accept(t, f.epoch, "tool_calls") {
 		t.Fatal("step not accepted")
@@ -192,6 +194,7 @@ func TestRecordToolStepNamelessCall(t *testing.T) {
 // quarantined at acceptance, a result the gate failed and a result under any
 // other status are refused, and nothing of them is journaled.
 func TestRecordToolStepRefusesUnacceptedStep(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		prepare func(t *testing.T, f *stepFixture)
@@ -258,6 +261,7 @@ func TestRecordToolStepRefusesUnacceptedStep(t *testing.T) {
 // ToolStepLive holds while the turn is open at the attempt's epoch, and names
 // why not after an epoch bump or the turn's end.
 func TestToolStepLive(t *testing.T) {
+	t.Parallel()
 	f := newStepFixture(t)
 	if ok, reason := f.live(t); !ok || reason != "" {
 		t.Fatalf("open turn: live %t, reason %q", ok, reason)

@@ -12,6 +12,7 @@ import (
 // rehashing. This tests the acceptance criterion "Legacy stored candidates remain
 // readable without rehashing".
 func TestLegacyV1StoredCandidateReadability(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()

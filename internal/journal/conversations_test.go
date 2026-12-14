@@ -62,6 +62,7 @@ func (f *convFixture) addMessage(t *testing.T, turnID, content string) {
 }
 
 func TestConversationsTableExists(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	var count int
@@ -78,6 +79,7 @@ func TestConversationsTableExists(t *testing.T) {
 }
 
 func TestSetConversationWorkspaceAdopts(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a conversation with null workspace
@@ -103,6 +105,7 @@ func TestSetConversationWorkspaceAdopts(t *testing.T) {
 }
 
 func TestSetConversationWorkspaceRejectsMismatch(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a conversation with a workspace
@@ -121,6 +124,7 @@ func TestSetConversationWorkspaceRejectsMismatch(t *testing.T) {
 }
 
 func TestListConversationsEmpty(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	conversations, cursor, err := f.store.ListConversations(nil, "", 10)
@@ -136,6 +140,7 @@ func TestListConversationsEmpty(t *testing.T) {
 }
 
 func TestListConversationsIncludesAllWithNilWorkspace(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create conversations with and without workspace
@@ -165,6 +170,7 @@ func TestListConversationsIncludesAllWithNilWorkspace(t *testing.T) {
 }
 
 func TestListConversationsFilterByWorkspace(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create conversations with different workspaces
@@ -198,6 +204,7 @@ func TestListConversationsFilterByWorkspace(t *testing.T) {
 }
 
 func TestListConversationsNullWorkspaceFilter(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create conversations with and without workspace
@@ -231,6 +238,7 @@ func TestListConversationsNullWorkspaceFilter(t *testing.T) {
 }
 
 func TestListConversationsOrderByLatestActivity(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run first
@@ -271,6 +279,7 @@ func TestListConversationsOrderByLatestActivity(t *testing.T) {
 }
 
 func TestGetConversationByID(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	ws := "/home/user/project"
@@ -291,6 +300,7 @@ func TestGetConversationByID(t *testing.T) {
 }
 
 func TestGetConversationByPrefix(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	ws := "/home/user/project"
@@ -309,6 +319,7 @@ func TestGetConversationByPrefix(t *testing.T) {
 }
 
 func TestGetConversationNotFound(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	_, err := f.store.GetConversation("nonexistent")
@@ -321,6 +332,7 @@ func TestGetConversationNotFound(t *testing.T) {
 }
 
 func TestGetConversationAmbiguousPrefix(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	ws := "/home/user/project"
@@ -351,6 +363,7 @@ func TestGetConversationAmbiguousPrefix(t *testing.T) {
 }
 
 func TestGetConversationTurnsInOrder(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run and conversation
@@ -385,6 +398,7 @@ func TestGetConversationTurnsInOrder(t *testing.T) {
 }
 
 func TestGetMostRecentConversationForWorkspace(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run first
@@ -419,6 +433,7 @@ func TestGetMostRecentConversationForWorkspace(t *testing.T) {
 }
 
 func TestGetMostRecentConversationForWorkspaceEmpty(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	ws := "/home/user/project"
@@ -435,6 +450,7 @@ func TestGetMostRecentConversationForWorkspaceEmpty(t *testing.T) {
 }
 
 func TestConversationPreviewFromFirstTurn(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run and conversation
@@ -468,6 +484,7 @@ func TestConversationPreviewFromFirstTurn(t *testing.T) {
 }
 
 func TestConversationPreviewFirstLineOnly(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run and conversation
@@ -496,6 +513,7 @@ func TestConversationPreviewFirstLineOnly(t *testing.T) {
 }
 
 func TestConversationTurnCountDeterministic(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run and conversation
@@ -523,6 +541,7 @@ func TestConversationTurnCountDeterministic(t *testing.T) {
 }
 
 func TestConversationRunningDetection(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run and conversation
@@ -574,6 +593,7 @@ func TestConversationRunningDetection(t *testing.T) {
 }
 
 func TestListConversationsPaginationDeterministic(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run first to add turns to conversations
@@ -645,6 +665,7 @@ func TestListConversationsPaginationDeterministic(t *testing.T) {
 }
 
 func TestConversationCreatedAtTimestampPresent(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	before := time.Now().Add(-time.Second)
@@ -667,6 +688,7 @@ func TestConversationCreatedAtTimestampPresent(t *testing.T) {
 }
 
 func TestConversationUniqueID(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create two conversations
@@ -687,6 +709,7 @@ func TestConversationUniqueID(t *testing.T) {
 }
 
 func TestListConversationsMalformedCursor(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Test various malformed cursors
@@ -710,6 +733,7 @@ func TestListConversationsMalformedCursor(t *testing.T) {
 }
 
 func TestListConversationsPaginationKeepsPreviousRows(t *testing.T) {
+	t.Parallel()
 	// This test verifies that pagination ordering is deterministic based on max_rowid and id
 	f := newConvFixture(t)
 
@@ -756,6 +780,7 @@ func TestListConversationsPaginationKeepsPreviousRows(t *testing.T) {
 }
 
 func TestConversationLastSubmittedAtNilWhenNoTurns(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	convID := f.createConversation(t, nil)
@@ -772,6 +797,7 @@ func TestConversationLastSubmittedAtNilWhenNoTurns(t *testing.T) {
 }
 
 func TestConversationPreviewMultibyteTruncation(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run and conversation
@@ -815,6 +841,7 @@ func TestConversationPreviewMultibyteTruncation(t *testing.T) {
 }
 
 func TestListConversationsPaginationWithNoTurnConversations(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run for adding turns to some conversations
@@ -879,6 +906,7 @@ func TestListConversationsPaginationWithNoTurnConversations(t *testing.T) {
 }
 
 func TestListConversationsPaginationStabilityWithMutation(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 	runID, _, err := f.store.CreateRun([]byte("{}"))
 	if err != nil {
@@ -939,6 +967,7 @@ func TestListConversationsPaginationStabilityWithMutation(t *testing.T) {
 }
 
 func TestConversationSubmittedAtReal(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 	runID, _, err := f.store.CreateRun([]byte("{}"))
 	if err != nil {
@@ -984,6 +1013,7 @@ func TestConversationSubmittedAtReal(t *testing.T) {
 }
 
 func TestGetConversationExactIDWinsOverLongerIDs(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 	for _, id := range []string{"abc", "abcd"} {
 		if _, err := f.db.Conn().Exec(`INSERT INTO conversations (id) VALUES (?)`, id); err != nil {
@@ -1000,6 +1030,7 @@ func TestGetConversationExactIDWinsOverLongerIDs(t *testing.T) {
 }
 
 func TestConversationPreviewDisplayWidth(t *testing.T) {
+	t.Parallel()
 	f := newConvFixture(t)
 
 	// Create a run and conversation

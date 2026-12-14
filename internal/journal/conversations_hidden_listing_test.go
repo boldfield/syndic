@@ -40,6 +40,7 @@ func sameIDs(got, want []string) bool { return strings.Join(got, ",") == strings
 // which two are hidden and limit 2: the pages hold two and one, and the first
 // carries a cursor.
 func TestListConversationsPageDefaultLeavesHiddenOutBeforeLimit(t *testing.T) {
+	t.Parallel()
 	f, ids := hiddenListingFixture(t, 5)
 	mustHide(t, f.store, ids[1], true)
 	mustHide(t, f.store, ids[2], true)
@@ -68,6 +69,7 @@ func TestListConversationsPageDefaultLeavesHiddenOutBeforeLimit(t *testing.T) {
 // With only hidden conversations after the last visible one, "more" is false:
 // hidden conversations do not make the engine say more remain.
 func TestListConversationsPageDefaultHiddenTailIsNotMore(t *testing.T) {
+	t.Parallel()
 	f, ids := hiddenListingFixture(t, 3)
 	mustHide(t, f.store, ids[2], true)
 	page, err := f.store.ListConversationsPage(nil, "", 2, false)
@@ -80,6 +82,7 @@ func TestListConversationsPageDefaultHiddenTailIsNotMore(t *testing.T) {
 }
 
 func TestListConversationsPageInclusiveListsEveryConversationWithHidden(t *testing.T) {
+	t.Parallel()
 	f, ids := hiddenListingFixture(t, 5)
 	mustHide(t, f.store, ids[1], true)
 	mustHide(t, f.store, ids[2], true)
@@ -116,6 +119,7 @@ func TestListConversationsPageInclusiveListsEveryConversationWithHidden(t *testi
 // malformed; a cursor from before the delta is a default one; the marker of an
 // inclusive cursor is not readable by the three-field parser of before.
 func TestListConversationsPageCursorsBelongToTheirKind(t *testing.T) {
+	t.Parallel()
 	f, ids := hiddenListingFixture(t, 4)
 
 	def, err := f.store.ListConversationsPage(nil, "", 1, false)
@@ -166,6 +170,7 @@ func TestListConversationsPageCursorsBelongToTheirKind(t *testing.T) {
 // Between two pages of a default listing: the cursor is a position, not an
 // item that must still be listed.
 func TestListConversationsPageDefaultBetweenPages(t *testing.T) {
+	t.Parallel()
 	f, ids := hiddenListingFixture(t, 6)
 	first, err := f.store.ListConversationsPage(nil, "", 2, false)
 	if err != nil {
@@ -201,6 +206,7 @@ func TestListConversationsPageDefaultBetweenPages(t *testing.T) {
 // shown is not returned; one ahead that is shown is, at its place in the
 // pinned order, however it was shown.
 func TestListConversationsPageDefaultShownBetweenPages(t *testing.T) {
+	t.Parallel()
 	f, ids := hiddenListingFixture(t, 4)
 	mustHide(t, f.store, ids[0], true)
 	mustHide(t, f.store, ids[3], true)

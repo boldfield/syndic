@@ -89,6 +89,7 @@ func pageAll(t *testing.T, s *journal.Store, turnID string, limit int) (refs []s
 }
 
 func TestMigration005JournalSeqSchema(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -114,7 +115,7 @@ func TestMigration005JournalSeqSchema(t *testing.T) {
 func build004(t *testing.T) string {
 	t.Helper()
 	path := t.TempDir() + "/old.db"
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite", path+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +150,7 @@ func build004(t *testing.T) string {
 }
 
 func TestMigration005OverV004ProbeRows(t *testing.T) {
+	t.Parallel()
 	path := build004(t)
 	db, err := journal.Open(path)
 	if err != nil {
@@ -208,6 +210,7 @@ func TestMigration005OverV004ProbeRows(t *testing.T) {
 }
 
 func TestJournalSeqDistinctIncreasingAcrossTables(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	f.msg(t, "one")
 	f.attempt(t)
@@ -259,6 +262,7 @@ func counterValue(t *testing.T, db *journal.DB) int {
 }
 
 func TestJournalSeqRollbackLeavesCounter(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	f.msg(t, "one")
 	before := counterValue(t, f.db)
@@ -285,6 +289,7 @@ func TestJournalSeqRollbackLeavesCounter(t *testing.T) {
 }
 
 func TestMessageImmutabilityTriggersStillHold(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	ref := f.msg(t, "one")
 	id := strings.TrimPrefix(ref, "msg:")
@@ -297,6 +302,7 @@ func TestMessageImmutabilityTriggersStillHold(t *testing.T) {
 }
 
 func TestTranscriptPageJournalOrderMixedTx(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	var want []string
 	m1 := f.msg(t, "m1")
@@ -357,6 +363,7 @@ func TestTranscriptPageJournalOrderMixedTx(t *testing.T) {
 }
 
 func TestTranscriptPagePagesFiveItems(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	f.msg(t, "m1")
 	f.attempt(t)
@@ -389,6 +396,7 @@ func TestTranscriptPagePagesFiveItems(t *testing.T) {
 }
 
 func TestTranscriptPageLimitClamp(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	if err := f.store.Tx(func(tx *journal.Tx) error {
 		for i := 0; i < 250; i++ {
@@ -415,6 +423,7 @@ func TestTranscriptPageLimitClamp(t *testing.T) {
 }
 
 func TestTranscriptPageBadCursor(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	f.msg(t, "m1")
 	for _, c := range []string{"garbage", "seq:x", "legacy:-1", "seq"} {
@@ -425,6 +434,7 @@ func TestTranscriptPageBadCursor(t *testing.T) {
 }
 
 func TestTranscriptPageEmptyTurn(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	items, next, err := f.store.TranscriptPage(f.turnID, "", 10)
 	if err != nil || len(items) != 0 || next != "" {
@@ -433,6 +443,7 @@ func TestTranscriptPageEmptyTurn(t *testing.T) {
 }
 
 func TestTranscriptAttemptItemMetadata(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	refPending, _ := f.attempt(t)
 	refDone, id := f.attempt(t)
@@ -470,6 +481,7 @@ func TestTranscriptAttemptItemMetadata(t *testing.T) {
 }
 
 func TestTranscriptCompletedEmptyOutputHash(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	ref, id := f.attempt(t)
 	if err := f.store.CompleteAttempt(id, "", 0, "ident", "complete", "stop", "200"); err != nil {
@@ -489,6 +501,7 @@ func TestTranscriptCompletedEmptyOutputHash(t *testing.T) {
 }
 
 func TestTranscriptMessageItemRefUsableForContent(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	ref := f.msg(t, "héllo")
 	items, _, err := f.store.TranscriptPage(f.turnID, "", 10)
@@ -506,6 +519,7 @@ func TestTranscriptMessageItemRefUsableForContent(t *testing.T) {
 }
 
 func TestTranscriptPageLegacyRowsFirst(t *testing.T) {
+	t.Parallel()
 	path := build004(t)
 	db, err := journal.Open(path)
 	if err != nil {
@@ -564,6 +578,7 @@ func bigBody(n int) string {
 }
 
 func TestContentRangeAttemptPagesReassemble(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	_, id := f.attempt(t)
 	// Pad the front so the first 262144-byte boundary falls inside a multi-byte rune.
@@ -625,6 +640,7 @@ func TestContentRangeAttemptPagesReassemble(t *testing.T) {
 }
 
 func TestContentRangeLimitClamp(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	ref := f.msg(t, strings.Repeat("x", 300000))
 	data, total, _, err := f.store.ContentRange(ref, 0, 1000000)
@@ -640,6 +656,7 @@ func TestContentRangeLimitClamp(t *testing.T) {
 }
 
 func TestContentRangeThreeRefKinds(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	mref := f.msg(t, "message body")
 	_, aid := f.attempt(t)
@@ -666,6 +683,7 @@ func TestContentRangeThreeRefKinds(t *testing.T) {
 }
 
 func TestContentRangeEdges(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	ref := f.msg(t, "abcdef")
 	data, total, sum, err := f.store.ContentRange(ref, 6, 10)
@@ -686,6 +704,7 @@ func TestContentRangeEdges(t *testing.T) {
 }
 
 func TestContentRangeNoSuchContent(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	for _, ref := range []string{"nope:1", "msg:missing", "attempt:missing", "candidate:missing", "", "msg"} {
 		if _, _, _, err := f.store.ContentRange(ref, 0, 10); !errors.Is(err, journal.ErrNoSuchContent) {
@@ -695,6 +714,7 @@ func TestContentRangeNoSuchContent(t *testing.T) {
 }
 
 func TestListAttemptsDispatchOrder(t *testing.T) {
+	t.Parallel()
 	path := build004(t)
 	db, err := journal.Open(path)
 	if err != nil {
@@ -723,6 +743,7 @@ func TestListAttemptsDispatchOrder(t *testing.T) {
 }
 
 func TestGetCandidateByteLenIsBytes(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	cid, err := f.store.CreateCandidate(f.turnID, "héllo 🌍", "H")
 	if err != nil {
@@ -741,6 +762,7 @@ func TestGetCandidateByteLenIsBytes(t *testing.T) {
 }
 
 func TestListVerdictsAndBlocks(t *testing.T) {
+	t.Parallel()
 	f := newBlockFixture(t)
 	if _, err := f.store.CreateCandidate(f.turnID, "c1", "H1"); err != nil {
 		t.Fatal(err)
@@ -806,6 +828,7 @@ func isValidUTF8(s string) bool { return utf8.ValidString(s) }
 func sha256Sum(b []byte) [32]byte { return sha256.Sum256(b) }
 
 func TestContentRangeTextRef(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	_, withText := f.attempt(t)
 	_, noText := f.attempt(t)
@@ -840,6 +863,7 @@ func TestContentRangeTextRef(t *testing.T) {
 }
 
 func TestContentRangeFrozenRef(t *testing.T) {
+	t.Parallel()
 	f := newQFixture(t)
 	if _, err := f.store.CreateCandidate(f.turnID, "first draft", "hash-1"); err != nil {
 		t.Fatal(err)

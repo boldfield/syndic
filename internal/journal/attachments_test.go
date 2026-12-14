@@ -24,6 +24,14 @@ func openAttachStore(t *testing.T, path string) (*journal.DB, *journal.Store) {
 	return db, journal.NewStore(db)
 }
 
+// freshAttachStore is openAttachStore for a test that opens a new journal at
+// path once: it starts from a copy of the migrated template.
+func freshAttachStore(t *testing.T, path string) (*journal.DB, *journal.Store) {
+	t.Helper()
+	db := journal.OpenMigrated(t, path)
+	return db, journal.NewStore(db)
+}
+
 func newAttachRun(t *testing.T, store *journal.Store) string {
 	t.Helper()
 	var run string
@@ -56,6 +64,7 @@ func countRows(t *testing.T, db *sql.DB, q string) int {
 }
 
 func TestAttachmentsReopenReproducesBytesAndManifest(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "j.db")
 	db, store := openAttachStore(t, path)
 	run := newAttachRun(t, store)
@@ -133,8 +142,9 @@ func storedAttachmentsHash(t *testing.T, path, turn string) string {
 }
 
 func TestSoloTurnWithoutAttachmentsCarriesNone(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "j.db")
-	db, store := openAttachStore(t, path)
+	db, store := freshAttachStore(t, path)
 	defer func() { _ = db.Close() }()
 	turn, err := admit(store, newAttachRun(t, store), "s1", nil)
 	if err != nil {
@@ -153,8 +163,9 @@ func TestSoloTurnWithoutAttachmentsCarriesNone(t *testing.T) {
 }
 
 func TestAttachmentAdmissionIsAllOrNothing(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "j.db")
-	db, store := openAttachStore(t, path)
+	db, store := freshAttachStore(t, path)
 	defer func() { _ = db.Close() }()
 	run := newAttachRun(t, store)
 
@@ -188,8 +199,9 @@ func TestAttachmentAdmissionIsAllOrNothing(t *testing.T) {
 }
 
 func TestAttachmentValidationWritesNothing(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "j.db")
-	db, store := openAttachStore(t, path)
+	db, store := freshAttachStore(t, path)
 	defer func() { _ = db.Close() }()
 	run := newAttachRun(t, store)
 	for name, atts := range map[string][]journal.AttachmentContent{
@@ -213,8 +225,9 @@ func TestAttachmentValidationWritesNothing(t *testing.T) {
 }
 
 func TestAttachmentRecordsAreFixed(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "j.db")
-	db, store := openAttachStore(t, path)
+	db, store := freshAttachStore(t, path)
 	defer func() { _ = db.Close() }()
 	run := newAttachRun(t, store)
 	with, err := admit(store, run, "s1", []journal.AttachmentContent{{Path: "a.txt", Content: []byte("hello")}})
@@ -261,8 +274,9 @@ func TestAttachmentRecordsAreFixed(t *testing.T) {
 }
 
 func TestAttachedBaseUnderStagingAndUnstage(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "j.db")
-	db, store := openAttachStore(t, path)
+	db, store := freshAttachStore(t, path)
 	defer func() { _ = db.Close() }()
 	run := newAttachRun(t, store)
 	turn, err := admit(store, run, "s1", []journal.AttachmentContent{{Path: "f.txt", Content: []byte("admitted")}})
@@ -326,8 +340,9 @@ func TestAttachedBaseUnderStagingAndUnstage(t *testing.T) {
 }
 
 func TestAttachmentModeAndHashAccessor(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "j.db")
-	db, store := openAttachStore(t, path)
+	db, store := freshAttachStore(t, path)
 	defer func() { _ = db.Close() }()
 	run := newAttachRun(t, store)
 	turn, err := admit(store, run, "s1", []journal.AttachmentContent{

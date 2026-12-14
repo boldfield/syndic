@@ -220,6 +220,7 @@ func checkReviews(t *testing.T, store *journal.Store, f reviewFixture) {
 }
 
 func TestReviewRecordsMaterializedFromAcceptanceRows(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -228,6 +229,7 @@ func TestReviewRecordsMaterializedFromAcceptanceRows(t *testing.T) {
 }
 
 func TestReviewRecordsWrittenAtAcceptance(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -244,6 +246,7 @@ func TestReviewRecordsWrittenAtAcceptance(t *testing.T) {
 }
 
 func TestReviewRecordsSurviveReopen(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/test.db"
 	db, err := journal.Open(path)
 	if err != nil {
@@ -262,6 +265,7 @@ func TestReviewRecordsSurviveReopen(t *testing.T) {
 }
 
 func TestReviewRecordsOversizedShortForm(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -367,6 +371,7 @@ func TestReviewRecordsOversizedShortForm(t *testing.T) {
 }
 
 func TestReviewRecordsImmutable(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

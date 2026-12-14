@@ -12,6 +12,7 @@ import (
 // TestEmitConsecutiveSeq verifies that consecutive Emit calls in the same transaction
 // return consecutive, increasing Seq values.
 func TestEmitConsecutiveSeq(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -76,6 +77,7 @@ func TestEmitConsecutiveSeq(t *testing.T) {
 // TestEmitRollbackDoesNotReuse verifies that when a Tx containing Emit returns an error,
 // the sequence number is not reused in the next transaction.
 func TestEmitRollbackDoesNotReuse(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -169,6 +171,7 @@ func TestEmitRollbackDoesNotReuse(t *testing.T) {
 // TestEventsSinceWithAppendEvent verifies that EventsSince reads rows written by
 // AppendEvent without error and returns them with an empty TurnID when turn_id is null.
 func TestEventsSinceWithAppendEvent(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -251,6 +254,7 @@ func TestEventsSinceWithAppendEvent(t *testing.T) {
 // TestEventsSincePaging verifies that EventsSince pages correctly and each call
 // with the last returned Seq visits every event exactly once.
 func TestEventsSincePaging(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -333,6 +337,7 @@ func TestEventsSincePaging(t *testing.T) {
 
 // TestEmitWithoutTurnID verifies that Emit with an empty turnID stores null in the database.
 func TestEmitWithoutTurnID(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -378,6 +383,7 @@ func TestEmitWithoutTurnID(t *testing.T) {
 
 // TestEmitForeignKeyError verifies that Emit with a turn id that does not exist fails.
 func TestEmitForeignKeyError(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -395,6 +401,7 @@ func TestEmitForeignKeyError(t *testing.T) {
 
 // TestEmitInvalidJSON verifies that Emit with invalid JSON payload fails.
 func TestEmitInvalidJSON(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -433,6 +440,7 @@ func TestEmitInvalidJSON(t *testing.T) {
 
 // TestEventAtAndDataRoundTrip verifies that Event At and Data round-trip exactly.
 func TestEventAtAndDataRoundTrip(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -497,6 +505,7 @@ func TestEventAtAndDataRoundTrip(t *testing.T) {
 
 // TestEventsSinceLimitValidation verifies that limit < 1 is an error.
 func TestEventsSinceLimitValidation(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 
@@ -517,6 +526,7 @@ func TestEventsSinceLimitValidation(t *testing.T) {
 
 // TestMaxSeqEmptyTable verifies that MaxSeq returns 0 for an empty events table.
 func TestMaxSeqEmptyTable(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 

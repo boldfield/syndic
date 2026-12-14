@@ -106,6 +106,7 @@ func eventKinds(t *testing.T, store *journal.Store, since int64) []string {
 // its status, hash and length come from that result, and the arguments and
 // result bytes are stored by hash.
 func TestToolCallLifecycle(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -244,6 +245,7 @@ func TestToolCallLifecycle(t *testing.T) {
 // together, whether fn returns an error after a successful record or a
 // constraint fails midway.
 func TestAtomicRecordAndEventRollback(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -366,6 +368,7 @@ func TestAtomicRecordAndEventRollback(t *testing.T) {
 // hash after the database is closed and reopened, through Content and through
 // ContentRange's content ref.
 func TestHashAddressedEvidenceSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/tools.db"
 	db, err := journal.Open(path)
 	if err != nil {
@@ -514,6 +517,7 @@ func TestHashAddressedEvidenceSurvivesRestart(t *testing.T) {
 // the turn; a second observation of a path, a foreign attempt and an absence
 // with content are refused.
 func TestSnapshotRecordInvariants(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -586,6 +590,7 @@ func TestSnapshotRecordInvariants(t *testing.T) {
 // it when re-staged, and forgets the path on unstage; directories cannot be
 // staged. Every change is journaled.
 func TestStagingKeepsFirstBase(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -658,6 +663,7 @@ func TestStagingKeepsFirstBase(t *testing.T) {
 // snapshot version it rested on; its state and per-path outcomes follow the
 // append-only apply log through every boundary section 6 names.
 func TestChangeSetApplyStateFromLog(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -835,6 +841,7 @@ func TestChangeSetApplyStateFromLog(t *testing.T) {
 // already applied, under human override or not, and a discarded change set
 // admits nothing further.
 func TestDiscardKeepsPerPathOutcomes(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -926,6 +933,7 @@ func describeOps(ops []journal.ApplyOp) string {
 // gives the verdict. Evidence must come from the verdict's own reviewer and
 // turn, and must have been received before the verdict was recorded.
 func TestVerdictEvidenceScope(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -1091,6 +1099,7 @@ func TestVerdictEvidenceScope(t *testing.T) {
 // result's and the observation's receipt is ordered against the verdict's
 // record, not against the attempt that made the call.
 func TestVerdictEvidenceReceivedAfterVerdictRefused(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -1181,6 +1190,7 @@ func TestVerdictEvidenceReceivedAfterVerdictRefused(t *testing.T) {
 // Many observations and staged paths, including names with every awkward
 // byte, round-trip through a restart and rebuild from their hashes.
 func TestToolRecordsAtScale(t *testing.T) {
+	t.Parallel()
 	n := 1500
 	if testing.Short() {
 		n = 150
@@ -1246,6 +1256,7 @@ func TestToolRecordsAtScale(t *testing.T) {
 // change set byte for byte unchanged, and the reviewer's result never enters
 // the author's evidence that the candidate hash binds.
 func TestReviewerEvidenceDoesNotRewriteFrozenCandidate(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -1354,6 +1365,7 @@ func TestReviewerEvidenceDoesNotRewriteFrozenCandidate(t *testing.T) {
 // UnboundObservationIDs lists only the participant's own observations on the
 // turn, in snapshot-version order, and drops those a verdict has taken.
 func TestUnboundObservationIDs(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

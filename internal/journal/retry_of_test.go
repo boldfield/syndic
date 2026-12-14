@@ -70,6 +70,7 @@ func dumpAllRows(t *testing.T, conn *sql.DB) string {
 // turn has none, it cannot change, and creating the turn changes no row of the
 // source (v23 delta, section 2).
 func TestTurnRetryOfIsRecordedImmutableAndCopiesNothing(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

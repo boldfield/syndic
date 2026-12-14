@@ -4,9 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +44,7 @@ func hiddenRows(t *testing.T, db *journal.DB) int {
 }
 
 func TestConversationHiddenReadAndChange(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -81,6 +80,7 @@ func TestConversationHiddenReadAndChange(t *testing.T) {
 }
 
 func TestConversationHiddenDecline(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -108,6 +108,7 @@ func TestConversationHiddenDecline(t *testing.T) {
 }
 
 func TestConversationHiddenUnknownID(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -123,6 +124,7 @@ func TestConversationHiddenUnknownID(t *testing.T) {
 
 // Order is by seq, not set_at, and survives closing and opening the journal.
 func TestConversationHiddenOrderIgnoresSetAtAndSurvivesReopen(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "hidden.db")
 	db, err := journal.Open(path)
 	if err != nil {
@@ -168,6 +170,7 @@ func TestConversationHiddenOrderIgnoresSetAtAndSurvivesReopen(t *testing.T) {
 }
 
 func TestConversationHiddenIdenticalChangesAtOnceStoreOneRow(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -201,6 +204,7 @@ func TestConversationHiddenIdenticalChangesAtOnceStoreOneRow(t *testing.T) {
 }
 
 func TestConversationHiddenTableIsAppendOnly(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -218,6 +222,7 @@ func TestConversationHiddenTableIsAppendOnly(t *testing.T) {
 }
 
 func TestConversationHiddenReadInsideTransaction(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -235,6 +240,7 @@ func TestConversationHiddenReadInsideTransaction(t *testing.T) {
 }
 
 func TestWorkspaceHiddenCountsAndNoWorkspace(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -288,6 +294,7 @@ func TestWorkspaceHiddenCountsAndNoWorkspace(t *testing.T) {
 }
 
 func TestWorkspaceHiddenDecline(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -303,6 +310,7 @@ func TestWorkspaceHiddenDecline(t *testing.T) {
 }
 
 func TestWorkspaceHiddenFaultAfterFirstRowChangesNothing(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -367,30 +375,12 @@ func dumpExistingTables(t *testing.T, conn *sql.DB, tables []string) map[string]
 // through journal.Open: the new table exists and is empty, and every existing
 // table's schema and rows read back byte for byte as they were.
 func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	copyOldJournal(t, path, 34)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob("migrations/0*.sql")
-	if err != nil || len(files) < 35 {
-		t.Fatalf("migration files = %v, %v", files, err)
-	}
-	sort.Strings(files)
-	for i, f := range files[:34] {
-		content, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Exec(string(content)); err != nil {
-			t.Fatalf("apply %s: %v", f, err)
-		}
-		if _, err := conn.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, stmt := range []string{
 		`INSERT INTO runs (id, manifest, manifest_hash) VALUES ('r1', '{}', 'mh')`,
@@ -458,6 +448,7 @@ func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T)
 // the first held in its transaction while the second waits, leave the state
 // the later transaction set, and no conversation half changed.
 func TestWorkspaceHiddenAndConversationHiddenEitherOrder(t *testing.T) {
+	t.Parallel()
 	for _, workspaceFirst := range []bool{true, false} {
 		db, cleanup := openTestDB(t)
 		store := journal.NewStore(db)
