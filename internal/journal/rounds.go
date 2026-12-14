@@ -279,3 +279,28 @@ func (s *Store) TurnInputRef(turnID string) (string, error) {
 	}
 	return "msg:" + id, nil
 }
+
+// AuthorTextRef returns the content ref of the author's final text of a turn:
+// the parsed reply of its newest author attempt that has one, which is what a
+// later turn's history carries as the answer of a turn with no candidate. It
+// is "" when the turn has none.
+func (s *Store) AuthorTextRef(turnID string) (string, error) {
+	var id string
+	err := s.Tx(func(tx *Tx) error {
+		err := tx.tx.QueryRow(`
+			SELECT a.id FROM attempts a
+			WHERE a.turn_id = ? AND a.phase = 'author' AND a.text IS NOT NULL
+			ORDER BY a.rowid DESC LIMIT 1`, turnID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("query author text: %w", err)
+	}
+	if id == "" {
+		return "", nil
+	}
+	return "text:" + id, nil
+}
