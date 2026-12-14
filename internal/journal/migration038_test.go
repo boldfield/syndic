@@ -3,6 +3,7 @@ package journal_test
 import (
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,13 +12,26 @@ import (
 
 func TestMigration038ExistingConversationsHaveNullCreationColumns(t *testing.T) {
 	t.Parallel()
-	db, cleanup := openTestDB(t)
-	defer cleanup()
-	store := journal.NewStore(db)
-	_, conv := seedTurn(t, store, nil)
+	path := filepath.Join(t.TempDir(), "old.db")
+	copyOldJournal(t, path, 37)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO conversations (id, workspace) VALUES ('c1', '/ws')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := journal.Open(path)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer func() { _ = db.Close() }()
 	var n int
-	if err := db.Conn().QueryRow(`SELECT COUNT(*) FROM conversations WHERE id = ? AND fork_turn_id IS NULL AND creation_id IS NULL AND creation_hash IS NULL`, conv).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("submit-made conversation: n = %d, %v; want all three null", n, err)
+	if err := db.Conn().QueryRow(`SELECT COUNT(*) FROM conversations WHERE id = 'c1' AND workspace = '/ws' AND fork_turn_id IS NULL AND creation_id IS NULL AND creation_hash IS NULL`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("upgraded conversation: n = %d, %v; want all three null", n, err)
 	}
 	var v int
 	if err := db.Conn().QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v); err != nil || v < 38 {

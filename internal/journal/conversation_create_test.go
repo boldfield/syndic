@@ -106,18 +106,33 @@ func TestCreateConversationChildTakesParentWorkspaceAndTouchesNoParentRow(t *tes
 		store := journal.NewStore(db)
 		turnID, parent := seedTurn(t, store, ws)
 
+		if _, err := store.ChangeConversationName(parent, strPtr("parent name"), nil); err != nil {
+			t.Fatal(err)
+		}
+		// Every column of every row of turns and of the parent's per-conversation
+		// tables, and every column of the parent's own row.
 		snapshot := func() string {
-			var out string
-			for _, q := range []string{
-				`SELECT COALESCE(group_concat(quote(id)||quote(created_at)||quote(workspace)||quote(fork_turn_id)||quote(creation_id)||quote(creation_hash)), '') FROM conversations WHERE id = '` + parent + `'`,
-				`SELECT COALESCE(group_concat(quote(id)||quote(terminal_state)||quote(conversation_id)), '') FROM turns`,
-				`SELECT COUNT(*) FROM turns`,
-			} {
-				var s string
-				if err := db.Conn().QueryRow(q).Scan(&s); err != nil {
-					t.Fatalf("%s: %v", q, err)
+			dump := dumpExistingTables(t, db.Conn(), []string{"turns", "runs", "messages", "attempts"})
+			var parentRow string
+			if err := db.Conn().QueryRow(`SELECT quote(id)||quote(created_at)||quote(workspace)||quote(fork_turn_id)||quote(creation_id)||quote(creation_hash) FROM conversations WHERE id = ?`, parent).Scan(&parentRow); err != nil {
+				t.Fatal(err)
+			}
+			out := parentRow
+			// The child's own name row is expected; the parent's must not change.
+			rows, err := db.Conn().Query(`SELECT quote(seq)||quote(conversation_id)||quote(name)||quote(set_at) FROM conversation_names WHERE conversation_id = ? ORDER BY seq`, parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var r string
+				if err := rows.Scan(&r); err != nil {
+					t.Fatal(err)
 				}
-				out += s + "|"
+				out += "|" + r
+			}
+			_ = rows.Close()
+			for _, name := range []string{"turns", "runs", "messages", "attempts"} {
+				out += "|" + dump[name]
 			}
 			return out
 		}
