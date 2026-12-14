@@ -408,6 +408,7 @@ func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T)
 	_ = rows.Close()
 	before := dumpExistingTables(t, conn, tables)
 	turnsBefore := turnsWithoutRetryOf(t, conn)
+	conversationsBefore := originalConversationRows(t, conn)
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -430,6 +431,13 @@ func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T)
 	for _, name := range tables {
 		if name == "schema_version" {
 			continue // gains the row for this migration
+		}
+		if name == "conversations" {
+			// gains the creation columns from the later migration 038: compare the rest
+			if a := originalConversationRows(t, c); conversationsBefore != a {
+				t.Errorf("table conversations changed:\nbefore: %s\nafter:  %s", conversationsBefore, a)
+			}
+			continue
 		}
 		if name == "turns" {
 			// gains retry_of from the later migration 036: compare the rest

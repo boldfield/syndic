@@ -93,6 +93,7 @@ func TestMigration036UpgradeLeavesEveryRowAsItWasAndRetryOfEmpty(t *testing.T) {
 	_ = rows.Close()
 	before := dumpExistingTables(t, conn, tables)
 	turnsBefore := turnsWithoutRetryOf(t, conn)
+	conversationsBefore := originalConversationRows(t, conn)
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +109,11 @@ func TestMigration036UpgradeLeavesEveryRowAsItWasAndRetryOfEmpty(t *testing.T) {
 		switch name {
 		case "schema_version":
 			continue // gains the row for this migration
+		case "conversations":
+			// gains the creation columns from the later migration 038
+			if a := originalConversationRows(t, c); conversationsBefore != a {
+				t.Errorf("conversations changed beyond the creation columns:\nbefore: %s\nafter:  %s", conversationsBefore, a)
+			}
 		case "turns":
 			if a := turnsWithoutRetryOf(t, c); turnsBefore != a {
 				t.Errorf("turns changed beyond retry_of:\nbefore: %s\nafter:  %s", turnsBefore, a)

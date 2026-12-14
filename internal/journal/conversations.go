@@ -27,6 +27,10 @@ type ConversationRow struct {
 	// read from. It is set only by an inclusive listing; a default listing
 	// has no hidden row, so it leaves it false.
 	Hidden bool
+	// ForkTurnID is the fork point (v24 delta, section 3); nil for a root.
+	ForkTurnID *string
+	// ParentID is the fork point's own conversation; nil for a root.
+	ParentID *string
 }
 
 // TurnInConversation represents a turn in a conversation with its state.
@@ -89,10 +93,13 @@ var convColumns = `
 		ORDER BY t3.rowid ASC LIMIT 1), (` + turnInputMessage("content", `(
 		SELECT t3.id FROM turns t3 WHERE t3.conversation_id = c.id
 		ORDER BY t3.rowid ASC LIMIT 1)`) + `)),
-	(SELECT cn.name FROM conversation_names cn WHERE cn.conversation_id = c.id ORDER BY cn.seq DESC LIMIT 1)`
+	(SELECT cn.name FROM conversation_names cn WHERE cn.conversation_id = c.id ORDER BY cn.seq DESC LIMIT 1),
+	c.fork_turn_id,
+	(SELECT tp.conversation_id FROM turns tp WHERE tp.id = c.fork_turn_id)`
 
 // scanConvRow scans a conversation row from the query result using a Scan function.
-// Expects: id, created_at, workspace, last_submitted_at, turn_count, running, preview, name
+// Expects: id, created_at, workspace, last_submitted_at, turn_count, running, preview, name,
+// fork_turn_id, parent conversation id
 // extra receives any additional trailing columns.
 func scanConvRow(scan func(...any) error, extra ...any) (*ConversationRow, error) {
 	var c ConversationRow
@@ -101,7 +108,7 @@ func scanConvRow(scan func(...any) error, extra ...any) (*ConversationRow, error
 	var running sql.NullInt64
 	var preview sql.NullString
 
-	dest := append([]any{&c.ID, &createdAtStr, &c.Workspace, &lastSubmittedAtStr, &c.TurnCount, &running, &preview, &c.Name}, extra...)
+	dest := append([]any{&c.ID, &createdAtStr, &c.Workspace, &lastSubmittedAtStr, &c.TurnCount, &running, &preview, &c.Name, &c.ForkTurnID, &c.ParentID}, extra...)
 	if err := scan(dest...); err != nil {
 		return nil, err
 	}
