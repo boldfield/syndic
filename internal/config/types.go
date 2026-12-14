@@ -142,7 +142,7 @@ type EndpointProfile struct {
 	DeclaredBilling   string               `toml:"declared_billing"`   // "none", "flat", "metered", "unknown"
 	SpendingControl   string               `toml:"spending_control"`   // "", "external"
 	NetworkDependency string               `toml:"network_dependency"` // "none", "vpn", "other"
-	Dialect           string               `toml:"dialect"`            // DialectChatCompletionsV1 or DialectResponsesV1
+	Dialect           string               `toml:"dialect"`            // DialectChatCompletionsV1, DialectResponsesV1 or DialectAnthropicMessagesV1
 	PromptCache       string               `toml:"prompt_cache"`       // anthropic_messages_v1 only: "off", "5m", "1h"; absent is "5m"
 	MaxTokensField    string               `toml:"max_tokens_field"`   // "max_tokens", "max_completion_tokens", ""
 	Models            []string             `toml:"models"`
