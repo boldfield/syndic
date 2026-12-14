@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -330,5 +331,54 @@ func TestSubmission_ClosedIdIsNeverAdmitted(t *testing.T) {
 	}
 	if got := p.submission("c2", idBody("never-admitted")); got.Outcome != wire.SubmissionClosed {
 		t.Fatalf("lookup after the refusal = %+v", got)
+	}
+}
+
+// Case 6 of section 6, over two connections: a close and a submit of one id,
+// sent together, many times; every run ends with exactly one of a turn and a
+// closed row, and the two replies agree with which.
+func TestSubmission_CloseAndSubmitFromTwoConnectionsExactlyOneWins(t *testing.T) {
+	t.Parallel()
+	for run := 0; run < 15; run++ {
+		s := submissionSuite(t)
+		p := s.rawPeer(t, true)
+		c := s.Dial(t)
+		var wg sync.WaitGroup
+		var reply wire.SubmitReply
+		var submitErr error
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			reply, submitErr = c.Submit(s.ctx(), wire.SubmitRequest{SubmissionID: "race", Input: "q"})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			p.sendSubmission("c1", closeBody("race"))
+		}()
+		close(start)
+		wg.Wait()
+		f := p.read()
+		var closeReply wire.SubmissionReply
+		if f.Type != "reply" || f.ID != "c1" || json.Unmarshal(f.Body, &closeReply) != nil {
+			t.Fatalf("run %d: close answered %s %s", run, f.Type, f.Body)
+		}
+		got := s.counts(t)
+		if got.turns+got.closed != 1 {
+			t.Fatalf("run %d: %d turns and %d closed rows", run, got.turns, got.closed)
+		}
+		if got.turns == 1 {
+			if submitErr != nil || closeReply.Outcome != wire.SubmissionAdmitted || closeReply.TurnID != reply.TurnID {
+				t.Fatalf("run %d: a turn exists but submit = %+v, %v and close = %+v", run, reply, submitErr, closeReply)
+			}
+			continue
+		}
+		var we *wire.Error
+		if !errors.As(submitErr, &we) || we.Code != wire.ErrorCodeSubmissionClosed || closeReply.Outcome != wire.SubmissionClosed ||
+			we.ClosedAt == nil || *we.ClosedAt != closeReply.ClosedAt {
+			t.Fatalf("run %d: a closed row exists but submit = %v and close = %+v", run, submitErr, closeReply)
+		}
 	}
 }
