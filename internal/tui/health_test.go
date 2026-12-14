@@ -471,8 +471,120 @@ func TestTabNamesAKeywordParticipantWithTheParticipantWord(t *testing.T) {
 		}
 		// The endpoint row's line names the endpoint, whatever the id.
 		p.Health.Row = "endpoint"
-		if got := resumeLine(p); got != "/resume endpoint local" {
-			t.Errorf("%s: endpoint row line %q", id, got)
+		if got, ok := resumeLine(p); !ok || got != "/resume endpoint local" {
+			t.Errorf("%s: endpoint row line %q, ok %v", id, got, ok)
+		}
+	}
+}
+
+// TestTabPrintsNoCommandLineForANameWithWhitespace: a participant id, an
+// endpoint name or a scope name that holds whitespace gets no /resume line
+// and nothing in its place; the row's state, cause and times are shown as
+// for any other row (OQ-22).
+func TestTabPrintsNoCommandLineForANameWithWhitespace(t *testing.T) {
+	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	for _, ws := range []struct{ name, char string }{{"space", " "}, {"tab", "\t"}} {
+		t.Run(ws.name, func(t *testing.T) {
+			id := "two" + ws.char + "words"
+			endpoint := "gpu" + ws.char + "box"
+			scope := "shared" + ws.char + "key"
+			s := NewState()
+			// A member row, and the same participant cooling.
+			s.Participants[id] = ParticipantInfo{ID: id, State: "suspended", Endpoint: "local",
+				Health:  &wire.ParticipantHealth{Row: "member", Cause: "operator", Since: "2026-11-19T23:00:00Z", NextCheck: strp("2026-11-20T00:10:00Z")},
+				Cooling: &wire.ParticipantCooling{Unbounded: true, Cause: "throttled"},
+			}
+			// An endpoint row of a participant whose own id has no whitespace.
+			s.Participants["rev"] = ParticipantInfo{ID: "rev", State: "quota", Endpoint: endpoint,
+				Health: &wire.ParticipantHealth{Row: "endpoint", Cause: "quota", Since: "2026-11-19T23:00:00Z",
+					LastResult: &wire.LastResult{Class: "quota", TransportStatus: "429", At: "2026-11-19T23:30:00Z"}},
+			}
+			// A cooldown record of a named scope.
+			s.Status = &wire.StatusReply{Cooldowns: []wire.CooldownRecord{
+				{ScopeKey: "name:" + scope, Identity: "origin:https://api.example|cred:key", Model: "m1", NotBefore: strp("2026-11-20T00:05:00Z"), Cause: "throttled"},
+			}}
+			out := renderParticipants(s, 120, 60, "rev", now)
+			// Each row's state, cause and times are shown.
+			for _, want := range []string{
+				"rev: quota, cause quota, endpoint row, since 2026-11-19 23:00:00Z (1h0m ago)",
+				"  next check none; last result quota 429 at 2026-11-19 23:30:00Z (30m0s ago)",
+				plain(id) + ": suspended, cause operator, member row, since 2026-11-19 23:00:00Z (1h0m ago)",
+				"  next check 2026-11-20 00:10:00Z (in 10m0s); last result none",
+				plain(id) + ": cooling, cause throttled, until cleared",
+				"cooldowns:",
+				"  " + plain("name:"+scope) + " m1, cause throttled, until 2026-11-20 00:05:00Z (in 5m0s)",
+				"    identity origin:https://api.example|cred:key",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q in:\n%s", want, out)
+				}
+			}
+			// No command line is printed for any of them, and nothing is drawn
+			// in its place: no label, no blank line, and no /resume at all.
+			for _, bad := range []string{"resume:", "clear:", "/resume", "\n\n"} {
+				if strings.Contains(out, bad) {
+					t.Errorf("holds %q:\n%s", bad, out)
+				}
+			}
+			// The rows follow one another directly: the endpoint row's last
+			// line is followed by the member row, the member row's by its
+			// cooling line, and the cooldown record's identity ends it.
+			for _, want := range []string{
+				"(30m0s ago)\n" + plain(id) + ": suspended",
+				"last result none\n" + plain(id) + ": cooling",
+				"until cleared\ncooldowns:",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("rows do not follow directly (%q) in:\n%s", want, out)
+				}
+			}
+			// The member row's and the cooling entry's lines, on their own.
+			p := s.Participants[id]
+			if got := healthEntry(p, now); len(got) != 3 {
+				t.Errorf("member entry has %d lines, want 3 (no command lines):\n%s", len(got), strings.Join(got, "\n"))
+			}
+			if line, ok := resumeLine(p); ok {
+				t.Errorf("a participant named %q has a resume line %q", id, line)
+			}
+			if line, ok := resumeLine(s.Participants["rev"]); ok {
+				t.Errorf("an endpoint named %q has a resume line %q", endpoint, line)
+			}
+			// At a narrow width the rows are wrapped, still with no command line.
+			narrow := renderParticipants(s, 24, 200, "rev", now)
+			for _, bad := range []string{"resume:", "clear:", "/resume"} {
+				if strings.Contains(narrow, bad) {
+					t.Errorf("narrow holds %q:\n%s", bad, narrow)
+				}
+			}
+			joined := strings.ReplaceAll(strings.ReplaceAll(narrow, "\n", ""), " ", "")
+			for _, want := range []string{"rev:quota,causequota,endpointrow", "suspended,causeoperator,memberrow", "cooling,causethrottled,untilcleared", "m1,causethrottled,until"} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("narrow lost %q in:\n%s", want, narrow)
+				}
+			}
+		})
+	}
+	// A name without whitespace keeps its lines, so the rule is only about
+	// whitespace: the same rows, with plain names, print all three.
+	s := NewState()
+	s.Participants["two-words"] = ParticipantInfo{ID: "two-words", State: "suspended", Endpoint: "local",
+		Health:  &wire.ParticipantHealth{Row: "member", Cause: "operator", Since: "2026-11-19T23:00:00Z"},
+		Cooling: &wire.ParticipantCooling{Unbounded: true, Cause: "throttled"},
+	}
+	s.Participants["rev"] = ParticipantInfo{ID: "rev", State: "quota", Endpoint: "gpu-box", Health: &wire.ParticipantHealth{Row: "endpoint", Cause: "quota", Since: "2026-11-19T23:00:00Z"}}
+	s.Status = &wire.StatusReply{Cooldowns: []wire.CooldownRecord{{ScopeKey: "name:shared-key", Model: "m1", Unbounded: true, Cause: "throttled"}}}
+	out := renderParticipants(s, 120, 60, "rev", now)
+	for _, want := range []string{"  resume: /resume endpoint gpu-box", "  resume: /resume two-words", "  clear: /resume two-words clear-cooldown", "    clear: /resume scope shared-key clear-cooldown"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestHasWhitespace(t *testing.T) {
+	for name, want := range map[string]bool{"rev": false, "gpu-box": false, "": false, "two words": true, "two\twords": true, "lead ": true, "\nx": true, "a\u00a0b": true, "a\u3000b": true} {
+		if got := hasWhitespace(name); got != want {
+			t.Errorf("hasWhitespace(%q) = %v, want %v", name, got, want)
 		}
 	}
 }

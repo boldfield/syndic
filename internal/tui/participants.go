@@ -167,14 +167,24 @@ func participantTarget(id string) string {
 	return plain(id)
 }
 
+// hasWhitespace reports whether a name holds any whitespace character. The
+// grammar splits a line into words at whitespace and has no quoting, so no
+// line it reads can name such a participant, endpoint or scope; the tab
+// prints no command line for its row, and nothing in the line's place
+// (OQ-22).
+func hasWhitespace(name string) bool {
+	return strings.IndexFunc(name, unicode.IsSpace) >= 0
+}
+
 // resumeLine is the command that resumes the participant's row that is not
 // healthy: the endpoint row's resumes the endpoint, a member row's the
-// participant (v10 delta, section 4, "Operator").
-func resumeLine(p ParticipantInfo) string {
+// participant (v10 delta, section 4, "Operator"). ok is false when the row's
+// name holds whitespace, which no line can name (OQ-22).
+func resumeLine(p ParticipantInfo) (line string, ok bool) {
 	if p.Health != nil && p.Health.Row == "endpoint" && p.Endpoint != "" {
-		return "/resume endpoint " + plain(p.Endpoint)
+		return "/resume endpoint " + plain(p.Endpoint), !hasWhitespace(p.Endpoint)
 	}
-	return "/resume " + participantTarget(p.ID)
+	return "/resume " + participantTarget(p.ID), !hasWhitespace(p.ID)
 }
 
 // scopeName is the rate_limit_scope a scope key names, and whether it names
@@ -187,8 +197,10 @@ func scopeName(scopeKey string) (string, bool) {
 // healthEntry is the tab's account of one participant that is not healthy or
 // is under a cooldown: its state, the cause, which row, since, the next check,
 // the last result and the /resume line that resumes it; and, for a cooldown,
-// the cause, its end and the line that clears it. Every value the engine sent
-// goes through plain, so a line holds safe text before it is wrapped.
+// the cause, its end and the line that clears it. A row whose name holds
+// whitespace gets no command line, and nothing in its place (OQ-22). Every
+// value the engine sent goes through plain, so a line holds safe text before
+// it is wrapped.
 func healthEntry(p ParticipantInfo, now time.Time) []string {
 	var lines []string
 	if h := p.Health; h != nil {
@@ -201,12 +213,16 @@ func healthEntry(p ParticipantInfo, now time.Time) []string {
 		if r := h.LastResult; r != nil {
 			last = plain(orDash(r.Class)) + " " + plain(orDash(r.TransportStatus)) + " at " + engineTime(r.At, now)
 		}
-		lines = append(lines, "  next check "+next+"; last result "+last, "  resume: "+resumeLine(p))
+		lines = append(lines, "  next check "+next+"; last result "+last)
+		if line, ok := resumeLine(p); ok {
+			lines = append(lines, "  resume: "+line)
+		}
 	}
 	if c := p.Cooling; c != nil {
-		lines = append(lines,
-			fmt.Sprintf("%s: cooling, cause %s, %s", plain(p.ID), plain(orDash(c.Cause)), cooldownEnd(c.Until, c.Unbounded, now)),
-			"  clear: /resume "+participantTarget(p.ID)+" "+clearCooldownWord)
+		lines = append(lines, fmt.Sprintf("%s: cooling, cause %s, %s", plain(p.ID), plain(orDash(c.Cause)), cooldownEnd(c.Until, c.Unbounded, now)))
+		if !hasWhitespace(p.ID) {
+			lines = append(lines, "  clear: /resume "+participantTarget(p.ID)+" "+clearCooldownWord)
+		}
 	}
 	return lines
 }
@@ -214,8 +230,8 @@ func healthEntry(p ParticipantInfo, now time.Time) []string {
 // healthLines is the participants tab's account of every participant that is
 // not healthy or is cooling, in id order, then of every cooldown record the
 // participants reply lists with its end, each with the /resume scope line
-// that clears it when its scope is a named one. Each line is wrapped to width
-// with its indent kept.
+// that clears it when its scope is a named one whose name holds no whitespace
+// (OQ-22). Each line is wrapped to width with its indent kept.
 func healthLines(s State, width int, now time.Time) []string {
 	var lines []string
 	for _, id := range participantIDs(s) {
@@ -228,7 +244,7 @@ func healthLines(s State, width int, now time.Time) []string {
 			if c.Identity != "" && c.Identity != c.ScopeKey {
 				lines = append(lines, "    identity "+plain(c.Identity))
 			}
-			if name, ok := scopeName(c.ScopeKey); ok {
+			if name, ok := scopeName(c.ScopeKey); ok && !hasWhitespace(name) {
 				lines = append(lines, "    clear: /resume scope "+plain(name)+" "+clearCooldownWord)
 			}
 		}
