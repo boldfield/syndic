@@ -113,6 +113,25 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 	}
 
 	reply.RetryOf = turn.RetryOf
+	reply.TurnID = turnID
+	reply.ConversationID = turn.ConversationID
+	reply.SubmissionID = turn.SubmissionID
+
+	// answer_ref is the ref of the bytes a later turn's history carries as the
+	// turn's answer: the candidate when there is one, else the author's final
+	// text. A turn in any other state has no answer (v24 delta, section 2).
+	switch state {
+	case "approved", "overridden", "solo_complete":
+		answer := ""
+		if turn.CandidateID != "" {
+			answer = "candidate:" + turn.CandidateID
+		} else if answer, err = store.AuthorTextRef(turnID); err != nil {
+			return nil, err
+		}
+		if answer != "" {
+			reply.AnswerRef = &answer
+		}
+	}
 
 	if turn.QuickProfile != "" {
 		reply.QuickProfile = &turn.QuickProfile
@@ -675,6 +694,7 @@ func getConversation(store *journal.Store, openState func(turnID string) (string
 		if err != nil {
 			return nil, err
 		}
+		summary.SubmissionID = turnRow.SubmissionID
 		if turnRow.Mode != "solo" {
 			count, err := store.ReviewCount(t.ID)
 			if err != nil {
