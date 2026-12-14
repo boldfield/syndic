@@ -23,6 +23,7 @@ func setupTurnstateTestData(t *testing.T, conn *sql.DB) (runID, turnID, attemptI
 }
 
 func TestEndTurnFreshTurnToApproved(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -50,6 +51,7 @@ func TestEndTurnFreshTurnToApproved(t *testing.T) {
 }
 
 func TestEndTurnFreshTurnToSoloComplete(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -74,6 +76,7 @@ func TestEndTurnFreshTurnToSoloComplete(t *testing.T) {
 }
 
 func TestEndTurnFreshTurnToIncomplete(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -98,6 +101,7 @@ func TestEndTurnFreshTurnToIncomplete(t *testing.T) {
 }
 
 func TestEndTurnFreshTurnToCancelled(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -122,6 +126,7 @@ func TestEndTurnFreshTurnToCancelled(t *testing.T) {
 }
 
 func TestEndTurnSecondEndTurnErrors(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
 		firstState    string
@@ -202,6 +207,7 @@ func TestEndTurnSecondEndTurnErrors(t *testing.T) {
 }
 
 func TestEndTurnOnAlreadyOverriddenErrors(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -247,6 +253,7 @@ func TestEndTurnOnAlreadyOverriddenErrors(t *testing.T) {
 }
 
 func TestEndTurnIncompleteToOverriddenWithCandidate(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -281,6 +288,7 @@ func TestEndTurnIncompleteToOverriddenWithCandidate(t *testing.T) {
 }
 
 func TestEndTurnIncompleteToOverriddenWithoutCandidateErrors(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -299,6 +307,7 @@ func TestEndTurnIncompleteToOverriddenWithoutCandidateErrors(t *testing.T) {
 }
 
 func TestEndTurnCancelledToOverriddenErrors(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -317,6 +326,7 @@ func TestEndTurnCancelledToOverriddenErrors(t *testing.T) {
 }
 
 func TestEndTurnEmptyReasonErrors(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -332,6 +342,7 @@ func TestEndTurnEmptyReasonErrors(t *testing.T) {
 }
 
 func TestOverrideTurnIncompleteWithTwoBlocks(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -459,6 +470,7 @@ func TestOverrideTurnIncompleteWithTwoBlocks(t *testing.T) {
 }
 
 func TestOverrideTurnWithoutCandidateRollback(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -546,6 +558,7 @@ func TestOverrideTurnWithoutCandidateRollback(t *testing.T) {
 }
 
 func TestBumpEpochIncrementsCorrectly(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -587,6 +600,7 @@ func TestBumpEpochIncrementsCorrectly(t *testing.T) {
 }
 
 func TestAcceptResultMatchingEpochAccepts(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -636,6 +650,7 @@ func TestAcceptResultMatchingEpochAccepts(t *testing.T) {
 }
 
 func TestAcceptResultStaleEpochQuarantines(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -693,6 +708,7 @@ func TestAcceptResultStaleEpochQuarantines(t *testing.T) {
 }
 
 func TestAcceptResultIncompleteTerminalState(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -779,6 +795,7 @@ func TestAcceptResultIncompleteTerminalState(t *testing.T) {
 }
 
 func TestFreezeCandidateSets(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -813,6 +830,7 @@ func TestFreezeCandidateSets(t *testing.T) {
 }
 
 func TestFreezeCandidateSecondCallErrors(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()

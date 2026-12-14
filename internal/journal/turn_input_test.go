@@ -113,6 +113,7 @@ func checkTurnInput(t *testing.T, f *convFixture, conv, turn string) {
 }
 
 func TestDeliberateTurnInputIntegrated(t *testing.T) {
+	t.Parallel()
 	f, conv, turn := deliberateFixture(t, true)
 	checkTurnInput(t, f, conv, turn)
 	var hist []journal.HistoryTurn
@@ -130,6 +131,7 @@ func TestDeliberateTurnInputIntegrated(t *testing.T) {
 }
 
 func TestDeliberateTurnInputEndedInProposal(t *testing.T) {
+	t.Parallel()
 	f, conv, turn := deliberateFixture(t, false)
 	checkTurnInput(t, f, conv, turn)
 }
@@ -162,6 +164,7 @@ func plainTurnFixture(t *testing.T, mode, input string) (*convFixture, string, s
 }
 
 func TestSoloAndReviewTurnInputUnchanged(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"solo", "review"} {
 		t.Run(mode, func(t *testing.T) {
 			f, conv, turn := plainTurnFixture(t, mode, inputMarker)
@@ -171,6 +174,7 @@ func TestSoloAndReviewTurnInputUnchanged(t *testing.T) {
 }
 
 func TestReviewOnlyHistoryHashFixed(t *testing.T) {
+	t.Parallel()
 	f, conv, _ := plainTurnFixture(t, "review", "review input")
 	var hist []journal.HistoryTurn
 	err := f.store.Tx(func(tx *journal.Tx) error {

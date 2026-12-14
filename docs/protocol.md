@@ -85,6 +85,63 @@ round. Terminal reasons `approved_reduced:<ids>` and
 
 The client library exposes these as `Client.Resume` and `Client.Suspend`.
 
+## v24: submissions, forks and presets
+
+The v24 delta (`docs/design/v24-delta-forks-and-submissions.md`) is on the wire
+as types and constants, and `submission` is served. **Not yet served:** the
+engine answers `conversation_create` and `preset` as an unknown request,
+`hello` does not list the three features (`submissions` is listed from the task
+that builds the client's method), and no refusal below other than those of
+`submission` is sent. The protocol version is unchanged.
+
+- `submission{submission_id, close?}` (`wire.RequestSubmission`) replies
+  `{submission_id, outcome, turn_id?, conversation_id?, closed_at?}`;
+  `outcome` is `admitted` (with the turn's `turn_id` and `conversation_id`),
+  `closed` (with `closed_at`, the time of the first closing, RFC 3339 in UTC)
+  or `unknown`. `submission_id` is echoed as decoded. `close`, when present, is
+  `true`. The body is read from its own bytes: member names are compared as
+  they decode, byte for byte (`"\u0073ubmission_id"` is `submission_id`,
+  `Submission_ID` is not), a member of another name is ignored, and a body
+  that gives `submission_id` or `close` twice is `bad_request`. The form is
+  tested before the engine's state and the journal: the request id at most 128
+  bytes (else `bad_request`, detail `request_id_too_long`), `submission_id`
+  present, a well-formed string (a lone surrogate escape is not), non-empty and
+  at most 256 bytes (else detail `submission_id_too_long`), `close` the value
+  `true`. A failure of form is `bad_request` in every state and reads and writes
+  nothing. A lookup (no `close`) reads the journal only, takes no turn's
+  exclusivity and is answered while the engine is probing or stopping and while
+  a turn runs. A close, in one transaction under the engine's lock, answers
+  `admitted` if a turn exists for the id, `closed` with the first closing's time
+  if it is already closed, and otherwise writes one row to `closed_submissions`
+  at the engine's clock and answers `closed`; a close that would write is
+  refused `probing` or `stopping` and writes nothing, the other two answers
+  being given in both states. The request creates no turn, conversation or
+  event and dispatches nothing. Only `admitted` and `closed` are final.
+- `conversation_create{creation_id, workspace?, from_turn?, name?}`
+  (`wire.RequestConversationCreate`) replies `{conversation_id, created,
+  parent?}`; `parent` is `{conversation_id, turn_id}`. Not yet served.
+- `preset{name}` (`wire.RequestPreset`) replies `{name, manifest_hash, mode,
+  author?, proposers?, integrator?, required_reviewers, min_reviewers, tools,
+  reviewer_tools, allow_web_with_read, network_allow, file_holding}`. Not yet
+  served.
+- `submit` gains `require_manifest_hash?`, omitted when empty. Not yet honoured.
+- The `turn` reply gains `turn_id`, `conversation_id`, `submission_id` and
+  `answer_ref`; each item of the `conversation` reply's `turns` gains
+  `submission_id`; the `conversation` reply gains `parent` and `inherited`;
+  each `conversations` item gains `parent`. Each is omitted when absent. Not
+  yet sent.
+- `last_submitted_at` of a `conversations` item is JSON `null` for a
+  conversation with no turn (Go: `*string`). A client that decodes it into a
+  string reads the empty string. An item with a turn is encoded as before.
+- Error codes `submission_closed{closed_at}`, `configuration_changed{
+  manifest_hash}`, `creation_conflict{conversation_id}` and `not_forkable`
+  (detail `state:open` for an open turn). A `budget` refusal gains
+  `fits_without_history`, a boolean that is sent when false. None is sent yet;
+  `submission_closed` is sent by `submit` from the task after `submission`.
+- Features `"submissions"`, `"forks"` and `"presets"`
+  (`wire.FeatureSubmissions`, `wire.FeatureForks`, `wire.FeaturePresets`) are
+  not yet listed in `hello.features`.
+
 ## Events
 
 Each event's members are listed; `?` marks an optional member, absent when it

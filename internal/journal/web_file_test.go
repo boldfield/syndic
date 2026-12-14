@@ -21,6 +21,7 @@ func admitWebFile(store *journal.Store, run, sub string, atts []journal.Attachme
 // The web + file content fact is committed with the turn, only for a turn
 // with attachments, and is fixed afterwards.
 func TestTurnWebFileAllowedRoundTripAndFixed(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "j.db")
 	db, store := openAttachStore(t, path)
 	run := newAttachRun(t, store)

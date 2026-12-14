@@ -24,20 +24,22 @@ func seed004(t *testing.T, conn *sql.DB) {
 }
 
 func TestMigration004FreshVersion(t *testing.T) {
-	db, cleanup := openTestDB(t)
+	t.Parallel()
+	db, cleanup := openFreshJournal(t)
 	defer cleanup()
 	var v int
 	if err := db.Conn().QueryRow("SELECT MAX(version) FROM schema_version").Scan(&v); err != nil {
 		t.Fatal(err)
 	}
-	if v != 36 {
+	if v != 37 {
 		t.Errorf("version = %d, want 35", v)
 	}
 }
 
 func TestMigration004UpgradeFromV3(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/test.db"
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite", path+"?_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +85,7 @@ func TestMigration004UpgradeFromV3(t *testing.T) {
 }
 
 func TestMigration004RunsKindCheck(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -100,6 +103,7 @@ func TestMigration004RunsKindCheck(t *testing.T) {
 }
 
 func TestMigration004SubmissionIDUnique(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -140,6 +144,7 @@ func tableColumns(t *testing.T, conn *sql.DB, table string) map[string]bool {
 }
 
 func TestMigration004Columns(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	want := map[string][]string{
@@ -167,6 +172,7 @@ func TestMigration004Columns(t *testing.T) {
 }
 
 func TestMigration004CapacityHolds(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()
@@ -187,6 +193,7 @@ func TestMigration004CapacityHolds(t *testing.T) {
 }
 
 func TestMigration004AttemptDispatchesPK(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	conn := db.Conn()

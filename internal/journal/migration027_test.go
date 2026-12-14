@@ -2,9 +2,7 @@ package journal_test
 
 import (
 	"database/sql"
-	"os"
 	"path/filepath"
-	"sort"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/history"
@@ -29,30 +27,12 @@ func historyHash(t *testing.T, turns []journal.HistoryTurn) (string, string) {
 // journal.Open, and checks that the history document and its hash are the
 // same before and after, and that the column is immutable.
 func TestMigration027UpgradeKeepsHistoryDocument(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	copyOldJournal(t, path, 26)
+	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := conn.Exec(`CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
-		t.Fatal(err)
-	}
-	files, err := filepath.Glob("migrations/0*.sql")
-	if err != nil || len(files) < 27 {
-		t.Fatalf("migration files = %v, %v", files, err)
-	}
-	sort.Strings(files)
-	for i, f := range files[:26] {
-		content, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.Exec(string(content)); err != nil {
-			t.Fatalf("apply %s: %v", f, err)
-		}
-		if _, err := conn.Exec(`INSERT INTO schema_version (version) VALUES (?)`, i+1); err != nil {
-			t.Fatal(err)
-		}
 	}
 	for _, stmt := range []string{
 		`INSERT INTO runs (id, manifest, manifest_hash) VALUES ('r1', '{}', 'mh')`,

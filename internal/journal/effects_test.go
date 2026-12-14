@@ -16,6 +16,7 @@ func ef(state string, acked bool) journal.Effect {
 }
 
 func TestDeriveEffectSetState(t *testing.T) {
+	t.Parallel()
 	P, D := journal.EffectPending, journal.EffectDone
 	cases := []struct {
 		name      string
@@ -63,6 +64,7 @@ func effectInputs(n int) []journal.EffectInput {
 }
 
 func TestEffectLifecycle(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)
@@ -152,6 +154,7 @@ func TestEffectLifecycle(t *testing.T) {
 }
 
 func TestEffectFinalStatesNeverRewritten(t *testing.T) {
+	t.Parallel()
 	db, cleanup := openTestDB(t)
 	defer cleanup()
 	store := journal.NewStore(db)

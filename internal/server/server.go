@@ -54,6 +54,7 @@ type Engine interface {
 	EnumerateFiles(req engine.FilesRequest, maxBody int) (engine.FilesPage, error)
 	Stopping() <-chan struct{}
 	RefuseIfStopping() error
+	CloseSubmission(submissionID string) (journal.CloseResult, error)
 }
 
 // Options configures a Server.
@@ -928,6 +929,8 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		reply, err := getConversation(c.server.store, c.server.openTurnState, frame.ID, req.ID)
 		c.respond(frame.ID, "conversation", reply, err)
+	case wire.RequestSubmission:
+		c.handleSubmission(frame)
 	case wire.RequestConversationName:
 		if !c.server.has(wire.FeatureConversationNames) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})

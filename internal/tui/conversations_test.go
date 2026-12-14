@@ -489,7 +489,7 @@ func TestConversationLinesFitTheWidth(t *testing.T) {
 	a := chatApp(t)
 	a.workDir = "/w"
 	ws := "/w"
-	a.conv = &convChooser{loaded: true, items: []wire.ConversationSummary{{ID: "0123456789abcdef", Workspace: &ws, LastSubmittedAt: "", TurnCount: 3, Running: true, Preview: strings.Repeat("日本語", 30)}}}
+	a.conv = &convChooser{loaded: true, items: []wire.ConversationSummary{{ID: "0123456789abcdef", Workspace: &ws, TurnCount: 3, Running: true, Preview: strings.Repeat("日本語", 30)}}}
 	a.resetSel()
 	lines := a.conversationLines(10, 40)
 	l := lines[1]
