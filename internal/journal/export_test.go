@@ -15,3 +15,11 @@ var OpenMigrated = openMigrated
 // CopyFixture copies a journal built once per test binary to dst; see
 // copyFixture.
 var CopyFixture = copyFixture
+
+// SetCreateConversationHook installs a test hook between a created
+// conversation's row and its name, and returns a restore function.
+func SetCreateConversationHook(h func(stage string) error) (restore func()) {
+	prev := createConversationHook
+	createConversationHook = h
+	return func() { createConversationHook = prev }
+}
