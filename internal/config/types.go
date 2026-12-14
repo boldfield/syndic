@@ -143,6 +143,7 @@ type EndpointProfile struct {
 	SpendingControl   string               `toml:"spending_control"`   // "", "external"
 	NetworkDependency string               `toml:"network_dependency"` // "none", "vpn", "other"
 	Dialect           string               `toml:"dialect"`            // DialectChatCompletionsV1 or DialectResponsesV1
+	PromptCache       string               `toml:"prompt_cache"`       // anthropic_messages_v1 only: "off", "5m", "1h"; absent is "5m"
 	MaxTokensField    string               `toml:"max_tokens_field"`   // "max_tokens", "max_completion_tokens", ""
 	Models            []string             `toml:"models"`
 	TermsNote         string               `toml:"terms_note"`
@@ -162,11 +163,43 @@ type EndpointProfile struct {
 	ResolvedReasoningEfforts map[string]string `toml:"-"`
 }
 
-// The two dialect names a profile may take.
+// The dialect names a profile may take.
 const (
-	DialectChatCompletionsV1 = "chat_completions_v1"
-	DialectResponsesV1       = "responses_v1"
+	DialectChatCompletionsV1   = "chat_completions_v1"
+	DialectResponsesV1         = "responses_v1"
+	DialectAnthropicMessagesV1 = "anthropic_messages_v1"
 )
+
+// The values prompt_cache takes, valid only under DialectAnthropicMessagesV1.
+const (
+	PromptCacheOff = "off"
+	PromptCache5m  = "5m"
+	PromptCache1h  = "1h"
+
+	// DefaultPromptCache is the effective prompt_cache of an absent field.
+	DefaultPromptCache = PromptCache5m
+)
+
+// PromptCacheValues lists the values prompt_cache takes. Absent is not one.
+var PromptCacheValues = []string{PromptCacheOff, PromptCache5m, PromptCache1h}
+
+// ReservedMessagesHeaders are the header names that belong to
+// DialectAnthropicMessagesV1; extra_headers may not name them, in any case.
+var ReservedMessagesHeaders = []string{"x-api-key", "anthropic-version", "content-type", "authorization"}
+
+// EffectivePromptCache is the profile's prompt_cache: the written value, or
+// DefaultPromptCache when absent. It is meaningful only under
+// DialectAnthropicMessagesV1; under any other dialect it returns the empty
+// string, meaning no cache setting.
+func (e EndpointProfile) EffectivePromptCache() string {
+	if e.Dialect != DialectAnthropicMessagesV1 {
+		return ""
+	}
+	if e.PromptCache == "" {
+		return DefaultPromptCache
+	}
+	return e.PromptCache
+}
 
 // DefaultReasoningEffort is the effective effort of an absent
 // reasoning_effort or referee_reasoning_effort under responses_v1.
