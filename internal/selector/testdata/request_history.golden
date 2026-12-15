@@ -3,7 +3,7 @@ You choose how much review a request gets. You are given a list of presets, ligh
 delimiter: 0123456789abcdef0123456789abcdef
 presets:
 - "solo" (solo): one model answers
-- "re\"view <&>" (review): line one line two  end x
+- "re\"view, (strict)" (review): line one line two  end x  [31mred
 - "deep" (deliberate): (no description)
 previous turn: "review", complete
 0123456789abcdef0123456789abcdef history
