@@ -176,15 +176,27 @@ func hasWhitespace(name string) bool {
 	return strings.IndexFunc(name, unicode.IsSpace) >= 0
 }
 
+// commandName reports whether a participant id, an endpoint name or a scope
+// name can be the name in a command line the tab prints: the safe-text path
+// shows it exactly as it is, byte for byte, and it holds no whitespace. A
+// name the display escapes (a control character, DEL, a bidirectional
+// override, invalid UTF-8) would print as the literal \xNN or \uXXXX text,
+// which the grammar reads as another name (OQ-23); a name with whitespace
+// is split into words (OQ-22). For such a row the tab prints no command line
+// and draws nothing in its place.
+func commandName(name string) bool {
+	return safeLine(name) == name && !hasWhitespace(name)
+}
+
 // resumeLine is the command that resumes the participant's row that is not
 // healthy: the endpoint row's resumes the endpoint, a member row's the
 // participant (v10 delta, section 4, "Operator"). ok is false when the row's
-// name holds whitespace, which no line can name (OQ-22).
+// name is one no line can name (OQ-22, OQ-23).
 func resumeLine(p ParticipantInfo) (line string, ok bool) {
 	if p.Health != nil && p.Health.Row == "endpoint" && p.Endpoint != "" {
-		return "/resume endpoint " + plain(p.Endpoint), !hasWhitespace(p.Endpoint)
+		return "/resume endpoint " + plain(p.Endpoint), commandName(p.Endpoint)
 	}
-	return "/resume " + participantTarget(p.ID), !hasWhitespace(p.ID)
+	return "/resume " + participantTarget(p.ID), commandName(p.ID)
 }
 
 // scopeName is the rate_limit_scope a scope key names, and whether it names
@@ -198,9 +210,9 @@ func scopeName(scopeKey string) (string, bool) {
 // is under a cooldown: its state, the cause, which row, since, the next check,
 // the last result and the /resume line that resumes it; and, for a cooldown,
 // the cause, its end and the line that clears it. A row whose name holds
-// whitespace gets no command line, and nothing in its place (OQ-22). Every
-// value the engine sent goes through plain, so a line holds safe text before
-// it is wrapped.
+// whitespace or is escaped by the display gets no command line, and nothing
+// in its place (OQ-22, OQ-23). Every value the engine sent goes through
+// plain, so a line holds safe text before it is wrapped.
 func healthEntry(p ParticipantInfo, now time.Time) []string {
 	var lines []string
 	if h := p.Health; h != nil {
@@ -220,7 +232,7 @@ func healthEntry(p ParticipantInfo, now time.Time) []string {
 	}
 	if c := p.Cooling; c != nil {
 		lines = append(lines, fmt.Sprintf("%s: cooling, cause %s, %s", plain(p.ID), plain(orDash(c.Cause)), cooldownEnd(c.Until, c.Unbounded, now)))
-		if !hasWhitespace(p.ID) {
+		if commandName(p.ID) {
 			lines = append(lines, "  clear: /resume "+participantTarget(p.ID)+" "+clearCooldownWord)
 		}
 	}
@@ -230,8 +242,8 @@ func healthEntry(p ParticipantInfo, now time.Time) []string {
 // healthLines is the participants tab's account of every participant that is
 // not healthy or is cooling, in id order, then of every cooldown record the
 // participants reply lists with its end, each with the /resume scope line
-// that clears it when its scope is a named one whose name holds no whitespace
-// (OQ-22). Each line is wrapped to width with its indent kept.
+// that clears it when its scope is a named one whose name a command line can
+// hold (OQ-22, OQ-23). Each line is wrapped to width with its indent kept.
 func healthLines(s State, width int, now time.Time) []string {
 	var lines []string
 	for _, id := range participantIDs(s) {
@@ -244,7 +256,7 @@ func healthLines(s State, width int, now time.Time) []string {
 			if c.Identity != "" && c.Identity != c.ScopeKey {
 				lines = append(lines, "    identity "+plain(c.Identity))
 			}
-			if name, ok := scopeName(c.ScopeKey); ok && !hasWhitespace(name) {
+			if name, ok := scopeName(c.ScopeKey); ok && commandName(name) {
 				lines = append(lines, "    clear: /resume scope "+plain(name)+" "+clearCooldownWord)
 			}
 		}

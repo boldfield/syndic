@@ -142,10 +142,21 @@ func TestParticipantsHealthTextIsSafe(t *testing.T) {
 	if strings.ContainsAny(out, "\x1b\x07\u009b\u202e\x00") {
 		t.Fatalf("a control character reached the screen: %q", out)
 	}
-	for _, want := range []string{`rev\x1b[2J: sus\x0apended`, `/resume rev\x1b[2J`, `/resume scope k\x1b[2J clear-cooldown`, `identity i\x9b`} {
+	for _, want := range []string{`rev\x1b[2J: sus\x0apended, cause bad\x1b[31m, member\u202e row`, `slow: cooling, cause c\x1b[31m`, `name:k\x1b[2J m\x07, cause c\xc2\x9b`, `identity i\x9b`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing the escaped %q in:\n%s", want, out)
 		}
+	}
+	// A name the display escapes is shown safely, but gets no command line:
+	// the escaped text is not the name, so no line could resume the row
+	// (OQ-23). The cooling participant's name is plain, so its line stays.
+	for _, bad := range []string{`/resume rev`, `/resume scope`, "resume:", "\n\n"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("holds %q:\n%s", bad, out)
+		}
+	}
+	if !strings.Contains(out, "  clear: /resume slow clear-cooldown") {
+		t.Errorf("the plain name lost its clear line:\n%s", out)
 	}
 	// The escaping happens once: a backslash the engine sent is kept as is.
 	s = NewState()
@@ -577,6 +588,136 @@ func TestTabPrintsNoCommandLineForANameWithWhitespace(t *testing.T) {
 	for _, want := range []string{"  resume: /resume endpoint gpu-box", "  resume: /resume two-words", "  clear: /resume two-words clear-cooldown", "    clear: /resume scope shared-key clear-cooldown"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+// TestTabPrintsNoCommandLineForANameTheDisplayEscapes: a participant id, an
+// endpoint name or a scope name that the safe-text path escapes gets no
+// /resume or clear line and nothing in its place; the row's state, cause and
+// times are shown with the name escaped as everywhere else (OQ-23). A plain
+// name keeps its lines.
+func TestTabPrintsNoCommandLineForANameTheDisplayEscapes(t *testing.T) {
+	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	for _, esc := range []struct{ name, char string }{
+		{"DEL", "\x7f"},
+		{"C0 control", "\x01"},
+		{"bidi override", "\u202e"},
+		{"C1 control", "\u0085"},
+		{"invalid UTF-8", "\xff"},
+	} {
+		t.Run(esc.name, func(t *testing.T) {
+			id := "rev" + esc.char
+			endpoint := "gpu" + esc.char
+			scope := "shared" + esc.char + "key"
+			if plain(id) == id || plain(endpoint) == endpoint || plain(scope) == scope {
+				t.Fatalf("the display does not escape %q", esc.char)
+			}
+			s := NewState()
+			// A member row, and the same participant cooling.
+			s.Participants[id] = ParticipantInfo{ID: id, State: "suspended", Endpoint: "local",
+				Health:  &wire.ParticipantHealth{Row: "member", Cause: "operator", Since: "2026-11-19T23:00:00Z", NextCheck: strp("2026-11-20T00:10:00Z")},
+				Cooling: &wire.ParticipantCooling{Unbounded: true, Cause: "throttled"},
+			}
+			// An endpoint row of a participant whose own id is plain.
+			s.Participants["other"] = ParticipantInfo{ID: "other", State: "quota", Endpoint: endpoint,
+				Health: &wire.ParticipantHealth{Row: "endpoint", Cause: "quota", Since: "2026-11-19T23:00:00Z",
+					LastResult: &wire.LastResult{Class: "quota", TransportStatus: "429", At: "2026-11-19T23:30:00Z"}},
+			}
+			// A cooldown record of a named scope.
+			s.Status = &wire.StatusReply{Cooldowns: []wire.CooldownRecord{
+				{ScopeKey: "name:" + scope, Identity: "origin:https://api.example|cred:key", Model: "m1", NotBefore: strp("2026-11-20T00:05:00Z"), Cause: "throttled"},
+			}}
+			out := renderParticipants(s, 120, 60, "other", now)
+			if strings.Contains(out, esc.char) {
+				t.Fatalf("the character reached the screen: %q", out)
+			}
+			// Each row's state, cause and times are shown, with the name escaped.
+			for _, want := range []string{
+				"other: quota, cause quota, endpoint row, since 2026-11-19 23:00:00Z (1h0m ago)",
+				"  next check none; last result quota 429 at 2026-11-19 23:30:00Z (30m0s ago)",
+				plain(id) + ": suspended, cause operator, member row, since 2026-11-19 23:00:00Z (1h0m ago)",
+				"  next check 2026-11-20 00:10:00Z (in 10m0s); last result none",
+				plain(id) + ": cooling, cause throttled, until cleared",
+				"cooldowns:",
+				"  " + plain("name:"+scope) + " m1, cause throttled, until 2026-11-20 00:05:00Z (in 5m0s)",
+				"    identity origin:https://api.example|cred:key",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q in:\n%s", want, out)
+				}
+			}
+			// No command line is printed for any of them, and nothing is drawn
+			// in its place: no label, no blank line, and no /resume at all,
+			// in particular none holding the escaped text.
+			for _, bad := range []string{"resume:", "clear:", "/resume", plain(id) + " clear-cooldown", "\n\n"} {
+				if strings.Contains(out, bad) {
+					t.Errorf("holds %q:\n%s", bad, out)
+				}
+			}
+			// The rows follow one another directly.
+			for _, want := range []string{
+				"(30m0s ago)\n" + plain(id) + ": suspended",
+				"last result none\n" + plain(id) + ": cooling",
+				"until cleared\ncooldowns:",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("rows do not follow directly (%q) in:\n%s", want, out)
+				}
+			}
+			// The member row's and the cooling entry's lines, on their own.
+			p := s.Participants[id]
+			if got := healthEntry(p, now); len(got) != 3 {
+				t.Errorf("member entry has %d lines, want 3 (no command lines):\n%s", len(got), strings.Join(got, "\n"))
+			}
+			if line, ok := resumeLine(p); ok {
+				t.Errorf("a participant named %q has a resume line %q", id, line)
+			}
+			if line, ok := resumeLine(s.Participants["other"]); ok {
+				t.Errorf("an endpoint named %q has a resume line %q", endpoint, line)
+			}
+			// At a narrow width the rows are wrapped, still with no command line.
+			narrow := renderParticipants(s, 24, 200, "other", now)
+			for _, bad := range []string{"resume:", "clear:", "/resume"} {
+				if strings.Contains(narrow, bad) {
+					t.Errorf("narrow holds %q:\n%s", bad, narrow)
+				}
+			}
+			joined := strings.ReplaceAll(strings.ReplaceAll(narrow, "\n", ""), " ", "")
+			for _, want := range []string{"other:quota,causequota,endpointrow", "suspended,causeoperator,memberrow", "cooling,causethrottled,untilcleared", "m1,causethrottled,until"} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("narrow lost %q in:\n%s", want, narrow)
+				}
+			}
+		})
+	}
+	// A name the display shows as it is keeps its lines, including one that
+	// holds a backslash (the display does not escape a backslash, and the
+	// grammar has no escapes, so the line read back names the row) and one
+	// with letters outside ASCII.
+	s := NewState()
+	s.Participants[`rev\x7f`] = ParticipantInfo{ID: `rev\x7f`, State: "suspended", Endpoint: "local",
+		Health:  &wire.ParticipantHealth{Row: "member", Cause: "operator", Since: "2026-11-19T23:00:00Z"},
+		Cooling: &wire.ParticipantCooling{Unbounded: true, Cause: "throttled"},
+	}
+	s.Participants["other"] = ParticipantInfo{ID: "other", State: "quota", Endpoint: "gpu-\u00e9", Health: &wire.ParticipantHealth{Row: "endpoint", Cause: "quota", Since: "2026-11-19T23:00:00Z"}}
+	s.Status = &wire.StatusReply{Cooldowns: []wire.CooldownRecord{{ScopeKey: "name:shared-key", Model: "m1", Unbounded: true, Cause: "throttled"}}}
+	out := renderParticipants(s, 120, 60, "other", now)
+	for _, want := range []string{"  resume: /resume endpoint gpu-\u00e9", `  resume: /resume rev\x7f`, `  clear: /resume rev\x7f clear-cooldown`, "    clear: /resume scope shared-key clear-cooldown"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestCommandName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"rev": true, "gpu-box": true, "": true, `a\x1b`: true, "gpu-\u00e9": true,
+		"two words": false, "a\tb": false, "a\u00a0b": false,
+		"gpu\x7f": false, "rev\x01": false, "a\u202eb": false, "a\u2066b": false, "a\u0085b": false, "a\xffb": false, "a\nb": false,
+	} {
+		if got := commandName(name); got != want {
+			t.Errorf("commandName(%q) = %v, want %v", name, got, want)
 		}
 	}
 }
