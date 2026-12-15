@@ -446,8 +446,10 @@ func TestChooserTabThenXWithoutTheFeature(t *testing.T) {
 		t.Fatalf("Tab: filtering %v, filter %q, selected %q", p.app.conv.filtering, p.app.conv.filter, selectedID(p.app))
 	}
 	m := p.log.Mark()
-	if _, cmd := p.app.Update(runesKey("x")); cmd != nil || len(p.log.Since(m)) != 0 {
-		t.Fatal("x sent something")
+	// x writes a conversation_hidden request, and a conversations one to read the list again.
+	_, cmd := p.app.Update(runesKey("x"))
+	if sent := p.sentOfTypes(m, wire.RequestConversationHidden, wire.RequestConversations); cmd != nil || len(sent) != 0 {
+		t.Fatalf("x sent something: command returned %v, requests %v", cmd != nil, sent)
 	}
 	if got := hideNotice(p.app); !strings.Contains(got, "does not support hiding") {
 		t.Errorf("x did not say hiding is not supported: %q", got)

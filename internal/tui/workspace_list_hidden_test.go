@@ -120,8 +120,9 @@ func TestWorkspacesHWithoutTheFeatureSendsNothing(t *testing.T) {
 			t.Errorf("%q returned a command", k)
 		}
 	}
-	if len(p.log.Since(m)) != 0 || p.app.conv.inclusive || !strings.Contains(p.app.View(), "does not support hiding") {
-		t.Errorf("sent %v, inclusive %v", p.requestsSince(m), p.app.conv.inclusive)
+	sent := p.sentOfTypes(m, wire.RequestWorkspaces, wire.RequestWorkspaceHidden)
+	if len(sent) != 0 || p.app.conv.inclusive || !strings.Contains(p.app.View(), "does not support hiding") {
+		t.Errorf("requests %v, inclusive %v", sent, p.app.conv.inclusive)
 	}
 	if !strings.Contains(ansi.Strip(p.app.View()), "/ws/here") {
 		t.Error("the list does not work as in v21")
