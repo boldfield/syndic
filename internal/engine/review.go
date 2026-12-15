@@ -1267,7 +1267,7 @@ func outputOf(res transport.CompleteResult) journal.AttemptOutput {
 func (e *Engine) recordCompletion(tx *journal.Tx, emit hub.Emit, turnID, participant, attemptID string, res transport.CompleteResult, gate error) error {
 	var usage *wire.ReportedUsage
 	if res.Usage != nil {
-		if err := tx.SetAttemptUsage(attemptID, res.Usage.Prompt, res.Usage.Completion); err != nil {
+		if err := tx.SetAttemptUsageWithCache(attemptID, res.Usage.Prompt, res.Usage.Completion, res.Usage.CacheRead, res.Usage.CacheWrite); err != nil {
 			return err
 		}
 		promptTokens, completionTokens := int64(res.Usage.Prompt), int64(res.Usage.Completion)

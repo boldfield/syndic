@@ -595,7 +595,7 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 
 		var usage *wire.ReportedUsage
 		if res.Usage != nil {
-			if err := tx.SetAttemptUsage(attemptID, res.Usage.Prompt, res.Usage.Completion); err != nil {
+			if err := tx.SetAttemptUsageWithCache(attemptID, res.Usage.Prompt, res.Usage.Completion, res.Usage.CacheRead, res.Usage.CacheWrite); err != nil {
 				return err
 			}
 			prompt, completion := int64(res.Usage.Prompt), int64(res.Usage.Completion)

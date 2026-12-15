@@ -232,7 +232,7 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 			attemptRecord.RepairOf = a.RepairOf
 		}
 
-		if a.UsagePrompt != nil || a.UsageCompletion != nil {
+		if a.UsagePrompt != nil || a.UsageCompletion != nil || a.UsageCacheRead != nil || a.UsageCacheWrite != nil {
 			var uPrompt, uCompletion *int64
 			if a.UsagePrompt != nil {
 				v := int64(*a.UsagePrompt)
@@ -249,6 +249,8 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 			attemptRecord.Usage = &wire.ReportedUsage{
 				PromptTokens:     uPrompt,
 				CompletionTokens: uCompletion,
+				CacheReadTokens:  a.UsageCacheRead,
+				CacheWriteTokens: a.UsageCacheWrite,
 			}
 		}
 
