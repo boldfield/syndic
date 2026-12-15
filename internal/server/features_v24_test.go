@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -110,6 +111,8 @@ func TestV24PrepareRefusesRequestsOfWithheldFeatures(t *testing.T) {
 	for _, body := range []any{
 		wire.SubmitRequest{SubmissionID: "s", RequireManifestHash: &hash},
 		&wire.SubmitRequest{SubmissionID: "s", RequireManifestHash: &hash},
+		map[string]any{"submission_id": "s", "require_manifest_hash": hash},
+		json.RawMessage(`{"submission_id":"s","require_manifest_hash":"abc"}`),
 	} {
 		p, err := c.Prepare(wire.RequestSubmit, body)
 		if !errors.Is(err, client.ErrEngineOlder) || p != nil {

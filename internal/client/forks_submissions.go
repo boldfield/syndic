@@ -22,15 +22,15 @@ func (c *Client) requireFeature(feature, what string) error {
 func (c *Client) requireFeatureForRequest(typ string, body any) error {
 	switch typ {
 	case wire.RequestSubmit:
-		var hash *string
-		switch b := body.(type) {
-		case wire.SubmitRequest:
-			hash = b.RequireManifestHash
-		case *wire.SubmitRequest:
-			if b != nil {
-				hash = b.RequireManifestHash
-			}
+		// Inspect the serialized body, so that no Go representation of it
+		// (a struct, a map, raw JSON) carries the member past the gate.
+		var member struct {
+			RequireManifestHash *json.RawMessage `json:"require_manifest_hash"`
 		}
+		if raw, err := json.Marshal(body); err == nil {
+			_ = json.Unmarshal(raw, &member)
+		}
+		hash := member.RequireManifestHash
 		if hash != nil {
 			return c.requireFeature(wire.FeaturePresets, "require_manifest_hash")
 		}
