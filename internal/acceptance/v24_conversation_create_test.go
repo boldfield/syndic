@@ -268,7 +268,7 @@ func TestV24ConversationCreateReplay(t *testing.T) {
 		}
 	})
 	t.Run("another order and escaping is a replay", func(t *testing.T) {
-		body := `{"from_turn":` + quoted(fork) + `,"name":"first line","creation_id":"lost","unknown":[1,{"name":"x"}]}`
+		body := `{"from_turn":` + quoted(fork) + `,"name":"first\u0020l\u0069ne","\u0063reation_id":"lost","unknown":[1,{"name":"x"}]}`
 		if got := p.create("o1", body); got.Created || got.ConversationID != first.ConversationID {
 			t.Fatalf("replay = %+v", got)
 		}
@@ -338,7 +338,7 @@ func TestV24ConversationCreateReplay(t *testing.T) {
 		}
 		p.createRefused("m2", createBody(`"creation_id":"case"`, `"from_turn":`+quoted(fork)), wire.ErrorCodeCreationConflict)
 		p.createRefused("m3", `{"creation_id":"twice","name":"a","name":"a"}`, wire.ErrorCodeBadRequest)
-		p.createRefused("m4", `{"creation_id":"twice","name":"a","name":"a"}`, wire.ErrorCodeBadRequest)
+		p.createRefused("m4", `{"creation_id":"twice","name":"a","\u006eame":"a"}`, wire.ErrorCodeBadRequest)
 		p.createRefused("m4b", `{"creation_id":"twice","creation_id":"twice"}`, wire.ErrorCodeBadRequest)
 		if s.storedCreation(t, "twice").n != 0 {
 			t.Fatal("a body that gives a member twice created a conversation")
@@ -350,11 +350,14 @@ func TestV24ConversationCreateReplay(t *testing.T) {
 	t.Run("escaped request id", func(t *testing.T) {
 		var spelled strings.Builder
 		for range 128 {
-			spelled.WriteString(`r`)
+			spelled.WriteString(`\u0072`)
 		}
 		p.sendCreate(`"`+spelled.String()+`"`, createBody(`"creation_id":"escaped-id"`))
 		f := p.read()
 		var reply wire.ConversationCreateReply
+		if spelled.Len() != 128*6 {
+			t.Fatalf("spelling is %d bytes", spelled.Len())
+		}
 		if f.Type != "reply" || f.ID != strings.Repeat("r", 128) || json.Unmarshal(f.Body, &reply) != nil || !reply.Created {
 			t.Fatalf("a request id of 128 bytes spelled at length answered %s %s %s", f.Type, f.ID, f.Body)
 		}

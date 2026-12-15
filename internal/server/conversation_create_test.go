@@ -81,7 +81,7 @@ func TestConversationCreateFormBeforeState(t *testing.T) {
 		{"workspace beside from_turn", `{"creation_id":"a","from_turn":"t","workspace":"/w"}`, ""},
 		{"empty workspace beside from_turn", `{"creation_id":"a","from_turn":"t","workspace":""}`, ""},
 		{"creation_id twice", `{"creation_id":"a","creation_id":"a"}`, ""},
-		{"name twice in two spellings", `{"creation_id":"a","name":"x","name":"x"}`, ""},
+		{"name twice in two spellings", `{"creation_id":"a","name":"x","\u006eame":"x"}`, ""},
 		{"from_turn twice, one null", `{"creation_id":"a","from_turn":null,"from_turn":"t"}`, ""},
 		{"workspace twice", `{"creation_id":"a","workspace":"/w","workspace":"/w"}`, ""},
 	}
@@ -135,7 +135,7 @@ func TestConversationCreateFormBeforeState(t *testing.T) {
 			// well-formed pair of surrogates.
 			var spelled strings.Builder
 			for range 128 {
-				spelled.WriteString(`r`)
+				spelled.WriteString(`\u0072`)
 			}
 			idJSON := `"` + spelled.String() + `"`
 			r.sendRaw(idJSON, wire.RequestConversationCreate, `{"creation_id":"`+strings.Repeat("c", 128)+`","name":"😀"}`)
