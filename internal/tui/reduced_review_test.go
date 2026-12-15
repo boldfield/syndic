@@ -151,3 +151,26 @@ func TestStripIgnoresATurnOutsideTheConversation(t *testing.T) {
 		t.Errorf("strip shows another conversation's reason: %q", got)
 	}
 }
+
+func TestStripFollowsTheConversationOrderOnTiedMetadata(t *testing.T) {
+	older, newer := "approved_reduced:rev-old", "approved_reduced:rev-new"
+	s := State{
+		ConnState: ConnStateConnected,
+		Status:    &wire.StatusReply{DefaultPreset: "review"},
+		Scope: &TurnScope{
+			ConversationID: "mine",
+			Turns:          map[string]bool{"older": true, "newer": true},
+			Order:          []string{"older", "newer"},
+		},
+		Turns: map[string]TurnInfo{
+			"older": {ID: "older", State: "approved", TerminalReason: &older},
+			"newer": {ID: "newer", State: "approved", TerminalReason: &newer},
+		},
+	}
+	for i := 0; i < 50; i++ {
+		got := renderStrip(s, 120, time.Now(), false)
+		if !strings.Contains(got, "rev-new") || strings.Contains(got, "rev-old") {
+			t.Fatalf("strip does not show the newest turn's reason: %q", got)
+		}
+	}
+}
