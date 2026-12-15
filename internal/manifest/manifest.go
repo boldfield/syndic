@@ -662,6 +662,9 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		if e.RefereeEndpoint != "" {
 			eMap["referee_endpoint"] = e.RefereeEndpoint
 		}
+		if e.Dialect == config.DialectAnthropicMessagesV1 {
+			eMap["prompt_cache"] = e.EffectivePromptCache()
+		}
 		if e.RefereeReasoningEffort != "" {
 			eMap["referee_reasoning_effort"] = e.RefereeReasoningEffort
 		}
