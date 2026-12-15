@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/transport"
 )
 
@@ -13,7 +14,11 @@ import (
 // and tools, in that order. It is written by hand because a call's arguments
 // go into the body as their stored bytes, and encoding/json compacts and
 // HTML-escapes a json.RawMessage it is asked to write.
-func buildMessagesRequestBody(req transport.CompleteRequest) ([]byte, error) {
+//
+// promptCache is the profile's effective prompt_cache; the markers of section
+// 3 are added as the body is written, so no other block's bytes depend on them.
+func buildMessagesRequestBody(req transport.CompleteRequest, promptCache string) ([]byte, error) {
+	marker := cacheControlMember(promptCache)
 	if req.MaxOutputTokens < 1 {
 		return nil, fmt.Errorf("%w: max_tokens %d is below the minimum of 1", transport.ErrNotSent, req.MaxOutputTokens)
 	}
@@ -35,7 +40,11 @@ func buildMessagesRequestBody(req transport.CompleteRequest) ([]byte, error) {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			if err := writeMessagesBlock(&buf, MessagesBlock{Type: BlockText, Text: text}); err != nil {
+			staticMarker := ""
+			if i == len(system)-1 {
+				staticMarker = marker
+			}
+			if err := writeMessagesBlock(&buf, MessagesBlock{Type: BlockText, Text: text}, staticMarker); err != nil {
 				return nil, err
 			}
 		}
@@ -52,7 +61,11 @@ func buildMessagesRequestBody(req transport.CompleteRequest) ([]byte, error) {
 			if j > 0 {
 				buf.WriteByte(',')
 			}
-			if err := writeMessagesBlock(&buf, block); err != nil {
+			tailMarker := ""
+			if len(req.Tools) > 0 && i == len(native)-1 && j == len(msg.Blocks)-1 {
+				tailMarker = marker
+			}
+			if err := writeMessagesBlock(&buf, block, tailMarker); err != nil {
 				return nil, err
 			}
 		}
@@ -82,6 +95,9 @@ func buildMessagesRequestBody(req transport.CompleteRequest) ([]byte, error) {
 			if err := writeJSONValue(&buf, schema); err != nil {
 				return nil, err
 			}
+			if len(system) == 0 && i == len(req.Tools)-1 {
+				buf.WriteString(marker)
+			}
 			buf.WriteByte('}')
 		}
 		buf.WriteByte(']')
@@ -91,8 +107,9 @@ func buildMessagesRequestBody(req transport.CompleteRequest) ([]byte, error) {
 }
 
 // writeMessagesBlock writes one block. A tool_use block's input is written as
-// the stored bytes.
-func writeMessagesBlock(buf *bytes.Buffer, b MessagesBlock) error {
+// the stored bytes. cacheControl, when not empty, is the block's cache_control
+// member, written last.
+func writeMessagesBlock(buf *bytes.Buffer, b MessagesBlock, cacheControl string) error {
 	var err error
 	field := func(prefix string, v string) {
 		if err != nil {
@@ -121,8 +138,22 @@ func writeMessagesBlock(buf *bytes.Buffer, b MessagesBlock) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", transport.ErrNotSent, err)
 	}
+	buf.WriteString(cacheControl)
 	buf.WriteByte('}')
 	return nil
+}
+
+// cacheControlMember is the member, with its leading comma, that marks a
+// block under the given prompt_cache (v25 delta section 3, "Markers"): empty
+// under "off" and when there is no setting.
+func cacheControlMember(promptCache string) string {
+	switch promptCache {
+	case config.PromptCache5m:
+		return `,"cache_control":{"type":"ephemeral"}`
+	case config.PromptCache1h:
+		return `,"cache_control":{"type":"ephemeral","ttl":"1h"}`
+	}
+	return ""
 }
 
 func writeJSONValue(buf *bytes.Buffer, v any) error {
