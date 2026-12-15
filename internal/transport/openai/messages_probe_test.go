@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/evidence"
 	"github.com/boldfield/syndic/internal/transport"
 )
 
@@ -170,7 +171,7 @@ func TestMessagesProbeHeadersOnEveryRequest(t *testing.T) {
 		if r.method == http.MethodGet && len(r.raw) != 0 {
 			t.Errorf("model listing has a body: %q", r.raw)
 		}
-		if r.method == http.MethodPost && r.header.Get("Content-Type") != "application/json" {
+		if r.header.Get("Content-Type") != "application/json" {
 			t.Errorf("%s content-type %q", r.path, r.header.Get("Content-Type"))
 		}
 	}
@@ -216,7 +217,7 @@ func TestMessagesCheckModelsHeaders(t *testing.T) {
 	if _, ok := r.header["Authorization"]; ok {
 		t.Error("check carries Authorization")
 	}
-	if r.header.Get("X-Api-Key") != "sk-123" || r.header.Get("Anthropic-Version") != "2023-06-01" {
+	if r.header.Get("X-Api-Key") != "sk-123" || r.header.Get("Anthropic-Version") != "2023-06-01" || r.header.Get("Content-Type") != "application/json" {
 		t.Errorf("headers %v", r.header)
 	}
 }
@@ -593,6 +594,106 @@ func TestMessagesProbeCalibrationUnavailableUsage(t *testing.T) {
 	record := runMessagesProbe(t, a)
 	if record.Calibration.Available || record.UsageAvailable != transport.TriNo {
 		t.Errorf("calibration %+v usage %q", record.Calibration, record.UsageAvailable)
+	}
+}
+
+// The guard: an observed prompt count not above the baseline's is no calibration.
+func TestMessagesProbeCalibrationCountNotAboveBaseline(t *testing.T) {
+	for _, observed := range []int{20, 19} {
+		reply := func(req map[string]any) (int, string) {
+			tokens := 20
+			if len(lastUserText(req)) > 100 {
+				tokens = observed
+			}
+			return 200, messagesProbeBody("end_turn", textContent("PING"), tokens)
+		}
+		_, a := newMessagesProbe(t, "5m", true, reply)
+		record := runMessagesProbe(t, a)
+		if record.Calibration.Available {
+			t.Errorf("observed %d: calibration %+v", observed, record.Calibration)
+		}
+	}
+}
+
+// Section 7 restates v16 section 6's outcomes: only a second 2xx complete
+// answer under the expected model is yes; every other answer is unknown.
+func TestMessagesProbeToolCallsUnknownOutcomes(t *testing.T) {
+	toolFirst := func(map[string]any) (int, string) {
+		return 200, messagesProbeBody("tool_use", toolUseContent("toolu_1"), 5)
+	}
+	wrongModel := func(stop string, content []any) string {
+		return strings.Replace(messagesProbeBody(stop, content, 5), `"model":"m1"`, `"model":"other"`, 1)
+	}
+	noModel := func(stop string, content []any) string {
+		return strings.Replace(messagesProbeBody(stop, content, 5), `"model":"m1",`, "", 1)
+	}
+	cases := map[string]func(map[string]any) (int, string){
+		"second http refusal": toolReply(toolFirst, func(map[string]any) (int, string) {
+			return 400, `{"type":"error","error":{"type":"invalid_request_error","message":"nope"}}`
+		}),
+		"second 2xx refusal": toolReply(toolFirst, func(map[string]any) (int, string) {
+			return 200, messagesProbeBody("refusal", textContent(""), 5)
+		}),
+		"second truncated": toolReply(toolFirst, func(map[string]any) (int, string) {
+			return 200, messagesProbeBody("max_tokens", textContent("do"), 5)
+		}),
+		"second wrong model": toolReply(toolFirst, func(map[string]any) (int, string) {
+			return 200, wrongModel("end_turn", textContent("done"))
+		}),
+		"second no model": toolReply(toolFirst, func(map[string]any) (int, string) {
+			return 200, noModel("end_turn", textContent("done"))
+		}),
+		"first truncated": toolReply(func(map[string]any) (int, string) {
+			return 200, messagesProbeBody("max_tokens", toolUseContent("toolu_1"), 5)
+		}, okSecondMessages),
+		"first wrong model": toolReply(func(map[string]any) (int, string) {
+			return 200, wrongModel("tool_use", toolUseContent("toolu_1"))
+		}, okSecondMessages),
+		"first no model": toolReply(func(map[string]any) (int, string) {
+			return 200, noModel("tool_use", toolUseContent("toolu_1"))
+		}, okSecondMessages),
+	}
+	for name, reply := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, a := newMessagesProbe(t, "5m", true, reply)
+			record := runMessagesProbe(t, a)
+			if record.ToolCalls != transport.TriUnknown {
+				t.Errorf("tool_calls %q, want unknown", record.ToolCalls)
+			}
+		})
+	}
+}
+
+// The finish vocabulary is keyed by MC-08's encoding: a plain completion, a
+// tool step and a truncation are distinct entries, in the record and in the
+// redacted export.
+func TestMessagesProbeFinishVocabularyInRecordAndExport(t *testing.T) {
+	first := func(map[string]any) (int, string) {
+		return 200, messagesProbeBody("tool_use", toolUseContent("toolu_1"), 5)
+	}
+	second := func(map[string]any) (int, string) {
+		return 200, messagesProbeBody("max_tokens", textContent("do"), 5)
+	}
+	_, a := newMessagesProbe(t, "5m", true, toolReply(first, second))
+	record := runMessagesProbe(t, a)
+	want := map[string]transport.CompletionStatus{
+		"end_turn":   transport.StatusComplete,
+		"tool_use":   transport.StatusToolCalls,
+		"max_tokens": transport.StatusTruncated,
+	}
+	for k, v := range want {
+		if record.FinishReasons[k] != v {
+			t.Errorf("record finish %q = %q, want %q (%v)", k, record.FinishReasons[k], v, record.FinishReasons)
+		}
+	}
+	export, err := evidence.Redact(record, a.profile)
+	if err != nil {
+		t.Fatalf("redact: %v", err)
+	}
+	for k, v := range want {
+		if export.FinishReasons[k] != v {
+			t.Errorf("export finish %q = %q, want %q (%v)", k, export.FinishReasons[k], v, export.FinishReasons)
+		}
 	}
 }
 
