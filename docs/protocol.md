@@ -96,10 +96,7 @@ The client library exposes these as `Client.Resume` and `Client.Suspend`.
 ## v24: submissions, forks and presets
 
 The v24 delta (`docs/design/v24-delta-forks-and-submissions.md`) is on the wire
-as types and constants, and `submission`, `conversation_create` and `preset` are served.
-**Not yet served:** `hello` does not list the three features (each is listed from the task that
-builds its client method), and no refusal below other than those of
-`submission`, `conversation_create` and `preset` is sent. The protocol version is unchanged.
+in full, and `hello` lists its three features. The protocol version is unchanged.
 
 - `submission{submission_id, close?}` (`wire.RequestSubmission`) replies
   `{submission_id, outcome, turn_id?, conversation_id?, closed_at?}`;
@@ -126,8 +123,7 @@ builds its client method), and no refusal below other than those of
   event and dispatches nothing. Only `admitted` and `closed` are final.
 - `conversation_create{creation_id, workspace?, from_turn?, name?}`
   (`wire.RequestConversationCreate`) replies `{conversation_id, created,
-  parent?}`; `parent` is `{conversation_id, turn_id}` for a child. Served; `hello`
-  does not list `forks` until the client's method is built. The body is read
+  parent?}`; `parent` is `{conversation_id, turn_id}` for a child. The body is read
   from its own bytes, as `submission`'s is. Step 1, the form, is tested before
   the engine's state and before the journal, and a failure is `bad_request` in
   every state: the request id at most 128 bytes (detail `request_id_too_long`);
@@ -168,13 +164,14 @@ builds its client method), and no refusal below other than those of
   `file_holding` names, sorted, the MCP servers granted by either list that are
   file-holding when the reply is made; it is the one member that can differ
   between two replies with one `manifest_hash`. The request reads no journal
-  row and writes nothing. `hello` does not list `presets` yet.
-- `submit` gains `require_manifest_hash?`, omitted when empty. Not yet honoured.
+  row and writes nothing.
+- `submit` gains `require_manifest_hash?`, omitted when empty. A submit that
+  carries it is admitted only while the run's manifest hash equals it, and is
+  otherwise refused `configuration_changed`.
 - The `turn` reply gains `turn_id`, `conversation_id`, `submission_id` and
   `answer_ref`; each item of the `conversation` reply's `turns` gains
   `submission_id`; the `conversation` reply gains `parent` and `inherited`;
-  each `conversations` item gains `parent`. Each is omitted when absent. Not
-  yet sent.
+  each `conversations` item gains `parent`. Each is omitted when absent.
 - `last_submitted_at` of a `conversations` item is JSON `null` for a
   conversation with no turn (Go: `*string`). A client that decodes it into a
   string reads the empty string. An item with a turn is encoded as before.
@@ -184,12 +181,35 @@ builds its client method), and no refusal below other than those of
   `fits_without_history`, a boolean sent on every context refusal,
   true or false.
   `creation_conflict` and `not_forkable` are sent by `conversation_create`;
-  `submission_closed` is sent by `submit` from the task after `submission`;
-  `configuration_changed` is not sent yet, and `fits_without_history` is sent by
-  `submit` on a context refusal.
-- Features `"submissions"`, `"forks"` and `"presets"`
-  (`wire.FeatureSubmissions`, `wire.FeatureForks`, `wire.FeaturePresets`) are
-  not yet listed in `hello.features`.
+  `submission_closed`, `configuration_changed` and `fits_without_history` are
+  sent by `submit`.
+- Features (v24 delta, section 5), each listed in `hello.features` only by an
+  engine that has the whole of it; none is required of a client:
+  - `"submissions"` (`wire.FeatureSubmissions`): the `submission` request,
+    `submission_closed`, and `turn_id`, `conversation_id`, `submission_id` and
+    `answer_ref` in the replies above.
+  - `"forks"` (`wire.FeatureForks`): `conversation_create`, `parent` and
+    `inherited`, and the fork's history, taint and `conversations` rules.
+  - `"presets"` (`wire.FeaturePresets`): the `preset` request,
+    `require_manifest_hash` and `fits_without_history`.
+
+  A client must not send `require_manifest_hash` to an engine whose `hello`
+  lacks `presets`: an engine from before v24 ignores the member and admits the
+  turn. Nor may it rely on a close (`submission` with `close`) from an engine
+  whose `hello` lacks `submissions`. An engine without a feature answers its
+  request `bad_request`, as any unknown request.
+
+  The client library exposes these as `Client.Submission`,
+  `Client.CloseSubmission`, `Client.CreateConversation` (which sends the
+  caller's `creation_id` and never makes one up) and `Client.Preset`, and
+  `Client.Submit` takes `require_manifest_hash` in `wire.SubmitRequest`. Against
+  an engine whose `hello` lacks the feature, the client refuses to build
+  `submission` (`submissions`), `conversation_create` (`forks`), `preset`, and
+  any `submit` whose body carries `require_manifest_hash` under any spelling
+  the engine would read as it, whatever its value (`presets`). The refusal,
+  from these calls and from `Client.Prepare` alike, is `client.ErrEngineOlder`
+  ("the engine does not support <feature>"), which also holds
+  `client.ErrNeverSent`: nothing is sent.
 
 ## Events
 

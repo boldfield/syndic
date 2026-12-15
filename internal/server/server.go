@@ -99,6 +99,11 @@ type Options struct {
 	// conversation_select that request is answered bad_request, and likewise
 	// workspaces for workspaces. Withholding
 	// conversation_names withholds conversation_select too, which needs it.
+	// Without submissions, forks or presets, the submission,
+	// conversation_create or preset request is answered bad_request, as an
+	// unknown request is. Their other parts stay: replies still carry their
+	// members, and a submit's require_manifest_hash is still enforced rather
+	// than ignored, so nothing the seam withholds is ignored silently.
 	WithholdFeatures []string
 }
 
@@ -932,10 +937,22 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		reply, err := getConversation(c.server.store, c.server.openTurnState, frame.ID, req.ID)
 		c.respond(frame.ID, "conversation", reply, err)
 	case wire.RequestSubmission:
+		if !c.server.has(wire.FeatureSubmissions) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
 		c.handleSubmission(frame)
 	case wire.RequestConversationCreate:
+		if !c.server.has(wire.FeatureForks) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
 		c.handleConversationCreate(frame)
 	case wire.RequestPreset:
+		if !c.server.has(wire.FeaturePresets) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
 		c.handlePreset(frame)
 	case wire.RequestConversationName:
 		if !c.server.has(wire.FeatureConversationNames) {
