@@ -16,7 +16,8 @@ const FingerprintRule = "fingerprint/v1"
 // It returns lowercase hex of the hash over canonical JSON of
 // {profile: <full profile>, model: <model>, adapter_version: <version>}. For
 // a responses_v1 profile the input also holds reasoning_effort, the resolved
-// effort of the pair; neither referee_reasoning_effort nor the profile's
+// effort of the pair; for an anthropic_messages_v1 profile it holds
+// prompt_cache, the effective value (an absent field is "5m"); neither referee_reasoning_effort nor the profile's
 // resolved map enters the profile object.
 func ConfigFingerprint(profile config.EndpointProfile, model, adapterVersion string) (string, error) {
 	// Build the fingerprint input with the full profile details.
@@ -52,6 +53,9 @@ func ConfigFingerprint(profile config.EndpointProfile, model, adapterVersion str
 
 	if profile.Dialect == config.DialectResponsesV1 {
 		input["reasoning_effort"] = profile.ReasoningEffort(model)
+	}
+	if profile.Dialect == config.DialectAnthropicMessagesV1 {
+		input["prompt_cache"] = profile.EffectivePromptCache()
 	}
 
 	// Marshal to canonical JSON (sorted keys).
