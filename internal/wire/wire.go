@@ -887,6 +887,11 @@ type AttemptRecord struct {
 type ReportedUsage struct {
 	PromptTokens     *int64 `json:"prompt_tokens,omitempty"`
 	CompletionTokens *int64 `json:"completion_tokens,omitempty"`
+	// CacheReadTokens and CacheWriteTokens are set only in an attempt's usage
+	// in the turn reply, and only where the journal holds a value (v25 delta,
+	// section 5). Events and the turn's aggregate usage do not carry them.
+	CacheReadTokens  *int64 `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens *int64 `json:"cache_write_tokens,omitempty"`
 }
 
 type VerdictRecord struct {
@@ -1813,6 +1818,11 @@ var EventKinds = []string{
 
 // FeatureRetry is the hello feature of retry (v23 delta, section 2).
 const FeatureRetry = "retry"
+
+// FeatureCacheUsage is the hello feature of cache_read_tokens and
+// cache_write_tokens in an attempt's usage in the turn reply (v25 delta,
+// section 5).
+const FeatureCacheUsage = "cache_usage"
 
 // The hello features of v24 (delta, section 5). hello does not list them
 // until the engine has the whole of each.

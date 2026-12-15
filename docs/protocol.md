@@ -63,6 +63,14 @@ round. Terminal reasons `approved_reduced:<ids>` and
   has no frozen candidate.
 - Feature `"retry"` (`wire.FeatureRetry`) is listed in `hello.features` by an
   engine that accepts `retry_of`.
+- Feature `"cache_usage"` (`wire.FeatureCacheUsage`) is listed in
+  `hello.features` by an engine whose `turn` reply carries cache figures. An
+  attempt's `usage` in the `turn` reply gains `cache_read_tokens` and
+  `cache_write_tokens` (integers), each present only when the journal holds a
+  value; an attempt with no figure has the `usage` it had before. Events
+  (`attempt_completed`) and the turn's aggregate `reported_usage` do not carry
+  them. A cache-read token is still charged to the turn budget in full: the
+  prompt count is the server's, and no budget figure reads a cache figure.
 
 - `conversation_hidden{id, hidden?}` (v22 delta) reads the hidden state of a
   conversation when `hidden` is absent and sets it when present; the reply is
