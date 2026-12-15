@@ -9,6 +9,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/selector"
 )
 
 // TestRefereeEarlierInputsLedger keeps
@@ -90,28 +93,39 @@ func TestRefereeEarlierInputsLedger(t *testing.T) {
 }
 
 // Section 5 says the selector's request and its template hash are unchanged.
-// The selector of v11 is not in the code at this commit: no engine or referee
-// source names one, so the addendum changes no selector request and there is
-// none to compare. This test holds that fact; when a selector is added it
-// fails, and the change that adds it must prove the line with a test of its
-// own and name it in the ledger.
-func TestRefereeEarlierInputsLeaveNoSelectorRequestToChange(t *testing.T) {
-	for _, dir := range []string{".", filepath.Join("..", "referee")} {
-		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+// The selector's request is rendered from its own parameters alone: the
+// earlier inputs a referee is shown, and the bound on them, reach neither the
+// rendered request nor the template hash.
+func TestRefereeEarlierInputsLeaveSelectorRequestUnchanged(t *testing.T) {
+	render := func(bound *int) (selector.Messages, string) {
+		t.Helper()
+		roster, err := config.Load(filepath.Join("..", "config", "testdata", "selector.toml"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range files {
-			if strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			src, err := os.ReadFile(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(strings.ToLower(string(src)), "selector") {
-				t.Errorf("%s names a selector: prove that the earlier inputs leave its request and template hash unchanged", name)
-			}
+		if bound != nil {
+			roster.Tools = &config.ToolsConfig{Referee: &config.RefereeConfig{EarlierInputsMaxBytes: bound}}
+		}
+		sel, ok := roster.SelectorConfig()
+		if !ok {
+			t.Fatal("no selector in the fixture roster")
+		}
+		var cands []selector.Candidate
+		for _, c := range sel.Candidates {
+			cands = append(cands, selector.Candidate{Name: c.Name, Mode: c.Mode, Description: c.Description})
+		}
+		msgs, err := selector.Render(selector.Params{Candidates: cands, Context: sel.Context, Input: []byte("an input"), Delimiter: "D"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return msgs, selector.TemplateHash()
+	}
+	baseMsgs, baseHash := render(nil)
+	for _, n := range []int{1, 65536} {
+		n := n
+		msgs, hash := render(&n)
+		if msgs != baseMsgs || hash != baseHash {
+			t.Errorf("earlier_inputs_max_bytes = %d changed the selector's request or template hash", n)
 		}
 	}
 }

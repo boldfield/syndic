@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/boldfield/syndic/internal/referee"
+	"github.com/boldfield/syndic/internal/selector"
 	"maps"
 	"os"
 	"slices"
@@ -241,6 +242,30 @@ func RefereeLabel(endpoint, model string) string {
 	return "referee:" + endpoint + ":" + model
 }
 
+// Selector describes the manifest state of the selector (v11 delta section
+// 2). It is an API identity like a referee: no participant, with a probe
+// record read as a participant on its endpoint would be.
+type Selector struct {
+	Endpoint string
+	Model    string
+	Pool     string
+	// TemplateHash is the hash of the fixed selector request template.
+	TemplateHash string
+	// Participant carries the probe record state: usability, detail, the
+	// expected identity and the bounds, as for a participant.
+	Participant
+}
+
+// SelectorLabel names the selector identity in probe records and events, as
+// "selector:<endpoint>:<model>".
+func SelectorLabel(endpoint, model string) string {
+	return "selector:" + endpoint + ":" + model
+}
+
+// selectorTemplateHash is the template hash the manifest records; a variable
+// so a test can show that the hash follows the template.
+var selectorTemplateHash = selector.TemplateHash
+
 // Built is the output of Build.
 type Built struct {
 	JSON             json.RawMessage
@@ -250,6 +275,9 @@ type Built struct {
 	// Referees is each endpoint profile's referee, by the profile's name, for
 	// every profile that names a referee model.
 	Referees map[string]Referee
+	// Selector is the selector identity; nil when the roster has no
+	// [selector].
+	Selector *Selector
 }
 
 // Build constructs an engine run manifest from the roster and probe records.
@@ -285,7 +313,17 @@ func Build(in Input) (Built, error) {
 		}
 	}
 
-	manifestJSON, rosterHash, rosterFileSHA256, err := buildManifestJSON(in, participants, probeManifests, refereeRecords, referees)
+	var sel *Selector
+	var selectorRecord *evidence.ProbeManifest
+	if settings, ok := in.Roster.SelectorConfig(); ok {
+		built, probeManifest, err := buildSelector(in, settings)
+		if err != nil {
+			return Built{}, err
+		}
+		sel, selectorRecord = &built, probeManifest
+	}
+
+	manifestJSON, rosterHash, rosterFileSHA256, err := buildManifestJSON(in, participants, probeManifests, refereeRecords, referees, sel, selectorRecord)
 	if err != nil {
 		return Built{}, err
 	}
@@ -296,7 +334,27 @@ func Build(in Input) (Built, error) {
 		RosterFileSHA256: rosterFileSHA256,
 		Participants:     participants,
 		Referees:         referees,
+		Selector:         sel,
 	}, nil
+}
+
+// buildSelector reads the probe record of the selector identity as
+// buildParticipant reads a participant's. The roster's context_tokens and
+// bytes_per_token stand where the probe record lacks the figure.
+func buildSelector(in Input, sel config.SelectorSettings) (Selector, *evidence.ProbeManifest, error) {
+	identity := config.Participant{ID: SelectorLabel(sel.Endpoint, sel.Model), Endpoint: sel.Endpoint, Model: sel.Model, Route: "api", ContextTokens: sel.ContextTokens, BytesPerToken: sel.BytesPerToken}
+	out := Selector{Endpoint: sel.Endpoint, Model: sel.Model, Pool: sel.Pool, TemplateHash: selectorTemplateHash()}
+	if findEndpoint(in.Roster, sel.Endpoint) == nil {
+		// Roster validation refuses this.
+		out.Participant = Participant{ID: identity.ID, Detail: "endpoint_not_found"}
+		return out, nil, nil
+	}
+	p, probeManifest, err := buildParticipant(in, identity)
+	if err != nil {
+		return Selector{}, nil, err
+	}
+	out.Participant = p
+	return out, probeManifest, nil
 }
 
 // buildReferee reads the probe record of the referee the endpoint profile
@@ -479,7 +537,7 @@ func marshalWithEffort(pm *evidence.ProbeManifest, effort string) ([]byte, error
 }
 
 // buildManifestJSON builds the canonical manifest JSON with sorted keys.
-func buildManifestJSON(in Input, participants map[string]Participant, probeManifests map[string]*evidence.ProbeManifest, refereeRecords map[string]*evidence.ProbeManifest, referees map[string]Referee) (json.RawMessage, string, string, error) {
+func buildManifestJSON(in Input, participants map[string]Participant, probeManifests map[string]*evidence.ProbeManifest, refereeRecords map[string]*evidence.ProbeManifest, referees map[string]Referee, sel *Selector, selectorRecord *evidence.ProbeManifest) (json.RawMessage, string, string, error) {
 	rosterFileSHA256 := hashBytes(in.RosterFile)
 
 	rosterMap, err := rosterToMap(in.Roster)
@@ -534,6 +592,20 @@ func buildManifestJSON(in Input, participants map[string]Participant, probeManif
 	}
 	if len(refereeProbeRecords) > 0 {
 		manifest["referee_probe_records"] = refereeProbeRecords
+	}
+	// The selector's selected probe record and expected identity, as the
+	// referee's are recorded; its configuration and template hash are in the
+	// roster entry.
+	if sel != nil && selectorRecord != nil && sel.Usable {
+		probeData, err := marshalWithEffort(selectorRecord, sel.ReasoningEffort)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("marshal selector probe manifest: %w", err)
+		}
+		manifest["selector_probe_record"] = json.RawMessage(probeData)
+		manifest["selector_expected"] = map[string]interface{}{
+			"identity":       sel.Expected.Identity,
+			"reported_model": sel.Expected.ReportedModel,
+		}
 	}
 	// The effective bound on the earlier inputs a referee is shown, recorded
 	// once for all referees (v5 addendum 2, section 5); a roster with no
@@ -787,6 +859,7 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		if sel.BytesPerToken != nil {
 			selMap["bytes_per_token"] = *sel.BytesPerToken
 		}
+		selMap["template_hash"] = selectorTemplateHash()
 		roMap["selector"] = selMap
 	}
 
