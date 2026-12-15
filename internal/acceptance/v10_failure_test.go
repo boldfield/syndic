@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -540,7 +541,8 @@ func (r *v10Rig) settled(turnID string) {
 		select {
 		case <-ctx.Done():
 			r.t.Fatalf("an attempt of turn %s is still pending", turnID)
-		case <-time.After(2 * time.Millisecond):
+		default:
+			runtime.Gosched()
 		}
 	}
 }
@@ -565,7 +567,8 @@ func (r *v10Rig) wantDelivery(turnID string, statuses ...string) {
 		select {
 		case <-ctx.Done():
 			r.t.Fatalf("the terminal delivery to rev2 was not recorded")
-		case <-time.After(2 * time.Millisecond):
+		default:
+			runtime.Gosched()
 		}
 	}
 }
