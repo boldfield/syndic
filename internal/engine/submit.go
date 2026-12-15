@@ -740,9 +740,15 @@ func presetPartsOf(p config.Preset) presetParts {
 		parts.author, parts.required = parts.integrator, p.EffectiveRequiredReviewers()
 		parts.thinkers = append(slices.Clone(parts.proposers), parts.author)
 	}
-	parts.minReviewers = len(parts.required)
-	if p.MinReviewers != nil {
-		parts.minReviewers = *p.MinReviewers
-	}
+	parts.minReviewers = minReviewersOf(p.MinReviewers, len(parts.required))
 	return parts
+}
+
+// minReviewersOf is min_reviewers, or, absent, every required reviewer. The
+// open turn and DescribePreset both read it here.
+func minReviewersOf(explicit *int, required int) int {
+	if explicit != nil {
+		return *explicit
+	}
+	return required
 }
