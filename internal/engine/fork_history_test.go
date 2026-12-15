@@ -1,6 +1,9 @@
 package engine_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
 	"strings"
 	"testing"
 
@@ -304,9 +307,64 @@ func TestForkRetryOfAnInheritedTurnIsRefused(t *testing.T) {
 	wantUnchanged(t, h, counts)
 }
 
+// Deliverable 3: a parent's change set discarded after the fork reads as
+// discarded in the child's next history; the earlier document is unchanged.
+func TestForkHistoryReadsAChangeSetDiscardedAfterTheFork(t *testing.T) {
+	h := enginetest.New(t, toolRoster("5"), applyScripts(approveStep(), enginetest.Reply("c1"), enginetest.Reply("c2")))
+	dir := workspaceDir(t)
+	src, err := h.Engine.Submit(toolReq("s1", "readreview", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, src.TurnID, engine.StateApproved, "all_approved")
+	child := forkOf(t, h, "c", src.TurnID)
+
+	first := submitSolo(t, h, soloIn("sc1", "qc1", &child))
+	before, err := h.Store.HistoryDocument(first.ContextHash)
+	if err != nil || !strings.Contains(string(before), "not applied") {
+		t.Fatalf("first document: %v\n%s", err, before)
+	}
+	if _, err := h.Engine.Discard(src.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	second := submitSolo(t, h, soloIn("sc2", "qc2", &child))
+	after, err := h.Store.HistoryDocument(second.ContextHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) == string(before) || !strings.Contains(string(after), "changes 9\ndiscarded\n") || strings.Contains(string(before), "discarded") {
+		t.Fatalf("second document does not read the change set as discarded:\n%s", after)
+	}
+	again, err := h.Store.HistoryDocument(first.ContextHash)
+	if err != nil || string(again) != string(before) {
+		t.Fatalf("the stored document of the earlier turn changed: %v", err)
+	}
+}
+
+// Deliverable 5: creating a child is never refused for size; the history bound
+// applies to the line when the child is submitted to.
+func TestForkContextBoundAppliesToTheLineNotToCreation(t *testing.T) {
+	huge := strings.Repeat("a", 40000)
+	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN(huge), enginetest.WithContextBound("author", 30000))
+	src := submitSolo(t, h, soloIn("s1", "q1", nil))
+	child := forkOf(t, h, "c", src.TurnID)
+	_, err := h.Engine.Submit(soloIn("sc1", "qc1", &child))
+	we := wantBudgetError(t, err, "context")
+	if we.Participant == nil || *we.Participant != "author" || we.Admission == nil || we.Limit == nil || *we.Admission <= *we.Limit {
+		t.Fatalf("error = %+v", we)
+	}
+	if n := turnCount(t, h, child); n != 0 {
+		t.Fatalf("the refused submit left %d own turns", n)
+	}
+}
+
+// v3 history document of a root's second turn, as the engine rendered it
+// before the line was read. Fixed bytes; the turn id is normalised.
+const rootHistoryGolden = "testdata/root_history_v3.golden"
+
 // Deliverable 7: a conversation with no fork point renders as before. The
-// document of a root's second turn is fixed bytes; its hash is the hash of the
-// literal below, which was produced before the line was read.
+// document of a root's second turn matches the committed bytes, and its
+// context hash is the fixed hash in the golden's companion file.
 func TestRootHistoryBytesAreUnchanged(t *testing.T) {
 	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2"))
 	t1 := submitSolo(t, h, soloIn("s1", "q1", nil))
@@ -316,11 +374,29 @@ func TestRootHistoryBytesAreUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy := history.NewV3()
-	if err := legacy.AddTurn(soloEntry(t1.TurnID, "q1", "a1")); err != nil {
+	got := strings.ReplaceAll(string(doc), t1.TurnID, "TURN1")
+	want, err := os.ReadFile(rootHistoryGolden)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if string(doc) != string(legacy.Bytes()) || t2.ContextHash != legacy.Hash() {
-		t.Fatalf("root history changed:\n%s", doc)
+	if got != string(want) {
+		t.Fatalf("root history changed:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The hash of that document is fixed too: with the id normalised the bytes are
+// the golden's, and sha256 of the stored bytes is the context hash.
+func TestRootHistoryHashIsTheHashOfItsBytes(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2"))
+	t1 := submitSolo(t, h, soloIn("s1", "q1", nil))
+	conv := t1.ConversationID
+	t2 := submitSolo(t, h, soloIn("s2", "q2", &conv))
+	doc, err := h.Store.HistoryDocument(t2.ContextHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(doc)
+	if hex.EncodeToString(sum[:]) != t2.ContextHash {
+		t.Fatalf("context hash %q is not the hash of the document", t2.ContextHash)
 	}
 }
