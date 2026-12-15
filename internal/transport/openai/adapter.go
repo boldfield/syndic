@@ -33,6 +33,9 @@ type Adapter struct {
 	client      *http.Client
 	profileHost string
 	maxBodySize int64
+	// headerFn, when set, builds the headers of every request in place of the
+	// bearer-token ones (the Messages dialect).
+	headerFn func() (http.Header, []string, error)
 
 	mu           sync.Mutex
 	lastUsage    *transport.Usage
@@ -648,6 +651,33 @@ func validateMessages(messages []transport.Message) error {
 	return nil
 }
 
+// requestHeaders builds the headers of a request, and returns every secret
+// value it resolved. A dialect that authenticates otherwise sets headerFn.
+func (a *Adapter) requestHeaders() (http.Header, []string, error) {
+	if a.headerFn != nil {
+		return a.headerFn()
+	}
+	headers := make(http.Header)
+	var secrets []string
+	if a.profile.Auth != nil {
+		authVal, err := a.resolver.Resolve(*a.profile.Auth)
+		if err != nil {
+			return nil, secrets, err
+		}
+		secrets = append(secrets, authVal)
+		headers.Set("Authorization", "Bearer "+authVal)
+	}
+	for headerName, secretRef := range a.profile.ExtraHeaders {
+		headerVal, err := a.resolver.Resolve(secretRef)
+		if err != nil {
+			return nil, secrets, err
+		}
+		secrets = append(secrets, headerVal)
+		headers.Set(headerName, headerVal)
+	}
+	return headers, secrets, nil
+}
+
 // exchangeReply is what the shared exchange returns. When bodyReady is
 // false the exchange ended without a 2xx body read whole, and the caller
 // returns a.finish(result, in, header, err) as it stands. When bodyReady is
@@ -678,24 +708,10 @@ func (a *Adapter) exchange(ctx context.Context, req transport.CompleteRequest, p
 		return reply
 	}
 
-	headers := make(http.Header)
-
-	if a.profile.Auth != nil {
-		authVal, err := a.resolver.Resolve(*a.profile.Auth)
-		if err != nil {
-			return stop(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
-		}
-		reply.secrets = append(reply.secrets, authVal)
-		headers.Set("Authorization", "Bearer "+authVal)
-	}
-
-	for headerName, secretRef := range a.profile.ExtraHeaders {
-		headerVal, err := a.resolver.Resolve(secretRef)
-		if err != nil {
-			return stop(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
-		}
-		reply.secrets = append(reply.secrets, headerVal)
-		headers.Set(headerName, headerVal)
+	headers, secrets, err := a.requestHeaders()
+	reply.secrets = append(reply.secrets, secrets...)
+	if err != nil {
+		return stop(transport.ClassifyInput{}, nil, fmt.Errorf("%w: %w", transport.ErrNotSent, err))
 	}
 
 	baseURL, err := url.Parse(a.profile.BaseURL)
