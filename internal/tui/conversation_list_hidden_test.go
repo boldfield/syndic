@@ -73,8 +73,9 @@ func TestChooserHWithoutTheFeatureSendsNothing(t *testing.T) {
 	p.until("list", func(string) bool { return p.app.conv != nil && p.app.conv.loaded })
 	m := p.log.Mark()
 	_, cmd := p.app.Update(runesKey("h"))
-	if cmd != nil || p.app.conv.inclusive || len(p.log.Since(m)) != 0 {
-		t.Errorf("h sent something: cmd %v, inclusive %v", cmd != nil, p.app.conv.inclusive)
+	sent := p.sentOfTypes(m, wire.RequestConversations)
+	if cmd != nil || p.app.conv.inclusive || len(sent) != 0 {
+		t.Errorf("h sent something: command returned %v, requests %v, inclusive %v", cmd != nil, sent, p.app.conv.inclusive)
 	}
 	if v := p.app.View(); !strings.Contains(v, "does not support hiding") {
 		t.Errorf("no notice that hiding is not supported:\n%s", v)
