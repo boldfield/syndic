@@ -295,9 +295,9 @@ func (r *Roster) Validate() error {
 		if p.ReasoningEffort != "" {
 			if !slices.Contains(ReasoningEfforts, p.ReasoningEffort) {
 				errs = append(errs, fmt.Errorf("participant %q has unknown reasoning_effort: %q", p.ID, p.ReasoningEffort))
-			} else if ep, ok := endpointMap[p.Endpoint]; ok && ep.Dialect == DialectChatCompletionsV1 {
+			} else if ep, ok := endpointMap[p.Endpoint]; ok && (ep.Dialect == DialectChatCompletionsV1 || ep.Dialect == DialectAnthropicMessagesV1) {
 				errs = append(errs, fmt.Errorf("participant %q sets reasoning_effort, valid only on an endpoint of dialect %s (endpoint %q is %s)",
-					p.ID, DialectResponsesV1, ep.Name, DialectChatCompletionsV1))
+					p.ID, DialectResponsesV1, ep.Name, ep.Dialect))
 			}
 		}
 
@@ -367,21 +367,31 @@ func (r *Roster) Validate() error {
 		// Validate dialect (required, not empty)
 		if ep.Dialect == "" {
 			errs = append(errs, fmt.Errorf("endpoint %q has empty dialect", ep.Name))
-		} else if ep.Dialect != DialectChatCompletionsV1 && ep.Dialect != DialectResponsesV1 {
+		} else if ep.Dialect != DialectChatCompletionsV1 && ep.Dialect != DialectResponsesV1 && ep.Dialect != DialectAnthropicMessagesV1 {
 			errs = append(errs, fmt.Errorf("endpoint %q has unknown dialect: %q",
 				ep.Name, ep.Dialect))
 		}
 
-		if ep.Dialect == DialectResponsesV1 && ep.MaxTokensField != "" {
+		if (ep.Dialect == DialectResponsesV1 || ep.Dialect == DialectAnthropicMessagesV1) && ep.MaxTokensField != "" {
 			errs = append(errs, fmt.Errorf("endpoint %q sets max_tokens_field %q, which has no meaning under dialect %s",
-				ep.Name, ep.MaxTokensField, DialectResponsesV1))
+				ep.Name, ep.MaxTokensField, ep.Dialect))
+		}
+
+		if ep.PromptCache != "" {
+			if ep.Dialect != DialectAnthropicMessagesV1 {
+				errs = append(errs, fmt.Errorf("endpoint %q sets prompt_cache, valid only under dialect %s",
+					ep.Name, DialectAnthropicMessagesV1))
+			} else if !slices.Contains(PromptCacheValues, ep.PromptCache) {
+				errs = append(errs, fmt.Errorf("endpoint %q has unknown prompt_cache: %q (want off, 5m or 1h)",
+					ep.Name, ep.PromptCache))
+			}
 		}
 
 		if ep.RefereeReasoningEffort != "" {
 			if !slices.Contains(ReasoningEfforts, ep.RefereeReasoningEffort) {
 				errs = append(errs, fmt.Errorf("endpoint %q has unknown referee_reasoning_effort: %q",
 					ep.Name, ep.RefereeReasoningEffort))
-			} else if ep.Dialect == DialectChatCompletionsV1 {
+			} else if ep.Dialect == DialectChatCompletionsV1 || ep.Dialect == DialectAnthropicMessagesV1 {
 				errs = append(errs, fmt.Errorf("endpoint %q sets referee_reasoning_effort, valid only under dialect %s",
 					ep.Name, DialectResponsesV1))
 			}
@@ -406,6 +416,10 @@ func (r *Roster) Validate() error {
 			if secretRef.Source != "env" && secretRef.Source != "file" {
 				errs = append(errs, fmt.Errorf("endpoint %q extra_headers[%q] has unknown source: %q",
 					ep.Name, headerName, secretRef.Source))
+			}
+			if ep.Dialect == DialectAnthropicMessagesV1 && slices.Contains(ReservedMessagesHeaders, strings.ToLower(headerName)) {
+				errs = append(errs, fmt.Errorf("endpoint %q extra_headers names %q, which belongs to dialect %s",
+					ep.Name, headerName, DialectAnthropicMessagesV1))
 			}
 		}
 	}
