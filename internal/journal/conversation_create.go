@@ -13,6 +13,17 @@ import (
 // creation there, as a crash would.
 var createConversationHook func(stage string) error
 
+// SetCreateConversationTestHook installs h, called between the conversation
+// row and its name row with "row"; an error it returns aborts the creation
+// there, as a crash would. It returns a function that restores the previous
+// hook. It is a seam for tests of the engine and the socket; nothing else
+// sets it.
+func SetCreateConversationTestHook(h func(stage string) error) (restore func()) {
+	prev := createConversationHook
+	createConversationHook = h
+	return func() { createConversationHook = prev }
+}
+
 // CreatedConversation is a conversation found by its creation_id.
 type CreatedConversation struct {
 	ID           string

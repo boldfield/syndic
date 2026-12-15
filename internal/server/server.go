@@ -55,6 +55,7 @@ type Engine interface {
 	Stopping() <-chan struct{}
 	RefuseIfStopping() error
 	CloseSubmission(submissionID string) (journal.CloseResult, error)
+	CreateConversation(engine.ConversationCreation) (wire.ConversationCreateReply, error)
 }
 
 // Options configures a Server.
@@ -931,6 +932,8 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.respond(frame.ID, "conversation", reply, err)
 	case wire.RequestSubmission:
 		c.handleSubmission(frame)
+	case wire.RequestConversationCreate:
+		c.handleConversationCreate(frame)
 	case wire.RequestConversationName:
 		if !c.server.has(wire.FeatureConversationNames) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
