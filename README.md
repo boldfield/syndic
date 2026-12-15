@@ -264,9 +264,12 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 | `/raw on\|off` | Show answers as plain text instead of rendered Markdown. |
 | `/notify on\|off` | Ring the terminal bell when a turn ends. Off by default. |
 | `/mouse on\|off` | Enable the mouse for tabs and the drawer. Off by default. |
-| `/resume` | Reconnect to the daemon. |
+| `/resume [<participant> [clear-cooldown]\|participant <id> [clear-cooldown]\|endpoint <name>\|scope <name> clear-cooldown]` | Without an argument, reconnect to the daemon. With one, move a suspended participant's rows, or an endpoint's row, to trial. `clear-cooldown` also deletes the cooldowns that stop the participant, or every cooldown of the named scope, after a confirmation; with an endpoint it is not accepted, and nothing is sent (OQ-20). How the target is read is below the table. |
+| `/suspend <participant>\|participant <id>\|endpoint <name> <reason>` | Suspend a participant's member row, or an endpoint's row, after a confirmation. Nothing is sent to it until `/resume`. Everything after the target is the reason. How the target is read is below the table. |
 | `/quit` | Detach. A running turn keeps running. |
 | `/help` | List commands, flags and keys. |
+
+The target of `/resume` and `/suspend` is read by position, and the roster is not consulted (OQ-21). When the first word after the command is `participant`, `endpoint` or `scope`, the next word is the name of one, whatever it is; otherwise the first word is a participant's id. After the target, `/resume` takes one more word at most, `clear-cooldown`: it is accepted after a participant, required after a scope and refused after an endpoint (OQ-20). `/suspend` takes a participant or an endpoint, never a scope, and everything after the target is the reason. No name is reserved, so a participant whose id is `participant`, `endpoint` or `scope` is `/resume participant <id>` and `/suspend participant <id> <reason>`; the bare form cannot name it, and the participants tab prints the `participant` form for it. The participants tab prints a command line for a row only when that exact line, read as a typed line is read, is the row's own request, the same command, kind of target, name and `clear-cooldown` modifier (OQ-24); for any other row, such as one whose name holds whitespace, is escaped by the display or is empty, it prints no command line. Each confirmation, and the answer shown after the reply, names the kind of target with its name: `participant <id>`, `endpoint <name>` or `scope <name>`.
 
 ### Conversations
 

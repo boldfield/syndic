@@ -17,33 +17,34 @@ import (
 type commandHandler func(a *App, args []string) tea.Cmd
 
 var commands = map[string]commandHandler{
-	"quit":          cmdQuit,
-	"resume":        cmdResume,
-	"mode":          cmdMode,
-	"quick":         cmdQuick,
-	"participants":  cmdParticipants,
-	"cancel":        cmdCancel,
-	"why":           cmdWhy,
-	"override":      cmdOverride,
-	"release":       cmdRelease,
-	"drafts":        cmdDrafts,
-	"raw":           cmdRaw,
-	"notify":        cmdNotify,
-	"mouse":         cmdMouse,
-	"help":          cmdHelp,
-	"new":           cmdNew,
-	"conversations": cmdConversations,
-	"workspaces":    cmdWorkspaces,
-	"switch":        cmdSwitch,
-	"trim":          cmdTrim,
-	"retry":         cmdRetry,
-	"rounds":        cmdRounds,
-	"budget":        cmdBudget,
-	"apply":         cmdApply,
-	"discard":       cmdDiscard,
-	"name":          cmdNameUnrecognised,
-	"hide":          cmdHide,
-	"unhide":        cmdUnhide,
+	"quit":            cmdQuit,
+	resumeCommandName: cmdResume,
+	"suspend":         cmdSuspend,
+	"mode":            cmdMode,
+	"quick":           cmdQuick,
+	"participants":    cmdParticipants,
+	"cancel":          cmdCancel,
+	"why":             cmdWhy,
+	"override":        cmdOverride,
+	"release":         cmdRelease,
+	"drafts":          cmdDrafts,
+	"raw":             cmdRaw,
+	"notify":          cmdNotify,
+	"mouse":           cmdMouse,
+	"help":            cmdHelp,
+	"new":             cmdNew,
+	"conversations":   cmdConversations,
+	"workspaces":      cmdWorkspaces,
+	"switch":          cmdSwitch,
+	"trim":            cmdTrim,
+	"retry":           cmdRetry,
+	"rounds":          cmdRounds,
+	"budget":          cmdBudget,
+	"apply":           cmdApply,
+	"discard":         cmdDiscard,
+	"name":            cmdNameUnrecognised,
+	"hide":            cmdHide,
+	"unhide":          cmdUnhide,
 }
 
 // commandHelp is one line per command, in the order /help lists them.
@@ -72,7 +73,8 @@ var commandHelp = []string{
 	"/raw on|off               show answers unrendered (on) or as Markdown (off)",
 	"/notify on|off            ring the terminal on a live terminal event",
 	"/mouse on|off             enable or disable mouse input for tabs and drawer",
-	"/resume                   reconnect to the engine",
+	"/resume [<what>]          reconnect; or resume a participant, endpoint or scope",
+	"/suspend <what> <reason>  suspend <participant>|endpoint <n>; asks first",
 	"/quit                     leave; an open turn keeps running",
 	"/help                     this list",
 }
@@ -147,27 +149,281 @@ func dispatch(a *App, line string) tea.Cmd {
 	if arg, ok := nameArgument(line); ok {
 		return cmdName(a, arg)
 	}
-	fields := strings.Fields(line)
-	if len(fields) > 0 && fields[0] == "/switch" {
+	name, args := commandWords(line)
+	if name == "/switch" {
 		return cmdSwitchLine(a, strings.TrimPrefix(line, "/switch"))
-	}
-	name := "/"
-	if len(fields) > 0 {
-		name = fields[0]
-		fields = fields[1:]
 	}
 	h, ok := commands[strings.TrimPrefix(name, "/")]
 	if !ok {
 		a.refusal = "unknown command: " + name + " (try /help)"
 		return nil
 	}
-	return h(a, fields)
+	return h(a, args)
+}
+
+// commandWords splits a command line into the command's name, "/" when the
+// line has no word, and the words after it. dispatch reads every typed line
+// this way, and the participants tab reads each command line it would print
+// the same way before printing it (OQ-24).
+func commandWords(line string) (name string, args []string) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return "/", nil
+	}
+	return fields[0], fields[1:]
+}
+
+// resumeReading reads a whole line as a typed one is read: isCommand, then
+// dispatch (the /name form first, then the words and the command's name),
+// then cmdResume and parseResume. ok is true only when the line is a /resume
+// that would send a request, and req is that request. It is false for a line
+// that is not a command, for any other command, for the bare /resume, which
+// reconnects, and for a line that is refused. The participants tab reads
+// each command line it would print this way and prints it only when the
+// reading is the row's own request (OQ-24).
+func resumeReading(line string) (req wire.ResumeRequest, ok bool) {
+	if !isCommand(line) {
+		return req, false
+	}
+	if _, isName := nameArgument(line); isName {
+		return req, false
+	}
+	name, args := commandWords(line)
+	if strings.TrimPrefix(name, "/") != resumeCommandName || len(args) == 0 {
+		return req, false
+	}
+	req, _, refusal := parseResume(args)
+	return req, refusal == ""
 }
 
 func cmdQuit(a *App, _ []string) tea.Cmd { return a.quit() }
 
-// cmdResume forces the same reconnect a lost connection gets.
-func cmdResume(a *App, _ []string) tea.Cmd { return a.reconnect() }
+// resumeCommandName is /resume's name in the command table.
+const resumeCommandName = "resume"
+
+// clearCooldownWord is the last word of a /resume that also clears cooldowns.
+const clearCooldownWord = "clear-cooldown"
+
+const resumeUsage = "usage: /resume | /resume <participant> [clear-cooldown] | /resume participant <id> [clear-cooldown] | /resume endpoint <name> | /resume scope <name> clear-cooldown"
+
+// endpointClearCooldown answers /resume endpoint <name> clear-cooldown. The
+// engine clears cooldowns for a participant, a member or a scope and refuses
+// the request for an endpoint (v10 delta, section 3; OQ-20), so nothing is
+// sent and the forms that clear are named.
+const endpointClearCooldown = "clear-cooldown is accepted with a participant or a scope: /resume <participant> clear-cooldown | /resume scope <name> clear-cooldown"
+
+// The words of /resume and /suspend (OQ-21). The roster reserves no name, so
+// "participant", "endpoint", "scope" and "clear-cooldown" are each a valid id
+// of a participant, name of an endpoint or name of a scope. The grammar is
+// therefore positional and never consults the roster: the first word after
+// the command is read as a target word or as a participant's id by what it
+// is, not by what the roster has. A participant whose id is one of the
+// target words is named as "participant <id>"; the bare form cannot name it.
+const (
+	wordParticipant = "participant"
+	wordEndpoint    = "endpoint"
+	wordScope       = "scope"
+)
+
+// isTargetWord reports whether the word begins a named form, "participant
+// <id>", "endpoint <name>" or "scope <name>" (OQ-21).
+func isTargetWord(w string) bool {
+	return w == wordParticipant || w == wordEndpoint || w == wordScope
+}
+
+// target reads the words of a /resume or /suspend up to and including its
+// target (OQ-21). When the first word is a target word, the next word is the
+// name, whatever it is, and kind is that word; otherwise the first word is a
+// participant's id and kind is "participant". rest is every word after the
+// target. ok is false when there is no first word, or a target word has no
+// name after it.
+func target(args []string) (kind, name string, rest []string, ok bool) {
+	if len(args) == 0 {
+		return "", "", nil, false
+	}
+	if isTargetWord(args[0]) {
+		if len(args) < 2 {
+			return args[0], "", nil, false
+		}
+		return args[0], args[1], args[2:], true
+	}
+	return wordParticipant, args[0], args[1:], true
+}
+
+// cmdResume with no argument forces the same reconnect a lost connection
+// gets. With arguments it is the operator's resume (v10 delta, section 4):
+// a participant's suspended rows, or an endpoint's row, move to trial; with
+// clear-cooldown the cooldowns that stop the participant, or every cooldown
+// of a named scope, are deleted too, after a confirmation. The reply's rows
+// are shown.
+func cmdResume(a *App, args []string) tea.Cmd {
+	if len(args) == 0 {
+		return a.reconnect()
+	}
+	req, what, refusal := parseResume(args)
+	if refusal != "" {
+		a.refusal = refusal
+		return nil
+	}
+	return resumeCmd(a, req, what)
+}
+
+// parseResume reads a /resume's words as the request and the target it
+// names, "participant <id>", "endpoint <name>" or "scope <name>", or as the
+// refusal to show. The grammar is positional (OQ-21): the target is read by
+// target, and one further word may follow it, only clear-cooldown, which is
+// accepted after a participant, required after a scope and refused after an
+// endpoint (OQ-20). Every /resume line the participants tab prints is one of
+// these forms, and the tab names a participant whose id is a target word as
+// "participant <id>", so each line is read as the row it was printed for.
+func parseResume(args []string) (req wire.ResumeRequest, what, refusal string) {
+	kind, name, rest, ok := target(args)
+	if !ok || len(rest) > 1 || len(rest) == 1 && rest[0] != clearCooldownWord {
+		return req, "", resumeUsage
+	}
+	clear := len(rest) == 1
+	what = kind + " " + name
+	switch kind {
+	case wordParticipant:
+		req.Participant, req.ClearCooldown = &name, clear
+	case wordEndpoint:
+		if clear {
+			return req, "", endpointClearCooldown
+		}
+		req.Endpoint = &name
+	case wordScope:
+		if !clear {
+			return req, "", resumeUsage
+		}
+		req.Scope, req.ClearCooldown = &name, true
+	}
+	return req, what, ""
+}
+
+// resumeCmd sends the resume, after a confirmation when it clears cooldowns,
+// and shows the reply's rows. what names the kind of target with its name,
+// so the confirmation and the answer say which participant, endpoint or
+// scope they are about (OQ-21).
+func resumeCmd(a *App, req wire.ResumeRequest, what string) tea.Cmd {
+	if a.cl == nil {
+		a.refusal = "engine: not connected"
+		return nil
+	}
+	gen, cl := a.gen, a.cl
+	send := func(*App) tea.Cmd {
+		return func() tea.Msg {
+			reply, err := cl.Resume(context.Background(), req)
+			if err != nil {
+				return commandMsg{gen: gen, err: err}
+			}
+			return commandMsg{gen: gen, text: resumeText(what, req, reply)}
+		}
+	}
+	if !req.ClearCooldown {
+		return send(a)
+	}
+	ask := "resume " + what + " and clear the cooldowns that stop it?"
+	if req.Scope != nil {
+		ask = "clear every cooldown of " + what + "?"
+	}
+	a.ask(&question{
+		lines: []string{
+			safeLine(ask),
+			"A cooldown is the provider's stated wait. Clearing it says the limit is gone;",
+			"the next send may be refused again, and the cooldown recorded again.",
+			"",
+			"Clear the cooldown? (y/n)",
+		},
+		yes: send,
+		no: func(a *App) tea.Cmd {
+			a.refusal = "resume cancelled; nothing sent"
+			return nil
+		},
+	})
+	return nil
+}
+
+// rowsText lists the rows a resume or suspend changed as
+// "<endpoint>/<model>: <state>", or says none changed.
+func rowsText(rows []wire.HealthRowRef) string {
+	if len(rows) == 0 {
+		return "no rows changed"
+	}
+	parts := make([]string, len(rows))
+	for i, r := range rows {
+		parts[i] = r.Endpoint + "/" + r.Model + ": " + r.State
+	}
+	return strings.Join(parts, ", ")
+}
+
+// resumeText is the line a resume reply shows: the target, the rows moved
+// and, when asked for, the cooldowns cleared.
+func resumeText(what string, req wire.ResumeRequest, reply wire.ResumeReply) string {
+	text := "resumed " + what + ": " + rowsText(reply.Rows)
+	if req.Scope != nil {
+		text = what // a scope has no rows to move
+	}
+	if req.ClearCooldown {
+		noun := "cooldowns"
+		if reply.CooldownsCleared == 1 {
+			noun = "cooldown"
+		}
+		text += fmt.Sprintf("; %d %s cleared", reply.CooldownsCleared, noun)
+	}
+	return safeLine(text)
+}
+
+const suspendUsage = "usage: /suspend <participant> <reason> | /suspend participant <id> <reason> | /suspend endpoint <name> <reason>"
+
+// cmdSuspend suspends a participant's member row, or an endpoint's row, with
+// the reason, after a confirmation (v10 delta, sections 4 and 10). Until the
+// confirmation is answered yes nothing is sent. The reply's rows are shown.
+// The target is read as /resume reads it (target; OQ-21), as a participant
+// or an endpoint; a scope cannot be suspended. Everything after the target
+// is the reason, which may not be empty.
+func cmdSuspend(a *App, args []string) tea.Cmd {
+	kind, name, rest, ok := target(args)
+	if !ok || kind == wordScope || len(rest) == 0 {
+		a.refusal = suspendUsage
+		return nil
+	}
+	req := wire.SuspendRequest{Reason: strings.Join(rest, " ")}
+	if kind == wordEndpoint {
+		req.Endpoint = &name
+	} else {
+		req.Participant = &name
+	}
+	what := kind + " " + name
+	if a.cl == nil {
+		a.refusal = "engine: not connected"
+		return nil
+	}
+	gen, cl := a.gen, a.cl
+	a.ask(&question{
+		lines: []string{
+			safeLine("suspend " + what + "?"),
+			"No attempt is dispatched to it, an attempt waiting on it ends, and it is",
+			"not checked, until /resume. A request already in flight is not cancelled.",
+			safeLine("reason: " + req.Reason),
+			"",
+			safeLine("Suspend " + what + "? (y/n)"),
+		},
+		yes: func(*App) tea.Cmd {
+			return func() tea.Msg {
+				reply, err := cl.Suspend(context.Background(), req)
+				if err != nil {
+					return commandMsg{gen: gen, err: err}
+				}
+				return commandMsg{gen: gen, text: safeLine("suspended " + what + ": " + rowsText(reply.Rows))}
+			}
+		},
+		no: func(a *App) tea.Cmd {
+			a.refusal = "suspend cancelled; nothing sent"
+			return nil
+		},
+	})
+	return nil
+}
 
 func cmdHelp(a *App, _ []string) tea.Cmd {
 	a.panel = append([]string{"commands:"}, commandHelp...)
