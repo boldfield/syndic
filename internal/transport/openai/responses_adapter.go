@@ -86,9 +86,9 @@ func (a *ResponsesAdapter) parseResponsesReply(reply exchangeReply) (transport.C
 	}
 
 	if parsed.Usage != nil {
-		result.Usage = &transport.Usage{Prompt: parsed.Usage.Prompt, Completion: parsed.Usage.Completion}
+		result.Usage = parsed.Usage.Copy()
 		a.mu.Lock()
-		a.lastUsage = &transport.Usage{Prompt: parsed.Usage.Prompt, Completion: parsed.Usage.Completion}
+		a.lastUsage = parsed.Usage.Copy()
 		a.mu.Unlock()
 	}
 
