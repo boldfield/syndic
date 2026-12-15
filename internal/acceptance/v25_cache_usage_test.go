@@ -17,7 +17,8 @@ import (
 func TestCacheUsage_JournalReplyAndBudget(t *testing.T) {
 	t.Parallel()
 	cacheRead := int64(77)
-	authorUsage := &transport.Usage{Prompt: 77, Completion: 8, CacheRead: &cacheRead}
+	cacheWrite := int64(13)
+	authorUsage := &transport.Usage{Prompt: 77, Completion: 8, CacheRead: &cacheRead, CacheWrite: &cacheWrite}
 	reviewUsage := &transport.Usage{Prompt: 1234, Completion: 56}
 	s := newSuite(t, budgetsOK(), map[string][]fake.Step{
 		"author":   budgetsScript(4, budgetsStep(budgetsReplyText, "", authorUsage)),
@@ -32,14 +33,14 @@ func TestCacheUsage_JournalReplyAndBudget(t *testing.T) {
 	wantTurn(t, turn, engine.StateApproved, "all_approved")
 
 	author := budgetsOne(t, turn, "author", "author")
-	if author.Usage == nil || author.Usage.CacheReadTokens == nil || *author.Usage.CacheReadTokens != 77 || author.Usage.CacheWriteTokens != nil {
-		t.Fatalf("author usage = %+v, want cache read 77 and no cache write", author.Usage)
+	if author.Usage == nil || author.Usage.CacheReadTokens == nil || *author.Usage.CacheReadTokens != 77 || author.Usage.CacheWriteTokens == nil || *author.Usage.CacheWriteTokens != 13 {
+		t.Fatalf("author usage = %+v, want cache read 77 and cache write 13", author.Usage)
 	}
 	gotAuthor, err := json.Marshal(author.Usage)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"prompt_tokens":77,"completion_tokens":8,"cache_read_tokens":77}`; string(gotAuthor) != want {
+	if want := `{"prompt_tokens":77,"completion_tokens":8,"cache_read_tokens":77,"cache_write_tokens":13}`; string(gotAuthor) != want {
 		t.Fatalf("author usage JSON = %s, want %s", gotAuthor, want)
 	}
 	reviewer := budgetsOne(t, turn, "reviewer", "review")
@@ -58,8 +59,8 @@ func TestCacheUsage_JournalReplyAndBudget(t *testing.T) {
 	for _, r := range rows {
 		switch r.ID {
 		case author.ID:
-			if r.UsageCacheRead == nil || *r.UsageCacheRead != 77 || r.UsageCacheWrite != nil {
-				t.Fatalf("author row holds cache read %v write %v, want 77 and null", r.UsageCacheRead, r.UsageCacheWrite)
+			if r.UsageCacheRead == nil || *r.UsageCacheRead != 77 || r.UsageCacheWrite == nil || *r.UsageCacheWrite != 13 {
+				t.Fatalf("author row holds cache read %v write %v, want 77 and 13", r.UsageCacheRead, r.UsageCacheWrite)
 			}
 		default:
 			if r.UsageCacheRead != nil || r.UsageCacheWrite != nil {
