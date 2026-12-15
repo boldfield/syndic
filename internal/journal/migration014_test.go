@@ -78,7 +78,7 @@ func TestMigration014UpgradeRetainsData(t *testing.T) {
 	c := db.Conn()
 
 	var version int
-	if err := c.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != 37 {
+	if err := c.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version); err != nil || version != 38 {
 		t.Fatalf("version = %d, %v; want 35", version, err)
 	}
 
