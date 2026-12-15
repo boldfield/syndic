@@ -118,12 +118,14 @@ type PreparedRequest struct {
 	spent bool
 }
 
-// Prepare makes the request of type typ ready to send. Nothing is written.
+// Prepare makes the request of type typ ready to send. Nothing is written. A
+// request of a feature the engine lacks is refused as the client's own calls
+// refuse it.
 func (c *Client) Prepare(typ string, body any) (*PreparedRequest, error) {
 	id := c.nextID()
-	frame, err := wire.NewRequest(id, typ, body)
+	frame, err := c.newRequest(id, typ, body)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, err
 	}
 	// Sized as the writer writes it: envelope, escapes, the id, the line end.
 	sized := frame

@@ -210,6 +210,8 @@ func (c *Client) Status(ctx context.Context) (wire.StatusReply, error) {
 	return reply, nil
 }
 
+// Submit submits req. A req that carries RequireManifestHash is refused
+// before anything is sent when the engine's hello lacks presets.
 func (c *Client) Submit(ctx context.Context, req wire.SubmitRequest) (wire.SubmitReply, error) {
 	var reply wire.SubmitReply
 	body, err := c.doRequest(ctx, wire.RequestSubmit, req)
@@ -725,9 +727,9 @@ func (c *Client) doRequest(ctx context.Context, typ string, body any) ([]byte, e
 	}
 
 	id := c.nextID()
-	req, err := wire.NewRequest(id, typ, body)
+	req, err := c.newRequest(id, typ, body)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, err
 	}
 	return c.send(ctx, id, req)
 }
