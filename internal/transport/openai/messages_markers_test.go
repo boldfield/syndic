@@ -2,7 +2,6 @@ package openai
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"testing"
 
@@ -20,13 +19,12 @@ func sentBody(t *testing.T, promptCache string, req transport.CompleteRequest) m
 	p.PromptCache = promptCache
 	a := NewMessagesAdapter(p, &mockResolver{secret: "sk-123"})
 	res, err := a.Complete(context.Background(), req)
-	// Response mapping is a later task: the adapter's result for a 200 is
-	// errMessagesResponseUnmapped, and it must be that and nothing else.
-	if !errors.Is(err, errMessagesResponseUnmapped) {
-		t.Fatalf("Complete error = %v, want errMessagesResponseUnmapped (result %+v)", err, res)
+	// The fake server answers `{}`, a body with no content array.
+	if err != nil {
+		t.Fatalf("Complete error = %v (result %+v)", err, res)
 	}
-	if res.HTTPStatus != 200 || res.Text != "" || len(res.ToolCalls) != 0 || res.Usage != nil {
-		t.Errorf("result = %+v, want HTTPStatus 200 and no mapped output", res)
+	if res.HTTPStatus != 200 || res.TransportStatus != transport.TransportStatusMalformedBody {
+		t.Errorf("result = %+v, want HTTPStatus 200 and a malformed body", res)
 	}
 	if len(*got) != 1 {
 		t.Fatalf("requests = %d", len(*got))
