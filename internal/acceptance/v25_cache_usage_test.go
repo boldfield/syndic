@@ -75,3 +75,47 @@ func TestCacheUsage_JournalReplyAndBudget(t *testing.T) {
 		t.Fatalf("charged = %d, want %d from the attempts", budgetsInt(turn.Budget.Charged), budgetsCharged(turn))
 	}
 }
+
+// v25 delta section 9, "Usage": a response that reports a cache-read figure
+// and no cache-write figure leaves the write column null, and the turn reply
+// carries cache_read_tokens with cache_write_tokens omitted.
+func TestCacheUsage_ReadOnlyFigure(t *testing.T) {
+	t.Parallel()
+	cacheRead := int64(1200)
+	authorUsage := &transport.Usage{Prompt: 1500, Completion: 9, CacheRead: &cacheRead}
+	reviewUsage := &transport.Usage{Prompt: 20, Completion: 5}
+	s := newSuite(t, budgetsOK(), map[string][]fake.Step{
+		"author":   budgetsScript(4, budgetsStep(budgetsReplyText, "", authorUsage)),
+		"reviewer": budgetsScript(4, budgetsStep(budgetsReplyText, "", reviewUsage)),
+	})
+	c := s.Dial(t)
+	reply := s.budgetsSubmit(t, c, "s1", budgetsInput, "", "")
+	turn := s.budgetsSettled(t, c, reply.TurnID)
+	wantTurn(t, turn, engine.StateApproved, "all_approved")
+
+	author := budgetsOne(t, turn, "author", "author")
+	got, err := json.Marshal(author.Usage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"prompt_tokens":1500,"completion_tokens":9,"cache_read_tokens":1200}`; string(got) != want {
+		t.Fatalf("author usage JSON = %s, want %s", got, want)
+	}
+	rows, err := s.Store.ListAttempts(reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range rows {
+		if r.ID != author.ID {
+			continue
+		}
+		found = true
+		if r.UsageCacheRead == nil || *r.UsageCacheRead != 1200 || r.UsageCacheWrite != nil {
+			t.Fatalf("author row holds cache read %v write %v, want 1200 and null", r.UsageCacheRead, r.UsageCacheWrite)
+		}
+	}
+	if !found {
+		t.Fatal("author attempt row not found")
+	}
+}
