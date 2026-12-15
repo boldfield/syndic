@@ -156,7 +156,7 @@ func TestV24PrepareRefusesRequestsOfWithheldFeatures(t *testing.T) {
 		"map null":         map[string]any{"submission_id": "p", "input": "x", "require_manifest_hash": nil},
 		"raw":              json.RawMessage(`{"submission_id":"p","input":"x","require_manifest_hash":"abc"}`),
 		"raw null":         json.RawMessage(`{"submission_id":"p","input":"x","require_manifest_hash":null}`),
-		"raw escaped name": json.RawMessage(`{"submission_id":"p","input":"x","require_manifest_hash":"abc"}`),
+		"raw escaped name": json.RawMessage(`{"submission_id":"p","input":"x","\u0072equire_manifest\u005fhash":"abc"}`),
 		"raw other case":   json.RawMessage(`{"submission_id":"p","input":"x","Require_Manifest_Hash":"abc"}`),
 		"raw after nested": json.RawMessage(`{"input":{"a":[1,{"b":2}]},"submission_id":"p","require_manifest_hash":"abc"}`),
 		"raw repeated":     json.RawMessage(`{"require_manifest_hash":"abc","require_manifest_hash":"abc","submission_id":"p","input":"x"}`),
