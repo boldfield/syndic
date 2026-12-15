@@ -85,6 +85,8 @@ func (e *Engine) Status() (wire.StatusReply, error) {
 		return wire.StatusReply{}, err
 	}
 
+	reply.Selector = e.selectorStatus()
+
 	names := make([]string, 0, len(poolNames))
 	for name := range poolNames {
 		names = append(names, name)
@@ -226,7 +228,7 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 			ws.State = s
 		}
 	}
-	ws.Health, ws.Cooling = e.healthAndCooling(p)
+	ws.Health, ws.Cooling = e.healthAndCooling(p.Endpoint, p.Model)
 	if mp.Usable {
 		ws.ReportedModel = mp.Expected.ReportedModel
 		ws.Identity = mp.Expected.Identity.Kind
@@ -300,14 +302,26 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 // probe state only: a referee is no participant, so it has no eligible roles.
 func (e *Engine) probeSubjects() []wire.ProbeSubject {
 	var out []wire.ProbeSubject
+	type subject struct {
+		kind  string
+		label string
+		refereeIdentity
+	}
+	var subjects []subject
 	for _, r := range refereeIdentities(e.roster) {
+		subjects = append(subjects, subject{"referee", manifest.RefereeLabel(r.Endpoint, r.Model), r})
+	}
+	if sel, ok := e.roster.SelectorConfig(); ok {
+		subjects = append(subjects, subject{"selector", manifest.SelectorLabel(sel.Endpoint, sel.Model), refereeIdentity{sel.Endpoint, sel.Model}})
+	}
+	for _, sj := range subjects {
+		r, label := sj.refereeIdentity, sj.label
 		ep := endpointOf(e.roster, r.Endpoint)
 		if ep == nil {
 			continue
 		}
-		label := "referee:" + r.Endpoint + ":" + r.Model
 		subj := wire.ProbeSubject{
-			Kind:         "referee",
+			Kind:         sj.kind,
 			Identity:     label,
 			Endpoint:     r.Endpoint,
 			Model:        r.Model,
@@ -477,19 +491,20 @@ func (e *Engine) deliberateStatus() ([]wire.DeliberatePreset, error) {
 	return out, nil
 }
 
-// healthAndCooling is the health row and the cooldown a participant shows
+// healthAndCooling is the health row and the cooldown a model on an endpoint
+// shows, a participant or the selector
 // (v10 delta, section 9): the endpoint's row when both rows are not healthy.
 // Both are nil when nothing applies or the journal cannot be read. e.mu is
 // held.
-func (e *Engine) healthAndCooling(p config.Participant) (*wire.ParticipantHealth, *wire.ParticipantCooling) {
+func (e *Engine) healthAndCooling(endpoint, model string) (*wire.ParticipantHealth, *wire.ParticipantCooling) {
 	var health *wire.ParticipantHealth
 	var cooling *wire.ParticipantCooling
 	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
-		if _, found := e.findEndpoint(p.Endpoint); !found {
+		if _, found := e.findEndpoint(endpoint); !found {
 			return nil
 		}
-		for _, m := range []struct{ model, row string }{{"", "endpoint"}, {p.Model, "member"}} {
-			row, err := tx.GetHealthRow(p.Endpoint, m.model)
+		for _, m := range []struct{ model, row string }{{"", "endpoint"}, {model, "member"}} {
+			row, err := tx.GetHealthRow(endpoint, m.model)
 			if err != nil {
 				return err
 			}
@@ -513,7 +528,7 @@ func (e *Engine) healthAndCooling(p config.Participant) (*wire.ParticipantHealth
 			}
 			break
 		}
-		c, ok, err := e.coolingUntil(tx, p.Endpoint, p.Model)
+		c, ok, err := e.coolingUntil(tx, endpoint, model)
 		if err != nil || !ok {
 			return err
 		}

@@ -735,11 +735,17 @@ func (e *Engine) healthStateIn(tx *journal.Tx, participant string) (string, erro
 		return "", nil
 	}
 	pc := e.participantConfig(participant)
-	if _, found := e.findEndpoint(pc.Endpoint); !found {
+	return e.healthStateFor(tx, pc.Endpoint, pc.Model)
+}
+
+// healthStateFor is the participant-facing health state of a model on an
+// endpoint, as healthStateIn reports it for a participant. e.mu is held.
+func (e *Engine) healthStateFor(tx *journal.Tx, endpoint, model string) (string, error) {
+	if _, found := e.findEndpoint(endpoint); !found {
 		return "", nil
 	}
-	for _, m := range []string{"", pc.Model} {
-		row, err := tx.GetHealthRow(pc.Endpoint, m)
+	for _, m := range []string{"", model} {
+		row, err := tx.GetHealthRow(endpoint, m)
 		if err != nil {
 			return "", err
 		}
@@ -753,7 +759,7 @@ func (e *Engine) healthStateIn(tx *journal.Tx, participant string) (string, erro
 			return participantTrial, nil
 		}
 	}
-	_, cooling, err := e.coolingUntil(tx, pc.Endpoint, pc.Model)
+	_, cooling, err := e.coolingUntil(tx, endpoint, model)
 	if err != nil || !cooling {
 		return "", err
 	}
