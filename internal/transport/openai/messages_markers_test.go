@@ -25,6 +25,9 @@ func sentBody(t *testing.T, promptCache string, req transport.CompleteRequest) m
 	if !errors.Is(err, errMessagesResponseUnmapped) {
 		t.Fatalf("Complete error = %v, want errMessagesResponseUnmapped (result %+v)", err, res)
 	}
+	if res.HTTPStatus != 200 || res.Text != "" || len(res.ToolCalls) != 0 || res.Usage != nil {
+		t.Errorf("result = %+v, want HTTPStatus 200 and no mapped output", res)
+	}
 	if len(*got) != 1 {
 		t.Fatalf("requests = %d", len(*got))
 	}
