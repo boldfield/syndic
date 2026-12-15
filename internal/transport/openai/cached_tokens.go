@@ -24,8 +24,12 @@ func readCachedTokens(body []byte, detailsKey string) *int64 {
 		return nil
 	}
 	raw, ok := details["cached_tokens"]
-	if !ok || !isPlainDigits(raw) {
+	if !ok || (string(raw) != "-0" && !isPlainDigits(raw)) {
 		return nil
+	}
+	if string(raw) == "-0" {
+		var zero int64
+		return &zero
 	}
 	n, err := strconv.ParseInt(string(raw), 10, 64)
 	if err != nil {

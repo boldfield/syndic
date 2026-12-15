@@ -27,6 +27,7 @@ func cachedTokensCases() []struct {
 	}{
 		{"present", `{"cached_tokens":1200}`, i(1200)},
 		{"zero", `{"cached_tokens":0}`, i(0)},
+		{"negative zero", `{"cached_tokens":-0}`, i(0)},
 		{"exact beyond float64", `{"cached_tokens":9007199254740993}`, i(9007199254740993)},
 		{"max int64", `{"cached_tokens":9223372036854775807}`, i(9223372036854775807)},
 		{"overflow", `{"cached_tokens":9223372036854775808}`, nil},
