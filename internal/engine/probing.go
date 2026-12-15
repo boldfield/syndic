@@ -245,20 +245,10 @@ func (e *Engine) selectorProbeTarget(roster *config.Roster, built manifest.Built
 	if _, ok := index[sel.Endpoint+"\x00"+sel.Model]; ok {
 		return probeTarget{}, false // probed already under another subject
 	}
-	adapter, version := transport.Adapter(nil), ""
-	for _, p := range roster.Participants {
-		if p.Endpoint == sel.Endpoint && adapters[p.ID] != nil {
-			adapter, version = adapters[p.ID], versions[p.ID]
-			break
-		}
-	}
+	label := manifest.SelectorLabel(sel.Endpoint, sel.Model)
+	adapter, version := adapters[label], versions[label]
 	if adapter == nil {
-		a, v, err := e.newAdapter(config.Participant{ID: manifest.SelectorLabel(sel.Endpoint, sel.Model), Endpoint: sel.Endpoint, Model: sel.Model, Route: "api"}, *ep)
-		if err != nil {
-			log.Printf("engine: adapter for selector %s/%s: %v", sel.Endpoint, sel.Model, err)
-			return probeTarget{}, false
-		}
-		adapter, version = a, v
+		return probeTarget{}, false // addSelectorAdapter could not build one
 	}
 	if usable, err := e.recordUsable(*ep, sel.Model, version); err != nil {
 		log.Printf("engine: selector record %s/%s: %v", sel.Endpoint, sel.Model, err)

@@ -4,6 +4,7 @@ import (
 	"log"
 
 	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/manifest"
 	"github.com/boldfield/syndic/internal/transport"
@@ -52,8 +53,10 @@ func (e *Engine) selectorUsable() (bool, string) {
 }
 
 // selectorStatus is the status reply's selector member, or nil without a
-// [selector]. health is the reply's health rows. e.mu is held.
-func (e *Engine) selectorStatus(health []wire.StatusHealth) *wire.SelectorStatus {
+// [selector]. Its state, health and cooling are a participant's (v11 delta,
+// section 4): unprobed without a usable probe record, else the v10 health
+// state, else idle. e.mu is held.
+func (e *Engine) selectorStatus() *wire.SelectorStatus {
 	cfg, ok := e.roster.SelectorConfig()
 	if !ok {
 		return nil
@@ -66,15 +69,21 @@ func (e *Engine) selectorStatus(health []wire.StatusHealth) *wire.SelectorStatus
 		Detail:                 detail,
 		Endpoint:               cfg.Endpoint,
 		Model:                  cfg.Model,
-		State:                  journal.HealthHealthy,
+		State:                  ParticipantIdle,
 		ReceivesSelectedInputs: true,
 	}
-	for i := range health {
-		if health[i].Endpoint == cfg.Endpoint && health[i].Model == cfg.Model {
-			h := health[i]
-			st.Health, st.State = &h, h.State
-			break
-		}
+	st.Health, st.Cooling = e.healthAndCooling(cfg.Endpoint, cfg.Model)
+	var state string
+	_ = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		var err error
+		state, err = e.healthStateFor(tx, cfg.Endpoint, cfg.Model)
+		return err
+	})
+	switch {
+	case e.built.Selector == nil || !e.built.Selector.Usable:
+		st.State = ParticipantUnprobed
+	case state != "":
+		st.State = state
 	}
 	return st
 }

@@ -411,10 +411,11 @@ type SelectorStatus struct {
 	Detail   string `json:"detail,omitempty"`
 	Endpoint string `json:"endpoint"`
 	Model    string `json:"model"`
-	// State is the identity's v10 health state; Health is its row, when it
-	// has one.
-	State  string        `json:"state"`
-	Health *StatusHealth `json:"health,omitempty"`
+	// State, Health and Cooling are a participant's: the identity's state,
+	// its unhealthy row when it has one, and its cooldown.
+	State   string              `json:"state"`
+	Health  *ParticipantHealth  `json:"health,omitempty"`
+	Cooling *ParticipantCooling `json:"cooling,omitempty"`
 	// ReceivesSelectedInputs is true: the input of every selected turn is
 	// sent to Endpoint, including turns whose participants are all local.
 	ReceivesSelectedInputs bool `json:"receives_selected_inputs"`
