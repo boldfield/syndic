@@ -679,9 +679,10 @@ func (e *Engine) settle(tx *journal.Tx, emit hub.Emit, turnID, attemptID string,
 		}
 		charge = satAdd(usage.Prompt, usage.Completion)
 	}
-	var up, uc *int64
+	var up, uc, cacheRead, cacheWrite *int64
 	if usage != nil {
 		up, uc = i64Ptr(usage.Prompt), i64Ptr(usage.Completion)
+		cacheRead, cacheWrite = usage.CacheRead, usage.CacheWrite
 		if usage.Prompt > est {
 			exceeded = true
 			if err := emit(turnID, wire.EventKindBudgetEstimateExceeded, wire.EvBudgetEstimateExceeded{
@@ -695,7 +696,7 @@ func (e *Engine) settle(tx *journal.Tx, emit hub.Emit, turnID, attemptID string,
 		}
 	}
 	if found {
-		if _, err := tx.SettleDispatch(attemptID, index, int64(charge), up, uc); err != nil {
+		if _, err := tx.SettleDispatchWithCache(attemptID, index, int64(charge), up, uc, cacheRead, cacheWrite); err != nil {
 			return false, err
 		}
 	}
@@ -763,7 +764,7 @@ func (e *Engine) settleQuarantined(tx *journal.Tx, emit hub.Emit, turnID, attemp
 		return false, err
 	}
 	if res.Usage != nil {
-		if err := tx.SetAttemptUsage(attemptID, res.Usage.Prompt, res.Usage.Completion); err != nil {
+		if err := tx.SetAttemptUsageWithCache(attemptID, res.Usage.Prompt, res.Usage.Completion, res.Usage.CacheRead, res.Usage.CacheWrite); err != nil {
 			return false, err
 		}
 	}
