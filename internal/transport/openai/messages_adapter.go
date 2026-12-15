@@ -65,7 +65,7 @@ func (a *MessagesAdapter) messagesHeaders() (http.Header, []string, error) {
 // Complete posts one request to {base_url}/messages (v25 delta section 3).
 // The reply is not mapped yet.
 func (a *MessagesAdapter) Complete(ctx context.Context, req transport.CompleteRequest) (transport.CompleteResult, error) {
-	bodyBytes, err := buildMessagesRequestBody(req)
+	bodyBytes, err := buildMessagesRequestBody(req, a.profile.EffectivePromptCache())
 	if err != nil {
 		return a.finish(newCompleteResult(req), transport.ClassifyInput{}, nil, err)
 	}
