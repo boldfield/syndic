@@ -24,8 +24,14 @@ type allowanceFixture struct {
 // n calls, with room tokens above the step at its reservations.
 func newAllowanceFixture(t *testing.T, rate float64, overhead, n, room int, longIDs bool) *allowanceFixture {
 	t.Helper()
+	return newAllowanceFixtureFor(t, config.DialectChatCompletionsV1, rate, overhead, n, room, longIDs)
+}
+
+// newAllowanceFixtureFor is newAllowanceFixture for an endpoint of the given dialect.
+func newAllowanceFixtureFor(t *testing.T, dialect string, rate float64, overhead, n, room int, longIDs bool) *allowanceFixture {
+	t.Helper()
 	pb := partBudget{
-		tokensPerByteMax: rate, bytesPerToken: 1, dialect: config.DialectChatCompletionsV1,
+		tokensPerByteMax: rate, bytesPerToken: 1, dialect: dialect,
 		overheads: budget.Overheads{MessageTokens: overhead, RequestTokens: 3},
 	}
 	e := &Engine{rand: rand.Reader}
@@ -272,3 +278,39 @@ func TestResidual(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// On anthropic_messages_v1 the allowance is the boundary of the request built
+// with this dialect's own count (v25 delta, sections 8 and 9, "Admission"),
+// with earlier lines counted by content length and the new one priced at 96.
+func TestAllowanceMessagesDialectIsTheBoundaryOfItsOwnCount(t *testing.T) {
+	differs := false
+	for _, rate := range []float64{1, 0.37, 2} {
+		for _, overhead := range []int{0, 9} {
+			for _, n := range []int{1, 3} {
+				for _, room := range []int{0, 1, 3, 100, 777, 5000} {
+					f := newAllowanceFixtureFor(t, config.DialectAnthropicMessagesV1, rate, overhead, n, room, false)
+					cs := []allowanceCarrier{f.carrier}
+					got, fits := allowance(cs, f.calls, nil, 0, 1<<20)
+					if !fits {
+						t.Fatalf("rate %v room %d: reservation does not fit", rate, room)
+					}
+					if !f.built(nil, 0, got) || f.built(nil, 0, got+1) {
+						t.Errorf("rate %v overhead %d calls %d room %d: allowance %d is not the boundary of the built request", rate, overhead, n, room, got)
+					}
+					// At the same usable bound the two dialects, which count
+					// calls and definitions differently, give different figures.
+					chat := newAllowanceFixtureFor(t, config.DialectChatCompletionsV1, rate, overhead, n, room, false)
+					f.pb.contextBound = chat.pb.contextBound
+					f.carrier.pb = f.pb
+					same, _ := allowance([]allowanceCarrier{f.carrier}, f.calls, nil, 0, 1<<20)
+					if other, _ := allowance([]allowanceCarrier{chat.carrier}, chat.calls, nil, 0, 1<<20); other != same {
+						differs = true
+					}
+				}
+			}
+		}
+	}
+	if !differs {
+		t.Error("the two dialects' allowances never differ at the same room")
+	}
+}

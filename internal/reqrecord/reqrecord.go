@@ -284,7 +284,7 @@ func Fold(dialect string, msgs []transport.Message, tools []transport.Tool, ledg
 			encodable = false
 			continue
 		}
-		chat := dialect != config.DialectResponsesV1 && len(msg.ToolCalls) > 0
+		chat := dialect != config.DialectResponsesV1 && dialect != config.DialectAnthropicMessagesV1 && len(msg.ToolCalls) > 0
 		generated := itemKey{class: ClassToolCalls, kind: SourceGenerated}
 		if chat {
 			f.put(generated, "[")
