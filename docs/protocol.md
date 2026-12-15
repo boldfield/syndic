@@ -88,11 +88,10 @@ The client library exposes these as `Client.Resume` and `Client.Suspend`.
 ## v24: submissions, forks and presets
 
 The v24 delta (`docs/design/v24-delta-forks-and-submissions.md`) is on the wire
-as types and constants, and `submission` and `conversation_create` are served.
-**Not yet served:** the engine answers `preset` as an unknown request,
-`hello` does not list the three features (each is listed from the task that
+as types and constants, and `submission`, `conversation_create` and `preset` are served.
+**Not yet served:** `hello` does not list the three features (each is listed from the task that
 builds its client method), and no refusal below other than those of
-`submission` and `conversation_create` is sent. The protocol version is unchanged.
+`submission`, `conversation_create` and `preset` is sent. The protocol version is unchanged.
 
 - `submission{submission_id, close?}` (`wire.RequestSubmission`) replies
   `{submission_id, outcome, turn_id?, conversation_id?, closed_at?}`;
@@ -151,8 +150,17 @@ builds its client method), and no refusal below other than those of
   parent.
 - `preset{name}` (`wire.RequestPreset`) replies `{name, manifest_hash, mode,
   author?, proposers?, integrator?, required_reviewers, min_reviewers, tools,
-  reviewer_tools, allow_web_with_read, network_allow, file_holding}`. Not yet
-  served.
+  reviewer_tools, allow_web_with_read, network_allow, file_holding}`: the preset
+  as a turn submitted now under `name` with no quick profile would run, from
+  the resolution `submit` uses. `name` must be present, one well-formed string
+  and not given twice, else `bad_request` in every state; a request whose form
+  passes is refused `probing` while the run has no manifest, and with one an
+  unknown name is `preset_invalid`. `tools` and `reviewer_tools` are the
+  grants as the roster spells them (no synthetic `read`), `[]` when empty.
+  `file_holding` names, sorted, the MCP servers granted by either list that are
+  file-holding when the reply is made; it is the one member that can differ
+  between two replies with one `manifest_hash`. The request reads no journal
+  row and writes nothing. `hello` does not list `presets` yet.
 - `submit` gains `require_manifest_hash?`, omitted when empty. Not yet honoured.
 - The `turn` reply gains `turn_id`, `conversation_id`, `submission_id` and
   `answer_ref`; each item of the `conversation` reply's `turns` gains
