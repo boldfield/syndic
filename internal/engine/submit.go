@@ -364,13 +364,8 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		return wire.SubmitReply{}, err
 	}
 
-	// A deliberate preset's author is its integrator, and its required
-	// reviewers may be implied.
-	author, required, thinkers := eff.Preset.Author, eff.Preset.RequiredReviewers, []string{eff.Preset.Author}
-	if eff.Preset.Mode == config.ModeDeliberate {
-		author, required = eff.Preset.DeliberateIntegrator(), eff.Preset.EffectiveRequiredReviewers()
-		thinkers = append(eff.Preset.DeliberateProposers(), author)
-	}
+	parts := presetPartsOf(eff.Preset)
+	author, required, thinkers := parts.author, parts.required, parts.thinkers
 
 	for _, id := range required {
 		p := e.built.Participants[id]
@@ -722,4 +717,38 @@ func (e *Engine) participantUnavailable(code, author string, deadline time.Time)
 		return w
 	}
 	return nil
+}
+
+// presetParts are the roles a preset gives its participants: who authors, who
+// thinks before the author (the proposers of a deliberate preset, then the
+// integrator who authors), who must review, and how many must approve. Submit
+// and DescribePreset both read a preset through it.
+type presetParts struct {
+	author, integrator string
+	proposers          []string
+	thinkers, required []string
+	minReviewers       int
+}
+
+// presetPartsOf derives the parts. A deliberate preset's author is its
+// integrator, and its required reviewers may be implied.
+func presetPartsOf(p config.Preset) presetParts {
+	parts := presetParts{author: p.Author, required: p.RequiredReviewers, thinkers: []string{p.Author}}
+	if p.Mode == config.ModeDeliberate {
+		parts.integrator = p.DeliberateIntegrator()
+		parts.proposers = p.DeliberateProposers()
+		parts.author, parts.required = parts.integrator, p.EffectiveRequiredReviewers()
+		parts.thinkers = append(slices.Clone(parts.proposers), parts.author)
+	}
+	parts.minReviewers = minReviewersOf(p.MinReviewers, len(parts.required))
+	return parts
+}
+
+// minReviewersOf is min_reviewers, or, absent, every required reviewer. The
+// open turn and DescribePreset both read it here.
+func minReviewersOf(explicit *int, required int) int {
+	if explicit != nil {
+		return *explicit
+	}
+	return required
 }
