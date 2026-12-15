@@ -345,6 +345,9 @@ type Preset struct {
 	// MinReviewers is the fewest required reviewers that may approve once
 	// others are excused (v10 delta, section 5); absent, every one of them.
 	MinReviewers *int `toml:"min_reviewers"`
+	// Description is written by the operator for the selector's candidate
+	// list (v11 delta, section 2); at most 200 bytes.
+	Description string `toml:"description"`
 }
 
 // EffectiveMinReviewers is min_reviewers, or, when absent, the number of
@@ -709,6 +712,7 @@ type Roster struct {
 	Quick         map[string]QuickProfile `toml:"quick"`
 	Tools         *ToolsConfig            `toml:"tools"`
 	MCP           *MCPConfig              `toml:"mcp"`
+	Selector      *Selector               `toml:"selector"`
 
 	// mcpMarks is the file-holding marks the journal holds (SetMCPMarks).
 	mcpMarks *MCPMarks
