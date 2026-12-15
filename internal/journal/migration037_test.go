@@ -7,8 +7,8 @@ func TestMigration037FreshJournalHasEmptyClosedSubmissions(t *testing.T) {
 	db, cleanup := openFreshJournal(t)
 	defer cleanup()
 	var v int
-	if err := db.Conn().QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v); err != nil || v != 39 {
-		t.Fatalf("version = %d, %v; want 39", v, err)
+	if err := db.Conn().QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v); err != nil || v != 40 {
+		t.Fatalf("version = %d, %v; want 40", v, err)
 	}
 	if n := closedSubmissionsRows(t, db); n != 0 {
 		t.Fatalf("closed_submissions rows = %d; want 0", n)

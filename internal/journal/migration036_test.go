@@ -15,7 +15,7 @@ import (
 func turnsWithoutRetryOf(t *testing.T, conn *sql.DB) string {
 	t.Helper()
 	var cols []string
-	rows, err := conn.Query(`SELECT name FROM pragma_table_info('turns') WHERE name <> 'retry_of' ORDER BY cid`)
+	rows, err := conn.Query(`SELECT name FROM pragma_table_info('turns') WHERE name NOT IN ('retry_of', 'began_selecting', 'selection_candidates') ORDER BY cid`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestMigration036UpgradeLeavesEveryRowAsItWasAndRetryOfEmpty(t *testing.T) {
 			}
 		case "turns":
 			if a := turnsWithoutRetryOf(t, c); turnsBefore != a {
-				t.Errorf("turns changed beyond retry_of:\nbefore: %s\nafter:  %s", turnsBefore, a)
+				t.Errorf("turns changed beyond retry_of and the selecting columns:\nbefore: %s\nafter:  %s", turnsBefore, a)
 			}
 		default:
 			if before[name] != after[name] {
