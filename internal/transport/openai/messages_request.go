@@ -18,6 +18,14 @@ import (
 // promptCache is the profile's effective prompt_cache; the markers of section
 // 3 are added as the body is written, so no other block's bytes depend on them.
 func buildMessagesRequestBody(req transport.CompleteRequest, promptCache string) ([]byte, error) {
+	return buildMessagesRequestBodyWithChoice(req, promptCache, "")
+}
+
+// buildMessagesRequestBodyWithChoice is buildMessagesRequestBody for the
+// probe's tool-call step, the one place a tool_choice is sent (v25 delta
+// section 3). toolChoice is the member's JSON value, written after tools;
+// empty writes none.
+func buildMessagesRequestBodyWithChoice(req transport.CompleteRequest, promptCache, toolChoice string) ([]byte, error) {
 	marker := cacheControlMember(promptCache)
 	if req.MaxOutputTokens < 1 {
 		return nil, fmt.Errorf("%w: max_tokens %d is below the minimum of 1", transport.ErrNotSent, req.MaxOutputTokens)
@@ -101,6 +109,9 @@ func buildMessagesRequestBody(req transport.CompleteRequest, promptCache string)
 			buf.WriteByte('}')
 		}
 		buf.WriteByte(']')
+		if toolChoice != "" {
+			buf.WriteString(`,"tool_choice":` + toolChoice)
+		}
 	}
 	buf.WriteByte('}')
 	return buf.Bytes(), nil
