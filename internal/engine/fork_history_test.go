@@ -363,8 +363,10 @@ func TestForkContextBoundAppliesToTheLineNotToCreation(t *testing.T) {
 const rootHistoryGolden = "testdata/root_history_v3.golden"
 
 // Deliverable 7: a conversation with no fork point renders as before. The
-// document of a root's second turn matches the committed bytes, and its
-// context hash is the fixed hash in the golden's companion file.
+// document of a root's second turn matches the committed bytes, with the turn
+// id normalised to TURN1 (the length prefix stays 32). The hash is pinned by
+// TestRootHistoryHashIsTheHashOfItsBytes, which asserts context_hash is the
+// sha256 of those stored bytes.
 func TestRootHistoryBytesAreUnchanged(t *testing.T) {
 	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2"))
 	t1 := submitSolo(t, h, soloIn("s1", "q1", nil))
@@ -384,8 +386,8 @@ func TestRootHistoryBytesAreUnchanged(t *testing.T) {
 	}
 }
 
-// The hash of that document is fixed too: with the id normalised the bytes are
-// the golden's, and sha256 of the stored bytes is the context hash.
+// The context hash is the sha256 of the stored document's bytes; with the
+// golden pinning those bytes, the hash is pinned too.
 func TestRootHistoryHashIsTheHashOfItsBytes(t *testing.T) {
 	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2"))
 	t1 := submitSolo(t, h, soloIn("s1", "q1", nil))
