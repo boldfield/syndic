@@ -119,4 +119,35 @@ accept_unknown_truncation = true
 	if i, j := strings.Index(v, "approved by reviewer2"), strings.Index(v, "REDUCED REVIEW"); i < 0 || j < i {
 		t.Errorf("REDUCED REVIEW does not follow the approval line:\n%s", v)
 	}
+
+	// A73: the apply form, built from this run's state, says the same.
+	var turn string
+	for id := range d.app.state.Turns {
+		turn = id
+	}
+	st := d.app.state
+	st.Turns = map[string]TurnInfo{turn: st.Turns[turn]}
+	ti := st.Turns[turn]
+	ti.ChangeSet = &wire.ChangeSetRecord{ID: "cs1", State: "pending"}
+	st.Turns[turn] = ti
+	lines, _ := applyFormWithOwn(st, turn, "cand-"+turn, "/ws", changesInput{}, false)
+	lineOf(t, lines, "REDUCED REVIEW: 1 of 2 required reviewers; excused reviewer")
+
+	// A replayed turn shows the same line: a second client opens the ended turn.
+	second := attachDriver(t, paths, t.TempDir(), WithConversation(d.app.state.Scope.ConversationID, []string{turn}))
+	second.until("the replayed reduced review line", func(v string) bool {
+		return strings.Contains(v, "REDUCED REVIEW: 1 of 2 required reviewers; excused reviewer")
+	})
+}
+
+func TestStripIgnoresATurnOutsideTheConversation(t *testing.T) {
+	reason := "approved_reduced:rev-a"
+	s := State{
+		ConnState: ConnStateConnected,
+		Scope:     &TurnScope{ConversationID: "mine", Turns: map[string]bool{}},
+		Turns:     map[string]TurnInfo{"other": {ID: "other", State: "approved", SubmitSeq: 99, TerminalReason: &reason}},
+	}
+	if got := renderStrip(s, 120, time.Now(), false); strings.Contains(got, "approved_reduced") {
+		t.Errorf("strip shows another conversation's reason: %q", got)
+	}
 }

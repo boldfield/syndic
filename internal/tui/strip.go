@@ -124,12 +124,15 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 	return it
 }
 
-// lastTurn is the turn submitted last: the highest SubmitSeq, the later
+// lastTurn is the turn of this conversation submitted last: the highest SubmitSeq, the later
 // SubmittedAt breaking a tie.
 func lastTurn(s State) (TurnInfo, bool) {
 	var last TurnInfo
 	found := false
-	for _, ti := range s.Turns {
+	for id, ti := range s.Turns {
+		if !s.inScope(id) {
+			continue
+		}
 		if !found || ti.SubmitSeq > last.SubmitSeq || ti.SubmitSeq == last.SubmitSeq && ti.SubmittedAt.After(last.SubmittedAt) {
 			last, found = ti, true
 		}
