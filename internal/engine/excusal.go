@@ -29,10 +29,7 @@ func (t *openTurn) excusalAllowed() bool {
 
 // minReviewers is the fewest reviewers that may approve the turn.
 func (t *openTurn) minReviewers() int {
-	if m := t.eff.Preset.MinReviewers; m != nil {
-		return *m
-	}
-	return len(t.required)
+	return minReviewersOf(t.eff.Preset.MinReviewers, len(t.required))
 }
 
 // reviewing is the number of required reviewers not excused in the current

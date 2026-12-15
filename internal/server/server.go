@@ -56,6 +56,7 @@ type Engine interface {
 	RefuseIfStopping() error
 	CloseSubmission(submissionID string) (journal.CloseResult, error)
 	CreateConversation(engine.ConversationCreation) (wire.ConversationCreateReply, error)
+	DescribePreset(name string) (wire.PresetReply, error)
 }
 
 // Options configures a Server.
@@ -934,6 +935,8 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		c.handleSubmission(frame)
 	case wire.RequestConversationCreate:
 		c.handleConversationCreate(frame)
+	case wire.RequestPreset:
+		c.handlePreset(frame)
 	case wire.RequestConversationName:
 		if !c.server.has(wire.FeatureConversationNames) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
