@@ -733,7 +733,7 @@ func (c *Client) doRequest(ctx context.Context, typ string, body any) ([]byte, e
 	if err := ctx.Err(); err != nil {
 		return nil, &givenUpError{cause: err}
 	}
-	if err := c.requireFeatureForRequest(typ); err != nil {
+	if err := c.requireFeatureForRequest(typ, body); err != nil {
 		return nil, err
 	}
 

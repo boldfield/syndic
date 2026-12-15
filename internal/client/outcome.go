@@ -120,7 +120,7 @@ type PreparedRequest struct {
 
 // Prepare makes the request of type typ ready to send. Nothing is written.
 func (c *Client) Prepare(typ string, body any) (*PreparedRequest, error) {
-	if err := c.requireFeatureForRequest(typ); err != nil {
+	if err := c.requireFeatureForRequest(typ, body); err != nil {
 		return nil, err
 	}
 	id := c.nextID()

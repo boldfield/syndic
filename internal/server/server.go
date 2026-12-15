@@ -99,6 +99,10 @@ type Options struct {
 	// conversation_select that request is answered bad_request, and likewise
 	// workspaces for workspaces. Withholding
 	// conversation_names withholds conversation_select too, which needs it.
+	// Withholding submissions, forks or presets refuses only that feature's
+	// requests (submission, conversation_create, preset) as bad_request; the
+	// engine still enforces require_manifest_hash and still puts the members
+	// of its replies there, so that nothing the seam can see is ignored.
 	WithholdFeatures []string
 }
 

@@ -37,45 +37,51 @@ func TestV24ClientMethodsAgainstEngine(t *testing.T) {
 
 func TestV24ClientRefusesRequestsOfWithheldFeatures(t *testing.T) {
 	hash := "abc"
-	requests := map[string]func(c *client.Client) error{
-		wire.FeatureSubmissions: func(c *client.Client) error {
+	type request struct {
+		feature string
+		send    func(c *client.Client) error
+		// succeeds is true when the request must succeed against the engine
+		// if its feature is present; false when only reaching it is shown.
+		succeeds bool
+	}
+	requests := map[string]request{
+		"submission": {wire.FeatureSubmissions, func(c *client.Client) error {
 			_, err := c.Submission(ctxT(t), "x")
-			if err == nil {
-				_, err = c.CloseSubmission(ctxT(t), "x")
-			}
 			return err
-		},
-		wire.FeatureForks: func(c *client.Client) error {
+		}, true},
+		"close": {wire.FeatureSubmissions, func(c *client.Client) error {
+			_, err := c.CloseSubmission(ctxT(t), "y")
+			return err
+		}, true},
+		"create": {wire.FeatureForks, func(c *client.Client) error {
 			_, err := c.CreateConversation(ctxT(t), wire.ConversationCreateRequest{CreationID: "c"})
 			return err
-		},
-		wire.FeaturePresets: func(c *client.Client) error {
+		}, true},
+		"preset": {wire.FeaturePresets, func(c *client.Client) error {
 			_, err := c.Preset(ctxT(t), "review")
-			if err == nil {
-				return errors.New("preset built")
-			}
-			_, err2 := c.Submit(ctxT(t), wire.SubmitRequest{SubmissionID: "s", Input: "i", Workspace: "/w", RequireManifestHash: &hash})
-			if err2 == nil || !errors.Is(err2, client.ErrEngineOlder) {
-				return errors.New("submit with require_manifest_hash built")
-			}
 			return err
-		},
+		}, true},
+		"submit with require_manifest_hash": {wire.FeaturePresets, func(c *client.Client) error {
+			_, err := c.Submit(ctxT(t), wire.SubmitRequest{SubmissionID: "s", Input: "i", Workspace: t.TempDir(), RequireManifestHash: &hash})
+			return err
+		}, false},
 	}
-	for withheld := range requests {
+	for _, withheld := range []string{wire.FeatureSubmissions, wire.FeatureForks, wire.FeaturePresets} {
 		t.Run(withheld, func(t *testing.T) {
 			h := newHarness(t)
 			s := serveWith(t, h.Engine, h.Store, h.Hub, func(o *server.Options) { o.WithholdFeatures = []string{withheld} })
 			c := s.dial()
-			for feature, send := range requests {
-				err := send(c)
-				if feature == withheld {
+			for name, r := range requests {
+				err := r.send(c)
+				switch {
+				case r.feature == withheld:
 					if !errors.Is(err, client.ErrEngineOlder) || !errors.Is(err, client.ErrNeverSent) {
-						t.Errorf("%s: err = %v, want engine older and never sent", feature, err)
+						t.Errorf("%s: err = %v, want engine older and never sent", name, err)
 					}
-					continue
-				}
-				if errors.Is(err, client.ErrEngineOlder) {
-					t.Errorf("%s refused though only %s is withheld: %v", feature, withheld, err)
+				case r.succeeds && err != nil:
+					t.Errorf("%s failed though only %s is withheld: %v", name, withheld, err)
+				case errors.Is(err, client.ErrEngineOlder):
+					t.Errorf("%s refused though only %s is withheld: %v", name, withheld, err)
 				}
 			}
 			if withheld == wire.FeaturePresets {
@@ -99,5 +105,18 @@ func TestV24PrepareRefusesRequestsOfWithheldFeatures(t *testing.T) {
 		if !errors.Is(err, client.ErrEngineOlder) || p != nil {
 			t.Errorf("Prepare(%s) = %v, %v", typ, p, err)
 		}
+	}
+	hash := "abc"
+	for _, body := range []any{
+		wire.SubmitRequest{SubmissionID: "s", RequireManifestHash: &hash},
+		&wire.SubmitRequest{SubmissionID: "s", RequireManifestHash: &hash},
+	} {
+		p, err := c.Prepare(wire.RequestSubmit, body)
+		if !errors.Is(err, client.ErrEngineOlder) || p != nil {
+			t.Errorf("Prepare(submit with require_manifest_hash, %T) = %v, %v", body, p, err)
+		}
+	}
+	if p, err := c.Prepare(wire.RequestSubmit, wire.SubmitRequest{SubmissionID: "s"}); err != nil || p == nil {
+		t.Errorf("Prepare(submit without require_manifest_hash) = %v, %v", p, err)
 	}
 }

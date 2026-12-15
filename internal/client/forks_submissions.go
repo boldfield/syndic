@@ -19,8 +19,21 @@ func (c *Client) requireFeature(feature, what string) error {
 
 // requireFeatureForRequest is requireFeature for the request types the v24
 // delta adds, so that Prepare refuses them too.
-func (c *Client) requireFeatureForRequest(typ string) error {
+func (c *Client) requireFeatureForRequest(typ string, body any) error {
 	switch typ {
+	case wire.RequestSubmit:
+		var hash *string
+		switch b := body.(type) {
+		case wire.SubmitRequest:
+			hash = b.RequireManifestHash
+		case *wire.SubmitRequest:
+			if b != nil {
+				hash = b.RequireManifestHash
+			}
+		}
+		if hash != nil {
+			return c.requireFeature(wire.FeaturePresets, "require_manifest_hash")
+		}
 	case wire.RequestSubmission:
 		return c.requireFeature(wire.FeatureSubmissions, "submission requests")
 	case wire.RequestConversationCreate:
