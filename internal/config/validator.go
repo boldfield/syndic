@@ -435,6 +435,7 @@ func (r *Roster) Validate() error {
 		}
 
 		errs = append(errs, validateMinReviewers(name, preset)...)
+		errs = append(errs, validatePresetDescription(name, preset)...)
 		if preset.Mode == ModeDeliberate {
 			errs = append(errs, r.validateDeliberatePreset(name, preset, seenParticipantIDs)...)
 			continue
@@ -1015,6 +1016,8 @@ func (r *Roster) Validate() error {
 			}
 		}
 	}
+
+	errs = append(errs, r.validateSelector(endpointMap)...)
 
 	if len(errs) > 0 {
 		return errors.Join(errs...)
