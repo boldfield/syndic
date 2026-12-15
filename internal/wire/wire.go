@@ -602,7 +602,7 @@ type SubmitRequest struct {
 	// RequireManifestHash makes the submit conditional on the run's
 	// manifest_hash being equal to it (v24 delta, section 4); empty when the
 	// submit has no condition.
-	RequireManifestHash string `json:"require_manifest_hash,omitempty"`
+	RequireManifestHash *string `json:"require_manifest_hash,omitempty"`
 }
 
 // MarshalJSON omits input from a retry submit that carries none, so the

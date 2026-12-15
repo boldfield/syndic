@@ -2104,7 +2104,7 @@ func TestV24ErrorMembers(t *testing.T) {
 }
 
 func TestV24SubmitRequireManifestHash(t *testing.T) {
-	b := marshalString(t, SubmitRequest{SubmissionID: "s", Input: "i", Workspace: "/w", RequireManifestHash: "h"})
+	b := marshalString(t, SubmitRequest{SubmissionID: "s", Input: "i", Workspace: "/w", RequireManifestHash: func() *string { s := "h"; return &s }()})
 	if b != `{"submission_id":"s","input":"i","workspace":"/w","require_manifest_hash":"h"}` {
 		t.Errorf("got %s", b)
 	}
@@ -2147,5 +2147,16 @@ func TestV24RequestsAndReplies(t *testing.T) {
 	}
 	if b := marshalString(t, ConversationTurnSummary{ID: "t", State: "open", SubmissionID: "s"}); b != `{"id":"t","state":"open","submission_id":"s"}` {
 		t.Errorf("turn item: %s", b)
+	}
+}
+
+func TestV24SubmitRequireManifestHashEmptyIsPresent(t *testing.T) {
+	empty := ""
+	if b := marshalString(t, SubmitRequest{SubmissionID: "s", Input: "i", RequireManifestHash: &empty}); !strings.Contains(b, `"require_manifest_hash":""`) {
+		t.Errorf("explicit empty member dropped: %s", b)
+	}
+	var r SubmitRequest
+	if err := json.Unmarshal([]byte(`{"submission_id":"s","input":"i","require_manifest_hash":""}`), &r); err != nil || r.RequireManifestHash == nil {
+		t.Errorf("decoded %+v, %v; want the member present", r, err)
 	}
 }

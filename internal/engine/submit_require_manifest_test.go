@@ -52,7 +52,7 @@ func TestRequireManifestHashAdmitsRefusesAndReplays(t *testing.T) {
 	counts, calls := tableCounts(t, h), dispatchCount(h)
 	for _, wrong := range []string{"sha256:other", "x"} {
 		req := soloIn("w1", "q", nil)
-		req.RequireManifestHash = wrong
+		req.RequireManifestHash = strRef(wrong)
 		_, err := h.Engine.Submit(req)
 		wantConfigurationChanged(t, err, current)
 	}
@@ -63,7 +63,7 @@ func TestRequireManifestHashAdmitsRefusesAndReplays(t *testing.T) {
 	}
 
 	req := soloIn("m1", "q", nil)
-	req.RequireManifestHash = current
+	req.RequireManifestHash = strRef(current)
 	first := submitSolo(t, h, req)
 	waitEnded(t, h, first.TurnID)
 	row, err := h.Store.GetTurn(first.TurnID)
@@ -76,9 +76,9 @@ func TestRequireManifestHashAdmitsRefusesAndReplays(t *testing.T) {
 		t.Fatalf("replay = %+v, %v; want %+v", again, err, first)
 	}
 	changed := req
-	changed.RequireManifestHash = "x"
+	changed.RequireManifestHash = strRef("x")
 	removed := req
-	removed.RequireManifestHash = ""
+	removed.RequireManifestHash = nil
 	for name, r := range map[string]wire.SubmitRequest{"changed": changed, "removed": removed} {
 		_, err := h.Engine.Submit(r)
 		if we := wantRefusal(t, err, wire.ErrorCodeSubmissionConflict); we.TurnID == nil || *we.TurnID != first.TurnID {
@@ -90,7 +90,7 @@ func TestRequireManifestHashAdmitsRefusesAndReplays(t *testing.T) {
 	plain := soloIn("m2", "q2", nil)
 	second := submitSolo(t, h, plain)
 	waitEnded(t, h, second.TurnID)
-	plain.RequireManifestHash = current
+	plain.RequireManifestHash = strRef(current)
 	_, err = h.Engine.Submit(plain)
 	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
 }
@@ -105,7 +105,7 @@ func TestRequireManifestHashIsInTheRequestIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	with := req
-	with.RequireManifestHash = manifestOf(t, h)
+	with.RequireManifestHash = strRef(manifestOf(t, h))
 	// The member changes the identity; its absence leaves the stored hash valid.
 	if _, err := h.Engine.Submit(req); err != nil {
 		t.Fatalf("replay without the member: %v", err)
@@ -139,20 +139,20 @@ func TestRequireManifestHashAgainstLegacyHashedRows(t *testing.T) {
 		t.Fatalf("legacy replay without the member = %+v, %v", again, err)
 	}
 	with := req
-	with.RequireManifestHash = current
+	with.RequireManifestHash = strRef(current)
 	_, err = h.Engine.Submit(with)
 	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
-	with.RequireManifestHash = "x"
+	with.RequireManifestHash = strRef("x")
 	_, err = h.Engine.Submit(with)
 	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
 
 	// Deduplication comes before the condition: a wrong value on a replay is
 	// a conflict, not configuration_changed.
 	stored := soloIn("s2", "q2", nil)
-	stored.RequireManifestHash = current
+	stored.RequireManifestHash = strRef(current)
 	second := submitSolo(t, h, stored)
 	waitEnded(t, h, second.TurnID)
-	stored.RequireManifestHash = "x"
+	stored.RequireManifestHash = strRef("x")
 	_, err = h.Engine.Submit(stored)
 	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
 }
@@ -168,7 +168,7 @@ func TestRequireManifestHashRunsUnderTheSecondPreset(t *testing.T) {
 	if solo.ManifestHash != review.ManifestHash || reflect.DeepEqual(solo, review) {
 		t.Fatalf("replies: %+v and %+v", solo, review)
 	}
-	req := wire.SubmitRequest{SubmissionID: "p2", Input: "q", Preset: strRef("review"), RequireManifestHash: review.ManifestHash}
+	req := wire.SubmitRequest{SubmissionID: "p2", Input: "q", Preset: strRef("review"), RequireManifestHash: strRef(review.ManifestHash)}
 	reply := submitReply(t, h, req)
 	row := waitEnded(t, h, reply.TurnID)
 	if reply.Preset != "review" || row.Preset != "review" {
@@ -196,7 +196,7 @@ reviewer_tools = ["mcp:docs"]
 `
 	h := newEgressHarness(t, roster, map[string][]fake.Step{"author": {enginetest.Reply("a1")}, "reviewer": {approveStep()}})
 	before := describePreset(t, h.Engine, "mcpreview2")
-	req := wire.SubmitRequest{SubmissionID: "e1", Input: "q", Preset: strRef("mcpreview2"), RequireManifestHash: before.ManifestHash}
+	req := wire.SubmitRequest{SubmissionID: "e1", Input: "q", Preset: strRef("mcpreview2"), RequireManifestHash: strRef(before.ManifestHash)}
 	if err := h.Engine.MarkMCPWorkspaceStart("docs", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -221,24 +221,24 @@ func TestRequireManifestHashOrderAgainstClosedAndBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, req := range []wire.SubmitRequest{
-		{SubmissionID: "c", Input: "q", RequireManifestHash: "wrong"},
-		{SubmissionID: "c", RetryOf: open.TurnID, RequireManifestHash: "wrong"},
-		{SubmissionID: "c", RetryOf: "no-such-turn", RequireManifestHash: "wrong"},
+		{SubmissionID: "c", Input: "q", RequireManifestHash: strRef("wrong")},
+		{SubmissionID: "c", RetryOf: open.TurnID, RequireManifestHash: strRef("wrong")},
+		{SubmissionID: "c", RetryOf: "no-such-turn", RequireManifestHash: strRef("wrong")},
 	} {
 		_, err := h.Engine.Submit(req)
 		_ = wantRefusal(t, err, wire.ErrorCodeSubmissionClosed)
 	}
 	for _, req := range []wire.SubmitRequest{
-		{SubmissionID: "n1", Input: "q", RequireManifestHash: "wrong"},
-		{SubmissionID: "n2", RetryOf: open.TurnID, RequireManifestHash: "wrong"},
-		{SubmissionID: "n3", RetryOf: "no-such-turn", RequireManifestHash: "wrong"},
+		{SubmissionID: "n1", Input: "q", RequireManifestHash: strRef("wrong")},
+		{SubmissionID: "n2", RetryOf: open.TurnID, RequireManifestHash: strRef("wrong")},
+		{SubmissionID: "n3", RetryOf: "no-such-turn", RequireManifestHash: strRef("wrong")},
 	} {
 		_, err := h.Engine.Submit(req)
 		wantConfigurationChanged(t, err, current)
 	}
 	for _, req := range []wire.SubmitRequest{
-		{SubmissionID: "n4", Input: "q", RequireManifestHash: current},
-		{SubmissionID: "n5", RetryOf: open.TurnID, RequireManifestHash: current},
+		{SubmissionID: "n4", Input: "q", RequireManifestHash: strRef(current)},
+		{SubmissionID: "n5", RetryOf: open.TurnID, RequireManifestHash: strRef(current)},
 	} {
 		_, err := h.Engine.Submit(req)
 		_ = wantRefusal(t, err, wire.ErrorCodeBusy)
@@ -264,10 +264,10 @@ func TestRequireManifestHashWhileProbingIsProbing(t *testing.T) {
 			ran = true
 			for _, id := range []string{"x", "never-closed"} {
 				for _, hash := range []string{"wrong", ""} {
-					_, err := eng.Submit(wire.SubmitRequest{SubmissionID: id, Input: "q", RequireManifestHash: hash})
+					_, err := eng.Submit(wire.SubmitRequest{SubmissionID: id, Input: "q", RequireManifestHash: strRef(hash)})
 					errs = append(errs, err)
 				}
-				_, err := eng.Submit(wire.SubmitRequest{SubmissionID: id, RetryOf: "t", RequireManifestHash: "wrong"})
+				_, err := eng.Submit(wire.SubmitRequest{SubmissionID: id, RetryOf: "t", RequireManifestHash: strRef("wrong")})
 				errs = append(errs, err)
 			}
 		})
@@ -281,4 +281,31 @@ func TestRequireManifestHashWhileProbingIsProbing(t *testing.T) {
 	for _, err := range errs {
 		_ = wantRefusal(t, err, wire.ErrorCodeProbing)
 	}
+}
+
+// A member present with the empty string is present: it differs from the
+// run's manifest_hash and is refused, and it is part of the request identity
+// (v24 delta, section 4).
+func TestRequireManifestHashExplicitEmptyIsPresent(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1"))
+	current := manifestOf(t, h)
+
+	counts, calls := tableCounts(t, h), dispatchCount(h)
+	req := soloIn("e0", "q", nil)
+	req.RequireManifestHash = strRef("")
+	_, err := h.Engine.Submit(req)
+	wantConfigurationChanged(t, err, current)
+	wantUnchanged(t, h, counts)
+	wantNoSubmission(t, h, "e0")
+	if dispatchCount(h) != calls {
+		t.Fatal("a refused submit dispatched")
+	}
+
+	// Added as empty to a replay of a submit made without it.
+	plain := soloIn("e1", "q", nil)
+	first := submitSolo(t, h, plain)
+	waitEnded(t, h, first.TurnID)
+	plain.RequireManifestHash = strRef("")
+	_, err = h.Engine.Submit(plain)
+	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
 }

@@ -28,7 +28,7 @@ func TestV24RequireManifestHash(t *testing.T) {
 	current := *hello.ManifestHash
 
 	before := s.counts(t)
-	_, err := c.Submit(s.ctx(), wire.SubmitRequest{SubmissionID: "r1", Input: "q", RequireManifestHash: "other"})
+	_, err := c.Submit(s.ctx(), wire.SubmitRequest{SubmissionID: "r1", Input: "q", RequireManifestHash: strPtr("other")})
 	var we *wire.Error
 	if !errors.As(err, &we) || we.Code != wire.ErrorCodeConfigChanged || we.ManifestHash == nil || *we.ManifestHash != current {
 		t.Fatalf("submit with another hash = %v, want configuration_changed naming %s", err, current)
@@ -37,7 +37,7 @@ func TestV24RequireManifestHash(t *testing.T) {
 		t.Fatal("a refused submit changed the journal")
 	}
 
-	req := wire.SubmitRequest{SubmissionID: "r1", Input: "q", RequireManifestHash: current}
+	req := wire.SubmitRequest{SubmissionID: "r1", Input: "q", RequireManifestHash: strPtr(current)}
 	first, err := c.Submit(s.ctx(), req)
 	if err != nil {
 		t.Fatalf("submit with the run's hash: %v", err)
@@ -47,7 +47,7 @@ func TestV24RequireManifestHash(t *testing.T) {
 	if err != nil || again.TurnID != first.TurnID {
 		t.Fatalf("replay = %+v, %v", again, err)
 	}
-	req.RequireManifestHash = "other"
+	req.RequireManifestHash = strPtr("other")
 	_, err = c.Submit(s.ctx(), req)
 	if !errors.As(err, &we) || we.Code != wire.ErrorCodeSubmissionConflict {
 		t.Fatalf("replay with another value = %v, want submission_conflict", err)
