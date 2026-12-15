@@ -297,9 +297,35 @@ func (e *Engine) participantBudgets(eff config.Effective, ids []string) (map[str
 // attachment block of attBytes bytes; a delivery does not. No tool
 // calls or results are projected: those attempts are reserved when they are
 // dispatched.
+//
+// A refusal for the context budget carries fits_without_history (v24 delta,
+// section 4): whether the same projection for that participant, with no turn
+// in the history and everything else equal, is within the limit.
 func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.Document, maxRounds, attBytes int, retry *retryTurnContext) (budgetRecord, error) {
+	rec, err := e.projectBudgetProbed(eff, input, doc, maxRounds, attBytes, retry, nil)
+	var werr *wire.Error
+	if !errors.As(err, &werr) || werr.Code != wire.ErrorCodeBudget || werr.Budget == nil || *werr.Budget != budgetContext || werr.Participant == nil {
+		return rec, err
+	}
+	probe := &historyProbe{over: map[string]bool{}}
+	if _, perr := e.projectBudgetProbed(eff, input, nil, maxRounds, attBytes, retry, probe); perr != nil {
+		return rec, perr
+	}
+	fits := !probe.over[*werr.Participant]
+	werr.FitsWithoutHistory = &fits
+	return rec, err
+}
+
+// historyProbe collects, for a projection run over no history, the
+// participants one of whose requests does not fit their usable bound. A
+// projection given a probe refuses nothing: it records and goes on.
+type historyProbe struct {
+	over map[string]bool
+}
+
+func (e *Engine) projectBudgetProbed(eff config.Effective, input string, doc *history.Document, maxRounds, attBytes int, retry *retryTurnContext, probe *historyProbe) (budgetRecord, error) {
 	if eff.Preset.Mode == config.ModeDeliberate {
-		return e.projectDeliberate(eff, input, doc, attBytes, retry)
+		return e.projectDeliberate(eff, input, doc, attBytes, retry, probe)
 	}
 	ids := []string{eff.Preset.Author}
 	ids = append(ids, eff.Preset.RequiredReviewers...)
@@ -322,6 +348,10 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 	fits := func(pb partBudget, msgs []transport.Message, toolDefs []transport.Tool, maxOut int) error {
 		adm := pb.admissionPlus(msgs, toolDefs, attBytes)
 		if !budget.Fits(adm, maxOut, pb.usable()) {
+			if probe != nil {
+				probe.over[pb.id] = true
+				return nil
+			}
 			err := budgetError(budgetContext)
 			err.Participant = strPtr(pb.id)
 			err.Admission = i64Ptr(satAdd(adm, maxOut))
@@ -393,7 +423,7 @@ func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.
 		deliveryTemplate = &delivery
 	}
 
-	if total > limit {
+	if total > limit && probe == nil {
 		err := budgetError(budgetTurn)
 		err.Estimated = i64Ptr(total)
 		err.Limit = i64Ptr(limit)
@@ -834,7 +864,7 @@ func (r fixedReader) Read(p []byte) (int, error) {
 // Proposal, critique and review requests carry the definitions the preset's
 // reviewer_tools gives; integration carries those of tools; a repair or a
 // delivery carries none.
-func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *history.Document, attBytes int, retry *retryTurnContext) (budgetRecord, error) {
+func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *history.Document, attBytes int, retry *retryTurnContext, probe *historyProbe) (budgetRecord, error) {
 	proposers := eff.Preset.DeliberateProposers()
 	integrator := eff.Preset.DeliberateIntegrator()
 	reviewers := eff.Preset.EffectiveRequiredReviewers()
@@ -862,6 +892,10 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 	fits := func(phase string, pb partBudget, msgs []transport.Message, toolDefs []transport.Tool, maxOut, extra int) error {
 		adm := pb.admissionPlus(msgs, toolDefs, extra)
 		if !budget.Fits(adm, maxOut, pb.usable()) {
+			if probe != nil {
+				probe.over[pb.id] = true
+				return nil
+			}
 			err := budgetError(budgetContext)
 			err.Participant = strPtr(pb.id)
 			err.Phase = strPtr(phase)
@@ -979,7 +1013,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		}
 	}
 
-	if total > limit {
+	if total > limit && probe == nil {
 		err := budgetError(budgetTurn)
 		err.Estimated = i64Ptr(total)
 		err.Limit = i64Ptr(limit)
