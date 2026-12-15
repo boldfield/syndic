@@ -409,6 +409,8 @@ func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T)
 	before := dumpExistingTables(t, conn, tables)
 	turnsBefore := turnsWithoutRetryOf(t, conn)
 	conversationsBefore := originalConversationRows(t, conn)
+	attemptsBefore := tableWithoutCacheColumns(t, conn, "attempts")
+	dispatchesBefore := tableWithoutCacheColumns(t, conn, "attempt_dispatches")
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -436,6 +438,14 @@ func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T)
 			// gains the creation columns from the later migration 038: compare the rest
 			if a := originalConversationRows(t, c); conversationsBefore != a {
 				t.Errorf("table conversations changed:\nbefore: %s\nafter:  %s", conversationsBefore, a)
+			}
+			continue
+		}
+		if name == "attempts" || name == "attempt_dispatches" {
+			// gain the cache columns from the later migration 039: compare the rest
+			before := map[string]string{"attempts": attemptsBefore, "attempt_dispatches": dispatchesBefore}[name]
+			if a := tableWithoutCacheColumns(t, c, name); before != a {
+				t.Errorf("table %s changed:\nbefore: %s\nafter:  %s", name, before, a)
 			}
 			continue
 		}

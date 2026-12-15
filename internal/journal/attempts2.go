@@ -156,10 +156,17 @@ func (tx *Tx) SetAttemptCommentary(attemptID, commentary string) error {
 }
 
 // SetAttemptUsage sets the usage fields for an attempt.
+// It leaves both cache figures null.
 func (tx *Tx) SetAttemptUsage(attemptID string, prompt, completion int) error {
+	return tx.SetAttemptUsageWithCache(attemptID, prompt, completion, nil, nil)
+}
+
+// SetAttemptUsageWithCache sets the usage fields for an attempt with the
+// cache-read and cache-write figures, each null when nil.
+func (tx *Tx) SetAttemptUsageWithCache(attemptID string, prompt, completion int, cacheRead, cacheWrite *int64) error {
 	if _, err := tx.tx.Exec(`
-		UPDATE attempts SET usage_prompt = ?, usage_completion = ? WHERE id = ?
-	`, prompt, completion, attemptID); err != nil {
+		UPDATE attempts SET usage_prompt = ?, usage_completion = ?, usage_cache_read = ?, usage_cache_write = ? WHERE id = ?
+	`, prompt, completion, cacheRead, cacheWrite, attemptID); err != nil {
 		return fmt.Errorf("update usage: %w", err)
 	}
 	return nil
@@ -641,6 +648,8 @@ type Dispatch struct {
 	ReservedTokens           *int64
 	UsagePrompt              *int64
 	UsageCompletion          *int64
+	UsageCacheRead           *int64
+	UsageCacheWrite          *int64
 	// Settlement is the number of tokens charged for the send; nil until
 	// settled, 0 for a reservation credited back in full.
 	Settlement *int64
@@ -723,6 +732,12 @@ func (tx *Tx) RecordSendResult(attemptID string, dispatchIndex int, r SendResult
 // settled; a settled row is left unchanged by the same values or by a lower
 // charge, and a higher charge raises it, as a late result may (v10 section 2).
 func (tx *Tx) SettleDispatch(attemptID string, dispatchIndex int, charge int64, usagePrompt, usageCompletion *int64) (bool, error) {
+	return tx.SettleDispatchWithCache(attemptID, dispatchIndex, charge, usagePrompt, usageCompletion, nil, nil)
+}
+
+// SettleDispatchWithCache is SettleDispatch with the cache-read and
+// cache-write figures, each kept as it was when nil, as the two counts are.
+func (tx *Tx) SettleDispatchWithCache(attemptID string, dispatchIndex int, charge int64, usagePrompt, usageCompletion, cacheRead, cacheWrite *int64) (bool, error) {
 	if charge < 0 {
 		return false, fmt.Errorf("settle dispatch: negative charge %d", charge)
 	}
@@ -742,9 +757,10 @@ func (tx *Tx) SettleDispatch(attemptID string, dispatchIndex int, charge int64, 
 	if _, err := tx.tx.Exec(`
 		UPDATE attempt_dispatches
 		SET settlement = ?, settled_at = ?,
-			usage_prompt = COALESCE(?, usage_prompt), usage_completion = COALESCE(?, usage_completion)
+			usage_prompt = COALESCE(?, usage_prompt), usage_completion = COALESCE(?, usage_completion),
+			usage_cache_read = COALESCE(?, usage_cache_read), usage_cache_write = COALESCE(?, usage_cache_write)
 		WHERE attempt_id = ? AND dispatch_index = ?
-	`, charge, settledAt, usagePrompt, usageCompletion, attemptID, dispatchIndex); err != nil {
+	`, charge, settledAt, usagePrompt, usageCompletion, cacheRead, cacheWrite, attemptID, dispatchIndex); err != nil {
 		return false, fmt.Errorf("settle dispatch: %w", err)
 	}
 	return true, nil
@@ -754,14 +770,14 @@ func (tx *Tx) SettleDispatch(attemptID string, dispatchIndex int, charge int64, 
 func (tx *Tx) GetDispatch(attemptID string, dispatchIndex int) (d Dispatch, found bool, err error) {
 	var dispatchedAt string
 	var class, settledAt sql.NullString
-	var wait, gm, ge, reserved, up, uc, settlement sql.NullInt64
+	var wait, gm, ge, reserved, up, uc, cacheRead, cacheWrite, settlement sql.NullInt64
 	err = tx.tx.QueryRow(`
 		SELECT attempt_id, dispatch_index, dispatched_at, failure_class, server_wait_ms, server_wait_unbounded,
 			health_generation_member, health_generation_endpoint, reserved_tokens,
-			usage_prompt, usage_completion, settlement, settled_at
+			usage_prompt, usage_completion, usage_cache_read, usage_cache_write, settlement, settled_at
 		FROM attempt_dispatches WHERE attempt_id = ? AND dispatch_index = ?
 	`, attemptID, dispatchIndex).Scan(&d.AttemptID, &d.Index, &dispatchedAt, &class, &wait, &d.ServerWaitUnbounded,
-		&gm, &ge, &reserved, &up, &uc, &settlement, &settledAt)
+		&gm, &ge, &reserved, &up, &uc, &cacheRead, &cacheWrite, &settlement, &settledAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Dispatch{}, false, nil
 	}
@@ -781,6 +797,7 @@ func (tx *Tx) GetDispatch(attemptID string, dispatchIndex int) (d Dispatch, foun
 	}
 	d.ServerWaitMs, d.HealthGenerationMember, d.HealthGenerationEndpoint = ptr(wait), ptr(gm), ptr(ge)
 	d.ReservedTokens, d.UsagePrompt, d.UsageCompletion, d.Settlement = ptr(reserved), ptr(up), ptr(uc), ptr(settlement)
+	d.UsageCacheRead, d.UsageCacheWrite = ptr(cacheRead), ptr(cacheWrite)
 	if settledAt.Valid {
 		at, err := parseTime(settledAt.String)
 		if err != nil {
@@ -899,4 +916,13 @@ func (tx *Tx) WaitingAttempts() ([]string, error) {
 // start: v4's pending attempts.
 func (tx *Tx) InFlightAttempts() ([]string, error) {
 	return tx.attemptsInState(AttemptInFlight)
+}
+
+// nullInt64Ptr returns nil for a null value and a pointer to its number otherwise.
+func nullInt64Ptr(n sql.NullInt64) *int64 {
+	if !n.Valid {
+		return nil
+	}
+	v := n.Int64
+	return &v
 }

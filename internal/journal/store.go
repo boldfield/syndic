@@ -188,6 +188,8 @@ type AttemptRow struct {
 	EstimatedPromptTokens *int
 	UsagePrompt           *int
 	UsageCompletion       *int
+	UsageCacheRead        *int64
+	UsageCacheWrite       *int64
 	RetryCount            *int
 }
 
