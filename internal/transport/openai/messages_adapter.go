@@ -2,7 +2,6 @@ package openai
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -15,10 +14,6 @@ const MessagesAdapterVersion = "anthropic-messages-v1"
 
 // messagesVersionHeader is the value of anthropic-version (v25 delta section 3).
 const messagesVersionHeader = "2023-06-01"
-
-// errMessagesResponseUnmapped is returned after a 2xx body is read, until the
-// response is mapped.
-var errMessagesResponseUnmapped = errors.New("messages adapter: response mapping not implemented")
 
 // MessagesAdapter is the adapter of the Messages dialect (v25 delta). It
 // embeds the Chat Completions adapter for what does not depend on the dialect:
@@ -63,7 +58,7 @@ func (a *MessagesAdapter) messagesHeaders() (http.Header, []string, error) {
 }
 
 // Complete posts one request to {base_url}/messages (v25 delta section 3).
-// The reply is not mapped yet.
+// The reply is read as v25 delta section 4 says.
 func (a *MessagesAdapter) Complete(ctx context.Context, req transport.CompleteRequest) (transport.CompleteResult, error) {
 	bodyBytes, err := buildMessagesRequestBody(req, a.profile.EffectivePromptCache())
 	if err != nil {
@@ -73,5 +68,49 @@ func (a *MessagesAdapter) Complete(ctx context.Context, req transport.CompleteRe
 	if !reply.bodyReady {
 		return a.finish(reply.result, reply.in, reply.header, reply.err)
 	}
-	return a.finish(reply.result, reply.in, reply.header, errMessagesResponseUnmapped)
+	return a.parseMessagesReply(reply)
+}
+
+// parseMessagesReply maps a 2xx body, read whole by exchange, onto the result
+// and finishes it. The reported model and the native finish are not scrubbed.
+func (a *MessagesAdapter) parseMessagesReply(reply exchangeReply) (transport.CompleteResult, error) {
+	result, recv := reply.result, reply.in
+
+	parsed, usable := parseMessagesBody(reply.rawBody)
+	if !usable {
+		result.Status = transport.StatusError
+		result.TransportStatus = transport.TransportStatusMalformedBody
+		recv.BodyRead = transport.BodyUnparsable
+		return a.finish(result, recv, reply.header, nil)
+	}
+
+	result.Text, _ = transport.Scrub(parsed.Text, reply.secrets)
+	result.ReportedModel = parsed.Model
+	result.NativeFinish = parsed.NativeFinish
+	result.Status = parsed.Status
+	result.TransportStatus = transport.TransportStatusOK
+
+	if len(parsed.ToolCalls) > 0 {
+		result.ToolCalls = make([]transport.ToolCall, len(parsed.ToolCalls))
+		for i, call := range parsed.ToolCalls {
+			id, _ := transport.Scrub(call.ID, reply.secrets)
+			name, _ := transport.Scrub(call.Function.Name, reply.secrets)
+			args, _ := transport.Scrub(call.Function.Arguments, reply.secrets)
+			result.ToolCalls[i] = transport.ToolCall{
+				ID:   id,
+				Type: call.Type,
+				Function: transport.ToolCallFunction{
+					Name:      name,
+					Arguments: args,
+				},
+			}
+		}
+	}
+
+	result.Usage = parsed.Usage.Copy()
+	a.mu.Lock()
+	a.lastUsage = parsed.Usage.Copy()
+	a.mu.Unlock()
+
+	return a.finish(result, recv, reply.header, nil)
 }
