@@ -1386,6 +1386,9 @@ type EvTurnSubmitted struct {
 
 type EvConversationCreated struct {
 	ConversationID string `json:"conversation_id"`
+	// FromTurn is the fork point of a conversation made by
+	// conversation_create with from_turn (v24 delta, section 3).
+	FromTurn string `json:"from_turn,omitempty"`
 }
 
 type EvTurnState struct {
@@ -1561,7 +1564,7 @@ const (
 	// section 2). Not served yet.
 	RequestSubmission = "submission"
 	// RequestConversationCreate creates a conversation, a root or a fork (v24
-	// delta, section 3). Not served yet.
+	// delta, section 3).
 	RequestConversationCreate = "conversation_create"
 	// RequestPreset reads what a preset is under the run's manifest (v24
 	// delta, section 4). Not served yet.
