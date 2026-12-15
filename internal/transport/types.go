@@ -200,6 +200,27 @@ type RefereeResult struct {
 type Usage struct {
 	Prompt     int
 	Completion int
+	// CacheRead and CacheWrite are the tokens the server reports as read from
+	// and written to a prompt cache. Nil is absent, which is not zero.
+	CacheRead  *int64
+	CacheWrite *int64
+}
+
+// Copy returns a copy of u that shares no memory with it; a nil u gives nil.
+func (u *Usage) Copy() *Usage {
+	if u == nil {
+		return nil
+	}
+	c := *u
+	if u.CacheRead != nil {
+		v := *u.CacheRead
+		c.CacheRead = &v
+	}
+	if u.CacheWrite != nil {
+		v := *u.CacheWrite
+		c.CacheWrite = &v
+	}
+	return &c
 }
 
 // CancelStatus records the state of a cancellation request.
