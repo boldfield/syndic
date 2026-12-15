@@ -246,6 +246,8 @@ func TestMessagesInputIsStoredBytes(t *testing.T) {
 		"{ \"a\" :  1 ,\n\t\"b\":[ 1, 2 ] }",
 		`{"html":"<b>&</b>"}`,
 		`{"u":"é<"}`,
+		`{"escaped":"\u003cb\u003e"}`,
+		`{"e":"\u00e9 \ud83d\ude00 \/ \u0026"}`,
 		`{"z":1,"a":2,"m":{"y":1,"b":2}}`,
 		` {"lead":1} `,
 	} {
