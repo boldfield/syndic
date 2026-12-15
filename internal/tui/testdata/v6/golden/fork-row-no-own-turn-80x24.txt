@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation c0ffee00, 0 turns · workspace /ws/here             0 earlier · 100%
+────────────────────────────────────────────────────────────────────────────────
+  forked from 0a1b2c3d at turn f00dface · 0 earlier turns are part of this conve
+  rsation and are not shown here
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+switched to conversation c0ffee00, 0 turns
+┃
+review · idle                                ctrl+o: reviews  tab: switch  /help

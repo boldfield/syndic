@@ -209,6 +209,12 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 	if c != nil {
 		c.live = false
 	}
+	if in.fork != nil {
+		// The row stands above every turn and reads no turn's values; the inputs it is built
+		// from are in chatInput, which is read afresh at every layout, so it is not kept.
+		fl, fr := forkRows(in.fork, in.width)
+		lines, rows = append(lines, fl...), append(rows, fr...)
+	}
 	slots, held := chatSlots(s, ids, in)
 	for i, slot := range slots {
 		id := slot.id

@@ -1,0 +1,24 @@
+[chat]  transcript  participants
+conversation 0a1b2c3d, 1 turns · workspace /ws/here             0 earlier · 100%
+────────────────────────────────────────────────────────────────────────────────
+
+› carry on
+✓ approved by  against abcdef123456
+  the answer
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+switched to conversation 0a1b2c3d, 1 turns
+┃
+review · idle                                ctrl+o: reviews  tab: switch  /help
