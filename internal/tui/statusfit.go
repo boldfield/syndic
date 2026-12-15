@@ -15,6 +15,7 @@ type statusItems struct {
 	next    string // next: <preset>, when /mode has set the next turn's preset
 	quick   string // quick:<name>
 	state   string
+	reason  string // the turn's terminal reason, beside the state
 	elapsed string // elapsed/deadline
 	meter   string
 	tokens  string // tokens/limit
@@ -36,6 +37,7 @@ func (it statusItems) left() string {
 	add(it.next)
 	add(it.quick)
 	add(it.state)
+	add(it.reason)
 	add(it.elapsed)
 	if it.meter != "" && it.tokens != "" {
 		add(it.meter + " " + it.tokens)
@@ -77,13 +79,13 @@ func fitStatusLine(it statusItems, width int) string {
 		return ""
 	}
 	next, meter, reviews, round := it.next, it.meter, it.chatTab, it.round
-	state, elapsed := it.state, it.elapsed
+	state, elapsed, reason := it.state, it.elapsed, it.reason
 
 	build := func(withState, withRight bool) (string, string) {
 		cur := it
-		cur.next, cur.meter, cur.round, cur.state, cur.elapsed = next, meter, round, state, elapsed
+		cur.next, cur.meter, cur.round, cur.state, cur.elapsed, cur.reason = next, meter, round, state, elapsed, reason
 		if !withState {
-			cur.state, cur.elapsed, cur.round = "", "", ""
+			cur.state, cur.elapsed, cur.round, cur.reason = "", "", "", ""
 		}
 		right := ""
 		if withRight {
@@ -108,6 +110,7 @@ func fitStatusLine(it statusItems, width int) string {
 		func() { meter = "" },
 		func() { reviews = false },
 		func() { round = "" },
+		func() { reason = "" },
 		func() {
 			if cellWidth(state) > 5 {
 				state = cutCells(state, 4) + "…"
