@@ -23,10 +23,9 @@ func (c *connection) handlePreset(frame wire.Frame) {
 }
 
 func judgePresetForm(frame wire.Frame) (name, detail string, ok bool) {
-	idTooLong := !wire.RequestIDWithinBound(frame.ID)
 	members, err := wire.ReadMembers(frame.Body, false, "name")
-	if err != nil || !members["name"].Present || idTooLong {
-		return "", wire.FormDetail(idTooLong, ""), false
+	if err != nil || !members["name"].Present {
+		return "", "", false
 	}
 	name, err = wire.WellFormedString(members["name"].Raw)
 	if err != nil {

@@ -49,19 +49,15 @@ func (e *Engine) DescribePreset(name string) (wire.PresetReply, error) {
 		NetworkAllow:     nonNil(eff.NetworkAllow),
 		FileHolding:      e.fileHoldingServers(p),
 	}
-	required := p.RequiredReviewers
+	parts := presetPartsOf(p)
 	if p.Mode == config.ModeDeliberate {
-		reply.Proposers = p.DeliberateProposers()
-		reply.Integrator = p.DeliberateIntegrator()
-		required = p.EffectiveRequiredReviewers()
+		reply.Proposers = parts.proposers
+		reply.Integrator = parts.integrator
 	} else {
-		reply.Author = p.Author
+		reply.Author = parts.author
 	}
-	reply.RequiredReviewers = nonNil(required)
-	reply.MinReviewers = len(required)
-	if p.MinReviewers != nil {
-		reply.MinReviewers = *p.MinReviewers
-	}
+	reply.RequiredReviewers = nonNil(parts.required)
+	reply.MinReviewers = parts.minReviewers
 	return reply, nil
 }
 

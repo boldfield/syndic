@@ -2,6 +2,7 @@ package acceptance
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/wire"
@@ -67,6 +68,12 @@ func TestV24PresetFormAndState(t *testing.T) {
 	}
 	for i, body := range []string{`{"name":"nope"}`, `{"name":"line\nbreak"}`, `{"name":""}`, `{"name":"Review"}`} {
 		p.presetRefused("u"+string(rune('a'+i)), body, wire.ErrorCodePresetInvalid)
+	}
+	// A request id over 128 bytes is no form fault of preset (v24, section 1
+	// bounds it for submission and conversation_create only).
+	long := p.presetRequest(strings.Repeat("i", 129), `{"name":"review"}`)
+	if long.Type != "reply" {
+		t.Fatalf("preset with a 129-byte id = %s %.300s, want a reply", long.Type, long.Body)
 	}
 	f := p.presetRequest("ok", `{"name":"review","unknown":1}`)
 	var reply wire.PresetReply
