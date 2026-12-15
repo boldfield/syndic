@@ -2129,23 +2129,15 @@ func (a *Adapter) addProbeAuth(req *http.Request, secrets *[]string) error {
 }
 
 func (a *Adapter) resolveAuthHeaders(req *http.Request) ([]string, error) {
-	var vals []string
-	if a.profile.Auth != nil {
-		authVal, err := a.resolver.Resolve(*a.profile.Auth)
-		if err != nil {
-			return vals, err
+	headers, vals, err := a.requestHeaders()
+	for name, values := range headers {
+		for i, v := range values {
+			if i == 0 {
+				req.Header.Set(name, v)
+			} else {
+				req.Header.Add(name, v)
+			}
 		}
-		vals = append(vals, authVal)
-		req.Header.Set("Authorization", "Bearer "+authVal)
 	}
-
-	for headerName, secretRef := range a.profile.ExtraHeaders {
-		headerVal, err := a.resolver.Resolve(secretRef)
-		if err != nil {
-			return vals, err
-		}
-		vals = append(vals, headerVal)
-		req.Header.Set(headerName, headerVal)
-	}
-	return vals, nil
+	return vals, err
 }
