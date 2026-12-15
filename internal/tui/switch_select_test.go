@@ -105,6 +105,22 @@ func (p *proxied) openOther(id string) {
 // requested is how many requests of typ were sent after mark.
 func (p *proxied) requested(mark int, typ string) int { return p.log.Count(mark, typ) }
 
+// sentOfTypes is each request of one of typs sent after mark, as its type and
+// id. A key judged by this is judged by the requests its handler can write; a
+// request of another type may come from a command an earlier step started and
+// is not the key's.
+func (p *proxied) sentOfTypes(mark int, typs ...string) []string {
+	var got []string
+	for _, r := range p.log.Since(mark) {
+		for _, typ := range typs {
+			if r.Type == typ {
+				got = append(got, r.Type+" "+r.ID)
+			}
+		}
+	}
+	return got
+}
+
 // refused waits for the message, then checks the conversation did not
 // change; with readAfter false, also that no read followed the lookup.
 func (p *proxied) refused(line, part string, readAfter bool) {
@@ -147,8 +163,8 @@ func TestSwitchWithNothingIsTheUsageRefusal(t *testing.T) {
 				t.Errorf("%q: refusal = %q, want the usage text", line, p.app.refusal)
 			}
 		}
-		if n := len(p.log.Since(m)); n != 0 {
-			t.Errorf("features %v: %d requests were sent", features, n)
+		if sent := p.sentOfTypes(m, wire.RequestConversation, wire.RequestConversationSelect, wire.RequestConversations); len(sent) != 0 {
+			t.Errorf("features %v: requests were sent: %v", features, sent)
 		}
 	}
 }
@@ -190,8 +206,8 @@ func TestSwitchWithoutTheFeatureReadsWordsAsBefore(t *testing.T) {
 	if !strings.Contains(p.app.refusal, "usage: /switch") {
 		t.Errorf("refusal = %q, want usage", p.app.refusal)
 	}
-	if n := len(p.log.Since(m)); n != 0 {
-		t.Errorf("%d requests were sent for a refused line", n)
+	if sent := p.sentOfTypes(m, wire.RequestConversation, wire.RequestConversationSelect, wire.RequestConversations); len(sent) != 0 {
+		t.Errorf("requests were sent for a refused line: %v", sent)
 	}
 	p.refused("/switch fix", "not_found", true)
 	p.enter("/switch " + second[:8])

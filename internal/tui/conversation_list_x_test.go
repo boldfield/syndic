@@ -135,8 +135,9 @@ func TestChooserXDoesNothingWhereItHasNoEffect(t *testing.T) {
 	m := p.log.Mark()
 	nothing := func(why string) {
 		t.Helper()
-		if _, cmd := p.app.Update(runesKey("x")); cmd != nil || p.log.Mark() != m {
-			t.Errorf("%s: x sent something", why)
+		_, cmd := p.app.Update(runesKey("x"))
+		if sent := p.sentOfTypes(m, wire.RequestConversationHidden, wire.RequestConversations); cmd != nil || len(sent) != 0 {
+			t.Errorf("%s: x sent something: command returned %v, requests %v", why, cmd != nil, sent)
 		}
 	}
 	nothing("the default listing")
@@ -172,8 +173,9 @@ func TestChooserXWithoutTheFeatureSendsNothing(t *testing.T) {
 	p.enter("/conversations")
 	p.until("list", func(string) bool { return p.app.conv != nil && p.app.conv.loaded })
 	m := p.log.Mark()
-	if _, cmd := p.app.Update(runesKey("x")); cmd != nil || len(p.log.Since(m)) != 0 {
-		t.Error("x sent something")
+	_, cmd := p.app.Update(runesKey("x"))
+	if sent := p.sentOfTypes(m, wire.RequestConversationHidden, wire.RequestConversations); cmd != nil || len(sent) != 0 {
+		t.Errorf("x sent something: command returned %v, requests %v", cmd != nil, sent)
 	}
 	if v := p.app.View(); !strings.Contains(v, "does not support hiding") {
 		t.Errorf("no notice that hiding is not supported:\n%s", v)
