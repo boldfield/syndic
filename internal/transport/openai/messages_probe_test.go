@@ -672,14 +672,14 @@ func TestMessagesProbeFinishVocabularyInRecordAndExport(t *testing.T) {
 		return 200, messagesProbeBody("tool_use", toolUseContent("toolu_1"), 5)
 	}
 	second := func(map[string]any) (int, string) {
-		return 200, messagesProbeBody("max_tokens", textContent("do"), 5)
+		return 200, messagesProbeBody("refusal", textContent(""), 5)
 	}
 	_, a := newMessagesProbe(t, "5m", true, toolReply(first, second))
 	record := runMessagesProbe(t, a)
 	want := map[string]transport.CompletionStatus{
-		"end_turn":   transport.StatusComplete,
-		"tool_use":   transport.StatusToolCalls,
-		"max_tokens": transport.StatusTruncated,
+		"end_turn": transport.StatusComplete,
+		"tool_use": transport.StatusToolCalls,
+		"refusal":  transport.StatusRefused,
 	}
 	for k, v := range want {
 		if record.FinishReasons[k] != v {
