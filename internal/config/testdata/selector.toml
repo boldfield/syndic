@@ -1,0 +1,65 @@
+# A roster with a [selector]: a small model that chooses among solo, review
+# and deliberate for a turn, within the candidates the operator lists.
+default_preset = "review"
+
+[[participants]]
+id = "alpha"
+model = "llama2"
+route = "api"
+endpoint = "local"
+eligible_roles = ["author", "reviewer"]
+context_tokens = 4096
+bytes_per_token = 4.0
+
+[[participants]]
+id = "beta"
+model = "llama2"
+route = "api"
+endpoint = "local"
+eligible_roles = ["author", "reviewer"]
+context_tokens = 4096
+bytes_per_token = 4.0
+
+[[endpoints]]
+name = "local"
+base_url = "http://localhost:11434/v1"
+declared_location = "local"
+declared_execution = "local"
+declared_billing = "none"
+network_dependency = "none"
+dialect = "chat_completions_v1"
+models = ["llama2", "small-model"]
+tokens_per_byte_max = 1.0
+
+[presets.solo]
+mode = "solo"
+author = "alpha"
+description = "one model answers; for questions and small, low-risk requests"
+
+[presets.review]
+mode = "review"
+author = "alpha"
+required_reviewers = ["beta"]
+description = "one model answers and another reviews it"
+
+[presets.deliberate]
+mode = "deliberate"
+proposers = ["alpha", "beta"]
+integrator = "alpha"
+description = "models draft, critique and merge; for hard design questions"
+
+[policy]
+local_only = true
+
+# selector: chooses the mode of a turn among the candidates, lightest first.
+# Only model, endpoint and candidates are required.
+[selector]
+model             = "small-model"
+endpoint          = "local"
+pool              = "default"
+candidates        = ["solo", "review", "deliberate"]
+fallback          = "review"
+timeout           = "8s"
+max_output_tokens = 128
+default           = false
+context           = "input"

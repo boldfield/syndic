@@ -758,9 +758,37 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		if preset.MinReviewers != nil {
 			pMap["min_reviewers"] = *preset.MinReviewers
 		}
+		if preset.Description != "" {
+			pMap["description"] = preset.Description
+		}
 		presets[name] = pMap
 	}
 	roMap["presets"] = presets
+
+	if sel, ok := roster.SelectorConfig(); ok {
+		candidates := make([]map[string]interface{}, len(sel.Candidates))
+		for i, c := range sel.Candidates {
+			candidates[i] = map[string]interface{}{"name": c.Name, "mode": c.Mode, "description": c.Description}
+		}
+		selMap := map[string]interface{}{
+			"model":             sel.Model,
+			"endpoint":          sel.Endpoint,
+			"pool":              sel.Pool,
+			"candidates":        candidates,
+			"fallback":          sel.Fallback,
+			"timeout":           sel.Timeout.String(),
+			"max_output_tokens": sel.MaxOutputTokens,
+			"default":           sel.Default,
+			"context":           sel.Context,
+		}
+		if sel.ContextTokens != nil {
+			selMap["context_tokens"] = *sel.ContextTokens
+		}
+		if sel.BytesPerToken != nil {
+			selMap["bytes_per_token"] = *sel.BytesPerToken
+		}
+		roMap["selector"] = selMap
+	}
 
 	policy := map[string]interface{}{
 		"local_only": roster.Policy.LocalOnly,
