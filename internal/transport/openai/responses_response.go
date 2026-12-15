@@ -45,9 +45,6 @@ func parseResponsesBody(raw []byte) (parsed parsedResponsesBody, usable bool) {
 	if parsed.Usage != nil {
 		parsed.Usage.CacheRead = readCachedTokens(raw, "input_tokens_details")
 	}
-	if parsed.Usage != nil {
-		parsed.Usage.CacheRead = readCachedTokens(raw, "input_tokens_details")
-	}
 
 	reason, hasReason := incompleteReason(top["incomplete_details"])
 	scan := scanResponsesOutput(output)

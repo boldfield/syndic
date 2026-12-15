@@ -1,7 +1,11 @@
 package openai
 
 import (
+	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -56,6 +60,55 @@ func checkCacheRead(t *testing.T, got *transport.Usage, want *int64) {
 	}
 }
 
+// rawRequest is one request as the server received it.
+type rawRequest struct {
+	header http.Header
+	body   []byte
+}
+
+// rawCaptureServer answers every request with answer and records the headers
+// and exact body bytes it received.
+func rawCaptureServer(t *testing.T, answer string) (*httptest.Server, func() []rawRequest) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []rawRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(r.Body)
+		mu.Lock()
+		seen = append(seen, rawRequest{header: r.Header.Clone(), body: buf.Bytes()})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(server.Close)
+	return server, func() []rawRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]rawRequest(nil), seen...)
+	}
+}
+
+// requireSameRequest checks a case's request equals the baseline's (the body
+// with no details member): the cached count changes no request.
+func requireSameRequest(t *testing.T, got, want []rawRequest) {
+	t.Helper()
+	if len(got) != 1 || len(want) != 1 {
+		t.Fatalf("requests = %d, baseline = %d, want 1 each", len(got), len(want))
+	}
+	if !bytes.Equal(got[0].body, want[0].body) {
+		t.Errorf("request body = %s, want %s", got[0].body, want[0].body)
+	}
+	for _, name := range []string{"Authorization", "Content-Type"} {
+		if g, w := got[0].header.Get(name), want[0].header.Get(name); g != w {
+			t.Errorf("header %s = %q, want %q", name, g, w)
+		}
+	}
+	if len(got[0].header) != len(want[0].header) {
+		t.Errorf("headers = %v, want %v", got[0].header, want[0].header)
+	}
+}
+
 func TestChatCompletionsCachedTokens(t *testing.T) {
 	for _, tc := range cachedTokensCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,14 +116,20 @@ func TestChatCompletionsCachedTokens(t *testing.T) {
 			if tc.details != "" {
 				details = `,"prompt_tokens_details":` + tc.details
 			}
-			server, _ := captureServer(t, "/chat/completions",
-				`{"model":"m","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],`+
-					`"usage":{"prompt_tokens":1500,"completion_tokens":7`+details+`}}`)
-			adapter := New(config.EndpointProfile{Name: "e", BaseURL: server.URL, Dialect: config.DialectChatCompletionsV1, MaxTokensField: "max_tokens"}, &mockResolver{})
-			result, err := adapter.Complete(context.Background(), responsesRequestFor("m", 100))
-			if err != nil {
-				t.Fatal(err)
+			run := func(details string) (*Adapter, transport.CompleteResult, []rawRequest) {
+				server, requests := rawCaptureServer(t,
+					`{"model":"m","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],`+
+						`"usage":{"prompt_tokens":1500,"completion_tokens":7`+details+`}}`)
+				adapter := New(config.EndpointProfile{Name: "e", BaseURL: server.URL, Dialect: config.DialectChatCompletionsV1, MaxTokensField: "max_tokens"}, &mockResolver{})
+				result, err := adapter.Complete(context.Background(), responsesRequestFor("m", 100))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return adapter, result, requests()
 			}
+			_, _, baseline := run("")
+			adapter, result, requests := run(details)
+			requireSameRequest(t, requests, baseline)
 			if result.Status != transport.StatusComplete || result.Text != "ok" || result.TransportStatus != transport.TransportStatusOK {
 				t.Errorf("Status = %q, Text = %q, TransportStatus = %q", result.Status, result.Text, result.TransportStatus)
 			}
@@ -94,14 +153,20 @@ func TestResponsesCachedTokens(t *testing.T) {
 			if tc.details != "" {
 				details = `,"input_tokens_details":` + tc.details
 			}
-			server, _ := captureServer(t, "/responses",
-				`{"model":"m","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],`+
-					`"usage":{"input_tokens":1500,"output_tokens":7`+details+`}}`)
-			adapter := NewResponsesAdapter(config.EndpointProfile{Name: "e", BaseURL: server.URL, Dialect: config.DialectResponsesV1}, &mockResolver{})
-			result, err := adapter.Complete(context.Background(), responsesRequestFor("m", 100))
-			if err != nil {
-				t.Fatal(err)
+			run := func(details string) (*ResponsesAdapter, transport.CompleteResult, []rawRequest) {
+				server, requests := rawCaptureServer(t,
+					`{"model":"m","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],`+
+						`"usage":{"input_tokens":1500,"output_tokens":7`+details+`}}`)
+				adapter := NewResponsesAdapter(config.EndpointProfile{Name: "e", BaseURL: server.URL, Dialect: config.DialectResponsesV1}, &mockResolver{})
+				result, err := adapter.Complete(context.Background(), responsesRequestFor("m", 100))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return adapter, result, requests()
 			}
+			_, _, baseline := run("")
+			adapter, result, requests := run(details)
+			requireSameRequest(t, requests, baseline)
 			if result.Status != transport.StatusComplete || result.Text != "ok" || result.TransportStatus != transport.TransportStatusOK {
 				t.Errorf("Status = %q, Text = %q, TransportStatus = %q", result.Status, result.Text, result.TransportStatus)
 			}
