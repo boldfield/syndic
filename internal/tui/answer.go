@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -244,6 +245,9 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 				by += fmt.Sprintf(" after %d revisions", ti.Round)
 			}
 			add("outcome", outcomeLines(markApproved, fmt.Sprintf("approved by %s against %s", by, hash), in)...)
+			if line := reducedReviewLine(ti); line != "" {
+				add("reduced", contentPrefix+safeLine(line))
+			}
 			if n := lookupCount(s, turnID); n > 0 {
 				add("lookups", fmt.Sprintf("%schecked with %d lookups", contentPrefix, n))
 			}
@@ -406,4 +410,31 @@ func approvers(s State, turnID string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// reducedReviewPrefix starts the terminal reason of an approval from which a
+// reviewer was excused; the ids follow, comma-joined (v10 delta, section 5).
+const reducedReviewPrefix = "approved_reduced:"
+
+// reducedReviewLine is the REDUCED REVIEW line of an approved turn whose
+// approving round excused anyone, from the terminal reason, which names them;
+// empty for any other turn. The required reviewers are those that reviewed
+// and those excused.
+func reducedReviewLine(ti TurnInfo) string {
+	if ti.State != "approved" || ti.TerminalReason == nil {
+		return ""
+	}
+	list, ok := strings.CutPrefix(*ti.TerminalReason, reducedReviewPrefix)
+	if !ok || list == "" {
+		return ""
+	}
+	excused := strings.Split(list, ",")
+	required := append([]string(nil), excused...)
+	for _, r := range ti.Reviewers {
+		if !slices.Contains(required, r) {
+			required = append(required, r)
+		}
+	}
+	return fmt.Sprintf("REDUCED REVIEW: %d of %d required reviewers; excused %s",
+		len(required)-len(excused), len(required), strings.Join(excused, ", "))
 }

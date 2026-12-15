@@ -1458,6 +1458,9 @@ func applyFormWithOwn(s State, turnID string, candidateID, workspace string, in 
 		title = "Apply change set " + cs.ID + " of turn " + turnID + "?"
 	}
 	lines := []string{title, cand}
+	if line := reducedReviewLine(ti); line != "" {
+		lines = append(lines, safeLine(line))
+	}
 	if cs != nil {
 		state := cs.State
 		if in.unsettled != "" {

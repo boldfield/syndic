@@ -69,6 +69,11 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 			it.preset = presetWithReviewer(s, s.Status.DefaultPreset)
 			next()
 			it.state = "idle"
+			// The turn that ended last keeps its reason beside the state, so
+			// a reduced approval is not read as a plain one once it is over.
+			if ti, ok := lastTurn(s); ok && isTerminalState(ti.State) && ti.TerminalReason != nil && *ti.TerminalReason != "" {
+				it.reason = safeLine(*ti.TerminalReason)
+			}
 		}
 		return it
 	}
@@ -87,6 +92,9 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		}
 	}
 	it.state = safeLine(ti.State)
+	if ti.TerminalReason != nil && *ti.TerminalReason != "" {
+		it.reason = safeLine(*ti.TerminalReason)
+	}
 
 	if !ti.SubmittedAt.IsZero() {
 		elapsed := formatDuration(max(now.Sub(ti.SubmittedAt), 0))
@@ -114,6 +122,30 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		it.round = fmt.Sprintf("round %d/%d", ti.Round, ti.MaxRounds)
 	}
 	return it
+}
+
+// lastTurn is the turn of this conversation submitted last. The conversation's own order is
+// authoritative when it is known; otherwise the highest SubmitSeq, the later SubmittedAt breaking
+// a tie.
+func lastTurn(s State) (TurnInfo, bool) {
+	if s.Scope != nil {
+		for i := len(s.Scope.Order) - 1; i >= 0; i-- {
+			if ti, ok := s.Turns[s.Scope.Order[i]]; ok && s.Scope.Turns[s.Scope.Order[i]] {
+				return ti, true
+			}
+		}
+	}
+	var last TurnInfo
+	found := false
+	for id, ti := range s.Turns {
+		if !s.inScope(id) {
+			continue
+		}
+		if !found || ti.SubmitSeq > last.SubmitSeq || ti.SubmitSeq == last.SubmitSeq && ti.SubmittedAt.After(last.SubmittedAt) {
+			last, found = ti, true
+		}
+	}
+	return last, found
 }
 
 // presetWithReviewer is the preset's name, with the one-reviewer words when it
