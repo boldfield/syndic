@@ -219,12 +219,16 @@ func selectByPrefix(ctx context.Context, api conversationAPI, prefix, workspace 
 }
 
 // selectLatest opens the workspace's conversation with the most recent
-// submit, which the engine lists first.
+// submit, which the engine lists first. A conversation with no turn has no
+// submission and is never chosen.
 func selectLatest(ctx context.Context, api conversationAPI, workspace string) (*openConversation, error) {
 	var latest string
 	err := eachConversation(ctx, api, &workspace, false, func(c wire.ConversationSummary) bool {
 		if c.Workspace == nil || *c.Workspace != workspace {
 			return true
+		}
+		if c.LastSubmittedAt == nil {
+			return true // no turn, so no submission (v24 delta, section 3)
 		}
 		latest = c.ID
 		return false
