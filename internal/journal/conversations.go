@@ -509,8 +509,9 @@ func (tx *Tx) SetConversationWorkspace(conversationID, workspace string) error {
 }
 
 // GetMostRecentConversationForWorkspace returns the most recently submitted conversation
-// for a given workspace. Returns nil if no conversation exists for that workspace.
-// Null-workspace conversations are excluded from this query.
+// for a given workspace. Returns nil if no conversation of that workspace has a turn:
+// one with no turn has no submission and is never chosen (v24 delta, section 3,
+// amendment 1). Null-workspace conversations are excluded from this query.
 func (s *Store) GetMostRecentConversationForWorkspace(workspace string) (*ConversationRow, error) {
 	var row *ConversationRow
 	err := s.Tx(func(tx *Tx) error {
@@ -526,7 +527,8 @@ func (tx *Tx) GetMostRecentConversationForWorkspace(workspace string) (*Conversa
 	row := tx.tx.QueryRow(`SELECT `+convColumns+`
 		FROM conversations c
 		WHERE c.workspace = ?
-		ORDER BY COALESCE((SELECT MAX(tk.rowid) FROM turns tk WHERE tk.conversation_id = c.id), -1) DESC, c.id ASC
+			AND EXISTS(SELECT 1 FROM turns tk WHERE tk.conversation_id = c.id)
+		ORDER BY (SELECT MAX(tk.rowid) FROM turns tk WHERE tk.conversation_id = c.id) DESC, c.id ASC
 		LIMIT 1
 	`, workspace)
 
@@ -572,6 +574,68 @@ func (tx *Tx) AdoptConversation(id *string, workspace string) (string, error) {
 	return *id, nil
 }
 
+// lineCTE defines "line" over the conversation id bound to its one
+// placeholder: one row (turn_rowid, depth) per turn of the conversation's
+// line (v24 delta, section 1). depth is the number of forks between the turn's
+// conversation and the one asked about, so the line's order is depth
+// descending, then turn rowid ascending. An ancestor contributes its turns up
+// to and including the rowid of the fork point its descendant forked at.
+const lineCTE = `WITH RECURSIVE anc(conv, cutoff, depth) AS (
+		SELECT ?, NULL, 0
+		UNION ALL
+		SELECT f.conversation_id, f.rowid, anc.depth + 1
+		FROM anc
+		JOIN conversations c ON c.id = anc.conv
+		JOIN turns f ON f.id = c.fork_turn_id
+	), line(turn_rowid, depth) AS (
+		SELECT t.rowid, anc.depth FROM anc
+		JOIN turns t ON t.conversation_id = anc.conv AND (anc.cutoff IS NULL OR t.rowid <= anc.cutoff)
+	)
+	`
+
+// LineTurn is one turn of a conversation's line.
+type LineTurn struct {
+	ID             string
+	ConversationID string
+	// Inherited is whether the turn belongs to an ancestor and not to the
+	// conversation itself.
+	Inherited bool
+}
+
+// ConversationLine returns the conversation's line: its inherited turns, then
+// its own, in order (v24 delta, section 1). One recursive query reads it, however
+// long the chain of forks.
+func (tx *Tx) ConversationLine(conversationID string) ([]LineTurn, error) {
+	rows, err := tx.tx.Query(lineCTE+`
+		SELECT t.id, t.conversation_id, l.depth > 0
+		FROM line l JOIN turns t ON t.rowid = l.turn_rowid
+		ORDER BY l.depth DESC, l.turn_rowid ASC
+	`, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("query conversation line: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var turns []LineTurn
+	for rows.Next() {
+		var lt LineTurn
+		if err := rows.Scan(&lt.ID, &lt.ConversationID, &lt.Inherited); err != nil {
+			return nil, fmt.Errorf("scan line turn: %w", err)
+		}
+		turns = append(turns, lt)
+	}
+	return turns, rows.Err()
+}
+
+// InheritedTurnCount is the number of inherited turns of the conversation:
+// none for a root.
+func (tx *Tx) InheritedTurnCount(conversationID string) (int, error) {
+	var n int
+	if err := tx.tx.QueryRow(lineCTE+`SELECT COUNT(*) FROM line WHERE depth > 0`, conversationID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count inherited turns: %w", err)
+	}
+	return n, nil
+}
+
 // HistoryTurn is one finished turn of a conversation as history is built
 // from it: the user's input and the answer the user was shown.
 type HistoryTurn struct {
@@ -595,10 +659,11 @@ type HistoryTurn struct {
 	RunID string
 }
 
-// ConversationHistory returns the conversation's finished turns, oldest
-// first. A turn that is not terminal is not history yet.
+// ConversationHistory returns the terminal turns of the conversation's line
+// (inherited turns, then own), in the line's order, each read from the
+// journal's rows as they stand now. A turn that is not terminal is not history yet.
 func (tx *Tx) ConversationHistory(conversationID string) ([]HistoryTurn, error) {
-	rows, err := tx.tx.Query(`
+	rows, err := tx.tx.Query(lineCTE+`
 		SELECT t.id, t.terminal_state, t.mode, t.file_tainted,
 			COALESCE(t.terminal_reason, ''), COALESCE(t.preset, ''), COALESCE(t.quick_profile, ''), t.run_id,
 			COALESCE(t.input, (`+turnInputMessage("content", "t.id")+`), ''),
@@ -606,9 +671,9 @@ func (tx *Tx) ConversationHistory(conversationID string) ([]HistoryTurn, error) 
 				(SELECT a.text FROM attempts a
 					WHERE a.turn_id = t.id AND a.phase = 'author' AND a.text IS NOT NULL
 					ORDER BY a.rowid DESC LIMIT 1), '')
-		FROM turns t
-		WHERE t.conversation_id = ? AND t.terminal_state IS NOT NULL
-		ORDER BY t.rowid ASC
+		FROM line l JOIN turns t ON t.rowid = l.turn_rowid
+		WHERE t.terminal_state IS NOT NULL
+		ORDER BY l.depth DESC, l.turn_rowid ASC
 	`, conversationID)
 	if err != nil {
 		return nil, fmt.Errorf("query conversation history: %w", err)
@@ -625,13 +690,14 @@ func (tx *Tx) ConversationHistory(conversationID string) ([]HistoryTurn, error) 
 	return turns, rows.Err()
 }
 
-// ConversationFileTainted reports whether any turn of the conversation is
-// file-tainted. It reads every turn, not the history a submit includes, so a
-// trim cannot clear it.
+// ConversationFileTainted reports whether any turn of the conversation's line
+// is file-tainted (v24 delta, section 3, amendment 3). It reads every turn of
+// the line, not the history a submit includes, so a trim cannot clear it. A
+// parent's turn after the fork point is not in the line.
 func (tx *Tx) ConversationFileTainted(conversationID string) (bool, error) {
 	var tainted bool
-	if err := tx.tx.QueryRow(`
-		SELECT EXISTS(SELECT 1 FROM turns WHERE conversation_id = ? AND file_tainted)
+	if err := tx.tx.QueryRow(lineCTE+`
+		SELECT EXISTS(SELECT 1 FROM line l JOIN turns t ON t.rowid = l.turn_rowid WHERE t.file_tainted)
 	`, conversationID).Scan(&tainted); err != nil {
 		return false, fmt.Errorf("query conversation taint: %w", err)
 	}
