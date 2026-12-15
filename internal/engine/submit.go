@@ -181,7 +181,10 @@ func submissionHash(req wire.SubmitRequest) (string, error) {
 		Attachments []string `json:"attachments,omitempty"`
 		// RetryOf is omitted when empty, for the same reason.
 		RetryOf string `json:"retry_of,omitempty"`
-	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments, req.RetryOf})
+		// RequireManifestHash is omitted when absent (nil), for the same reason; an
+		// explicit empty string is present and is hashed.
+		RequireManifestHash *string `json:"require_manifest_hash,omitempty"`
+	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments, req.RetryOf, req.RequireManifestHash})
 	if err != nil {
 		return "", err
 	}
@@ -287,6 +290,14 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		refused := refusal(wire.ErrorCodeSubmissionClosed)
 		refused.ClosedAt = strPtr(closedAt.UTC().Format(time.RFC3339Nano))
 		return wire.SubmitReply{}, refused
+	}
+
+	// The condition (v24 delta, section 4) follows the closed-id test and
+	// precedes every other, so nothing is written or dispatched when it fails.
+	if req.RequireManifestHash != nil && *req.RequireManifestHash != e.manifestHash {
+		changed := refusal(wire.ErrorCodeConfigChanged)
+		changed.ManifestHash = strPtr(e.manifestHash)
+		return wire.SubmitReply{}, changed
 	}
 
 	// A retry submit sends no attachments, so their paths are not validated.
