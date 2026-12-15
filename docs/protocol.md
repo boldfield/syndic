@@ -181,10 +181,12 @@ builds its client method), and no refusal below other than those of
 - Error codes `submission_closed{closed_at}`, `configuration_changed{
   manifest_hash}`, `creation_conflict{conversation_id}` and `not_forkable`
   (detail `state:open` for an open turn). A `budget` refusal gains
-  `fits_without_history`, a boolean that is sent when false.
+  `fits_without_history`, a boolean sent on every context refusal,
+  true or false.
   `creation_conflict` and `not_forkable` are sent by `conversation_create`;
   `submission_closed` is sent by `submit` from the task after `submission`;
-  `configuration_changed` and `fits_without_history` are not sent yet.
+  `configuration_changed` is not sent yet, and `fits_without_history` is sent by
+  `submit` on a context refusal.
 - Features `"submissions"`, `"forks"` and `"presets"`
   (`wire.FeatureSubmissions`, `wire.FeatureForks`, `wire.FeaturePresets`) are
   not yet listed in `hello.features`.
