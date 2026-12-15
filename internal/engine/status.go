@@ -85,6 +85,8 @@ func (e *Engine) Status() (wire.StatusReply, error) {
 		return wire.StatusReply{}, err
 	}
 
+	reply.Selector = e.selectorStatus(reply.Health)
+
 	names := make([]string, 0, len(poolNames))
 	for name := range poolNames {
 		names = append(names, name)
@@ -300,14 +302,26 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 // probe state only: a referee is no participant, so it has no eligible roles.
 func (e *Engine) probeSubjects() []wire.ProbeSubject {
 	var out []wire.ProbeSubject
+	type subject struct {
+		kind  string
+		label string
+		refereeIdentity
+	}
+	var subjects []subject
 	for _, r := range refereeIdentities(e.roster) {
+		subjects = append(subjects, subject{"referee", manifest.RefereeLabel(r.Endpoint, r.Model), r})
+	}
+	if sel, ok := e.roster.SelectorConfig(); ok {
+		subjects = append(subjects, subject{"selector", manifest.SelectorLabel(sel.Endpoint, sel.Model), refereeIdentity{sel.Endpoint, sel.Model}})
+	}
+	for _, sj := range subjects {
+		r, label := sj.refereeIdentity, sj.label
 		ep := endpointOf(e.roster, r.Endpoint)
 		if ep == nil {
 			continue
 		}
-		label := "referee:" + r.Endpoint + ":" + r.Model
 		subj := wire.ProbeSubject{
-			Kind:         "referee",
+			Kind:         sj.kind,
 			Identity:     label,
 			Endpoint:     r.Endpoint,
 			Model:        r.Model,

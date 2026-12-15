@@ -60,6 +60,9 @@ type probeTarget struct {
 	pool         string
 	contextLen   int
 	adapter      transport.Adapter
+	// kind is the label prefix of an identity no participant names:
+	// "referee" when empty, or "selector".
+	kind string
 }
 
 // subjects is the key each result map holds for the target: its participants,
@@ -75,6 +78,9 @@ func (t *probeTarget) subjects() []string {
 func (t *probeTarget) labels() []string {
 	if len(t.participants) > 0 {
 		return t.participants
+	}
+	if t.kind == "selector" {
+		return []string{manifest.SelectorLabel(t.endpoint.Name, t.model)}
 	}
 	return []string{"referee:" + t.endpoint.Name + ":" + t.model}
 }
@@ -217,7 +223,53 @@ func (e *Engine) probeTargets(roster *config.Roster, built manifest.Built, adapt
 		index[key] = len(targets)
 		targets = append(targets, probeTarget{endpoint: *ep, model: r.Model, pool: pool, adapter: adapter})
 	}
+
+	if t, ok := e.selectorProbeTarget(roster, built, adapters, versions, index); ok {
+		targets = append(targets, t)
+	}
 	return targets
+}
+
+// selectorProbeTarget is the selector's probe target (v11 delta section 2),
+// selected as a referee identity is: only where billing allows, and not when
+// a participant, a referee or a usable record already settles the identity.
+func (e *Engine) selectorProbeTarget(roster *config.Roster, built manifest.Built, adapters map[string]transport.Adapter, versions map[string]string, index map[string]int) (probeTarget, bool) {
+	sel, ok := roster.SelectorConfig()
+	if !ok || (built.Selector != nil && built.Selector.Usable) {
+		return probeTarget{}, false
+	}
+	ep := endpointOf(roster, sel.Endpoint)
+	if ep == nil || !probeAllowed(*ep, e.probeMissing) {
+		return probeTarget{}, false
+	}
+	if _, ok := index[sel.Endpoint+"\x00"+sel.Model]; ok {
+		return probeTarget{}, false // probed already under another subject
+	}
+	adapter, version := transport.Adapter(nil), ""
+	for _, p := range roster.Participants {
+		if p.Endpoint == sel.Endpoint && adapters[p.ID] != nil {
+			adapter, version = adapters[p.ID], versions[p.ID]
+			break
+		}
+	}
+	if adapter == nil {
+		a, v, err := e.newAdapter(config.Participant{ID: manifest.SelectorLabel(sel.Endpoint, sel.Model), Endpoint: sel.Endpoint, Model: sel.Model, Route: "api"}, *ep)
+		if err != nil {
+			log.Printf("engine: adapter for selector %s/%s: %v", sel.Endpoint, sel.Model, err)
+			return probeTarget{}, false
+		}
+		adapter, version = a, v
+	}
+	if usable, err := e.recordUsable(*ep, sel.Model, version); err != nil {
+		log.Printf("engine: selector record %s/%s: %v", sel.Endpoint, sel.Model, err)
+	} else if usable {
+		return probeTarget{}, false
+	}
+	ctxLen := 0
+	if sel.ContextTokens != nil {
+		ctxLen = *sel.ContextTokens
+	}
+	return probeTarget{endpoint: *ep, model: sel.Model, pool: sel.Pool, contextLen: ctxLen, adapter: adapter, kind: "selector"}, true
 }
 
 // probeAllowed reports whether start-time probing may probe a participant on
@@ -904,5 +956,16 @@ func withProbeFailures(b manifest.Built, failed map[string]probeFailureDetail) m
 		refs[name] = r
 	}
 	b.Referees = refs
+	// So does the selector; a probe shared with a participant or a referee
+	// on the identity reports under that subject's label.
+	if b.Selector != nil && !b.Selector.Usable {
+		sel := *b.Selector
+		if detail, ok := failed[manifest.SelectorLabel(sel.Endpoint, sel.Model)]; ok {
+			sel.Detail = probeFailedPrefix + detail.reason
+			sel.FailingStep = detail.failingStep
+			sel.ServerStatus = detail.serverStat
+		}
+		b.Selector = &sel
+	}
 	return b
 }

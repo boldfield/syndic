@@ -401,6 +401,25 @@ type StatusHealth struct {
 	Generation int64   `json:"generation"`
 }
 
+// SelectorStatus is the status reply's account of the selector (v11 delta,
+// sections 2 and 4). It is absent when the roster has no [selector].
+type SelectorStatus struct {
+	Present bool `json:"present"`
+	Default bool `json:"default"`
+	Usable  bool `json:"usable"`
+	// Detail says why the selector is not usable.
+	Detail   string `json:"detail,omitempty"`
+	Endpoint string `json:"endpoint"`
+	Model    string `json:"model"`
+	// State is the identity's v10 health state; Health is its row, when it
+	// has one.
+	State  string        `json:"state"`
+	Health *StatusHealth `json:"health,omitempty"`
+	// ReceivesSelectedInputs is true: the input of every selected turn is
+	// sent to Endpoint, including turns whose participants are all local.
+	ReceivesSelectedInputs bool `json:"receives_selected_inputs"`
+}
+
 // MCPOff is one MCP tool that is not offered, with the reason.
 type MCPOff struct {
 	Server string `json:"server"`
@@ -411,7 +430,7 @@ type MCPOff struct {
 // ProbeSubject represents a probe target that is not a participant (e.g., a referee).
 // It carries probe status and failure information without implying role capabilities.
 type ProbeSubject struct {
-	Kind                string   `json:"kind"` // "referee"
+	Kind                string   `json:"kind"` // "referee" or "selector"
 	Identity            string   `json:"identity"`
 	Endpoint            string   `json:"endpoint"`
 	Model               string   `json:"model"`
@@ -487,6 +506,9 @@ type StatusReply struct {
 	// (v10 delta, section 9).
 	Cooldowns []CooldownRecord `json:"cooldowns,omitempty"`
 	Health    []StatusHealth   `json:"health,omitempty"`
+	// Selector is the selector identity (v11 delta, section 2); absent
+	// when the roster has no [selector].
+	Selector *SelectorStatus `json:"selector,omitempty"`
 }
 
 // MCPServerStatus is the participants reply's account of one MCP server:
