@@ -654,6 +654,9 @@ func listConversations(store *journal.Store, id string, workspace *string, curso
 			Running:         c.Running,
 			Preview:         c.Preview,
 		}
+		if c.ParentID != nil && c.ForkTurnID != nil {
+			items[i].Parent = &wire.ConversationParent{ConversationID: *c.ParentID, TurnID: *c.ForkTurnID}
+		}
 		if names {
 			items[i].Name = wire.ListedName{Listed: true, Text: c.Name}
 		}
@@ -678,6 +681,19 @@ func getConversation(store *journal.Store, openState func(turnID string) (string
 		return nil, err
 	}
 	reply := &wire.ConversationReply{ID: conv.ID, Turns: make([]wire.ConversationTurnSummary, len(turns))}
+	if conv.ParentID != nil && conv.ForkTurnID != nil {
+		reply.Parent = &wire.ConversationParent{ConversationID: *conv.ParentID, TurnID: *conv.ForkTurnID}
+		var inherited int
+		err := store.Tx(func(tx *journal.Tx) error {
+			var txErr error
+			inherited, txErr = tx.InheritedTurnCount(conv.ID)
+			return txErr
+		})
+		if err != nil {
+			return nil, err
+		}
+		reply.Inherited = &inherited
+	}
 	for i, t := range turns {
 		state := ""
 		if t.TerminalState != nil {
