@@ -458,6 +458,8 @@ syndic mcp inspect docs   # list the server's tools and their definitions
 syndic mcp pin docs       # record the definitions of the tools in the roster
 ```
 
+`syndic mcp status` checks every server at once: it lists each one and reports which tools the pins would withhold.
+
 For a remote server that needs a login, run `syndic mcp login tracker` first. Then grant the tools in a preset: `mcp:docs` grants every listed tool of the server, `mcp:docs/search` grants one. Reviewers can be granted read tools only, so name them one by one in `reviewer_tools`. If a server changes a tool's definition, the tool is withheld until you pin again.
 
 These commands read `./syndic.toml` if the current directory has one, and otherwise the roster in `~/.config/syndic`; pass `--roster` to name another.
@@ -542,6 +544,7 @@ The `[mcp]` table also takes these limits, with their defaults: `max_definition_
 | `syndic probe` | Probe one model: `--endpoint <name> --model <name>`. The daemon must be stopped. Also `--roster`, `--journal`, `--secrets-dir`, `--raw-dir`, `--export-dir`, `--context-tokens`, `--skip-overlength`, `--skip-calibration`. |
 | `syndic mcp inspect <server>` | List an MCP server's tools without changing anything. |
 | `syndic mcp pin <server>` | Record the tool definitions you accept. Asks before replacing one that changed. |
+| `syndic mcp status [<server>...]` | List every MCP server, or the named ones, and report for each tool in the roster whether its pin matches. Changes nothing. Exits 1 if a server cannot be listed or a tool would be withheld for its pin. It does not apply the engine's schema check, which the participants reply reports. |
 | `syndic mcp login <server>` | Log in to a remote MCP server. |
 | `syndic mcp clear-provenance <server>` | State that the server no longer holds workspace content. Deletes the marked persistent directories of the server, under every roster name that shares its destination, and journals the start and the completion. The daemon must be stopped: with one running, it exits with status 5. It is refused, with status 4, while an instance of the server is unresolved; start the daemon so it can resolve the instance, stop it, and run the command again. If a deletion fails, every mark stays in force; run it again. Also `--roster` and `--journal`. |
 

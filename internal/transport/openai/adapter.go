@@ -913,11 +913,9 @@ func (a *Adapter) parseChatCompletionsBody(reply exchangeReply) (transport.Compl
 		if respData.Usage.CompletionTokens != nil {
 			result.Usage.Completion = *respData.Usage.CompletionTokens
 		}
+		result.Usage.CacheRead = readCachedTokens(reply.rawBody, "prompt_tokens_details")
 		a.mu.Lock()
-		a.lastUsage = &transport.Usage{
-			Prompt:     result.Usage.Prompt,
-			Completion: result.Usage.Completion,
-		}
+		a.lastUsage = result.Usage.Copy()
 		a.mu.Unlock()
 	}
 
@@ -969,10 +967,7 @@ func (a *Adapter) Usage(ctx context.Context) (*transport.Usage, error) {
 		return nil, transport.ErrUsageUnavailable
 	}
 
-	return &transport.Usage{
-		Prompt:     a.lastUsage.Prompt,
-		Completion: a.lastUsage.Completion,
-	}, nil
+	return a.lastUsage.Copy(), nil
 }
 
 type MessageInput struct {

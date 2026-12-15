@@ -375,15 +375,16 @@ func (tx *Tx) GetAttempt(attemptID string) (*AttemptRow, error) {
 	var estimatedPromptTokens sql.NullInt64
 	var usagePrompt sql.NullInt64
 	var usageCompletion sql.NullInt64
+	var usageCacheRead, usageCacheWrite sql.NullInt64
 	var retryCount sql.NullInt64
 
 	if err := tx.tx.QueryRow(`
-		SELECT id, turn_id, participant, phase, epoch, dispatched_at, deadline, state, status, cancellation_state, quarantined, raw_output, scrub_count, observed_identity, native_finish, transport_status, repair_of, gate_error, commentary, delimiter, max_output_tokens, estimated_prompt_tokens, usage_prompt, usage_completion, retry_count
+		SELECT id, turn_id, participant, phase, epoch, dispatched_at, deadline, state, status, cancellation_state, quarantined, raw_output, scrub_count, observed_identity, native_finish, transport_status, repair_of, gate_error, commentary, delimiter, max_output_tokens, estimated_prompt_tokens, usage_prompt, usage_completion, usage_cache_read, usage_cache_write, retry_count
 		FROM attempts WHERE id = ?
 	`, attemptID).Scan(
 		&row.ID, &turnID, &row.Participant, &row.Phase, &row.Epoch, &dispatchedAtStr, &deadlineStr, &row.State,
 		&status, &row.CancellationState, &row.Quarantined, &row.RawOutput, &scrubCount, &observedIdentity, &nativeFinish, &transportStatus, &repairOf,
-		&gateError, &commentary, &delimiter, &maxOutputTokens, &estimatedPromptTokens, &usagePrompt, &usageCompletion, &retryCount,
+		&gateError, &commentary, &delimiter, &maxOutputTokens, &estimatedPromptTokens, &usagePrompt, &usageCompletion, &usageCacheRead, &usageCacheWrite, &retryCount,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("attempt not found")
@@ -450,6 +451,7 @@ func (tx *Tx) GetAttempt(attemptID string) (*AttemptRow, error) {
 		uc := int(usageCompletion.Int64)
 		row.UsageCompletion = &uc
 	}
+	row.UsageCacheRead, row.UsageCacheWrite = nullInt64Ptr(usageCacheRead), nullInt64Ptr(usageCacheWrite)
 	if retryCount.Valid {
 		rc := int(retryCount.Int64)
 		row.RetryCount = &rc

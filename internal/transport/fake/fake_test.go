@@ -2243,3 +2243,30 @@ func TestCheckModelsUnscriptedPasses(t *testing.T) {
 		t.Fatalf("calls = %d", a.ModelsCheckCalls())
 	}
 }
+
+// TestReplyReturnsScriptedCacheFigures verifies a scripted step hands back the
+// cache-read and cache-write figures it was given.
+func TestReplyReturnsScriptedCacheFigures(t *testing.T) {
+	read, write := int64(1200), int64(300)
+	adapter := New([]Step{{
+		Kind:            StepKindReply,
+		Text:            "Response",
+		Status:          transport.StatusComplete,
+		TransportStatus: transport.TransportStatusOK,
+		Usage:           &transport.Usage{Prompt: 1500, Completion: 5, CacheRead: &read, CacheWrite: &write},
+	}}, Options{})
+	result, err := adapter.Complete(context.Background(), transport.CompleteRequest{
+		Envelope:        transport.AttemptEnvelope{Participant: "t", TurnID: "t", Phase: "t", Epoch: 1, AttemptID: "t", CandidateHash: "t"},
+		Model:           "test",
+		Messages:        []transport.Message{{Role: "user", Content: "test"}},
+		MaxOutputTokens: 100,
+		Deadline:        time.Now().Add(2 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if result.Usage == nil || result.Usage.CacheRead == nil || *result.Usage.CacheRead != 1200 ||
+		result.Usage.CacheWrite == nil || *result.Usage.CacheWrite != 300 {
+		t.Errorf("Usage = %+v", result.Usage)
+	}
+}

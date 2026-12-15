@@ -94,6 +94,8 @@ func TestMigration036UpgradeLeavesEveryRowAsItWasAndRetryOfEmpty(t *testing.T) {
 	before := dumpExistingTables(t, conn, tables)
 	turnsBefore := turnsWithoutRetryOf(t, conn)
 	conversationsBefore := originalConversationRows(t, conn)
+	attemptsBefore := tableWithoutCacheColumns(t, conn, "attempts")
+	dispatchesBefore := tableWithoutCacheColumns(t, conn, "attempt_dispatches")
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +115,12 @@ func TestMigration036UpgradeLeavesEveryRowAsItWasAndRetryOfEmpty(t *testing.T) {
 			// gains the creation columns from the later migration 038
 			if a := originalConversationRows(t, c); conversationsBefore != a {
 				t.Errorf("conversations changed beyond the creation columns:\nbefore: %s\nafter:  %s", conversationsBefore, a)
+			}
+		case "attempts", "attempt_dispatches":
+			// gain the cache columns from the later migration 039
+			before := map[string]string{"attempts": attemptsBefore, "attempt_dispatches": dispatchesBefore}[name]
+			if a := tableWithoutCacheColumns(t, c, name); before != a {
+				t.Errorf("table %s changed beyond the cache columns:\nbefore: %s\nafter:  %s", name, before, a)
 			}
 		case "turns":
 			if a := turnsWithoutRetryOf(t, c); turnsBefore != a {

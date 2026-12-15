@@ -88,11 +88,11 @@ The client library exposes these as `Client.Resume` and `Client.Suspend`.
 ## v24: submissions, forks and presets
 
 The v24 delta (`docs/design/v24-delta-forks-and-submissions.md`) is on the wire
-as types and constants, and `submission` is served. **Not yet served:** the
-engine answers `conversation_create` and `preset` as an unknown request,
-`hello` does not list the three features (`submissions` is listed from the task
-that builds the client's method), and no refusal below other than those of
-`submission` is sent. The protocol version is unchanged.
+as types and constants, and `submission` and `conversation_create` are served.
+**Not yet served:** the engine answers `preset` as an unknown request,
+`hello` does not list the three features (each is listed from the task that
+builds its client method), and no refusal below other than those of
+`submission` and `conversation_create` is sent. The protocol version is unchanged.
 
 - `submission{submission_id, close?}` (`wire.RequestSubmission`) replies
   `{submission_id, outcome, turn_id?, conversation_id?, closed_at?}`;
@@ -119,7 +119,36 @@ that builds the client's method), and no refusal below other than those of
   event and dispatches nothing. Only `admitted` and `closed` are final.
 - `conversation_create{creation_id, workspace?, from_turn?, name?}`
   (`wire.RequestConversationCreate`) replies `{conversation_id, created,
-  parent?}`; `parent` is `{conversation_id, turn_id}`. Not yet served.
+  parent?}`; `parent` is `{conversation_id, turn_id}` for a child. Served; `hello`
+  does not list `forks` until the client's method is built. The body is read
+  from its own bytes, as `submission`'s is. Step 1, the form, is tested before
+  the engine's state and before the journal, and a failure is `bad_request` in
+  every state: the request id at most 128 bytes (detail `request_id_too_long`);
+  `creation_id` present, a well-formed string, non-empty and at most 128 bytes;
+  `from_turn`, `name` and `workspace` each absent, `null` or a well-formed
+  string (a lone surrogate escape is not, and is never decoded to U+FFFD); none
+  of the four names given twice, in any spelling; `workspace` not present with
+  `from_turn`. Step 2, replay, for a `creation_id` already stored: the stored
+  conversation with `created: false` when the hash of `from_turn`, `name` and
+  `workspace` is equal, else `creation_conflict{conversation_id}`; nothing is
+  written and nothing later is tested, and both are answered while the engine
+  is stopping or probing. The hash is over, for each member in that order, one
+  byte (0 absent, 1 present) and, if present, the string's length as 8 bytes
+  big-endian and its bytes as decoded, before any judging; present-and-empty
+  differs from absent, and the order of members, how a string was escaped and
+  unknown members do not enter it (`engine.CreationHash`). Step 3, for an id
+  not stored, in this order: `stopping` or `probing`; `invalid_name` (also for
+  a text v21 reads as removal); the fork point, `not_found` with detail
+  `fork_turn_unknown`, or `not_forkable` with detail `state:open` for an open
+  turn (every terminal state is accepted); for a root, its workspace as
+  `submit` takes one (an empty one is none). A refusal stores nothing and
+  leaves the id free. The replay test and the write are one transaction under
+  the engine's lock: the conversation row, its name row and the event
+  `conversation_created{conversation_id, from_turn?}` are written together or
+  not at all, and of two equal requests that arrive together one creates and the
+  other is answered as a replay. The request takes no turn's exclusivity: it is
+  accepted while a turn is open or an apply runs, and changes nothing of the
+  parent.
 - `preset{name}` (`wire.RequestPreset`) replies `{name, manifest_hash, mode,
   author?, proposers?, integrator?, required_reviewers, min_reviewers, tools,
   reviewer_tools, allow_web_with_read, network_allow, file_holding}`. Not yet
@@ -136,8 +165,10 @@ that builds the client's method), and no refusal below other than those of
 - Error codes `submission_closed{closed_at}`, `configuration_changed{
   manifest_hash}`, `creation_conflict{conversation_id}` and `not_forkable`
   (detail `state:open` for an open turn). A `budget` refusal gains
-  `fits_without_history`, a boolean that is sent when false. None is sent yet;
-  `submission_closed` is sent by `submit` from the task after `submission`.
+  `fits_without_history`, a boolean that is sent when false.
+  `creation_conflict` and `not_forkable` are sent by `conversation_create`;
+  `submission_closed` is sent by `submit` from the task after `submission`;
+  `configuration_changed` and `fits_without_history` are not sent yet.
 - Features `"submissions"`, `"forks"` and `"presets"`
   (`wire.FeatureSubmissions`, `wire.FeatureForks`, `wire.FeaturePresets`) are
   not yet listed in `hello.features`.
