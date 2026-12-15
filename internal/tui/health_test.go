@@ -710,23 +710,226 @@ func TestTabPrintsNoCommandLineForANameTheDisplayEscapes(t *testing.T) {
 	}
 }
 
+// typedResume reads a command line the way a typed one is read, with the
+// words dispatch splits it into and parseResume, and returns the request it
+// names. ok is false when the line is not a /resume with a target that the
+// parser accepts.
+func typedResume(line string) (key string, ok bool) {
+	words := strings.Fields(line)
+	if len(words) < 2 || words[0] != "/resume" {
+		return "", false
+	}
+	req, _, refusal := parseResume(words[1:])
+	return resumeKey(req), refusal == ""
+}
+
+// commandLines is the text after each "resume: " or "clear: " label in a
+// rendering of the participants tab, trailing padding removed.
+func commandLines(out string) []string {
+	var cmds []string
+	for _, l := range strings.Split(out, "\n") {
+		for _, label := range []string{"resume: ", "clear: "} {
+			if i := strings.Index(l, label); i >= 0 {
+				cmds = append(cmds, strings.TrimRight(l[i+len(label):], " "))
+			}
+		}
+	}
+	return cmds
+}
+
+// TestCommandName: the participants tab prints a command line for a row only
+// when that exact line, read as a typed line is read, is the row's own
+// request (OQ-24). For every kind of name, at each of the four sites (the
+// member row's resume line, the endpoint row's, the cooling participant's
+// clear line and the named scope's), whenever a line is printed, feeding
+// the exact printed text to the parser yields the row's request, and
+// dispatching it reaches the send; when none is printed there is no
+// "resume:" or "clear:" line, no /resume at all and no blank line in its
+// place, and the row's state, cause and times are shown as for any other.
 func TestCommandName(t *testing.T) {
-	for name, want := range map[string]bool{
-		"rev": true, "gpu-box": true, "": true, `a\x1b`: true, "gpu-\u00e9": true,
-		"two words": false, "a\tb": false, "a\u00a0b": false,
-		"gpu\x7f": false, "rev\x01": false, "a\u202eb": false, "a\u2066b": false, "a\u0085b": false, "a\xffb": false, "a\nb": false,
-	} {
-		if got := commandName(name); got != want {
-			t.Errorf("commandName(%q) = %v, want %v", name, got, want)
+	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	const since = "2026-11-19T23:00:00Z"
+	names := []struct {
+		label, name string
+		prints      bool
+	}{
+		{"plain", "rev", true},
+		{"space", "two words", false},
+		{"tab", "a\tb", false},
+		{"DEL", "gpu\x7f", false},
+		{"C0 control", "rev\x01", false},
+		{"C1 control", "a\u0085b", false},
+		{"bidi override", "a\u202eb", false},
+		{"invalid UTF-8", "a\xffb", false},
+		{"empty", "", false},
+		{"the word participant", "participant", true},
+		{"the word endpoint", "endpoint", true},
+		{"the word scope", "scope", true},
+		{"the word clear-cooldown", "clear-cooldown", true},
+		{"backslash", `a\x1b`, true},
+		{"non-ASCII letter", "gpu-\u00e9", true},
+	}
+	sites := []struct {
+		label string
+		state func(name string) (State, string) // the state, and the selected participant
+		head  func(name string) string          // the row's first line, as shown
+		want  func(name string) string          // the row's own request
+	}{
+		{"member row",
+			func(n string) (State, string) {
+				s := NewState()
+				s.Participants[n] = ParticipantInfo{ID: n, State: "suspended", Endpoint: "local",
+					Health: &wire.ParticipantHealth{Row: "member", Cause: "operator", Since: since, NextCheck: strp("2026-11-20T00:10:00Z")}}
+				return s, n
+			},
+			func(n string) string {
+				return plain(n) + ": suspended, cause operator, member row, since 2026-11-19 23:00:00Z (1h0m ago)"
+			},
+			func(n string) string { return wantResume(n, "", "", false) }},
+		{"endpoint row",
+			func(n string) (State, string) {
+				s := NewState()
+				s.Participants["other"] = ParticipantInfo{ID: "other", State: "quota", Endpoint: n,
+					Health: &wire.ParticipantHealth{Row: "endpoint", Cause: "quota", Since: since,
+						LastResult: &wire.LastResult{Class: "quota", TransportStatus: "429", At: "2026-11-19T23:30:00Z"}}}
+				return s, "other"
+			},
+			func(string) string {
+				return "other: quota, cause quota, endpoint row, since 2026-11-19 23:00:00Z (1h0m ago)"
+			},
+			func(n string) string { return wantResume("", n, "", false) }},
+		{"cooling participant",
+			func(n string) (State, string) {
+				s := NewState()
+				s.Participants[n] = ParticipantInfo{ID: n, State: "ready", Endpoint: "local",
+					Cooling: &wire.ParticipantCooling{Unbounded: true, Cause: "throttled"}}
+				return s, n
+			},
+			func(n string) string { return plain(n) + ": cooling, cause throttled, until cleared" },
+			func(n string) string { return wantResume(n, "", "", true) }},
+		{"named scope",
+			func(n string) (State, string) {
+				s := NewState()
+				s.Status = &wire.StatusReply{Cooldowns: []wire.CooldownRecord{
+					{ScopeKey: "name:" + n, Model: "m1", NotBefore: strp("2026-11-20T00:05:00Z"), Cause: "throttled"}}}
+				return s, ""
+			},
+			func(n string) string {
+				return "  " + plain("name:"+n) + " m1, cause throttled, until 2026-11-20 00:05:00Z (in 5m0s)"
+			},
+			func(n string) string { return wantResume("", "", n, true) }},
+	}
+	for _, c := range names {
+		for _, site := range sites {
+			t.Run(site.label+"/"+c.label, func(t *testing.T) {
+				s, selected := site.state(c.name)
+				out := renderParticipants(s, 120, 60, selected, now)
+				if head := site.head(c.name); !strings.Contains(out, head) {
+					t.Errorf("missing %q in:\n%s", head, out)
+				}
+				cmds := commandLines(out)
+				if len(cmds) > 1 {
+					t.Fatalf("%d command lines, want at most 1:\n%s", len(cmds), out)
+				}
+				if printed := len(cmds) == 1; printed != c.prints {
+					t.Errorf("printed = %v, want %v:\n%s", printed, c.prints, out)
+				}
+				narrow := renderParticipants(s, 24, 200, selected, now)
+				if len(cmds) == 1 {
+					line := cmds[0]
+					// The exact printed text, read as typed, is the row's
+					// own request, and dispatched it reaches the send.
+					if got, ok := typedResume(line); !ok || got != site.want(c.name) {
+						t.Errorf("%q reads as %s (ok %v), want %s", line, got, ok, site.want(c.name))
+					}
+					a := NewApp(context.Background(), "/nonexistent")
+					if cmd := dispatch(a, line); cmd != nil || a.question != nil || a.refusal != "engine: not connected" {
+						t.Errorf("%q dispatched: refusal %q, question %v", line, a.refusal, a.question)
+					}
+					if !strings.Contains(narrow, "resume:") && !strings.Contains(narrow, "clear:") {
+						t.Errorf("narrow lost the command line:\n%s", narrow)
+					}
+					return
+				}
+				// Nothing is printed, and nothing in its place.
+				for _, bad := range []string{"resume:", "clear:", "/resume", "\n\n"} {
+					if strings.Contains(out, bad) {
+						t.Errorf("holds %q:\n%s", bad, out)
+					}
+					if bad != "\n\n" && strings.Contains(narrow, bad) {
+						t.Errorf("narrow holds %q:\n%s", bad, narrow)
+					}
+				}
+			})
 		}
 	}
 }
 
-func TestHasWhitespace(t *testing.T) {
-	for name, want := range map[string]bool{"rev": false, "gpu-box": false, "": false, "two words": true, "two\twords": true, "lead ": true, "\nx": true, "a\u00a0b": true, "a\u3000b": true} {
-		if got := hasWhitespace(name); got != want {
-			t.Errorf("hasWhitespace(%q) = %v, want %v", name, got, want)
+// TestResumeReading: the reader the tab checks a line with is dispatch's own
+// reading of a typed line: only a /resume with a target the grammar accepts
+// is a request; the bare /resume (a reconnect), another command, the /name
+// form and a refused line are not.
+func TestResumeReading(t *testing.T) {
+	for line, want := range map[string]string{
+		"/resume rev":                         wantResume("rev", "", "", false),
+		"/resume rev clear-cooldown":          wantResume("rev", "", "", true),
+		"/resume participant scope":           wantResume("scope", "", "", false),
+		"/resume endpoint gpu":                wantResume("", "gpu", "", false),
+		"/resume scope k clear-cooldown":      wantResume("", "", "k", true),
+		"/resume  rev ":                       wantResume("rev", "", "", false),
+		"/resume":                             "",
+		"/resume ":                            "",
+		"/resume  clear-cooldown":             wantResume("clear-cooldown", "", "", false),
+		"/resume endpoint gpu clear-cooldown": "",
+		"/resume scope k":                     "",
+		"/resume two words":                   "",
+		"/resumes rev":                        "",
+		"/suspend rev because":                "",
+		"/name rev":                           "",
+		"resume rev":                          "",
+		"":                                    "",
+	} {
+		req, ok := resumeReading(line)
+		if ok != (want != "") || ok && resumeKey(req) != want {
+			t.Errorf("resumeReading(%q) = %s, %v; want %q", line, resumeKey(req), ok, want)
 		}
+	}
+}
+
+// TestEmptyParticipantIDRowPrintsNoLine: the roster accepts an empty
+// participant id; the line the tab would print for its row is the bare
+// /resume, which reconnects, so no line is printed and nothing in its
+// place, while the row itself is shown (OQ-24).
+func TestEmptyParticipantIDRowPrintsNoLine(t *testing.T) {
+	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	s := NewState()
+	s.Participants[""] = ParticipantInfo{ID: "", State: "suspended", Endpoint: "local",
+		Health:  &wire.ParticipantHealth{Row: "member", Cause: "operator", Since: "2026-11-19T23:00:00Z"},
+		Cooling: &wire.ParticipantCooling{Unbounded: true, Cause: "throttled"},
+	}
+	out := renderParticipants(s, 120, 60, "", now)
+	for _, want := range []string{": suspended, cause operator, member row, since 2026-11-19 23:00:00Z (1h0m ago)", "  next check none; last result none", ": cooling, cause throttled, until cleared"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"resume:", "clear:", "/resume", "\n\n"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("holds %q:\n%s", bad, out)
+		}
+	}
+	if got := healthEntry(s.Participants[""], now); len(got) != 3 {
+		t.Errorf("entry has %d lines, want 3 (no command lines):\n%s", len(got), strings.Join(got, "\n"))
+	}
+	if line, ok := resumeLine(s.Participants[""]); ok {
+		t.Errorf("an empty id has a resume line %q", line)
+	}
+	if line, ok := clearLine(""); ok {
+		t.Errorf("an empty id has a clear line %q", line)
+	}
+	// What the tab would have printed is the bare reconnect, not a request.
+	if name, args := commandWords("/resume "); name != "/resume" || len(args) != 0 {
+		t.Errorf("commandWords(%q) = %q %q", "/resume ", name, args)
 	}
 }
 
@@ -1027,19 +1230,20 @@ func noneSent(t *testing.T, log *enginetest.RequestLog, mark int, typ string) {
 	}
 }
 
-// For a participant, an endpoint and a scope each called participant,
-// endpoint, scope and clear-cooldown, the exact /resume line the participants
-// tab prints for the row sends the request for that row, the matching
-// /suspend forms do the same, and each confirmation and answer names the
-// kind of target with its name (OQ-21).
+// For a participant, an endpoint and a scope each called rev (a plain name),
+// participant, endpoint, scope and clear-cooldown, the exact /resume line the
+// participants tab prints for the row, entered as printed, sends the request
+// that names that row (OQ-21, OQ-24); the matching /suspend forms do the
+// same, and each confirmation and answer names the kind of target with its
+// name.
 func TestTabResumeLinesForKeywordNamesSend(t *testing.T) {
-	for _, name := range []string{"participant", "endpoint", "scope", "clear-cooldown"} {
+	for _, name := range []string{"rev", "participant", "endpoint", "scope", "clear-cooldown"} {
 		t.Run(name, func(t *testing.T) {
 			r, log := collisionRig(t, name)
 			// How the participant is named: the bare id, or "participant
 			// <id>" when the id is a target word.
 			pt := name
-			if name != "clear-cooldown" {
+			if isTargetWord(name) {
 				pt = "participant " + name
 			}
 			// The participant: /suspend <participant> <reason>, then the

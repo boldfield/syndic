@@ -17,34 +17,34 @@ import (
 type commandHandler func(a *App, args []string) tea.Cmd
 
 var commands = map[string]commandHandler{
-	"quit":          cmdQuit,
-	"resume":        cmdResume,
-	"suspend":       cmdSuspend,
-	"mode":          cmdMode,
-	"quick":         cmdQuick,
-	"participants":  cmdParticipants,
-	"cancel":        cmdCancel,
-	"why":           cmdWhy,
-	"override":      cmdOverride,
-	"release":       cmdRelease,
-	"drafts":        cmdDrafts,
-	"raw":           cmdRaw,
-	"notify":        cmdNotify,
-	"mouse":         cmdMouse,
-	"help":          cmdHelp,
-	"new":           cmdNew,
-	"conversations": cmdConversations,
-	"workspaces":    cmdWorkspaces,
-	"switch":        cmdSwitch,
-	"trim":          cmdTrim,
-	"retry":         cmdRetry,
-	"rounds":        cmdRounds,
-	"budget":        cmdBudget,
-	"apply":         cmdApply,
-	"discard":       cmdDiscard,
-	"name":          cmdNameUnrecognised,
-	"hide":          cmdHide,
-	"unhide":        cmdUnhide,
+	"quit":            cmdQuit,
+	resumeCommandName: cmdResume,
+	"suspend":         cmdSuspend,
+	"mode":            cmdMode,
+	"quick":           cmdQuick,
+	"participants":    cmdParticipants,
+	"cancel":          cmdCancel,
+	"why":             cmdWhy,
+	"override":        cmdOverride,
+	"release":         cmdRelease,
+	"drafts":          cmdDrafts,
+	"raw":             cmdRaw,
+	"notify":          cmdNotify,
+	"mouse":           cmdMouse,
+	"help":            cmdHelp,
+	"new":             cmdNew,
+	"conversations":   cmdConversations,
+	"workspaces":      cmdWorkspaces,
+	"switch":          cmdSwitch,
+	"trim":            cmdTrim,
+	"retry":           cmdRetry,
+	"rounds":          cmdRounds,
+	"budget":          cmdBudget,
+	"apply":           cmdApply,
+	"discard":         cmdDiscard,
+	"name":            cmdNameUnrecognised,
+	"hide":            cmdHide,
+	"unhide":          cmdUnhide,
 }
 
 // commandHelp is one line per command, in the order /help lists them.
@@ -149,24 +149,57 @@ func dispatch(a *App, line string) tea.Cmd {
 	if arg, ok := nameArgument(line); ok {
 		return cmdName(a, arg)
 	}
-	fields := strings.Fields(line)
-	if len(fields) > 0 && fields[0] == "/switch" {
+	name, args := commandWords(line)
+	if name == "/switch" {
 		return cmdSwitchLine(a, strings.TrimPrefix(line, "/switch"))
-	}
-	name := "/"
-	if len(fields) > 0 {
-		name = fields[0]
-		fields = fields[1:]
 	}
 	h, ok := commands[strings.TrimPrefix(name, "/")]
 	if !ok {
 		a.refusal = "unknown command: " + name + " (try /help)"
 		return nil
 	}
-	return h(a, fields)
+	return h(a, args)
+}
+
+// commandWords splits a command line into the command's name, "/" when the
+// line has no word, and the words after it. dispatch reads every typed line
+// this way, and the participants tab reads each command line it would print
+// the same way before printing it (OQ-24).
+func commandWords(line string) (name string, args []string) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return "/", nil
+	}
+	return fields[0], fields[1:]
+}
+
+// resumeReading reads a whole line as a typed one is read: isCommand, then
+// dispatch (the /name form first, then the words and the command's name),
+// then cmdResume and parseResume. ok is true only when the line is a /resume
+// that would send a request, and req is that request. It is false for a line
+// that is not a command, for any other command, for the bare /resume, which
+// reconnects, and for a line that is refused. The participants tab reads
+// each command line it would print this way and prints it only when the
+// reading is the row's own request (OQ-24).
+func resumeReading(line string) (req wire.ResumeRequest, ok bool) {
+	if !isCommand(line) {
+		return req, false
+	}
+	if _, isName := nameArgument(line); isName {
+		return req, false
+	}
+	name, args := commandWords(line)
+	if strings.TrimPrefix(name, "/") != resumeCommandName || len(args) == 0 {
+		return req, false
+	}
+	req, _, refusal := parseResume(args)
+	return req, refusal == ""
 }
 
 func cmdQuit(a *App, _ []string) tea.Cmd { return a.quit() }
+
+// resumeCommandName is /resume's name in the command table.
+const resumeCommandName = "resume"
 
 // clearCooldownWord is the last word of a /resume that also clears cooldowns.
 const clearCooldownWord = "clear-cooldown"

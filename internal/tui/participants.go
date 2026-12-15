@@ -167,36 +167,57 @@ func participantTarget(id string) string {
 	return plain(id)
 }
 
-// hasWhitespace reports whether a name holds any whitespace character. The
-// grammar splits a line into words at whitespace and has no quoting, so no
-// line it reads can name such a participant, endpoint or scope; the tab
-// prints no command line for its row, and nothing in the line's place
-// (OQ-22).
-func hasWhitespace(name string) bool {
-	return strings.IndexFunc(name, unicode.IsSpace) >= 0
+// commandLine is a command line the participants tab prints for a row, or
+// none. line is the exact text the tab would print, after the safe-text
+// path, and want the request the row calls for. The line is read as a typed
+// line is read, by the parser dispatch uses (resumeReading), and is printed
+// only when that reading is want and no other: the same command, the same
+// kind of target (a participant, an endpoint or a scope), a name equal byte
+// for byte to the row's, and the same clear-cooldown modifier, present or
+// absent (OQ-24). So a name the grammar splits into words, one the display
+// escapes, an empty one, or any other whose line reads back as something
+// else, gets no command line, and nothing is drawn in its place.
+func commandLine(line string, want wire.ResumeRequest) (string, bool) {
+	got, ok := resumeReading(line)
+	return line, ok && sameResume(got, want)
 }
 
-// commandName reports whether a participant id, an endpoint name or a scope
-// name can be the name in a command line the tab prints: the safe-text path
-// shows it exactly as it is, byte for byte, and it holds no whitespace. A
-// name the display escapes (a control character, DEL, a bidirectional
-// override, invalid UTF-8) would print as the literal \xNN or \uXXXX text,
-// which the grammar reads as another name (OQ-23); a name with whitespace
-// is split into words (OQ-22). For such a row the tab prints no command line
-// and draws nothing in its place.
-func commandName(name string) bool {
-	return safeLine(name) == name && !hasWhitespace(name)
+// sameResume reports whether two resume requests are the same request: the
+// same kind of target, named the same byte for byte, with clear-cooldown in
+// both or in neither.
+func sameResume(a, b wire.ResumeRequest) bool {
+	return sameName(a.Participant, b.Participant) && sameName(a.Endpoint, b.Endpoint) && sameName(a.Scope, b.Scope) &&
+		a.Member == nil && b.Member == nil && a.ClearCooldown == b.ClearCooldown
+}
+
+func sameName(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // resumeLine is the command that resumes the participant's row that is not
 // healthy: the endpoint row's resumes the endpoint, a member row's the
-// participant (v10 delta, section 4, "Operator"). ok is false when the row's
-// name is one no line can name (OQ-22, OQ-23).
+// participant (v10 delta, section 4, "Operator"). ok is false when the line
+// the tab would print does not read back as that request (OQ-24).
 func resumeLine(p ParticipantInfo) (line string, ok bool) {
-	if p.Health != nil && p.Health.Row == "endpoint" && p.Endpoint != "" {
-		return "/resume endpoint " + plain(p.Endpoint), commandName(p.Endpoint)
+	if p.Health != nil && p.Health.Row == "endpoint" {
+		return commandLine("/resume endpoint "+plain(p.Endpoint), wire.ResumeRequest{Endpoint: &p.Endpoint})
 	}
-	return "/resume " + participantTarget(p.ID), commandName(p.ID)
+	return commandLine("/resume "+participantTarget(p.ID), wire.ResumeRequest{Participant: &p.ID})
+}
+
+// clearLine is the command that resumes the participant and clears the
+// cooldowns that stop it, when the line reads back as that request (OQ-24).
+func clearLine(id string) (line string, ok bool) {
+	return commandLine("/resume "+participantTarget(id)+" "+clearCooldownWord, wire.ResumeRequest{Participant: &id, ClearCooldown: true})
+}
+
+// scopeClearLine is the command that clears every cooldown of the named
+// scope, when the line reads back as that request (OQ-24).
+func scopeClearLine(name string) (line string, ok bool) {
+	return commandLine("/resume scope "+plain(name)+" "+clearCooldownWord, wire.ResumeRequest{Scope: &name, ClearCooldown: true})
 }
 
 // scopeName is the rate_limit_scope a scope key names, and whether it names
@@ -209,9 +230,9 @@ func scopeName(scopeKey string) (string, bool) {
 // healthEntry is the tab's account of one participant that is not healthy or
 // is under a cooldown: its state, the cause, which row, since, the next check,
 // the last result and the /resume line that resumes it; and, for a cooldown,
-// the cause, its end and the line that clears it. A row whose name holds
-// whitespace or is escaped by the display gets no command line, and nothing
-// in its place (OQ-22, OQ-23). Every value the engine sent goes through
+// the cause, its end and the line that clears it. A row whose command line
+// would not read back as the row's own request gets no command line, and
+// nothing in its place (OQ-24). Every value the engine sent goes through
 // plain, so a line holds safe text before it is wrapped.
 func healthEntry(p ParticipantInfo, now time.Time) []string {
 	var lines []string
@@ -232,8 +253,8 @@ func healthEntry(p ParticipantInfo, now time.Time) []string {
 	}
 	if c := p.Cooling; c != nil {
 		lines = append(lines, fmt.Sprintf("%s: cooling, cause %s, %s", plain(p.ID), plain(orDash(c.Cause)), cooldownEnd(c.Until, c.Unbounded, now)))
-		if commandName(p.ID) {
-			lines = append(lines, "  clear: /resume "+participantTarget(p.ID)+" "+clearCooldownWord)
+		if line, ok := clearLine(p.ID); ok {
+			lines = append(lines, "  clear: "+line)
 		}
 	}
 	return lines
@@ -242,8 +263,9 @@ func healthEntry(p ParticipantInfo, now time.Time) []string {
 // healthLines is the participants tab's account of every participant that is
 // not healthy or is cooling, in id order, then of every cooldown record the
 // participants reply lists with its end, each with the /resume scope line
-// that clears it when its scope is a named one whose name a command line can
-// hold (OQ-22, OQ-23). Each line is wrapped to width with its indent kept.
+// that clears it when its scope is a named one and the line reads back as
+// that scope's clear (OQ-24). Each line is wrapped to width with its indent
+// kept.
 func healthLines(s State, width int, now time.Time) []string {
 	var lines []string
 	for _, id := range participantIDs(s) {
@@ -256,8 +278,10 @@ func healthLines(s State, width int, now time.Time) []string {
 			if c.Identity != "" && c.Identity != c.ScopeKey {
 				lines = append(lines, "    identity "+plain(c.Identity))
 			}
-			if name, ok := scopeName(c.ScopeKey); ok && commandName(name) {
-				lines = append(lines, "    clear: /resume scope "+plain(name)+" "+clearCooldownWord)
+			if name, ok := scopeName(c.ScopeKey); ok {
+				if line, ok := scopeClearLine(name); ok {
+					lines = append(lines, "    clear: "+line)
+				}
 			}
 		}
 	}
