@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -18,11 +19,25 @@ func sentBody(t *testing.T, promptCache string, req transport.CompleteRequest) m
 	p := messagesProfile(srv.URL, true)
 	p.PromptCache = promptCache
 	a := NewMessagesAdapter(p, &mockResolver{secret: "sk-123"})
-	_, _ = a.Complete(context.Background(), req)
+	res, err := a.Complete(context.Background(), req)
+	// Response mapping is a later task: the adapter's result for a 200 is
+	// errMessagesResponseUnmapped, and it must be that and nothing else.
+	if !errors.Is(err, errMessagesResponseUnmapped) {
+		t.Fatalf("Complete error = %v, want errMessagesResponseUnmapped (result %+v)", err, res)
+	}
 	if len(*got) != 1 {
 		t.Fatalf("requests = %d", len(*got))
 	}
-	return decodeBody(t, (*got)[0].body)
+	r := (*got)[0]
+	if r.path != "/messages" {
+		t.Errorf("path = %q", r.path)
+	}
+	for k, want := range map[string]string{"X-Api-Key": "sk-123", "Anthropic-Version": "2023-06-01", "Content-Type": "application/json"} {
+		if r.header.Get(k) != want {
+			t.Errorf("%s = %q, want %q", k, r.header.Get(k), want)
+		}
+	}
+	return decodeBody(t, r.body)
 }
 
 func sampleTools() []transport.Tool {
@@ -201,8 +216,10 @@ func strippedMessages(t *testing.T, body map[string]any) []any {
 }
 
 // continuation appends what toolStepMessagesFrom (internal/engine/tools.go)
-// appends: the assistant message, one tool message per result, and with
-// allowance true the one user message of v18 section 5. It is written here
+// appends: the assistant message and one tool message per result; with
+// allowance true it also adds the one user message of v18 section 5 carrying
+// the allowance line (the engine's allowanceLineFor text, which the step's
+// stepTail appends to the continuation). It is written here
 // with messages of exactly that shape because the function is unexported in
 // package engine.
 func continuation(msgs []transport.Message, step int, allowance bool) []transport.Message {
@@ -211,7 +228,7 @@ func continuation(msgs []transport.Message, step int, allowance bool) []transpor
 	out = append(out, transport.Message{Role: "assistant", Content: "looking", ToolCalls: []transport.ToolCall{call(id+"a", "one", `{"k": 1}`), call(id+"b", "two", `{}`)}})
 	out = append(out, toolMsg(id+"a", "result a"), toolMsg(id+"b", "result b"))
 	if allowance {
-		out = append(out, user("No further tool calls are available in this turn."))
+		out = append(out, user("allowance: about 4096 bytes of further tool results in total"))
 	}
 	return out
 }
