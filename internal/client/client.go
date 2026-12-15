@@ -212,6 +212,11 @@ func (c *Client) Status(ctx context.Context) (wire.StatusReply, error) {
 
 func (c *Client) Submit(ctx context.Context, req wire.SubmitRequest) (wire.SubmitReply, error) {
 	var reply wire.SubmitReply
+	if req.RequireManifestHash != nil {
+		if err := c.requireFeature(wire.FeaturePresets, "require_manifest_hash"); err != nil {
+			return reply, err
+		}
+	}
 	body, err := c.doRequest(ctx, wire.RequestSubmit, req)
 	if err != nil {
 		return reply, err
@@ -605,6 +610,11 @@ func (c *Client) Deliberation(ctx context.Context, turnID string, cursor *string
 // workspace that differs from the conversation's is refused by the engine as
 // workspace_mismatch, which journals nothing.
 func (c *Client) SubmitToConversation(ctx context.Context, prefix string, req wire.SubmitRequest) (wire.SubmitReply, error) {
+	if req.RequireManifestHash != nil {
+		if err := c.requireFeature(wire.FeaturePresets, "require_manifest_hash"); err != nil {
+			return wire.SubmitReply{}, err
+		}
+	}
 	conv, err := c.Conversation(ctx, prefix)
 	if err != nil {
 		return wire.SubmitReply{}, err
@@ -722,6 +732,9 @@ func (c *Client) nextID() string {
 func (c *Client) doRequest(ctx context.Context, typ string, body any) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, &givenUpError{cause: err}
+	}
+	if err := c.requireFeatureForRequest(typ); err != nil {
+		return nil, err
 	}
 
 	id := c.nextID()

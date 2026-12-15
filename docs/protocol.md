@@ -71,6 +71,21 @@ round. Terminal reasons `approved_reduced:<ids>` and
   (`attempt_completed`) and the turn's aggregate `reported_usage` do not carry
   them. A cache-read token is still charged to the turn budget in full: the
   prompt count is the server's, and no budget figure reads a cache figure.
+- Features `"submissions"`, `"forks"` and `"presets"` (v24 delta, section 5;
+  `wire.FeatureSubmissions`, `wire.FeatureForks`, `wire.FeaturePresets`) are
+  listed in `hello.features` by an engine that has the whole of each; the
+  protocol version does not change. `submissions` is the `submission` request,
+  `submission_closed`, and the id members of the replies of v24 section 2;
+  `forks` is `conversation_create`, `parent` and `inherited`; `presets` is the
+  `preset` request, `require_manifest_hash` and `fits_without_history`. None is
+  required of a client. A client must not send `require_manifest_hash` to an
+  engine whose `hello` lacks `presets`, because an older engine ignores the
+  member and admits the turn, and must not rely on a close
+  (`submission{close: true}`) without `submissions`. The Go client library
+  refuses to build a `submission`, `conversation_create` or `preset` request,
+  or a submit carrying `require_manifest_hash`, for an engine without the
+  feature, reports that the engine is older (`client.ErrEngineOlder`), and
+  sends nothing.
 
 - `conversation_hidden{id, hidden?}` (v22 delta) reads the hidden state of a
   conversation when `hidden` is absent and sets it when present; the reply is

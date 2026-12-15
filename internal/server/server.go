@@ -932,10 +932,22 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		reply, err := getConversation(c.server.store, c.server.openTurnState, frame.ID, req.ID)
 		c.respond(frame.ID, "conversation", reply, err)
 	case wire.RequestSubmission:
+		if !c.server.has(wire.FeatureSubmissions) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
 		c.handleSubmission(frame)
 	case wire.RequestConversationCreate:
+		if !c.server.has(wire.FeatureForks) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
 		c.handleConversationCreate(frame)
 	case wire.RequestPreset:
+		if !c.server.has(wire.FeaturePresets) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
 		c.handlePreset(frame)
 	case wire.RequestConversationName:
 		if !c.server.has(wire.FeatureConversationNames) {

@@ -120,6 +120,9 @@ type PreparedRequest struct {
 
 // Prepare makes the request of type typ ready to send. Nothing is written.
 func (c *Client) Prepare(typ string, body any) (*PreparedRequest, error) {
+	if err := c.requireFeatureForRequest(typ); err != nil {
+		return nil, err
+	}
 	id := c.nextID()
 	frame, err := wire.NewRequest(id, typ, body)
 	if err != nil {
@@ -170,4 +173,17 @@ func (p *PreparedRequest) Send(ctx context.Context) ([]byte, error) {
 		return nil, &givenUpError{cause: err}
 	}
 	return p.c.send(ctx, p.id, p.frame)
+}
+
+// ErrEngineOlder is reported, and nothing is sent, when a request needs a
+// feature the engine's hello did not carry (v24 delta, section 5).
+var ErrEngineOlder = errors.New("the engine is older and does not support")
+
+type engineOlderError struct{ what string }
+
+func (e *engineOlderError) Error() string {
+	return fmt.Sprintf("%v: %v %s", ErrNeverSent, ErrEngineOlder, e.what)
+}
+func (e *engineOlderError) Is(target error) bool {
+	return target == ErrEngineOlder || target == ErrNeverSent
 }
