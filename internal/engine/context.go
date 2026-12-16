@@ -14,6 +14,8 @@ import (
 )
 
 // historyLabel is the label an earlier turn's answer carries. A turn that
+// ended while selecting ran under no preset and is `not selected`, never a
+// default (v11 delta, section 1, V4). A turn that
 // ended without an answer has none to label; its state is in the document, and
 // the label records only whether its preset reviewed. An answer approved by
 // fewer than all required reviewers says by how many (v10 delta section 5).
@@ -21,6 +23,8 @@ import (
 // turn.
 func historyLabel(t journal.HistoryTurn, required func() (int, error)) (string, error) {
 	switch {
+	case t.NotSelected:
+		return history.LabelNotSelected, nil
 	case t.State == StateOverridden:
 		return "human override", nil
 	case t.State == StateSoloComplete || t.Mode == modeSolo:
