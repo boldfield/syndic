@@ -81,8 +81,6 @@ endpoint = "local"
 candidates`, 1)
 }
 
-const llama5Label = "selector:local:llama5"
-
 func llama5Options(opts ...enginetest.Option) []enginetest.Option {
 	return append([]enginetest.Option{enginetest.WithModelToolCalls("local", "llama5", transport.TriYes)}, opts...)
 }
