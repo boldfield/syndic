@@ -107,6 +107,12 @@ func TestForkRowUsesShortIDWithoutNameAndEscapesName(t *testing.T) {
 		t.Fatalf("row %q", got)
 	}
 	a.update(forkParentNameMsg{opening: a.opening, reply: wire.ConversationNameReply{ID: forkParentID, Name: str("x\x1b[31my\nz"), Seq: 2}})
+	if got, want := a.forkRowIn().text, "forked from "+safeLine("x\x1b[31my\nz")+" at turn"; !strings.HasPrefix(got, want) {
+		t.Fatalf("row %q does not start with %q", got, want)
+	}
+	if got, want := forkNameWith(t, "a\r\nb\tc"), safeLine("a\r\nb\tc"); !strings.Contains(got, want) {
+		t.Fatalf("row %q lacks %q", got, want)
+	}
 	a.update(tea.WindowSizeMsg{Width: 200, Height: 24})
 	v := a.View()
 	if strings.Contains(v, "\x1b[31m") || strings.Contains(v, "\x1b]") {
@@ -170,4 +176,11 @@ func TestWithForkDrawsTheRowAtStart(t *testing.T) {
 	if root.forkRowIn() != nil {
 		t.Fatal("a root has a fork row")
 	}
+}
+
+func forkNameWith(t *testing.T, name string) string {
+	t.Helper()
+	a := chatApp(t)
+	openChild(t, a, 0, str(name))
+	return a.forkRowIn().text
 }

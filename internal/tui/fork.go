@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/wire"
@@ -91,7 +90,7 @@ func (a *App) forkRowIn() *forkRow {
 	}
 	who := shortID(f.parent.ConversationID)
 	if f.name != nil && *f.name != "" {
-		who = strings.NewReplacer("\r\n", `\x0a`, "\n", `\x0a`, "\r", `\x0d`).Replace(*f.name)
+		who = safeLine(*f.name)
 	}
 	return &forkRow{
 		text: fmt.Sprintf("forked from %s at turn %s · %d earlier turns are part of this conversation and are not shown here",
