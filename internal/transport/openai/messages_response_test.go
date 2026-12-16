@@ -331,3 +331,36 @@ func (messagesTestBackend) Setup(t *testing.T, cse contracttest.Case) contractte
 func TestContractMessages(t *testing.T) {
 	contracttest.Run(t, messagesTestBackend{})
 }
+
+// Each failure class from an error body in this dialect's shape
+// ({"type":"error","error":{"type":...}}) is classified by name.
+func TestMessagesErrorBodiesEachFailureClass(t *testing.T) {
+	body := func(errType string) string {
+		return `{"type":"error","error":{"type":"` + errType + `","message":"m"}}`
+	}
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   transport.FailureClass
+	}{
+		{"invalid request", 400, body("invalid_request_error"), transport.FailureClassRejectedRequest},
+		{"request too large", 413, body("request_too_large"), transport.FailureClassRejectedRequest},
+		{"quota", 400, body("insufficient_quota"), transport.FailureClassQuota},
+		{"authentication", 401, body("authentication_error"), transport.FailureClassRejectedConfig},
+		{"permission", 403, body("permission_error"), transport.FailureClassRejectedConfig},
+		{"not found", 404, body("not_found_error"), transport.FailureClassRejectedConfig},
+		{"rate limit", 429, body("rate_limit_error"), transport.FailureClassThrottled},
+		{"overloaded", 529, body("overloaded_error"), transport.FailureClassThrottled},
+		{"api error", 500, body("api_error"), transport.FailureClassServerFault},
+		{"bad gateway", 502, body("api_error"), transport.FailureClassUncertain},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, _ := messagesReply(t, tc.status, nil, tc.body)
+			if res.FailureClass != tc.want {
+				t.Errorf("status %d: failure class = %q, want %q", tc.status, res.FailureClass, tc.want)
+			}
+		})
+	}
+}
