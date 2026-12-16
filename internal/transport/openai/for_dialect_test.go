@@ -29,6 +29,17 @@ func TestForDialectChoosesAdapterByDialect(t *testing.T) {
 	if responsesVersion != ResponsesAdapterVersion {
 		t.Errorf("responses_v1 version %q, want %q", responsesVersion, ResponsesAdapterVersion)
 	}
+
+	messages, messagesVersion, err := ForDialect(config.EndpointProfile{Name: "m", Dialect: config.DialectAnthropicMessagesV1}, &mockResolver{})
+	if err != nil {
+		t.Fatalf("anthropic_messages_v1: %v", err)
+	}
+	if _, ok := messages.(*MessagesAdapter); !ok {
+		t.Errorf("anthropic_messages_v1 built %T, want *MessagesAdapter", messages)
+	}
+	if messagesVersion != "anthropic-messages-v1" {
+		t.Errorf("anthropic_messages_v1 version %q, want anthropic-messages-v1", messagesVersion)
+	}
 }
 
 func TestForDialectRefusesOtherDialects(t *testing.T) {
