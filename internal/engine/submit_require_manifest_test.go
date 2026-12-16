@@ -177,9 +177,12 @@ func TestRequireManifestHashRunsUnderTheSecondPreset(t *testing.T) {
 	}
 }
 
-// Of 24, last sentence: a submit under the preset whose server became
-// file-holding, with require_manifest_hash, passes the condition and is
-// refused egress.
+// Of 24, last sentence: a submit under the preset granting an MCP tool and no
+// read passes the condition and is admitted while the server holds no file;
+// once another turn's start of that server's instance marks its destination
+// (the call path cmd/syndicd binds), the same submit with the same hash passes
+// the condition and is refused egress, where a participant is on an endpoint
+// v5's rule does not accept.
 func TestRequireManifestHashPassesThenEgressRefuses(t *testing.T) {
 	roster := egressRoster(t) + `
 [mcp.docs]
@@ -197,8 +200,16 @@ reviewer_tools = ["mcp:docs"]
 `
 	h := newEgressHarness(t, roster, map[string][]fake.Step{"author": {enginetest.Reply("a1")}, "reviewer": {approveStep()}})
 	before := describePreset(t, h.Engine, "mcpreview2")
-	req := wire.SubmitRequest{SubmissionID: "e1", Input: "q", Preset: strRef("mcpreview2"), RequireManifestHash: strRef(before.ManifestHash)}
-	if err := h.Engine.MarkMCPWorkspaceStart("docs", ""); err != nil {
+	if !reflect.DeepEqual(before.ReviewerTools, []string{"mcp:docs"}) || len(before.Tools) != 0 {
+		t.Fatalf("grants = %v and %v, want the tool under its own name and no read", before.Tools, before.ReviewerTools)
+	}
+	if len(before.FileHolding) != 0 {
+		t.Fatalf("file_holding before the mark = %v", before.FileHolding)
+	}
+	control := submitReply(t, h, wire.SubmitRequest{SubmissionID: "e0", Input: "q", Preset: strRef("mcpreview2"), RequireManifestHash: strRef(before.ManifestHash)})
+	waitEnded(t, h, control.TurnID)
+
+	if _, _, err := mcpWorkspaceStart(t, h, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	after := describePreset(t, h.Engine, "mcpreview2")
@@ -206,7 +217,7 @@ reviewer_tools = ["mcp:docs"]
 		t.Fatalf("before %+v, after %+v", before, after)
 	}
 	counts := tableCounts(t, h)
-	_, err := h.Engine.Submit(req)
+	_, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "e1", Input: "q", Preset: strRef("mcpreview2"), RequireManifestHash: strRef(before.ManifestHash)})
 	_ = wantRefusal(t, err, wire.ErrorCodeEgress)
 	wantUnchanged(t, h, counts)
 }
