@@ -81,6 +81,13 @@ func (e *Engine) onSelectorDeadline(t *openTurn) {
 		return
 	}
 	sel.stopDeadline = nil
+	e.selectorDeadlineLocked(t)
+}
+
+// selectorDeadlineLocked handles the selector's deadline, which has passed:
+// the turn's own deadline, when it has passed too, ends the turn; otherwise
+// the fallback is chosen with the cause deadline. e.mu is held.
+func (e *Engine) selectorDeadlineLocked(t *openTurn) {
 	if e.turnExpired(t) {
 		return
 	}
@@ -329,6 +336,16 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	label := req.Envelope.Participant
+	// The deadline is judged where the result is accepted, not only by its
+	// timer: a result that arrives once the deadline has passed is late
+	// however its timer is scheduled, and is quarantined below.
+	if sel := t.selecting; sel != nil && e.open == t && !e.clock.Now().Before(sel.deadline) {
+		if sel.stopDeadline != nil {
+			sel.stopDeadline()
+			sel.stopDeadline = nil
+		}
+		e.selectorDeadlineLocked(t)
+	}
 	sel := t.selecting
 	gate := transport.CheckResult(req, res, e.built.Selector.Expected)
 

@@ -62,6 +62,34 @@ func TestSelectorAnswerAfterItsDeadlineIsQuarantinedAndHoldsItsPool(t *testing.T
 	}
 }
 
+// An answer that arrives once the selector's deadline has passed, before the
+// deadline's timer has run, is late all the same: the fallback is chosen with
+// the cause deadline and the answer is quarantined and changes nothing.
+func TestSelectorAnswerPastItsDeadlineBeforeItsTimerRunsIsLate(t *testing.T) {
+	scripts := withSelectorSteps(reviewScripts(approveStep()), selectorAnswer("solo", "late but valid"))
+	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.CancelUnconfirmed())
+	release := h.Hold("author")
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	att := selectorAttempt(t, h, reply.TurnID)
+
+	// The clock passes the 8s deadline without running its timer.
+	h.Clock.Jump(9 * time.Second)
+	release()
+	waitFor(t, "the late answer", func() bool { return selectorAttempt(t, h, reply.TurnID).Quarantined })
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	sel := selectionOf(t, h, reply.TurnID)
+	if sel.Preset != "review" || sel.By != "fallback" || sel.Cause != "deadline" {
+		t.Fatalf("selection = %+v, want the fallback with the cause deadline", sel)
+	}
+	if holds := holdsOf(t, h); holds[att.ID] != "late_result" {
+		t.Fatalf("holds = %v, want the selector's released by its late result", holds)
+	}
+}
+
 // A timeout longer than the fallback's turn deadline: a selector that never
 // answers leaves the turn ended deadline:turn at that deadline, with no
 // fallback chosen and no dispatch.
