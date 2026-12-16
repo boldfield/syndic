@@ -2160,3 +2160,79 @@ func TestV24SubmitRequireManifestHashEmptyIsPresent(t *testing.T) {
 		t.Errorf("decoded %+v, %v; want the member present", r, err)
 	}
 }
+
+func TestSubmitRequestSelectIsOmittedWhenFalse(t *testing.T) {
+	data, err := json.Marshal(SubmitRequest{SubmissionID: "s", Input: "hi", Workspace: "/ws"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "select") {
+		t.Fatalf("select is in %s", data)
+	}
+	data, err = json.Marshal(SubmitRequest{SubmissionID: "s", Input: "hi", Workspace: "/ws", Select: true})
+	if err != nil || !strings.Contains(string(data), `"select":true`) {
+		t.Fatalf("%s, %v", data, err)
+	}
+	var back SubmitRequest
+	if err := json.Unmarshal(data, &back); err != nil || !back.Select {
+		t.Fatalf("round trip = %+v, %v", back, err)
+	}
+}
+
+func TestSelectedSubmitReplyHasFourMembers(t *testing.T) {
+	data, err := json.Marshal(SubmitReply{TurnID: "t", State: StateSelecting, ConversationID: "c", ContextHash: "h", Preset: "ignored", EstimatedTokens: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"turn_id":"t","state":"selecting","conversation_id":"c","context_hash":"h"}`
+	if string(data) != want {
+		t.Fatalf("reply = %s, want %s", data, want)
+	}
+	var back SubmitReply
+	if err := json.Unmarshal(data, &back); err != nil || back.State != StateSelecting || back.TurnID != "t" || back.ConversationID != "c" || back.ContextHash != "h" {
+		t.Fatalf("round trip = %+v, %v", back, err)
+	}
+}
+
+func TestOrdinarySubmitReplyIsUnchangedByTheStateMember(t *testing.T) {
+	data, err := json.Marshal(SubmitReply{TurnID: "t", Preset: "review", ConversationID: "c", ContextHash: "h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"turn_id":"t","preset":"review","estimated_tokens":0,"worst_case_estimated_tokens":0,"conversation_id":"c","context_hash":"h"}`
+	if string(data) != want {
+		t.Fatalf("reply = %s, want %s", data, want)
+	}
+	var back SubmitReply
+	if err := json.Unmarshal(data, &back); err != nil || back.State != "" || back.Preset != "review" {
+		t.Fatalf("round trip = %+v, %v", back, err)
+	}
+}
+
+func TestModeSelectedEventAndTurnReplySelection(t *testing.T) {
+	ev := EvModeSelected{TurnID: "t", ModeSelection: ModeSelection{
+		Preset: "review", By: "fallback", Cause: "malformed",
+		Offered:  []string{"solo", "review"},
+		Excluded: []ExcludedCandidate{{Preset: "deliberate", Refusal: "budget"}},
+		Fallback: "review", Context: "input", ContextSent: "input",
+	}}
+	data, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"turn_id":"t","preset":"review","by":"fallback","cause":"malformed","offered":["solo","review"],"excluded":[{"preset":"deliberate","refusal":"budget"}],"fallback":"review","context":"input","context_sent":"input"}`
+	if string(data) != want {
+		t.Fatalf("event = %s, want %s", data, want)
+	}
+	if EventKindModeSelected != "mode_selected" {
+		t.Fatal(EventKindModeSelected)
+	}
+	reply, err := json.Marshal(TurnReply{Selection: &ev.ModeSelection})
+	if err != nil || !strings.Contains(string(reply), `"selection":{"preset":"review"`) {
+		t.Fatalf("%s, %v", reply, err)
+	}
+	reply, err = json.Marshal(TurnReply{})
+	if err != nil || strings.Contains(string(reply), "selection") {
+		t.Fatalf("%s, %v", reply, err)
+	}
+}

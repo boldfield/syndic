@@ -184,7 +184,10 @@ func submissionHash(req wire.SubmitRequest) (string, error) {
 		// RequireManifestHash is omitted when absent (nil), for the same reason; an
 		// explicit empty string is present and is hashed.
 		RequireManifestHash *string `json:"require_manifest_hash,omitempty"`
-	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments, req.RetryOf, req.RequireManifestHash})
+		// Select is omitted when false, for the same reason: a submit without
+		// it hashes as before, and one with it never matches such a hash.
+		Select bool `json:"select,omitempty"`
+	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments, req.RetryOf, req.RequireManifestHash, req.Select})
 	if err != nil {
 		return "", err
 	}

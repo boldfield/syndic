@@ -91,3 +91,22 @@ tools = ["mcp:remote"]
 		t.Fatalf("refused with web and file content allowed: %+v", we)
 	}
 }
+
+// select is covered by the hash only when true: a submit without it hashes as
+// before, a submit with it hashes differently, and a submit that differs only in
+// select is a different submission (the conflict itself is asserted in the
+// submit tests).
+func TestSubmissionHashCoversSelectOnlyWhenTrue(t *testing.T) {
+	preset, conv := "solo", "conv-1"
+	req := wire.SubmitRequest{SubmissionID: "s", Input: "question", Preset: &preset, ConversationID: &conv, Workspace: "/ws"}
+	const legacy = "06a3b386e744a8921909f8015c1cef167d512d7a8a85a51eafa3403de4b03474"
+	if got, err := submissionHash(req); err != nil || got != legacy {
+		t.Fatalf("hash without select = %q, %v; want %s", got, err, legacy)
+	}
+	selected := req
+	selected.Select = true
+	withSelect, err := submissionHash(selected)
+	if err != nil || withSelect == legacy {
+		t.Fatalf("hash with select = %q, %v; it must differ", withSelect, err)
+	}
+}

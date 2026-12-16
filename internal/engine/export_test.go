@@ -433,3 +433,8 @@ func (e *Engine) ProjectBudgetRetry(preset, input, answer, note string) (wire.Su
 func (e *Engine) SetBeforeRunTurnHook(f func()) {
 	e.beforeRunTurnHook = f
 }
+
+// SubmissionHash is the hash a submit's record is journaled under.
+func SubmissionHash(req wire.SubmitRequest) (string, error) {
+	return submissionHash(req)
+}
