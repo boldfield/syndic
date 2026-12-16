@@ -15,6 +15,7 @@ const (
 	preambleV1 = "syndic-history/v1\n"
 	preambleV2 = "syndic-history/v2\n"
 	preambleV3 = "syndic-history/v3\n"
+	preambleV4 = "syndic-history/v4\n"
 )
 
 // MaxHistoryResultBytes is the default mcp.max_history_result_bytes: a
@@ -130,9 +131,28 @@ func NewV2() *Document { return &Document{version: 2} }
 // NewV3 returns an empty syndic-history/v3 Document.
 func NewV3() *Document { return &Document{version: 3} }
 
+// LabelNotSelected is the label of a turn that ended while selecting, which
+// ran under no preset (v11 delta, section 1, V4).
+const LabelNotSelected = "not selected"
+
+// hasNotSelected reports whether an included turn carries LabelNotSelected.
+func (d *Document) hasNotSelected() bool {
+	for _, t := range d.Included() {
+		if t.Label == LabelNotSelected {
+			return true
+		}
+	}
+	return false
+}
+
+// preamble is the document's version line. A v3 document that contains a turn
+// labelled `not selected` is written as v4; one that contains none is v3.
 func (d *Document) preamble() string {
 	switch d.version {
 	case 3:
+		if d.hasNotSelected() {
+			return preambleV4
+		}
 		return preambleV3
 	case 2:
 		return preambleV2
@@ -156,7 +176,7 @@ func ValidateState(state string) error {
 // ValidateLabel checks a label.
 func ValidateLabel(label string) error {
 	switch label {
-	case "reviewed", "unreviewed (solo)", "human override":
+	case "reviewed", "unreviewed (solo)", "human override", LabelNotSelected:
 		return nil
 	}
 	if _, _, ok := parseReducedLabel(label); ok {
@@ -325,6 +345,9 @@ func (d *Document) AddTurn(t Turn) error {
 	}
 	if d.version < 2 && t.EffectsState != "" {
 		return errors.New("invalid turn: a v1 document carries no effects")
+	}
+	if t.Label == LabelNotSelected && d.version < 3 {
+		return fmt.Errorf("invalid turn: label %q needs a v4 document", t.Label)
 	}
 	if _, _, reduced := parseReducedLabel(t.Label); reduced && d.version < 3 {
 		return fmt.Errorf("invalid turn: label %q needs a v3 document", t.Label)
@@ -606,16 +629,22 @@ func parseEffect(b []byte) (Effect, error) {
 // Bytes produces is rejected.
 func Parse(b []byte) (*Document, error) {
 	d := New()
+	preamble := ""
 	switch {
+	case bytes.HasPrefix(b, []byte(preambleV4)):
+		d.version, preamble = 3, preambleV4
 	case bytes.HasPrefix(b, []byte(preambleV3)):
 		d.version = 3
 	case bytes.HasPrefix(b, []byte(preambleV2)):
 		d.version = 2
 	case bytes.HasPrefix(b, []byte(preambleV1)):
 	default:
-		return nil, errors.New("missing syndic-history/v1, v2 or v3 preamble")
+		return nil, errors.New("missing syndic-history/v1, v2, v3 or v4 preamble")
 	}
-	off := len(d.preamble())
+	if preamble == "" {
+		preamble = d.preamble()
+	}
+	off := len(preamble)
 	for off < len(b) {
 		var t Turn
 		for _, want := range []string{"turn", "state", "input", "answer", "label"} {
@@ -692,6 +721,9 @@ func Parse(b []byte) (*Document, error) {
 		if err := d.AddTurn(t); err != nil {
 			return nil, err
 		}
+	}
+	if d.preamble() != preamble {
+		return nil, fmt.Errorf("document is not canonical: %q preamble does not fit its turns", strings.TrimSpace(preamble))
 	}
 	return d, nil
 }
