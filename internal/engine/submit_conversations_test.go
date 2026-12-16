@@ -758,3 +758,48 @@ func TestSubmitRefereeExemptFromToolGate(t *testing.T) {
 		})
 	}
 }
+
+// A retry differing only in select is a different submission, whether the
+// record holds the current hash or the legacy one, and in either direction.
+func TestSubmitSelectConflictsWithCurrentAndLegacyRecords(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1"))
+	req := soloIn("s1", "q1", nil)
+	first := submitSolo(t, h, req)
+
+	// (a) made without select, retried with it.
+	sel := req
+	sel.Select = true
+	_, err := h.Engine.Submit(sel)
+	we := wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
+	if we.TurnID == nil || *we.TurnID != first.TurnID {
+		t.Fatalf("conflict = %+v", we)
+	}
+
+	// (b) a record made with select, retried without it.
+	withSelect, err := engine.SubmissionHash(sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DB.Conn().Exec(`UPDATE turns SET submission_hash = ? WHERE id = ?`, withSelect, first.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.Engine.Submit(req)
+	we = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
+	if we.TurnID == nil || *we.TurnID != first.TurnID {
+		t.Fatalf("reverse conflict = %+v", we)
+	}
+
+	// (c) a legacy record, retried with select.
+	legacy, err := engine.LegacySubmissionHash(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DB.Conn().Exec(`UPDATE turns SET submission_hash = ? WHERE id = ?`, legacy, first.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.Engine.Submit(sel)
+	we = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
+	if we.TurnID == nil || *we.TurnID != first.TurnID {
+		t.Fatalf("legacy conflict = %+v", we)
+	}
+}

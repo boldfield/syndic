@@ -55,6 +55,10 @@ func (f *selectionFixture) selecting(t *testing.T, submission string, tainted bo
 func (f *selectionFixture) leave(t *testing.T, turn string, limit int, by string) (journal.LeaveSelectingResult, error) {
 	t.Helper()
 	var res journal.LeaveSelectingResult
+	cause := ""
+	if by == journal.SelectedByFallback {
+		cause = "malformed"
+	}
 	err := f.store.Tx(func(tx *journal.Tx) error {
 		var err error
 		res, err = tx.LeaveSelecting(journal.LeaveSelectingParams{
@@ -70,7 +74,7 @@ func (f *selectionFixture) leave(t *testing.T, turn string, limit int, by string
 			WorstCaseProjected: 80,
 			Selection: journal.SelectionRecord{
 				By:          by,
-				Cause:       "malformed",
+				Cause:       cause,
 				Offered:     []string{"solo", "review"},
 				Fallback:    "review",
 				Context:     "input",
@@ -384,5 +388,20 @@ func TestPreviousEndedTurn(t *testing.T) {
 	}
 	if prev, ok := read(); !ok || prev.TurnID != second || prev.Preset != "" || !prev.NoPreset || prev.State != "cancelled" {
 		t.Fatalf("previous = %+v, %v; want the turn that ended while selecting, with no preset", prev, ok)
+	}
+}
+
+func TestLeaveSelectingRefusesACauseOnANonFallbackChooser(t *testing.T) {
+	f := newSelectionFixture(t)
+	turn := f.selecting(t, "s1", false)
+	err := f.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.LeaveSelecting(journal.LeaveSelectingParams{
+			TurnID: turn, Preset: "review", Mode: "review",
+			Selection: journal.SelectionRecord{By: journal.SelectedBySelector, Cause: "malformed"},
+		})
+		return err
+	})
+	if err == nil || errors.Is(err, journal.ErrNotSelecting) {
+		t.Fatalf("a selector choice with a cause = %v; want a refusal", err)
 	}
 }

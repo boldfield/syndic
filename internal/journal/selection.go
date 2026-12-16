@@ -249,6 +249,9 @@ func (tx *Tx) LeaveSelecting(p LeaveSelectingParams) (LeaveSelectingResult, erro
 	rec.TurnID, rec.Preset = p.TurnID, p.Preset
 	switch rec.By {
 	case SelectedBySelector, SelectedByOnlyCandidate:
+		if rec.Cause != "" {
+			return LeaveSelectingResult{}, fmt.Errorf("leave selecting: only a fallback has a cause")
+		}
 	case SelectedByFallback:
 		if rec.Cause == "" {
 			return LeaveSelectingResult{}, fmt.Errorf("leave selecting: a fallback has a cause")

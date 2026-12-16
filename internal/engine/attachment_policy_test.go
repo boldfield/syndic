@@ -93,8 +93,9 @@ tools = ["mcp:remote"]
 }
 
 // select is covered by the hash only when true: a submit without it hashes as
-// before, a submit with it hashes differently, and a retry that differs only in
-// select conflicts against the current and the legacy hash.
+// before, a submit with it hashes differently, and a submit that differs only in
+// select is a different submission (the conflict itself is asserted in the
+// submit tests).
 func TestSubmissionHashCoversSelectOnlyWhenTrue(t *testing.T) {
 	preset, conv := "solo", "conv-1"
 	req := wire.SubmitRequest{SubmissionID: "s", Input: "question", Preset: &preset, ConversationID: &conv, Workspace: "/ws"}
@@ -107,24 +108,5 @@ func TestSubmissionHashCoversSelectOnlyWhenTrue(t *testing.T) {
 	withSelect, err := submissionHash(selected)
 	if err != nil || withSelect == legacy {
 		t.Fatalf("hash with select = %q, %v; it must differ", withSelect, err)
-	}
-
-	// A record made under the current hash, retried with and without select.
-	if withSelect == legacy {
-		t.Fatal("a select submit replays a record made without it")
-	}
-
-	// A record made before conversations carries the four-member hash.
-	bare := wire.SubmitRequest{SubmissionID: "s", Input: "question"}
-	old, err := legacySubmissionHash(bare)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if same, err := replaysLegacy(bare, old); err != nil || !same {
-		t.Fatalf("a legacy record does not replay: %v, %v", same, err)
-	}
-	bare.Select = true
-	if same, err := replaysLegacy(bare, old); err != nil || same {
-		t.Fatalf("a submit with select replays a legacy record: %v, %v", same, err)
 	}
 }
