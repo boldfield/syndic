@@ -360,6 +360,13 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 		}
 		e.selectorDeadlineLocked(t)
 	}
+	if t.waitEnded[attemptID] {
+		// The attempt ended while waiting; the failure that began the wait was
+		// settled already and nothing is outstanding: it is not handled again.
+		e.attemptDone(t, attemptID)
+		e.releaseLocked(label)
+		return
+	}
 	sel := t.selecting
 	gate := transport.CheckResult(req, res, e.built.Selector.Expected)
 

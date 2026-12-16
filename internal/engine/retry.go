@@ -339,10 +339,8 @@ func (e *Engine) checkDeadlines(c *presend, tx *journal.Tx, emit hub.Emit) (bool
 	case !now.Before(c.req.Deadline) && e.isSelectorSend(c.t, c.participant):
 		// The selector's deadline is not the turn's: the failure stands as
 		// the attempt's final one and the result's own deadline check chooses
-		// the fallback.
-		if err := tx.MarkAttemptInFlight(c.req.Envelope.AttemptID); err != nil {
-			return false, err
-		}
+		// the fallback. Nothing was sent, so the row stays waiting: it ends
+		// as a waiting attempt, with no hold.
 		c.outcome = sendFinal
 		return true, nil
 	case !now.Before(c.req.Deadline):

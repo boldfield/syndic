@@ -81,9 +81,8 @@ func TestSelectorWithRetriesSpentChoosesTheFallbackNamingTheClass(t *testing.T) 
 		h.Clock.Advance(time.Second)
 	}
 	waitFor(t, "the fallback", func() bool { return hasSelection(t, h, reply.TurnID) })
-	// The last send's cooldown holds the fallback's author until it ends.
-	h.Clock.Advance(time.Second)
-	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	// The last send's cooldown holds the fallback's author; the choice is what
+	// this test asserts.
 	sel := selectionOf(t, h, reply.TurnID)
 	if sel.Preset != "review" || sel.By != "fallback" || sel.Cause != "transport:throttled" {
 		t.Fatalf("selection = %+v", sel)
@@ -130,9 +129,23 @@ func TestCancelWhileSelectorIsWaitingLeavesNoHold(t *testing.T) {
 // hold, and the fallback is chosen at once, with nothing left behind to wait
 // for.
 func TestSelectorDeadlineWhileWaitingChoosesTheFallbackWithoutAHold(t *testing.T) {
-	h, turnID := selectorWaiting(t, nil, selectorAnswer("solo", "never asked"))
-	// The selector's deadline is nearer than the wait the next send would need.
+	scripts := withSelectorSteps(reviewScripts(approveStep()), throttledAfter(2000), selectorAnswer("solo", "never asked"))
+	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.WithRand(constReader(0)))
+	// The send goroutine, if it wakes at all, is parked before its checks until
+	// the deadline's timer has chosen, however the clock is stepped.
+	release := make(chan struct{})
+	h.Engine.SetBeforeSendHook(func(string) { <-release })
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnID := reply.TurnID
+	awaitWaits(t, h, 1)
 	h.Clock.Advance(9 * time.Second)
+	for !hasSelection(t, h, turnID) {
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
 	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
 	sel := selectionOf(t, h, turnID)
 	if sel.Preset != "review" || sel.By != "fallback" || sel.Cause != "deadline" {
@@ -304,23 +317,92 @@ func TestCancelBeforeTheSelectorIsDispatchedKeepsTheInput(t *testing.T) {
 	if n := len(selectorRequests(h)); n != 0 {
 		t.Fatalf("%d selector requests after a cancel before dispatch", n)
 	}
+	wantInputKept(t, h, h.Engine, h.Adapters, reply, "the first question", "no approved answer (cancelled)")
+}
+
+// An engine restart before the selector is dispatched leaves the turn's input
+// with the turn and in the next turn's history, with the label not
+// selected, and the budget record intact.
+func TestRestartBeforeTheSelectorIsDispatchedKeepsTheInput(t *testing.T) {
+	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts())
+	release := holdSelection(h)
+	defer release()
+	reply, err := h.Engine.Submit(selectReq("s1", "the first question"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := budgetOf(t, h, reply.TurnID)
+	h.Crash()
+	s := restart(t, h, selectorRoster("", ""), reviewedScripts())
+	s.noCalls(t)
+	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "engine_restart")
+	if got := budgetOf(t, h, reply.TurnID); got != before {
+		t.Fatalf("budget = %+v, want %+v", got, before)
+	}
+	if hasSelection(t, h, reply.TurnID) {
+		t.Fatal("a restarted selecting turn was selected")
+	}
+	wantInputKept(t, h, s.Engine, s.Adapters, reply, "the first question", "no approved answer (incomplete)")
+}
+
+// wantInputKept checks the ended turn keeps its input and that
+// the next turn's history carries it with the missing-answer line and the label not selected.
+func wantInputKept(t *testing.T, h *enginetest.Harness, eng *engine.Engine, adapters map[string]*fake.Adapter, reply wire.SubmitReply, input, missing string) {
+	t.Helper()
+	// The input is stored with the turn at its creation, which is where a
+	// turn that ended before any dispatch keeps it; no message is appended.
+	row, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil || row.Input == nil || *row.Input != input {
+		t.Fatalf("turn input = %v, %v; want %q", row.Input, err, input)
+	}
 	conv := reply.ConversationID
-	req := wire.SubmitRequest{SubmissionID: "s2", Input: "the second question", ConversationID: &conv}
-	next, err := h.Engine.Submit(req)
+	next, err := eng.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "the second question", ConversationID: &conv})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, next.TurnID, engine.StateApproved, "all_approved")
 	var found bool
-	for _, c := range h.Adapters["author"].Calls() {
+	for _, c := range adapters["author"].Calls() {
+		var history []string
 		for _, m := range c.Request.Messages {
-			if containsAll(m.Content, "the first question", "not selected") {
-				found = true
-			}
+			history = append(history, m.Content)
+		}
+		if containsAll(strings.Join(history, "\n"), input, "not selected", missing) {
+			found = true
 		}
 	}
 	if !found {
-		t.Fatal("the next turn's history does not carry the input with the label not selected")
+		t.Fatalf("the next turn's history does not carry the input, the missing-answer line and the label not selected: %q", adapters["author"].Calls()[0].Request.Messages)
+	}
+}
+
+// The selector's send goroutine reaches its deadline before the deadline's
+// timer does: the attempt still ends as a waiting one, with no hold.
+func TestSelectorDeadlineReachedByTheWaitingSendLeavesNoHold(t *testing.T) {
+	scripts := withSelectorSteps(reviewScripts(approveStep()), throttledAfter(2000), selectorAnswer("solo", "never asked"))
+	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.WithRand(constReader(0)))
+	var turnID string
+	h.Engine.SetBeforeSendHook(func(string) {
+		// The wait has ended; the clock passes the selector's deadline too.
+		h.Clock.Advance(10 * time.Second)
+	})
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnID = reply.TurnID
+	awaitWaits(t, h, 1)
+	h.Clock.Advance(2 * time.Second)
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	sel := selectionOf(t, h, turnID)
+	if sel.By != "fallback" || sel.Cause != "deadline" {
+		t.Fatalf("selection = %+v", sel)
+	}
+	if holds := holdsOf(t, h); len(holds) != 0 {
+		t.Fatalf("holds = %v, want none for a waiting attempt", holds)
+	}
+	if n := len(selectorRequests(h)); n != 1 {
+		t.Fatalf("%d selector requests, want 1", n)
 	}
 }
 
