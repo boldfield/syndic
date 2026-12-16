@@ -113,7 +113,18 @@ required_reviewers = ["critic"]
 local_only = true
 ```
 
-A profile's `dialect` is `chat_completions_v1` or `responses_v1`. Under `responses_v1`, `max_tokens_field` is not allowed, a participant may set `reasoning_effort`, and a profile may set `referee_reasoning_effort`. Each takes `unset`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, and is `high` when absent. Both fields are refused under `chat_completions_v1`.
+A profile's `dialect` is `chat_completions_v1`, `responses_v1` or `anthropic_messages_v1`. Under `responses_v1`, `max_tokens_field` is not allowed, a participant may set `reasoning_effort`, and a profile may set `referee_reasoning_effort`. Each takes `unset`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, and is `high` when absent. Both fields are refused under `chat_completions_v1` and `anthropic_messages_v1`.
+
+### The Anthropic Messages dialect
+
+An Anthropic endpoint takes `dialect = "anthropic_messages_v1"`, with a `base_url` that ends in `/v1` (for example `https://api.anthropic.com/v1`). The server's OpenAI-compatible route caches nothing, so an Anthropic endpoint left on `chat_completions_v1` gets no prompt cache; use this dialect to get one.
+
+- `prompt_cache` is valid only on a profile of this dialect and takes `off`, `5m` or `1h`. Absent, it is `5m`. `off` sends no cache marker; `5m` and `1h` mark the prefix of a request so the server keeps it for that long. The field on a profile of another dialect is refused at load.
+- Refused at load on this dialect: `max_tokens_field`, `reasoning_effort` on a participant of the endpoint, `referee_reasoning_effort` on the profile, and an `extra_headers` entry named `x-api-key`, `anthropic-version`, `content-type` or `authorization` (in any letter case). The dialect sends no reasoning effort.
+- The secret goes in the `x-api-key` header, taken from `auth` as for any endpoint; no `Authorization` header is sent. A profile with no `auth` sends no `x-api-key`.
+- A participant whose profile changes to this dialect, or whose profile's `prompt_cache` changes, is unprobed until it is probed again: a record taken under another dialect or setting does not match.
+
+A request can reuse a cached prefix in two cases: the steps of one tool loop (each request is the one before it with the model's step and the results appended), and requests that share tools and system text, such as a referee's decisions. It cannot reuse history across turns, a step whose tools changed from the step before, or a request that starts after the setting's time has passed since the last one that wrote or read the entry. Whether the server actually serves a hit is the server's behaviour; the engine only sends the markers. A cached token still counts in full against `turn_max_estimated_tokens`.
 
 What to change for your own setup:
 
