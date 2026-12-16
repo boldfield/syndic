@@ -7,6 +7,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/messagesenc"
 )
 
 // buildMessagesRequestBody builds the body of the Messages dialect's request
@@ -82,33 +83,10 @@ func buildMessagesRequestBodyWithChoice(req transport.CompleteRequest, promptCac
 	buf.WriteByte(']')
 
 	if len(req.Tools) > 0 {
-		buf.WriteString(`,"tools":[`)
-		for i, tool := range req.Tools {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			schema := tool.Function.Parameters
-			if schema == nil {
-				schema = map[string]interface{}{}
-			}
-			buf.WriteString(`{"name":`)
-			if err := writeJSONValue(&buf, tool.Function.Name); err != nil {
-				return nil, err
-			}
-			buf.WriteString(`,"description":`)
-			if err := writeJSONValue(&buf, tool.Function.Description); err != nil {
-				return nil, err
-			}
-			buf.WriteString(`,"input_schema":`)
-			if err := writeJSONValue(&buf, schema); err != nil {
-				return nil, err
-			}
-			if len(system) == 0 && i == len(req.Tools)-1 {
-				buf.WriteString(marker)
-			}
-			buf.WriteByte('}')
+		buf.WriteString(`,"tools":`)
+		if err := messagesenc.WriteTools(&buf, req.Tools, len(system) == 0, marker); err != nil {
+			return nil, err
 		}
-		buf.WriteByte(']')
 		if toolChoice != "" {
 			buf.WriteString(`,"tool_choice":` + toolChoice)
 		}
@@ -138,11 +116,7 @@ func writeMessagesBlock(buf *bytes.Buffer, b MessagesBlock, cacheControl string)
 		field(`,"tool_use_id":`, b.ToolUseID)
 		field(`,"content":`, b.Content)
 	case BlockToolUse:
-		buf.WriteString(`{"type":"tool_use"`)
-		field(`,"id":`, b.ID)
-		field(`,"name":`, b.Name)
-		buf.WriteString(`,"input":`)
-		buf.WriteString(b.Input)
+		return messagesenc.WriteToolUse(buf, b.ID, b.Name, b.Input, cacheControl)
 	default:
 		return fmt.Errorf("%w: unknown block type %q", transport.ErrNotSent, b.Type)
 	}

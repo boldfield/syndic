@@ -528,3 +528,41 @@ func mustRender(t *testing.T, d *Document) []Message {
 	}
 	return m
 }
+
+func TestNotSelectedLabelMakesV4(t *testing.T) {
+	if err := ValidateLabel(LabelNotSelected); err != nil {
+		t.Fatal(err)
+	}
+	d := NewV3()
+	if err := d.AddTurn(Turn{ID: "a", State: "approved", Input: []byte("i"), Answer: []byte("x"), Label: "reviewed"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(d.Bytes()), "syndic-history/v3\n") {
+		t.Fatalf("no such turn must stay v3: %q", d.Bytes())
+	}
+	if err := d.AddTurn(Turn{ID: "b", State: "cancelled", Input: []byte("j"), Label: LabelNotSelected}); err != nil {
+		t.Fatal(err)
+	}
+	b := d.Bytes()
+	if !strings.HasPrefix(string(b), "syndic-history/v4\n") {
+		t.Fatalf("not v4: %q", b)
+	}
+	p, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(p.Bytes(), b) {
+		t.Fatal("round trip differs")
+	}
+	// v4 preamble without such a turn, and v3 with one, are not canonical.
+	if _, err := Parse([]byte("syndic-history/v4\n")); err == nil {
+		t.Error("v4 with no not-selected turn parsed")
+	}
+	v3 := strings.Replace(string(b), "syndic-history/v4", "syndic-history/v3", 1)
+	if _, err := Parse([]byte(v3)); err == nil {
+		t.Error("v3 with a not-selected turn parsed")
+	}
+	if err := New().AddTurn(Turn{ID: "c", State: "cancelled", Label: LabelNotSelected}); err == nil {
+		t.Error("v1 accepted not selected")
+	}
+}
