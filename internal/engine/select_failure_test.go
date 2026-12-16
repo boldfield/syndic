@@ -55,9 +55,42 @@ func TestSelectorThrottledThenAnsweredIsSentAgain(t *testing.T) {
 	if n := dispatchRows(t, h, a.ID); n != 2 {
 		t.Fatalf("%d dispatch rows, want 2", n)
 	}
-	if got := budgetOf(t, h, turnID); got.Reserved != 0 {
+	// Each send reserved its own tokens and was settled: the throttled one
+	// credited back in full, the answered one charged its reservation.
+	d0, d1 := dispatchOf(t, h, a.ID, 0), dispatchOf(t, h, a.ID, 1)
+	if d0.ReservedTokens == nil || *d0.ReservedTokens <= 0 || d1.ReservedTokens == nil || *d1.ReservedTokens <= 0 {
+		t.Fatalf("reservations = %v, %v, want one per send", d0.ReservedTokens, d1.ReservedTokens)
+	}
+	if i(d0.Settlement) != 0 || d0.SettledAt == nil {
+		t.Fatalf("throttled send = %+v, want credited back in full", d0)
+	}
+	if i(d1.Settlement) != *d1.ReservedTokens || d1.SettledAt == nil {
+		t.Fatalf("answered send = %+v, want charged its reservation", d1)
+	}
+	got := budgetOf(t, h, turnID)
+	if got.Reserved != 0 {
 		t.Fatalf("budget = %+v, want every reservation settled", got)
 	}
+	// The turn's charge is the selector's two settlements and the author's.
+	if want := settledIn(t, h, turnID); want != int64(got.Charged) || want <= *d1.ReservedTokens {
+		t.Fatalf("charged = %d, settled across the turn's sends = %d, selector's = %d", got.Charged, want, *d1.ReservedTokens)
+	}
+}
+
+// settledIn sums the settlements of every send of a turn's attempts.
+func settledIn(t *testing.T, h *enginetest.Harness, turnID string) int64 {
+	t.Helper()
+	var sum int64
+	for _, a := range turnAttempts(t, h, turnID) {
+		for n := range dispatchRows(t, h, a.ID) {
+			d := dispatchOf(t, h, a.ID, n)
+			if d.Settlement == nil {
+				t.Fatalf("send %s/%d is not settled", a.ID, n)
+			}
+			sum += *d.Settlement
+		}
+	}
+	return sum
 }
 
 // A selector whose retries are spent yields the fallback with the class as the
