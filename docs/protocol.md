@@ -211,6 +211,16 @@ in full, and `hello` lists its three features. The protocol version is unchanged
   ("the engine does not support <feature>"), which also holds
   `client.ErrNeverSent`: nothing is sent.
 
+### Driving the engine from a program (v24)
+
+**A lost reply to `submit`.** Never send the submit again to find out. Send `submission{submission_id}`. `admitted` carries the turn's `turn_id` and `conversation_id` and is final. `closed` is final too: no turn exists for the id and none will. On `unknown` nothing is settled (a submit still to be read may yet be admitted), so either ask again later, or send `submission{submission_id, close: true}` and repeat it until the answer is `admitted` or `closed`. A close that was answered `closed` makes every later submit of that id `submission_closed`, whatever else it says, and a close that finds a turn answers `admitted` and writes nothing, so the close cannot lose a race with the submit. `stopping`, `probing`, `bad_request`, `frame` and a lost reply to a close settle nothing: ask again, of this run or of the next. Only `admitted` and `closed` are final. Keep `submission_id` within 256 bytes and the request id within 128, or the id can be neither looked up nor closed.
+
+**What each reply of `conversation_create` establishes.** `created: true`: this request made the conversation. `created: false` with the same `conversation_id`: the request was already stored and its `from_turn`, `name` and `workspace` equal; the conversation is the one the client wanted. `creation_conflict{conversation_id}`: the id was used with other members; nothing was written, and the client picks a new `creation_id`. `stopping` and `probing` wrote nothing, and `invalid_name`, `not_found` (`fork_turn_unknown`), `not_forkable` (`state:open`) and `bad_request` leave the id free. A lost reply is recovered by sending the same body again: it creates the conversation or returns the stored one, never two. A request that was refused is not remembered.
+
+**What `require_manifest_hash` lets a client conclude.** A submit that names preset P, no quick profile, and passes the condition with hash H, runs under the participants, parts and grants of the `preset{name: P}` reply that carried `manifest_hash` H, or is refused. It is a statement about the run's manifest, not a choice of preset. It does not cover `file_holding` (an MCP server can become file-holding within a run, which makes the engine apply v5's egress rule and can refuse a submit), the state of pins, or the health and cooldowns of participants; none of these can add a participant, a part or a grant. A submit with a quick profile runs under what `preset` does not describe. A replay of an admitted submit is answered from the stored reply before the condition is tested. Rely on it only against an engine whose `hello` lists `presets`.
+
+**Older engines and a migrated journal.** An engine built before v24 that opens a journal this engine has migrated does not refuse it: it applies the migrations numbered above the journal's highest version, finds none, and runs, with no check that the journal is newer than itself. It does not know `closed_submissions`, so it would admit an id that was closed. A close is therefore relied on only against engines whose `hello` lists `submissions`.
+
 ## Events
 
 Each event's members are listed; `?` marks an optional member, absent when it
