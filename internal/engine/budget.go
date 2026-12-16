@@ -302,13 +302,21 @@ func (e *Engine) participantBudgets(eff config.Effective, ids []string) (map[str
 // section 4): whether the same projection for that participant, with no turn
 // in the history and everything else equal, is within the limit.
 func (e *Engine) projectBudget(eff config.Effective, input string, doc *history.Document, maxRounds, attBytes int, retry *retryTurnContext) (budgetRecord, error) {
-	rec, err := e.projectBudgetProbed(eff, input, doc, maxRounds, attBytes, retry, nil)
+	return e.projectBudgetCharged(eff, input, doc, maxRounds, attBytes, retry, 0)
+}
+
+// projectBudgetCharged is projectBudget with the selector's charge counted in
+// the first-round projection and so in the check against the turn limit (v11
+// delta, section 4, "Evaluating a candidate"). A charge of zero is
+// projectBudget.
+func (e *Engine) projectBudgetCharged(eff config.Effective, input string, doc *history.Document, maxRounds, attBytes int, retry *retryTurnContext, charge int) (budgetRecord, error) {
+	rec, err := e.projectBudgetProbed(eff, input, doc, maxRounds, attBytes, retry, nil, charge)
 	var werr *wire.Error
 	if !errors.As(err, &werr) || werr.Code != wire.ErrorCodeBudget || werr.Budget == nil || *werr.Budget != budgetContext || werr.Participant == nil {
 		return rec, err
 	}
 	probe := &historyProbe{over: map[string]bool{}}
-	if _, perr := e.projectBudgetProbed(eff, input, nil, maxRounds, attBytes, retry, probe); perr != nil {
+	if _, perr := e.projectBudgetProbed(eff, input, nil, maxRounds, attBytes, retry, probe, charge); perr != nil {
 		return rec, perr
 	}
 	fits := !probe.over[*werr.Participant]
@@ -323,9 +331,9 @@ type historyProbe struct {
 	over map[string]bool
 }
 
-func (e *Engine) projectBudgetProbed(eff config.Effective, input string, doc *history.Document, maxRounds, attBytes int, retry *retryTurnContext, probe *historyProbe) (budgetRecord, error) {
+func (e *Engine) projectBudgetProbed(eff config.Effective, input string, doc *history.Document, maxRounds, attBytes int, retry *retryTurnContext, probe *historyProbe, charge int) (budgetRecord, error) {
 	if eff.Preset.Mode == config.ModeDeliberate {
-		return e.projectDeliberate(eff, input, doc, attBytes, retry, probe)
+		return e.projectDeliberate(eff, input, doc, attBytes, retry, probe, charge)
 	}
 	ids := []string{eff.Preset.Author}
 	ids = append(ids, eff.Preset.RequiredReviewers...)
@@ -341,7 +349,7 @@ func (e *Engine) projectBudgetProbed(eff config.Effective, input string, doc *hi
 	}
 
 	limit := *eff.Budgets.TurnMaxEstimatedTokens
-	total := 0
+	total := charge
 
 	// fits checks the recipient's admission bound and adds the request's
 	// estimate and output bound to the aggregate.
@@ -864,7 +872,7 @@ func (r fixedReader) Read(p []byte) (int, error) {
 // Proposal, critique and review requests carry the definitions the preset's
 // reviewer_tools gives; integration carries those of tools; a repair or a
 // delivery carries none.
-func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *history.Document, attBytes int, retry *retryTurnContext, probe *historyProbe) (budgetRecord, error) {
+func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *history.Document, attBytes int, retry *retryTurnContext, probe *historyProbe, charge int) (budgetRecord, error) {
 	proposers := eff.Preset.DeliberateProposers()
 	integrator := eff.Preset.DeliberateIntegrator()
 	reviewers := eff.Preset.EffectiveRequiredReviewers()
@@ -884,7 +892,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 	}
 
 	limit := *eff.Budgets.TurnMaxEstimatedTokens
-	total := 0
+	total := charge
 	var phases []wire.PhaseEstimate
 
 	// extra is the attachment block a request of the phase carries: every
