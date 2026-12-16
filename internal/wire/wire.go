@@ -626,6 +626,9 @@ type SubmitRequest struct {
 	// manifest_hash being equal to it (v24 delta, section 4); empty when the
 	// submit has no condition.
 	RequireManifestHash *string `json:"require_manifest_hash,omitempty"`
+	// Select asks the selector to choose the preset (v11 delta, section 3);
+	// omitted when false.
+	Select bool `json:"select,omitempty"`
 }
 
 // MarshalJSON omits input from a retry submit that carries none, so the
@@ -653,6 +656,43 @@ type SubmitReply struct {
 	ContextHash              string `json:"context_hash"`
 	// Phases is the first-round projection of a deliberate turn, per phase.
 	Phases []PhaseEstimate `json:"phases,omitempty"`
+	// State is "selecting" in the reply to a selected submit, whose turn has
+	// no preset and no estimate yet (v11 delta, section 4); empty otherwise.
+	State string `json:"-"`
+}
+
+// StateSelecting is the state of a turn created by a selected submit, until
+// it has a preset or ends.
+const StateSelecting = "selecting"
+
+// MarshalJSON encodes the reply to a selected submit as turn_id, state,
+// conversation_id and context_hash and nothing else; any other reply encodes
+// as it always has.
+func (r SubmitReply) MarshalJSON() ([]byte, error) {
+	if r.State == StateSelecting {
+		return json.Marshal(struct {
+			TurnID         string `json:"turn_id"`
+			State          string `json:"state"`
+			ConversationID string `json:"conversation_id"`
+			ContextHash    string `json:"context_hash"`
+		}{r.TurnID, r.State, r.ConversationID, r.ContextHash})
+	}
+	type plain SubmitReply
+	return json.Marshal(plain(r))
+}
+
+// UnmarshalJSON reads either form of the reply.
+func (r *SubmitReply) UnmarshalJSON(data []byte) error {
+	type plain SubmitReply
+	aux := struct {
+		*plain
+		State string `json:"state"`
+	}{plain: (*plain)(r)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	r.State = aux.State
+	return nil
 }
 
 // PhaseEstimate is one projected request of a deliberate turn: the estimate of
@@ -1028,6 +1068,10 @@ type TurnReply struct {
 	Excused []Excusal `json:"excused,omitempty"`
 	// RetryOf is the turn this one retries; absent for an ordinary turn.
 	RetryOf string `json:"retry_of,omitempty"`
+	// Selection is the turn's selection record; absent for a turn that was
+	// not selected, and for a selected turn that has none yet (v11 delta,
+	// section 6).
+	Selection *ModeSelection `json:"selection,omitempty"`
 	// TurnID, ConversationID and SubmissionID say which turn this is, of
 	// which conversation, and which submit made it; SubmissionID is absent for
 	// a turn that has none (v24 delta, section 2).
@@ -1412,6 +1456,43 @@ type EvTurnSubmitted struct {
 	RetryOf string `json:"retry_of,omitempty"`
 }
 
+// ExcludedCandidate is a candidate the evaluation found inadmissible, with
+// its refusal.
+type ExcludedCandidate struct {
+	Preset  string `json:"preset"`
+	Refusal string `json:"refusal"`
+}
+
+// ModeSelection is the immutable record of how a turn's preset was chosen
+// (v11 delta, section 6): the members of mode_selected after the turn id, and
+// of the turn reply's selection.
+type ModeSelection struct {
+	Preset string `json:"preset"`
+	// By is selector, only_candidate or fallback; Cause says why a fallback
+	// was chosen.
+	By    string `json:"by"`
+	Cause string `json:"cause,omitempty"`
+	// Offered is the candidates listed to the selector, or evaluated as
+	// admissible when none was asked; Excluded each inadmissible one.
+	Offered  []string            `json:"offered"`
+	Excluded []ExcludedCandidate `json:"excluded"`
+	Fallback string              `json:"fallback"`
+	// Context is the configured context and ContextSent what a request
+	// carried, "none" when no request was sent.
+	Context     string `json:"context"`
+	ContextSent string `json:"context_sent"`
+	AttemptID   string `json:"attempt_id,omitempty"`
+	// ReasonSHA256 is the content reference of the selector's reason.
+	ReasonSHA256 string `json:"reason_sha256,omitempty"`
+}
+
+// EvModeSelected is the mode_selected event, written before any participant
+// attempt of the turn.
+type EvModeSelected struct {
+	TurnID string `json:"turn_id"`
+	ModeSelection
+}
+
 type EvConversationCreated struct {
 	ConversationID string `json:"conversation_id"`
 	// FromTurn is the fork point of a conversation made by
@@ -1736,6 +1817,9 @@ const (
 	// EventKindAuthorTools carries an author tool account (v5 addendum 1,
 	// section 4). A client that does not know the kind ignores it.
 	EventKindAuthorTools = "author_tools"
+	// EventKindModeSelected records how a selected turn's preset was chosen
+	// (v11 delta, section 6). A client that does not know the kind ignores it.
+	EventKindModeSelected = "mode_selected"
 )
 
 // EvidenceEventKinds are the event kinds an evidence request returns.

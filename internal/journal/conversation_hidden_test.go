@@ -450,7 +450,7 @@ func TestConversationHiddenMigrationLeavesExistingTablesAsTheyWere(t *testing.T)
 			continue
 		}
 		if name == "turns" {
-			// gains retry_of from the later migration 036: compare the rest
+			// gains retry_of from the later migration 036 and the selecting columns from 040: compare the rest
 			if a := turnsWithoutRetryOf(t, c); turnsBefore != a {
 				t.Errorf("table turns changed:\nbefore: %s\nafter:  %s", turnsBefore, a)
 			}
