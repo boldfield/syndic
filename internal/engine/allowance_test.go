@@ -24,8 +24,21 @@ type allowanceFixture struct {
 // n calls, with room tokens above the step at its reservations.
 func newAllowanceFixture(t *testing.T, rate float64, overhead, n, room int, longIDs bool) *allowanceFixture {
 	t.Helper()
+	return newAllowanceFixtureFor(t, config.DialectChatCompletionsV1, rate, overhead, n, room, longIDs)
+}
+
+// newAllowanceFixtureFor is newAllowanceFixture for an endpoint of the given dialect.
+func newAllowanceFixtureFor(t *testing.T, dialect string, rate float64, overhead, n, room int, longIDs bool) *allowanceFixture {
+	t.Helper()
+	return newAllowanceFixtureWith(t, dialect, rate, overhead, n, room, longIDs, nil)
+}
+
+// newAllowanceFixtureWith is newAllowanceFixtureFor for a request that already
+// holds the messages prior after its first user message.
+func newAllowanceFixtureWith(t *testing.T, dialect string, rate float64, overhead, n, room int, longIDs bool, prior []transport.Message) *allowanceFixture {
+	t.Helper()
 	pb := partBudget{
-		tokensPerByteMax: rate, bytesPerToken: 1, dialect: config.DialectChatCompletionsV1,
+		tokensPerByteMax: rate, bytesPerToken: 1, dialect: dialect,
 		overheads: budget.Overheads{MessageTokens: overhead, RequestTokens: 3},
 	}
 	e := &Engine{rand: rand.Reader}
@@ -42,6 +55,7 @@ func newAllowanceFixture(t *testing.T, rate float64, overhead, n, room int, long
 		tcs = append(tcs, transport.ToolCall{ID: id, Type: "function", Function: transport.ToolCallFunction{Name: "read_file", Arguments: args}})
 	}
 	req := transport.CompleteRequest{Messages: []transport.Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "do it"}}}
+	req.Messages = append(req.Messages, prior...)
 	defs := []transport.Tool{{Type: "function", Function: transport.ToolFunction{Name: "read_file", Description: "reads", Parameters: map[string]any{"type": "object"}}}}
 	f := &allowanceFixture{e: e, pb: pb, calls: calls, maxOut: 11}
 	f.carrier = e.authorNextCarrier(pb, "a", req, transport.CompleteResult{Text: "hi", ToolCalls: tcs}, defs, f.maxOut)
@@ -272,3 +286,91 @@ func TestResidual(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// On anthropic_messages_v1 the allowance is the boundary of the request built
+// with this dialect's own count (v25 delta, sections 8 and 9, "Admission"),
+// with earlier lines counted by content length and the new one priced at 96.
+func TestAllowanceMessagesDialectIsTheBoundaryOfItsOwnCount(t *testing.T) {
+	differs := false
+	for _, rate := range []float64{1, 0.37, 2} {
+		for _, overhead := range []int{0, 9} {
+			for _, n := range []int{1, 3} {
+				for _, room := range []int{0, 1, 3, 100, 777, 5000} {
+					f := newAllowanceFixtureFor(t, config.DialectAnthropicMessagesV1, rate, overhead, n, room, false)
+					cs := []allowanceCarrier{f.carrier}
+					got, fits := allowance(cs, f.calls, nil, 0, 1<<20)
+					if !fits {
+						t.Fatalf("rate %v room %d: reservation does not fit", rate, room)
+					}
+					if !f.built(nil, 0, got) || f.built(nil, 0, got+1) {
+						t.Errorf("rate %v overhead %d calls %d room %d: allowance %d is not the boundary of the built request", rate, overhead, n, room, got)
+					}
+					// At the same usable bound the two dialects, which count
+					// calls and definitions differently, give different figures.
+					chat := newAllowanceFixtureFor(t, config.DialectChatCompletionsV1, rate, overhead, n, room, false)
+					f.pb.contextBound = chat.pb.contextBound
+					f.carrier.pb = f.pb
+					same, _ := allowance([]allowanceCarrier{f.carrier}, f.calls, nil, 0, 1<<20)
+					if other, _ := allowance([]allowanceCarrier{chat.carrier}, chat.calls, nil, 0, 1<<20); other != same {
+						differs = true
+					}
+				}
+			}
+		}
+	}
+	if !differs {
+		t.Error("the two dialects' allowances never differ at the same room")
+	}
+}
+
+// A request holding two earlier allowance lines and a new one is counted with
+// each line's content length, and the allowance computed before the new line
+// is written prices that one line at 96 bytes: it is the boundary of the
+// request built with the earlier lines at their length, on each dialect at its
+// own count (v25 delta, section 9, "Admission").
+func TestAllowanceWithTwoEarlierLinesCountsEachByContentLength(t *testing.T) {
+	earlier := []transport.Message{
+		{Role: "user", Content: allowanceLineFor(8192)},
+		{Role: "user", Content: allowanceLineFor(1 << 20)},
+	}
+	if a, b := len(earlier[0].Content), len(earlier[1].Content); a == allowanceLineBytes || b == allowanceLineBytes || a == b {
+		t.Fatalf("earlier lines of %d and %d bytes do not tell content length from the price %d", a, b, allowanceLineBytes)
+	}
+	for _, dialect := range []string{config.DialectChatCompletionsV1, config.DialectAnthropicMessagesV1} {
+		for _, room := range []int{0, 1, 5, 100, 777} {
+			bare := newAllowanceFixtureWith(t, dialect, 1, 0, 1, room, false, nil)
+			f := newAllowanceFixtureWith(t, dialect, 1, 0, 1, room, false, earlier)
+			slots := stepSlots(f.calls, nil)
+			with, defs, err := f.carrier.render(slots, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			without, _, err := bare.carrier.render(slots, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last := with[len(with)-1].Content; len(last) != allowanceLineBytes {
+				t.Fatalf("%s: new line is %d bytes, want %d", dialect, len(last), allowanceLineBytes)
+			}
+			want := len(earlier[0].Content) + len(earlier[1].Content)
+			if got := budget.PromptBytesFor(dialect, with, defs) - budget.PromptBytesFor(dialect, without, defs); got != want {
+				t.Errorf("%s: two earlier lines add %d bytes, want %d", dialect, got, want)
+			}
+			got, fits := allowance([]allowanceCarrier{f.carrier}, f.calls, nil, 0, 1<<20)
+			if !fits {
+				t.Fatalf("%s room %d: reservation does not fit", dialect, room)
+			}
+			if !f.built(nil, 0, got) || f.built(nil, 0, got+1) {
+				t.Errorf("%s room %d: allowance %d is not the boundary of the request with the earlier lines at their length and the new one at %d", dialect, room, got, allowanceLineBytes)
+			}
+		}
+	}
+	// At the same residual the two dialects count the same messages differently.
+	chat := newAllowanceFixtureWith(t, config.DialectChatCompletionsV1, 1, 0, 1, 100, false, earlier)
+	msgs := newAllowanceFixtureWith(t, config.DialectAnthropicMessagesV1, 1, 0, 1, 100, false, earlier)
+	cm, cd, _ := chat.carrier.render(stepSlots(chat.calls, nil), nil)
+	mm, md, _ := msgs.carrier.render(stepSlots(msgs.calls, nil), nil)
+	if budget.PromptBytesFor(config.DialectChatCompletionsV1, cm, cd) == budget.PromptBytesFor(config.DialectAnthropicMessagesV1, mm, md) {
+		t.Error("the two dialects count the same request alike")
+	}
+}

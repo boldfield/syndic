@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -88,6 +89,14 @@ tools = ["read", "web"]
 // refereeDialect.
 func refereeCommandEstimate(t *testing.T, callerDialect, refereeDialect string) (int, []transport.Tool) {
 	t.Helper()
+	est, req := refereeCommandRequest(t, callerDialect, refereeDialect)
+	return est, req.Tools
+}
+
+// refereeCommandRequest is refereeCommandEstimate with the whole request the
+// referee's first attempt sent, so a test can count it itself.
+func refereeCommandRequest(t *testing.T, callerDialect, refereeDialect string) (int, transport.CompleteRequest) {
+	t.Helper()
 	run := runCommandOn(t, mixedRefereeRoster(callerDialect, refereeDialect), "cloudcmd", "cloudauthor",
 		map[string][]fake.Step{"refhost": {enginetest.Reply(commandAllow)}},
 		append(refereeOpts(),
@@ -100,7 +109,7 @@ func refereeCommandEstimate(t *testing.T, callerDialect, refereeDialect string) 
 	if len(attempts) != 1 || len(reqs) != 1 || attempts[0].EstimatedPromptTokens == nil {
 		t.Fatalf("%d referee attempts, %d requests on the referee's endpoint", len(attempts), len(reqs))
 	}
-	return *attempts[0].EstimatedPromptTokens, reqs[0].Tools
+	return *attempts[0].EstimatedPromptTokens, reqs[0]
 }
 
 // A referee's reservation is counted in the dialect of the endpoint it runs
@@ -122,5 +131,40 @@ func TestRefereeReservationUsesRefereeEndpointDialect(t *testing.T) {
 	}
 	if got, _ := refereeCommandEstimate(t, resp, chat); got != base {
 		t.Fatalf("responses caller, chat referee: estimate %d, want %d", got, base)
+	}
+}
+
+// A referee on an anthropic_messages_v1 endpoint is reserved with that
+// dialect's count of its request, whatever the dialect of the caller's
+// endpoint, and the count differs from the chat one for the same request.
+func TestRefereeReservationUsesMessagesDialect(t *testing.T) {
+	const chat, msgs = config.DialectChatCompletionsV1, config.DialectAnthropicMessagesV1
+	base, defs := refereeCommandEstimate(t, chat, chat)
+	if len(defs) == 0 {
+		t.Fatal("no tool definitions in the referee's request")
+	}
+	got, mdefs := refereeCommandEstimate(t, chat, msgs)
+	if got == base {
+		t.Fatalf("messages referee estimate %d equals the chat estimate for the same request", got)
+	}
+	if len(mdefs) != len(defs) {
+		t.Fatalf("%d definitions on the messages referee, %d on the chat one", len(mdefs), len(defs))
+	}
+	// The estimate is exactly this dialect's count of the request the referee
+	// sent: default overheads (8 per message, 16 per request) and the
+	// engine's 3.0 bytes per token (calibration 4.0, safety 0.75).
+	est, req := refereeCommandRequest(t, chat, msgs)
+	o := budget.Overheads{MessageTokens: 8, RequestTokens: 16}
+	if want := budget.RequestEstimateTokensFor(msgs, req.Messages, req.Tools, 3.0, o); est != want {
+		t.Fatalf("messages referee estimate %d, want %d from PromptBytesFor", est, want)
+	}
+	if chatWant := budget.RequestEstimateTokensFor(chat, req.Messages, req.Tools, 3.0, o); chatWant == est {
+		t.Fatalf("chat count %d of the same request equals the messages count", chatWant)
+	}
+	if again, _ := refereeCommandEstimate(t, msgs, msgs); again != got {
+		t.Fatalf("messages caller, messages referee: estimate %d, want %d", again, got)
+	}
+	if again, _ := refereeCommandEstimate(t, msgs, chat); again != base {
+		t.Fatalf("messages caller, chat referee: estimate %d, want %d", again, base)
 	}
 }

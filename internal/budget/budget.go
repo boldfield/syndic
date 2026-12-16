@@ -116,8 +116,12 @@ func PromptBytes(msgs []transport.Message, tools []transport.Tool) int {
 //     adapter sends it, an array of {"type", "name", "description",
 //     "parameters", "strict"}; zero with no definitions.
 //
-// Any other dialect is counted as Chat Completions; configuration validation
-// admits only the two dialects, so none reaches here.
+// For config.DialectAnthropicMessagesV1 (v25 delta, section 8) item 2 is the
+// tool_use block {"type", "id", "name", "input"}, input being the stored
+// bytes, and item 4 the tools array of {"name", "description",
+// "input_schema"}, both written by package messagesenc as the adapter sends
+// them, without markers. Any other dialect is counted as Chat Completions;
+// configuration validation admits only these three, so none reaches here.
 func PromptBytesFor(dialect string, msgs []transport.Message, tools []transport.Tool) int {
 	sum := toolsBytes(dialect, tools)
 	for _, msg := range msgs {
@@ -145,7 +149,7 @@ func toolCallsBytes(dialect string, calls []transport.ToolCall) int {
 	if !ok {
 		return math.MaxInt
 	}
-	if dialect == config.DialectResponsesV1 {
+	if dialect == config.DialectResponsesV1 || dialect == config.DialectAnthropicMessagesV1 {
 		n := 0
 		for _, each := range enc.Each {
 			n = addSat(n, len(each))
