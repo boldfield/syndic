@@ -124,3 +124,27 @@ func TestRefereeReservationUsesRefereeEndpointDialect(t *testing.T) {
 		t.Fatalf("responses caller, chat referee: estimate %d, want %d", got, base)
 	}
 }
+
+// A referee on an anthropic_messages_v1 endpoint is reserved with that
+// dialect's count of its request, whatever the dialect of the caller's
+// endpoint, and the count differs from the chat one for the same request.
+func TestRefereeReservationUsesMessagesDialect(t *testing.T) {
+	const chat, msgs = config.DialectChatCompletionsV1, config.DialectAnthropicMessagesV1
+	base, defs := refereeCommandEstimate(t, chat, chat)
+	if len(defs) == 0 {
+		t.Fatal("no tool definitions in the referee's request")
+	}
+	got, mdefs := refereeCommandEstimate(t, chat, msgs)
+	if got == base {
+		t.Fatalf("messages referee estimate %d equals the chat estimate for the same request", got)
+	}
+	if len(mdefs) != len(defs) {
+		t.Fatalf("%d definitions on the messages referee, %d on the chat one", len(mdefs), len(defs))
+	}
+	if again, _ := refereeCommandEstimate(t, msgs, msgs); again != got {
+		t.Fatalf("messages caller, messages referee: estimate %d, want %d", again, got)
+	}
+	if again, _ := refereeCommandEstimate(t, msgs, chat); again != base {
+		t.Fatalf("messages caller, chat referee: estimate %d, want %d", again, base)
+	}
+}
