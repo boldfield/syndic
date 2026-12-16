@@ -6,6 +6,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/messagesenc"
 )
 
 // CallsEncoding is the counted encoding of one assistant message's calls.
@@ -25,6 +26,19 @@ type CallsEncoding struct {
 func EncodedCalls(dialect string, calls []transport.ToolCall) (enc CallsEncoding, ok bool) {
 	if len(calls) == 0 {
 		return CallsEncoding{}, true
+	}
+	if dialect == config.DialectAnthropicMessagesV1 {
+		// Each is the tool_use block as the adapter sends it; admission
+		// counts the blocks and nothing between them.
+		each := make([][]byte, len(calls))
+		for i, call := range calls {
+			var buf bytes.Buffer
+			if err := messagesenc.WriteToolUse(&buf, call.ID, call.Function.Name, call.Function.Arguments, ""); err != nil {
+				return CallsEncoding{}, false
+			}
+			each[i] = buf.Bytes()
+		}
+		return CallsEncoding{Each: each}, true
 	}
 	responses := dialect == config.DialectResponsesV1
 	each := make([][]byte, len(calls))
@@ -66,6 +80,13 @@ func EncodedCalls(dialect string, calls []transport.ToolCall) (enc CallsEncoding
 func EncodedTools(dialect string, tools []transport.Tool) (encoded []byte, ok bool) {
 	if len(tools) == 0 {
 		return nil, true
+	}
+	if dialect == config.DialectAnthropicMessagesV1 {
+		var buf bytes.Buffer
+		if err := messagesenc.WriteTools(&buf, tools, false, ""); err != nil {
+			return nil, false
+		}
+		return buf.Bytes(), true
 	}
 	shaped := make([]map[string]any, len(tools))
 	for i, tool := range tools {

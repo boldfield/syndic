@@ -10,7 +10,7 @@ import (
 	"github.com/boldfield/syndic/internal/transport"
 )
 
-var dialects = []string{config.DialectChatCompletionsV1, config.DialectResponsesV1}
+var dialects = []string{config.DialectChatCompletionsV1, config.DialectResponsesV1, config.DialectAnthropicMessagesV1}
 
 func call(id, name, args string) transport.ToolCall {
 	return transport.ToolCall{ID: id, Type: "function", Function: transport.ToolCallFunction{Name: name, Arguments: args}}
@@ -95,9 +95,14 @@ func TestFoldBytesPerClass(t *testing.T) {
 	chat2 := `{"function":{"arguments":"{}","name":"g"},"id":"c2","type":"function"}`
 	resp1 := `{"arguments":"{\"a\":\"q\\\"uote\\n\"}","call_id":"c1","name":"f","type":"function_call"}`
 	resp2 := `{"arguments":"{}","call_id":"c2","name":"g","type":"function_call"}`
+	// The tool_use block carries the stored arguments as bytes, with no
+	// array framing between blocks (v25 delta, section 8).
+	msg1 := `{"type":"tool_use","id":"c1","name":"f","input":{"a":"q\"uote\n"}}`
+	msg2 := `{"type":"tool_use","id":"c2","name":"g","input":{}}`
 	wantCalls := map[string]int{
-		config.DialectChatCompletionsV1: len("[" + chat1 + "," + chat2 + "]"),
-		config.DialectResponsesV1:       len(resp1) + len(resp2),
+		config.DialectChatCompletionsV1:   len("[" + chat1 + "," + chat2 + "]"),
+		config.DialectResponsesV1:         len(resp1) + len(resp2),
+		config.DialectAnthropicMessagesV1: len(msg1) + len(msg2),
 	}
 	for _, d := range dialects {
 		got := byClass(Fold(d, msgs, nil, ledger))
