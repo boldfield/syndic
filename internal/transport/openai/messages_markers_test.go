@@ -288,3 +288,34 @@ func TestMessagesAppendingPropertyToolsAndSystemEqual(t *testing.T) {
 		}
 	}
 }
+
+// No request has more than two markers, whatever the setting and the shape of
+// the request (v25 delta, section 9, "Markers").
+func TestMessagesNoRequestHasMoreThanTwoMarkers(t *testing.T) {
+	withTools := func(msgs ...transport.Message) transport.CompleteRequest {
+		req := msgReq(msgs...)
+		req.Tools = sampleTools()
+		return req
+	}
+	loop := continuation([]transport.Message{system("s1"), system("s2"), user("q")}, 1, true)
+	loop = continuation(loop, 2, false)
+	shapes := map[string]transport.CompleteRequest{
+		"bare":                  msgReq(user("a")),
+		"system":                msgReq(system("s"), user("a")),
+		"two systems and tools": withTools(system("s1"), system("s2"), user("a")),
+		"tools no system":       withTools(user("a")),
+		"tool loop":             withTools(loop...),
+		"tool loop no tools":    msgReq(loop...),
+	}
+	for _, cache := range []string{config.PromptCacheOff, config.PromptCache5m, config.PromptCache1h} {
+		for name, req := range shapes {
+			n := len(markedPaths(t, sentBody(t, cache, req)))
+			if n > 2 {
+				t.Errorf("%s under %s: %d markers", name, cache, n)
+			}
+			if cache == config.PromptCacheOff && n != 0 {
+				t.Errorf("%s under off: %d markers", name, n)
+			}
+		}
+	}
+}

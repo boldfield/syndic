@@ -374,3 +374,30 @@ func TestAllowanceWithTwoEarlierLinesCountsEachByContentLength(t *testing.T) {
 		t.Error("the two dialects count the same request alike")
 	}
 }
+
+// The allowance figure computed before the new line is written, with two
+// earlier lines in the request, equals the figure the same arithmetic gives on
+// chat_completions_v1 for the same messages: each dialect is given the same
+// room above its own count of the request, and the earlier lines and the new
+// one cost the same bytes on both (v25 delta, section 9, "Admission").
+func TestAllowanceWithEarlierLinesEqualsChatCompletionsFigure(t *testing.T) {
+	earlier := []transport.Message{
+		{Role: "user", Content: allowanceLineFor(8192)},
+		{Role: "user", Content: allowanceLineFor(1 << 20)},
+	}
+	for _, room := range []int{0, 1, 5, 100, 777, 5000} {
+		chat := newAllowanceFixtureWith(t, config.DialectChatCompletionsV1, 1, 0, 1, room, false, earlier)
+		msgs := newAllowanceFixtureWith(t, config.DialectAnthropicMessagesV1, 1, 0, 1, room, false, earlier)
+		want, fits := allowance([]allowanceCarrier{chat.carrier}, chat.calls, nil, 0, 1<<20)
+		if !fits {
+			t.Fatalf("room %d: chat_completions_v1 reservation does not fit", room)
+		}
+		got, fits := allowance([]allowanceCarrier{msgs.carrier}, msgs.calls, nil, 0, 1<<20)
+		if !fits {
+			t.Fatalf("room %d: messages reservation does not fit", room)
+		}
+		if got != want {
+			t.Errorf("room %d: anthropic_messages_v1 allowance %d, chat_completions_v1 %d", room, got, want)
+		}
+	}
+}

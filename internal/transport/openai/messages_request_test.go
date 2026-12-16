@@ -286,3 +286,45 @@ func TestMessagesAdapterVersion(t *testing.T) {
 		t.Errorf("version = %q", MessagesAdapterVersion)
 	}
 }
+
+// A response holding thinking blocks leaves no trace in the next request: the
+// request built from the first result's text and calls, sent to the server,
+// holds no thinking block.
+func TestMessagesNextRequestHasNoThinkingAfterThinkingResponse(t *testing.T) {
+	var bodies [][]byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, b)
+		if len(bodies) == 1 {
+			_, _ = w.Write([]byte(`{"model":"claude-x","stop_reason":"tool_use","content":[` +
+				`{"type":"thinking","thinking":"secret","signature":"sig"},{"type":"redacted_thinking","data":"zz"},` +
+				`{"type":"text","text":"looking"},{"type":"tool_use","id":"c1","name":"one","input":{"k":1}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	a := NewMessagesAdapter(messagesProfile(srv.URL, true), &mockResolver{secret: "s"})
+	first := msgReq(user("q"))
+	first.Tools = sampleTools()
+	res, err := a.Complete(context.Background(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.RawOutput, "thinking") || len(res.ToolCalls) != 1 {
+		t.Fatalf("first response did not hold thinking and a call: %+v", res)
+	}
+	second := msgReq(user("q"),
+		transport.Message{Role: "assistant", Content: res.Text, ToolCalls: res.ToolCalls},
+		toolMsg(res.ToolCalls[0].ID, "result"))
+	second.Tools = sampleTools()
+	_, _ = a.Complete(context.Background(), second)
+	if len(bodies) != 2 {
+		t.Fatalf("requests = %d", len(bodies))
+	}
+	for i, b := range bodies {
+		if bytes.Contains(b, []byte("thinking")) || bytes.Contains(b, []byte("signature")) {
+			t.Errorf("request %d holds thinking: %s", i+1, b)
+		}
+	}
+}
