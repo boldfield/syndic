@@ -262,6 +262,8 @@ type Engine struct {
 	// selecting, before the engine chooses for the selector that is not yet
 	// asked. It runs without e.mu.
 	beforeSelectionHook func()
+	// afterSelectionHook runs when that choice has finished.
+	afterSelectionHook func()
 	// beforeStartHook lets tests act after the queue has decided a dispatch
 	// may be sent and taken its slot, and before the Tx that begins it.
 	beforeStartHook func(participant string)

@@ -291,7 +291,12 @@ func TestSelectedTurnDeadlineIsMeasuredFromCreation(t *testing.T) {
 // no fallback chosen and nothing dispatched.
 func TestSelectingTurnEndsAtItsDeadlineChoosingNothing(t *testing.T) {
 	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts())
-	release := holdSelection(h)
+	done := make(chan struct{})
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	h.Engine.SetBeforeSelectionHook(func() { <-gate })
+	h.Engine.SetAfterSelectionHook(func() { close(done) })
 	defer release()
 	reply, err := h.Engine.Submit(selectReq("s1", "q"))
 	if err != nil {
@@ -300,7 +305,7 @@ func TestSelectingTurnEndsAtItsDeadlineChoosingNothing(t *testing.T) {
 	h.Clock.Advance(901 * time.Second)
 	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "deadline:turn")
 	release()
-	time.Sleep(20 * time.Millisecond)
+	<-done
 	if hasSelection(t, h, reply.TurnID) {
 		t.Fatal("a fallback was chosen for an ended turn")
 	}
@@ -591,7 +596,7 @@ func TestSelectorChargeIsOneFigureUnderRosterValues(t *testing.T) {
 	if err := json.Unmarshal(row.BudgetJSON, &rec); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Projected != projected["review"] || rec.Limit != 100000 && rec.Limit == 0 {
+	if rec.Projected != projected["review"] || rec.Limit != 2000000 {
 		t.Fatalf("budget record = %s", row.BudgetJSON)
 	}
 }
@@ -775,5 +780,154 @@ context = "history"
 	}
 	if charge, cause, err := h.Engine.SelectorCharge(conv, "q"); err != nil || charge != 0 || cause != "history_withheld:egress" {
 		t.Fatalf("charge = %d %q, %v", charge, cause, err)
+	}
+}
+
+// A failed journal read while evaluating a candidate aborts the submit with
+// that error: no candidate is removed and no turn is created.
+func TestSelectedSubmitAbortsOnAJournalFailureWhileEvaluating(t *testing.T) {
+	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts())
+	if _, err := h.DB.Conn().Exec(`ALTER TABLE member_health RENAME TO member_health_gone`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err == nil {
+		t.Fatal("submit succeeded with an unreadable journal")
+	}
+	if _, ok := err.(*wire.Error); ok {
+		t.Fatalf("a journal failure became a refusal: %v", err)
+	}
+	if n := turnsOf(t, h); n != 0 {
+		t.Fatalf("turns = %d, want 0", n)
+	}
+}
+
+// A cooldown that ends after the turn's deadline, which runs from the turn's
+// creation, refuses the chosen preset on the repeated check however much
+// time has passed since the creation.
+func TestChosenPresetRecheckUsesTheCreationDeadline(t *testing.T) {
+	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts())
+	release := holdSelection(h)
+	defer release()
+	created := h.Clock.Now().UTC()
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Clock.Advance(100 * time.Second)
+	// Ends before a deadline measured from the choice (created+1000s) but
+	// after the one measured from the creation (created+900s).
+	coolModel(t, h, localKey, "llama2", created.Add(950*time.Second))
+	release()
+	row := waitEnded(t, h, reply.TurnID)
+	if row.TerminalState != engine.StateIncomplete || !strings.HasPrefix(row.TerminalReason, "submit_check:author_unavailable:author:rate_limited") {
+		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
+	}
+	if n := len(h.Adapters["author"].Calls()); n != 0 {
+		t.Fatalf("author dispatched %d times", n)
+	}
+}
+
+// With a [selector] in the roster, a submit without select is built and
+// behaves as it does with none.
+func TestSubmitWithoutSelectBehavesTheSameWithASelector(t *testing.T) {
+	run := func(toml string) (wire.SubmitReply, []string, int) {
+		h := enginetest.New(t, toml, reviewedScripts())
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "p1", Input: "q"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		var kinds []string
+		for _, ev := range h.Events() {
+			kinds = append(kinds, ev.Kind)
+		}
+		if hasSelection(t, h, reply.TurnID) {
+			t.Fatal("a turn without select has a selection")
+		}
+		return reply, kinds, len(h.Adapters["author"].Calls())
+	}
+	plainReply, plainKinds, plainCalls := run(deliberateRoster(""))
+	selReply, selKinds, selCalls := run(selectorRoster("", ""))
+	if plainReply.State != selReply.State || plainReply.ContextHash != selReply.ContextHash {
+		t.Fatalf("replies differ: %+v vs %+v", plainReply, selReply)
+	}
+	if !reflect.DeepEqual(plainKinds, selKinds) || plainCalls != selCalls {
+		t.Fatalf("events %v (%d calls) vs %v (%d calls)", plainKinds, plainCalls, selKinds, selCalls)
+	}
+}
+
+// Candidates with different turn budgets: while selecting the turn's limit is
+// the smallest among the admissible candidates, and on leaving it is the
+// chosen preset's.
+func TestSelectingBudgetLimitIsTheSmallestThenTheChosens(t *testing.T) {
+	h := enginetest.New(t, selectorRoster("", presetBudget("solo", 60000)+presetBudget("review", 90000)), reviewedScripts())
+	release := holdSelection(h)
+	defer release()
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := func() int {
+		row, err := h.Store.GetTurn(reply.TurnID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec struct{ Limit int }
+		if err := json.Unmarshal(row.BudgetJSON, &rec); err != nil {
+			t.Fatal(err)
+		}
+		return rec.Limit
+	}
+	if got := limit(); got != 60000 {
+		t.Fatalf("limit while selecting = %d, want 60000", got)
+	}
+	release()
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	if got := limit(); got != 90000 {
+		t.Fatalf("limit after leaving = %d, want the chosen preset's 90000", got)
+	}
+}
+
+// A clean conversation is recorded tainted before the author of a chosen
+// preset that grants read is dispatched, and a later turn's history is then
+// refused to an endpoint outside the file egress destinations (the refusal
+// itself is the existing egress tests', on the taint recorded here).
+func TestSelectedTurnIsTaintedBeforeItsAuthorAndLaterHistoryIsRefused(t *testing.T) {
+	toml := egressRoster(t, "lan") + `
+[presets.readrev]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read"]
+
+[selector]
+model = "llama3"
+endpoint = "lan"
+candidates = ["readrev", "review"]
+fallback = "readrev"
+`
+	scripts := map[string][]fake.Step{"author": {{Kind: fake.StepKindHang}}, "reviewer": {approveStep()}}
+	h := enginetest.New(t, toml, scripts, enginetest.CancelUnconfirmed(),
+		enginetest.WithToolCalls("author", transport.TriYes), enginetest.WithToolCalls("reviewer", transport.TriYes),
+		enginetest.WithModelToolCalls("lan", "refmodel", transport.TriYes))
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	if !tainted(t, h, reply.TurnID) {
+		t.Fatal("the turn is not tainted when its author is dispatched")
+	}
+	if err := h.Engine.Cancel(reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	// What a later turn's egress check reads: the conversation is tainted.
+	var convTainted bool
+	if err := h.Store.Tx(func(j *journal.Tx) (err error) {
+		convTainted, err = j.ConversationFileTainted(reply.ConversationID)
+		return err
+	}); err != nil || !convTainted {
+		t.Fatalf("conversation tainted = %v, %v", convTainted, err)
 	}
 }

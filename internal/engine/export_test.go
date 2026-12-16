@@ -446,6 +446,12 @@ func (e *Engine) SetBeforeSelectionHook(f func()) {
 	e.beforeSelectionHook = f
 }
 
+// SetAfterSelectionHook installs a hook that runs when the engine's choice
+// for a selecting turn has finished, whether or not it chose.
+func (e *Engine) SetAfterSelectionHook(f func()) {
+	e.afterSelectionHook = f
+}
+
 // SelectorCharge is the selector's charge for a submit of input in the
 // conversation, and the cause it is zero for, as a selected submit counts it.
 func (e *Engine) SelectorCharge(conversationID, input string) (charge int, cause string, err error) {
@@ -465,7 +471,7 @@ func (e *Engine) SelectorCharge(conversationID, input string) (charge int, cause
 		if err != nil {
 			return err
 		}
-		charge, cause, err = e.selectorCharge(tx, cfg, conversationID, input, doc, tainted, fallback.Deadlines.Turn.Duration)
+		charge, cause, err = e.selectorCharge(tx, e.clock.Now().UTC(), cfg, conversationID, input, doc, tainted, fallback.Deadlines.Turn.Duration)
 		return err
 	})
 	return charge, cause, err

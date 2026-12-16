@@ -93,7 +93,9 @@ type candidateRecord struct {
 
 // txAvailability is the availability test of v10 section 6 made from the
 // reads of the transaction it runs in.
-func (e *Engine) txAvailability(tx *journal.Tx) func(code, id string, deadline time.Time) *wire.Error {
+// A failed read is recorded in failure, the first one kept, and the caller
+// aborts on it.
+func (e *Engine) txAvailability(tx *journal.Tx, failure *error) func(code, id string, deadline time.Time) *wire.Error {
 	return func(code, id string, deadline time.Time) *wire.Error {
 		refuse := func(cause string) *wire.Error {
 			w := refusal(code)
@@ -102,10 +104,20 @@ func (e *Engine) txAvailability(tx *journal.Tx) func(code, id string, deadline t
 			return w
 		}
 		pc := e.participantConfig(id)
-		if row, suspended, err := e.suspendedRow(tx, pc.Endpoint, pc.Model); err == nil && suspended {
+		row, suspended, err := e.suspendedRow(tx, pc.Endpoint, pc.Model)
+		if err != nil {
+			*failure = errors.Join(*failure, err)
+			return nil
+		}
+		if suspended {
 			return refuse(row.Cause)
 		}
-		if c, cooling, err := e.coolingUntil(tx, pc.Endpoint, pc.Model); err == nil && cooling && (c.Unbounded || !c.NotBefore.Before(deadline)) {
+		c, cooling, err := e.coolingUntil(tx, pc.Endpoint, pc.Model)
+		if err != nil {
+			*failure = errors.Join(*failure, err)
+			return nil
+		}
+		if cooling && (c.Unbounded || !c.NotBefore.Before(deadline)) {
 			w := refuse("rate_limited")
 			if !c.Unbounded {
 				w.Until = strPtr(c.NotBefore.UTC().Format(cooldownTime))
@@ -122,14 +134,18 @@ func (e *Engine) txAvailability(tx *journal.Tx) func(code, id string, deadline t
 // refusal makes the candidate inadmissible; any other error is returned and
 // aborts the submit, removing no candidate. tainted is the conversation's
 // inherited taint.
-func (e *Engine) evaluateCandidate(tx *journal.Tx, name string, requestedRounds *int, allowProvisional *bool, input string, doc *history.Document, tainted bool, charge int) (candidateEval, error) {
+func (e *Engine) evaluateCandidate(tx *journal.Tx, created time.Time, name string, requestedRounds *int, allowProvisional *bool, input string, doc *history.Document, tainted bool, charge int) (candidateEval, error) {
 	eff, err := e.roster.Resolve(name, "")
 	if err != nil {
 		return candidateEval{}, err
 	}
 	ev := candidateEval{name: name, eff: eff}
 	var refused *wire.Error
-	ev.maxRounds, ev.ceiling, refused = e.presetChecks(eff, requestedRounds, e.txAvailability(tx))
+	var failure error
+	ev.maxRounds, ev.ceiling, refused = e.presetChecks(eff, requestedRounds, created, e.txAvailability(tx, &failure))
+	if failure != nil {
+		return candidateEval{}, failure
+	}
 	if refused == nil {
 		refused = egressRefusal(e.roster, eff, tainted)
 	}
@@ -158,7 +174,7 @@ func (e *Engine) evaluateCandidate(tx *journal.Tx, name string, requestedRounds 
 // budget values and the selector's own probe record. It is zero, with the
 // cause that makes it so, when it is already known that the selector will not
 // be asked.
-func (e *Engine) selectorCharge(tx *journal.Tx, cfg config.SelectorSettings, convID, input string, doc *history.Document, tainted bool, fallbackTurn time.Duration) (int, string, error) {
+func (e *Engine) selectorCharge(tx *journal.Tx, created time.Time, cfg config.SelectorSettings, convID, input string, doc *history.Document, tainted bool, fallbackTurn time.Duration) (int, string, error) {
 	if usable, detail := e.selectorUsable(); !usable {
 		return 0, "selector_unusable:" + detail, nil
 	}
@@ -167,7 +183,7 @@ func (e *Engine) selectorCharge(tx *journal.Tx, cfg config.SelectorSettings, con
 	} else if suspended {
 		return 0, "selector_unavailable:" + row.Cause, nil
 	}
-	attemptDeadline := e.clock.Now().UTC().Add(min(cfg.Timeout, fallbackTurn))
+	attemptDeadline := created.Add(min(cfg.Timeout, fallbackTurn))
 	if c, cooling, err := e.coolingUntil(tx, cfg.Endpoint, cfg.Model); err != nil {
 		return 0, "", err
 	} else if cooling && (c.Unbounded || !c.NotBefore.Before(attemptDeadline)) {
@@ -422,12 +438,12 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 			return err
 		}
 
-		charge, zeroCause, err := e.selectorCharge(tx, cfg, convID, req.Input, doc, sel.tainted, fallbackEff.Deadlines.Turn.Duration)
+		charge, zeroCause, err := e.selectorCharge(tx, sel.created, cfg, convID, req.Input, doc, sel.tainted, fallbackEff.Deadlines.Turn.Duration)
 		if err != nil {
 			return err
 		}
 		for _, c := range cfg.Candidates {
-			ev, err := e.evaluateCandidate(tx, c.Name, req.MaxRounds, req.AllowProvisional, req.Input, doc, sel.tainted, charge)
+			ev, err := e.evaluateCandidate(tx, sel.created, c.Name, req.MaxRounds, req.AllowProvisional, req.Input, doc, sel.tainted, charge)
 			if err != nil {
 				return err
 			}
@@ -556,6 +572,9 @@ func (e *Engine) chooseWithoutSelector(t *openTurn) {
 	if hook := e.beforeSelectionHook; hook != nil {
 		hook()
 	}
+	if hook := e.afterSelectionHook; hook != nil {
+		defer hook()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.open != t || t.selecting == nil {
@@ -609,7 +628,7 @@ func (e *Engine) enterChosen(t *openTurn, ev candidateEval, exhausted bool) {
 	}
 	// Availability may have changed since the evaluation: the checks are made
 	// again before any participant is dispatched.
-	if _, _, refused := e.presetChecks(ev.eff, sel.requested, e.participantUnavailable); refused != nil {
+	if _, _, refused := e.presetChecks(ev.eff, sel.requested, sel.created, e.participantUnavailable); refused != nil {
 		e.finishLocked(t, StateIncomplete, reasonSubmitCheck+refusalText(refused))
 		return
 	}

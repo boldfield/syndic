@@ -398,7 +398,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	parts := presetPartsOf(eff.Preset)
 	author, required := parts.author, parts.required
 
-	maxRounds, ceiling, werr := e.presetChecks(eff, req.MaxRounds, e.participantUnavailable)
+	maxRounds, ceiling, werr := e.presetChecks(eff, req.MaxRounds, e.clock.Now().UTC(), e.participantUnavailable)
 	if werr != nil {
 		return wire.SubmitReply{}, werr
 	}
@@ -694,7 +694,7 @@ func minReviewersOf(explicit *int, required int) int {
 // It returns the round limit in force and the ceiling. unavailable is the
 // availability test, which a caller inside a transaction supplies from the
 // transaction's own reads.
-func (e *Engine) presetChecks(eff config.Effective, requested *int, unavailable func(code, id string, deadline time.Time) *wire.Error) (maxRounds, ceiling int, werr *wire.Error) {
+func (e *Engine) presetChecks(eff config.Effective, requested *int, created time.Time, unavailable func(code, id string, deadline time.Time) *wire.Error) (maxRounds, ceiling int, werr *wire.Error) {
 	parts := presetPartsOf(eff.Preset)
 	author, required, thinkers := parts.author, parts.required, parts.thinkers
 
@@ -733,7 +733,7 @@ func (e *Engine) presetChecks(eff config.Effective, requested *int, unavailable 
 		unavailableCode = wire.ErrorCodeParticipantUnavail
 	}
 	for _, id := range thinkers {
-		if refused := unavailable(unavailableCode, id, e.clock.Now().UTC().Add(eff.Deadlines.Turn.Duration)); refused != nil {
+		if refused := unavailable(unavailableCode, id, created.Add(eff.Deadlines.Turn.Duration)); refused != nil {
 			return 0, 0, refused
 		}
 	}
