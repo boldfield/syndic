@@ -429,19 +429,22 @@ func wantInputKept(t *testing.T, h *enginetest.Harness, eng *engine.Engine, adap
 func TestSelectorDeadlineReachedByTheWaitingSendLeavesNoHold(t *testing.T) {
 	scripts := withSelectorSteps(reviewScripts(approveStep()), throttledAfter(2000), selectorAnswer("solo", "never asked"))
 	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.WithRand(constReader(0)))
-	var turnID string
+	advanced := make(chan struct{})
 	h.Engine.SetBeforeSendHook(func(string) {
-		// The wait has ended; the clock passes the selector's deadline without
-		// running its timer, so the send goroutine reaches the deadline first.
+		// The wait has ended and Advance has returned; the clock passes the
+		// selector's deadline without running its timer, so the send goroutine
+		// reaches the deadline first.
+		<-advanced
 		h.Clock.Jump(10 * time.Second)
 	})
 	reply, err := h.Engine.Submit(selectReq("s1", "q"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	turnID = reply.TurnID
+	turnID := reply.TurnID
 	awaitWaits(t, h, 1)
 	h.Clock.Advance(2 * time.Second)
+	close(advanced)
 	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
 	sel := selectionOf(t, h, turnID)
 	if sel.By != "fallback" || sel.Cause != "deadline" {
