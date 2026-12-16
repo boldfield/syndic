@@ -239,7 +239,7 @@ func TestForkHistoryReadsAChangeSetAppliedAfterTheFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(after), "not applied") || !strings.Contains(string(after), "n1.txt") {
+	if strings.Contains(string(after), "not applied") || !strings.Contains(string(after), "applied") || !strings.Contains(string(after), "n1.txt") {
 		t.Fatalf("second document does not read the change set as applied:\n%s", after)
 	}
 	again, err := h.Store.HistoryDocument(first.ContextHash)

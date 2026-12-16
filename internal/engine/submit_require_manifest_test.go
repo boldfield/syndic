@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"sync"
 	"testing"
@@ -248,11 +249,24 @@ func TestRequireManifestHashOrderAgainstClosedAndBusy(t *testing.T) {
 // Of 26: a submit while the engine is probing is probing whatever its id and
 // hash.
 func TestRequireManifestHashWhileProbingIsProbing(t *testing.T) {
+	var turnID string
 	env := newProbeEnv(t, probeRoster("flat"), goodCapability(), "")
 	if err := env.store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.CloseSubmission("x", env.clock.Now())
+		if _, err := tx.CloseSubmission("x", env.clock.Now()); err != nil {
+			return err
+		}
+		runID, _, err := tx.CreateRun(json.RawMessage(`{}`))
+		if err != nil {
+			return err
+		}
+		turnID, err = tx.CreateTurn(runID, "review", nil)
 		return err
 	}); err != nil {
+		t.Fatal(err)
+	}
+	// An id already admitted, to be replayed while probing: the probing test
+	// comes before deduplication (section 1).
+	if _, err := env.db.Conn().Exec(`UPDATE turns SET submission_id = ? WHERE id = ?`, "admitted-early", turnID); err != nil {
 		t.Fatal(err)
 	}
 	eng := env.newEngine(nil)
@@ -262,7 +276,7 @@ func TestRequireManifestHashWhileProbingIsProbing(t *testing.T) {
 	env.spies["author"].onProbe = func(string) {
 		once.Do(func() {
 			ran = true
-			for _, id := range []string{"x", "never-closed"} {
+			for _, id := range []string{"x", "never-closed", "admitted-early"} {
 				for _, hash := range []string{"wrong", ""} {
 					_, err := eng.Submit(wire.SubmitRequest{SubmissionID: id, Input: "q", RequireManifestHash: strRef(hash)})
 					errs = append(errs, err)
