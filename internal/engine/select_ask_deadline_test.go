@@ -107,7 +107,7 @@ func TestSelectorRequestQueuedAtItsDeadlineLeavesNoHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.Clock.Advance(9 * time.Second)
+	advanceWhenArmed(t, h, 8*time.Second)
 	waitFor(t, "the fallback", func() bool { return hasSelection(t, h, reply.TurnID) })
 	if sel := selectionOf(t, h, reply.TurnID); sel.By != "fallback" || sel.Cause != "deadline" || sel.ContextSent != "none" {
 		t.Fatalf("selection = %+v", sel)
