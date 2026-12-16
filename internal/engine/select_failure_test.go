@@ -90,6 +90,9 @@ func TestSelectorWithRetriesSpentChoosesTheFallbackNamingTheClass(t *testing.T) 
 	if n := len(selectorRequests(h)); n != 4 {
 		t.Fatalf("%d selector requests, want 4", n)
 	}
+	// Let the last cooldown lapse so the fallback's author can be asked.
+	h.Clock.Advance(time.Hour)
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
 }
 
 // A cancel while the selector attempt is waiting leaves no hold and no
@@ -142,9 +145,7 @@ func TestSelectorDeadlineWhileWaitingChoosesTheFallbackWithoutAHold(t *testing.T
 	turnID := reply.TurnID
 	awaitWaits(t, h, 1)
 	h.Clock.Advance(9 * time.Second)
-	for !hasSelection(t, h, turnID) {
-		time.Sleep(time.Millisecond)
-	}
+	waitFor(t, "the fallback", func() bool { return hasSelection(t, h, turnID) })
 	close(release)
 	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
 	sel := selectionOf(t, h, turnID)
@@ -383,8 +384,9 @@ func TestSelectorDeadlineReachedByTheWaitingSendLeavesNoHold(t *testing.T) {
 	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.WithRand(constReader(0)))
 	var turnID string
 	h.Engine.SetBeforeSendHook(func(string) {
-		// The wait has ended; the clock passes the selector's deadline too.
-		h.Clock.Advance(10 * time.Second)
+		// The wait has ended; the clock passes the selector's deadline without
+		// running its timer, so the send goroutine reaches the deadline first.
+		h.Clock.Jump(10 * time.Second)
 	})
 	reply, err := h.Engine.Submit(selectReq("s1", "q"))
 	if err != nil {
