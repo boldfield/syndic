@@ -291,6 +291,10 @@ Hiding is not deleting, and it is not a control of access: nothing is removed, a
 
 The earlier turn stays as it ended. It keeps its candidate and its change set, and can still be overridden, applied after an override, or discarded; approval of the new turn is approval of its own candidate by its own reviewers. A turn that ended before any candidate was frozen cannot be retried (the engine refuses it as `not_retryable`); submit the request again. Text in the input is left alone. `/retry` needs an engine that supports `retry`; without it the TUI says so and sends nothing.
 
+### For programs that drive the engine
+
+A program that submits turns on a person's behalf, and keeps its own record of them, has four requests that the terminal interface does not need. `submission` looks a submit up by its `submission_id`, and closes an id so that a submit of it that is lost or late is never admitted. `conversation_create` makes a conversation, either a root with no turn or a fork of a finished turn, which continues from that turn and does not see the turns the parent has after it. `preset` reads what a preset resolves to, and `require_manifest_hash` on `submit` makes the engine refuse the submit unless its configuration is the one the program checked. An engine lists `submissions`, `forks` and `presets` in `hello` when it has them. They give no authorization (whoever can open the control socket can use them), they do not merge conversations, nothing is copied at a fork, and the length of a line of forks is not capped. See `docs/protocol.md`, section "v24: submissions, forks and presets", for the wire and for how to recover from a lost reply.
+
 The daemon runs one turn at a time, across all conversations. A prompt submitted while another turn is running is refused as busy.
 
 Every turn sends the conversation so far to the models. When it no longer fits a participant's context the prompt is refused; use `/trim` to leave older turns out, or `/new`.

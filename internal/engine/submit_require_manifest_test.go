@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"sync"
 	"testing"
@@ -176,9 +177,12 @@ func TestRequireManifestHashRunsUnderTheSecondPreset(t *testing.T) {
 	}
 }
 
-// Of 24, last sentence: a submit under the preset whose server became
-// file-holding, with require_manifest_hash, passes the condition and is
-// refused egress.
+// Of 24, last sentence: a submit under the preset granting an MCP tool and no
+// read passes the condition and is admitted while the server holds no file;
+// once another turn's start of that server's instance marks its destination
+// (the call path cmd/syndicd binds), the same submit with the same hash passes
+// the condition and is refused egress, where a participant is on an endpoint
+// v5's rule does not accept.
 func TestRequireManifestHashPassesThenEgressRefuses(t *testing.T) {
 	roster := egressRoster(t) + `
 [mcp.docs]
@@ -196,8 +200,16 @@ reviewer_tools = ["mcp:docs"]
 `
 	h := newEgressHarness(t, roster, map[string][]fake.Step{"author": {enginetest.Reply("a1")}, "reviewer": {approveStep()}})
 	before := describePreset(t, h.Engine, "mcpreview2")
-	req := wire.SubmitRequest{SubmissionID: "e1", Input: "q", Preset: strRef("mcpreview2"), RequireManifestHash: strRef(before.ManifestHash)}
-	if err := h.Engine.MarkMCPWorkspaceStart("docs", ""); err != nil {
+	if !reflect.DeepEqual(before.ReviewerTools, []string{"mcp:docs"}) || len(before.Tools) != 0 {
+		t.Fatalf("grants = %v and %v, want the tool under its own name and no read", before.Tools, before.ReviewerTools)
+	}
+	if len(before.FileHolding) != 0 {
+		t.Fatalf("file_holding before the mark = %v", before.FileHolding)
+	}
+	control := submitReply(t, h, wire.SubmitRequest{SubmissionID: "e0", Input: "q", Preset: strRef("mcpreview2"), RequireManifestHash: strRef(before.ManifestHash)})
+	waitEnded(t, h, control.TurnID)
+
+	if _, _, err := mcpWorkspaceStart(t, h, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	after := describePreset(t, h.Engine, "mcpreview2")
@@ -205,7 +217,7 @@ reviewer_tools = ["mcp:docs"]
 		t.Fatalf("before %+v, after %+v", before, after)
 	}
 	counts := tableCounts(t, h)
-	_, err := h.Engine.Submit(req)
+	_, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "e1", Input: "q", Preset: strRef("mcpreview2"), RequireManifestHash: strRef(before.ManifestHash)})
 	_ = wantRefusal(t, err, wire.ErrorCodeEgress)
 	wantUnchanged(t, h, counts)
 }
@@ -248,11 +260,24 @@ func TestRequireManifestHashOrderAgainstClosedAndBusy(t *testing.T) {
 // Of 26: a submit while the engine is probing is probing whatever its id and
 // hash.
 func TestRequireManifestHashWhileProbingIsProbing(t *testing.T) {
+	var turnID string
 	env := newProbeEnv(t, probeRoster("flat"), goodCapability(), "")
 	if err := env.store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.CloseSubmission("x", env.clock.Now())
+		if _, err := tx.CloseSubmission("x", env.clock.Now()); err != nil {
+			return err
+		}
+		runID, _, err := tx.CreateRun(json.RawMessage(`{}`))
+		if err != nil {
+			return err
+		}
+		turnID, err = tx.CreateTurn(runID, "review", nil)
 		return err
 	}); err != nil {
+		t.Fatal(err)
+	}
+	// An id already admitted, to be replayed while probing: the probing test
+	// comes before deduplication (section 1).
+	if _, err := env.db.Conn().Exec(`UPDATE turns SET submission_id = ? WHERE id = ?`, "admitted-early", turnID); err != nil {
 		t.Fatal(err)
 	}
 	eng := env.newEngine(nil)
@@ -262,7 +287,7 @@ func TestRequireManifestHashWhileProbingIsProbing(t *testing.T) {
 	env.spies["author"].onProbe = func(string) {
 		once.Do(func() {
 			ran = true
-			for _, id := range []string{"x", "never-closed"} {
+			for _, id := range []string{"x", "never-closed", "admitted-early"} {
 				for _, hash := range []string{"wrong", ""} {
 					_, err := eng.Submit(wire.SubmitRequest{SubmissionID: id, Input: "q", RequireManifestHash: strRef(hash)})
 					errs = append(errs, err)

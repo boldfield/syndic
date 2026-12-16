@@ -3,6 +3,7 @@ package acceptance
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -149,8 +150,8 @@ func TestSubmission_LookupAdmittedUnknownAndBusy(t *testing.T) {
 	if after := s.counts(t); after != before {
 		t.Fatalf("a lookup and a close of an admitted id changed the journal or dispatched: %+v then %+v", before, after)
 	}
-	if replay, err := c.Submit(s.ctx(), wire.SubmitRequest{SubmissionID: "open-1", Input: "what is the answer?"}); err != nil || replay.TurnID != open {
-		t.Fatalf("replayed submit after a close = %+v, %v; want the turn %s", replay, err, open)
+	if replay, err := c.Submit(s.ctx(), wire.SubmitRequest{SubmissionID: "open-1", Input: "what is the answer?"}); err != nil || !reflect.DeepEqual(replay, submitted) {
+		t.Fatalf("replayed submit after a close = %+v, %v; want the stored reply %+v", replay, err, submitted)
 	}
 
 	// Case 2: an id never seen is unknown, nothing is written, and a later
