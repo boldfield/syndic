@@ -57,7 +57,7 @@ func cmdTUI(fs *flag.FlagSet, args []string) int {
 		return code
 	}
 	if open != nil {
-		opts = append(opts, tui.WithConversation(open.id, open.turns))
+		opts = append(opts, tui.WithConversation(open.id, open.turns), tui.WithFork(open.parent, open.inherited))
 	} else {
 		// An empty conversation: other conversations' turns stay out of the chat.
 		opts = append(opts, tui.WithConversation("", nil))

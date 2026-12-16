@@ -24,6 +24,7 @@ type chatInput struct {
 	opened               []string                        // the opened turns of the last opening, oldest first
 	holding              bool                            // a first load is in progress: the opened turns are not drawn
 	openedSettled        bool                            // the first load ended: an opened turn with no record is drawn as one row
+	fork                 *forkRow                        // the row above a child's first own row, or nil for a root
 }
 
 // userMark begins a user input in column 0.

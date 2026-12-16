@@ -76,6 +76,7 @@ type App struct {
 	hiddenUnknown []hiddenPending               // conversations whose /hide or /unhide had no answer, to be read once connected
 	opening       int                           // counts the openings of the chat: a conversation opened again is another opening
 	nameUnknown   []string                      // conversations whose change of name had no answer, to be read once connected
+	fork          *forkMark                     // the open conversation's fork point when it is a child
 	convNameKnown bool                          // a reply has set convName for the open conversation
 	conv          *convChooser                  // the open /conversations list, or nil
 	convEpoch     int                           // counts openings of the list, to drop late replies
@@ -345,6 +346,7 @@ func (a *App) chatIn() chatInput {
 		opened:               a.openedTurns(),
 		holding:              a.firstLoadInProgress(),
 		openedSettled:        a.firstLoad != nil && a.firstLoad.state == firstLoadEnded,
+		fork:                 a.forkRowIn(),
 	}
 	if a.reviewsDrawer.IsOpen() {
 		ci.selectedDrawerTurnID = a.reviewsDrawer.selectedTurnID()
@@ -833,6 +835,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onRowRead(msg)
 	case conversationNameMsg:
 		return a.onConversationName(msg)
+	case forkParentNameMsg:
+		return a.onForkParentName(msg)
 	case switchMsg:
 		return a.onSwitch(msg)
 	case workspacesMsg:
@@ -1524,7 +1528,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		a.state.LastSeq = max(a.state.LastSeq, msg.sinceSeq)
 		a.isFirstConnect = false
 	}
-	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID)}
+	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID), a.readForkParentNameCmd()}
 	cmds = append(cmds, a.afterReconnectNames()...)
 	cmds = append(cmds, a.afterReconnectHidden()...)
 	open := ""

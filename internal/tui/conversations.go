@@ -31,6 +31,7 @@ func (a *App) openConversation(id string, turnIDs []string) {
 	a.conversationID = id
 	a.convName = nil
 	a.convNameKnown = false
+	a.fork = nil
 	a.convTurns = len(turnIDs)
 	a.openTurns = turnIDs
 	a.beginFirstLoad(turnIDs)
@@ -250,13 +251,14 @@ func (a *App) onSwitch(msg switchMsg) (tea.Model, tea.Cmd) {
 		ids = append(ids, t.ID)
 	}
 	a.openConversation(msg.conv.ID, ids)
+	a.setFork(msg.conv.Parent, msg.conv.Inherited)
 	// The chat shows every turn of the conversation, so each turn's record is read.
 	var cmds []tea.Cmd
 	a.applyReviewCounts(msg.conv)
 	// Every record of the scope is read at each opening, whether or not it was
 	// merged before: a change set merged earlier is unsettled until this read lands.
 	cmds = append(cmds, a.beginScopeReads()...)
-	cmds = append(cmds, readNameCmd(a.ctx, a.cl, msg.conv.ID))
+	cmds = append(cmds, readNameCmd(a.ctx, a.cl, msg.conv.ID), a.readForkParentNameCmd())
 	a.say(fmt.Sprintf("switched to conversation %s, %d turns", shortID(msg.conv.ID), len(ids)) + a.runningElsewhere())
 	return a, tea.Batch(cmds...)
 }

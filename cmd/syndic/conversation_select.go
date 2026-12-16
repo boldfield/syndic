@@ -105,6 +105,9 @@ func (f startupFlags) programOptions(caps tui.TerminalCapabilities) []tea.Progra
 type openConversation struct {
 	id    string
 	turns []string // turn ids, oldest first
+
+	parent    *wire.ConversationParent // the fork point of a child, nil for a root
+	inherited *int                     // the count of inherited turns of a child
 }
 
 func turnIDs(c wire.ConversationReply) []string {
@@ -215,7 +218,7 @@ func selectByPrefix(ctx context.Context, api conversationAPI, prefix, workspace 
 	if found.Workspace != nil && *found.Workspace != workspace {
 		return nil, fmt.Errorf("conversation %s belongs to %s, not %s: %w", conv.ID, *found.Workspace, workspace, errSelection)
 	}
-	return &openConversation{id: conv.ID, turns: turnIDs(conv)}, nil
+	return &openConversation{id: conv.ID, turns: turnIDs(conv), parent: conv.Parent, inherited: conv.Inherited}, nil
 }
 
 // selectLatest opens the workspace's conversation with the most recent
@@ -240,7 +243,7 @@ func selectLatest(ctx context.Context, api conversationAPI, workspace string) (*
 	if err != nil {
 		return nil, fmt.Errorf("load conversation %s: %w", latest, err)
 	}
-	return &openConversation{id: conv.ID, turns: turnIDs(conv)}, nil
+	return &openConversation{id: conv.ID, turns: turnIDs(conv), parent: conv.Parent, inherited: conv.Inherited}, nil
 }
 
 // hasHiding reports whether the connection's hello has conversation_hidden.
