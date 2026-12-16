@@ -47,7 +47,7 @@ func TestDescribePresetFileHoldingGrowsAndNothingElseMoves(t *testing.T) {
 		t.Fatalf("reply = %+v", before)
 	}
 
-	if err := h.Engine.MarkMCPWorkspaceStart("docs", ""); err != nil {
+	if _, _, err := mcpWorkspaceStart(t, h, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	after := describePreset(t, h.Engine, "mcpsolo")
