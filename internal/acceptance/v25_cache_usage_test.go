@@ -119,3 +119,34 @@ func TestCacheUsage_ReadOnlyFigure(t *testing.T) {
 		t.Fatal("author attempt row not found")
 	}
 }
+
+// v25 delta section 9, "Usage": an attempt whose response reports no usage
+// holds no cache figure in either column, the turn reply shows it without
+// usage, and its reservation is not reconciled: the budget keeps charging the
+// reservation.
+func TestCacheUsage_NoUsageLeavesColumnsNullAndReservationCharged(t *testing.T) {
+	t.Parallel()
+	s := newSuite(t, budgetsOK(), budgetsScripts())
+	c := s.Dial(t)
+	reply := s.budgetsSubmit(t, c, "s1", budgetsInput, "", "")
+	turn := s.budgetsSettled(t, c, reply.TurnID)
+	wantTurn(t, turn, engine.StateApproved, "all_approved")
+
+	for _, a := range turn.Attempts {
+		if a.Usage != nil {
+			t.Fatalf("attempt %s shows usage %+v although none was reported", a.ID, a.Usage)
+		}
+	}
+	rows, err := s.Store.ListAttempts(reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.UsageCacheRead != nil || r.UsageCacheWrite != nil {
+			t.Fatalf("attempt %s holds cache read %v write %v with no usage reported", r.ID, r.UsageCacheRead, r.UsageCacheWrite)
+		}
+	}
+	if turn.Budget.Charged == nil || *turn.Budget.Charged != budgetsCharged(turn) {
+		t.Fatalf("charged = %d, want the reservations %d", budgetsInt(turn.Budget.Charged), budgetsCharged(turn))
+	}
+}
