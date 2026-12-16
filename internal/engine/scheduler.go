@@ -336,6 +336,10 @@ func (e *Engine) turnEnded(t *openTurn) {
 	for id := range t.stopAttempt {
 		e.attemptDone(t, id)
 	}
+	if t.selecting != nil && t.selecting.stopDeadline != nil {
+		t.selecting.stopDeadline()
+		t.selecting.stopDeadline = nil
+	}
 	for id, wake := range t.waking {
 		close(wake)
 		delete(t.waking, id)

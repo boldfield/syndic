@@ -48,9 +48,53 @@ func selectReq(id, input string) wire.SubmitRequest {
 	return wire.SubmitRequest{SubmissionID: id, Input: input, Select: true}
 }
 
-// reviewedScripts answers a review turn: the author's text and an approval.
+// The selector shares the adapter of the first participant on its endpoint,
+// which is the author's, so its answer is the first step of that script.
+func selectorAnswer(preset, reason string) fake.Step {
+	body, err := json.Marshal(map[string]string{"preset": preset, "reason": reason})
+	if err != nil {
+		panic(err)
+	}
+	return enginetest.Reply(string(body))
+}
+
+// withSelectorSteps puts the selector's steps ahead of the author's.
+func withSelectorSteps(scripts map[string][]fake.Step, steps ...fake.Step) map[string][]fake.Step {
+	out := maps.Clone(scripts)
+	out["author"] = append(slices.Clone(steps), scripts["author"]...)
+	return out
+}
+
+// participantCalls counts the requests an adapter received for its
+// participant, the selector's apart.
+func participantCalls(h *enginetest.Harness, id string) int {
+	n := 0
+	for _, c := range h.Adapters[id].Calls() {
+		if c.Request.Envelope.Phase != "selector" {
+			n++
+		}
+	}
+	return n
+}
+
+// selectorRequests are the requests the selector received, in order, from
+// whichever adapter it shares.
+func selectorRequests(h *enginetest.Harness) []transport.CompleteRequest {
+	var out []transport.CompleteRequest
+	for _, id := range slices.Sorted(maps.Keys(h.Adapters)) {
+		for _, c := range h.Adapters[id].Calls() {
+			if c.Request.Envelope.Phase == "selector" {
+				out = append(out, c.Request)
+			}
+		}
+	}
+	return out
+}
+
+// reviewedScripts answers a selected turn: the selector's choice of review,
+// then the author's text and an approval.
 func reviewedScripts() map[string][]fake.Step {
-	return reviewScripts(approveStep())
+	return withSelectorSteps(reviewScripts(approveStep()), selectorAnswer("review", "a second look is enough"))
 }
 
 type selectionRow struct {
@@ -223,10 +267,9 @@ func TestSelectedSubmitRepliesSelectingAndIsTheOpenTurn(t *testing.T) {
 	_ = wantRefusal(t, err, wire.ErrorCodeSubmissionConflict)
 }
 
-// Until the selector's request exists a path that would ask it chooses the
-// fallback with the cause not_implemented; mode_selected precedes
-// turn_submitted and every participant attempt.
-func TestSelectedSubmitChoosesTheFallbackWhereTheSelectorWouldBeAsked(t *testing.T) {
+// A valid answer leaves selecting with that preset, chosen by the selector;
+// mode_selected precedes turn_submitted and every participant attempt.
+func TestSelectedSubmitUsesTheSelectorsAnswer(t *testing.T) {
 	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts())
 	reply, err := h.Engine.Submit(selectReq("s1", "what is the answer?"))
 	if err != nil {
@@ -235,8 +278,8 @@ func TestSelectedSubmitChoosesTheFallbackWhereTheSelectorWouldBeAsked(t *testing
 	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
 
 	sel := selectionOf(t, h, reply.TurnID)
-	if sel.Preset != "review" || sel.By != "fallback" || sel.Cause != "not_implemented" || sel.Fallback != "review" ||
-		sel.Context != "input" || sel.ContextSent != "none" || strings.Join(sel.Offered, ",") != "solo,review,deliberate" || len(sel.Excluded) != 0 {
+	if sel.Preset != "review" || sel.By != "selector" || sel.Cause != "" || sel.Fallback != "review" ||
+		sel.Context != "input" || sel.ContextSent != "input" || strings.Join(sel.Offered, ",") != "solo,review,deliberate" || len(sel.Excluded) != 0 {
 		t.Fatalf("selection = %+v", sel)
 	}
 	var kinds []string
@@ -245,7 +288,9 @@ func TestSelectedSubmitChoosesTheFallbackWhereTheSelectorWouldBeAsked(t *testing
 			kinds = append(kinds, ev.Kind)
 		}
 	}
-	selected, submitted, begun := -1, -1, -1
+	// The selector's own attempt is the turn's first and precedes mode_selected;
+	// no participant's does.
+	selected, submitted, selectorBegun, begun := -1, -1, -1, -1
 	for i, k := range kinds {
 		switch k {
 		case wire.EventKindModeSelected:
@@ -253,13 +298,20 @@ func TestSelectedSubmitChoosesTheFallbackWhereTheSelectorWouldBeAsked(t *testing
 		case wire.EventKindTurnSubmitted:
 			submitted = i
 		case wire.EventKindAttemptBegun:
-			if begun < 0 {
+			if selected < 0 && selectorBegun < 0 {
+				selectorBegun = i
+			} else if selected >= 0 && begun < 0 {
 				begun = i
 			}
 		}
 	}
-	if selected < 0 || submitted != selected+1 || begun < submitted {
+	if selectorBegun < 0 || selected < selectorBegun || submitted != selected+1 || begun < submitted {
 		t.Fatalf("events = %v", kinds)
+	}
+	// Its request is the turn's, in the selector's phase, not a participant's.
+	reqs := selectorRequests(h)
+	if len(reqs) != 1 || reqs[0].Envelope.Participant != "selector:local:llama3" || reqs[0].Model != "llama3" || len(reqs[0].Tools) != 0 {
+		t.Fatalf("selector requests = %+v", reqs)
 	}
 	row, err := h.Store.GetTurn(reply.TurnID)
 	if err != nil {
@@ -315,7 +367,7 @@ func TestSelectingTurnEndsAtItsDeadlineChoosingNothing(t *testing.T) {
 	if hasSelection(t, h, reply.TurnID) {
 		t.Fatal("a fallback was chosen for an ended turn")
 	}
-	if n := len(h.Adapters["author"].Calls()); n != 0 {
+	if n := participantCalls(h, "author"); n != 0 {
 		t.Fatalf("author dispatched %d times", n)
 	}
 }
@@ -333,7 +385,7 @@ func TestChosenPresetIsCheckedAgainBeforeDispatch(t *testing.T) {
 	suspendRow(t, h, "local", "llama2", "quota")
 	release()
 	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "submit_check:author_unavailable:author:quota")
-	if n := len(h.Adapters["author"].Calls()); n != 0 {
+	if n := participantCalls(h, "author"); n != 0 {
 		t.Fatalf("author dispatched %d times", n)
 	}
 	if !hasSelection(t, h, reply.TurnID) {
@@ -351,7 +403,7 @@ func TestSelectedSubmitRefusedWhenTheFallbackIsInadmissible(t *testing.T) {
 		if n := turnsOf(t, h); n != 0 {
 			t.Fatalf("%d turns", n)
 		}
-		if n := len(h.Adapters["author"].Calls()); n != 0 {
+		if n := participantCalls(h, "author"); n != 0 {
 			t.Fatalf("author called %d times", n)
 		}
 	})
@@ -505,9 +557,11 @@ func candidateProjections(t *testing.T, h *enginetest.Harness, turnID string) ma
 	return out
 }
 
-// An ordinary capacity hold on a pool excludes nothing: the turn waits.
+// An ordinary capacity hold on a pool excludes nothing: the turn waits. The
+// selector's request is dispatched in its pool, so it waits behind the hold
+// too, until its deadline chooses the fallback, whose author then waits.
 func TestSelectedSubmitIgnoresACapacityHold(t *testing.T) {
-	scripts := map[string][]fake.Step{"author": {{Kind: fake.StepKindHang}, enginetest.Reply(authorText)}, "reviewer": {approveStep()}}
+	scripts := map[string][]fake.Step{"author": {{Kind: fake.StepKindHang}, selectorAnswer("solo", "easy"), enginetest.Reply(authorText)}, "reviewer": {approveStep()}}
 	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.CancelUnconfirmed(), enginetest.ClockStart(farFuture))
 	first, err := h.Engine.Submit(soloReq("held"))
 	if err != nil {
@@ -524,6 +578,11 @@ func TestSelectedSubmitIgnoresACapacityHold(t *testing.T) {
 	if reply.State != wire.StateSelecting {
 		t.Fatalf("reply = %+v", reply)
 	}
+	// Nothing is excluded for the hold; the selector's request queues behind it.
+	if n := len(selectorRequests(h)); n != 0 {
+		t.Fatalf("the selector was asked %d times behind a hold", n)
+	}
+	h.Clock.Advance(9 * time.Second)
 	deadline := time.Now().Add(enginetest.WaitTimeout)
 	for !hasSelection(t, h, reply.TurnID) {
 		if time.Now().After(deadline) {
@@ -532,7 +591,8 @@ func TestSelectedSubmitIgnoresACapacityHold(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	sel := selectionOf(t, h, reply.TurnID)
-	if strings.Join(sel.Offered, ",") != "solo,review,deliberate" || len(sel.Excluded) != 0 {
+	if sel.By != "fallback" || sel.Cause != "deadline" || sel.ContextSent != "none" ||
+		strings.Join(sel.Offered, ",") != "solo,review,deliberate" || len(sel.Excluded) != 0 {
 		t.Fatalf("selection = %+v", sel)
 	}
 	row, err := h.Store.GetTurn(reply.TurnID)
@@ -673,10 +733,11 @@ candidates`, 1)
 	for _, tc := range []struct {
 		name  string
 		until time.Duration
+		by    string
 		cause string
 	}{
-		{"past the selector's deadline", time.Hour, "selector_unavailable:rate_limited"},
-		{"ending before the selector's deadline", 2 * time.Second, "not_implemented"},
+		{"past the selector's deadline", time.Hour, "fallback", "selector_unavailable:rate_limited"},
+		{"ending before the selector's deadline", 2 * time.Second, "selector", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness()
@@ -685,9 +746,13 @@ candidates`, 1)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.by == "selector" {
+				// It is asked, and waits in the queue until the cooldown ends.
+				h.Clock.Advance(3 * time.Second)
+			}
 			wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
 			sel := selectionOf(t, h, reply.TurnID)
-			if sel.By != "fallback" || sel.Cause != tc.cause {
+			if sel.By != tc.by || sel.Cause != tc.cause {
 				t.Fatalf("selection = %+v", sel)
 			}
 			charged := false
@@ -698,7 +763,7 @@ candidates`, 1)
 				}
 				charged = charged || got > int(plain.EstimatedTokens)
 			}
-			if charged != (tc.cause == "not_implemented") {
+			if charged != (tc.by == "selector") {
 				t.Fatalf("charge counted = %v with cause %s", charged, tc.cause)
 			}
 		})
@@ -829,7 +894,7 @@ func TestChosenPresetRecheckUsesTheCreationDeadline(t *testing.T) {
 	if row.TerminalState != engine.StateIncomplete || !strings.HasPrefix(row.TerminalReason, "submit_check:author_unavailable:author:rate_limited") {
 		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
 	}
-	if n := len(h.Adapters["author"].Calls()); n != 0 {
+	if n := participantCalls(h, "author"); n != 0 {
 		t.Fatalf("author dispatched %d times", n)
 	}
 }
@@ -1050,7 +1115,7 @@ endpoint = "local"
 candidates = ["solo", "readrev"]
 fallback = "readrev"
 `
-	scripts := map[string][]fake.Step{"author": {enginetest.Reply(authorText)}, "checker": {approveStep()}}
+	scripts := map[string][]fake.Step{"author": {selectorAnswer("readrev", "it reads files"), enginetest.Reply(authorText)}, "checker": {approveStep()}}
 	h := enginetest.New(t, toml, scripts,
 		enginetest.WithToolCalls("author", transport.TriYes), enginetest.WithToolCalls("reviewer", transport.TriYes),
 		enginetest.WithModelToolCalls("lan", "refmodel", transport.TriYes))

@@ -10,8 +10,8 @@ import (
 	"github.com/boldfield/syndic/internal/transport"
 )
 
-// refereePhase is the phase of a referee attempt, the only attempt whose
-// request is recorded.
+// refereePhase is the phase of a referee attempt. With the selector's
+// (PhaseSelector), it is the phase of an attempt whose request is recorded.
 const refereePhase = "referee"
 
 // WriteRefereeRequest records the request of a referee attempt (v5 addendum 2
@@ -43,7 +43,7 @@ func (tx *Tx) WriteRefereeRequest(attemptID string, msgs []transport.Message, de
 	if err != nil {
 		return fmt.Errorf("query attempt: %w", err)
 	}
-	if phase != refereePhase {
+	if phase != refereePhase && phase != PhaseSelector {
 		return fmt.Errorf("attempt %q is a %s attempt, not a referee attempt", attemptID, phase)
 	}
 	var n int
