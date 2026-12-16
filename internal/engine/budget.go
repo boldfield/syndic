@@ -748,7 +748,9 @@ func (e *Engine) settle(tx *journal.Tx, emit hub.Emit, turnID, attemptID string,
 		}
 	}
 	rec.Charged = max(satAdd(rec.Charged-before, charge), 0)
-	if !rec.Exhausted && rec.Charged > rec.Limit {
+	// A selecting turn runs under an interim limit: exhaustion is judged when
+	// it leaves selecting, against the chosen preset's (v11 delta, section 4).
+	if !rec.Exhausted && rec.Charged > rec.Limit && turn.Preset != "" {
 		rec.Exhausted = true
 		if err := emit(turnID, wire.EventKindBudgetExhausted, wire.EvBudgetExhausted{
 			TurnID:  turnID,

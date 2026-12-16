@@ -13,6 +13,7 @@ import (
 	"github.com/boldfield/syndic/internal/deliberate"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/manifest"
 	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
@@ -58,6 +59,11 @@ func (e *Engine) participantConfig(id string) config.Participant {
 		if p.ID == id {
 			return p
 		}
+	}
+	// The selector is no participant, but its attempts are scheduled, held and
+	// scoped as a participant's on its identity and pool.
+	if sel, ok := e.roster.SelectorConfig(); ok && id == manifest.SelectorLabel(sel.Endpoint, sel.Model) {
+		return config.Participant{ID: id, Endpoint: sel.Endpoint, Model: sel.Model, Route: "api", Pool: sel.Pool}
 	}
 	return config.Participant{}
 }
