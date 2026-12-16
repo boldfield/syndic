@@ -220,7 +220,8 @@ func TestSelectorResultThatIsNotAValidAnswerChoosesTheFallback(t *testing.T) {
 		{"truncated", with(func(s *fake.Step) { s.Status = transport.StatusTruncated }), "truncated"},
 		{"endpoint refusal", with(func(s *fake.Step) { s.Status = transport.StatusRefused }), "refused"},
 		{"mismatched reported model", with(func(s *fake.Step) { s.ReportedModel = "another-model" }), "gate"},
-		{"transport failure", fake.Step{Kind: fake.StepKindReply, HTTPStatus: 500, Status: transport.StatusError, TransportStatus: "http_500"}, "transport:server_fault"},
+		// A class v10 never retries is final at its first send.
+		{"transport failure", fake.Step{Kind: fake.StepKindReply, HTTPStatus: 400, Status: transport.StatusError, TransportStatus: "http_400", FailureClass: transport.FailureClassRejectedRequest}, "transport:rejected_request"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := enginetest.New(t, selectorRoster("", ""), withSelectorSteps(reviewScripts(approveStep()), tc.step))

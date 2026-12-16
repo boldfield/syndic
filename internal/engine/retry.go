@@ -336,6 +336,15 @@ func (e *Engine) checkDeadlines(c *presend, tx *journal.Tx, emit hub.Emit) (bool
 	switch {
 	case !now.Before(c.t.turnDeadline):
 		reason = reasonDeadlineTurn
+	case !now.Before(c.req.Deadline) && e.isSelectorSend(c.t, c.participant):
+		// The selector's deadline is not the turn's: the failure stands as
+		// the attempt's final one and the result's own deadline check chooses
+		// the fallback.
+		if err := tx.MarkAttemptInFlight(c.req.Envelope.AttemptID); err != nil {
+			return false, err
+		}
+		c.outcome = sendFinal
+		return true, nil
 	case !now.Before(c.req.Deadline):
 		reason = attemptDeadlineReason(c.t, c.req.Envelope.AttemptID)
 	default:
@@ -412,7 +421,7 @@ func (e *Engine) checkPoolAdmits(c *presend, _ *journal.Tx, _ hub.Emit) (bool, e
 // "Reservations"). Otherwise v4's budget path ends the turn, never an
 // excusal.
 func (e *Engine) checkReservation(c *presend, tx *journal.Tx, emit hub.Emit) (bool, error) {
-	pb, missing := e.budgetFor(c.t.eff, c.participant)
+	pb, missing := e.sendBudget(c.t, c.participant)
 	if missing != "" {
 		return false, nil
 	}

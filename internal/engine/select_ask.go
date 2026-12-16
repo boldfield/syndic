@@ -34,6 +34,10 @@ const (
 	causeUnusable        = "selector_unusable:"
 )
 
+// phaseSelecting is the phase_at_cancel of a turn cancelled while it is
+// selecting.
+const phaseSelecting = "selecting"
+
 // errNoSelectorSend aborts the transaction that would begin the selector's
 // request when it turns out the request is not to be sent: the fallback is
 // chosen with the cause the caller keeps.
@@ -44,6 +48,22 @@ var errNoSelectorSend = errors.New("engine: the selector's request is not sent")
 func (e *Engine) selectorLabel() string {
 	cfg, _ := e.roster.SelectorConfig()
 	return manifest.SelectorLabel(cfg.Endpoint, cfg.Model)
+}
+
+// isSelectorSend reports whether participant is the label of the selecting
+// turn's selector. e.mu is held.
+func (e *Engine) isSelectorSend(t *openTurn, participant string) bool {
+	return t.selecting != nil && t.selecting.label != "" && participant == t.selecting.label
+}
+
+// sendBudget is the budget constants a send of the turn is reserved under: the
+// selector's own, at the roster-level values, or a participant's under the
+// turn's preset. e.mu is held.
+func (e *Engine) sendBudget(t *openTurn, participant string) (partBudget, string) {
+	if e.isSelectorSend(t, participant) {
+		return budgetConstants(config.Effective{Budgets: e.roster.Budgets}, participant, e.built.Selector.Participant, e.endpoint(t.selecting.cfg.Endpoint))
+	}
+	return e.budgetFor(t.eff, participant)
 }
 
 // askSelector asks the selector for the selecting turn's preset. It runs on
@@ -288,18 +308,12 @@ func (e *Engine) beginSelector(t *openTurn) (req transport.CompleteRequest, atte
 	return req, attemptID, "", nil
 }
 
-// runSelector calls the selector's adapter once, handles its result, and gives
-// back the pool slot. The selector's request is sent once: its retry is not
-// part of this attempt.
+// runSelector calls the selector's adapter, handles its result, and gives back
+// the pool slot. A failure of a retried class is sent again within the
+// attempt's deadline (v10 section 2), each send with its own reservation and
+// settlement.
 func (e *Engine) runSelector(t *openTurn, req transport.CompleteRequest, attemptID string) {
-	adapter := e.adapterFor(req.Envelope.Participant)
-	ours := func() bool {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return e.cancelled[attemptID]
-	}
-	res, fail := callOnce(adapter, req, ours)
-	e.returned(attemptID)
+	res, fail := e.complete(t, req.Envelope.Participant, req)
 	e.completeSelector(t, req, attemptID, res, fail)
 }
 
@@ -461,16 +475,32 @@ func (e *Engine) chooseFallbackLocked(t *openTurn, cause string) {
 	var (
 		h         *hold
 		exhausted bool
+		waiting   bool
 	)
 	ev := sel.fallback
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		h, exhausted = nil, false
+		h, exhausted, waiting = nil, false, false
 		sel.by, sel.cause, sel.reason, sel.chosen = journal.SelectedByFallback, cause, "", sel.fallback.name
 		if sel.attemptID == "" {
 			// Nothing was sent: a queued request is dropped and its pool told.
 			if err := e.reportDroppedIn(tx, emit, t); err != nil {
 				return err
 			}
+		} else if row, err := tx.GetAttempt(sel.attemptID); err != nil {
+			return err
+		} else if row != nil && row.State == journal.AttemptWaiting {
+			// Nothing is at the server: the attempt ends with its last
+			// transport status, holds nothing and is not cancelled.
+			if _, err := tx.BumpEpoch(t.id); err != nil {
+				return err
+			}
+			if err := e.releaseTrials(tx, sel.attemptID); err != nil {
+				return err
+			}
+			if err := tx.EndWaitingAttempt(sel.attemptID); err != nil {
+				return err
+			}
+			waiting = true
 		} else {
 			if _, err := tx.BumpEpoch(t.id); err != nil {
 				return err
@@ -499,6 +529,18 @@ func (e *Engine) chooseFallbackLocked(t *openTurn, cause string) {
 		return
 	}
 	e.dropQueued(t)
+	if waiting {
+		// The waiting send's goroutine ends at once: it is no longer pending.
+		delete(t.pending, sel.attemptID)
+		if t.waitEnded == nil {
+			t.waitEnded = map[string]bool{}
+		}
+		t.waitEnded[sel.attemptID] = true
+		if wake := t.waking[sel.attemptID]; wake != nil {
+			close(wake)
+			delete(t.waking, sel.attemptID)
+		}
+	}
 	if h != nil {
 		delete(t.pending, sel.attemptID)
 		term := &terminal{holds: []*hold{h}}

@@ -1,0 +1,334 @@
+package engine_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// selectorWaiting submits a selected turn whose selector is throttled on its
+// first send with a wait that ends inside its deadline, and returns once the
+// attempt is waiting. The later steps are the selector's.
+func selectorWaiting(t *testing.T, opts []enginetest.Option, steps ...fake.Step) (*enginetest.Harness, string) {
+	t.Helper()
+	scripts := withSelectorSteps(reviewScripts(approveStep()), append([]fake.Step{throttledAfter(2000)}, steps...)...)
+	opts = append([]enginetest.Option{enginetest.WithRand(constReader(0))}, opts...)
+	h := enginetest.New(t, selectorRoster("", ""), scripts, opts...)
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWaits(t, h, 1)
+	if a := selectorAttempt(t, h, reply.TurnID); a.State != "waiting" {
+		t.Fatalf("selector attempt state = %q, want waiting", a.State)
+	}
+	return h, reply.TurnID
+}
+
+// A selector throttled on its first send, with a server-stated wait inside its
+// deadline, is sent again and its answer is used, with two reservations settled
+// in the turn's totals.
+func TestSelectorThrottledThenAnsweredIsSentAgain(t *testing.T) {
+	h, turnID := selectorWaiting(t, nil, selectorAnswer("solo", "easy"))
+	a := selectorAttempt(t, h, turnID)
+	if n := dispatchRows(t, h, a.ID); n != 1 {
+		t.Fatalf("%d dispatch rows while waiting, want 1", n)
+	}
+	if got := budgetOf(t, h, turnID); got.Reserved != 0 || got.Charged != 0 {
+		t.Fatalf("budget while waiting = %+v, want the first send settled at its reported usage", got)
+	}
+	h.Clock.Advance(2 * time.Second)
+	wantEnd(t, h, turnID, engine.StateSoloComplete, "solo_ok")
+	sel := selectionOf(t, h, turnID)
+	if sel.Preset != "solo" || sel.By != "selector" {
+		t.Fatalf("selection = %+v", sel)
+	}
+	if n := len(selectorRequests(h)); n != 2 {
+		t.Fatalf("%d selector requests, want 2", n)
+	}
+	a = selectorAttempt(t, h, turnID)
+	if n := dispatchRows(t, h, a.ID); n != 2 {
+		t.Fatalf("%d dispatch rows, want 2", n)
+	}
+	if got := budgetOf(t, h, turnID); got.Reserved != 0 {
+		t.Fatalf("budget = %+v, want every reservation settled", got)
+	}
+}
+
+// A selector whose retries are spent yields the fallback with the class as the
+// cause, and only then.
+func TestSelectorWithRetriesSpentChoosesTheFallbackNamingTheClass(t *testing.T) {
+	scripts := withSelectorSteps(reviewScripts(approveStep()),
+		throttledAfter(1000), throttledAfter(1000), throttledAfter(1000), throttledAfter(1000))
+	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.WithRand(constReader(0)))
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		awaitWaits(t, h, i)
+		if got := len(selectorRequests(h)); got != i {
+			t.Fatalf("%d requests before wait %d ended, want %d", got, i, i)
+		}
+		if sel := hasSelection(t, h, reply.TurnID); sel {
+			t.Fatalf("the fallback was chosen after %d sends, with retries left", i)
+		}
+		h.Clock.Advance(time.Second)
+	}
+	waitFor(t, "the fallback", func() bool { return hasSelection(t, h, reply.TurnID) })
+	// The last send's cooldown holds the fallback's author until it ends.
+	h.Clock.Advance(time.Second)
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	sel := selectionOf(t, h, reply.TurnID)
+	if sel.Preset != "review" || sel.By != "fallback" || sel.Cause != "transport:throttled" {
+		t.Fatalf("selection = %+v", sel)
+	}
+	if n := len(selectorRequests(h)); n != 4 {
+		t.Fatalf("%d selector requests, want 4", n)
+	}
+}
+
+// A cancel while the selector attempt is waiting leaves no hold and no
+// unknown mark, keeps what was settled, chooses no fallback and dispatches no
+// participant; the turn is cancelled in the phase selecting.
+func TestCancelWhileSelectorIsWaitingLeavesNoHold(t *testing.T) {
+	h, turnID := selectorWaiting(t, nil, selectorAnswer("solo", "never asked"))
+	before := budgetOf(t, h, turnID)
+	if err := h.Engine.Cancel(turnID); err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, turnID, engine.StateCancelled, "cancelled")
+	row, err := h.Store.GetTurn(turnID)
+	if err != nil || row.PhaseAtCancel != "selecting" {
+		t.Fatalf("turn = %+v, %v; want phase_at_cancel selecting", row, err)
+	}
+	a := selectorAttempt(t, h, turnID)
+	if a.State == "unknown" || a.State == "waiting" || a.State == "pending" {
+		t.Fatalf("attempt state = %q after the cancel", a.State)
+	}
+	if holds := holdsOf(t, h); len(holds) != 0 {
+		t.Fatalf("holds = %v, want none", holds)
+	}
+	h.Clock.Advance(time.Minute)
+	if n := len(selectorRequests(h)); n != 1 {
+		t.Fatalf("%d selector requests after the cancel, want 1", n)
+	}
+	if hasSelection(t, h, turnID) || participantCalls(h, "author")+participantCalls(h, "reviewer") != 0 {
+		t.Fatal("a fallback was chosen or a participant dispatched")
+	}
+	if got := budgetOf(t, h, turnID); got != before {
+		t.Fatalf("budget = %+v, want %+v", got, before)
+	}
+}
+
+// A selector attempt that is waiting when its deadline passes ends with no
+// hold, and the fallback is chosen at once, with nothing left behind to wait
+// for.
+func TestSelectorDeadlineWhileWaitingChoosesTheFallbackWithoutAHold(t *testing.T) {
+	h, turnID := selectorWaiting(t, nil, selectorAnswer("solo", "never asked"))
+	// The selector's deadline is nearer than the wait the next send would need.
+	h.Clock.Advance(9 * time.Second)
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	sel := selectionOf(t, h, turnID)
+	if sel.Preset != "review" || sel.By != "fallback" || sel.Cause != "deadline" {
+		t.Fatalf("selection = %+v", sel)
+	}
+	if holds := holdsOf(t, h); len(holds) != 0 {
+		t.Fatalf("holds = %v, want none for a waiting attempt", holds)
+	}
+}
+
+// A cancel while the selector's request is in flight leaves a hold on its pool
+// and the turn ends cancelled in the phase selecting.
+func TestCancelWhileSelectorIsInFlightLeavesAHold(t *testing.T) {
+	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts(), enginetest.CancelUnconfirmed())
+	release := h.Hold("author")
+	defer release()
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	if err := h.Engine.Cancel(reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	row, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil || row.TerminalState != engine.StateCancelled || row.PhaseAtCancel != "selecting" {
+		t.Fatalf("turn = %+v, %v", row, err)
+	}
+	a := selectorAttempt(t, h, reply.TurnID)
+	if holds := holdsOf(t, h); len(holds) != 1 || holds[a.ID] != "" {
+		t.Fatalf("holds = %v, want the in-flight selector held", holds)
+	}
+}
+
+// An engine start that finds the selector attempt waiting ends it with no hold
+// and no unknown mark, and its settled charge stands; the turn is incomplete
+// with engine_restart and is never selected again.
+func TestRestartWhileSelectorIsWaitingLeavesNoHold(t *testing.T) {
+	h, turnID := selectorWaiting(t, nil, selectorAnswer("solo", "never asked"))
+	before := budgetOf(t, h, turnID)
+	h.Crash()
+	s := restart(t, h, selectorRoster("", ""), reviewedScripts())
+	s.noCalls(t)
+	wantEnd(t, h, turnID, engine.StateIncomplete, "engine_restart")
+	a := selectorAttempt(t, h, turnID)
+	if a.State == "unknown" || a.State == "waiting" {
+		t.Fatalf("attempt state = %q after the restart", a.State)
+	}
+	if holds := holdsOf(t, h); len(holds) != 0 {
+		t.Fatalf("holds = %v, want none", holds)
+	}
+	if got := budgetOf(t, h, turnID); got != before {
+		t.Fatalf("budget = %+v, want %+v", got, before)
+	}
+	if hasSelection(t, h, turnID) {
+		t.Fatal("a restarted selecting turn was selected")
+	}
+}
+
+// An engine start that finds the selector attempt in flight leaves a hold and
+// marks the attempt unknown.
+func TestRestartWhileSelectorIsInFlightMarksItUnknown(t *testing.T) {
+	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts())
+	release := h.Hold("author")
+	defer release()
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	h.Crash()
+	s := restart(t, h, selectorRoster("", ""), reviewedScripts())
+	s.noCalls(t)
+	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "engine_restart")
+	a := selectorAttempt(t, h, reply.TurnID)
+	if a.State != "unknown" {
+		t.Fatalf("attempt state = %q, want unknown", a.State)
+	}
+	if holds := holdsOf(t, h); len(holds) != 1 || holds[a.ID] != "" {
+		t.Fatalf("holds = %v, want the selector's attempt held", holds)
+	}
+}
+
+// An engine stop ends a selecting turn as it ends any open turn.
+func TestEngineStopEndsASelectingTurn(t *testing.T) {
+	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts(), enginetest.CancelUnconfirmed())
+	release := h.Hold("author")
+	defer release()
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	if err := h.Engine.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	row, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil || row.TerminalState != engine.StateIncomplete || row.TerminalReason != "engine_stop" {
+		t.Fatalf("turn = %+v, %v", row, err)
+	}
+	if hasSelection(t, h, reply.TurnID) {
+		t.Fatal("a stopped selecting turn was selected")
+	}
+}
+
+// A selector whose first send is charged as a server_fault, leaving the turn's
+// budget record unable to hold the next send's reservation, ends the turn
+// budget:turn with no further send and no fallback.
+func TestSelectorServerFaultThatLeavesNoRoomEndsTheTurn(t *testing.T) {
+	scripts := withSelectorSteps(reviewScripts(approveStep()), httpStep(500), selectorAnswer("solo", "never asked"))
+	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.WithRand(constReader(0)))
+	release := holdSelection(h)
+	defer release()
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	awaitWaits(t, h, 1)
+	a := selectorAttempt(t, h, reply.TurnID)
+	// The record is cut to the first reservation and a little more, not two.
+	first := budgetOf(t, h, reply.TurnID).Charged
+	if first == 0 {
+		t.Fatal("the server_fault send was not charged its reservation")
+	}
+	if _, err := h.DB.Conn().Exec(`UPDATE turns SET budget_json = json_set(budget_json, '$.limit', ?) WHERE id = ?`, first+first/2, reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	h.Clock.Advance(time.Second)
+	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "budget:turn")
+	if n := len(selectorRequests(h)); n != 1 {
+		t.Fatalf("%d selector requests, want 1", n)
+	}
+	if hasSelection(t, h, reply.TurnID) {
+		t.Fatal("a fallback was chosen")
+	}
+	if holds := holdsOf(t, h); len(holds) != 0 {
+		t.Fatalf("holds = %v, want none", holds)
+	}
+	if n := dispatchRows(t, h, a.ID); n != 1 {
+		t.Fatalf("%d dispatch rows, want 1", n)
+	}
+}
+
+// A cancel before the selector is dispatched leaves the turn's input in the
+// transcript and in the next turn's history, with the label not selected, and
+// the budget record intact.
+func TestCancelBeforeTheSelectorIsDispatchedKeepsTheInput(t *testing.T) {
+	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts())
+	release := holdSelection(h)
+	defer release()
+	reply, err := h.Engine.Submit(selectReq("s1", "the first question"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := budgetOf(t, h, reply.TurnID)
+	if err := h.Engine.Cancel(reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	wantEnd(t, h, reply.TurnID, engine.StateCancelled, "cancelled")
+	row, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil || row.PhaseAtCancel != "selecting" {
+		t.Fatalf("turn = %+v, %v", row, err)
+	}
+	if got := budgetOf(t, h, reply.TurnID); got != before {
+		t.Fatalf("budget = %+v, want %+v", got, before)
+	}
+	if n := len(selectorRequests(h)); n != 0 {
+		t.Fatalf("%d selector requests after a cancel before dispatch", n)
+	}
+	conv := reply.ConversationID
+	req := wire.SubmitRequest{SubmissionID: "s2", Input: "the second question", ConversationID: &conv}
+	next, err := h.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, next.TurnID, engine.StateApproved, "all_approved")
+	var found bool
+	for _, c := range h.Adapters["author"].Calls() {
+		for _, m := range c.Request.Messages {
+			if containsAll(m.Content, "the first question", "not selected") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the next turn's history does not carry the input with the label not selected")
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if !strings.Contains(s, sub) {
+			return false
+		}
+	}
+	return true
+}
