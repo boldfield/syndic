@@ -1144,8 +1144,13 @@ type manifestRoster struct {
 		DefaultPreset string                          `json:"default_preset"`
 		Presets       map[string]manifestPreset       `json:"presets"`
 		Quick         map[string]manifestQuickProfile `json:"quick"`
-		Deadlines     manifestDeadlines               `json:"deadlines"`
-		Budgets       manifestBudgets                 `json:"budgets"`
+		Selector      *struct {
+			Endpoint string `json:"endpoint"`
+			Model    string `json:"model"`
+			Pool     string `json:"pool"`
+		} `json:"selector"`
+		Deadlines manifestDeadlines `json:"deadlines"`
+		Budgets   manifestBudgets   `json:"budgets"`
 	} `json:"roster"`
 }
 
@@ -1257,11 +1262,21 @@ func (e *Engine) extractParticipantInfoFromManifest(raw json.RawMessage, partici
 			break
 		}
 	}
+	// The selector is no participant but is a member of the pool it runs in.
+	sel := m.Roster.Selector
+	if !found && sel != nil && participantID == manifest.SelectorLabel(sel.Endpoint, sel.Model) {
+		found, poolID, endpoint, model = true, pool(sel.Pool), sel.Endpoint, sel.Model
+	}
 	if !found {
 		return nil, "", "", "", fmt.Errorf("participant %s not found in manifest", participantID)
 	}
 	seen := make(map[journal.GroupMember]bool)
 	var group []journal.GroupMember
+	if sel != nil && pool(sel.Pool) == poolID {
+		gm := journal.GroupMember{EndpointName: sel.Endpoint, Model: sel.Model}
+		seen[gm] = true
+		group = append(group, gm)
+	}
 	for _, p := range m.Roster.Participants {
 		gm := journal.GroupMember{EndpointName: p.Endpoint, Model: p.Model}
 		if pool(p.Pool) == poolID && !seen[gm] {

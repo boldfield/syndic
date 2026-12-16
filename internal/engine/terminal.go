@@ -224,6 +224,9 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 		if turn.CandidateID != "" {
 			phase = phaseReview
 		}
+		if t.selecting != nil {
+			phase = phaseSelecting
+		}
 		if err := tx.SetPhaseAtCancel(t.id, phase); err != nil {
 			return nil, err
 		}
