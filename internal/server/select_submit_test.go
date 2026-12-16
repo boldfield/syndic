@@ -22,7 +22,9 @@ fallback = "review"
 // A selected submit is answered with the selecting reply and nothing else, and
 // the turn's record carries its selection once it has one.
 func TestSelectedSubmitOverTheSocket(t *testing.T) {
-	scripts := map[string][]fake.Step{"author": {enginetest.Reply(authorText)}, "reviewer": {approve()}}
+	// The selector shares the adapter of the first participant on its
+	// endpoint, so its answer is the first step of the author's script.
+	scripts := map[string][]fake.Step{"author": {enginetest.Reply(`{"preset": "review", "reason": "a second look"}`), enginetest.Reply(authorText)}, "reviewer": {approve()}}
 	h := enginetest.New(t, selectorRosterTOML, scripts)
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	r := s.raw()
@@ -55,7 +57,7 @@ func TestSelectedSubmitOverTheSocket(t *testing.T) {
 		t.Fatalf("turn frame = %s %s, %v", f.Type, f.Body, err)
 	}
 	sel := turn.Selection
-	if sel == nil || sel.Preset != "review" || sel.By != "fallback" || sel.Cause != "not_implemented" || strings.Join(sel.Offered, ",") != "solo,review" || sel.ContextSent != "none" || turn.Preset != "review" {
+	if sel == nil || sel.Preset != "review" || sel.By != "selector" || sel.Cause != "" || strings.Join(sel.Offered, ",") != "solo,review" || sel.ContextSent != "input" || turn.Preset != "review" {
 		t.Fatalf("turn = %s", f.Body)
 	}
 }

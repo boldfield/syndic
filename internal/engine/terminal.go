@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
@@ -85,6 +86,14 @@ func (e *Engine) poolGroup(pool string) []wire.GroupMember {
 			continue
 		}
 		m := wire.GroupMember{EndpointName: p.Endpoint, Model: p.Model}
+		if !seen[m] {
+			seen[m] = true
+			group = append(group, m)
+		}
+	}
+	// The selector's identity is a member of the pool it is dispatched in.
+	if sel, ok := e.roster.SelectorConfig(); ok && poolName(config.Participant{Pool: sel.Pool}) == pool {
+		m := wire.GroupMember{EndpointName: sel.Endpoint, Model: sel.Model}
 		if !seen[m] {
 			seen[m] = true
 			group = append(group, m)

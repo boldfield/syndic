@@ -27,10 +27,6 @@ const (
 	selectNoSelector       = "no_selector"
 )
 
-// causeNotImplemented is the fallback cause of a path that would ask the
-// selector, until the request itself exists.
-const causeNotImplemented = "not_implemented"
-
 // reasonSubmitCheck prefixes the reason of a turn whose chosen preset failed
 // the submit-time checks made again before dispatch.
 const reasonSubmitCheck = "submit_check:"
@@ -253,10 +249,22 @@ type selection struct {
 	tainted   bool
 	requested *int
 	// by, cause and chosen are the choice made at creation; ask is true when
-	// the selector would be asked and the choice is deferred.
+	// the selector would be asked and the choice is deferred. When it is
+	// asked they are set when the turn leaves selecting.
 	by, cause string
 	chosen    string
 	ask       bool
+
+	// The selector's request, when it is asked: its pool label, the deadline
+	// of its attempt, measured from the turn's creation, and, once begun, its
+	// attempt. contextSent is what the request carried, none until one is
+	// begun, and reason the selector's reason for a valid answer.
+	label        string
+	deadline     time.Time
+	attemptID    string
+	contextSent  string
+	reason       string
+	stopDeadline func() bool
 }
 
 func (s *selection) eval(name string) candidateEval {
@@ -301,9 +309,7 @@ func (s *selection) decide(zeroCause string) *wire.Error {
 	case zeroCause != "":
 		s.by, s.cause = journal.SelectedByFallback, zeroCause
 	default:
-		// The selector's own request is a later task; until it exists a path
-		// that would ask it chooses the fallback.
-		s.by, s.cause, s.ask = journal.SelectedByFallback, causeNotImplemented, true
+		s.ask = true
 	}
 	return nil
 }
@@ -317,6 +323,10 @@ func (s *selection) leaveParams(turnID string, ev candidateEval, tainted bool) (
 			return journal.LeaveSelectingParams{}, err
 		}
 		phases = b
+	}
+	contextSent := s.contextSent
+	if contextSent == "" {
+		contextSent = "none"
 	}
 	mode := ev.eff.Preset.Mode
 	if mode == config.ModeDeliberate {
@@ -345,8 +355,10 @@ func (s *selection) leaveParams(turnID string, ev candidateEval, tainted bool) (
 			Excluded:    s.excluded(),
 			Fallback:    s.fallback.name,
 			Context:     s.cfg.Context,
-			ContextSent: "none",
+			ContextSent: contextSent,
+			AttemptID:   s.attemptID,
 		},
+		Reason: s.reason,
 	}, nil
 }
 
@@ -551,6 +563,10 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 		conversationID:  convID,
 		submissionID:    req.SubmissionID,
 	}
+	if sel.ask {
+		sel.label = manifest.SelectorLabel(cfg.Endpoint, cfg.Model)
+		sel.deadline = sel.created.Add(min(cfg.Timeout, fallbackEff.Deadlines.Turn.Duration))
+	}
 	e.open = t
 	e.armTurn(t)
 	reply := wire.SubmitReply{TurnID: turnID, State: wire.StateSelecting, ConversationID: convID, ContextHash: contextHash}
@@ -558,44 +574,11 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 		return reply, nil
 	}
 	if sel.ask {
-		go e.chooseWithoutSelector(t)
+		go e.askSelector(t)
 		return reply, nil
 	}
 	e.enterChosen(t, sel.eval(sel.chosen), exhausted)
 	return reply, nil
-}
-
-// chooseWithoutSelector takes a selecting turn that would ask the selector to
-// the fallback, with the cause not_implemented. It runs on its own goroutine,
-// and whichever of this and a terminal transition commits first decides.
-func (e *Engine) chooseWithoutSelector(t *openTurn) {
-	if hook := e.beforeSelectionHook; hook != nil {
-		hook()
-	}
-	if hook := e.afterSelectionHook; hook != nil {
-		defer hook()
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.open != t || t.selecting == nil {
-		return
-	}
-	sel := t.selecting
-	ev := sel.eval(sel.chosen)
-	exhausted := false
-	err := e.tx(func(tx *journal.Tx, emit hub.Emit) (err error) {
-		exhausted, err = e.leaveIn(tx, emit, t.id, t.submissionID, t.conversationID, sel, ev)
-		return err
-	})
-	switch {
-	case errors.Is(err, journal.ErrNotSelecting):
-		// A terminal transition committed first and left nothing to choose.
-		return
-	case err != nil:
-		e.finishLocked(t, StateIncomplete, reasonSubmitCheck+"internal")
-		return
-	}
-	e.enterChosen(t, ev, exhausted)
 }
 
 // enterChosen makes the open turn a turn of the chosen preset after
@@ -603,6 +586,10 @@ func (e *Engine) chooseWithoutSelector(t *openTurn) {
 func (e *Engine) enterChosen(t *openTurn, ev candidateEval, exhausted bool) {
 	sel := t.selecting
 	t.selecting = nil
+	if sel.stopDeadline != nil {
+		sel.stopDeadline()
+		sel.stopDeadline = nil
+	}
 	parts := presetPartsOf(ev.eff.Preset)
 	t.eff = ev.eff
 	t.mode = ev.eff.Preset.Mode
