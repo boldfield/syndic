@@ -153,6 +153,11 @@ type openTurn struct {
 	// carried to the model, seeded from the history at submit and fed by
 	// each file-tool effect. It is safe for concurrent use.
 	screener *tools.URLScreener
+	// selecting is set while the turn has no preset yet (v11 delta, section
+	// 4); conversationID and submissionID are what leaving it needs.
+	selecting      *selection
+	conversationID string
+	submissionID   string
 	// reviewerCalls counts each reviewer's calls in the current round against
 	// tools.max_reviewer_calls.
 	reviewerCalls map[string]int
@@ -263,6 +268,11 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		if prior.ContextHash != nil {
 			reply.ContextHash = *prior.ContextHash
 		}
+		if req.Select {
+			// A selected submit is replayed as it was first answered, in any
+			// state of its turn (v11 delta, section 4, "Creation").
+			return wire.SubmitReply{TurnID: prior.ID, State: wire.StateSelecting, ConversationID: prior.ConversationID, ContextHash: reply.ContextHash}, nil
+		}
 		stored, ok, err := readBudget(prior)
 		if err != nil {
 			return wire.SubmitReply{}, err
@@ -339,6 +349,13 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		return wire.SubmitReply{}, orphanedErr
 	}
 
+	if req.Select {
+		if refused := e.selectRefusal(req); refused != nil {
+			return wire.SubmitReply{}, refused
+		}
+		return e.submitSelected(req, hash)
+	}
+
 	// A retry submit is tested next, before the preset is resolved. From
 	// there the source's input, attachments and conversation stand where a
 	// submit's own would.
@@ -379,74 +396,11 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	}
 
 	parts := presetPartsOf(eff.Preset)
-	author, required, thinkers := parts.author, parts.required, parts.thinkers
+	author, required := parts.author, parts.required
 
-	for _, id := range required {
-		p := e.built.Participants[id]
-		if p.EligibleRequiredReviewer == transport.TriNo {
-			invalid := refusal(wire.ErrorCodePresetInvalid)
-			invalid.Detail = strPtr("ineligible_required_reviewer:" + id)
-			return wire.SubmitReply{}, invalid
-		}
-		if p.EligibleRequiredReviewer == transport.TriUnknown {
-			rosterParticipant := findParticipant(e.roster.Participants, id)
-			if rosterParticipant == nil || rosterParticipant.AcceptUnknownTruncation == nil || !*rosterParticipant.AcceptUnknownTruncation {
-				invalid := refusal(wire.ErrorCodePresetInvalid)
-				invalid.Detail = strPtr("unknown_required_reviewer_not_accepted:" + id)
-				return wire.SubmitReply{}, invalid
-			}
-		}
-	}
-
-	for _, id := range append(slices.Clone(thinkers), required...) {
-		if mp := e.built.Participants[id]; !mp.Usable {
-			unprobed := refusal(wire.ErrorCodeUnprobed)
-			unprobed.Participant = strPtr(id)
-			if mp.Detail != "" {
-				unprobed.Detail = strPtr(mp.Detail)
-			}
-			return wire.SubmitReply{}, unprobed
-		}
-	}
-
-	// The thinkers of a deliberate preset are refused as the author is,
-	// with participant_unavailable.
-	unavailableCode := wire.ErrorCodeAuthorUnavailable
-	if eff.Preset.Mode == config.ModeDeliberate {
-		unavailableCode = wire.ErrorCodeParticipantUnavail
-	}
-	for _, id := range thinkers {
-		if refused := e.participantUnavailable(unavailableCode, id, e.clock.Now().UTC().Add(eff.Deadlines.Turn.Duration)); refused != nil {
-			return wire.SubmitReply{}, refused
-		}
-	}
-
-	// Check tool capability requirement: tool-granted roles must have tool_calls: yes
-	if len(eff.Preset.Tools) > 0 {
-		if mp := e.built.Participants[author]; mp.ToolCalls != transport.TriYes {
-			invalid := refusal(wire.ErrorCodePresetInvalid)
-			invalid.Detail = strPtr("no_tool_calls:" + author)
-			return wire.SubmitReply{}, invalid
-		}
-	}
-	if len(eff.Preset.ReviewerTools) > 0 {
-		for _, id := range append(slices.Clone(thinkers[:len(thinkers)-1]), required...) {
-			if mp := e.built.Participants[id]; mp.ToolCalls != transport.TriYes {
-				invalid := refusal(wire.ErrorCodePresetInvalid)
-				invalid.Detail = strPtr("no_tool_calls:" + id)
-				return wire.SubmitReply{}, invalid
-			}
-		}
-	}
-
-	maxRounds, ceiling := revisionLimits(eff)
-	if req.MaxRounds != nil {
-		if *req.MaxRounds < 0 || *req.MaxRounds > ceiling {
-			bad := refusal(wire.ErrorCodeMaxRounds)
-			bad.Ceiling = &ceiling
-			return wire.SubmitReply{}, bad
-		}
-		maxRounds = *req.MaxRounds
+	maxRounds, ceiling, werr := e.presetChecks(eff, req.MaxRounds, e.clock.Now().UTC(), e.participantUnavailable)
+	if werr != nil {
+		return wire.SubmitReply{}, werr
 	}
 
 	// The pin file is read once, here, and is fixed for the turn.
@@ -496,44 +450,9 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 				return refused
 			}
 		}
-		convID, err = tx.AdoptConversation(conversationID, req.Workspace)
-		switch {
-		case errors.Is(err, journal.ErrNoSuchContent):
-			unknown := refusal(wire.ErrorCodeNotFound)
-			unknown.Detail = strPtr("conversation_unknown")
-			return unknown
-		case errors.Is(err, journal.ErrWorkspaceMismatch):
-			return refusal(wire.ErrorCodeWorkspaceMismatch)
-		case err != nil:
-			return err
-		}
-		if conversationID != nil {
-			// v22 section 2, "A submit shows it again": read here, beside
-			// the adoption, so the later commit of a hiding and this
-			// admission decides. A refusal below rolls the row back.
-			hidden, err := tx.ConversationHidden(convID)
-			if err != nil {
-				return err
-			}
-			if hidden.Hidden {
-				if _, err := tx.ChangeConversationHidden(convID, false, nil); err != nil {
-					return err
-				}
-			}
-		}
-		if conversationID == nil {
-			if err := emit("", wire.EventKindConversationCreated, wire.EvConversationCreated{ConversationID: convID}); err != nil {
-				return err
-			}
-		}
-		// The tools' workspace is the conversation's (v5 delta section 6),
-		// which an earlier submit may have set.
-		conv, err := tx.GetConversation(convID)
+		convID, workspace, err = adoptSubmitConversation(tx, emit, conversationID, req.Workspace)
 		if err != nil {
 			return err
-		}
-		if conv.Workspace != nil {
-			workspace = *conv.Workspace
 		}
 		// The history is rendered once, here, and admission, the stored
 		// document and the context hash are all taken from these bytes.
@@ -765,4 +684,133 @@ func minReviewersOf(explicit *int, required int) int {
 		return *explicit
 	}
 	return required
+}
+
+// presetChecks is every check of a submit that depends on the preset and
+// reads nothing of the turn's input, in the order a submit makes them: the
+// eligibility of its required reviewers, a usable probe record for every
+// participant it uses, the availability of its author or thinkers, tool-call
+// support for each role that is granted tools, and the requested round limit.
+// It returns the round limit in force and the ceiling. unavailable is the
+// availability test, which a caller inside a transaction supplies from the
+// transaction's own reads.
+func (e *Engine) presetChecks(eff config.Effective, requested *int, created time.Time, unavailable func(code, id string, deadline time.Time) *wire.Error) (maxRounds, ceiling int, werr *wire.Error) {
+	parts := presetPartsOf(eff.Preset)
+	author, required, thinkers := parts.author, parts.required, parts.thinkers
+
+	for _, id := range required {
+		p := e.built.Participants[id]
+		if p.EligibleRequiredReviewer == transport.TriNo {
+			invalid := refusal(wire.ErrorCodePresetInvalid)
+			invalid.Detail = strPtr("ineligible_required_reviewer:" + id)
+			return 0, 0, invalid
+		}
+		if p.EligibleRequiredReviewer == transport.TriUnknown {
+			rosterParticipant := findParticipant(e.roster.Participants, id)
+			if rosterParticipant == nil || rosterParticipant.AcceptUnknownTruncation == nil || !*rosterParticipant.AcceptUnknownTruncation {
+				invalid := refusal(wire.ErrorCodePresetInvalid)
+				invalid.Detail = strPtr("unknown_required_reviewer_not_accepted:" + id)
+				return 0, 0, invalid
+			}
+		}
+	}
+
+	for _, id := range append(slices.Clone(thinkers), required...) {
+		if mp := e.built.Participants[id]; !mp.Usable {
+			unprobed := refusal(wire.ErrorCodeUnprobed)
+			unprobed.Participant = strPtr(id)
+			if mp.Detail != "" {
+				unprobed.Detail = strPtr(mp.Detail)
+			}
+			return 0, 0, unprobed
+		}
+	}
+
+	// The thinkers of a deliberate preset are refused as the author is,
+	// with participant_unavailable.
+	unavailableCode := wire.ErrorCodeAuthorUnavailable
+	if eff.Preset.Mode == config.ModeDeliberate {
+		unavailableCode = wire.ErrorCodeParticipantUnavail
+	}
+	for _, id := range thinkers {
+		if refused := unavailable(unavailableCode, id, created.Add(eff.Deadlines.Turn.Duration)); refused != nil {
+			return 0, 0, refused
+		}
+	}
+
+	// Check tool capability requirement: tool-granted roles must have tool_calls: yes
+	if len(eff.Preset.Tools) > 0 {
+		if mp := e.built.Participants[author]; mp.ToolCalls != transport.TriYes {
+			invalid := refusal(wire.ErrorCodePresetInvalid)
+			invalid.Detail = strPtr("no_tool_calls:" + author)
+			return 0, 0, invalid
+		}
+	}
+	if len(eff.Preset.ReviewerTools) > 0 {
+		for _, id := range append(slices.Clone(thinkers[:len(thinkers)-1]), required...) {
+			if mp := e.built.Participants[id]; mp.ToolCalls != transport.TriYes {
+				invalid := refusal(wire.ErrorCodePresetInvalid)
+				invalid.Detail = strPtr("no_tool_calls:" + id)
+				return 0, 0, invalid
+			}
+		}
+	}
+
+	maxRounds, ceiling = revisionLimits(eff)
+	if requested != nil {
+		if *requested < 0 || *requested > ceiling {
+			bad := refusal(wire.ErrorCodeMaxRounds)
+			limit := ceiling
+			bad.Ceiling = &limit
+			return 0, 0, bad
+		}
+		maxRounds = *requested
+	}
+	return maxRounds, ceiling, nil
+}
+
+// adoptSubmitConversation adopts or creates the conversation a submit names,
+// shows it again when it was hidden, and returns its id and the workspace
+// its tools use, which an earlier submit may have set.
+func adoptSubmitConversation(tx *journal.Tx, emit hub.Emit, conversationID *string, workspaceRequested string) (convID, workspace string, err error) {
+	convID, err = tx.AdoptConversation(conversationID, workspaceRequested)
+	switch {
+	case errors.Is(err, journal.ErrNoSuchContent):
+		unknown := refusal(wire.ErrorCodeNotFound)
+		unknown.Detail = strPtr("conversation_unknown")
+		return "", "", unknown
+	case errors.Is(err, journal.ErrWorkspaceMismatch):
+		return "", "", refusal(wire.ErrorCodeWorkspaceMismatch)
+	case err != nil:
+		return "", "", err
+	}
+	if conversationID != nil {
+		// v22 section 2, "A submit shows it again": read here, beside
+		// the adoption, so the later commit of a hiding and this
+		// admission decides. A refusal below rolls the row back.
+		hidden, err := tx.ConversationHidden(convID)
+		if err != nil {
+			return "", "", err
+		}
+		if hidden.Hidden {
+			if _, err := tx.ChangeConversationHidden(convID, false, nil); err != nil {
+				return "", "", err
+			}
+		}
+	}
+	if conversationID == nil {
+		if err := emit("", wire.EventKindConversationCreated, wire.EvConversationCreated{ConversationID: convID}); err != nil {
+			return "", "", err
+		}
+	}
+	// The tools' workspace is the conversation's (v5 delta section 6),
+	// which an earlier submit may have set.
+	conv, err := tx.GetConversation(convID)
+	if err != nil {
+		return "", "", err
+	}
+	if conv.Workspace != nil {
+		workspace = *conv.Workspace
+	}
+	return convID, workspace, nil
 }

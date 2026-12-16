@@ -117,6 +117,27 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 	reply.ConversationID = turn.ConversationID
 	reply.SubmissionID = turn.SubmissionID
 
+	// A selected turn carries its selection record once it has one (v11
+	// delta, section 6).
+	if err := store.Tx(func(tx *journal.Tx) error {
+		rec, ok, err := tx.TurnSelection(turnID)
+		if err != nil || !ok {
+			return err
+		}
+		reply.Selection = &wire.ModeSelection{
+			Preset: rec.Preset, By: rec.By, Cause: rec.Cause, Offered: rec.Offered,
+			Fallback: rec.Fallback, Context: rec.Context, ContextSent: rec.ContextSent,
+			AttemptID: rec.AttemptID, ReasonSHA256: rec.ReasonSHA256,
+		}
+		reply.Selection.Excluded = make([]wire.ExcludedCandidate, 0, len(rec.Excluded))
+		for _, x := range rec.Excluded {
+			reply.Selection.Excluded = append(reply.Selection.Excluded, wire.ExcludedCandidate{Preset: x.Preset, Refusal: x.Refusal})
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
 	// answer_ref is the ref of the bytes a later turn's history carries as the
 	// turn's answer: the candidate when there is one, else the author's final
 	// text. A turn in any other state has no answer (v24 delta, section 2).
