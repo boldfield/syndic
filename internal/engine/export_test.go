@@ -438,3 +438,35 @@ func (e *Engine) SetBeforeRunTurnHook(f func()) {
 func SubmissionHash(req wire.SubmitRequest) (string, error) {
 	return submissionHash(req)
 }
+
+// SetBeforeSelectionHook installs a hook that runs while a selected turn that
+// would ask the selector is still selecting, before the engine chooses the
+// fallback. Call it before the first request.
+func (e *Engine) SetBeforeSelectionHook(f func()) {
+	e.beforeSelectionHook = f
+}
+
+// SelectorCharge is the selector's charge for a submit of input in the
+// conversation, and the cause it is zero for, as a selected submit counts it.
+func (e *Engine) SelectorCharge(conversationID, input string) (charge int, cause string, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cfg, _ := e.roster.SelectorConfig()
+	fallback, err := e.roster.Resolve(cfg.Fallback, "")
+	if err != nil {
+		return 0, "", err
+	}
+	err = e.tx(func(tx *journal.Tx, _ hub.Emit) error {
+		doc, _, err := renderHistory(tx, conversationID, nil)
+		if err != nil {
+			return err
+		}
+		tainted, err := tx.ConversationFileTainted(conversationID)
+		if err != nil {
+			return err
+		}
+		charge, cause, err = e.selectorCharge(tx, cfg, conversationID, input, doc, tainted, fallback.Deadlines.Turn.Duration)
+		return err
+	})
+	return charge, cause, err
+}

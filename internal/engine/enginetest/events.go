@@ -46,6 +46,7 @@ var payloads = map[string]func() any{
 	wire.EventKindBudgetEstimateExceeded: func() any { return new(wire.EvBudgetEstimateExceeded) },
 	wire.EventKindBudgetExhausted:        func() any { return new(wire.EvBudgetExhausted) },
 	wire.EventKindOverride:               func() any { return new(wire.EvOverride) },
+	wire.EventKindModeSelected:           func() any { return new(wire.EvModeSelected) },
 }
 
 func decode(ev journal.Event) Event {

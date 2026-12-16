@@ -258,6 +258,10 @@ type Engine struct {
 	// beforeRunTurnHook lets tests act after a submit has opened its turn and
 	// before the turn's first dispatch is scheduled. It runs without e.mu.
 	beforeRunTurnHook func()
+	// beforeSelectionHook lets tests act while a selected turn is still
+	// selecting, before the engine chooses for the selector that is not yet
+	// asked. It runs without e.mu.
+	beforeSelectionHook func()
 	// beforeStartHook lets tests act after the queue has decided a dispatch
 	// may be sent and taken its slot, and before the Tx that begins it.
 	beforeStartHook func(participant string)
