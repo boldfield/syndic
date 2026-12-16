@@ -919,8 +919,10 @@ fallback = "readrev"
 	if !tainted(t, h, reply.TurnID) {
 		t.Fatal("the turn is not tainted when its author is dispatched")
 	}
+	// The author's attempt may end the turn on its own; either way the
+	// conversation's taint is what a later turn reads.
 	if err := h.Engine.Cancel(reply.TurnID); err != nil {
-		t.Fatal(err)
+		_ = wantRefusalDetail(t, err, wire.ErrorCodeNotOpen, "")
 	}
 	// What a later turn's egress check reads: the conversation is tainted.
 	var convTainted bool
