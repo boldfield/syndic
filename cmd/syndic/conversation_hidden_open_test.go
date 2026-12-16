@@ -196,6 +196,10 @@ func TestSelectLatestWalksTheDefaultListing(t *testing.T) {
 	sock, log := serveRecorded(t, h, true)
 	older := namedConv(t, h, "/w/here", "")
 	newer := namedConv(t, h, "/w/here", "")
+	// Each has a turn: the choice at start never chooses one with none (v24
+	// delta, section 3, amendment 1).
+	submitAt(t, h, older, "2026-12-01T00:00:00Z")
+	submitAt(t, h, newer, "2026-12-02T00:00:00Z")
 	hideConv(t, h, newer)
 	m := log.Mark()
 	cl, err := client.Dial(context.Background(), sock, "syndic-tui", "0")

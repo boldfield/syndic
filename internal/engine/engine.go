@@ -639,6 +639,7 @@ func (e *Engine) Start() error {
 		versions[p.ID] = version
 	}
 	e.addRefereeAdapters(roster, adapters, versions)
+	e.addSelectorAdapter(roster, adapters, versions)
 
 	// The servers are listed with e.mu released: a listing reaches a server.
 	e.mu.Unlock()

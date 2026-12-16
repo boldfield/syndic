@@ -11,12 +11,11 @@ section 5 has no row, if a row does not quote its line verbatim, or if a named t
 not exist. Whether a test proves its line was decided by reading it. Every test uses the
 fake adapter; none contacts a real endpoint or needs a credential.
 
-Two lines name a case the code at this commit does not have. No mode selection exists, so
-no turn ends "not selected": the third line's tests cover the other four states and the
-input stored at creation, which is what a not-selected turn's input rests on (v11 section
-4, "Creation", item 3). No selector exists either, so the last-but-one line is held by
-`internal/engine.TestRefereeEarlierInputsLeaveNoSelectorRequestToChange`, which fails when
-a selector appears and so obliges the change that adds it to prove the line.
+One line names a case the code at this commit does not have. No mode selection turn
+exists, so no turn ends "not selected": the third line's tests cover the other four states
+and the input stored at creation, which is what a not-selected turn's input rests on (v11
+section 4, "Creation", item 3). The selector's request exists, and the last-but-one line is
+proved by `internal/engine.TestRefereeEarlierInputsLeaveSelectorRequestUnchanged`.
 
 | Line | Tests |
 | --- | --- |
@@ -41,5 +40,5 @@ a selector appears and so obliges the change that adds it to prove the line.
 | The same with the turn budget exhausted by the item: `budget:turn`. | `internal/engine.TestRefereeEarlierInputsExhaustTurnBudget` |
 | After the journal is closed and reopened, the complete messages and the tool definitions rebuilt from the record of each referee attempt equal what the fake adapter received, field for field. The cases include a command decision's later request whose assistant message has empty content and more than one read call: the provider call ids, the exact argument strings, the order of the calls, each tool message's call id and the fenced results are all compared. | `internal/engine.TestWebRefereeRequestIsStoredAndRebuilds`, `internal/engine.TestMCPRefereeRequestIsStoredAndRebuilds`, `internal/engine.TestCommandRefereeRequestsAreStoredAndRebuild`, `internal/journal.TestRefereeRequestRoundTripAcrossReopen` |
 | Each of the three templates holds the paragraph of section 2 directly before the paragraph beginning "Your response must be exactly one line", and each template hash differs from its value before this addendum and is the same on every run. A change to a header, to the count line or to the order of fields changes the hash. The first-request golden files are regenerated. | `internal/referee.TestTemplatesHoldInstructionBeforeResponseParagraph`, `internal/referee.TestTemplateHashCoversEarlierInputsFraming`, `internal/referee.TestTemplateHashCoversFieldOrder`, `internal/referee.TestEarlierInputsSentinelsCoverFiveCases`, `internal/referee.TestGoldenFilesCarryInstruction`, `internal/referee.TestGoldenPayload`, `internal/acceptance.TestReferee_PayloadMatchesGoldenAndAuthorizedFieldsOnly`, `internal/referee.TestCommandFirstRequestGolden`, `internal/referee.TestMCPFirstRequestGolden` |
-| The selector's request and its template hash are unchanged. | `internal/engine.TestRefereeEarlierInputsLeaveNoSelectorRequestToChange` |
+| The selector's request and its template hash are unchanged. | `internal/engine.TestRefereeEarlierInputsLeaveSelectorRequestUnchanged` |
 | The manifest records the setting. | `internal/manifest.TestBuild_RefereeEarlierInputsMaxBytes` |
