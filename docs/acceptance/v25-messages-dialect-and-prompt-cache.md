@@ -13,7 +13,7 @@ test does not exist. Every test runs against an `httptest` server the test contr
 adapter, a journal in a temporary directory, or a pure function; none contacts a real endpoint or
 needs a credential. No test asserts that a cache was hit (section 6): the tests fix request bytes.
 
-MC-12 changed no behaviour and added no test other than the ledger's.
+MC-12 changed no behaviour. It added one test besides the ledger's, `internal/acceptance.TestCacheUsage_NoUsageLeavesColumnsNullAndReservationCharged`, for the two Usage clauses that had no test asserting them.
 
 Section 10's points O1 to O6 are open. No row settles one: the dialect sends no reasoning effort
 (O1), `prompt_cache` is `5m` when absent (O2), `anthropic-version` is pinned (O3), no `thinking`
@@ -23,7 +23,7 @@ and not as a decision.
 
 Cases not covered, and cases that fail:
 
-- Not covered: none found when the rows were written; a row names the test whose subject is the clause, and the clause-level assertions were not re-audited by MC-12.
+- Not covered: none. Each row was checked against what its named tests assert, not against their subject alone.
 - Failing: none.
 
 | Clause | Tests |
@@ -88,17 +88,17 @@ Cases not covered, and cases that fail:
 | with `usage` absent nothing is reported; | `internal/transport/openai.TestMessagesResponseUsageAbsent` |
 | a `usage` whose counts are `9007199254740993` is reported with exactly those counts; | `internal/transport/openai.TestMessagesResponseUsage` |
 | one whose `output_tokens` is `9223372036854775808`, and one whose four members each fit and whose sum does not, is unavailable; | `internal/transport/openai.TestMessagesResponseUsage` |
-| a `usage` of `{}`, one without `input_tokens`, and one whose `input_tokens` is negative, a string, `1.5` or `1e3`, or whose cache member is negative or a string, is unavailable: no figure is reported, the status is what it would have been, and the reservation is not reconciled; | `internal/transport/openai.TestMessagesResponseUsage` |
+| a `usage` of `{}`, one without `input_tokens`, and one whose `input_tokens` is negative, a string, `1.5` or `1e3`, or whose cache member is negative or a string, is unavailable: no figure is reported, the status is what it would have been, and the reservation is not reconciled; | `internal/transport/openai.TestMessagesResponseUsage`; `internal/acceptance.TestCacheUsage_NoUsageLeavesColumnsNullAndReservationCharged` |
 | the budget is charged the sum; | `internal/acceptance.TestCacheUsage_JournalReplyAndBudget` |
 | the journal's two columns hold the figures for this dialect; | `internal/acceptance.TestCacheUsage_JournalReplyAndBudget`; `internal/journal.TestCacheFiguresOnePresentOneAbsentRoundTrip` |
 | for each existing adapter, a response whose details member holds `cached_tokens: 1200` reports a cache-read figure of 1200 and no cache-write figure, the prompt count is the server's `prompt_tokens` or `input_tokens` unchanged, and the journal holds 1200 and null; | `internal/transport/openai.TestChatCompletionsCachedTokens`; `internal/transport/openai.TestResponsesCachedTokens`; `internal/acceptance.TestCacheUsage_ReadOnlyFigure` |
-| with the details object absent, null, a string or an array, or holding a null, a string, a negative or a fractional `cached_tokens` or one of `9223372036854775808`, no figure is reported, the attempt's status is what it would have been, and both columns are null; | `internal/transport/openai.TestChatCompletionsCachedTokens`; `internal/transport/openai.TestResponsesCachedTokens` |
+| with the details object absent, null, a string or an array, or holding a null, a string, a negative or a fractional `cached_tokens` or one of `9223372036854775808`, no figure is reported, the attempt's status is what it would have been, and both columns are null; | `internal/transport/openai.TestChatCompletionsCachedTokens`; `internal/transport/openai.TestResponsesCachedTokens`; `internal/acceptance.TestCacheUsage_NoUsageLeavesColumnsNullAndReservationCharged`; `internal/acceptance.TestCacheUsage_JournalReplyAndBudget` |
 | the `turn` reply carries the two members exactly when the journal holds them; | `internal/acceptance.TestCacheUsage_JournalReplyAndBudget`; `internal/acceptance.TestCacheUsage_ReadOnlyFigure` |
 | `hello.features` holds `cache_usage`. | `internal/acceptance.TestCacheUsage_JournalReplyAndBudget` |
 | Contract suite of v3 delta section 1, run for this adapter, including an error body in this dialect's shape for each failure class, a `retry-after` header on a 429 and on a 529, and an echoed credential scrubbed with a count of one. | `internal/transport/openai.TestContractMessages`; `internal/transport/openai.TestMessagesErrorBodiesClassifyOnErrorType`; `internal/transport/openai.TestMessagesServerWaitOn429And529` |
 | Probe: the model listing has no body; | `internal/transport/openai.TestMessagesCheckModelsHeaders`; `internal/transport/openai.TestMessagesCheckModelsIncompleteListing` |
 | every `POST` of the probe has a `system` array and carries the static marker under `5m` and `1h` and none under `off`, the first `POST` included; | `internal/transport/openai.TestMessagesProbeMarkersByPromptCache`; `internal/transport/openai.TestMessagesProbeSystemTexts` |
-| a first `POST` refused for the marker fails the probe at that step and records nothing as `no`; | `internal/transport/openai.TestMessagesProbeMarkersByPromptCache` |
+| a first `POST` refused for the marker fails the probe at that step and records nothing as `no`; | `internal/transport/openai.TestMessagesProbeOutputBoundRefusedFailsProbe` |
 | an output-bound request answered 400 under `5m` fails the probe at that step, whatever the message; | `internal/transport/openai.TestMessagesProbeOutputBoundRefusedFailsProbe` |
 | the retry of a refused forced choice carries the same markers; | `internal/transport/openai.TestMessagesProbeForcedChoiceRetryDiffersInToolChoiceAlone` |
 | both tool-call requests carry the tail marker; | `internal/transport/openai.TestMessagesProbeMarkersByPromptCache` |
