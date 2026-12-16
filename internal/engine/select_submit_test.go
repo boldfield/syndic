@@ -582,7 +582,7 @@ func TestSelectedSubmitIgnoresACapacityHold(t *testing.T) {
 	if n := len(selectorRequests(h)); n != 0 {
 		t.Fatalf("the selector was asked %d times behind a hold", n)
 	}
-	h.Clock.Advance(9 * time.Second)
+	advanceWhenArmed(t, h, 8*time.Second)
 	deadline := time.Now().Add(enginetest.WaitTimeout)
 	for !hasSelection(t, h, reply.TurnID) {
 		if time.Now().After(deadline) {

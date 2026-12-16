@@ -10,6 +10,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 const selectorOverReviewAndSolo = `
@@ -159,5 +160,55 @@ func TestSelectorRequestHoldsNothingOfEarlierEffectsAttachmentsAndTools(t *testi
 				}
 			}
 		})
+	}
+}
+
+// With "history" under the user's context_from_turn trim, the selector's
+// request carries the trimmed document the turn's author receives, byte for
+// byte, and nothing of the turns before the trim.
+func TestSelectorHistoryUnderTheUsersTrim(t *testing.T) {
+	scripts := map[string][]fake.Step{
+		"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText), enginetest.Reply(authorText), selectorAnswer("solo", "ok"), enginetest.Reply(authorText)},
+		"reviewer": {approveStep(), approveStep(), approveStep(), approveStep()},
+	}
+	h := enginetest.New(t, selectorRoster("context = \"history\"\n", ""), scripts)
+	solo := "solo"
+	var conv *string
+	var ids []string
+	for i, in := range []string{"BEFORE-TRIM-MARKER", "AT-TRIM-MARKER", "AFTER-TRIM-MARKER"} {
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "p" + itoa(i), Input: in, Preset: &solo, ConversationID: conv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitEnded(t, h, reply.TurnID)
+		conv = &reply.ConversationID
+		ids = append(ids, reply.TurnID)
+	}
+	req := selectReq("s", "next")
+	req.ConversationID = conv
+	req.ContextFromTurn = &ids[1]
+	reply, err := h.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitEnded(t, h, reply.TurnID)
+	doc, err := h.Store.HistoryDocument(reply.ContextHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(doc), "BEFORE-TRIM-MARKER") || !strings.Contains(string(doc), "AT-TRIM-MARKER") || !strings.Contains(string(doc), "AFTER-TRIM-MARKER") {
+		t.Fatalf("trimmed document = %s", doc)
+	}
+	sent := selectorRequests(h)
+	if len(sent) != 1 || !strings.Contains(sent[0].Messages[1].Content, "\n"+string(doc)) {
+		t.Fatalf("the selector's request lacks the trimmed bytes %q: %+v", doc, sent)
+	}
+	if strings.Contains(requestBytes(sent[0]), "BEFORE-TRIM-MARKER") {
+		t.Fatal("the selector's request carries a turn before the trim")
+	}
+	// The author is given the same trimmed document, rendered as messages.
+	author := requestBytes(lastParticipantRequest(t, h, "author"))
+	if strings.Contains(author, "BEFORE-TRIM-MARKER") || !strings.Contains(author, "AT-TRIM-MARKER") || !strings.Contains(author, "AFTER-TRIM-MARKER") {
+		t.Fatalf("the author's request does not carry the trimmed history: %s", author)
 	}
 }
