@@ -67,15 +67,20 @@ func listing(t *testing.T, dir string) map[string]string {
 	return out
 }
 
+// TestCheckValidRosterChangesNothing: on a roster that grants exec, so the
+// backend is built and its support probe runs, the check accepts, changes no
+// file, and leaves no probe temporary file under the directory it was given.
 func TestCheckValidRosterChangesNothing(t *testing.T) {
-	e := newCheckEnv(t, enginetest.RosterTOML)
+	roster := execRosterOver("http://localhost:11434/v1", "")
+	probe := observeProbe(t)
+	e := newCheckEnv(t, roster)
 	tmp := t.TempDir()
 	before := listing(t, e.dir)
 	code, stdout, stderr := e.run(t, "-check-tmpdir", tmp)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
-	want := "syndic-check/1\nok " + sha256Hex(enginetest.RosterTOML) + "\n"
+	want := "syndic-check/1\nok " + sha256Hex(roster) + "\n"
 	if stdout != want {
 		t.Fatalf("stdout %q, want %q", stdout, want)
 	}
@@ -88,13 +93,31 @@ func TestCheckValidRosterChangesNothing(t *testing.T) {
 			t.Errorf("%s changed", p)
 		}
 	}
-	if left, _ := os.ReadDir(tmp); len(left) != 0 {
-		t.Fatalf("probe temporary files remain: %v", left)
+	probe.madeUnder(t, tmp)
+}
+
+// TestCheckRunByHandLeavesNoProbeFile: a check run by hand, with no
+// -check-tmpdir, makes the probe's temporary files under $TMPDIR, removes
+// them, and leaves $TMPDIR as it found it.
+func TestCheckRunByHandLeavesNoProbeFile(t *testing.T) {
+	roster := execRosterOver("http://localhost:11434/v1", "")
+	probe := observeProbe(t)
+	e := newCheckEnv(t, roster)
+	hand := t.TempDir()
+	t.Setenv("TMPDIR", hand)
+	code, stdout, stderr := e.run(t)
+	if code != 0 || stdout != "syndic-check/1\nok "+sha256Hex(roster)+"\n" {
+		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	probe.madeUnder(t, hand)
+	if got := os.Getenv("TMPDIR"); got != hand {
+		t.Fatalf("TMPDIR is %q after the check, want %q", got, hand)
 	}
 }
 
 func TestCheckSucceedsWhileAnEngineHoldsTheLock(t *testing.T) {
-	e := newCheckEnv(t, enginetest.RosterTOML)
+	probe := observeProbe(t)
+	e := newCheckEnv(t, execRosterOver("http://localhost:11434/v1", ""))
 	tmp := t.TempDir()
 	if err := os.MkdirAll(filepath.Dir(e.journal), 0o700); err != nil {
 		t.Fatal(err)
@@ -146,9 +169,7 @@ func TestCheckSucceedsWhileAnEngineHoldsTheLock(t *testing.T) {
 	if _, ok := before[paths.Lock]; !ok {
 		t.Fatal("lock file missing from the comparison")
 	}
-	if left, _ := os.ReadDir(tmp); len(left) != 0 {
-		t.Fatalf("probe temporary files remain: %v", left)
-	}
+	probe.madeUnder(t, tmp)
 }
 
 func TestCheckFailuresThatAreNotRefusalsExitTwo(t *testing.T) {

@@ -51,6 +51,56 @@ func useBackend(t *testing.T, enforced sandbox.CapSet, reason string, got chan<-
 	t.Cleanup(func() { backendConstructor = old })
 }
 
+// probeRecord is what observeProbe saw of the backend builds of a check.
+type probeRecord struct {
+	mu    sync.Mutex
+	dirs  []string
+	built int
+}
+
+// observeProbe makes the check and a start build the platform's backend,
+// counting the builds. Before each, it makes and removes a temporary
+// directory where os.MkdirTemp puts it, as the platform's support probe
+// does, and records where it was made; so a test sees that the probe ran and
+// where its files went, on a host where the platform's probe cannot.
+func observeProbe(t *testing.T) *probeRecord {
+	t.Helper()
+	rec := &probeRecord{}
+	old := backendConstructor
+	backendConstructor = func(ctx context.Context, sup sandbox.Supervisor, sys sandbox.SystemLocations) sandbox.Backend {
+		dir, err := os.MkdirTemp("", "syndic-testprobe-")
+		rec.mu.Lock()
+		rec.built++
+		if err == nil {
+			rec.dirs = append(rec.dirs, dir)
+		}
+		rec.mu.Unlock()
+		if err == nil {
+			_ = os.RemoveAll(dir)
+		}
+		return old(ctx, sup, sys)
+	}
+	t.Cleanup(func() { backendConstructor = old })
+	return rec
+}
+
+// madeUnder asserts that the backend was built once and that its probe's
+// temporary files were made directly under dir, and that dir is now empty.
+func (r *probeRecord) madeUnder(t *testing.T, dir string) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.built != 1 || len(r.dirs) != 1 {
+		t.Fatalf("backend built %d times, probe directories %v; want one", r.built, r.dirs)
+	}
+	if got := filepath.Dir(r.dirs[0]); got != dir {
+		t.Fatalf("probe temporary files made under %s, want %s", got, dir)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("probe temporary files remain under %s: %v %v", dir, left, err)
+	}
+}
+
 const execPreset = "\n[presets.exec]\nmode = \"solo\"\nauthor = \"author\"\nrequired_reviewers = []\ntools = [\"read\", \"exec\"]\n"
 
 // withReferee gives the endpoint a referee model, and the roster a web preset.
@@ -80,6 +130,21 @@ func startAndStop(t *testing.T, d *daemon) int {
 	d.start()
 	d.sig <- os.Interrupt
 	return d.wait(10 * time.Second)
+}
+
+// sameLinesInOrder asserts that a start's standard error holds every line of
+// the check's refusal report, in the check's order.
+func sameLinesInOrder(t *testing.T, startStderr string, lines []string) {
+	t.Helper()
+	rest := startStderr
+	for _, l := range lines {
+		i := strings.Index(rest, l)
+		if i < 0 {
+			t.Errorf("start stderr %q lacks check line %q, or has it out of order", startStderr, l)
+			return
+		}
+		rest = rest[i+len(l):]
+	}
 }
 
 func checkLines(t *testing.T, stdout string) []string {
@@ -188,11 +253,7 @@ func TestCheckAndAStartRefuseEachListedRosterWithTheSameLines(t *testing.T) {
 			if startCode := run(e.args()[1:], &out, &errOut, sig); startCode == 0 {
 				t.Fatal("start accepted the roster")
 			}
-			for _, l := range lines {
-				if !strings.Contains(errOut.String(), l) {
-					t.Errorf("start stderr %q lacks check line %q", errOut.String(), l)
-				}
-			}
+			sameLinesInOrder(t, errOut.String(), lines)
 		})
 	}
 }
@@ -233,11 +294,7 @@ func TestCheckProbeFail(t *testing.T) {
 		if len(lines) == 0 {
 			t.Fatal("no refusal lines")
 		}
-		for _, l := range lines {
-			if !strings.Contains(errOut.String(), l) {
-				t.Errorf("start stderr %q lacks check line %q", errOut.String(), l)
-			}
-		}
+		sameLinesInOrder(t, errOut.String(), lines)
 	})
 }
 
