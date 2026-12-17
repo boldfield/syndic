@@ -274,8 +274,17 @@ func (tx *Tx) insertProvenance(kind string, server, destination, directory *stri
 // out of force when a cleared record for its destination (or, for a
 // directory, its server) follows it.
 func (tx *Tx) MCPMarksInForce() (MCPMarks, error) {
+	return mcpMarksInForce(tx.tx)
+}
+
+// marksQuerier is the part of *sql.Tx the marks queries need.
+type marksQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+func mcpMarksInForce(q marksQuerier) (MCPMarks, error) {
 	var marks MCPMarks
-	rows, err := tx.tx.Query(`
+	rows, err := q.Query(`
 		SELECT DISTINCT m.destination FROM mcp_provenance m
 		WHERE m.kind = 'file_holding'
 			AND NOT EXISTS (SELECT 1 FROM mcp_provenance c WHERE c.kind = 'cleared' AND c.destination = m.destination AND c.seq > m.seq)
@@ -298,7 +307,7 @@ func (tx *Tx) MCPMarksInForce() (MCPMarks, error) {
 	if err := rows.Err(); err != nil {
 		return MCPMarks{}, err
 	}
-	rows, err = tx.tx.Query(`
+	rows, err = q.Query(`
 		SELECT DISTINCT m.server, m.directory FROM mcp_provenance m
 		WHERE m.kind = 'state_file_holding'
 			AND NOT EXISTS (SELECT 1 FROM mcp_provenance c WHERE c.kind = 'cleared' AND c.server = m.server AND c.seq > m.seq)

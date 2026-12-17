@@ -23,3 +23,9 @@ func SetCreateConversationHook(h func(stage string) error) (restore func()) {
 	createConversationHook = h
 	return func() { createConversationHook = prev }
 }
+
+// ReadMCPMarksReadOnlyBetween is ReadMCPMarksReadOnly with between run after
+// the first marks query and before the second.
+func ReadMCPMarksReadOnlyBetween(path string, between func()) (MCPMarks, error) {
+	return readMCPMarksReadOnly(path, between)
+}
