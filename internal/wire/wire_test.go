@@ -733,13 +733,14 @@ func TestHelloReplyJSON(t *testing.T) {
 	}
 
 	expectedKeys := map[string]bool{
-		"engine_version": true,
-		"protocol":       true,
-		"run_id":         true,
-		"run_first_seq":  true,
-		"roster_hash":    true,
-		"manifest_hash":  true,
-		"state":          true,
+		"engine_version":     true,
+		"protocol":           true,
+		"run_id":             true,
+		"run_first_seq":      true,
+		"roster_hash":        true,
+		"manifest_hash":      true,
+		"roster_file_sha256": true,
+		"state":              true,
 	}
 
 	// Check exact key set

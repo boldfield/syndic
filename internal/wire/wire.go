@@ -293,7 +293,7 @@ type HelloReply struct {
 	// ReloadID is present when the run was started by a reload; RosterFileSHA256
 	// is the manifest's hash of the roster file as read (v12 delta, section 6).
 	ReloadID         string `json:"reload_id,omitempty"`
-	RosterFileSHA256 string `json:"roster_file_sha256,omitempty"`
+	RosterFileSHA256 string `json:"roster_file_sha256"`
 }
 
 // FeatureConversationNames is the hello feature of the conversation_name

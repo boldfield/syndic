@@ -32,6 +32,12 @@ func TestReloadEncodings(t *testing.T) {
 			t.Errorf("%s: reload_id present when absent: %s", name, b)
 		}
 	}
+	zero, _ := json.Marshal(HelloReply{})
+	var zm map[string]json.RawMessage
+	_ = json.Unmarshal(zero, &zm)
+	if _, ok := zm["roster_file_sha256"]; !ok {
+		t.Errorf("hello: roster_file_sha256 absent from zero value: %s", zero)
+	}
 	b, _ := json.Marshal(HelloReply{ReloadID: "x", RosterFileSHA256: "h"})
 	var m map[string]string
 	_ = json.Unmarshal(b, &m)
