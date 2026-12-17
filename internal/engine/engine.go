@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -151,6 +152,11 @@ type Options struct {
 	// Submit already answer. The daemon opens its control socket here. An
 	// error aborts Start.
 	OnRunOpened func() error
+	// FailLoadHolds and FailRecoverApplies, when set, are called after hold
+	// loading and after apply recovery of a start; an error fails the start.
+	// They exist for tests of R9; the daemon never sets them.
+	FailLoadHolds      func() error
+	FailRecoverApplies func() error
 	// AuthorChangeLines, when set, gives an author result its sorted
 	// change-set lines in place of the engine's own (which, until tools,
 	// are none). It exists for tests of unchanged-revision detection; the
@@ -203,29 +209,33 @@ type Options struct {
 
 // Engine is the review engine.
 type Engine struct {
-	store           *journal.Store
-	hub             *hub.Hub
-	rosterPath      string
-	version         string
-	clock           Clock
-	rand            io.Reader
-	noDelivery      bool // the package-level deliveryOff when the engine was built
-	probeMissing    bool
-	probeTimeout    time.Duration
-	probeRawDir     string
-	onRunOpened     func() error
-	probeExportDir  string
-	noStartupProbes bool
-	newAdapter      func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)
-	changeLines     func(transport.CompleteResult) []string // nil means authorChangeLines
-	beforeEffect    func(turnID, attemptID, name string)    // nil means no wait inside an effect
-	afterWalk       func(i int, name string)                // nil means no hook inside a confined walk
-	beforeApply     func(turnID string)                     // nil means no wait before an apply
-	searchProviders map[string]tools.SearchProvider         // injected web_search providers by name; see Options.SearchProviders
-	searchNet       *tools.SearchNetwork                    // nil means the system resolver and dialer
-	secrets         config.SecretResolver
-	exec            ExecOptions
-	mcp             MCPOptions
+	store        *journal.Store
+	hub          *hub.Hub
+	rosterPath   string
+	version      string
+	clock        Clock
+	rand         io.Reader
+	noDelivery   bool // the package-level deliveryOff when the engine was built
+	probeMissing bool
+	probeTimeout time.Duration
+	probeRawDir  string
+	onRunOpened  func() error
+	// failLoadHolds and failRecoverApplies are test hooks: an error they
+	// return fails the start in hold loading or in apply recovery.
+	failLoadHolds      func() error
+	failRecoverApplies func() error
+	probeExportDir     string
+	noStartupProbes    bool
+	newAdapter         func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)
+	changeLines        func(transport.CompleteResult) []string // nil means authorChangeLines
+	beforeEffect       func(turnID, attemptID, name string)    // nil means no wait inside an effect
+	afterWalk          func(i int, name string)                // nil means no hook inside a confined walk
+	beforeApply        func(turnID string)                     // nil means no wait before an apply
+	searchProviders    map[string]tools.SearchProvider         // injected web_search providers by name; see Options.SearchProviders
+	searchNet          *tools.SearchNetwork                    // nil means the system resolver and dialer
+	secrets            config.SecretResolver
+	exec               ExecOptions
+	mcp                MCPOptions
 
 	// execGate is the run's one execution gate (v7 delta, section 3,
 	// "Containment unverified"), open until a command's containment is
@@ -360,46 +370,48 @@ func New(o Options) (*Engine, error) {
 		return nil, errors.New("engine: NewAdapter is required")
 	}
 	e := &Engine{
-		store:           o.Store,
-		hub:             o.Hub,
-		rosterPath:      o.RosterPath,
-		version:         o.EngineVersion,
-		clock:           o.Clock,
-		rand:            o.Rand,
-		noDelivery:      deliveryOff,
-		probeMissing:    o.ProbeMissing,
-		probeTimeout:    probeTimeoutOf(o.ProbeTimeout),
-		probeRawDir:     o.ProbeRawDir,
-		probeExportDir:  o.ProbeExportDir,
-		journalPath:     o.JournalPath,
-		secretsDir:      o.SecretsDir,
-		noStartupProbes: o.NoStartupProbes,
-		onRunOpened:     o.OnRunOpened,
-		newAdapter:      o.NewAdapter,
-		changeLines:     o.AuthorChangeLines,
-		beforeEffect:    o.BeforeToolEffect,
-		afterWalk:       o.AfterWalkComponent,
-		beforeApply:     o.BeforeApply,
-		searchProviders: make(map[string]tools.SearchProvider, len(o.SearchProviders)),
-		searchNet:       o.SearchNetwork,
-		secrets:         o.Secrets,
-		exec:            o.Exec,
-		mcp:             o.MCP,
-		running:         make(map[string]bool),
-		inflight:        make(map[string]int),
-		queued:          make(map[string]bool),
-		pools:           make(map[string]*pool),
-		holds:           make(map[string]*hold),
-		refereeAdapters: make(map[string]transport.Adapter),
-		orphanedHolds:   make(map[string]*hold),
-		calling:         make(map[string]bool),
-		cancelled:       make(map[string]bool),
-		cancelling:      make(map[string]int),
-		pstate:          make(map[string]string),
-		deliveries:      make(map[string]*openTurn),
-		probed:          make(map[string]bool),
-		stoppingCh:      make(chan struct{}),
-		healthWake:      make(chan struct{}, 1),
+		store:              o.Store,
+		hub:                o.Hub,
+		rosterPath:         o.RosterPath,
+		version:            o.EngineVersion,
+		clock:              o.Clock,
+		rand:               o.Rand,
+		noDelivery:         deliveryOff,
+		probeMissing:       o.ProbeMissing,
+		probeTimeout:       probeTimeoutOf(o.ProbeTimeout),
+		probeRawDir:        o.ProbeRawDir,
+		probeExportDir:     o.ProbeExportDir,
+		journalPath:        o.JournalPath,
+		secretsDir:         o.SecretsDir,
+		noStartupProbes:    o.NoStartupProbes,
+		onRunOpened:        o.OnRunOpened,
+		failLoadHolds:      o.FailLoadHolds,
+		failRecoverApplies: o.FailRecoverApplies,
+		newAdapter:         o.NewAdapter,
+		changeLines:        o.AuthorChangeLines,
+		beforeEffect:       o.BeforeToolEffect,
+		afterWalk:          o.AfterWalkComponent,
+		beforeApply:        o.BeforeApply,
+		searchProviders:    make(map[string]tools.SearchProvider, len(o.SearchProviders)),
+		searchNet:          o.SearchNetwork,
+		secrets:            o.Secrets,
+		exec:               o.Exec,
+		mcp:                o.MCP,
+		running:            make(map[string]bool),
+		inflight:           make(map[string]int),
+		queued:             make(map[string]bool),
+		pools:              make(map[string]*pool),
+		holds:              make(map[string]*hold),
+		refereeAdapters:    make(map[string]transport.Adapter),
+		orphanedHolds:      make(map[string]*hold),
+		calling:            make(map[string]bool),
+		cancelled:          make(map[string]bool),
+		cancelling:         make(map[string]int),
+		pstate:             make(map[string]string),
+		deliveries:         make(map[string]*openTurn),
+		probed:             make(map[string]bool),
+		stoppingCh:         make(chan struct{}),
+		healthWake:         make(chan struct{}, 1),
 	}
 	e.cancelersOut = sync.NewCond(&e.mu)
 	for _, p := range o.SearchProviders {
@@ -605,40 +617,15 @@ func (e *Engine) Start() error {
 	if err != nil {
 		return &RosterError{Err: err}
 	}
-	roster, file, err := config.LoadWithBytes(path)
+	file, err := os.ReadFile(path)
 	if err != nil {
-		return &RosterError{Err: err}
+		return &RosterError{Err: fmt.Errorf("failed to read roster file: %w", err)}
 	}
-	// The marks are read before any preset is checked.
-	if err := e.loadMCPMarks(roster); err != nil {
-		return err
-	}
-	if err := roster.Validate(); err != nil {
-		return &RosterError{Err: err}
-	}
-
-	execSt, err := e.prepareExec(roster)
+	accepted, err := AcceptRoster(e.AcceptInput(file))
 	if err != nil {
 		return err
 	}
-
-	adapters := make(map[string]transport.Adapter, len(roster.Participants))
-	versions := make(map[string]string, len(roster.Participants))
-	for _, p := range roster.Participants {
-		var ep config.EndpointProfile
-		for _, candidate := range roster.Endpoints {
-			if candidate.Name == p.Endpoint {
-				ep = candidate
-				break
-			}
-		}
-		adapter, version, err := e.newAdapter(p, ep)
-		if err != nil {
-			return fmt.Errorf("engine: adapter for participant %q: %w", p.ID, err)
-		}
-		adapters[p.ID] = adapter
-		versions[p.ID] = version
-	}
+	roster, execSt, adapters, versions := accepted.Roster, accepted.Exec, accepted.Adapters, accepted.Versions
 	e.addRefereeAdapters(roster, adapters, versions)
 	e.addSelectorAdapter(roster, adapters, versions)
 
@@ -833,7 +820,6 @@ func (e *Engine) Start() error {
 	e.adapters = adapters
 	e.built = built
 	e.execState = execSt
-	e.runState = "started"
 	e.manifestHash = manifestHash
 	e.startedAt = startedAt
 	e.logToolLoadWarnings()
@@ -843,6 +829,9 @@ func (e *Engine) Start() error {
 
 	// Load all unreleased holds into memory and arm their timers
 	err = e.loadHoldsIntoMemory()
+	if err == nil && e.failLoadHolds != nil {
+		err = e.failLoadHolds()
+	}
 	if err != nil {
 		return fmt.Errorf("engine: load holds: %w", err)
 	}
@@ -852,7 +841,11 @@ func (e *Engine) Start() error {
 	e.recoverExecDirs(context.Background())
 
 	// Classify applies a crash left unfinished; this writes no workspace file.
-	if err := e.recoverApplies(); err != nil {
+	err = e.recoverApplies()
+	if err == nil && e.failRecoverApplies != nil {
+		err = e.failRecoverApplies()
+	}
+	if err != nil {
 		return fmt.Errorf("engine: recover applies: %w", err)
 	}
 	// Recovery journals through the store, outside the hub's transaction;
@@ -863,6 +856,9 @@ func (e *Engine) Start() error {
 
 	// Nothing after this can fail: the loop starts only for an engine that did.
 	go e.runHealthChecks()
+	// R9: started is reported only now, after every step whose failure ends
+	// the start has succeeded.
+	e.runState = "started"
 	e.started = true
 	return nil
 }
@@ -871,7 +867,7 @@ func (e *Engine) Hello() wire.HelloReply {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var manifestHash *string
-	if e.manifestHash != "" {
+	if e.manifestHash != "" && e.runState == "started" {
 		manifestHash = &e.manifestHash
 	}
 	return wire.HelloReply{
