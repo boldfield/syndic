@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"context"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -16,7 +19,7 @@ var (
 	appleTrm = map[string]string{"TERM": "xterm-256color", "TERM_PROGRAM": "Apple_Terminal"}
 )
 
-// statusApp opens the conversation with the turns, whose records the test
+// reportingApp opens the conversation with the turns, whose records the test
 // holds as the states say, and starts the reports on the environment.
 func reportingApp(t *testing.T, env map[string]string, conv string, held map[string]string, order ...string) (*App, *writeRecorder) {
 	t.Helper()
@@ -126,7 +129,7 @@ func TestStatusOpenedEndedTurnIsIdle(t *testing.T) {
 	a.Update(tickMsg{})
 	// The same when the record arrives after the opening.
 	a.openConversation("fedcba9876543210", []string{"t2"})
-	a.state.Turns["t2"] = TurnInfo{ID: "t2", State: "approved"}
+	a.Update(turnMsg{gen: a.gen, id: "t2", turn: &wire.TurnReply{State: "approved", Mode: "review", Preset: "review"}})
 	a.Update(tickMsg{})
 	wantStatuses(t, rec, "idle")
 }
@@ -169,7 +172,7 @@ func TestStatusCarriedFromReview(t *testing.T) {
 	turnState(t, a, 3, "t1", "approved")
 	wantStatuses(t, rec, "working", "done")
 	// A late reply for a turn held as ended does not write working.
-	a.state.Turns["t1"] = TurnInfo{ID: "t1", State: "reviewers_dispatched"}
+	a.Update(turnMsg{gen: a.gen, id: "t1", turn: &wire.TurnReply{State: "reviewers_dispatched", Mode: "review", Preset: "review"}})
 	a.Update(tickMsg{})
 	wantStatuses(t, rec, "working", "done")
 	a.Update(anyKey())
@@ -180,7 +183,7 @@ func TestStatusCarriedFromReview(t *testing.T) {
 	c, crec := reportingApp(t, iterm, nameConvA, map[string]string{"t1": "submitted"}, "t1")
 	c.openConversation("fedcba9876543210", nil)
 	c.Update(tickMsg{})
-	c.state.Turns["t1"] = TurnInfo{ID: "t1", State: "approved"}
+	turnState(t, c, 1, "t1", "approved")
 	c.openConversation(nameConvA, []string{"t1"})
 	c.Update(tickMsg{})
 	wantStatuses(t, crec, "working", "idle")
@@ -197,7 +200,47 @@ func TestStatusNotWrittenOffITerm(t *testing.T) {
 	}
 }
 
-// Line 11: the exit, in order.
+// Line 11: the exit restores the screen, then clears the status, then asks to
+// restore the title; the last two are the final writes, on a clean quit and
+// on an exit through an error.
+func TestStatusExitAfterScreenRestoredCleanAndError(t *testing.T) {
+	reports := DetectTerminalReports(envOf(iterm), true)
+	opts := func(in io.Reader, ctx context.Context) []tea.ProgramOption {
+		return []tea.ProgramOption{tea.WithAltScreen(), tea.WithInput(in), tea.WithoutSignals(), tea.WithContext(ctx)}
+	}
+	check := func(t *testing.T, w []string) {
+		t.Helper()
+		n := len(w)
+		if n < 3 || w[n-2] != clearStatusSequence || w[n-1] != restoreSeq {
+			t.Fatalf("the last writes are not clear then restore-title: %q", w)
+		}
+		before := strings.Join(w[:n-2], "")
+		if !strings.Contains(before, exitAltScreen) || strings.Contains(before, clearStatusSequence) {
+			t.Fatalf("the screen was not restored before the clear: %q", w)
+		}
+	}
+	t.Run("clean quit", func(t *testing.T) {
+		f := newPipeFile(t)
+		a := lifecycleApp(t, context.Background())
+		if _, err := RunWithTerminalReports(a, NewGuardedOutput(f), reports, opts(strings.NewReader("\x03\x03"), context.Background())...); err != nil {
+			t.Fatal(err)
+		}
+		check(t, f.snapshot())
+	})
+	t.Run("error exit", func(t *testing.T) {
+		f := newPipeFile(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		a := lifecycleApp(t, ctx)
+		_, err := RunWithTerminalReports(a, NewGuardedOutput(f), reports, opts(strings.NewReader(""), ctx)...)
+		if !errors.Is(err, tea.ErrProgramKilled) {
+			t.Fatalf("err = %v", err)
+		}
+		check(t, f.snapshot())
+	})
+}
+
+// The exit's bytes alone, in order.
 func TestStatusClearedBeforeRestoreTitle(t *testing.T) {
 	rec := &writeRecorder{}
 	EndTerminalReports(rec, DetectTerminalReports(envOf(iterm), true))

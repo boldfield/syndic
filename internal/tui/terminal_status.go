@@ -55,7 +55,10 @@ func (t *statusTracker) observeTurns(a *App, learn bool) {
 		}
 		wasOpen, seen := t.open[id]
 		if seen && !wasOpen {
-			continue // held as ended: a late reply does not reopen it
+			// Held as ended: a late reply does not reopen it, and a later change of
+			// the end (incomplete, then overridden) is not learned of again; the
+			// override takes a key press, which ends error.
+			continue
 		}
 		open := !isTerminalState(rec.State)
 		t.open[id] = open
