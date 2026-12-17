@@ -7,6 +7,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -465,4 +466,53 @@ func containsAll(s string, subs ...string) bool {
 		}
 	}
 	return true
+}
+
+// Reported usage above the estimate, and the charge for a late answer, are in
+// the turn's totals after selection and after a restart.
+func TestSelectorChargesStandAfterARestart(t *testing.T) {
+	t.Run("usage above the estimate", func(t *testing.T) {
+		answer := selectorAnswer("review", "because")
+		answer.Usage = &transport.Usage{Prompt: 4000, Completion: 5}
+		h := enginetest.New(t, selectorRoster("", ""), withSelectorSteps(reviewScripts(approveStep()), answer))
+		reply, err := h.Engine.Submit(selectReq("s1", "q"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		before := budgetOf(t, h, reply.TurnID)
+		if before.Charged < 4005 || before.Reserved != 0 {
+			t.Fatalf("budget after selection = %+v, want the reported usage charged", before)
+		}
+		h.Crash()
+		restart(t, h, selectorRoster("", ""), reviewedScripts())
+		if got := budgetOf(t, h, reply.TurnID); got != before {
+			t.Fatalf("budget after the restart = %+v, want %+v", got, before)
+		}
+	})
+	t.Run("a late answer", func(t *testing.T) {
+		scripts := withSelectorSteps(reviewScripts(approveStep()), selectorAnswer("solo", "late but valid"))
+		h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.CancelUnconfirmed())
+		release := h.Hold("author")
+		reply, err := h.Engine.Submit(selectReq("s1", "q"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitCount(t, h, wire.EventKindAttemptBegun, 1)
+		att := selectorAttempt(t, h, reply.TurnID)
+		h.Clock.Advance(9 * time.Second)
+		waitFor(t, "the fallback", func() bool { return hasSelection(t, h, reply.TurnID) })
+		release()
+		waitFor(t, "the late answer", func() bool { return selectorAttempt(t, h, reply.TurnID).Quarantined })
+		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		before := budgetOf(t, h, reply.TurnID)
+		if before.Charged < *att.EstimatedPromptTokens+*att.MaxOutputTokens {
+			t.Fatalf("budget after the late answer = %+v", before)
+		}
+		h.Crash()
+		restart(t, h, selectorRoster("", ""), reviewedScripts())
+		if got := budgetOf(t, h, reply.TurnID); got != before {
+			t.Fatalf("budget after the restart = %+v, want %+v", got, before)
+		}
+	})
 }
