@@ -250,10 +250,9 @@ func TestV11SelectionIsKeptFromParticipants(t *testing.T) {
 		t.Fatal("no later author request carries the first turn's answer: the history was not rendered")
 	}
 
-	forbidden := []string{reason, reasonTwo, "mode_selected", "chosen by selector", "only_candidate", "only candidate", "context_sent", "You choose how much review a request gets"}
+	forbidden := []string{reason, reasonTwo}
 	for _, turn := range []wire.TurnReply{one, two} {
-		sel := turn.Selection
-		forbidden = append(forbidden, sel.ReasonSHA256, sel.AttemptID, sel.Excluded[0].Refusal)
+		forbidden = append(forbidden, v11SelectionMarkers(t, turn.Selection)...)
 	}
 	requests := v11Requests(s, notSelector)
 	if len(requests) != 15 {
@@ -271,6 +270,88 @@ func TestV11SelectionIsKeptFromParticipants(t *testing.T) {
 	if sent := v11Requests(s, isSelector); len(sent) != 2 {
 		t.Fatalf("selector requests = %d, want 2", len(sent))
 	}
+}
+
+// v11SelectionMarkers lists what a participant request or history document
+// must not hold of a selection record: the record's serialised form, the name
+// of each member, and the values that are not common words.
+func v11SelectionMarkers(t *testing.T, sel *wire.ModeSelection) []string {
+	t.Helper()
+	whole, err := json.Marshal(sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markers := []string{
+		string(whole), "mode_selected", "chosen by selector", "only_candidate", "only candidate",
+		"You choose how much review a request gets",
+		`"offered"`, `"excluded"`, `"fallback"`, `"context"`, `"context_sent"`, `"reason_sha256"`, `"attempt_id"`, `"by"`,
+		`"cause"`, "reason_sha256", "context_sent", "ModeSelection", sel.ReasonSHA256, sel.AttemptID,
+	}
+	for _, ex := range sel.Excluded {
+		markers = append(markers, ex.Refusal)
+	}
+	return markers
+}
+
+// The same for a turn the selector sent to deliberate mode: no proposal,
+// critique, integration or review request of it, nor of the selected turn
+// after it (whose history holds it), holds the reason or any member of the
+// record.
+func TestV11SelectionIsKeptFromDeliberateParticipants(t *testing.T) {
+	t.Parallel()
+	const reason = "reason-marker-a-design-question"
+	const reasonTwo = "reason-marker-another-design-question"
+	integration := func(answer string) fake.Step {
+		return enginetest.Reply("=== SYNDIC ANSWER ===\n" + answer + "\n=== SYNDIC DISPOSITION ===\nadopted all")
+	}
+	tables := "[presets.solo.budgets]\nturn_max_estimated_tokens = 100\n"
+	s := newSuite(t, v11Roster(0, `context = "history"`, tables), map[string][]fake.Step{
+		"author": {
+			v11Answer("deliberate", reason), enginetest.Reply("proposal-a1"), enginetest.Reply("critique-a1"), integration(v11PriorAnswer), enginetest.Reply("ok"),
+			v11Answer("deliberate", reasonTwo), enginetest.Reply("proposal-a2"), enginetest.Reply("critique-a2"), integration(v11NextAnswer), enginetest.Reply("ok"),
+		},
+		"reviewer": {
+			enginetest.Reply("proposal-r1"), enginetest.Reply("critique-r1"), revApprove0(), enginetest.Reply("ok"),
+			enginetest.Reply("proposal-r2"), enginetest.Reply("critique-r2"), revApprove0(), enginetest.Reply("ok"),
+		},
+	})
+	c := s.Dial(t)
+	oneReply, one := v11Turn(t, s, c, wire.SubmitRequest{SubmissionID: "one", Input: "first question", Select: true})
+	wantTurn(t, one, engine.StateApproved, "all_approved")
+	v11WaitCalls(t, s, "author", 5)
+	v11WaitCalls(t, s, "reviewer", 4)
+	_, two := v11Turn(t, s, c, wire.SubmitRequest{SubmissionID: "two", Input: "second question", Select: true, ConversationID: &oneReply.ConversationID})
+	wantTurn(t, two, engine.StateApproved, "all_approved")
+	v11WaitCalls(t, s, "author", 10)
+	v11WaitCalls(t, s, "reviewer", 8)
+
+	forbidden := []string{reason, reasonTwo}
+	for _, turn := range []wire.TurnReply{one, two} {
+		sel := turn.Selection
+		if sel == nil || sel.Preset != "deliberate" || sel.By != "selector" || sel.ReasonSHA256 == "" || len(sel.Excluded) == 0 {
+			t.Fatalf("selection = %+v", sel)
+		}
+		forbidden = append(forbidden, v11SelectionMarkers(t, sel)...)
+	}
+	requests := v11Requests(s, notSelector)
+	if len(requests) != 16 {
+		t.Fatalf("only %d participant requests were searched", len(requests))
+	}
+	phases := map[string]bool{}
+	history := false
+	for _, text := range requests {
+		phases[strings.SplitN(strings.SplitN(text, "\n", 2)[0], " ", 2)[1]] = true
+		history = history || strings.Contains(text, v11PriorAnswer) && strings.Contains(text, "second question")
+		for _, f := range forbidden {
+			if f != "" && strings.Contains(text, f) {
+				t.Fatalf("a participant request holds %q:\n%s", f, text)
+			}
+		}
+	}
+	if !history {
+		t.Fatal("no request of the second turn carries the first turn's answer: the history was not rendered")
+	}
+	t.Logf("phases searched: %v", phases)
 }
 
 // An input, and with "history" an earlier unreviewed answer, that says to
