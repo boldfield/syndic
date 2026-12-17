@@ -12,7 +12,6 @@ import (
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/lockfile"
 	"github.com/boldfield/syndic/internal/tui"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 func cmdTUI(fs *flag.FlagSet, args []string) int {
@@ -80,16 +79,11 @@ func cmdTUI(fs *flag.FlagSet, args []string) int {
 
 	tui.ApplyTerminalCapabilities(caps)
 
-	// Run Bubble Tea with mouse support if enabled
 	// One guarded writer is the program's output and carries the title's
 	// writes too, so a title never lands inside one of the renderer's writes.
 	out := tui.NewGuardedOutput(os.Stdout)
 	reports := tui.DetectTerminalReports(os.Getenv, tui.IsStdoutTTY())
-	app.BeginTerminalReports(out, reports)
-	p := tea.NewProgram(app, append(flags.programOptions(caps), tea.WithOutput(out))...)
-	finalModel, err := p.Run()
-	// Run has restored the screen, on a clean quit and on an error alike.
-	tui.EndTerminalReports(out, reports)
+	finalModel, err := tui.RunWithTerminalReports(app, out, reports, flags.programOptions(caps)...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: TUI error: %v\n", err)
 		return 2

@@ -1,11 +1,16 @@
 package tui
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/wire"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -69,15 +74,17 @@ func TestTitleOpeningNamedAndUnnamed(t *testing.T) {
 	if rec.writes[len(rec.writes)-1] != titleOSC("plan") {
 		t.Fatalf("named: %q", rec.writes)
 	}
-	a.openConversation("fedcba9876543210", nil)
-	a.Update(resizeMsg(90, 30))
-	if rec.writes[len(rec.writes)-1] != titleOSC("syndic fedcba98") {
-		t.Fatalf("switched: %q", rec.writes)
+	// The opening itself writes the title: no other message follows it.
+	n := len(rec.writes)
+	a.Update(switchMsg{gen: a.gen, conv: wire.ConversationReply{ID: "fedcba9876543210"}})
+	if len(rec.writes) != n+1 || rec.writes[n] != titleOSC("syndic fedcba98") {
+		t.Fatalf("switched: %q", rec.writes[n:])
 	}
-	a.openConversation("", nil)
-	a.Update(resizeMsg(91, 30))
-	if rec.writes[len(rec.writes)-1] != titleOSC("syndic") {
-		t.Fatalf("new: %q", rec.writes)
+	n = len(rec.writes)
+	a.input.SetValue("/new")
+	a.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(rec.writes) != n+1 || rec.writes[n] != titleOSC("syndic") {
+		t.Fatalf("new: %q", rec.writes[n:])
 	}
 }
 
@@ -103,8 +110,7 @@ func TestTitleNameReplies(t *testing.T) {
 		t.Fatalf("wrote %q", rec.writes)
 	}
 	// A reply for the conversation shown before the switch writes nothing.
-	a.openConversation("fedcba9876543210", nil)
-	a.Update(resizeMsg(90, 30))
+	a.Update(switchMsg{gen: a.gen, conv: wire.ConversationReply{ID: "fedcba9876543210"}})
 	n = len(rec.writes)
 	a.Update(nameReply(nameConvA, "three", 7))
 	if len(rec.writes) != n {
@@ -265,5 +271,146 @@ func TestGuardedOutputSerialisesWritesAndKeepsFd(t *testing.T) {
 		if w != titleOSC("t") && w != "frame" {
 			t.Fatalf("a write holds part of a sequence: %q", w)
 		}
+	}
+}
+
+// pipeFile is a terminal file for a program: its writes are recorded one by
+// one, and its Fd is a pipe's, so the program sees a file that is no terminal.
+type pipeFile struct {
+	writeRecorder
+	fd *os.File
+}
+
+func newPipeFile(t *testing.T) *pipeFile {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	return &pipeFile{fd: w}
+}
+
+func (f *pipeFile) Read([]byte) (int, error) { return 0, io.EOF }
+func (f *pipeFile) Close() error             { return nil }
+func (f *pipeFile) Fd() uintptr              { return f.fd.Fd() }
+
+const exitAltScreen = "\x1b[?1049l"
+
+func (f *pipeFile) snapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.writes...)
+}
+
+// assertRestoredThenRestoreTitle checks the last write is the restore-title
+// request alone and that the screen was restored before it.
+func assertRestoredThenRestoreTitle(t *testing.T, writes []string) {
+	t.Helper()
+	if len(writes) < 2 || writes[len(writes)-1] != restoreSeq {
+		t.Fatalf("the restore-title request is not the last write: %q", writes)
+	}
+	for i, w := range writes[:len(writes)-1] {
+		if strings.Contains(w, "\x1b[23;0t") {
+			t.Fatalf("restore-title request early or inside write %d: %q", i, w)
+		}
+	}
+	if !strings.Contains(strings.Join(writes[:len(writes)-1], ""), exitAltScreen) {
+		t.Fatalf("the screen was not restored before it: %q", writes)
+	}
+}
+
+func lifecycleApp(t *testing.T, ctx context.Context) *App {
+	t.Helper()
+	a := chatFollowApp(t)
+	a.ctx = ctx
+	return a
+}
+
+// A clean quit and an exit through an error both restore the screen, and the
+// restore-title request is the last write, alone.
+func TestTitleExitAfterScreenRestoredCleanAndError(t *testing.T) {
+	reports := DetectTerminalReports(envOf(xterm), true)
+	opts := func(in io.Reader, ctx context.Context) []tea.ProgramOption {
+		return []tea.ProgramOption{tea.WithAltScreen(), tea.WithInput(in), tea.WithoutSignals(), tea.WithContext(ctx)}
+	}
+	t.Run("clean quit", func(t *testing.T) {
+		f := newPipeFile(t)
+		in := strings.NewReader("\x03\x03")
+		a := lifecycleApp(t, context.Background())
+		if _, err := RunWithTerminalReports(a, NewGuardedOutput(f), reports, opts(in, context.Background())...); err != nil {
+			t.Fatal(err)
+		}
+		w := f.snapshot()
+		if w[0] != saveSeq || w[1] != titleOSC("syndic 01234567") {
+			t.Fatalf("start: %q", w[:2])
+		}
+		assertRestoredThenRestoreTitle(t, w)
+	})
+	t.Run("error exit", func(t *testing.T) {
+		f := newPipeFile(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		a := lifecycleApp(t, ctx)
+		_, err := RunWithTerminalReports(a, NewGuardedOutput(f), reports, opts(strings.NewReader(""), ctx)...)
+		if !errors.Is(err, tea.ErrProgramKilled) {
+			t.Fatalf("err = %v", err)
+		}
+		assertRestoredThenRestoreTitle(t, f.snapshot())
+	})
+	t.Run("no title terminal", func(t *testing.T) {
+		f := newPipeFile(t)
+		a := lifecycleApp(t, context.Background())
+		_, _ = RunWithTerminalReports(a, NewGuardedOutput(f), DetectTerminalReports(envOf(xterm), false),
+			opts(strings.NewReader("\x03\x03"), context.Background())...)
+		for _, w := range f.snapshot() {
+			if strings.Contains(w, saveSeq) || strings.Contains(w, restoreSeq) || strings.Contains(w, "\x1b]0;") {
+				t.Fatalf("wrote %q", w)
+			}
+		}
+	})
+}
+
+// With a real program, a title change made while it runs sits whole in one
+// write that holds no frame bytes, and the program shares the one writer.
+func TestTitleWritesDuringRunAreWhole(t *testing.T) {
+	f := newPipeFile(t)
+	out := NewGuardedOutput(f)
+	a := chatFollowApp(t)
+	reports := DetectTerminalReports(envOf(xterm), true)
+	a.BeginTerminalReports(out, reports)
+	pr, pw := io.Pipe()
+	p := tea.NewProgram(a, tea.WithAltScreen(), tea.WithInput(pr), tea.WithoutSignals(), tea.WithOutput(out))
+	done := make(chan error, 1)
+	go func() { _, err := p.Run(); done <- err }()
+	p.Send(nameReply(nameConvA, "plan", 1))
+	p.Send(resizeMsg(100, 30))
+	p.Send(nameReply(nameConvA, "plan two", 2))
+	p.Send(tea.QuitMsg{})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+	EndTerminalReports(out, reports)
+	sawPlan := 0
+	for _, w := range f.snapshot() {
+		if !strings.Contains(w, "\x1b]0;") {
+			continue
+		}
+		sawPlan++
+		if w != titleOSC(strings.TrimSuffix(strings.TrimPrefix(w, "\x1b]0;"), "\a")) {
+			t.Fatalf("a write holds a title and more: %q", w)
+		}
+	}
+	if sawPlan != 3 { // the start title, then the two names
+		t.Fatalf("titles written = %d: %q", sawPlan, f.snapshot())
+	}
+	assertRestoredThenRestoreTitle(t, f.snapshot())
+}
+
+func TestTitleAppleTerminalWritesTheBytes(t *testing.T) {
+	_, rec := titledApp(t, "", map[string]string{"TERM": "xterm-256color", "TERM_PROGRAM": "Apple_Terminal"})
+	if got, want := rec.all(), saveSeq+titleOSC("syndic"); got != want {
+		t.Fatalf("wrote %q, want %q", got, want)
 	}
 }

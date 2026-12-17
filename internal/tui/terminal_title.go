@@ -4,6 +4,7 @@ import (
 	"io"
 	"sync"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -132,4 +133,16 @@ func (a *App) syncTitle() {
 	r.last = text
 	r.written = true
 	r.write(titleSequence(text))
+}
+
+// RunWithTerminalReports runs the program on out: the start-of-run sequences
+// before it starts, the exit sequences after Run has returned (the screen is
+// restored by then, on a clean quit and on an error alike). out is the
+// program's output and carries the title's writes too.
+func RunWithTerminalReports(app *App, out *GuardedOutput, r TerminalReports, opts ...tea.ProgramOption) (tea.Model, error) {
+	app.BeginTerminalReports(out, r)
+	p := tea.NewProgram(app, append(opts, tea.WithOutput(out))...)
+	m, err := p.Run()
+	EndTerminalReports(out, r)
+	return m, err
 }
