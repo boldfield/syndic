@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Paths holds the runtime paths for the engine socket and lock file.
@@ -223,4 +225,67 @@ func RemoveStaleSocket(p Paths) error {
 		return fmt.Errorf("remove socket: %w", err)
 	}
 	return nil
+}
+
+// PrepareHandoff clears close-on-exec on the held lock's descriptor and returns
+// its number, for the caller to pass to the next image. It is the only place
+// the flag is cleared; the next image's Adopt sets it again.
+func (l *Lock) PrepareHandoff() (int, error) {
+	fd := int(l.file.Fd())
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, 0); err != nil {
+		return 0, fmt.Errorf("clear close-on-exec: %w", err)
+	}
+	return fd, nil
+}
+
+// Adopt takes over a lock held through descriptor fd, passed on by the previous
+// image, without releasing or reacquiring it. It verifies that fd refers to the
+// file at path (same device and inode) and that the lock is held through it (a
+// non-blocking exclusive lock request on fd succeeds), sets close-on-exec on fd
+// and rewrites the holder record with now and the current PID.
+// On any failure it closes fd and returns an error; the caller must then
+// acquire the lock in the ordinary way.
+func Adopt(path string, fd int, now time.Time) (*Lock, error) {
+	fail := func(err error) (*Lock, error) {
+		_ = syscall.Close(fd)
+		return nil, err
+	}
+
+	var fdStat, pathStat syscall.Stat_t
+	if err := syscall.Fstat(fd, &fdStat); err != nil {
+		return fail(fmt.Errorf("stat descriptor %d: %w", fd, err))
+	}
+	if err := syscall.Stat(path, &pathStat); err != nil {
+		return fail(fmt.Errorf("stat lock file: %w", err))
+	}
+	if fdStat.Dev != pathStat.Dev || fdStat.Ino != pathStat.Ino {
+		return fail(fmt.Errorf("descriptor %d is not the lock file %s", fd, path))
+	}
+
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fail(fmt.Errorf("lock is not held through descriptor %d: %w", fd, err))
+	}
+
+	unix.CloseOnExec(fd)
+
+	f := os.NewFile(uintptr(fd), path)
+	if f == nil {
+		return fail(fmt.Errorf("descriptor %d is not usable", fd))
+	}
+
+	data, err := json.Marshal(Holder{PID: os.Getpid(), StartedAt: now})
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("marshal holder: %w", err)
+	}
+	if err := f.Truncate(0); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("truncate lock file: %w", err)
+	}
+	if _, err := f.WriteAt(data, 0); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("write lock file: %w", err)
+	}
+
+	return &Lock{file: f}, nil
 }
