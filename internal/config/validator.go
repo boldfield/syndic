@@ -539,6 +539,8 @@ func (r *Roster) Validate() error {
 		if ep.TokensPerByteMax != nil {
 			if math.IsNaN(*ep.TokensPerByteMax) {
 				errs = append(errs, fmt.Errorf("endpoint %q tokens_per_byte_max must not be NaN", ep.Name))
+			} else if math.IsInf(*ep.TokensPerByteMax, 0) {
+				errs = append(errs, fmt.Errorf("endpoint %q tokens_per_byte_max must be finite", ep.Name))
 			} else if *ep.TokensPerByteMax <= 0 {
 				errs = append(errs, fmt.Errorf("endpoint %q tokens_per_byte_max must be greater than 0", ep.Name))
 			}
@@ -553,6 +555,8 @@ func (r *Roster) Validate() error {
 		if p.BytesPerToken != nil {
 			if math.IsNaN(*p.BytesPerToken) {
 				errs = append(errs, fmt.Errorf("participant %q bytes_per_token must not be NaN", p.ID))
+			} else if math.IsInf(*p.BytesPerToken, 0) {
+				errs = append(errs, fmt.Errorf("participant %q bytes_per_token must be finite", p.ID))
 			} else if *p.BytesPerToken <= 0 {
 				errs = append(errs, fmt.Errorf("participant %q bytes_per_token must be greater than 0", p.ID))
 			}
@@ -1019,10 +1023,34 @@ func (r *Roster) Validate() error {
 
 	errs = append(errs, r.validateSelector(endpointMap)...)
 
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	return joinSorted(errs)
+}
+
+// joinSorted flattens errs to their leaf refusals and joins them sorted
+// bytewise by message, so two runs on the same roster print identical bytes.
+func joinSorted(errs []error) error {
+	var leaves []error
+	var walk func(error)
+	walk = func(err error) {
+		if err == nil {
+			return
+		}
+		if j, ok := err.(interface{ Unwrap() []error }); ok {
+			for _, inner := range j.Unwrap() {
+				walk(inner)
+			}
+			return
+		}
+		leaves = append(leaves, err)
 	}
-	return nil
+	for _, err := range errs {
+		walk(err)
+	}
+	if len(leaves) == 0 {
+		return nil
+	}
+	sort.SliceStable(leaves, func(i, j int) bool { return leaves[i].Error() < leaves[j].Error() })
+	return errors.Join(leaves...)
 }
 
 // validateHostLabels checks that name is a dotted sequence of LDH labels
