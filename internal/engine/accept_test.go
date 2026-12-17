@@ -25,7 +25,10 @@ type refusalCase struct {
 	roster string
 	// refuseAdapters makes the adapter constructor fail for a participant.
 	refuseAdapters bool
-	want           string
+	// marked seeds the journal with the file-holding mark of the docs server
+	// before the phase and the start run (step 2).
+	marked bool
+	want   string
 }
 
 func replaceOnce(t *testing.T, s, from, to string) string {
@@ -43,7 +46,18 @@ func replaceOnce(t *testing.T, s, from, to string) string {
 func TestAcceptanceRefusalsAreReturnedByTheCheckAndAStart(t *testing.T) {
 	valid := execRoster("")
 	networked := execRoster(`network_allow = ["example.com"]` + "\n")
+	noReferee := enginetest.RosterTOML
+	webPreset := "\n[presets.web]\nmode = \"solo\"\nauthor = \"author\"\nrequired_reviewers = []\ntools = [\"read\", \"web\"]\n"
+	execPreset := "\n[presets.exec]\nmode = \"solo\"\nauthor = \"author\"\nrequired_reviewers = []\ntools = [\"read\", \"exec\"]\n"
+	mcpServer := "\n[mcp.docs]\ntransport = \"stdio\"\ncommand = \"docs-server\"\nargs = [\"--serve\"]\n[mcp.docs.tools]\nalpha = \"read\"\n"
+	mcpPreset := "\n[presets.mcpsolo]\nmode = \"solo\"\nauthor = \"author\"\nrequired_reviewers = []\ntools = [\"mcp:docs\"]\n"
+	markedRoster := egressRoster(t) + mcpServer + "\n[presets.mcpreview2]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [\"reviewer\"]\nreviewer_tools = [\"mcp:docs\"]\n"
 	cases := []refusalCase{
+		{name: "role eligibility", roster: replaceOnce(t, valid, `required_reviewers = ["reviewer"]`, `required_reviewers = ["author"]`), want: "is not eligible for reviewer role"},
+		{name: "web grant without referee_model", roster: noReferee + webPreset, want: "has no referee_model but web tools are required"},
+		{name: "exec grant without referee_model", roster: noReferee + execPreset, want: "has no referee_model but exec tools are required"},
+		{name: "mcp grant without referee_model", roster: noReferee + mcpServer + mcpPreset, want: "has no referee_model but MCP tools are granted"},
+		{name: "journal mark drops file_egress", roster: markedRoster, marked: true, want: "requires file egress"},
 		{name: "toml syntax", roster: valid + "\n[[[bad", want: "failed to parse TOML"},
 		{name: "unknown key", roster: "no_such_key = 1\n" + valid, want: "no_such_key"},
 		{name: "preset unknown participant", roster: replaceOnce(t, valid, `author = "author"`, `author = "nobody"`), want: "nobody"},
@@ -73,6 +87,11 @@ func TestAcceptanceRefusalsAreReturnedByTheCheckAndAStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			refuse.Store(tc.refuseAdapters)
+			if tc.marked {
+				if err := h.Store.Tx(markDestination); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			// The check: the phase alone, on the bytes.
 			_, checkErr := engine.AcceptRoster(h.Engine.AcceptInput([]byte(text)))

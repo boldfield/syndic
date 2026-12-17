@@ -615,11 +615,11 @@ func (e *Engine) Start() error {
 	// Now read and validate the new roster
 	path, err := filepath.Abs(e.rosterPath)
 	if err != nil {
-		return &RosterError{Err: err}
+		return fmt.Errorf("engine: resolve roster path: %w", err)
 	}
 	file, err := os.ReadFile(path)
 	if err != nil {
-		return &RosterError{Err: fmt.Errorf("failed to read roster file: %w", err)}
+		return fmt.Errorf("engine: read roster file: %w", err)
 	}
 	accepted, err := AcceptRoster(e.AcceptInput(file))
 	if err != nil {
