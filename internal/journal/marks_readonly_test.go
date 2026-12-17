@@ -201,6 +201,7 @@ func TestReadMCPMarksReadOnlySidecars(t *testing.T) {
 		dst := filepath.Join(t.TempDir(), "copy.db")
 		copyJournalFiles(t, src, dst, "", "-wal")
 		walBefore, _ := os.ReadFile(dst + "-wal")
+		mainBefore, _ := os.ReadFile(dst)
 		marks, err := journal.ReadMCPMarksReadOnly(dst)
 		if err != nil || len(marks.Destinations) != 1 || len(marks.Directories) != 1 {
 			t.Fatalf("marks = %+v, %v", marks, err)
@@ -208,6 +209,17 @@ func TestReadMCPMarksReadOnlySidecars(t *testing.T) {
 		walAfter, _ := os.ReadFile(dst + "-wal")
 		if !bytes.Equal(walBefore, walAfter) {
 			t.Error("write-ahead log changed")
+		}
+		if mainAfter, _ := os.ReadFile(dst); !bytes.Equal(mainBefore, mainAfter) {
+			t.Error("main file changed")
+		}
+		entries, _ := os.ReadDir(filepath.Dir(dst))
+		for _, e := range entries {
+			switch e.Name() {
+			case "copy.db", "copy.db-wal", "copy.db-shm":
+			default:
+				t.Errorf("unexpected file %s", e.Name())
+			}
 		}
 	})
 	t.Run("sidecars can be neither opened nor created", func(t *testing.T) {
@@ -232,9 +244,19 @@ func TestReadMCPMarksReadOnlySidecars(t *testing.T) {
 			_ = f.Close()
 			t.Skip("directory permissions are not enforced (running as root)")
 		}
+		mainBefore, _ := os.ReadFile(path)
 		marks, err := journal.ReadMCPMarksReadOnly(path)
 		if err == nil || errors.Is(err, journal.ErrNoJournal) {
 			t.Fatalf("marks = %+v, err = %v; want a read error", marks, err)
+		}
+		if mainAfter, _ := os.ReadFile(path); !bytes.Equal(mainBefore, mainAfter) {
+			t.Error("main file changed")
+		}
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if e.Name() != "j.db" {
+				t.Errorf("unexpected file %s", e.Name())
+			}
 		}
 	})
 }
