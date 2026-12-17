@@ -22,7 +22,7 @@ const (
 // once at start (addendum 10, section 1).
 type TerminalReports struct {
 	Title  bool // a terminal that takes a title
-	Status bool // a terminal that takes a status (written by TT-02)
+	Status bool // a terminal that takes a status
 }
 
 // DetectTerminalReports decides from an environment and a terminal test the
@@ -94,6 +94,11 @@ type terminalReporter struct {
 	title   bool
 	last    string
 	written bool
+
+	status        bool // the terminal takes a status
+	statusLast    string
+	statusWritten bool
+	track         statusTracker
 }
 
 func (r *terminalReporter) write(s string) { _, _ = io.WriteString(r.out, s) }
@@ -101,21 +106,26 @@ func (r *terminalReporter) write(s string) { _, _ = io.WriteString(r.out, s) }
 // BeginTerminalReports writes the start-of-run sequences to out, which must
 // be written before the program starts, and arranges for the title to follow
 // the shown conversation while it runs. Nothing is written on a terminal that
-// takes no title. TT-02 adds the status after the title here.
+// takes no title.
 func (a *App) BeginTerminalReports(out io.Writer, r TerminalReports) {
 	if !r.Title || out == nil {
 		return
 	}
-	a.reporter = &terminalReporter{out: out, title: true}
+	a.reporter = &terminalReporter{out: out, title: true, status: r.Status}
 	a.reporter.write(saveTitleRequest)
 	a.syncTitle()
+	a.syncStatus()
 }
 
 // EndTerminalReports writes the exit sequences, after the screen is restored.
-// TT-02 adds the clearing of the status before the restore-title request here.
+// The status is cleared, on a terminal that takes one, before the title is
+// restored.
 func EndTerminalReports(out io.Writer, r TerminalReports) {
 	if !r.Title || out == nil {
 		return
+	}
+	if r.Status {
+		_, _ = io.WriteString(out, clearStatusSequence)
 	}
 	_, _ = io.WriteString(out, restoreTitleReq)
 }
