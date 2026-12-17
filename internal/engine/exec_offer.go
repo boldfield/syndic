@@ -174,11 +174,15 @@ func (e *Engine) prepareExec(roster *config.Roster) (*execState, error) {
 	if st.backend != nil && !st.none {
 		enforced, _ := st.backend.Capabilities()
 		if st.networkList && !enforced.Has(sandbox.N2) {
+			var refused []error
 			for _, name := range slices.Sorted(maps.Keys(roster.Presets)) {
 				p := roster.Presets[name]
 				if len(p.ExecParticipants()) > 0 && len(roster.EffectiveNetworkAllow(p)) > 0 {
-					return nil, &RosterError{Err: fmt.Errorf("preset %q: network_allow is non-empty but sandbox backend %q does not enforce N2 (proxy only)", name, st.backend.Name())}
+					refused = append(refused, fmt.Errorf("preset %q: network_allow is non-empty but sandbox backend %q does not enforce N2 (proxy only)", name, st.backend.Name()))
 				}
+			}
+			if len(refused) > 0 {
+				return nil, refusalOf(refused)
 			}
 		}
 	}

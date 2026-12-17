@@ -145,9 +145,10 @@ func TestStartMissingRosterFile(t *testing.T) {
 	if err := os.Remove(h.RosterPath); err != nil {
 		t.Fatal(err)
 	}
+	err := h.Engine.Start()
 	var re *engine.RosterError
-	if err := h.Engine.Start(); !errors.As(err, &re) {
-		t.Fatalf("Start err = %v, want *RosterError", err)
+	if err == nil || errors.As(err, &re) {
+		t.Fatalf("Start err = %v, want a plain error: an unreadable file is not a refusal of the roster", err)
 	}
 }
 

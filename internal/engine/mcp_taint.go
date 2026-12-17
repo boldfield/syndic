@@ -17,24 +17,16 @@ import (
 // read at every engine start, before any preset is checked, and are
 // journaled durably before each exposure they record.
 
-// loadMCPMarks reads the marks in force from the journal and sets them on the
-// roster. It runs before the roster is validated, so no preset is checked
-// without them.
-func (e *Engine) loadMCPMarks(roster *config.Roster) error {
+// readMCPMarks reads the marks in force from the journal. It is step 2 of the
+// acceptance phase.
+func (e *Engine) readMCPMarks() (journal.MCPMarks, error) {
 	var marks journal.MCPMarks
-	if err := e.store.Tx(func(tx *journal.Tx) error {
+	err := e.store.Tx(func(tx *journal.Tx) error {
 		var err error
 		marks, err = tx.MCPMarksInForce()
 		return err
-	}); err != nil {
-		return fmt.Errorf("read file-holding marks: %w", err)
-	}
-	dirs := map[string][]string{}
-	for _, d := range marks.Directories {
-		dirs[d.Server] = append(dirs[d.Server], d.Directory)
-	}
-	roster.SetMCPMarks(config.NewMCPMarks(marks.Destinations, dirs))
-	return nil
+	})
+	return marks, err
 }
 
 // mcpMarkExposure journals, before the exposure, the destination's mark and,

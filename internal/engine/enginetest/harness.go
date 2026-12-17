@@ -119,31 +119,32 @@ allowed_destinations = []
 `
 
 type options struct {
-	rosterDir      string
-	rand           io.Reader
-	skip           map[string]bool
-	outputBound    map[string]int
-	eligible       map[string]transport.Tri
-	toolCalls      map[string]transport.Tri
-	modelToolCalls map[[2]string]transport.Tri
-	contextBound   map[string]int
-	calibration    map[string]float64
-	noStart        bool
-	unconfirmed    bool
-	blockingCancel bool
-	clockStart     time.Time
-	changeLines    func(transport.CompleteResult) []string
-	beforeEffect   func(turnID, attemptID, name string)
-	afterWalk      func(i int, name string)
-	beforeApply    func(turnID string)
-	providers      []tools.SearchProvider
-	searchNet      *tools.SearchNetwork
-	secrets        config.SecretResolver
-	exec           engine.ExecOptions
-	mcp            engine.MCPOptions
-	prev           *Harness
-	modelsChecks   []fake.ModelsCheckStep
-	adapters       func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)
+	rosterDir                         string
+	rand                              io.Reader
+	skip                              map[string]bool
+	outputBound                       map[string]int
+	eligible                          map[string]transport.Tri
+	toolCalls                         map[string]transport.Tri
+	modelToolCalls                    map[[2]string]transport.Tri
+	contextBound                      map[string]int
+	calibration                       map[string]float64
+	noStart                           bool
+	unconfirmed                       bool
+	blockingCancel                    bool
+	clockStart                        time.Time
+	changeLines                       func(transport.CompleteResult) []string
+	beforeEffect                      func(turnID, attemptID, name string)
+	afterWalk                         func(i int, name string)
+	beforeApply                       func(turnID string)
+	providers                         []tools.SearchProvider
+	searchNet                         *tools.SearchNetwork
+	secrets                           config.SecretResolver
+	exec                              engine.ExecOptions
+	mcp                               engine.MCPOptions
+	prev                              *Harness
+	modelsChecks                      []fake.ModelsCheckStep
+	failLoadHolds, failRecoverApplies func() error
+	adapters                          func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)
 }
 
 // Option adjusts how New seeds and starts the harness.
@@ -293,6 +294,12 @@ func WithRand(r io.Reader) Option {
 // journal is left for prev to close. Crash prev first.
 func OnJournalOf(prev *Harness) Option {
 	return func(o *options) { o.prev = prev }
+}
+
+// WithStartFailures makes a start fail after hold loading, after apply
+// recovery, or both, when the matching function returns an error.
+func WithStartFailures(loadHolds, recoverApplies func() error) Option {
+	return func(o *options) { o.failLoadHolds, o.failRecoverApplies = loadHolds, recoverApplies }
 }
 
 // NoStart builds the engine without starting it.
@@ -492,6 +499,8 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 		AuthorChangeLines:  o.changeLines,
 		BeforeToolEffect:   o.beforeEffect,
 		AfterWalkComponent: o.afterWalk,
+		FailLoadHolds:      o.failLoadHolds,
+		FailRecoverApplies: o.failRecoverApplies,
 		BeforeApply:        o.beforeApply,
 		SearchProviders:    o.providers,
 		SearchNetwork:      o.searchNet,
