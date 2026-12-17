@@ -180,6 +180,7 @@ type App struct {
 	isFirstConnect         bool              // true until first successful connection
 	autoFlag               bool              // --auto was given and the roster has not yet been asked
 	emitBell               func()            // injectable bell emitter; if nil, bells are not emitted
+	reporter               *terminalReporter // the terminal's title; nil when none is written
 }
 
 // Option configures an App.
@@ -690,6 +691,7 @@ func (a *App) Init() tea.Cmd {
 // on the next event or tick, not in a loop.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, cmd := a.update(msg)
+	a.syncTitle()
 	a.refreshApplyForm()
 	a.forgetStaleList()
 	a.forgetStaleFileList()
