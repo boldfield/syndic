@@ -287,8 +287,20 @@ func v11SelectionMarkers(t *testing.T, sel *wire.ModeSelection) []string {
 		`"offered"`, `"excluded"`, `"fallback"`, `"context"`, `"context_sent"`, `"reason_sha256"`, `"attempt_id"`, `"by"`,
 		`"cause"`, "reason_sha256", "context_sent", "ModeSelection", sel.ReasonSHA256, sel.AttemptID,
 	}
+	// Each member's value on its own. A value that is a common word of the
+	// requests (a preset or context name) is searched as a quoted string, the
+	// form a leaked record or list takes; an excluded preset is also searched
+	// bare, as no participant request names it.
+	quoted := func(v string) string { return `"` + v + `"` }
+	markers = append(markers, quoted(sel.Preset), quoted(sel.Fallback), quoted(sel.Context), quoted(sel.ContextSent), quoted(sel.By))
+	if sel.Cause != "" {
+		markers = append(markers, quoted(sel.Cause))
+	}
+	for _, o := range sel.Offered {
+		markers = append(markers, quoted(o))
+	}
 	for _, ex := range sel.Excluded {
-		markers = append(markers, ex.Refusal)
+		markers = append(markers, ex.Preset, quoted(ex.Preset), ex.Refusal)
 	}
 	return markers
 }
