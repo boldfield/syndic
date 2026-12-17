@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -943,5 +944,94 @@ func TestStartRefusesNonFiniteRosterNumbers(t *testing.T) {
 				t.Fatalf("refused in manifest.Build, not validation: %v", err)
 			}
 		})
+	}
+}
+
+// TestStartReadsTheRosterOnce: the roster path is a named pipe that serves
+// one roster on its first read and a different one on every later read. A
+// start that read the file twice (once to hash, once to parse) would hash
+// the first and govern the run by the second; a start that reads once hashes
+// and parses the same bytes, so the hash and the roster agree.
+func TestStartReadsTheRosterOnce(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil, enginetest.NoStart())
+	written, err := os.ReadFile(h.RosterPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := string(written)
+	later := strings.Replace(first, `default_preset = "review"`, `default_preset = "solo"`, 1)
+	if later == first {
+		t.Fatal("roster edit did not apply")
+	}
+	if err := os.Remove(h.RosterPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(h.RosterPath, 0o600); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, body := range []string{first, later, later} {
+			f, err := os.OpenFile(h.RosterPath, os.O_WRONLY, 0)
+			if err != nil {
+				return
+			}
+			_, _ = f.WriteString(body)
+			_ = f.Close()
+			// The next body is offered only once the reader has closed its
+			// end, so two reads never see one concatenated stream.
+			for {
+				p, err := os.OpenFile(h.RosterPath, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+				if err != nil {
+					break
+				}
+				_ = p.Close()
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	startErr := make(chan error, 1)
+	go func() { startErr <- h.Engine.Start() }()
+	select {
+	case err := <-startErr:
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Start did not return")
+	}
+	// Release a writer still waiting for a reader (a second read never came).
+	deadline := time.After(10 * time.Second)
+release:
+	for {
+		if r, err := os.OpenFile(h.RosterPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = r.Close()
+		}
+		select {
+		case <-done:
+			break release
+		case <-deadline:
+			t.Fatal("pipe writer did not finish")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	// Status compares the manifest's hash with the file on disk: put the
+	// first roster back as a regular file.
+	if err := os.Remove(h.RosterPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.RosterPath, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.DefaultPreset != "review" {
+		t.Fatalf("default preset %q: the run is governed by a roster other than the one hashed", st.DefaultPreset)
+	}
+	if st.RosterFileChanged {
+		t.Fatal("manifest roster_file_sha256 is not the hash of the roster parsed")
 	}
 }
