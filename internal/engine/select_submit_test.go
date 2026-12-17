@@ -729,6 +729,7 @@ candidates`, 1)
 	if sel := selectionOf(t, suspended, reply.TurnID); sel.By != "fallback" || sel.Cause != "selector_unavailable:quota" {
 		t.Fatalf("suspended: selection = %+v", sel)
 	}
+	wantSelectorNotAsked(t, suspended, reply.TurnID)
 
 	for _, tc := range []struct {
 		name  string
@@ -748,12 +749,35 @@ candidates`, 1)
 			}
 			if tc.by == "selector" {
 				// It is asked, and waits in the queue until the cooldown ends.
+				waitFor(t, "the selector queued", func() bool {
+					for _, ev := range h.Events() {
+						if p, ok := ev.Payload.(*wire.EvParticipantState); ok && p.State == engine.ParticipantQueued {
+							return true
+						}
+					}
+					return false
+				})
+				// The cooldown is read under the engine's lock, so the queue's
+				// wake is armed by then.
+				if _, cooling, err := h.Engine.CoolingUntil("local", "llama5"); err != nil || !cooling {
+					t.Fatalf("cooling = %v, %v", cooling, err)
+				}
+				if n := len(selectorRequests(h)); n != 0 {
+					t.Fatalf("%d selector requests before its cooldown ended, want 0", n)
+				}
 				h.Clock.Advance(3 * time.Second)
 			}
 			wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
 			sel := selectionOf(t, h, reply.TurnID)
 			if sel.By != tc.by || sel.Cause != tc.cause {
 				t.Fatalf("selection = %+v", sel)
+			}
+			if tc.by == "selector" {
+				if n := len(selectorRequests(h)); n != 1 {
+					t.Fatalf("%d selector requests, want 1", n)
+				}
+			} else {
+				wantSelectorNotAsked(t, h, reply.TurnID)
 			}
 			charged := false
 			for name, got := range candidateProjections(t, h, reply.TurnID) {
@@ -767,6 +791,25 @@ candidates`, 1)
 				t.Fatalf("charge counted = %v with cause %s", charged, tc.cause)
 			}
 		})
+	}
+}
+
+// wantSelectorNotAsked checks a finished turn whose selector was not asked:
+// no request, no attempt and so nothing reserved, and a charge that is only
+// the chosen preset's sends.
+func wantSelectorNotAsked(t *testing.T, h *enginetest.Harness, turnID string) {
+	t.Helper()
+	if n := len(selectorRequests(h)); n != 0 {
+		t.Fatalf("%d selector requests, want 0", n)
+	}
+	for _, a := range turnAttempts(t, h, turnID) {
+		if a.Phase == "selector" {
+			t.Fatalf("selector attempt %+v, want none", a)
+		}
+	}
+	rec := budgetOf(t, h, turnID)
+	if rec.Reserved != 0 || int64(rec.Charged) != settledIn(t, h, turnID) {
+		t.Fatalf("budget = %+v, settled across the preset's sends = %d", rec, settledIn(t, h, turnID))
 	}
 }
 
