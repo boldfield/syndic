@@ -8,6 +8,10 @@ import (
 	"github.com/boldfield/syndic/internal/sandbox"
 )
 
+// backendConstructor builds the sandbox backend of a start and of the check.
+// It is the platform's; a test replaces it with a fake.
+var backendConstructor = platformBackend
+
 // execOptions is the daemon's wiring of command execution: the supervisor is
 // this binary's hidden subcommand, the backend the platform's, and the
 // self-test keeps its check-2 file in the engine's state directory. The
@@ -23,7 +27,7 @@ func execOptions(stateDir string) (engine.ExecOptions, error) {
 	}
 	return engine.ExecOptions{
 		Supervisor:   sandbox.Supervisor{Command: []string{exe, sandbox.SupervisorArg}},
-		NewBackend:   platformBackend,
+		NewBackend:   backendConstructor,
 		ProxyNetwork: proxyNetwork(),
 		ProxyAddr:    fixtureProxyAddr,
 		SelfTest:     sandbox.SelfTestConfig{StateDir: stateDir, Helper: exe, Network: func() (sandbox.NetworkFixture, error) { return sandbox.SelfTestNetwork(fixtureUnix, fixtureProxyAddr) }},

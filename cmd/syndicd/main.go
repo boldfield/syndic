@@ -33,6 +33,11 @@ const version = "dev"
 // in the daemon and exists for tests that need to control an adapter.
 var adapterHook func(transport.Adapter) transport.Adapter
 
+// adapterFailure, when set, is asked before each adapter is built and may
+// refuse it. It is nil in the daemon and exists for tests of the acceptance
+// phase.
+var adapterFailure func(p config.Participant) error
+
 // adapterVersionHook, when set, is told the version string the daemon hands
 // the engine with each adapter it builds. It is nil in the daemon.
 var adapterVersionHook func(adapterVersion string)
@@ -363,6 +368,11 @@ func daemonAdapter(secretsDir string) func(p config.Participant, ep config.Endpo
 	return func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error) {
 		if p.Route != "api" {
 			return nil, "", fmt.Errorf("participant %s: unsupported route: %s", p.ID, p.Route)
+		}
+		if adapterFailure != nil {
+			if err := adapterFailure(p); err != nil {
+				return nil, "", err
+			}
 		}
 		resolver := config.NewEnvFileResolver(secretsDir)
 		a, adapterVersion, err := openai.ForDialect(ep, resolver)

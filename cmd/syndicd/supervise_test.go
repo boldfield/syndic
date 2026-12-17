@@ -17,6 +17,11 @@ func TestMain(m *testing.M) {
 	if isSupervise(os.Args[1:]) {
 		os.Exit(supervise(os.Stderr))
 	}
+	if os.Getenv(holdProbeEnv) != "" {
+		backendConstructor = holdingBackend
+		sig := make(chan os.Signal)
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, sig))
+	}
 	os.Exit(m.Run())
 }
 
