@@ -421,8 +421,10 @@ binary = "/usr/bin/cli"`,
 		sigChan,
 	)
 
-	if exitCode != 1 {
-		t.Fatalf("want exit code 1, got %d; stderr: %s", exitCode, stderr.String())
+	// v12 section 2, step 5: a route this build does not serve is a refusal
+	// of the roster, so the start ends with the roster-refusal status.
+	if exitCode != 2 {
+		t.Fatalf("want exit code 2, got %d; stderr: %s", exitCode, stderr.String())
 	}
 
 	stderrOutput := stderr.String()
