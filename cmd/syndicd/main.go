@@ -60,6 +60,9 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	probeMissing := fs.Bool("probe-missing", false, "at start, also probe participants on endpoints declared metered or unknown that have no usable record")
 	probeRawDir := fs.String("probe-raw-dir", "", "directory for raw records of start-time probes (default: $XDG_DATA_HOME/syndic/evidence-raw)")
 	probeExportDir := fs.String("probe-export-dir", "", "directory for redacted exports of start-time probes (default: $XDG_DATA_HOME/syndic/evidence; use --probe-export-dir ./docs/evidence to produce exports to commit)")
+	check := fs.Bool("check", false, "report whether a start with the same arguments would accept the roster, and change nothing")
+	checkDeadline := fs.Duration("check-deadline", 0, "with -check, the time the backend support probe may take in all (internal; default none)")
+	checkTmpDir := fs.String("check-tmpdir", "", "with -check, the existing directory the backend support probe makes its temporary files in (internal)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -83,6 +86,18 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	}
 	*probeRawDir = resolveProbeRawDir(*probeRawDir)
 	*probeExportDir = resolveProbeExportDir(*probeExportDir)
+
+	// The check resolves no runtime paths: that would create the engine's
+	// directory, and the check writes nothing.
+	if *check {
+		return runCheck(checkArgs{
+			rosterPath:  absPath(*rosterPath),
+			journalPath: *journalPath,
+			secretsDir:  *secretsDir,
+			deadline:    *checkDeadline,
+			tmpDir:      *checkTmpDir,
+		}, stdout, stderr)
+	}
 
 	// Get XDG dirs for lockfile resolution
 	xdgRuntimeDir := os.Getenv("XDG_RUNTIME_DIR")
@@ -149,23 +164,7 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	eventHub := hub.New(store, 1024)
 
 	// NewAdapter creates adapters for the engine
-	newAdapterFunc := func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error) {
-		if p.Route != "api" {
-			return nil, "", fmt.Errorf("participant %s: unsupported route: %s", p.ID, p.Route)
-		}
-		resolver := config.NewEnvFileResolver(*secretsDir)
-		a, adapterVersion, err := openai.ForDialect(ep, resolver)
-		if err != nil {
-			return nil, "", fmt.Errorf("participant %s: %w", p.ID, err)
-		}
-		if adapterHook != nil {
-			a = adapterHook(a)
-		}
-		if adapterVersionHook != nil {
-			adapterVersionHook(adapterVersion)
-		}
-		return a, adapterVersion, nil
-	}
+	newAdapterFunc := daemonAdapter(*secretsDir)
 
 	// The control socket opens as soon as run_opened is committed, before
 	// any probe, so a client attaching during probing gets hello state
@@ -356,6 +355,27 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 				}
 			}
 		}
+	}
+}
+
+// daemonAdapter is the adapter constructor of a start and of the check.
+func daemonAdapter(secretsDir string) func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error) {
+	return func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error) {
+		if p.Route != "api" {
+			return nil, "", fmt.Errorf("participant %s: unsupported route: %s", p.ID, p.Route)
+		}
+		resolver := config.NewEnvFileResolver(secretsDir)
+		a, adapterVersion, err := openai.ForDialect(ep, resolver)
+		if err != nil {
+			return nil, "", fmt.Errorf("participant %s: %w", p.ID, err)
+		}
+		if adapterHook != nil {
+			a = adapterHook(a)
+		}
+		if adapterVersionHook != nil {
+			adapterVersionHook(adapterVersion)
+		}
+		return a, adapterVersion, nil
 	}
 }
 
