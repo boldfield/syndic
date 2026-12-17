@@ -13,9 +13,14 @@ real endpoint or needs a credential.
 
 J-10 added the end-to-end tests `internal/acceptance.TestV11SelectedTurnForEachByAndContext` (a
 selected turn for each `by` and each context, through the socket),
-`internal/acceptance.TestV11SelectionIsKeptFromParticipants` (the second line of "Shown and
-withheld", searching every request the fake adapter received across a turn with a repair, a
-revision and a terminal delivery and the turns after it) and
+`internal/acceptance.TestV11SelectionIsKeptFromParticipants` and
+`internal/acceptance.TestV11SelectionIsKeptFromDeliberateParticipants` (the second line of "Shown
+and withheld": across selected turns in review mode, one with a repair, a revision and terminal
+deliveries, and in deliberate mode, and the turns after them, every participant request the fake
+adapter received and every history document equal, apart from identities, those of a control run
+that names the same presets, so no member of the record, the closed enumerations included, was
+added in any form; and each member is searched for on its own, the preset-valued ones bare under
+sentinel preset names) and
 `internal/acceptance.TestV11SteeringCannotYieldAPresetOutsideTheCandidates` (section 8's bound),
 and two tests where a line had a part with none:
 `internal/engine.TestSelectedSubmitWithholdsHistoryWhenTheTaintedTurnIsTrimmedOutOfView` and
