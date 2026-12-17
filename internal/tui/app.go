@@ -690,8 +690,10 @@ func (a *App) Init() tea.Cmd {
 // now needs. A content reply itself starts none, so a failing fetch is retried
 // on the next event or tick, not in a loop.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	a.noteInput(msg)
 	_, cmd := a.update(msg)
 	a.syncTitle()
+	a.syncStatus()
 	a.refreshApplyForm()
 	a.forgetStaleList()
 	a.forgetStaleFileList()
