@@ -892,3 +892,56 @@ integrator = "author"
 		}
 	}
 }
+
+// TestStartManifestHashesTheRosterParsed: the file is replaced after the
+// harness wrote it and before the start; the start reads it once, so the
+// manifest's roster_file_sha256 is the hash of the bytes that governed the
+// run (Status compares that hash with the file on disk).
+func TestStartManifestHashesTheRosterParsed(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, nil, enginetest.NoStart())
+	replaced := enginetest.RosterTOML + "\n# replaced before the start\n"
+	if err := os.WriteFile(h.RosterPath, []byte(replaced), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Engine.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.RosterFileChanged {
+		t.Fatal("manifest roster_file_sha256 is not the hash of the roster file parsed")
+	}
+}
+
+func TestStartRefusesNonFiniteRosterNumbers(t *testing.T) {
+	tests := []struct {
+		name, from, to, want string
+	}{
+		{"participant bytes_per_token", "pool = \"default\"\n\n[[participants]]\nid = \"reviewer\"", "pool = \"default\"\nbytes_per_token = inf\n\n[[participants]]\nid = \"reviewer\"", `participant "author" bytes_per_token must be finite`},
+		{"endpoint tokens_per_byte_max", "tokens_per_byte_max = 1.0", "tokens_per_byte_max = inf", `endpoint "local" tokens_per_byte_max must be finite`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := strings.Replace(enginetest.RosterTOML, tc.from, tc.to, 1)
+			if bad == enginetest.RosterTOML {
+				t.Fatal("roster edit did not apply")
+			}
+			// The harness seeds from the valid roster; the file is replaced
+			// before the start, which is what refuses it.
+			h := enginetest.New(t, enginetest.RosterTOML, nil, enginetest.NoStart())
+			if err := os.WriteFile(h.RosterPath, []byte(bad), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := h.Engine.Start()
+			var re *engine.RosterError
+			if !errors.As(err, &re) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Start err = %v, want a *RosterError containing %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "build manifest") {
+				t.Fatalf("refused in manifest.Build, not validation: %v", err)
+			}
+		})
+	}
+}

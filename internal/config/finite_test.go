@@ -24,7 +24,7 @@ func TestValidateRefusesInfiniteNumbers(t *testing.T) {
 		{"endpoint +inf", func(r *Roster) { r.Endpoints[0].TokensPerByteMax = &inf }, `endpoint "ep1" tokens_per_byte_max must be finite`},
 		{"selector +inf", func(r *Roster) {
 			r.Selector = &Selector{Model: "gpt4", Endpoint: "ep1", BytesPerToken: &inf}
-		}, "selector: bytes_per_token"},
+		}, "selector: bytes_per_token must be finite"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,7 +87,51 @@ func TestRosterFloatFieldsAreAllValidated(t *testing.T) {
 		"Roster.Selector.BytesPerToken",
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("float fields = %v, want %v", got, want)
+		t.Fatalf("float fields = %v, want %v (add a +Inf case to TestEveryRosterFloatIsRefusedWhenInfinite)", got, want)
+	}
+}
+
+// TestEveryRosterFloatIsRefusedWhenInfinite sets each float field found by the
+// walk to +Inf on a valid roster and requires Validate to refuse it; a float
+// field with no setter here fails the walk test above.
+func TestEveryRosterFloatIsRefusedWhenInfinite(t *testing.T) {
+	inf := math.Inf(1)
+	setters := map[string]func(*Roster){
+		"Roster.Budgets.CalibrationSafety":           func(r *Roster) { r.Budgets.CalibrationSafety = &inf },
+		"Roster.Budgets.ContextMargin":               func(r *Roster) { r.Budgets.ContextMargin = &inf },
+		"Roster.Endpoints.TokensPerByteMax":          func(r *Roster) { r.Endpoints[0].TokensPerByteMax = &inf },
+		"Roster.Participants.BytesPerToken":          func(r *Roster) { r.Participants[0].BytesPerToken = &inf },
+		"Roster.Presets[].Budgets.CalibrationSafety": func(r *Roster) { withPreset(r, func(p *Preset) { p.Budgets = &Budgets{CalibrationSafety: &inf} }) },
+		"Roster.Presets[].Budgets.ContextMargin":     func(r *Roster) { withPreset(r, func(p *Preset) { p.Budgets = &Budgets{ContextMargin: &inf} }) },
+		"Roster.Quick[].Budgets.CalibrationSafety": func(r *Roster) {
+			r.Quick = map[string]QuickProfile{"q": {Preset: "review", Budgets: &Budgets{CalibrationSafety: &inf}}}
+		},
+		"Roster.Quick[].Budgets.ContextMargin": func(r *Roster) {
+			r.Quick = map[string]QuickProfile{"q": {Preset: "review", Budgets: &Budgets{ContextMargin: &inf}}}
+		},
+		"Roster.Selector.BytesPerToken": func(r *Roster) {
+			r.Selector = &Selector{Model: "gpt4", Endpoint: "ep1", BytesPerToken: &inf}
+		},
+	}
+	for path, set := range setters {
+		t.Run(path, func(t *testing.T) {
+			r := makeBaseRoster()
+			if err := r.Validate(); err != nil {
+				t.Fatalf("base roster invalid: %v", err)
+			}
+			set(r)
+			if err := r.Validate(); err == nil {
+				t.Fatalf("Validate accepted +Inf at %s", path)
+			}
+		})
+	}
+}
+
+func withPreset(r *Roster, f func(*Preset)) {
+	for name, p := range r.Presets {
+		f(&p)
+		r.Presets[name] = p
+		return
 	}
 }
 
