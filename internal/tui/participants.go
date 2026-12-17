@@ -382,6 +382,7 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 	}
 	head = append(head, execLines(s, width)...)
 	head = append(head, deliberateLines(s)...)
+	head = append(head, selectorLines(s)...)
 	// The chat's banner strip folds past maxBannerLines into "+<n> more";
 	// this tab lists every banner that applies.
 	if all := renderBanners(s); len(all) > maxBannerLines {

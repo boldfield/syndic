@@ -178,6 +178,7 @@ type App struct {
 	missedTerminalEvents   map[string]string // turn ids -> outcome, for display on reconnect; keyed by turn id
 	missedTerminalEventsTm map[string]string // turn ids -> timestamp for missed terminal events
 	isFirstConnect         bool              // true until first successful connection
+	autoFlag               bool              // --auto was given and the roster has not yet been asked
 	emitBell               func()            // injectable bell emitter; if nil, bells are not emitted
 }
 
@@ -1391,16 +1392,19 @@ func (a *App) enter() tea.Cmd {
 	if from := a.state.ContextFrom; from != "" {
 		contextFrom = &from
 	}
+	quick := a.quickSelection.selected(profiles)
+	attachments := a.attached.paths()
 	return a.send(submission{
 		input:            line,
 		preset:           a.state.NextPreset,
-		quickProfile:     a.quickSelection.selected(profiles),
+		quickProfile:     quick,
 		allowProvisional: a.allowProvisional,
 		workspace:        a.workDir,
 		conversationID:   conversationID,
 		maxRounds:        maxRounds,
 		contextFromTurn:  contextFrom,
-		attachments:      a.attached.paths(),
+		attachments:      attachments,
+		selected:         a.selectsMode(quick, attachments),
 	})
 }
 
@@ -1448,7 +1452,12 @@ func (a *App) ensureTurnInfo() {
 	if state == "" {
 		state = "submitted"
 	}
-	turns[id] = TurnInfo{ID: id, State: state, Preset: a.state.Run.DefaultPreset, ReviewerStates: map[string]string{}}
+	if state == wire.StateSelecting {
+		// A turn that is being selected has no preset yet.
+		turns[id] = TurnInfo{ID: id, State: state, SubmittedAt: a.now(), ReviewerStates: map[string]string{}}
+	} else {
+		turns[id] = TurnInfo{ID: id, State: state, Preset: a.state.Run.DefaultPreset, ReviewerStates: map[string]string{}}
+	}
 	a.state.Turns = turns
 }
 
@@ -1472,6 +1481,10 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 		a.inputs[msg.turnID] = msg.sub.input
 	}
 	a.state.TurnConversation = withTurnConversation(a.state.TurnConversation, msg.turnID, msg.conversationID)
+	if msg.state == wire.StateSelecting && a.state.TurnState[msg.turnID] == "" {
+		// The turn appears at once; its preset and estimate arrive with the selection.
+		a.state = setTurnState(a.state, msg.turnID, wire.StateSelecting)
+	}
 	// A reply that belongs to an earlier opening does not move the screen:
 	// the conversation was left since, and what is typed now is not its input.
 	if msg.sub.openingSet && msg.sub.opening != a.opening {
@@ -1516,6 +1529,13 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	a.state.Hello = msg.cl.Hello()
 	a.state = MergeStatus(a.state, &msg.status)
 	a.updateQuickProfileState()
+	if a.autoFlag {
+		a.autoFlag = false
+		if selectorOf(a.state) == nil {
+			a.state.Auto = autoUnset
+			a.say("--auto: " + noSelectorRefusal + "; selection stays off")
+		}
+	}
 	a.state.ConnState = ConnStateConnected
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.liveFromSeq = msg.liveFromSeq

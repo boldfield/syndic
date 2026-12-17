@@ -123,6 +123,7 @@ type TurnInfo struct {
 	WebFileAllowed  bool                    // the record states web and file content were combined
 	RetryOf         string                  // the turn this one retries, from turn_submitted or the record
 	AuthorTools     *wire.AuthorTools       // the author's tool account for the latest round, from the event or the record, the later replacing the earlier
+	Selection       *wire.ModeSelection     // how a selected turn's preset was chosen, from mode_selected or the record; nil for any other turn
 
 	// The two round sources each count from the turn's start, so Round takes
 	// the larger rather than adding them: a record fetched between replayed
@@ -230,9 +231,10 @@ type State struct {
 	LastBudgetExceeded  *struct{ Estimated, Reported int64 }
 	LastBudgetExhausted *struct{ Charged, Limit int64 }
 	UnapprovedProfile   *string
-	NextPreset          string // set by /mode: the preset of the next submit only
-	QuickInvalid        string // "quick: invalid <path>" when the project file cannot be used
-	ModeSubmissionID    string // submission id of the last submit that carried a /mode preset
+	NextPreset          string     // set by /mode: the preset of the next submit only
+	QuickInvalid        string     // "quick: invalid <path>" when the project file cannot be used
+	ModeSubmissionID    string     // submission id of the last submit that carried a /mode preset
+	Auto                AutoChoice // whether this process asked for selection; the roster's default holds until it does
 
 	// RoundLimit is the limit this process sends with a submit, when it set one.
 	RoundLimit *int
@@ -358,13 +360,24 @@ func apply(s State, f wire.Frame) State {
 				s.CurrentTurn = body.TurnID
 			}
 			turns := copyMap(s.Turns)
+			// A selected turn was created when it began selecting: its time
+			// and its selection record carry over to the turn it becomes.
+			submittedAt := frameTime
+			var selection *wire.ModeSelection
+			if prior, ok := turns[body.TurnID]; ok {
+				selection = prior.Selection
+				if prior.State == wire.StateSelecting && !prior.SubmittedAt.IsZero() {
+					submittedAt = prior.SubmittedAt
+				}
+			}
 			turns[body.TurnID] = TurnInfo{
 				ID:              body.TurnID,
 				State:           "submitted",
 				Preset:          body.Preset,
 				QuickProfile:    body.QuickProfile,
 				ModeOverride:    s.ModeSubmissionID != "" && s.ModeSubmissionID == body.SubmissionID,
-				SubmittedAt:     frameTime,
+				Selection:       selection,
+				SubmittedAt:     submittedAt,
 				SubmitSeq:       f.Seq,
 				RetryOf:         body.RetryOf,
 				EstimatedTokens: body.EstimatedTokens,
@@ -380,6 +393,10 @@ func apply(s State, f wire.Frame) State {
 			s.StreamTurn = body.TurnID
 			s = setTurnState(s, body.TurnID, body.State)
 			turns := copyMap(s.Turns)
+			if _, ok := turns[body.TurnID]; !ok && body.State == wire.StateSelecting {
+				// A selecting turn has no turn_submitted yet and no preset.
+				turns[body.TurnID] = TurnInfo{ID: body.TurnID, State: body.State, SubmittedAt: frameTime, ReviewerStates: make(map[string]string)}
+			}
 			if ti, ok := turns[body.TurnID]; ok {
 				prior := ti.State
 				ti.State = body.State
@@ -397,6 +414,20 @@ func apply(s State, f wire.Frame) State {
 				}
 				turns[body.TurnID] = ti
 			}
+			s.Turns = turns
+		}
+
+	case wire.EventKindModeSelected:
+		var body wire.EvModeSelected
+		if json.Unmarshal(f.Body, &body) == nil {
+			turns := copyMap(s.Turns)
+			ti, ok := turns[body.TurnID]
+			if !ok {
+				ti = TurnInfo{ID: body.TurnID, State: wire.StateSelecting, SubmittedAt: frameTime, ReviewerStates: make(map[string]string)}
+			}
+			selection := body.ModeSelection
+			ti.Selection = &selection
+			turns[body.TurnID] = ti
 			s.Turns = turns
 		}
 
@@ -987,6 +1018,11 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	}
 	if turn.RetryOf != "" {
 		ti.RetryOf = turn.RetryOf
+	}
+	// The selection record is immutable once written, so a record that has
+	// none yet never takes the one the event gave away.
+	if turn.Selection != nil {
+		ti.Selection = turn.Selection
 	}
 	// Both are fixed at admission, so a record that omits one never takes it
 	// away, and the two are updated independently.

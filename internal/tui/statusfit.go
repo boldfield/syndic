@@ -12,6 +12,7 @@ import (
 // Meter and tokens are one item: the meter, one space, the counter.
 type statusItems struct {
 	preset  string
+	auto    string // auto, beside the preset, while selection is on
 	next    string // next: <preset>, when /mode has set the next turn's preset
 	quick   string // quick:<name>
 	state   string
@@ -34,6 +35,7 @@ func (it statusItems) left() string {
 		}
 	}
 	add(it.preset)
+	add(it.auto)
 	add(it.next)
 	add(it.quick)
 	add(it.state)
@@ -78,12 +80,12 @@ func fitStatusLine(it statusItems, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	next, meter, reviews, round := it.next, it.meter, it.chatTab, it.round
+	auto, next, meter, reviews, round := it.auto, it.next, it.meter, it.chatTab, it.round
 	state, elapsed, reason := it.state, it.elapsed, it.reason
 
 	build := func(withState, withRight bool) (string, string) {
 		cur := it
-		cur.next, cur.meter, cur.round, cur.state, cur.elapsed, cur.reason = next, meter, round, state, elapsed, reason
+		cur.auto, cur.next, cur.meter, cur.round, cur.state, cur.elapsed, cur.reason = auto, next, meter, round, state, elapsed, reason
 		if !withState {
 			cur.state, cur.elapsed, cur.round, cur.reason = "", "", "", ""
 		}
@@ -106,6 +108,7 @@ func fitStatusLine(it statusItems, width int) string {
 	}
 
 	steps := []func(){
+		func() { auto = "" },
 		func() { next = "" },
 		func() { meter = "" },
 		func() { reviews = false },
