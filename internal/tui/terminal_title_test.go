@@ -414,3 +414,18 @@ func TestTitleAppleTerminalWritesTheBytes(t *testing.T) {
 		t.Fatalf("wrote %q, want %q", got, want)
 	}
 }
+
+func TestTitleEmojiClusterCutReachesTheTerminal(t *testing.T) {
+	wide := "😀"
+	cases := []struct{ name, want string }{
+		{strings.Repeat("x", 78) + wide, strings.Repeat("x", 78) + wide},
+		{strings.Repeat("x", 79) + wide, strings.Repeat("x", 79) + "…"},
+	}
+	for _, c := range cases {
+		a, rec := titledApp(t, nameConvA, xterm)
+		a.Update(nameReply(nameConvA, c.name, 1))
+		if got := rec.writes[len(rec.writes)-1]; got != titleOSC(c.want) {
+			t.Fatalf("name %q: wrote %q, want %q", c.name, got, titleOSC(c.want))
+		}
+	}
+}
