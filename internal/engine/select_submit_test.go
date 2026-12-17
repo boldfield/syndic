@@ -847,31 +847,7 @@ fallback = "readrev"`, 1)
 // History a tainted conversation may not send to the selector's endpoint is
 // withheld: the selector is not asked, so nothing is charged.
 func TestSelectedSubmitWithholdsHistoryBarredByEgress(t *testing.T) {
-	roster := egressRoster(t, "lan")
-	roster = strings.Replace(roster, "[[endpoints]]\nname = \"lan\"", `[[endpoints]]
-name = "far"
-base_url = "http://203.0.113.9:11434/v1"
-declared_location = "cloud"
-declared_execution = "remote"
-declared_billing = "none"
-network_dependency = "none"
-dialect = "chat_completions_v1"
-models = ["fmodel"]
-tokens_per_byte_max = 1.0
-
-[[endpoints]]
-name = "lan"`, 1)
-	roster = strings.Replace(roster, "allowed_destinations = []", `allowed_destinations = ["far"]`, 1)
-	// A participant on the endpoint gives the selector its adapter.
-	roster = strings.Replace(roster, "[[endpoints]]\nname = \"far\"", "[[participants]]\nid = \"spare\"\nmodel = \"fmodel\"\nroute = \"api\"\nendpoint = \"far\"\neligible_roles = [\"reviewer\"]\npool = \"default\"\n\n[[endpoints]]\nname = \"far\"", 1)
-	roster += `
-[selector]
-model = "fmodel"
-endpoint = "far"
-candidates = ["solo", "review"]
-fallback = "review"
-context = "history"
-`
+	roster := farSelectorRoster(t)
 	scripts := map[string][]fake.Step{"author": {enginetest.Reply("read it"), enginetest.Reply(authorText)}, "reviewer": {approveStep()}}
 	h := enginetest.New(t, roster, scripts,
 		enginetest.WithToolCalls("author", transport.TriYes), enginetest.WithToolCalls("reviewer", transport.TriYes),
