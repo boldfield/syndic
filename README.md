@@ -209,6 +209,10 @@ The participants tab shows who is configured and what each is doing:
 
 ![The participants tab](docs/screenshots/participants.png)
 
+### The terminal's title and tab status
+
+The TUI sets the terminal's title to the shown conversation's name (`syndic <short id>` for one without a name, `syndic` when there is none) and restores the title on exit. In iTerm2 the tab also shows whether the shown conversation's turn is working, done, failed or idle; iTerm2 itself returns done and failed to idle at the next key press. Nothing is written when standard output is not a terminal or `TERM` is `dumb` or unset, and the other commands (`syndic run`, `syndic conversations` and the rest) write nothing. There is no setting. The test suite checks the bytes the TUI writes; it did not test the behaviour in a real iTerm2 or inside tmux. See `docs/acceptance/v6-addendum-10.md`.
+
 ### Keys
 
 | Key | Action |
