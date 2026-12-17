@@ -261,6 +261,7 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 | `/trim <turn>` | Leave the turns before this one out of later history, after a confirmation. |
 | `/retry [<turn>]` | Submit the last turn of this conversation, or the named one, again: a new turn for the same request whose author is given the earlier candidate and what its reviewers said. The text in the input is left alone. |
 | `/mode <preset>` | Use this preset for the next prompt only. |
+| `/auto on\|off` | Let the selector choose the preset of each prompt, for this process. Needs a `[selector]` in the roster; a prompt with `/mode`, a quick profile or attachments is not selected. |
 | `/quick <name>\|off` | Select or deselect a quick profile for this client. |
 | `/rounds [n]` | Show the revisions allowed per turn, or set them for this client. |
 | `/cancel` | Cancel the running turn. |
@@ -550,7 +551,7 @@ The `[mcp]` table also takes these limits, with their defaults: `max_definition_
 
 | Command | Does |
 |---|---|
-| `syndic` | Open the terminal interface. Flags: `--new`, `--conversation <id, prefix or name>`, `--rounds <n>`, `--notify`, `--mouse`. |
+| `syndic` | Open the terminal interface. Flags: `--new`, `--conversation <id, prefix or name>`, `--rounds <n>`, `--notify`, `--mouse`, `--auto`. |
 | `syndic tui` | The explicit name of the same command, and it takes the same flags. Any other first argument that is not a subcommand and does not start with `-` is an `unknown subcommand` error. |
 | `syndic conversations` | List this directory's conversations, with the name of a named one in quotes. `--all` lists every directory's. `--hidden` lists the hidden ones too and marks them; it exits 2 against an engine without hiding. |
 | `syndic workspaces` | List the workspaces that have a conversation, latest activity first. Runs from any directory. `--hidden` also counts hidden conversations, printing `, <n> hidden` after the count where it is not zero, and lists a workspace that has only hidden ones; it exits 2 against an engine without hiding. |

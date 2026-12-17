@@ -60,6 +60,7 @@ type turnKey struct {
 	inBody  bodyKey // the body behind the turn's input ref, when nothing was typed
 	ansBody bodyKey // the body behind the turn's answer ref, when it has one
 	atBody  bodyKey // the body behind the turn's account ref, when it has one
+	rsBody  bodyKey // the body behind the selector's reason, when the turn has one
 	width   int
 	plain   bool
 	raw     bool
@@ -182,6 +183,9 @@ func chatTurnKey(s State, in chatInput, rec turnRecords, id string, first, trimm
 	}
 	if ref := authorToolsRef(ti); ref != "" {
 		k.atBody = bodyKeyOf(in.content, ref)
+	}
+	if ref := selectionReasonRef(ti.Selection); ref != "" {
+		k.rsBody = bodyKeyOf(in.content, ref)
 	}
 	if refs := answerRefs(s, id, ai); len(refs) > 0 {
 		k.ansBody = bodyKeyOf(ai.content, refs[0])

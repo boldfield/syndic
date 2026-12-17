@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // renderStrip returns the left part of the status line alone, width cells at
@@ -67,6 +69,7 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 	if current == "" {
 		if s.Status != nil {
 			it.preset = presetWithReviewer(s, s.Status.DefaultPreset)
+			it.auto = autoItem(s)
 			next()
 			it.state = "idle"
 			// The turn that ended last keeps its reason beside the state, so
@@ -83,6 +86,11 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 	}
 
 	it.preset = presetWithReviewer(s, ti.Preset)
+	it.auto = autoItem(s)
+	if ti.State == wire.StateSelecting && it.auto == "" {
+		// The turn is being selected whatever the setting is now.
+		it.auto = "auto"
+	}
 	next()
 	if ti.QuickProfile != nil && *ti.QuickProfile != "" {
 		if ti.ModeOverride {

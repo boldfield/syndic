@@ -62,6 +62,7 @@ type submitMsg struct {
 	sub            submission
 	turnID         string
 	conversationID string
+	state          string // wire.StateSelecting for the reply to a selected submit
 	err            error
 }
 
@@ -132,12 +133,13 @@ type submission struct {
 	opening          int      // the opening of the chat the submit was made in, when openingSet
 	openingSet       bool
 	retryOf          string // the turn a retry submit retries; empty for any other
+	selected         bool   // the selector chooses the preset (v11 delta, section 3)
 }
 
 // submitCmd sends the submission, first showing the request to observe if it is set.
 func submitCmd(ctx context.Context, cl *client.Client, sub submission, observe func(wire.SubmitRequest)) tea.Cmd {
 	return func() tea.Msg {
-		req := wire.SubmitRequest{SubmissionID: sub.id, Input: sub.input, QuickProfile: sub.quickProfile, Workspace: sub.workspace, ConversationID: sub.conversationID, MaxRounds: sub.maxRounds, ContextFromTurn: sub.contextFromTurn, Attachments: sub.attachments, RetryOf: sub.retryOf}
+		req := wire.SubmitRequest{SubmissionID: sub.id, Input: sub.input, QuickProfile: sub.quickProfile, Workspace: sub.workspace, ConversationID: sub.conversationID, MaxRounds: sub.maxRounds, ContextFromTurn: sub.contextFromTurn, Attachments: sub.attachments, RetryOf: sub.retryOf, Select: sub.selected}
 		if sub.preset != "" {
 			req.Preset = &sub.preset
 		}
@@ -152,7 +154,7 @@ func submitCmd(ctx context.Context, cl *client.Client, sub submission, observe f
 		if err != nil {
 			return submitMsg{sub: sub, err: err}
 		}
-		return submitMsg{sub: sub, turnID: reply.TurnID, conversationID: reply.ConversationID}
+		return submitMsg{sub: sub, turnID: reply.TurnID, conversationID: reply.ConversationID, state: reply.State}
 	}
 }
 

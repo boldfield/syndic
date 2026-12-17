@@ -21,6 +21,7 @@ var commands = map[string]commandHandler{
 	resumeCommandName: cmdResume,
 	"suspend":         cmdSuspend,
 	"mode":            cmdMode,
+	"auto":            cmdAuto,
 	"quick":           cmdQuick,
 	"participants":    cmdParticipants,
 	"cancel":          cmdCancel,
@@ -63,6 +64,7 @@ var commandHelp = []string{
 	"/apply                    show the frozen diff, then apply, discard or not now",
 	"/discard                  discard the change set; outcomes stay recorded",
 	"/mode <preset>            use the preset for the next submit only",
+	"/auto on|off              let the selector choose the mode, for this process",
 	"/quick <name>|off         select or deselect a quick profile for this process",
 	"/participants             show the participants tab",
 	"/cancel                   cancel the open turn",
@@ -84,6 +86,7 @@ var flagHelp = []string{
 	"--new                     start with an empty conversation",
 	"--conversation <selector> open a conversation by id, prefix or name",
 	"--rounds [n]              revisions allowed per turn, 0 to 5",
+	"--auto                    start with the selector choosing the mode",
 	"--notify                  ring the terminal on a live terminal event",
 	"--mouse                   enable mouse input for tabs and drawer",
 }
@@ -934,7 +937,7 @@ func (a *App) onWhy(msg whyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	if !isTerminalState(msg.turn.State) {
-		a.panel = []string{"turn " + msg.id + " is still running", "state: " + msg.turn.State}
+		a.panel = append([]string{"turn " + msg.id + " is still running", "state: " + msg.turn.State}, safeLines(selectionLines(msg.turn.Selection))...)
 		return a, nil
 	}
 	a.panel = whyLines(msg.id, msg.turn, a.state.LastBudgetNotice, toolResultsOf(a.state, msg.id))
@@ -968,6 +971,7 @@ func whyLines(id string, tr *wire.TurnReply, notice *BudgetNotice, tools turnToo
 func whyLinesRaw(id string, tr *wire.TurnReply, notice *BudgetNotice, tools turnToolResults) []string {
 	reason := deref(tr.TerminalReason)
 	lines := []string{fmt.Sprintf("turn %s: %s", id, tr.State), "reason: " + reason}
+	lines = append(lines, selectionLines(tr.Selection)...)
 
 	participantOf := map[string]string{}
 	for _, at := range tr.Attempts {

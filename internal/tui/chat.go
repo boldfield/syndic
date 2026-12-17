@@ -213,6 +213,11 @@ func chatRefs(s State, in chatInput) []string {
 		if ref := authorToolsRef(s.Turns[id]); ref != "" {
 			refs = append(refs, ref)
 		}
+		if sel := s.Turns[id].Selection; sel != nil {
+			if ref := selectionReasonRef(sel); ref != "" {
+				refs = append(refs, ref)
+			}
+		}
 		if _, ok := in.inputs[id]; !ok && s.Turns[id].InputRef != "" {
 			refs = append(refs, s.Turns[id].InputRef)
 		}
@@ -316,6 +321,13 @@ func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answer
 		input = append(input, l)
 	}
 	turn = append(turn, chatItem{id: "input", lines: input, undrawn: inputUndrawn})
+	if sel := s.Turns[id].Selection; sel != nil {
+		reason := ""
+		if ref := selectionReasonRef(sel); ref != "" && in.content != nil {
+			reason = bodyRaw(in.content, ref)
+		}
+		turn = append(turn, chatItem{id: "mode", lines: modeLine(sel, reason, in.width)})
+	}
 	if of := s.Turns[id].RetryOf; of != "" {
 		turn = append(turn, chatItem{id: "retry-of", lines: []string{contentPrefix + "retry of turn " + shortID(of)}})
 	}
