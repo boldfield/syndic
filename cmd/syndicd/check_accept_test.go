@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/lockfile"
 	"github.com/boldfield/syndic/internal/sandbox"
 )
 
@@ -233,8 +235,13 @@ func TestCheckProbeFail(t *testing.T) {
 // the referee identity's adapter is built at no point of the phase, so a
 // refusal of it is no refusal; a start degrades, as today.
 func TestCheckRefereeUnbuilt(t *testing.T) {
+	var mu sync.Mutex
+	refereeBuilds := 0
 	adapterFailure = func(p config.Participant) error {
 		if strings.HasPrefix(p.ID, "referee:") {
+			mu.Lock()
+			refereeBuilds++
+			mu.Unlock()
 			return errors.New("cannot build the referee adapter")
 		}
 		return nil
@@ -249,8 +256,20 @@ func TestCheckRefereeUnbuilt(t *testing.T) {
 	if code != 0 || stdout != "syndic-check/1\nok "+sha256Hex(roster)+"\n" {
 		t.Fatalf("check: exit %d stdout %q stderr %q", code, stdout, stderr)
 	}
+	mu.Lock()
+	builtByCheck := refereeBuilds
+	mu.Unlock()
+	if builtByCheck != 0 {
+		t.Fatalf("the check built the referee adapter %d times", builtByCheck)
+	}
 	if code := startAndStop(t, d); code != 0 {
 		t.Fatalf("start exit %d: %s", code, d.stderr.String())
+	}
+	mu.Lock()
+	builtByStart := refereeBuilds
+	mu.Unlock()
+	if builtByStart == 0 {
+		t.Fatal("a start never attempted the referee adapter, so the failure was not exercised")
 	}
 }
 
@@ -274,8 +293,7 @@ func TestCheckSecretRef(t *testing.T) {
 }
 
 // TestCheckBesideEngine: with an engine running, the
-// check changes neither the roster, nor the lock file, nor the journal's main
-// file, and leaves no probe temporary file.
+// check changes neither the roster nor the lock file, and leaves no probe temporary file.
 func TestCheckBesideEngine(t *testing.T) {
 	cs := newChatServer(t, nil)
 	d := newDaemonDirs(t, daemonRoster(cs.URL, "", false))
@@ -288,33 +306,33 @@ func TestCheckBesideEngine(t *testing.T) {
 		}
 		return string(b)
 	}
-	lock := filepath.Join(d.runtimeDir, "syndic", "lock")
-	if _, err := os.Stat(lock); err != nil {
-		lock = ""
+	paths, err := lockfile.Resolve(func(k string) string {
+		if k == "XDG_RUNTIME_DIR" {
+			return d.runtimeDir
+		}
+		return ""
+	}, os.Getenv("HOME"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The engine may write the journal; the check's own reads of it are
-	// tested in the journal package. The roster and the lock are not the
-	// engine's to write.
+	lock := paths.Lock
+	// The engine may write the journal; the journal's main file is compared
+	// where nothing else writes (TestCheckSucceedsWhileAnEngineHoldsTheLock).
 	rosterBefore := read(d.rosterPath)
-	lockBefore := ""
-	if lock != "" {
-		lockBefore = read(lock)
-	}
+	lockBefore := read(lock)
 	code, stdout, stderr := checkOf(t, d, "-check-tmpdir", tmp)
 	if code != 0 || !strings.HasPrefix(stdout, "syndic-check/1\nok ") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
 	}
-	d.sig <- os.Interrupt
-	if code := d.wait(10 * time.Second); code != 0 {
-		t.Fatalf("exit %d: %s", code, d.stderr.String())
-	}
 	if read(d.rosterPath) != rosterBefore {
 		t.Error("the roster changed")
 	}
-	if lock != "" {
-		if _, err := os.Stat(lock); err == nil && read(lock) != lockBefore {
-			t.Error("the lock file changed")
-		}
+	if read(lock) != lockBefore {
+		t.Error("the lock file changed")
+	}
+	d.sig <- os.Interrupt
+	if code := d.wait(10 * time.Second); code != 0 {
+		t.Fatalf("exit %d: %s", code, d.stderr.String())
 	}
 	if left, _ := os.ReadDir(tmp); len(left) != 0 {
 		t.Fatalf("probe temporary files remain: %v", left)

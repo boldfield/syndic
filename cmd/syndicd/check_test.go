@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/lockfile"
 )
 
@@ -94,6 +95,17 @@ func TestCheckValidRosterChangesNothing(t *testing.T) {
 
 func TestCheckSucceedsWhileAnEngineHoldsTheLock(t *testing.T) {
 	e := newCheckEnv(t, enginetest.RosterTOML)
+	tmp := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(e.journal), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := journal.Open(e.journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
 	paths, err := lockfile.Resolve(func(k string) string {
 		if k == "XDG_RUNTIME_DIR" {
 			return e.runtime
@@ -108,8 +120,34 @@ func TestCheckSucceedsWhileAnEngineHoldsTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Release() }()
-	if code, stdout, stderr := e.run(t); code != 0 || !strings.HasPrefix(stdout, "syndic-check/1\nok ") {
+	if _, err := os.Stat(paths.Lock); err != nil {
+		t.Fatalf("lock file absent: %v", err)
+	}
+	before := listing(t, e.dir)
+	if code, stdout, stderr := e.run(t, "-check-tmpdir", tmp); code != 0 || !strings.HasPrefix(stdout, "syndic-check/1\nok ") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	after := listing(t, e.dir)
+	// Reading the marks may leave the journal's own sidecar files; nothing
+	// else may appear, and nothing present may change.
+	for p := range after {
+		if _, ok := before[p]; !ok && p != e.journal+"-wal" && p != e.journal+"-shm" {
+			t.Errorf("%s was created", p)
+		}
+	}
+	for p, c := range before {
+		if after[p] != c {
+			t.Errorf("%s changed", p)
+		}
+	}
+	if _, ok := before[e.journal]; !ok {
+		t.Fatal("journal main file missing from the comparison")
+	}
+	if _, ok := before[paths.Lock]; !ok {
+		t.Fatal("lock file missing from the comparison")
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Fatalf("probe temporary files remain: %v", left)
 	}
 }
 
