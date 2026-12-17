@@ -858,48 +858,54 @@ func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster)
 				break
 			}
 		}
+		seedProbeRecord(t, store, profile, p.Model, openai.AdapterVersion)
+	}
+}
 
-		export := evidence.Export{
-			Redacted:                 true,
-			RedactionRule:            "redaction/v1",
-			EndpointName:             profile.Name,
-			DeclaredLocation:         profile.DeclaredLocation,
-			DeclaredExecution:        profile.DeclaredExecution,
-			DeclaredBilling:          profile.DeclaredBilling,
-			NetworkDependency:        profile.NetworkDependency,
-			Model:                    p.Model,
-			AuthMode:                 "none",
-			Identity:                 transport.NewUnknownIdentity(),
-			ReportedModel:            enginetest.DefaultReportedModel,
-			Streaming:                transport.TriUnknown,
-			CancelObservable:         transport.TriUnknown,
-			UsageAvailable:           transport.TriUnknown,
-			ModelsEndpoint:           transport.TriUnknown,
-			ModelListed:              transport.TriUnknown,
-			SystemRoleHonored:        transport.TriUnknown,
-			EligibleRequiredReviewer: transport.TriUnknown,
-			AdapterVersion:           openai.AdapterVersion,
-			ObservedAt:               time.Date(2026, time.November, 18, 12, 0, 0, 0, time.UTC),
-		}
+// seedProbeRecord journals a usable probe record of the model on the
+// endpoint, made by the adapter of the given version.
+func seedProbeRecord(t *testing.T, store *journal.Store, profile config.EndpointProfile, model, adapterVersion string) {
+	t.Helper()
+	export := evidence.Export{
+		Redacted:                 true,
+		RedactionRule:            "redaction/v1",
+		EndpointName:             profile.Name,
+		DeclaredLocation:         profile.DeclaredLocation,
+		DeclaredExecution:        profile.DeclaredExecution,
+		DeclaredBilling:          profile.DeclaredBilling,
+		NetworkDependency:        profile.NetworkDependency,
+		Model:                    model,
+		AuthMode:                 "none",
+		Identity:                 transport.NewUnknownIdentity(),
+		ReportedModel:            enginetest.DefaultReportedModel,
+		Streaming:                transport.TriUnknown,
+		CancelObservable:         transport.TriUnknown,
+		UsageAvailable:           transport.TriUnknown,
+		ModelsEndpoint:           transport.TriUnknown,
+		ModelListed:              transport.TriUnknown,
+		SystemRoleHonored:        transport.TriUnknown,
+		EligibleRequiredReviewer: transport.TriUnknown,
+		AdapterVersion:           adapterVersion,
+		ObservedAt:               time.Date(2026, time.November, 18, 12, 0, 0, 0, time.UTC),
+	}
 
-		contextBound := enginetest.DefaultContextBound
-		export.ContextBound = &contextBound
+	contextBound := enginetest.DefaultContextBound
+	export.ContextBound = &contextBound
 
-		calibration := transport.Calibration{Available: true, BytesPerToken: enginetest.DefaultCalibration}
+	calibration := transport.Calibration{Available: true, BytesPerToken: enginetest.DefaultCalibration}
 
-		pm, err := evidence.NewProbeManifest(export, profile, p.Model, openai.AdapterVersion, calibration)
-		if err != nil {
-			t.Fatalf("probe manifest for %s: %v", p.ID, err)
-		}
+	pm, err := evidence.NewProbeManifest(export, profile, model, adapterVersion, calibration)
+	if err != nil {
+		t.Fatalf("probe manifest for %s/%s: %v", profile.Name, model, err)
+	}
 
-		data, err := json.Marshal(pm)
-		if err != nil {
-			t.Fatalf("marshal probe manifest for %s: %v", p.ID, err)
-		}
+	data, err := json.Marshal(pm)
+	if err != nil {
+		t.Fatalf("marshal probe manifest for %s/%s: %v", profile.Name, model, err)
+	}
 
-		if _, _, err := store.CreateRun(data); err != nil {
-			t.Fatalf("seed probe record for %s: %v", p.ID, err)
-		}
+	if _, _, err := store.CreateRun(data); err != nil {
+		t.Fatalf("seed probe record for %s/%s: %v", profile.Name, model, err)
 	}
 }
 
