@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -606,11 +605,7 @@ func (e *Engine) Start() error {
 	if err != nil {
 		return &RosterError{Err: err}
 	}
-	file, err := os.ReadFile(path)
-	if err != nil {
-		return &RosterError{Err: err}
-	}
-	roster, err := config.Load(path)
+	roster, file, err := config.LoadWithBytes(path)
 	if err != nil {
 		return &RosterError{Err: err}
 	}

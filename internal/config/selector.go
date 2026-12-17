@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -147,7 +148,9 @@ func (r *Roster) validateSelector(endpoints map[string]EndpointProfile) []error 
 	if s.ContextTokens != nil && *s.ContextTokens < 1 {
 		errs = append(errs, fmt.Errorf("selector: context_tokens must be at least 1, got %d", *s.ContextTokens))
 	}
-	if s.BytesPerToken != nil && !(*s.BytesPerToken > 0) {
+	if s.BytesPerToken != nil && math.IsInf(*s.BytesPerToken, 0) {
+		errs = append(errs, fmt.Errorf("selector: bytes_per_token must be finite, got %v", *s.BytesPerToken))
+	} else if s.BytesPerToken != nil && !(*s.BytesPerToken > 0) {
 		errs = append(errs, fmt.Errorf("selector: bytes_per_token must be positive, got %v", *s.BytesPerToken))
 	}
 	switch s.Context {
