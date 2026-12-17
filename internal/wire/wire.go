@@ -188,6 +188,9 @@ type Error struct {
 	// whether the projection with no history is within the limit (v24 delta,
 	// section 4). A pointer so that false is still sent.
 	FitsWithoutHistory *bool `json:"fits_without_history,omitempty"`
+	// Refusals are the refusal lines of a roster_invalid error (v12 delta,
+	// section 3).
+	Refusals []string `json:"refusals,omitempty"`
 }
 
 func (e *Error) Error() string {
@@ -287,6 +290,10 @@ type HelloReply struct {
 	// Features names what the engine has beyond the base protocol; omitted
 	// when empty.
 	Features []string `json:"features,omitempty"`
+	// ReloadID is present when the run was started by a reload; RosterFileSHA256
+	// is the manifest's hash of the roster file as read (v12 delta, section 6).
+	ReloadID         string `json:"reload_id,omitempty"`
+	RosterFileSHA256 string `json:"roster_file_sha256,omitempty"`
 }
 
 // FeatureConversationNames is the hello feature of the conversation_name
@@ -1373,6 +1380,9 @@ type EvEngineStarted struct {
 	UnmatchedCooldowns []CooldownRecord `json:"unmatched_cooldowns,omitempty"`
 	// SuspendedRows are the member_health rows that are not healthy.
 	SuspendedRows []EvMemberHealth `json:"suspended_rows,omitempty"`
+	// ReloadID is present when the run was started by a reload (v12 delta,
+	// section 3).
+	ReloadID string `json:"reload_id,omitempty"`
 }
 
 // CooldownRecord is one cooldowns row as an event lists it.
@@ -1443,6 +1453,9 @@ type EvMemberHealth struct {
 
 type EvEngineStopping struct {
 	RunID string `json:"run_id"`
+	// ReloadID is present when the stop is the first half of a reload (v12
+	// delta, section 3).
+	ReloadID string `json:"reload_id,omitempty"`
 }
 
 type EvTurnSubmitted struct {

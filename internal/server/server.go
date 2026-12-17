@@ -954,6 +954,12 @@ func (c *connection) handleRequest(frame wire.Frame) {
 			return
 		}
 		c.handlePreset(frame)
+	case wire.RequestReload:
+		// No handler is registered yet: a later task of the v12 delta adds the
+		// engine behaviour behind this request. Until then every reload is
+		// unavailable because there is no executable to check.
+		detail := wire.ReloadDetailNoExecutable
+		c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeReloadUnavailable, Detail: &detail})
 	case wire.RequestConversationName:
 		if !c.server.has(wire.FeatureConversationNames) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})

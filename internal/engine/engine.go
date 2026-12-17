@@ -871,14 +871,15 @@ func (e *Engine) Hello() wire.HelloReply {
 		manifestHash = &e.manifestHash
 	}
 	return wire.HelloReply{
-		EngineVersion: e.version,
-		Protocol:      wire.ProtocolVersion,
-		RunID:         e.runID,
-		RunFirstSeq:   e.runFirstSeq,
-		RosterHash:    e.built.RosterHash,
-		ManifestHash:  manifestHash,
-		State:         e.runState,
-		Features:      []string{wire.FeatureConversationNames, wire.FeatureConversationSelect, wire.FeatureWorkspaces, wire.FeatureConversationHidden, wire.FeatureRetry, wire.FeatureCacheUsage, wire.FeatureSubmissions, wire.FeatureForks, wire.FeaturePresets},
+		EngineVersion:    e.version,
+		Protocol:         wire.ProtocolVersion,
+		RunID:            e.runID,
+		RunFirstSeq:      e.runFirstSeq,
+		RosterHash:       e.built.RosterHash,
+		RosterFileSHA256: e.built.RosterFileSHA256,
+		ManifestHash:     manifestHash,
+		State:            e.runState,
+		Features:         []string{wire.FeatureConversationNames, wire.FeatureConversationSelect, wire.FeatureWorkspaces, wire.FeatureConversationHidden, wire.FeatureRetry, wire.FeatureCacheUsage, wire.FeatureSubmissions, wire.FeatureForks, wire.FeaturePresets},
 	}
 }
 
