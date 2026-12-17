@@ -81,8 +81,15 @@ func cmdTUI(fs *flag.FlagSet, args []string) int {
 	tui.ApplyTerminalCapabilities(caps)
 
 	// Run Bubble Tea with mouse support if enabled
-	p := tea.NewProgram(app, flags.programOptions(caps)...)
+	// One guarded writer is the program's output and carries the title's
+	// writes too, so a title never lands inside one of the renderer's writes.
+	out := tui.NewGuardedOutput(os.Stdout)
+	reports := tui.DetectTerminalReports(os.Getenv, tui.IsStdoutTTY())
+	app.BeginTerminalReports(out, reports)
+	p := tea.NewProgram(app, append(flags.programOptions(caps), tea.WithOutput(out))...)
 	finalModel, err := p.Run()
+	// Run has restored the screen, on a clean quit and on an error alike.
+	tui.EndTerminalReports(out, reports)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: TUI error: %v\n", err)
 		return 2
