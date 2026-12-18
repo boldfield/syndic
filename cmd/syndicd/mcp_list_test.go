@@ -563,3 +563,55 @@ func TestNewMCPOptionsListingDeadlineDoesNotInterruptBuild(t *testing.T) {
 		t.Fatalf("self-test ran %d times; the completed build was not kept", n)
 	}
 }
+
+// v26 delta, section 10, line 19 and M9: a local server's identity under a
+// roster with sandbox = "none" is built from the unconfined policy document
+// and differs from the identity the same server has under "required".
+func TestLocalServerIdentityByRosterSandbox(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{})
+	cfg := config.MCPServer{Transport: "stdio", Command: "srv"}
+	identity := func(sandboxSetting string) (string, string, sandbox.SystemLocations) {
+		deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), passingSelfTest)
+		roster.Tools = &config.ToolsConfig{Exec: &config.ExecConfig{Sandbox: sandboxSetting}}
+		loc := &localLister{secrets: noSecrets{}, deps: deps, scrub: mcp.NewScrubList()}
+		lister, err := loc.build(t.Context(), roster)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash, err := lister.PolicyHash(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := &identities{secrets: noSecrets{}, scrub: mcp.NewScrubList()}
+		id, err := ids.local(cfg, hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ex := roster.ExecSettings()
+		return id, hash, sandbox.SystemLocations{
+			Path:          filepath.SplitList(ex.Path),
+			ReadOnlyPaths: append([]string(nil), ex.ReadOnlyPaths...),
+			Devices:       append([]string(nil), sandbox.DeviceNodes...),
+		}
+	}
+	noneID, noneHash, system := identity(config.ExecSandboxNone)
+	reqID, reqHash, _ := identity(config.ExecSandboxRequired)
+	policy := func(confined bool) string {
+		_, h, err := sandbox.ServerPolicyDocument(sandbox.ServerConfig{System: system, StateDir: "state", TempDir: "tmp"}, confined)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	if noneHash != policy(false) || reqHash != policy(true) {
+		t.Fatalf("hashes none=%s required=%s", noneHash, reqHash)
+	}
+	ids := &identities{secrets: noSecrets{}, scrub: mcp.NewScrubList()}
+	wantNone, err := ids.local(cfg, policy(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noneID != wantNone || noneID == reqID {
+		t.Errorf("identity none=%s required=%s want none=%s", noneID, reqID, wantNone)
+	}
+}
