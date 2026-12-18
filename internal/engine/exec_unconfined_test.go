@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -12,11 +13,14 @@ import (
 	"github.com/boldfield/syndic/internal/transport/fake"
 )
 
+// authoredCommand is the one command the author runs; no self-test uses it.
+const authoredCommand = "echo cs03-authored"
+
 // runReviewedCommand runs one bash call of the author in a review preset, on
 // the two fakes, and returns what they recorded together.
 func runReviewedCommand(t *testing.T, sandboxSetting string, conf, unconf *sandbox.Fake) []sandbox.FakeStart {
 	t.Helper()
-	bashArgs, _ := json.Marshal(map[string]string{"command": "true"})
+	bashArgs, _ := json.Marshal(map[string]string{"command": authoredCommand})
 	author := []fake.Step{
 		toolStepWith(call("b1", tools.NameBash, string(bashArgs))),
 		enginetest.Reply(commandAllow),
@@ -59,8 +63,20 @@ func TestCommandStartRecordedConfinedUnderRequired(t *testing.T) {
 	conf := sandbox.NewFake(allCaps, append(scripts, sandbox.FakeScript{})...)
 	unconf := sandbox.NewFakeUnconfined(sandbox.FakeScript{})
 	starts := runReviewedCommand(t, "required", conf, unconf)
-	if len(starts) == 0 || len(unconf.Starts()) != 0 {
-		t.Fatalf("starts %d, unconfined starts %d", len(starts), len(unconf.Starts()))
+	if len(unconf.Starts()) != 0 {
+		t.Fatalf("%d starts on the unconfined fake under required", len(unconf.Starts()))
+	}
+	authored := 0
+	for _, s := range starts {
+		if slices.Contains(s.Spec.Argv, authoredCommand) {
+			authored++
+			if !s.Confined {
+				t.Error("the authored command was recorded unconfined under required")
+			}
+		}
+	}
+	if authored != 1 {
+		t.Fatalf("the authored command started %d times in %+v, want once", authored, starts)
 	}
 	for i, s := range starts {
 		if !s.Confined {

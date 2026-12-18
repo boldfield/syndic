@@ -48,10 +48,6 @@ func (e *Engine) unconfinedBackend() sandbox.Backend {
 	return sandbox.NewNone(e.exec.Supervisor)
 }
 
-// UnconfinedBackend is the backend a run's local servers use under
-// sandbox = "none"; pass it as local.RunOptions.Unconfined.
-func (e *Engine) UnconfinedBackend() sandbox.Backend { return e.unconfinedBackend() }
-
 // ExecOptions is the engine's seam to command execution. The zero value
 // offers nothing under sandbox = "required": no backend is available.
 type ExecOptions struct {
