@@ -5,6 +5,8 @@ package reload
 import (
 	"context"
 	"errors"
+	"flag"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +31,10 @@ const (
 // TestMain makes the test binary the check child when the mode is set: the
 // binary the unit runs is itself.
 func TestMain(m *testing.M) {
+	// An image that predates the trampoline does not know its argument.
+	if os.Getenv(modeEnv) == "legacy" {
+		os.Exit(legacyMain(os.Args[1:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == TrampolineArg {
 		os.Exit(Trampoline(os.Args[2:], os.Stderr))
 	}
@@ -141,6 +147,30 @@ func childMain(mode string) {
 	default:
 		os.Exit(7)
 	}
+}
+
+// legacyMain stands for a syndicd built before the trampoline: it parses the
+// daemon's flags as syndicd does and, without -check, starts normally, which
+// it reports in place of taking the lock and opening the journal.
+func legacyMain(args []string) int {
+	fs := flag.NewFlagSet("syndicd", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	for _, name := range []string{"roster", "journal", "secrets-dir", "probe-raw-dir", "probe-export-dir", "check-tmpdir"} {
+		fs.String(name, "", "")
+	}
+	fs.Duration("check-deadline", 0, "")
+	check := fs.Bool("check", false, "")
+	fs.Bool("probe-missing", false, "")
+	fs.Bool("version", false, "")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *check {
+		_, _ = os.Stdout.WriteString("syndic-check/1\nok " + hash64 + "\n")
+		return 0
+	}
+	report("started")
+	return 0
 }
 
 // fixture sets the child's mode and a report file and returns the report path.
@@ -531,6 +561,60 @@ func TestLauncherThatCannotStart(t *testing.T) {
 	out := runBounded(t, Config{Launcher: []string{filepath.Join(t.TempDir(), "absent"), TrampolineArg}})
 	if out.Detail != DetailCheckNotStarted {
 		t.Fatalf("outcome = %+v", out)
+	}
+}
+
+func TestFallbackLauncherRunsThePathWithTheTrampolineFlag(t *testing.T) {
+	exe := func() (string, error) { return "/path/syndicd", nil }
+	for _, c := range []struct {
+		goos string
+		proc bool
+		want []string
+	}{
+		{"linux", true, []string{"/proc/self/exe", TrampolineArg}},
+		{"linux", false, []string{"/path/syndicd", TrampolineArg}},
+		{"darwin", false, []string{"/path/syndicd", TrampolineArg}},
+	} {
+		got, err := launcherFor(c.goos, c.proc, exe)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("launcherFor(%s, %v) = %q, %v; want %q", c.goos, c.proc, got, err, c.want)
+		}
+	}
+	if _, err := launcherFor("darwin", false, func() (string, error) { return "", errors.New("no") }); err == nil {
+		t.Error("unresolvable executable accepted")
+	}
+}
+
+// On the fallback path the trampoline is run through the file at the path.
+// A file there that does not know the trampoline must not start normally.
+func TestImageWithoutTheTrampolineDoesNotStartNormally(t *testing.T) {
+	path := fixture(t, "legacy")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher, err := launcherFor("darwin", false, func() (string, error) { return self, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := runBounded(t, Config{Launcher: launcher, Args: []string{"-roster", "r.toml"}})
+	if out.Detail != DetailCheckError || out.OK {
+		t.Fatalf("outcome = %+v", out)
+	}
+	if text, err := os.ReadFile(path); err == nil {
+		t.Fatalf("the image started normally: %q", text)
+	}
+
+	// The legacy image is faithful: given the trampoline as a word, as before,
+	// its flag parsing would stop there and it would start normally.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, self, "__check_exec", self, self, "-check", "-roster", "r.toml")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(path); string(text) != "started" {
+		t.Fatalf("legacy image did not start normally on a word: %q", text)
 	}
 }
 

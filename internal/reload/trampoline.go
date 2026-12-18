@@ -22,7 +22,13 @@ import (
 // goroutines of the engine open while it is started: marking the engine's
 // descriptors in the engine could not exclude one opened after the marking.
 // The process identifier and group do not change across the replacement.
-const TrampolineArg = "__check_exec"
+//
+// It has the form of a flag, so that an image which does not know it (an
+// earlier build, or another binary, at the path the fallback launcher runs)
+// refuses it while parsing its flags, before doing anything, and the check
+// ends as check_error. A word instead would end that image's flag parsing,
+// and it would start normally with neither -check nor the original flags.
+const TrampolineArg = "-__check_exec"
 
 // trampolineStatusFD is the trampoline's write end of the status pipe. It is
 // close-on-exec, so the engine reads end of file when the check has replaced
@@ -32,14 +38,18 @@ const trampolineStatusFD = 3
 // defaultLauncher is the command that runs the trampoline in the running
 // image: on Linux the image in memory, which knows TrampolineArg even when
 // the file at the path has since been replaced; elsewhere the file the
-// running image was started from.
+// running image was started from, which refuses TrampolineArg if it does not
+// know it.
 func defaultLauncher() ([]string, error) {
-	if runtime.GOOS == "linux" {
-		if _, err := os.Stat("/proc/self/exe"); err == nil {
-			return []string{"/proc/self/exe", TrampolineArg}, nil
-		}
+	_, err := os.Stat("/proc/self/exe")
+	return launcherFor(runtime.GOOS, err == nil, os.Executable)
+}
+
+func launcherFor(goos string, procSelfExe bool, executable func() (string, error)) ([]string, error) {
+	if goos == "linux" && procSelfExe {
+		return []string{"/proc/self/exe", TrampolineArg}, nil
 	}
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
 		return nil, err
 	}
