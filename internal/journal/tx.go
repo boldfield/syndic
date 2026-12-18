@@ -14,6 +14,15 @@ type Tx struct {
 	store *Store
 }
 
+// Locked runs fn while holding the mutex every Tx holds, without opening a
+// transaction: fn runs after any Tx in progress has ended and before the next
+// one starts. Calling a Store method or Tx from inside fn deadlocks.
+func (s *Store) Locked(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn()
+}
+
 // Tx runs all operations in fn inside a single transaction.
 // The store holds a mutex for the duration of each Tx, so two goroutines calling Tx
 // at once run one after the other. fn must use the *Tx it is given; calling a Store

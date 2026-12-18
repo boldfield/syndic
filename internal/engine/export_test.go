@@ -479,3 +479,8 @@ func (e *Engine) SelectorCharge(conversationID, input string) (charge int, cause
 
 // ManifestSearchHostForTest exposes manifestSearchHost to the external tests.
 func ManifestSearchHostForTest(manifest string) string { return manifestSearchHost(manifest) }
+
+// SetScreenerHook gives f each turn's screener as it is made, so a test can
+// look at what the turn added to its public set. Call it before the first
+// request.
+func (e *Engine) SetScreenerHook(f func(*tools.URLScreener)) { e.screenerHook = f }

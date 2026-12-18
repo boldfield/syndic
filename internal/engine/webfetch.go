@@ -28,6 +28,7 @@ type rechecked struct {
 	f       tools.WebFetcher
 	recheck func() error
 	err     error
+	urls    []string // every URL handed to the fetcher: the call's hops
 }
 
 // check is the re-check handed to the fetcher for its inner waits.
@@ -42,6 +43,7 @@ func (r *rechecked) check() error {
 }
 
 func (r *rechecked) Fetch(ctx context.Context, rawURL string) (*http.Response, error) {
+	r.urls = append(r.urls, rawURL)
 	if err := r.recheck(); err != nil {
 		r.err = err
 		return nil, err
@@ -77,7 +79,7 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&a); err != nil || dec.More() || strings.TrimSpace(a.URL) == "" {
 			res = tools.Result{Content: []byte("invalid arguments: url must be a non-empty string"), ErrorCode: tools.ErrCodeBadArguments}
-			return e.journalWebResult(call.ID, lim, res)
+			return e.journalWebResult(call.ID, lim, res, nil)
 		}
 		ref := callReferee{e: e, c: refereeCall{turnID: t.id, caller: caller, callID: call.ID, name: tools.NameWebFetch}}
 		var resolver tools.Resolver = net.DefaultResolver
@@ -103,14 +105,24 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		if err != nil {
 			return tools.Result{}, err
 		}
-		return e.journalWebResult(call.ID, lim, res)
+		// Recorded as executed (v27 delta, section 3, items 2 and 3): the
+		// string sent for the first request, and the result less what the
+		// call's own requests held, unless fetched pages are not public.
+		// The additions are made inside the recording transaction.
+		res, err = e.journalWebResult(call.ID, lim, res, func(content []byte) {
+			t.screener.AddPublicSentURL(a.URL)
+			if e.roster.FetchedPagesPublic() {
+				t.screener.AddPublicResult(content, rc.urls...)
+			}
+		})
+		return res, err
 	}
 }
 
 // journalWebResult journals the outcome of the accepted call against it.
 // It returns the outcome fitted to the call's limit: the one result that is
 // recorded and delivered.
-func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.Result) (tools.Result, error) {
+func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.Result, onExecuted func(content []byte)) (tools.Result, error) {
 	status := journal.ToolCallExecuted
 	if res.ErrorCode != "" {
 		status = journal.ToolCallError
@@ -122,8 +134,16 @@ func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.
 		content = []byte{}
 	}
 	if err := e.store.Tx(func(tx *journal.Tx) error {
-		_, err := tx.RecordToolResultWith(callID, status, content, res.ErrorCode, lim.Members())
-		return err
+		if _, err := tx.RecordToolResultWith(callID, status, content, res.ErrorCode, lim.Members()); err != nil {
+			return err
+		}
+		// Inside the transaction: the store lock is held, so a web call of
+		// another role cannot be screened between the result being recorded
+		// and its additions to the public set.
+		if onExecuted != nil && status == journal.ToolCallExecuted {
+			onExecuted(content)
+		}
+		return nil
 	}); err != nil {
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", callID, err)
 	}
