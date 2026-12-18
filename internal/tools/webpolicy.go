@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -241,6 +242,40 @@ func NewGETRequest(ctx context.Context, rawURL string) (*http.Request, error) {
 		return nil, refusal(RuleShape, "URL does not parse")
 	}
 	return req, nil
+}
+
+// SentURL is the string the engine sends for rawURL: the scheme, "://", the
+// value of the Host header and the request target as written on the request
+// line (v27 delta, section 3, item 2). It is read from the request
+// NewGETRequest builds, as the HTTP client writes it, so the two cannot differ.
+// The fragment, a zone of an address literal and any spelling the client
+// changes or drops are not in it.
+func SentURL(rawURL string) (string, error) {
+	req, err := NewGETRequest(context.Background(), rawURL)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	if err := req.Write(&buf); err != nil {
+		return "", err
+	}
+	head, rest, _ := strings.Cut(buf.String(), "\r\n")
+	// Split on the ASCII space only: the target may hold other whitespace
+	// bytes, and every one of them is sent.
+	method, afterMethod, ok := strings.Cut(head, " ")
+	target, proto, ok2 := "", "", false
+	if i := strings.LastIndexByte(afterMethod, ' '); ok && i >= 0 {
+		target, proto, ok2 = afterMethod[:i], afterMethod[i+1:], true
+	}
+	if !ok2 || method != http.MethodGet || proto != "HTTP/1.1" || target == "" {
+		return "", refusal(RuleShape, "request line is not readable")
+	}
+	hostLine, _, _ := strings.Cut(rest, "\r\n")
+	host, ok := strings.CutPrefix(hostLine, "Host: ")
+	if !ok {
+		return "", refusal(RuleShape, "request has no Host header")
+	}
+	return req.URL.Scheme + "://" + host + target, nil
 }
 
 // Resolver resolves a hostname. *net.Resolver satisfies it.
