@@ -204,8 +204,14 @@ func TestServerPolicyDocumentPinned(t *testing.T) {
 	} {
 		m := escapeFixture()
 		mod(&m)
-		_, ch, _ := ServerPolicyDocument(m, true)
-		_, uh, _ := ServerPolicyDocument(m, false)
+		_, ch, err := ServerPolicyDocument(m, true)
+		if err != nil {
+			t.Fatalf("%s confined: %v", name, err)
+		}
+		_, uh, err := ServerPolicyDocument(m, false)
+		if err != nil {
+			t.Fatalf("%s unconfined: %v", name, err)
+		}
 		if ch == confHash || uh == uncHash {
 			t.Errorf("%s does not change both hashes", name)
 		}
