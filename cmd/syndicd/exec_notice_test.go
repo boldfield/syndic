@@ -122,3 +122,32 @@ func TestStartLogOmitsFileWebLineWithoutTheCombination(t *testing.T) {
 		t.Fatalf("start log carries %q without the combination: %q", line, got)
 	}
 }
+
+const conversationOptOutLine = "exec: conversations may opt out of the sandbox; a conversation that has runs unconfined"
+
+func TestStartLogConversationOptOutLine(t *testing.T) {
+	required := strings.Replace(execNoneRosterTOML(), `sandbox = "none"`, `sandbox = "required"
+conversation_opt_out = true`, 1)
+	if got := startStderr(t, required, conversationOptOutLine); !strings.Contains(got, conversationOptOutLine+"\n") {
+		t.Fatalf("start log lacks %q: %q", conversationOptOutLine, got)
+	}
+	for name, roster := range map[string]string{
+		"key false":  strings.Replace(required, "conversation_opt_out = true", "conversation_opt_out = false", 1),
+		"key absent": enginetest.RosterTOML,
+		"none": strings.Replace(execNoneRosterTOML(), `sandbox = "none"`, `sandbox = "none"
+conversation_opt_out = true`, 1),
+	} {
+		if got := startStderr(t, roster, conversationOptOutLine); strings.Contains(got, conversationOptOutLine) {
+			t.Errorf("%s: start log carries the opt-out line: %q", name, got)
+		}
+	}
+}
+
+func TestStartLogNoneKeepsV7LineWithOptOut(t *testing.T) {
+	const line = "exec: sandbox none; filesystem and network confinement are unenforced"
+	roster := strings.Replace(execNoneRosterTOML(), `sandbox = "none"`, `sandbox = "none"
+conversation_opt_out = true`, 1)
+	if got := startStderr(t, roster, line); !strings.Contains(got, line+"\n") {
+		t.Fatalf("start log lacks %q: %q", line, got)
+	}
+}

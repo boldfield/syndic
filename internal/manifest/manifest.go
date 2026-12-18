@@ -62,6 +62,11 @@ type MCPServer struct {
 // section 3, "The opt-out").
 const SandboxNoneNotice = sandbox.NoneNotice
 
+// ConversationOptOutNotice is the line the run manifest and the engine's start
+// log carry with tools.exec.conversation_opt_out = true under
+// tools.exec.sandbox = "required" (v26 delta, section 7).
+const ConversationOptOutNotice = "exec: conversations may opt out of the sandbox; a conversation that has runs unconfined"
+
 // Sandbox is how commands are confined, as the run manifest records it
 // (v7 delta, section 3, "Manifest"; section 4, last bullet).
 type Sandbox struct {
@@ -622,6 +627,13 @@ func buildManifestJSON(in Input, participants map[string]Participant, probeManif
 			return nil, "", "", err
 		}
 		manifest["exec_sandbox"] = sb
+	}
+
+	if ex := in.Roster.ExecSettings(); ex.ConversationOptOut {
+		manifest["conversation_opt_out"] = true
+		if ex.Sandbox == config.ExecSandboxRequired {
+			manifest["conversation_opt_out_notice"] = ConversationOptOutNotice
+		}
 	}
 
 	if in.MCP != nil {
