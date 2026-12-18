@@ -21,7 +21,6 @@ const (
 	lineNameX     = "server-error-path-name"
 	lineNameBody  = "body-bytes-of-a-result"
 	lineNameInput = "input-of-an-excluded-turn"
-	lineNameZone  = "zone-only-bytes-here"
 )
 
 var refused = [2]string{journal.ToolCallError, tools.ErrCodeRefused}
