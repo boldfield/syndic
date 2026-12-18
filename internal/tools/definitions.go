@@ -114,13 +114,13 @@ var canonical = []definition{
 		}, "pattern"),
 	),
 	function(GroupWeb, NameWebFetch,
-		"Fetch a public web page or document with an HTTP GET request. `url` must be an absolute `http` or `https` URL. Returns the response body. The request is checked before it is sent and may be refused; a refusal is returned as an error that gives the reason. A redirect to a different host is not followed: its target is returned so that you can decide whether to fetch it. Do not put workspace content, secrets or personal data in the URL.",
+		"Fetch a public web page or document with an HTTP GET request. `url` must be an absolute `http` or `https` URL. Returns the response body. The request is checked before it is sent and may be refused; a refusal is returned as an error that gives the reason. A redirect to a different host is not followed: its target is returned so that you can decide whether to fetch it. Do not put workspace content, secrets or personal data in the URL. If a request is refused as carrying workspace content, a name in it becomes usable once the user has written it or a search result or page of this turn has returned it; do not repeat the same call unchanged.",
 		schema(map[string]interface{}{
 			"url": property("string", "Absolute http or https URL to fetch."),
 		}, "url"),
 	),
 	function(GroupWeb, NameWebSearch,
-		"Search the web. Returns a list of results, each with a title, a URL and a short extract. The query is checked before it is sent and may be refused; a refusal is returned as an error that gives the reason. Do not put workspace content, secrets or personal data in the query.",
+		"Search the web. Returns a list of results, each with a title, a URL and a short extract. The query is checked before it is sent and may be refused; a refusal is returned as an error that gives the reason. Do not put workspace content, secrets or personal data in the query. If a query is refused as carrying workspace content, a name in it becomes usable once the user has written it or a search result or page of this turn has returned it; do not repeat the same call unchanged.",
 		schema(map[string]interface{}{
 			"query": property("string", "The search text."),
 		}, "query"),

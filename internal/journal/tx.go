@@ -12,6 +12,25 @@ import (
 type Tx struct {
 	tx    *sql.Tx
 	store *Store
+	// afterCommit holds the functions AfterCommit queued, in order.
+	afterCommit []func()
+}
+
+// AfterCommit queues fn to run once the transaction has committed, while the
+// store's mutex is still held: no other Tx, and no Locked function, runs
+// between the commit and fn. If the transaction is rolled back or its commit
+// fails, fn is not run. Calling a Store method or Tx from inside fn deadlocks.
+func (tx *Tx) AfterCommit(fn func()) {
+	tx.afterCommit = append(tx.afterCommit, fn)
+}
+
+// Locked runs fn while holding the mutex every Tx holds, without opening a
+// transaction: fn runs after any Tx in progress has ended and before the next
+// one starts. Calling a Store method or Tx from inside fn deadlocks.
+func (s *Store) Locked(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn()
 }
 
 // Tx runs all operations in fn inside a single transaction.
@@ -57,6 +76,9 @@ func (s *Store) Tx(fn func(tx *Tx) error) error {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 
+	for _, f := range wrapper.afterCommit {
+		f()
+	}
 	return nil
 }
 

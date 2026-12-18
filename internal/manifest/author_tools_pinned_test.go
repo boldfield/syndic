@@ -18,8 +18,8 @@ import (
 // the addendum hashes no reviewer or author template (section 6), so these are
 // the values without the addendum.
 const (
-	beforeAuthorToolsDefinitionsHash = "9ac8c60e960a9e69ebf0257512f399b6181ac8c321b28ac87d165438e85c7862"
-	beforeAuthorToolsManifestSHA256  = "bd49c8ee4379f3c24f6ce1713c1913282cdecd617652af03be8cf0b2f0bce797"
+	beforeAuthorToolsDefinitionsHash = "67e485e657e36b6b3c249d573f8d7919bea9b440e759e86b35f69dc0374625a1"
+	beforeAuthorToolsManifestSHA256  = "f290f14206a8a3b801811c91420ac022def96a2243c5cc4d3981dbc3cd88687f"
 	beforeAuthorToolsRosterHash      = "4baa275499d988887083848fc08b0558c998604878e9abce0040e730d6c076fd"
 )
 
