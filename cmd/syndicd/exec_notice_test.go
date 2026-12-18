@@ -125,17 +125,31 @@ func TestStartLogOmitsFileWebLineWithoutTheCombination(t *testing.T) {
 
 const conversationOptOutLine = "exec: conversations may opt out of the sandbox; a conversation that has runs unconfined"
 
+// optOutRosterTOML is the base roster with an exec grant and a [tools.exec] table: the
+// referee model is seeded with the participants, so start probes nothing.
+func optOutRosterTOML(sandbox, optOut string) string {
+	r := strings.Replace(enginetest.RosterTOML, `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
+referee_model = "refmodel"`, 1) + `
+[presets.execreview]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read", "exec"]
+` + "\n[tools.exec]\nsandbox = \"" + sandbox + "\"\n"
+	if optOut != "" {
+		r += "conversation_opt_out = " + optOut + "\n"
+	}
+	return r
+}
+
 func TestStartLogConversationOptOutLine(t *testing.T) {
-	required := strings.Replace(execNoneRosterTOML(), `sandbox = "none"`, `sandbox = "required"
-conversation_opt_out = true`, 1)
-	if got := startStderr(t, required, conversationOptOutLine); !strings.Contains(got, conversationOptOutLine+"\n") {
+	if got := startStderr(t, optOutRosterTOML("required", "true"), conversationOptOutLine); !strings.Contains(got, conversationOptOutLine+"\n") {
 		t.Fatalf("start log lacks %q: %q", conversationOptOutLine, got)
 	}
 	for name, roster := range map[string]string{
-		"key false":  strings.Replace(required, "conversation_opt_out = true", "conversation_opt_out = false", 1),
+		"key false":  optOutRosterTOML("required", "false"),
 		"key absent": enginetest.RosterTOML,
-		"none": strings.Replace(execNoneRosterTOML(), `sandbox = "none"`, `sandbox = "none"
-conversation_opt_out = true`, 1),
+		"none":       optOutRosterTOML("none", "true"),
 	} {
 		if got := startStderr(t, roster, conversationOptOutLine); strings.Contains(got, conversationOptOutLine) {
 			t.Errorf("%s: start log carries the opt-out line: %q", name, got)
@@ -145,9 +159,7 @@ conversation_opt_out = true`, 1),
 
 func TestStartLogNoneKeepsV7LineWithOptOut(t *testing.T) {
 	const line = "exec: sandbox none; filesystem and network confinement are unenforced"
-	roster := strings.Replace(execNoneRosterTOML(), `sandbox = "none"`, `sandbox = "none"
-conversation_opt_out = true`, 1)
-	if got := startStderr(t, roster, line); !strings.Contains(got, line+"\n") {
+	if got := startStderr(t, optOutRosterTOML("none", "true"), line); !strings.Contains(got, line+"\n") {
 		t.Fatalf("start log lacks %q: %q", line, got)
 	}
 }

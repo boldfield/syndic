@@ -860,6 +860,24 @@ func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster)
 		}
 		seedProbeRecord(t, store, profile, p.Model, openai.AdapterVersion)
 	}
+	// A referee model is probed at start like a participant model.
+	for _, ep := range roster.Endpoints {
+		if ep.RefereeModel == "" {
+			continue
+		}
+		run := ep.RefereeExecutionEndpoint()
+		key := [2]string{run, ep.RefereeModel}
+		if seeded[key] {
+			continue
+		}
+		seeded[key] = true
+		for _, exec := range roster.Endpoints {
+			if exec.Name == run {
+				seedProbeRecord(t, store, exec, ep.RefereeModel, openai.AdapterVersion)
+				break
+			}
+		}
+	}
 }
 
 // seedProbeRecord journals a usable probe record of the model on the
