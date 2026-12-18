@@ -346,6 +346,7 @@ type Engine struct {
 	stoppingCh        chan struct{}
 	reloading         bool               // a reload is in steps 2 to 4
 	checkCancel       context.CancelFunc // kills the check child of that reload
+	checkDone         chan struct{}      // closed when the check of that reload has returned
 	reloadID          string             // the pending reload, once admitted
 	stoppedCh         chan struct{}      // closed with stopReport when the stop is over
 	stopReport        StopReport

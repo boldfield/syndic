@@ -4,11 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/reload"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -175,101 +178,6 @@ func TestReloadExecutableReplacedBeforeAdmission(t *testing.T) {
 	}
 }
 
-func TestReloadBusyWithOpenTurnUnforcedAndCompletes(t *testing.T) {
-	_, id := fakeExecutable(t)
-	h, turnID, _ := inReview(t, enginetest.WithReloadCheck(reloadOKCheck(id)))
-	_, err := h.Engine.Reload(context.Background(), false)
-	we := wantRefusal(t, err, wire.ErrorCodeBusy)
-	if we.TurnID == nil || *we.TurnID != turnID {
-		t.Fatalf("busy names %v, want %s", we.TurnID, turnID)
-	}
-	if err := h.Engine.RefuseIfStopping(); err != nil {
-		t.Fatal(err)
-	}
-	if h.Engine.StopReport().Reload {
-		t.Fatal("a reload is pending")
-	}
-}
-
-func TestReloadForceEndsOpenTurnIncompleteEngineStop(t *testing.T) {
-	_, id := fakeExecutable(t)
-	h, turnID, _ := inReview(t, enginetest.WithReloadCheck(reloadOKCheck(id)))
-	r := wantReload(t, reloadAsync(h, true))
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	rep := wantStopped(t, h)
-	if !rep.Reload || rep.ReloadID != r.reply.ReloadID {
-		t.Fatalf("report = %+v", rep)
-	}
-	wantStopEnd(t, h, turnID, "engine_stop")
-	wantStoppingEventReload(t, h, r.reply.ReloadID)
-	// A repeated submission still receives its stored reply.
-	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "question", Preset: sp("readreview")})
-	if err == nil && reply.TurnID != turnID {
-		t.Fatalf("replay returned turn %q", reply.TurnID)
-	}
-}
-
-func TestReloadBusyWithApplyWhateverForce(t *testing.T) {
-	_, id := fakeExecutable(t)
-	for _, force := range []bool{false, true} {
-		entered, release := make(chan string), make(chan struct{})
-		h, _, reply := stagedTurn(t, approveStep(),
-			enginetest.WithReloadCheck(reloadOKCheck(id)),
-			enginetest.WithBeforeApply(func(turnID string) {
-				entered <- turnID
-				<-release
-			}))
-		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
-		done := make(chan error, 1)
-		go func() { _, err := h.Engine.Apply(reply.TurnID); done <- err }()
-		<-entered
-		_, err := h.Engine.Reload(context.Background(), force)
-		we := wantRefusalDetail(t, err, wire.ErrorCodeBusy, "apply")
-		if we.TurnID == nil || *we.TurnID != reply.TurnID {
-			t.Fatalf("force=%v: busy names %v", force, we.TurnID)
-		}
-		close(release)
-		if err := <-done; err != nil {
-			t.Fatalf("force=%v: the apply failed: %v", force, err)
-		}
-		// With the apply over the reload is admitted, and then no apply is.
-		r := wantReload(t, reloadAsync(h, force))
-		if r.err != nil {
-			t.Fatal(r.err)
-		}
-		_, err = h.Engine.Apply(reply.TurnID)
-		_ = wantRefusal(t, err, wire.ErrorCodeStopping)
-	}
-}
-
-func TestReloadBusyWithDeliveryUnforcedAndForcedEndsIt(t *testing.T) {
-	t.Cleanup(engine.EnableDelivery())
-	_, id := fakeExecutable(t)
-	scripts := map[string][]fake.Step{
-		"author": {enginetest.Reply(authorText), ack()},
-		"r1":     {approveStep(), ack()},
-	}
-	h := enginetest.New(t, reviewRosterWithStopGrace("author", "5s", "r1"), scripts, enginetest.WithReloadCheck(reloadOKCheck(id)))
-	turnID := submitReview(t, h, "s1")
-	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
-	h.Hold("r1")
-	h.Hold("author")
-	waitFor(t, "a delivery in flight", func() bool {
-		return h.HoldPending("r1") || h.HoldPending("author")
-	})
-	_, err := h.Engine.Reload(context.Background(), false)
-	_ = wantRefusalDetail(t, err, wire.ErrorCodeBusy, "delivery")
-	r := wantReload(t, reloadAsync(h, true))
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	if rep := wantStopped(t, h); !rep.Reload {
-		t.Fatalf("report = %+v", rep)
-	}
-}
-
 func TestReloadTwoAtOnceOneProceeds(t *testing.T) {
 	_, id := fakeExecutable(t)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -375,9 +283,425 @@ func TestReloadSignalAfterAdmissionClearsPending(t *testing.T) {
 	wantStopEnd(t, h, turnID, "engine_stop")
 }
 
+// wantBusyTurn asserts a busy refusal that names turnID.
+func wantBusyTurn(t *testing.T, err error, turnID string) {
+	t.Helper()
+	we := wantRefusal(t, err, wire.ErrorCodeBusy)
+	if we.TurnID == nil || *we.TurnID != turnID {
+		t.Fatalf("busy names %v, want %s", we.TurnID, turnID)
+	}
+}
+
+// wantNotReloading asserts the engine took no step towards a stop.
+func wantNotReloading(t *testing.T, h *enginetest.Harness) {
+	t.Helper()
+	if err := h.Engine.RefuseIfStopping(); err != nil {
+		t.Fatalf("the engine is stopping: %v", err)
+	}
+	if engine.ReloadPending(h.Engine) {
+		t.Fatal("a reload is pending")
+	}
+}
+
+// A turn open in each of selecting, an author attempt in flight and waiting
+// between retries makes an unforced reload busy with the turn's id, and the
+// turn completes normally afterwards.
+func TestReloadBusyWithOpenTurnInEachStateAndCompletes(t *testing.T) {
+	_, id := fakeExecutable(t)
+	t.Run("selecting", func(t *testing.T) {
+		h := enginetest.New(t, selectorRoster("", ""), reviewedScripts(), enginetest.WithReloadCheck(reloadOKCheck(id)))
+		release := holdSelection(h)
+		defer release()
+		reply, err := h.Engine.Submit(selectReq("s1", "what is the answer?"))
+		if err != nil || reply.State != wire.StateSelecting {
+			t.Fatalf("submit: %+v, %v", reply, err)
+		}
+		_, err = h.Engine.Reload(context.Background(), false)
+		wantBusyTurn(t, err, reply.TurnID)
+		wantNotReloading(t, h)
+		release()
+		row := waitEnded(t, h, reply.TurnID)
+		if row.TerminalReason == "engine_stop" {
+			t.Fatalf("the turn ended %q %q", row.TerminalState, row.TerminalReason)
+		}
+		wantNotReloading(t, h)
+	})
+	t.Run("author in flight", func(t *testing.T) {
+		h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {enginetest.Reply("the answer")}},
+			enginetest.WithReloadCheck(reloadOKCheck(id)))
+		release := h.Hold("author")
+		defer release()
+		reply, err := h.Engine.Submit(soloReq("s1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the author attempt in flight", func() bool { return h.HoldPending("author") })
+		_, err = h.Engine.Reload(context.Background(), false)
+		wantBusyTurn(t, err, reply.TurnID)
+		wantNotReloading(t, h)
+		release()
+		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+		wantNotReloading(t, h)
+	})
+	t.Run("waiting between retries", func(t *testing.T) {
+		h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {throttledAfter(60000), enginetest.Reply("the answer")}},
+			enginetest.WithRand(constReader(0)), enginetest.WithReloadCheck(reloadOKCheck(id)))
+		reply, err := h.Engine.Submit(soloReq("s1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWaits(t, h, 1)
+		_, err = h.Engine.Reload(context.Background(), false)
+		wantBusyTurn(t, err, reply.TurnID)
+		wantNotReloading(t, h)
+		h.Clock.Advance(60 * time.Second)
+		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+		wantNotReloading(t, h)
+	})
+}
+
+// A forced reload with a turn open ends it incomplete engine_stop through
+// the terminal path, and a repeated submission still receives its stored
+// reply while a new one is refused stopping.
+func TestReloadForceEndsOpenTurnIncompleteEngineStop(t *testing.T) {
+	_, id := fakeExecutable(t)
+	h, turnID, _ := inReview(t, enginetest.WithReloadCheck(reloadOKCheck(id)))
+	r := wantReload(t, reloadAsync(h, true))
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	rep := wantStopped(t, h)
+	if !rep.Reload || rep.ReloadID != r.reply.ReloadID {
+		t.Fatalf("report = %+v", rep)
+	}
+	wantStopEnd(t, h, turnID, "engine_stop")
+	wantStoppingEventReload(t, h, r.reply.ReloadID)
+	turns := turnsOf(t, h)
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?"})
+	if err != nil || reply.TurnID != turnID {
+		t.Fatalf("replay = %+v, %v; want the stored reply for %s", reply, err, turnID)
+	}
+	if n := turnsOf(t, h); n != turns {
+		t.Fatalf("%d turns after the replay, want %d", n, turns)
+	}
+	_, err = h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "another question"})
+	_ = wantRefusal(t, err, wire.ErrorCodeStopping)
+	// The reviewer's attempt was in flight: its hold is recorded as a stop
+	// records it.
+	if _, found := getHold(t, h, attemptsOf(h, turnID, "reviewer")[0]); !found {
+		t.Fatal("no hold for the attempt in flight")
+	}
+}
+
+// A forced reload with a turn waiting between retries ends it as a stop does:
+// no hold, no unknown mark, and nothing more is sent.
+func TestReloadForceWhileWaitingRecordsNoHold(t *testing.T) {
+	_, id := fakeExecutable(t)
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {throttledAfter(60000), enginetest.Reply("never asked")}},
+		enginetest.WithRand(constReader(0)), enginetest.WithReloadCheck(reloadOKCheck(id)))
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWaits(t, h, 1)
+	a := attemptRow(t, h, reply.TurnID)
+	r := wantReload(t, reloadAsync(h, true))
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if rep := wantStopped(t, h); !rep.Reload {
+		t.Fatalf("report = %+v", rep)
+	}
+	wantStopEnd(t, h, reply.TurnID, "engine_stop")
+	wantNotSent(t, h, a)
+	if hasUnknown(h, a.ID) {
+		t.Fatal("a waiting attempt was marked unknown")
+	}
+	if _, found := getHold(t, h, a.ID); found {
+		t.Fatal("a waiting attempt left a hold")
+	}
+}
+
+// A delivery in flight makes an unforced reload busy with delivery; with
+// force it is ended as a stop ends it: cancelled with a hold, the turn the
+// engine had open ended engine_stop with no delivery of its own, and the
+// delivered turn's own end unchanged.
+func TestReloadBusyWithDeliveryUnforcedAndForcedEndsIt(t *testing.T) {
+	t.Cleanup(engine.EnableDelivery())
+	_, id := fakeExecutable(t)
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), {Kind: fake.StepKindHang}, {Kind: fake.StepKindHang}},
+		"r1":     {approveStep(), ack()},
+	}
+	h := enginetest.New(t, reviewRoster("author", "r1"), scripts, enginetest.ClockStart(farFuture), enginetest.WithReloadCheck(reloadOKCheck(id)))
+	turn1 := submitReview(t, h, "s1")
+	wantEnd(t, h, turn1, engine.StateApproved, "all_approved")
+	before := waitEnded(t, h, turn1)
+	waitFor(t, "author delivery in flight", func() bool { return len(deliveryCalls(h, "author")) == 1 })
+	deliveryID := deliveryCalls(h, "author")[0].Envelope.AttemptID
+
+	_, err := h.Engine.Reload(context.Background(), false)
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeBusy, "delivery")
+	wantNotReloading(t, h)
+
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "next question"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.Engine.Reload(context.Background(), false)
+	wantBusyTurn(t, err, reply.TurnID)
+
+	r := wantReload(t, reloadAsync(h, true))
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if rep := wantStopped(t, h); !rep.Reload || rep.ReloadID != r.reply.ReloadID {
+		t.Fatalf("report = %+v", rep)
+	}
+	wantStopEnd(t, h, reply.TurnID, "engine_stop")
+	cancelled := false
+	for _, c := range h.Adapters["author"].CancelCalls() {
+		cancelled = cancelled || c == deliveryID
+	}
+	if !cancelled {
+		t.Fatalf("delivery %s got no Cancel: %v", deliveryID, h.Adapters["author"].CancelCalls())
+	}
+	if _, found := getHold(t, h, deliveryID); !found {
+		t.Fatal("no hold for the cancelled delivery")
+	}
+	if n := len(deliveryCalls(h, "author")); n != 1 {
+		t.Fatalf("%d deliveries sent, want only the one in flight", n)
+	}
+	after := waitEnded(t, h, turn1)
+	if after.TerminalState != before.TerminalState || after.TerminalReason != before.TerminalReason {
+		t.Fatalf("delivered turn changed to %q %q", after.TerminalState, after.TerminalReason)
+	}
+}
+
+// During an apply a reload is busy with apply whatever force is, at the three
+// stages of the apply: the file phase (once the apply is open, before the
+// workspace is touched), the apply-time listing and an effect dispatch; the
+// apply then completes, and a reload after it is admitted.
+func TestReloadBusyWithApplyWhateverForce(t *testing.T) {
+	_, id := fakeExecutable(t)
+	for _, force := range []bool{false, true} {
+		t.Run("files", func(t *testing.T) {
+			entered, release := make(chan string), make(chan struct{})
+			h, dir, reply := stagedTurn(t, approveStep(),
+				enginetest.WithReloadCheck(reloadOKCheck(id)),
+				enginetest.WithBeforeApply(func(turnID string) {
+					entered <- turnID
+					<-release
+				}))
+			wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+			done := make(chan error, 1)
+			go func() { _, err := h.Engine.Apply(reply.TurnID); done <- err }()
+			<-entered
+			_, err := h.Engine.Reload(context.Background(), force)
+			we := wantRefusalDetail(t, err, wire.ErrorCodeBusy, "apply")
+			if we.TurnID == nil || *we.TurnID != reply.TurnID {
+				t.Fatalf("force=%v: busy names %v", force, we.TurnID)
+			}
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatalf("force=%v: the apply failed: %v", force, err)
+			}
+			fileIs(t, dir, "n1.txt", "one\n")
+			r := wantReload(t, reloadAsync(h, force))
+			if r.err != nil {
+				t.Fatal(r.err)
+			}
+			_, err = h.Engine.Apply(reply.TurnID)
+			_ = wantRefusal(t, err, wire.ErrorCodeStopping)
+		})
+		for _, stage := range []string{"listing", "dispatch"} {
+			t.Run(stage, func(t *testing.T) {
+				var armed atomic.Bool
+				entered, release := make(chan struct{}), make(chan struct{})
+				block := func() {
+					if armed.CompareAndSwap(true, false) {
+						entered <- struct{}{}
+						<-release
+					}
+				}
+				c := mcpCallHarness{opts: []enginetest.Option{enginetest.WithReloadCheck(reloadOKCheck(id))}}
+				if stage == "listing" {
+					c.listErr = func(context.Context, string) error { block(); return nil }
+				} else {
+					c.reply = func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply { block(); return okReply(ctx, req) }
+				}
+				h, _, turn := effectApprovedTurn(t, c, `{"q":"a"}`)
+				armed.Store(true)
+				done := make(chan error, 1)
+				go func() { _, err := h.Engine.Apply(turn); done <- err }()
+				<-entered
+				_, err := h.Engine.Reload(context.Background(), force)
+				we := wantRefusalDetail(t, err, wire.ErrorCodeBusy, "apply")
+				if we.TurnID == nil || *we.TurnID != turn {
+					t.Fatalf("%s, force=%v: busy names %v", stage, force, we.TurnID)
+				}
+				close(release)
+				if err := <-done; err != nil {
+					t.Fatalf("%s, force=%v: the apply failed: %v", stage, force, err)
+				}
+				wantStates(t, effectSet(t, h, turn), journal.EffectSetApplied, "done")
+				r := wantReload(t, reloadAsync(h, force))
+				if r.err != nil {
+					t.Fatal(r.err)
+				}
+			})
+		}
+	}
+}
+
+// A reload that reaches admission while the engine is probing is refused
+// probing and changes nothing.
+func TestReloadDuringProbingIsRefused(t *testing.T) {
+	env := newProbeEnv(t, probeRoster("flat"), goodCapability(), "")
+	e := env.newEngine(nil)
+	var err error
+	var ran bool
+	env.spies["author"].onProbe = func(string) {
+		if !ran {
+			ran = true
+			_, err = e.Reload(context.Background(), true)
+		}
+	}
+	if serr := e.Start(); serr != nil {
+		t.Fatal(serr)
+	}
+	if !ran {
+		t.Fatal("the probe hook never ran")
+	}
+	_ = wantRefusal(t, err, wire.ErrorCodeProbing)
+	if e.RefuseIfStopping() != nil || engine.ReloadPending(e) {
+		t.Fatal("the refused reload changed the engine")
+	}
+}
+
 func TestReloadBeforeStartIsRefused(t *testing.T) {
 	h := enginetest.New(t, enginetest.RosterTOML, nil, enginetest.NoStart())
 	if _, err := h.Engine.Reload(context.Background(), false); err == nil {
 		t.Fatal("a reload of an engine that has not started was accepted")
+	}
+}
+
+// An invalid roster is refused with its lines, journals nothing, and a submit
+// afterwards runs under the old roster.
+func TestReloadInvalidRosterLeavesTheOldRosterRunning(t *testing.T) {
+	_, id := fakeExecutable(t)
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {enginetest.Reply("the answer")}},
+		enginetest.WithReloadCheck(func(context.Context) reload.Outcome {
+			return reload.Outcome{Refusals: []string{"line one", "line two"}, Identity: id}
+		}))
+	before := h.Engine.Hello()
+	events := len(h.Events())
+	_, err := h.Engine.Reload(context.Background(), false)
+	we := wantRefusal(t, err, wire.ErrorCodeRosterInvalid)
+	if len(we.Refusals) != 2 || we.Refusals[0] != "line one" || we.Refusals[1] != "line two" {
+		t.Fatalf("refusals = %q", we.Refusals)
+	}
+	if n := len(h.Events()); n != events {
+		t.Fatalf("%d events, was %d", n, events)
+	}
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatalf("submit after the refusal: %v", err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	if h.Engine.Hello().RunID != before.RunID {
+		t.Fatal("the run changed")
+	}
+}
+
+// A requesting client that is gone once the reload is admitted does not stop
+// it: the stop runs and the report shows the reload pending.
+func TestReloadCompletesWhenTheCallerGoesAfterAdmission(t *testing.T) {
+	_, id := fakeExecutable(t)
+	h := enginetest.New(t, enginetest.RosterTOML, nil, enginetest.WithReloadCheck(reloadOKCheck(id)))
+	ctx, cancel := context.WithCancel(context.Background())
+	reply, err := h.Engine.Reload(ctx, false)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := wantStopped(t, h)
+	if rep.Err != nil || !rep.Reload || rep.ReloadID != reply.ReloadID {
+		t.Fatalf("report = %+v", rep)
+	}
+}
+
+// A stop whose terminal transaction cannot commit is reported to the owner
+// as failed with no reload pending, and an explicit Stop retries it.
+func TestReloadStopThatFailsIsReported(t *testing.T) {
+	_, id := fakeExecutable(t)
+	h, turnID, _ := inReview(t, enginetest.WithReloadCheck(reloadOKCheck(id)))
+	if _, err := h.DB.Conn().Exec(`CREATE TRIGGER no_terminal BEFORE UPDATE OF terminal_state ON turns
+		BEGIN SELECT RAISE(ABORT, 'no terminal'); END`); err != nil {
+		t.Fatal(err)
+	}
+	r := wantReload(t, reloadAsync(h, true))
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	rep := wantStopped(t, h)
+	if rep.Err == nil || rep.Reload || rep.ReloadID != "" {
+		t.Fatalf("report = %+v, want a failed stop with no reload", rep)
+	}
+	if _, err := h.DB.Conn().Exec(`DROP TRIGGER no_terminal`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Engine.Stop(context.Background()); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	wantStopEnd(t, h, turnID, "engine_stop")
+}
+
+// A stop signal during the check does not return before the cancelled check
+// has gone: the owner may exit once the stop is reported.
+func TestReloadStopSignalJoinsTheCancelledCheck(t *testing.T) {
+	_, id := fakeExecutable(t)
+	seen, cleanup := make(chan struct{}), make(chan struct{})
+	h := enginetest.New(t, enginetest.RosterTOML, nil, enginetest.WithReloadCheck(func(ctx context.Context) reload.Outcome {
+		<-ctx.Done()
+		close(seen)
+		<-cleanup
+		return reload.Outcome{Canceled: true, Identity: id}
+	}))
+	done := reloadAsync(h, false)
+	waitFor(t, "the check", func() bool { return h.Engine.RefuseIfStopping() == nil && engine.ReloadChecking(h.Engine) })
+	stopped := stopAsync(h, context.Background())
+	<-seen
+	select {
+	case err := <-stopped:
+		t.Fatalf("Stop returned (%v) before the cancelled check was over", err)
+	case <-h.Engine.Stopped():
+		t.Fatal("the stop was reported before the cancelled check was over")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(cleanup)
+	if err := wantStopReturns(t, stopped); err != nil {
+		t.Fatal(err)
+	}
+	_ = wantRefusal(t, wantReload(t, done).err, wire.ErrorCodeStopping)
+	wantStopped(t, h)
+}
+
+// A stop signal after the stop is reported and before the owner replaces the
+// image clears the report's reload.
+func TestReloadSignalAfterTheStopClearsTheReport(t *testing.T) {
+	_, id := fakeExecutable(t)
+	h := enginetest.New(t, enginetest.RosterTOML, nil, enginetest.WithReloadCheck(reloadOKCheck(id)))
+	if r := wantReload(t, reloadAsync(h, false)); r.err != nil {
+		t.Fatal(r.err)
+	}
+	if rep := wantStopped(t, h); !rep.Reload {
+		t.Fatalf("report = %+v", rep)
+	}
+	if err := h.Engine.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if rep := h.Engine.StopReport(); rep.Reload || rep.ReloadID != "" || rep.Err != nil {
+		t.Fatalf("report = %+v, want no replacement", rep)
 	}
 }

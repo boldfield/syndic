@@ -57,7 +57,16 @@ func (e *Engine) Stop(ctx context.Context) error {
 	e.stopping = true
 	// A stop signal during the check cancels the check (section 3).
 	e.cancelCheckLocked()
+	checkDone := e.checkDone
 	e.mu.Unlock()
+	// The cancelled check is joined before the stop is reported, so its
+	// child is reaped and its files removed before the owner may exit.
+	if checkDone != nil {
+		select {
+		case <-checkDone:
+		case <-ctx.Done():
+		}
+	}
 	return e.runStop(ctx, r)
 }
 

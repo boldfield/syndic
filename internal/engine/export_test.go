@@ -483,3 +483,10 @@ func ReloadPending(e *Engine) bool {
 	defer e.mu.Unlock()
 	return e.reloadID != ""
 }
+
+// ReloadChecking reports whether the check of a reload is running.
+func ReloadChecking(e *Engine) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.checkDone != nil
+}

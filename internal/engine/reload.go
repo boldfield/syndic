@@ -51,7 +51,13 @@ func (e *Engine) reportStopLocked(err error) {
 }
 
 // clearReloadLocked clears a pending reload. e.mu is held.
-func (e *Engine) clearReloadLocked() { e.reloadID = "" }
+// A report already published is cleared too, so the owner that reads it
+// before it replaces the image sees that no replacement follows.
+func (e *Engine) clearReloadLocked() {
+	e.reloadID = ""
+	e.stopReport.Reload = false
+	e.stopReport.ReloadID = ""
+}
 
 // cancelCheckLocked kills the check child, if one runs. e.mu is held.
 func (e *Engine) cancelCheckLocked() {
@@ -84,6 +90,8 @@ func (e *Engine) Reload(ctx context.Context, force bool) (wire.ReloadAcceptedRep
 	e.reloading = true
 	checkCtx, cancel := context.WithCancel(ctx)
 	e.checkCancel = cancel
+	checkDone := make(chan struct{})
+	e.checkDone = checkDone
 	run := e.reloadCheck
 	e.mu.Unlock()
 
@@ -94,11 +102,15 @@ func (e *Engine) Reload(ctx context.Context, force bool) (wire.ReloadAcceptedRep
 		out = reload.Run(checkCtx, e.reloadCfg)
 	}
 	cancel()
+	// The check has ended and its child is reaped: a stop signal that
+	// cancelled it may go on.
+	close(checkDone)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.reloading = false
 	e.checkCancel = nil
+	e.checkDone = nil
 
 	if e.stopping {
 		return wire.ReloadAcceptedReply{}, refusal(wire.ErrorCodeStopping)
@@ -139,8 +151,22 @@ func (e *Engine) Reload(ctx context.Context, force bool) (wire.ReloadAcceptedRep
 	e.stopping = true
 	e.reloadID = id
 	reply := wire.ReloadAcceptedReply{RunID: e.runID, ReloadID: id, RosterFileSHA256: out.Hash}
-	go func() { _ = e.runStop(context.Background(), r) }()
+	go e.runReloadStop(r)
 	return reply, nil
+}
+
+// runReloadStop runs the stop of an admitted reload. No caller waits for its
+// error, so a stop that fails is reported to the owner as failed, with no
+// reload pending; an explicit Stop may still retry it.
+func (e *Engine) runReloadStop(r *stopRun) {
+	err := e.runStop(context.Background(), r)
+	if err == nil {
+		return
+	}
+	e.mu.Lock()
+	e.clearReloadLocked()
+	e.reportStopLocked(err)
+	e.mu.Unlock()
 }
 
 // newReloadID returns 128 random bits in hexadecimal. e.mu is held.
