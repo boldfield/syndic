@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/sandbox"
 )
 
 const (
@@ -35,7 +37,7 @@ func seedOldTurns(t *testing.T, path string) map[string]string {
 		"t-garbage":  `not json`,
 	}
 	want := map[string]string{
-		"t-none": "none", "t-required": "required", "t-nobknd": "unknown",
+		"t-none": "none", "t-required": "required", "t-nobknd": "required",
 		"t-noexec": "unknown", "t-empty": "unknown", "t-garbage": "unknown",
 	}
 	if _, err := conn.Exec(`INSERT INTO conversations (id, workspace) VALUES ('c1', '/ws')`); err != nil {
@@ -102,5 +104,108 @@ func TestSandboxStateOfTurnPrefersTheRecordedState(t *testing.T) {
 	}
 	if got := engine.SandboxStateOfTurn(store, &journal.TurnRow{RunID: "no-such-run"}); got != "unknown" {
 		t.Errorf("turn of a run that cannot be read = %q; want unknown", got)
+	}
+}
+
+// noneExecRoster grants exec in a review preset, as sandbox = "none" requires.
+var noneExecRoster = refereeRoster(`
+[presets.execreview]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read", "exec"]
+
+[tools.exec]
+sandbox = "none"
+`)
+
+// oldTurnOfRun inserts, as the old schema had it, a turn of the run the
+// harness's engine started, with an empty state column.
+func oldTurnOfRun(t *testing.T, h *enginetest.Harness, turnID string) {
+	t.Helper()
+	conn := h.DB.Conn()
+	if _, err := conn.Exec(`INSERT OR IGNORE INTO conversations (id, workspace) VALUES ('c1', '/ws')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO turns (id, run_id, mode, conversation_id, terminal_state) VALUES (?, ?, 'solo', 'c1', 'solo_complete')`, turnID, h.Engine.Hello().RunID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sandboxRosters are the rosters whose runs write the manifests the old turns
+// are admitted by; each is started on the journal of the one before.
+func sandboxRosters(t *testing.T) []struct {
+	turn, want string
+	roster     string
+	opts       []enginetest.Option
+} {
+	t.Helper()
+	unconfined := sandbox.NewFakeUnconfined(sandbox.FakeScript{})
+	return []struct {
+		turn, want string
+		roster     string
+		opts       []enginetest.Option
+	}{
+		{"t-none", "none", noneExecRoster,
+			append(refereeOpts(), enginetest.WithExecFakes(engine.ExecOptions{Shells: []string{fakeShell(t, "bash")}, SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()}}, passingBackend(allCaps), unconfined))},
+		{"t-required", "required", execRoster("\n[tools.exec]\nsandbox = \"required\"\n"),
+			execOpts(t, passingBackend(allCaps), fakeShell(t, "bash"))},
+		// No backend on the host: the writer records the backend as null.
+		{"t-nobackend", "required", execRoster("\n[tools.exec]\nsandbox = \"required\"\n"),
+			execOpts(t, nil, fakeShell(t, "bash"))},
+		// A roster granting exec in no preset has no exec_sandbox.
+		{"t-noexec", "unknown", refereeRoster("\n[tools.exec]\nsandbox = \"required\"\n"), refereeOpts()},
+	}
+}
+
+// Old turns admitted by runs whose manifests the engine wrote under each
+// roster read the state of their own run under a present roster of
+// "required", again under one of "none", and the column stays empty.
+func TestSandboxStateOfOldTurnsAcrossRestartsUnderTheOtherRoster(t *testing.T) {
+	var prev *enginetest.Harness
+	var want = map[string]string{"t-nomanifest": "unknown"}
+	for _, c := range sandboxRosters(t) {
+		opts := c.opts
+		if prev != nil {
+			prev.Crash()
+			opts = append(append([]enginetest.Option{}, opts...), enginetest.OnJournalOf(prev))
+		}
+		prev = enginetest.New(t, c.roster, nil, opts...)
+		oldTurnOfRun(t, prev, c.turn)
+		want[c.turn] = c.want
+	}
+	// A run whose manifest is empty has no setting to give.
+	if _, err := prev.DB.Conn().Exec(`INSERT INTO runs (id, manifest, manifest_hash) VALUES ('run-nomanifest', '', 'mh')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prev.DB.Conn().Exec(`INSERT INTO turns (id, run_id, mode, conversation_id, terminal_state) VALUES ('t-nomanifest', 'run-nomanifest', 'solo', 'c1', 'solo_complete')`); err != nil {
+		t.Fatal(err)
+	}
+	// The present rosters: the first has sandbox = "required", the second
+	// sandbox = "none"; the state of an old turn is the same under both.
+	present := []struct {
+		roster string
+		opts   []enginetest.Option
+	}{
+		{execRoster("\n[tools.exec]\nsandbox = \"required\"\n"), execOpts(t, passingBackend(allCaps), fakeShell(t, "bash"))},
+		{noneExecRoster, append(refereeOpts(), enginetest.WithExecFakes(engine.ExecOptions{Shells: []string{fakeShell(t, "bash")}, SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()}}, passingBackend(allCaps), sandbox.NewFakeUnconfined(sandbox.FakeScript{})))},
+	}
+	for round, p := range present {
+		prev.Crash()
+		h := enginetest.New(t, p.roster, nil, append(append([]enginetest.Option{}, p.opts...), enginetest.OnJournalOf(prev))...)
+		for id, state := range want {
+			row, err := h.Store.GetTurn(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := engine.SandboxStateOfTurn(h.Store, row); got != state {
+				t.Errorf("present roster %d: state of %s = %q; want %q", round, id, got, state)
+			}
+			var n int
+			if err := h.DB.Conn().QueryRow(`SELECT COUNT(*) FROM turns WHERE id = ? AND sandbox_state IS NULL`, id).Scan(&n); err != nil || n != 1 {
+				t.Errorf("present roster %d: %s has a state column written (%d, %v)", round, id, n, err)
+			}
+		}
+		prev = h
 	}
 }

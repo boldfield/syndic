@@ -30,20 +30,29 @@ func SandboxStateOfTurn(store *journal.Store, row *journal.TurnRow) string {
 	return sandboxStateOfManifest(run.Manifest)
 }
 
-// sandboxStateOfManifest reads the backend the manifest's exec_sandbox
-// records: the unconfined backend means "none", any other named backend means
-// "required". The writer records the backend as null when none was available,
-// which gives no setting.
+// sandboxStateOfManifest reads the exec_sandbox the manifest records: the
+// unconfined backend means "none", any other backend means "required". The
+// writer records the backend as null when the roster's setting was "required"
+// and no backend was available (under "none" the backend is always the
+// unconfined one), so a null backend is "required" too. A manifest without an
+// exec_sandbox, or one whose exec_sandbox has no backend member, gives no
+// setting.
 func sandboxStateOfManifest(manifest []byte) string {
-	var m struct {
-		ExecSandbox *struct {
-			Backend *string `json:"backend"`
-		} `json:"exec_sandbox"`
+	var top struct {
+		ExecSandbox map[string]json.RawMessage `json:"exec_sandbox"`
 	}
-	if len(manifest) == 0 || json.Unmarshal(manifest, &m) != nil || m.ExecSandbox == nil || m.ExecSandbox.Backend == nil || *m.ExecSandbox.Backend == "" {
+	if len(manifest) == 0 || json.Unmarshal(manifest, &top) != nil {
 		return TurnSandboxUnknown
 	}
-	if *m.ExecSandbox.Backend == sandbox.NoneName {
+	raw, ok := top.ExecSandbox["backend"]
+	if !ok {
+		return TurnSandboxUnknown
+	}
+	var backend *string
+	if json.Unmarshal(raw, &backend) != nil {
+		return TurnSandboxUnknown
+	}
+	if backend != nil && *backend == sandbox.NoneName {
 		return journal.TurnSandboxNone
 	}
 	return journal.TurnSandboxRequired

@@ -2,11 +2,16 @@ package server_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/sandbox"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -74,38 +79,81 @@ func TestSelectedSubmitWithNoSelectorIsRefusedOverTheSocket(t *testing.T) {
 	}
 }
 
-// The turn reply carries sandbox "none" or "unknown" and omits it for
-// "required", for a recorded state and for one derived from the admitting
-// run's manifest (v26 delta, section 4; acceptance lines 24 and 27a).
-func TestTurnReplyCarriesTheSandboxState(t *testing.T) {
-	h := newHarness(t)
-	s := serve(t, h.Engine, h.Store, h.Hub)
-	r := s.raw()
-	r.hello()
-	conn := h.DB.Conn()
-	if _, err := conn.Exec(`INSERT INTO conversations (id, workspace) VALUES ('c1', '/ws')`); err != nil {
+const (
+	sandboxReviewPresetTOML = `
+[presets.execreview]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read", "exec"]
+`
+	sandboxTOML = `
+[tools.exec]
+sandbox = "%s"
+`
+)
+
+// sandboxRoster is the harness roster with a referee model, so that a preset
+// may grant exec, followed by extra.
+func sandboxRoster(extra string) string {
+	return strings.Replace(enginetest.RosterTOML, `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
+referee_model = "refmodel"`, 1) + extra
+}
+
+func sandboxExecOpts(t *testing.T) []enginetest.Option {
+	t.Helper()
+	caps := sandbox.Caps(sandbox.F, sandbox.N1, sandbox.N2, sandbox.P, sandbox.D)
+	sh := filepath.Join(t.TempDir(), "bash")
+	if err := os.WriteFile(sh, []byte("#!/bin/sh\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runs := map[string]string{
-		"old-none":     `{"exec_sandbox":{"backend":"none","config":{},"presets":{},"proxy":false}}`,
-		"old-required": `{"exec_sandbox":{"backend":"bwrap","config":{},"presets":{},"proxy":false}}`,
-		"old-unknown":  `{"roster":{}}`,
+	return []enginetest.Option{
+		enginetest.WithToolCalls("author", transport.TriYes),
+		enginetest.WithModelToolCalls("local", "refmodel", transport.TriYes),
+		enginetest.WithExecFakes(engine.ExecOptions{Shells: []string{sh}, SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()}},
+			sandbox.NewFake(caps, sandbox.FakeSelfTestScripts("", false)...), sandbox.NewFakeUnconfined(sandbox.FakeScript{})),
 	}
-	for id, m := range runs {
-		for _, stmt := range [][]any{
-			{`INSERT INTO runs (id, manifest, manifest_hash) VALUES (?, ?, 'mh')`, "r-" + id, m},
-			{`INSERT INTO turns (id, run_id, mode, conversation_id) VALUES (?, ?, 'solo', 'c1')`, id, "r-" + id},
-		} {
-			if _, err := conn.Exec(stmt[0].(string), stmt[1:]...); err != nil {
-				t.Fatal(err)
-			}
-		}
+}
+
+// startSandboxRun starts an engine under the roster, on the journal of prev
+// when there is one, and seeds a turn of its run as the old schema had it.
+func startSandboxRun(t *testing.T, prev *enginetest.Harness, roster, oldTurn string) *enginetest.Harness {
+	t.Helper()
+	opts := sandboxExecOpts(t)
+	if prev != nil {
+		prev.Crash()
+		opts = append(opts, enginetest.OnJournalOf(prev))
 	}
+	h := enginetest.New(t, roster, nil, opts...)
+	conn := h.DB.Conn()
+	if _, err := conn.Exec(`INSERT OR IGNORE INTO conversations (id, workspace) VALUES ('c1', '/ws')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO turns (id, run_id, mode, conversation_id, terminal_state) VALUES (?, ?, 'solo', 'c1', 'solo_complete')`, oldTurn, h.Engine.Hello().RunID); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// The turn reply carries sandbox "none" or "unknown" and omits it for
+// "required", for a recorded state and for one derived from the admitting
+// run's manifest, which here is the one the engine wrote under each roster
+// (v26 delta, section 4; acceptance lines 24 and 27a). The reply is the same
+// under a present roster of "required" with no preset granting exec.
+func TestTurnReplyCarriesTheSandboxState(t *testing.T) {
+	h := startSandboxRun(t, nil, sandboxRoster(sandboxReviewPresetTOML+fmt.Sprintf(sandboxTOML, "none")), "old-none")
+	h = startSandboxRun(t, h, sandboxRoster(sandboxReviewPresetTOML+fmt.Sprintf(sandboxTOML, "required")), "old-required")
+	// No preset grants exec here, so this run's manifest has no exec_sandbox.
+	h = startSandboxRun(t, h, sandboxRoster(fmt.Sprintf(sandboxTOML, "required")), "old-unknown")
+	conn := h.DB.Conn()
 	for id, state := range map[string]string{"new-none": "none", "new-required": "required"} {
-		if _, err := conn.Exec(`INSERT INTO turns (id, run_id, mode, conversation_id, sandbox_state) VALUES (?, ?, 'solo', 'c1', ?)`, id, "r-old-unknown", state); err != nil {
+		if _, err := conn.Exec(`INSERT INTO turns (id, run_id, mode, conversation_id, sandbox_state) VALUES (?, ?, 'solo', 'c1', ?)`, id, h.Engine.Hello().RunID, state); err != nil {
 			t.Fatal(err)
 		}
 	}
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	r := s.raw()
+	r.hello()
 	for id, want := range map[string]string{
 		"old-none": "none", "old-required": "", "old-unknown": "unknown",
 		"new-none": "none", "new-required": "",
@@ -122,6 +170,13 @@ func TestTurnReplyCarriesTheSandboxState(t *testing.T) {
 		}
 		if _, ok := members["opt_out_not_applied"]; ok {
 			t.Errorf("%s: the turn reply carries opt_out_not_applied", id)
+		}
+		var n int
+		if err := conn.QueryRow(`SELECT COUNT(*) FROM turns WHERE id = ? AND sandbox_state IS NULL`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(id, "old-") && n != 1 {
+			t.Errorf("%s: the state column was written", id)
 		}
 	}
 }
