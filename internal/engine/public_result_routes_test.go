@@ -44,19 +44,22 @@ func wantCanaryOf(t *testing.T, h *enginetest.Harness, c journal.ToolCall) {
 	}
 }
 
-// v27 acceptance line 7, a command: the output of a command, a git command
-// included, enters the canary corpus and not the public set, so a later URL
-// holding it is refused.
+// v27 acceptance line 7, a command: the output of a command that printed a
+// fetched page, and of a git command, enters the canary corpus and not the
+// public set, so a later URL holding a name either printed is refused.
 func TestPublicResultCommandOutputPutsNothingPublic(t *testing.T) {
 	net := resultWebNet(t, okPage)
 	secrets := &recordingSecrets{}
 	area := t.TempDir()
 	scripts := append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)
-	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("commit " + resNameA + "\n")}}})
+	// The command fetches a page and prints it, then prints git's log: the
+	// page names one name and the log another, each held by the file read.
+	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{
+		{Data: []byte("<html>the fetched page names " + resNameB + "</html>\n")},
+		{Data: []byte("commit " + resNameA + "\n")},
+	}})
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
 	waitAreaGoneAtCleanup(t, area)
-	// A command that prints a fetched page and one that prints git's log are
-	// alike to the engine: a command, whose output is only in the corpus.
 	bashArgs, _ := json.Marshal(map[string]string{"command": "curl https://" + fetchHost + "/page; git log"})
 	roster := execRoster(`
 [presets.execweb]
@@ -69,19 +72,28 @@ tools = ["read", "exec", "web"]
 		readNotesStep(),
 		toolStepWith(call("b0", tools.NameBash, string(bashArgs))), enginetest.Reply(commandAllow),
 		toolStepWith(fetchCall("c1", seedURL(otherHost, resNameA))),
+		toolStepWith(fetchCall("c2", seedURL(otherHost, resNameB))),
 		enginetest.Reply("answer"),
 	}}, append(refereeOpts(),
 		enginetest.WithExec(engine.ExecOptions{Backend: be, Shells: []string{fakeShell(t, "bash")}, SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()}, TempDir: area}),
 		enginetest.WithSearchNetwork(net.network()), enginetest.WithSecrets(secrets))...)
 	net.h = h
-	reply, err := h.Engine.Submit(toolReq("s1", "execweb", workspaceWith(t, map[string]string{"notes.txt": seedNotes(resNameA)})))
+	reply, err := h.Engine.Submit(toolReq("s1", "execweb", workspaceWith(t, map[string]string{"notes.txt": seedNotes(resNameA, resNameB)})))
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 	calls := toolCalls(t, h, reply.TurnID)
-	wantCalls(t, calls, executed, executed, refused)
+	wantCalls(t, calls, executed, executed, refused, refused)
+	out, err := h.Store.Content(calls[1].Result.ResultSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "the fetched page names "+resNameB) || !strings.Contains(string(out), "commit "+resNameA) {
+		t.Fatalf("recorded command output %q does not hold the page and the log", out)
+	}
 	wantCanaryOf(t, h, calls[2])
+	wantCanaryOf(t, h, calls[3])
 }
 
 // v27 acceptance line 7, an MCP call: the result of a call of any server,

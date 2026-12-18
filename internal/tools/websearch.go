@@ -373,8 +373,8 @@ func (t *WebSearchTools) finish(callID string, lim CallLimit, content []byte, er
 	return t.finishWith(callID, lim, content, err, nil)
 }
 
-// finishWith is finish with onOK, called inside the recording transaction,
-// with the result's bytes, when the call is recorded as executed.
+// finishWith is finish with onOK, called once the recording transaction has
+// committed, with the result's bytes, when the call is recorded as executed.
 func (t *WebSearchTools) finishWith(callID string, lim CallLimit, content []byte, err error, onOK func([]byte)) (Result, error) {
 	res, status, err := outcome(content, err)
 	if err != nil {
@@ -385,10 +385,12 @@ func (t *WebSearchTools) finishWith(callID string, lim CallLimit, content []byte
 		if _, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members()); e != nil {
 			return e
 		}
-		// Inside the transaction: the store lock is held, so a call of
-		// another role is not screened between the record and the additions.
+		// After the commit, with the store lock still held: nothing is added
+		// unless the result is recorded, and a call of another role is not
+		// screened between the record and the additions.
 		if onOK != nil && status == journal.ToolCallExecuted {
-			onOK(res.Content)
+			content := res.Content
+			tx.AfterCommit(func() { onOK(content) })
 		}
 		return nil
 	}); jerr != nil {

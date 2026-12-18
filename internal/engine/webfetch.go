@@ -108,7 +108,7 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		// Recorded as executed (v27 delta, section 3, items 2 and 3): the
 		// string sent for the first request, and the result less what the
 		// call's own requests held, unless fetched pages are not public.
-		// The additions are made inside the recording transaction.
+		// The additions are made when the recording transaction commits.
 		res, err = e.journalWebResult(call.ID, lim, res, func(content []byte) {
 			t.screener.AddPublicSentURL(a.URL)
 			if e.roster.FetchedPagesPublic() {
@@ -137,11 +137,11 @@ func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.
 		if _, err := tx.RecordToolResultWith(callID, status, content, res.ErrorCode, lim.Members()); err != nil {
 			return err
 		}
-		// Inside the transaction: the store lock is held, so a web call of
-		// another role cannot be screened between the result being recorded
-		// and its additions to the public set.
+		// After the commit, with the store lock still held: nothing is added
+		// unless the result is recorded, and a web call of another role
+		// cannot be screened between the record and the additions.
 		if onExecuted != nil && status == journal.ToolCallExecuted {
-			onExecuted(content)
+			tx.AfterCommit(func() { onExecuted(content) })
 		}
 		return nil
 	}); err != nil {
