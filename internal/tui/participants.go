@@ -379,6 +379,14 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 	head = append(head, healthLines(s, width, now)...)
 	if exposed := webFileParticipants(s); len(exposed) > 0 {
 		head = append(head, "web + file content: allowed for "+strings.Join(exposed, ", ")+"; pre-send checks + referee")
+		// The value is roster-wide, so the first exposed participant's line
+		// stands for all of them.
+		for _, id := range participantIDs(s) {
+			if p := s.Participants[id]; p.WebFile && p.FetchedPages != "" {
+				head = append(head, plain(p.FetchedPages))
+				break
+			}
+		}
 	}
 	head = append(head, execLines(s, width)...)
 	head = append(head, deliberateLines(s)...)
@@ -572,6 +580,9 @@ func participantDetail(s State, p ParticipantInfo, now time.Time) []string {
 	}
 	if p.WebFile {
 		lines = append(lines, "  web + file content: allowed, pre-send checks + referee")
+		if p.FetchedPages != "" {
+			lines = append(lines, "  "+plain(p.FetchedPages))
+		}
 	}
 	if p.WebOff != "" {
 		lines = append(lines, "  web: not offered, "+plain(p.WebOff))

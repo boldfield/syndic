@@ -351,6 +351,10 @@ type Participant struct {
 	// is unusable (WebOff) reaches nothing, so it does not set this; a web MCP
 	// tool, which the referee does not gate, does.
 	WebFile bool `json:"web_file,omitempty"`
+	// FetchedPages is set with WebFile: "fetched pages count as public" or
+	// "fetched pages do not count as public", by tools.web.fetched_pages_public
+	// (v27 delta section 6).
+	FetchedPages string `json:"fetched_pages,omitempty"`
 	// SearchOff is why web_search is not offered to a participant that a
 	// preset gives web: no provider is configured under [tools.web.search],
 	// the named provider is not one this build supports, or the provider host

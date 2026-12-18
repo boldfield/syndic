@@ -285,6 +285,9 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 	// gate a web MCP tool, so its holder is not told web is unoffered, and an
 	// exposure it carries stays live.
 	ws.WebFile = e.participantFileWebReachable(p)
+	if ws.WebFile {
+		ws.FetchedPages = fetchedPagesLine(e.roster.FetchedPagesPublic())
+	}
 	if e.participantHoldsWeb(p.ID) {
 		if reason := e.webOffReason(p.Endpoint); reason != "" {
 			ws.WebOff = &reason
@@ -572,4 +575,13 @@ func (e *Engine) healthStatus(reply *wire.StatusReply) error {
 		}
 		return nil
 	})
+}
+
+// fetchedPagesLine is what the status reply says of fetched pages where web
+// with file content is in effect (v27 delta section 6).
+func fetchedPagesLine(public bool) string {
+	if public {
+		return "fetched pages count as public"
+	}
+	return "fetched pages do not count as public"
 }

@@ -879,3 +879,43 @@ func TestRefereeRecordsNonUncertainClass(t *testing.T) {
 		t.Fatalf("dispatch row = %q, %d", class, wait)
 	}
 }
+
+// The participants reply says, beside web with file content, whether fetched
+// pages count as public: by default they do, with the key false they do not,
+// and where the combination is not in effect it says nothing (v27 section 6).
+func TestParticipantsReplyFetchedPagesLine(t *testing.T) {
+	cases := []struct {
+		name, extra, want string
+	}{
+		{"absent", "", "fetched pages count as public"},
+		{"true", "\n[tools.web]\nfetched_pages_public = true\n", "fetched pages count as public"},
+		{"false", "\n[tools.web]\nfetched_pages_public = false\n", "fetched pages do not count as public"},
+	}
+	for _, c := range cases {
+		roster := refereeRoster(`
+[presets.cross]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["read"]
+reviewer_tools = ["web"]
+`) + c.extra
+		h := enginetest.New(t, roster, map[string][]fake.Step{}, refereeOpts()...)
+		st, err := h.Engine.Status()
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		for _, p := range st.Participants {
+			want := ""
+			if p.WebFile {
+				want = c.want
+			}
+			if p.FetchedPages != want {
+				t.Errorf("%s: %s fetched_pages = %q, want %q", c.name, p.ID, p.FetchedPages, want)
+			}
+			if p.ID == "reviewer" && !p.WebFile {
+				t.Errorf("%s: reviewer not exposed; test is vacuous", c.name)
+			}
+		}
+	}
+}
