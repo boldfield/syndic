@@ -164,8 +164,13 @@ type openTurn struct {
 
 	// delivering is set once the turn has ended and its terminal deliveries
 	// are handed to the scheduler. They run after e.open has moved on.
-	delivering    bool
-	deliveryState string
+	// schedulingDeliveries is set while deliverTerminal hands them over, one
+	// recipient after another: a delivery that ends on the spot during that
+	// loop must not unregister the turn while later recipients are still to
+	// be scheduled.
+	delivering           bool
+	schedulingDeliveries bool
+	deliveryState        string
 }
 
 // submissionHash is the SHA-256 over the canonical JSON of the request

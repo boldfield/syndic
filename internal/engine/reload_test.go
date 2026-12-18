@@ -1222,3 +1222,109 @@ func TestReloadDecidedAsATurnCompletes(t *testing.T) {
 		wantReport(t, h, engine.StopReport{Reload: true, ReloadID: reloadID})
 	}
 }
+
+// deliveryAfterNotSent ends a review turn whose author is suspended at delivery
+// time, so that the author's delivery, the first scheduled, is refused on the
+// spot as not_sent:suspended and r1's, scheduled after it, is in flight. It
+// returns the turn and r1's delivery attempt once the journal is quiet.
+func deliveryAfterNotSent(t *testing.T) (h *enginetest.Harness, turnID, deliveryID string) {
+	t.Helper()
+	t.Cleanup(engine.EnableDelivery())
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText)},
+		"r1":     {approveStep(), {Kind: fake.StepKindHang}},
+	}
+	h = enginetest.New(t, reviewRoster("author", "r1"), scripts, enginetest.ClockStart(farFuture))
+	checkOK(t, h)
+	release := h.Hold("r1")
+	turnID = submitReview(t, h, "s1")
+	waitCount(t, h, wire.EventKindAttemptBegun, 2)
+	waitFor(t, "r1's review to be in flight", func() bool { return !h.HoldPending("r1") })
+	// The author's member is suspended before the turn ends: its delivery is
+	// refused at delivery time, after the turn's terminal has committed.
+	suspendRow(t, h, "local", "llama2", "operator")
+	release()
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	waitFor(t, "r1's delivery to be in flight", func() bool { return len(deliveryCalls(h, "r1")) == 1 })
+	waitFor(t, "verdicts_delivered", func() bool { return len(deliveredEvents(h)) == 1 })
+	deliveryID = deliveryCalls(h, "r1")[0].Envelope.AttemptID
+
+	var authorNotSent, r1Pending bool
+	for _, a := range deliveryAttempts(t, h, turnID) {
+		switch a.Participant {
+		case "author":
+			authorNotSent = a.State == "completed" && a.TransportStatus != nil && *a.TransportStatus == "not_sent:suspended"
+		case "r1":
+			r1Pending = a.ID == deliveryID && a.State == "pending"
+		}
+	}
+	if !authorNotSent || !r1Pending {
+		t.Fatalf("delivery attempts = %+v; want the author's not_sent:suspended and r1's pending", deliveryAttempts(t, h, turnID))
+	}
+	if n := len(deliveryCalls(h, "author")); n != 0 {
+		t.Fatalf("%d delivery requests sent to the suspended author", n)
+	}
+	return h, turnID, deliveryID
+}
+
+// A delivery still in flight after an earlier recipient's was refused on the
+// spot is a delivery in flight: without force the reload is busy with
+// delivery and nothing changes.
+func TestReloadBusyWithADeliveryAfterARecipientWasNotSent(t *testing.T) {
+	h, turnID, deliveryID := deliveryAfterNotSent(t)
+	before := waitEnded(t, h, turnID)
+	hello := h.Engine.Hello()
+	seq, _ := h.Store.MaxSeq()
+
+	_, err := h.Engine.Reload(context.Background(), false)
+	we := wantRefusalDetail(t, err, wire.ErrorCodeBusy, wire.BusyDetailDelivery)
+	if we.TurnID != nil {
+		t.Fatalf("busy with delivery names a turn: %q", *we.TurnID)
+	}
+	wantRunUnchanged(t, h, hello, seq)
+	wantNotStopped(t, h)
+	if calls := h.Adapters["r1"].CancelCalls(); len(calls) != 0 {
+		t.Fatalf("the delivery was cancelled by a refused reload: %v", calls)
+	}
+	if _, found := getHold(t, h, deliveryID); found {
+		t.Fatal("a refused reload recorded a hold for the delivery")
+	}
+	after := waitEnded(t, h, turnID)
+	if after.TerminalState != before.TerminalState || after.TerminalReason != before.TerminalReason {
+		t.Fatalf("earlier turn changed to %q %q", after.TerminalState, after.TerminalReason)
+	}
+}
+
+// With force, that delivery is ended as a stop ends it: cancelled at the
+// adapter with a hold recorded, while the recipient that was not sent gets
+// nothing more.
+func TestReloadForceEndsADeliveryAfterARecipientWasNotSent(t *testing.T) {
+	h, turnID, deliveryID := deliveryAfterNotSent(t)
+	before := waitEnded(t, h, turnID)
+
+	reply, err := h.Engine.Reload(context.Background(), true)
+	reloadID := wantAccepted(t, h, reply, err, checkHash)
+	wantStopped(t, h)
+	wantReport(t, h, engine.StopReport{Reload: true, ReloadID: reloadID})
+	if calls := h.Adapters["r1"].CancelCalls(); len(calls) != 1 || calls[0] != deliveryID {
+		t.Fatalf("r1 Cancel calls = %v, want [%s]", calls, deliveryID)
+	}
+	if _, found := getHold(t, h, deliveryID); !found {
+		t.Fatal("no hold for the cancelled delivery")
+	}
+	if calls := h.Adapters["author"].CancelCalls(); len(calls) != 0 {
+		t.Fatalf("author Cancel calls = %v for a delivery that was not sent", calls)
+	}
+	for _, a := range deliveryAttempts(t, h, turnID) {
+		if a.Participant == "author" {
+			if _, found := getHold(t, h, a.ID); found {
+				t.Fatal("a hold was recorded for the delivery that was not sent")
+			}
+		}
+	}
+	after := waitEnded(t, h, turnID)
+	if after.TerminalState != before.TerminalState || after.TerminalReason != before.TerminalReason {
+		t.Fatalf("earlier turn changed to %q %q", after.TerminalState, after.TerminalReason)
+	}
+	wantStoppingCarries(t, h, reloadID)
+}
