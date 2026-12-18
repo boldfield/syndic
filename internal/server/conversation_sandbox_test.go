@@ -3,6 +3,7 @@ package server_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -10,7 +11,9 @@ import (
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/server"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -73,9 +76,9 @@ func TestConversationSandboxFormBeforeState(t *testing.T) {
 		{"opt_out a number", `{"id":"c","opt_out":1}`},
 		{"opt_out null", `{"id":"c","opt_out":null}`},
 		{"opt_out twice, opposite", `{"id":"c","opt_out":true,"opt_out":false}`},
-		{"opt_out in two spellings", `{"id":"c","opt_out":true,"opt_out":true}`},
+		{"opt_out in two spellings", `{"id":"c","opt_out":true,"\u006fpt_out":false}`},
 		{"id twice", `{"id":"c","id":"c"}`},
-		{"id in two spellings", `{"id":"c","id":"d"}`},
+		{"id in two spellings", `{"id":"c","\u0069d":"d"}`},
 	}
 	for _, state := range []struct {
 		name string
@@ -263,3 +266,53 @@ func TestConversationSandboxFeature(t *testing.T) {
 }
 
 func isEngineOlder(err error) bool { return errors.Is(err, client.ErrEngineOlder) }
+
+// Line 4: a set is accepted while an apply runs, stores its row, and the apply
+// completes.
+func TestConversationSandboxAcceptedWhileApplyRuns(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	h := enginetest.New(t, toolRoster+optOutRoster, map[string][]fake.Step{
+		"author":   {toolStep(writeCall("w-n1.txt", "n1.txt", "one\n")), enginetest.Reply(authorText)},
+		"reviewer": {approve()},
+	}, enginetest.WithBeforeApply(func(string) {
+		entered <- struct{}{}
+		<-release
+	}))
+	dir := workspaceDir(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	reply, err := h.Engine.Submit(toolSubmit("s1", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := waitTerminal(t, h, reply.TurnID); row.TerminalState != engine.StateApproved {
+		t.Fatalf("turn ended %q, want approved", row.TerminalState)
+	}
+	type result struct {
+		reply wire.ApplyReply
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		r, err := s.dial().Apply(ctxT(t), reply.TurnID)
+		done <- result{r, err}
+	}()
+	<-entered
+	c := s.dial()
+	conv := newConversation(t, c)
+	got, err := c.SetConversationSandbox(ctxT(t), conv, true)
+	if err != nil || !got.OptOut || got.Seq == 0 {
+		t.Fatalf("set while an apply runs = %+v, %v", got, err)
+	}
+	state, err := h.Store.ConversationSandbox(conv)
+	if err != nil || !state.OptOut {
+		t.Fatalf("stored = %+v, %v", state, err)
+	}
+	close(release)
+	res := <-done
+	if res.err != nil || res.reply.State != journal.ChangeSetApplied {
+		t.Fatalf("apply = %+v, %v, want applied", res.reply, res.err)
+	}
+	if b, err := os.ReadFile(dir + "/n1.txt"); err != nil || string(b) != "one\n" {
+		t.Fatalf("n1.txt = %q, %v", b, err)
+	}
+}
