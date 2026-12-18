@@ -63,6 +63,12 @@ func (e *Engine) Stop(ctx context.Context) error {
 	// end the turn for a reason of its own while the check is joined.
 	g, err := e.beginStopLocked()
 	e.mu.Unlock()
+	// The cancellations get stop_grace whatever the check does: the grace
+	// wait and the journal's close do not wait for the check, which writes
+	// nothing once the engine is stopping.
+	if g != nil && err == nil {
+		err = e.finishStop(ctx, g)
+	}
 	// The cancelled check is joined before the stop is reported, so its
 	// child is reaped and its files removed before the owner may exit.
 	if checkDone != nil {
@@ -70,9 +76,6 @@ func (e *Engine) Stop(ctx context.Context) error {
 		case <-checkDone:
 		case <-ctx.Done():
 		}
-	}
-	if g != nil && err == nil {
-		err = e.finishStop(ctx, g)
 	}
 	return e.stopDone(ctx, r, err)
 }

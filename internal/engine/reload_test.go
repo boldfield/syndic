@@ -894,3 +894,63 @@ func TestReloadStopSignalDuringTheCheckEndsTheTurnAtOnce(t *testing.T) {
 	}
 	wantStopEnd(t, h, reply.TurnID, "engine_stop")
 }
+
+// A stop signal during the check gives the cancellations stop_grace whatever
+// the check does: the grace expires and the journal closes while the
+// cancelled check is still being joined, so a Cancel that confirms after the
+// grace leaves its hold in place. The stop is still reported only once the
+// check is over.
+func TestReloadStopSignalDuringTheCheckKeepsTheGrace(t *testing.T) {
+	_, id := fakeExecutable(t)
+	seen, cleanup := make(chan struct{}), make(chan struct{})
+	h, turnID, attemptID := inReview(t, enginetest.BlockingCancel(),
+		enginetest.WithReloadCheck(func(ctx context.Context) reload.Outcome {
+			<-ctx.Done()
+			close(seen)
+			<-cleanup
+			return reload.Outcome{Canceled: true, Identity: id}
+		}))
+	t.Cleanup(h.ReleaseBlockingCancel)
+	var once sync.Once
+	closeCleanup := func() { once.Do(func() { close(cleanup) }) }
+	t.Cleanup(closeCleanup)
+
+	done := reloadAsync(h, false)
+	waitFor(t, "the check", func() bool { return engine.ReloadChecking(h.Engine) })
+	stopped := stopAsync(h, context.Background())
+	<-seen
+	waitFor(t, "adapter Cancel", func() bool { return len(h.Adapters["reviewer"].CancelCalls()) == 1 })
+	if hold, found := getHold(t, h, attemptID); !found || hold.ReleasedAt != nil {
+		t.Fatalf("hold = %+v, found %v; want held while Cancel is out", hold, found)
+	}
+
+	// The grace expires while the check's cleanup is still blocked.
+	h.Clock.Advance(stopGrace + time.Second)
+	waitFor(t, "the journal to close at the end of the grace", func() bool { return engine.JournalClosed(h.Engine) })
+	select {
+	case err := <-stopped:
+		t.Fatalf("Stop returned (%v) before the cancelled check was over", err)
+	case <-h.Engine.Stopped():
+		t.Fatal("the stop was reported before the cancelled check was over")
+	default:
+	}
+	// A Cancel that confirms after the grace writes nothing.
+	events := len(h.Events())
+	h.ReleaseBlockingCancel()
+
+	closeCleanup()
+	if err := wantStopReturns(t, stopped); err != nil {
+		t.Fatal(err)
+	}
+	_ = wantRefusal(t, wantReload(t, done).err, wire.ErrorCodeStopping)
+	if rep := wantStopped(t, h); rep.Err != nil || rep.Reload {
+		t.Fatalf("report = %+v", rep)
+	}
+	wantStopEnd(t, h, turnID, "engine_stop")
+	if hold, found := getHold(t, h, attemptID); !found || hold.ReleasedAt != nil {
+		t.Fatalf("hold = %+v, found %v; want unreleased after the grace", hold, found)
+	}
+	if n := len(h.Events()); n != events {
+		t.Fatalf("%d events after the grace, want %d", n, events)
+	}
+}

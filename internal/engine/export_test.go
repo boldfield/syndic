@@ -490,3 +490,10 @@ func ReloadChecking(e *Engine) bool {
 	defer e.mu.Unlock()
 	return e.checkDone != nil
 }
+
+// JournalClosed reports whether the engine has stopped writing to the journal.
+func JournalClosed(e *Engine) bool {
+	e.gate.Lock()
+	defer e.gate.Unlock()
+	return e.closed
+}
