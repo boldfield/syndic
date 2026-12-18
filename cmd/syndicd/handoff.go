@@ -94,6 +94,7 @@ func replaceImage(lock *lockfile.Lock, r replacement, reloadID string) error {
 	if err != nil {
 		return err
 	}
+	closeOnExecAllBut(fd)
 	env := append(append([]string(nil), r.env...),
 		reloadIDEnv+"="+reloadID,
 		reloadLockFDEnv+"="+strconv.Itoa(fd))
@@ -102,4 +103,24 @@ func replaceImage(lock *lockfile.Lock, r replacement, reloadID string) error {
 	})
 	unix.CloseOnExec(fd)
 	return fmt.Errorf("execute %s: %w", r.exe, err)
+}
+
+// closeOnExecAllBut sets close-on-exec on every open descriptor above standard
+// error except keep, so a descriptor that was opened without the flag cannot
+// reach the new image.
+func closeOnExecAllBut(keep int) {
+	for _, dir := range []string{"/proc/self/fd", "/dev/fd"} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			n, err := strconv.Atoi(e.Name())
+			if err != nil || n <= 2 || n == keep {
+				continue
+			}
+			unix.CloseOnExec(n)
+		}
+		return
+	}
 }
