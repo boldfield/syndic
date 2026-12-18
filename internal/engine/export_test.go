@@ -476,3 +476,6 @@ func (e *Engine) SelectorCharge(conversationID, input string) (charge int, cause
 	})
 	return charge, cause, err
 }
+
+// ManifestSearchHostForTest exposes manifestSearchHost to the external tests.
+func ManifestSearchHostForTest(manifest string) string { return manifestSearchHost(manifest) }

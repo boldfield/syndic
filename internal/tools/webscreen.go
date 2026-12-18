@@ -797,3 +797,11 @@ func (s *URLScreener) CheckMCPArguments(args []byte, maxString int) Verdict {
 	defer s.mu.Unlock()
 	return CheckMCPArguments(args, CanarySet(s.corpus), maxString)
 }
+
+// CanonicalHostname is the hostname of host (which may carry a port or be a
+// bracketed address literal) as a recipient compares it: lower case, punycode,
+// a trailing dot removed, a zone of an address literal dropped.
+func CanonicalHostname(host string) string {
+	h, _ := canonicalHost(&url.URL{Host: host})
+	return h
+}
