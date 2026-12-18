@@ -363,6 +363,7 @@ func TestReloadSignalAfterAdmissionClearsPending(t *testing.T) {
 	default:
 	}
 	signalled := stopAsync(h, context.Background())
+	waitFor(t, "the signal to clear the pending reload", func() bool { return !engine.ReloadPending(h.Engine) })
 	h.ReleaseBlockingCancel()
 	if err := wantStopReturns(t, signalled); err != nil {
 		t.Fatal(err)

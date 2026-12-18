@@ -476,3 +476,10 @@ func (e *Engine) SelectorCharge(conversationID, input string) (charge int, cause
 	})
 	return charge, cause, err
 }
+
+// ReloadPending reports whether a reload has been admitted and not cleared.
+func ReloadPending(e *Engine) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.reloadID != ""
+}
