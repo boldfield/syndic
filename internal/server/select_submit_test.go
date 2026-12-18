@@ -73,3 +73,55 @@ func TestSelectedSubmitWithNoSelectorIsRefusedOverTheSocket(t *testing.T) {
 		t.Fatalf("frame = %s %s", f.Type, f.Body)
 	}
 }
+
+// The turn reply carries sandbox "none" or "unknown" and omits it for
+// "required", for a recorded state and for one derived from the admitting
+// run's manifest (v26 delta, section 4; acceptance lines 24 and 27a).
+func TestTurnReplyCarriesTheSandboxState(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	r := s.raw()
+	r.hello()
+	conn := h.DB.Conn()
+	if _, err := conn.Exec(`INSERT INTO conversations (id, workspace) VALUES ('c1', '/ws')`); err != nil {
+		t.Fatal(err)
+	}
+	runs := map[string]string{
+		"old-none":     `{"exec_sandbox":{"backend":"none","config":{},"presets":{},"proxy":false}}`,
+		"old-required": `{"exec_sandbox":{"backend":"bwrap","config":{},"presets":{},"proxy":false}}`,
+		"old-unknown":  `{"roster":{}}`,
+	}
+	for id, m := range runs {
+		for _, stmt := range [][]any{
+			{`INSERT INTO runs (id, manifest, manifest_hash) VALUES (?, ?, 'mh')`, "r-" + id, m},
+			{`INSERT INTO turns (id, run_id, mode, conversation_id) VALUES (?, ?, 'solo', 'c1')`, id, "r-" + id},
+		} {
+			if _, err := conn.Exec(stmt[0].(string), stmt[1:]...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for id, state := range map[string]string{"new-none": "none", "new-required": "required"} {
+		if _, err := conn.Exec(`INSERT INTO turns (id, run_id, mode, conversation_id, sandbox_state) VALUES (?, ?, 'solo', 'c1', ?)`, id, "r-old-unknown", state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]string{
+		"old-none": "none", "old-required": "", "old-unknown": "unknown",
+		"new-none": "none", "new-required": "",
+	} {
+		r.send(id, wire.RequestTurn, wire.TurnRequest{TurnID: id})
+		f := r.read()
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(f.Body, &members); err != nil || f.Type != "reply" {
+			t.Fatalf("%s: frame = %s %s, %v", id, f.Type, f.Body, err)
+		}
+		raw, present := members["sandbox"]
+		if (want == "") == present || (present && string(raw) != `"`+want+`"`) {
+			t.Errorf("%s: sandbox = %s (present %v); want %q", id, raw, present, want)
+		}
+		if _, ok := members["opt_out_not_applied"]; ok {
+			t.Errorf("%s: the turn reply carries opt_out_not_applied", id)
+		}
+	}
+}

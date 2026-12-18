@@ -112,6 +112,9 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 		OpenBlocks: []wire.OpenBlock{},
 	}
 
+	if sb := engine.SandboxStateOfTurn(store, turn); sb != journal.TurnSandboxRequired {
+		reply.Sandbox = sb
+	}
 	reply.RetryOf = turn.RetryOf
 	reply.TurnID = turnID
 	reply.ConversationID = turn.ConversationID
