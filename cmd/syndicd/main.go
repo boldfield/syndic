@@ -49,6 +49,9 @@ func main() {
 	if isSelfTestHelper(os.Args[1:]) {
 		os.Exit(sandbox.SelfTestHelper(os.Args[2:], os.Stdout))
 	}
+	if isCheckTrampoline(os.Args[1:]) {
+		os.Exit(checkTrampoline(os.Args[2:], os.Stderr))
+	}
 	sigChan := make(chan os.Signal, 2)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	exitCode := run(os.Args[1:], os.Stdout, os.Stderr, sigChan)
