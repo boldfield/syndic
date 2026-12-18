@@ -6,10 +6,11 @@ import (
 	"github.com/boldfield/syndic/internal/wire"
 )
 
-// Until a later task registers the handler, reload is answered
-// reload_unavailable with detail no_executable, and hello carries the roster
-// file hash and no reload_id.
-func TestReloadUnavailableUntilHandlerRegistered(t *testing.T) {
+// A reload reaches the engine: the harness's executable is the test binary,
+// which does not know -check, so the engine answers reload_unavailable with
+// check_error. (Before K-09 the placeholder answered no_executable.) hello
+// carries the roster file hash and no reload_id.
+func TestReloadIsAnsweredByTheEngine(t *testing.T) {
 	h := newHarness(t)
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	r := s.raw()
@@ -17,8 +18,8 @@ func TestReloadUnavailableUntilHandlerRegistered(t *testing.T) {
 
 	r.send("rl", wire.RequestReload, wire.ReloadRequest{Force: true})
 	e := r.wantError(wire.ErrorCodeReloadUnavailable)
-	if e.Detail == nil || *e.Detail != wire.ReloadDetailNoExecutable {
-		t.Fatalf("detail = %v, want %s", e.Detail, wire.ReloadDetailNoExecutable)
+	if e.Detail == nil || *e.Detail != wire.ReloadDetailCheckError {
+		t.Fatalf("detail = %v, want %s", e.Detail, wire.ReloadDetailCheckError)
 	}
 
 	hello := h.Engine.Hello()

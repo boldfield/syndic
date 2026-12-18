@@ -58,6 +58,7 @@ type Engine interface {
 	CreateConversation(engine.ConversationCreation) (wire.ConversationCreateReply, error)
 	DescribePreset(name string) (wire.PresetReply, error)
 	ConversationSandbox(engine.ConversationSandboxChange) (wire.ConversationSandboxReply, error)
+	Reload(ctx context.Context, force bool) (wire.ReloadAcceptedReply, error)
 }
 
 // Options configures a Server.
@@ -336,6 +337,9 @@ const (
 // writer of the socket.
 type connection struct {
 	server *Server
+	// ctx ends when the client's connection is done being read; set before
+	// the first request is handled.
+	ctx    context.Context
 	conn   net.Conn
 	reader *wire.Reader
 	writer *wire.Writer
@@ -701,6 +705,7 @@ func (g gateWriter) Write(p []byte) (int, error) {
 
 func (c *connection) handle() {
 	ctx, cancel := context.WithCancel(context.Background())
+	c.ctx = ctx
 	var requests sync.WaitGroup
 	defer func() {
 		cancel()
@@ -962,11 +967,15 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		c.handlePreset(frame)
 	case wire.RequestReload:
-		// No handler is registered yet: a later task of the v12 delta adds the
-		// engine behaviour behind this request. Until then every reload is
-		// unavailable because there is no executable to check.
-		detail := wire.ReloadDetailNoExecutable
-		c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeReloadUnavailable, Detail: &detail})
+		var req wire.ReloadRequest
+		if !c.decode(frame, &req) {
+			return
+		}
+		// The context ends with the connection: a client that goes away
+		// during the check ends the reload, and after admission the stop
+		// and the start go on without it.
+		reply, err := c.server.engine.Reload(c.ctx, req.Force)
+		c.respond(frame.ID, "reload", reply, err)
 	case wire.RequestConversationName:
 		if !c.server.has(wire.FeatureConversationNames) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})

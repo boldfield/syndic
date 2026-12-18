@@ -42,6 +42,12 @@ var adapterFailure func(p config.Participant) error
 // the engine with each adapter it builds. It is nil in the daemon.
 var adapterVersionHook func(adapterVersion string)
 
+// beforeReplaceHook, when set, runs in a reload's handoff after the socket
+// file is removed and before the journal is closed and the image replaced.
+// It is nil in the daemon and exists for tests of signals and of a failed
+// replacement.
+var beforeReplaceHook func()
+
 func main() {
 	if isSupervise(os.Args[1:]) {
 		os.Exit(supervise(os.Stderr))
@@ -59,6 +65,16 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int {
+	// What a previous image handed on is read, and removed from the
+	// environment, before anything else can start a child; the environment
+	// and executable a replacement will have are those of this start.
+	handoff := takeHandoff()
+	next := replacement{
+		env:  os.Environ(),
+		argv: append([]string{os.Args[0]}, args...),
+	}
+	next.exe, _ = os.Executable()
+
 	fs := flag.NewFlagSet("syndicd", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -135,7 +151,10 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	}
 
 	// Acquire the lock
-	lock, err := lockfile.Acquire(paths.Lock, time.Now())
+	lock, notAdopted, err := acquireOrAdopt(paths.Lock, handoff, time.Now())
+	if notAdopted != "" {
+		_, _ = fmt.Fprintf(stderr, "reload: lock descriptor not adopted, acquiring: %s\n", notAdopted)
+	}
 	if err != nil {
 		var heldErr *lockfile.HeldError
 		if errors.As(err, &heldErr) {
@@ -205,6 +224,8 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 		NewAdapter:      newAdapterFunc,
 		SearchProviders: searchProviders(),
 		MCP:             newMCPOptions(config.NewEnvFileResolver(absPath(*secretsDir)), logins, mcpDeps),
+		ReloadArgs:      args,
+		ReloadID:        handoff.reloadID,
 
 		ProbeMissing:   *probeMissing,
 		ProbeRawDir:    *probeRawDir,
@@ -266,11 +287,42 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	hello := eng.Hello()
 	_, _ = fmt.Fprintf(stdout, "%s %s %s\n", paths.Socket, hello.RunID, rosterAbs)
 
-	// Wait for signals and handle graceful shutdown
+	// Wait for signals and handle graceful shutdown. An admitted reload ends
+	// in the engine's Stopped(), and the handoff follows (v12 delta, section
+	// 4). Serve returns as soon as the engine is stopping, which for a reload
+	// is its admission: that must not be taken for a failure of the server.
 	sigCount := 0
+	stopped := eng.Stopped()
+	serveEnded := false
 
 	for {
 		select {
+		case <-stopped:
+			rep := eng.StopReport()
+			if rep.Err != nil {
+				_, _ = fmt.Fprintf(stderr, "stop engine: %v\n", rep.Err)
+				_ = srv.Close()
+				waitServe(serveDone)
+				return 1
+			}
+			if !serveEnded {
+				select {
+				case err := <-serveDone:
+					if err != nil {
+						_, _ = fmt.Fprintf(stderr, "serve: %v\n", err)
+					}
+				case <-time.After(5 * time.Second):
+					cancelServe()
+					_ = srv.Close()
+					waitServe(serveDone)
+				}
+			}
+			_ = srv.Close()
+			if !rep.Reload {
+				return 0
+			}
+			return handOff(paths, lock, db, next, rep.ReloadID, stderr, signals)
+
 		case <-signals:
 			sigCount++
 			if sigCount == 1 {
@@ -313,15 +365,17 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 						// engine stopping, tells the clients and returns on
 						// its own; closing the server first would cut the
 						// notice short.
-						select {
-						case err := <-serveDone:
-							if err != nil {
-								_, _ = fmt.Fprintf(stderr, "serve: %v\n", err)
+						if !serveEnded {
+							select {
+							case err := <-serveDone:
+								if err != nil {
+									_, _ = fmt.Fprintf(stderr, "serve: %v\n", err)
+								}
+							case <-time.After(5 * time.Second):
+								cancelServe()
+								_ = srv.Close()
+								waitServe(serveDone)
 							}
-						case <-time.After(5 * time.Second):
-							cancelServe()
-							_ = srv.Close()
-							waitServe(serveDone)
 						}
 						_ = srv.Close()
 						return 0
@@ -330,6 +384,16 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 			}
 
 		case serveErr := <-serveDone:
+			select {
+			case <-eng.Stopping():
+				// The engine is stopping and no signal asked for it: a
+				// reload was admitted. Its stop runs to its end on its
+				// own; a signal now is handled by the case above.
+				serveEnded = true
+				serveDone = nil
+				continue
+			default:
+			}
 			// Server stopped on its own (or was cancelled)
 			// Stop the engine gracefully
 			stopCtx, cancelStop := context.WithCancel(context.Background())
@@ -415,6 +479,9 @@ func logExternalSpendingControl(w io.Writer, eng *engine.Engine) {
 // waitServe waits a bounded time for Serve to return after the server is
 // closed, so the journal is not closed under it.
 func waitServe(serveDone <-chan error) {
+	if serveDone == nil {
+		return
+	}
 	select {
 	case err := <-serveDone:
 		_ = err
@@ -490,4 +557,57 @@ func absPath(p string) string {
 // searchProviders is the list of web_search providers this build has.
 func searchProviders() []tools.SearchProvider {
 	return []tools.SearchProvider{tools.BraveProvider{}}
+}
+
+// handOff is the handoff of v12 delta section 4, after engine work has
+// ended and the clients have been told: it removes the socket file, closes
+// the journal and replaces the image, with the lock held throughout. It
+// returns the exit code of a process that is not replaced: a signal that
+// arrived since the admission cancels the replacement (the process exits as
+// it does on that signal, 130 for a second), and a replacement that fails
+// releases the lock and exits non-zero with the reason.
+func handOff(paths lockfile.Paths, lock *lockfile.Lock, db *journal.DB, next replacement, reloadID string, stderr io.Writer, signals <-chan os.Signal) int {
+	if err := lockfile.RemoveStaleSocket(paths); err != nil {
+		_, _ = fmt.Fprintf(stderr, "reload: %v\n", err)
+	}
+	if beforeReplaceHook != nil {
+		beforeReplaceHook()
+	}
+	if err := db.Close(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "reload: close journal: %v\n", err)
+	}
+	if code, cancelled := signalled(signals); cancelled {
+		return code
+	}
+	// From here a signal ends the process by its default action, which no
+	// replacement follows; one that arrived before the handlers were
+	// removed is still in the channel.
+	signal.Reset(syscall.SIGINT, syscall.SIGTERM)
+	if code, cancelled := signalled(signals); cancelled {
+		return code
+	}
+	err := replaceImage(lock, next, reloadID)
+	_, _ = fmt.Fprintf(stderr, "reload: %v\n", err)
+	return 1
+}
+
+// signalled reports whether a stop signal is waiting, and the exit code that
+// follows it: 0 for one, 130 for a second.
+func signalled(signals <-chan os.Signal) (int, bool) {
+	n := 0
+	for {
+		select {
+		case <-signals:
+			n++
+		default:
+			switch n {
+			case 0:
+				return 0, false
+			case 1:
+				return 0, true
+			default:
+				return 130, true
+			}
+		}
+	}
 }

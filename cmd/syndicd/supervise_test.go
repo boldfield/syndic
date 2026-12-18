@@ -17,6 +17,12 @@ func TestMain(m *testing.M) {
 	if isSupervise(os.Args[1:]) {
 		os.Exit(supervise(os.Stderr))
 	}
+	if isCheckTrampoline(os.Args[1:]) {
+		os.Exit(checkTrampoline(os.Args[2:], os.Stderr))
+	}
+	if os.Getenv(daemonProcEnv) != "" {
+		os.Exit(daemonProcess())
+	}
 	if os.Getenv(holdProbeEnv) != "" {
 		backendConstructor = holdingBackend
 		sig := make(chan os.Signal)
