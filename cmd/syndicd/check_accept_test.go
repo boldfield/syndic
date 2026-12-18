@@ -203,6 +203,7 @@ func TestCheckAndAStartRefuseEachListedRosterWithTheSameLines(t *testing.T) {
 		enforced           sandbox.CapSet
 	}{
 		{name: "toml syntax", roster: enginetest.RosterTOML + "\n[[[bad", want: "failed to parse TOML"},
+		{name: "non-boolean conversation_opt_out", roster: enginetest.RosterTOML + "\n[tools.exec]\nconversation_opt_out = \"true\"\n", want: "conversation_opt_out"},
 		{name: "unknown key", roster: "no_such_key = 1\n" + enginetest.RosterTOML, want: "no_such_key"},
 		{name: "preset unknown participant", roster: strings.Replace(enginetest.RosterTOML, `author = "author"`, `author = "nobody"`, 1), want: "nobody"},
 		{name: "bytes_per_token inf", roster: strings.Replace(enginetest.RosterTOML, "pool = \"default\"\n\n[[participants]]\nid = \"reviewer\"", "pool = \"default\"\nbytes_per_token = inf\n\n[[participants]]\nid = \"reviewer\"", 1), want: "bytes_per_token must be finite"},

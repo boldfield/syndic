@@ -195,3 +195,24 @@ func TestMCPEmptyWrongTransportSettingsRefused(t *testing.T) {
 		})
 	}
 }
+
+// v26 delta section 2: the opt-out key changes no load check on a local
+// server's network_allow.
+func TestMCPLocalNetworkAllowWithConversationOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		sandbox string
+		want    string
+	}{{ExecSandboxRequired, ""}, {ExecSandboxNone, "sandbox"}} {
+		r := makeBaseRoster()
+		r.Tools = &ToolsConfig{Exec: &ExecConfig{Sandbox: tc.sandbox, ConversationOptOut: true}}
+		r.MCP = &MCPConfig{Servers: map[string]MCPServer{"s": {Transport: "stdio", Command: "x", NetworkAllow: []string{"a.example.com"}}}}
+		r.ApplyDefaults()
+		err := r.Validate()
+		if tc.want == "" && err != nil {
+			t.Errorf("sandbox %s: unexpected %v", tc.sandbox, err)
+		}
+		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("sandbox %s: want %q, got %v", tc.sandbox, tc.want, err)
+		}
+	}
+}

@@ -2,7 +2,9 @@ package manifest
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -100,19 +102,45 @@ func TestManifestConversationOptOutWithoutExecGrant(t *testing.T) {
 	}
 }
 
-// With the key absent or false the manifest's bytes are those of a roster
-// that never had the key.
+// Hashes of the manifests this roster built before the key existed, taken
+// from the code at the parent commit.
+const (
+	preChangeRequiredManifestSHA = "361742c10d5c26eb0aee74544969c482eb84dfed65868fd6d0006b530c70dd1f"
+	preChangeNoneManifestSHA     = "df8ca45a2ecb087b4f86d741e5cecae4772d1823d1566bb65dd6947f6c3fda67"
+)
+
+// With the key absent or false the manifest's bytes are those the code built
+// before the key existed.
 func TestManifestBytesUnchangedWithoutOptOut(t *testing.T) {
-	base, _ := buildOptOutManifest(t, &config.ExecConfig{})
-	for name, ex := range map[string]*config.ExecConfig{"false": optOutPtr(false), "nil exec table": nil} {
-		got, _ := buildOptOutManifest(t, ex)
-		if !bytes.Equal(got, base) {
-			t.Errorf("%s: manifest bytes differ from the key absent", name)
+	for name, tt := range map[string]struct {
+		ex   *config.ExecConfig
+		want string
+	}{
+		"absent":         {&config.ExecConfig{}, preChangeRequiredManifestSHA},
+		"nil exec table": {nil, preChangeRequiredManifestSHA},
+		"false":          {optOutPtr(false), preChangeRequiredManifestSHA},
+		"none, absent":   {&config.ExecConfig{Sandbox: config.ExecSandboxNone}, preChangeNoneManifestSHA},
+		"none, false":    {&config.ExecConfig{Sandbox: config.ExecSandboxNone, ConversationOptOut: false}, preChangeNoneManifestSHA},
+	} {
+		got, _ := buildOptOutManifest(t, tt.ex)
+		if sum := fmt.Sprintf("%x", sha256.Sum256(got)); sum != tt.want {
+			t.Errorf("%s: manifest sha256 %s, want %s", name, sum, tt.want)
 		}
 	}
-	for _, m := range []string{"conversation_opt_out"} {
-		if bytes.Contains(base, []byte(m)) {
-			t.Errorf("manifest carries %q with the key absent", m)
-		}
+}
+
+// Under none with the key true the manifest carries v7's notice as today.
+func TestManifestNoneWithOptOutKeepsV7Notice(t *testing.T) {
+	_, top := buildOptOutManifest(t, &config.ExecConfig{Sandbox: config.ExecSandboxNone, ConversationOptOut: true})
+	var sb map[string]json.RawMessage
+	if err := json.Unmarshal(top["exec_sandbox"], &sb); err != nil {
+		t.Fatal(err)
+	}
+	var notice string
+	if err := json.Unmarshal(sb["notice"], &notice); err != nil {
+		t.Fatal(err)
+	}
+	if notice != SandboxNoneNotice {
+		t.Errorf("exec_sandbox.notice = %q, want %q", notice, SandboxNoneNotice)
 	}
 }
