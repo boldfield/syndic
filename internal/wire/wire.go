@@ -1695,6 +1695,9 @@ const (
 	// RequestPreset reads what a preset is under the run's manifest (v24
 	// delta, section 4). Not served yet.
 	RequestPreset = "preset"
+	// RequestConversationSandbox reads, sets or removes a conversation's
+	// sandbox opt-out (v26 delta, section 3).
+	RequestConversationSandbox = "conversation_sandbox"
 )
 
 // String constants for error codes
@@ -1741,6 +1744,9 @@ const (
 	ErrorCodeConfigChanged       = "configuration_changed"
 	ErrorCodeCreationConflict    = "creation_conflict"
 	ErrorCodeNotForkable         = "not_forkable"
+	// ErrorCodeSandboxOptOutNotPermitted refuses an opt-out the roster's
+	// tools.exec.conversation_opt_out does not permit (v26 delta, section 3).
+	ErrorCodeSandboxOptOutNotPermitted = "sandbox_opt_out_not_permitted"
 )
 
 // The reasons of an invalid_name error (v21 section 2, "The text").
@@ -1782,6 +1788,9 @@ const (
 	EventKindBudgetExhausted        = "budget_exhausted"
 	EventKindOverride               = "override"
 	EventKindConversationCreated    = "conversation_created"
+	// EventKindConversationSandboxChanged is sent when a conversation's
+	// sandbox opt-out is written (v26 delta, section 3).
+	EventKindConversationSandboxChanged = "conversation_sandbox_changed"
 
 	// Tool, referee, evidence and change-set state (v5 delta section 6). The
 	// web referee's decision has a kind of its own: referee_decision is the
@@ -1903,6 +1912,7 @@ var EventKinds = []string{
 	EventKindBudgetExhausted,
 	EventKindOverride,
 	EventKindConversationCreated,
+	EventKindConversationSandboxChanged,
 	EventKindToolCallAccepted,
 	EventKindToolResult,
 	EventKindObservation,
@@ -1960,6 +1970,11 @@ const (
 	// fits_without_history.
 	FeaturePresets = "presets"
 )
+
+// FeatureConversationSandbox is the hello feature of the conversation_sandbox
+// request, its event and the members that go with them (v26 delta, section 7,
+// "Discovery").
+const FeatureConversationSandbox = "conversation_sandbox"
 
 // The outcomes of a submission reply (v24 delta, section 2).
 const (
