@@ -57,6 +57,7 @@ type Engine interface {
 	CloseSubmission(submissionID string) (journal.CloseResult, error)
 	CreateConversation(engine.ConversationCreation) (wire.ConversationCreateReply, error)
 	DescribePreset(name string) (wire.PresetReply, error)
+	ConversationSandbox(engine.ConversationSandboxChange) (wire.ConversationSandboxReply, error)
 }
 
 // Options configures a Server.
@@ -948,6 +949,12 @@ func (c *connection) handleRequest(frame wire.Frame) {
 			return
 		}
 		c.handleConversationCreate(frame)
+	case wire.RequestConversationSandbox:
+		if !c.server.has(wire.FeatureConversationSandbox) {
+			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
+			return
+		}
+		c.handleConversationSandbox(frame)
 	case wire.RequestPreset:
 		if !c.server.has(wire.FeaturePresets) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
