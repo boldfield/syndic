@@ -31,6 +31,9 @@ type ConversationRow struct {
 	ForkTurnID *string
 	// ParentID is the fork point's own conversation; nil for a root.
 	ParentID *string
+	// SandboxOptOut is whether the conversation has the sandbox opt-out: its
+	// newest conversation_sandbox row by seq says so.
+	SandboxOptOut bool
 }
 
 // TurnInConversation represents a turn in a conversation with its state.
@@ -95,11 +98,12 @@ var convColumns = `
 		ORDER BY t3.rowid ASC LIMIT 1)`) + `)),
 	(SELECT cn.name FROM conversation_names cn WHERE cn.conversation_id = c.id ORDER BY cn.seq DESC LIMIT 1),
 	c.fork_turn_id,
-	(SELECT tp.conversation_id FROM turns tp WHERE tp.id = c.fork_turn_id)`
+	(SELECT tp.conversation_id FROM turns tp WHERE tp.id = c.fork_turn_id),
+	COALESCE((SELECT cs.opt_out FROM conversation_sandbox cs WHERE cs.conversation_id = c.id ORDER BY cs.seq DESC LIMIT 1), 0)`
 
 // scanConvRow scans a conversation row from the query result using a Scan function.
 // Expects: id, created_at, workspace, last_submitted_at, turn_count, running, preview, name,
-// fork_turn_id, parent conversation id
+// fork_turn_id, parent conversation id, sandbox opt-out
 // extra receives any additional trailing columns.
 func scanConvRow(scan func(...any) error, extra ...any) (*ConversationRow, error) {
 	var c ConversationRow
@@ -108,7 +112,7 @@ func scanConvRow(scan func(...any) error, extra ...any) (*ConversationRow, error
 	var running sql.NullInt64
 	var preview sql.NullString
 
-	dest := append([]any{&c.ID, &createdAtStr, &c.Workspace, &lastSubmittedAtStr, &c.TurnCount, &running, &preview, &c.Name, &c.ForkTurnID, &c.ParentID}, extra...)
+	dest := append([]any{&c.ID, &createdAtStr, &c.Workspace, &lastSubmittedAtStr, &c.TurnCount, &running, &preview, &c.Name, &c.ForkTurnID, &c.ParentID, &c.SandboxOptOut}, extra...)
 	if err := scan(dest...); err != nil {
 		return nil, err
 	}

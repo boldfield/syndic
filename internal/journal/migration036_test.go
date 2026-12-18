@@ -15,7 +15,7 @@ import (
 func turnsWithoutRetryOf(t *testing.T, conn *sql.DB) string {
 	t.Helper()
 	var cols []string
-	rows, err := conn.Query(`SELECT name FROM pragma_table_info('turns') WHERE name NOT IN ('retry_of', 'began_selecting', 'selection_candidates') ORDER BY cid`)
+	rows, err := conn.Query(`SELECT name FROM pragma_table_info('turns') WHERE name NOT IN ('retry_of', 'began_selecting', 'selection_candidates', 'sandbox_state', 'opt_out_not_applied') ORDER BY cid`)
 	if err != nil {
 		t.Fatal(err)
 	}
