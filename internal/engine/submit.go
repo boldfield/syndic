@@ -465,6 +465,9 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		if err := seedHistoryCorpus(tx, screener, doc, taintedTurns); err != nil {
 			return err
 		}
+		if err := e.seedPublicSet(tx, screener, convID, doc, input); err != nil {
+			return err
+		}
 		// The taint comes from every turn the journal records for the
 		// conversation, not from the history in view, so a trim cannot
 		// launder it. This turn is tainted too when its preset grants read
