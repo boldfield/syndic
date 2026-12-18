@@ -883,3 +883,27 @@ func (c *Client) pushEvent(frame wire.Frame) {
 	c.eventMu.Unlock()
 	c.wakeEvents()
 }
+
+// ConversationSandbox reads the sandbox opt-out of the conversation whose
+// whole id is id, with what a turn submitted now would run under.
+func (c *Client) ConversationSandbox(ctx context.Context, id string) (wire.ConversationSandboxReply, error) {
+	return c.conversationSandbox(ctx, wire.ConversationSandboxRequest{ID: id})
+}
+
+// SetConversationSandbox sets (optOut true) or removes (false) the sandbox
+// opt-out of the conversation whose whole id is id.
+func (c *Client) SetConversationSandbox(ctx context.Context, id string, optOut bool) (wire.ConversationSandboxReply, error) {
+	return c.conversationSandbox(ctx, wire.ConversationSandboxRequest{ID: id, OptOut: &optOut})
+}
+
+func (c *Client) conversationSandbox(ctx context.Context, req wire.ConversationSandboxRequest) (wire.ConversationSandboxReply, error) {
+	var reply wire.ConversationSandboxReply
+	body, err := c.doRequest(ctx, wire.RequestConversationSandbox, req)
+	if err != nil {
+		return reply, err
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return reply, fmt.Errorf("unmarshal conversation_sandbox reply: %w", err)
+	}
+	return reply, nil
+}

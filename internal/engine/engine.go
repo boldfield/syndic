@@ -879,7 +879,7 @@ func (e *Engine) Hello() wire.HelloReply {
 		RosterFileSHA256: e.built.RosterFileSHA256,
 		ManifestHash:     manifestHash,
 		State:            e.runState,
-		Features:         []string{wire.FeatureConversationNames, wire.FeatureConversationSelect, wire.FeatureWorkspaces, wire.FeatureConversationHidden, wire.FeatureRetry, wire.FeatureCacheUsage, wire.FeatureSubmissions, wire.FeatureForks, wire.FeaturePresets},
+		Features:         []string{wire.FeatureConversationNames, wire.FeatureConversationSelect, wire.FeatureWorkspaces, wire.FeatureConversationHidden, wire.FeatureRetry, wire.FeatureCacheUsage, wire.FeatureSubmissions, wire.FeatureForks, wire.FeaturePresets, wire.FeatureConversationSandbox},
 	}
 }
 

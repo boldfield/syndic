@@ -41,6 +41,8 @@ func (c *Client) requireFeatures(typ string, body json.RawMessage) error {
 		feature = wire.FeatureForks
 	case wire.RequestPreset:
 		feature = wire.FeaturePresets
+	case wire.RequestConversationSandbox:
+		feature = wire.FeatureConversationSandbox
 	case wire.RequestSubmit:
 		if hasMemberFold(body, "require_manifest_hash") {
 			feature = wire.FeaturePresets
