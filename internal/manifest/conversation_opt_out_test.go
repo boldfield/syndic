@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"testing"
 	"time"
 
@@ -103,24 +104,35 @@ func TestManifestConversationOptOutWithoutExecGrant(t *testing.T) {
 }
 
 // Hashes of the manifests this roster built before the key existed, taken
-// from the code at the parent commit.
+// from the code at the parent commit. The fixed tables name their read-only
+// paths, so their bytes are the same on every platform; the nil table takes
+// the platform's default paths, so its hash is pinned per platform.
 const (
-	preChangeRequiredManifestSHA = "361742c10d5c26eb0aee74544969c482eb84dfed65868fd6d0006b530c70dd1f"
-	preChangeNoneManifestSHA     = "df8ca45a2ecb087b4f86d741e5cecae4772d1823d1566bb65dd6947f6c3fda67"
+	preChangeRequiredManifestSHA      = "d7c7073959f392f6c0fc4ff74e57c8ca550494152cbca299656fd05b7e36fdc9"
+	preChangeNoneManifestSHA          = "76ee779a6b10a41b8b1f76dce6390209635a058056e952c0d83c7fce9ed1214f"
+	preChangeNilExecManifestSHA       = "361742c10d5c26eb0aee74544969c482eb84dfed65868fd6d0006b530c70dd1f"
+	preChangeNilExecDarwinManifestSHA = "ee9ec0a17ef0a96c9d347f1941221dc9b0fd5edc1086b1c203d8c1c45418eb8d"
 )
+
+// goldenReadOnlyPaths fixes the read-only paths of the before/after fixture.
+var goldenReadOnlyPaths = []string{"/usr", "/lib", "/etc/ssl"}
 
 // With the key absent or false the manifest's bytes are those the code built
 // before the key existed.
 func TestManifestBytesUnchangedWithoutOptOut(t *testing.T) {
+	nilWant := preChangeNilExecManifestSHA
+	if runtime.GOOS == "darwin" {
+		nilWant = preChangeNilExecDarwinManifestSHA
+	}
 	for name, tt := range map[string]struct {
 		ex   *config.ExecConfig
 		want string
 	}{
-		"absent":         {&config.ExecConfig{}, preChangeRequiredManifestSHA},
-		"nil exec table": {nil, preChangeRequiredManifestSHA},
-		"false":          {optOutPtr(false), preChangeRequiredManifestSHA},
-		"none, absent":   {&config.ExecConfig{Sandbox: config.ExecSandboxNone}, preChangeNoneManifestSHA},
-		"none, false":    {&config.ExecConfig{Sandbox: config.ExecSandboxNone, ConversationOptOut: false}, preChangeNoneManifestSHA},
+		"absent":         {&config.ExecConfig{ReadOnlyPaths: goldenReadOnlyPaths}, preChangeRequiredManifestSHA},
+		"false":          {&config.ExecConfig{ReadOnlyPaths: goldenReadOnlyPaths, ConversationOptOut: false}, preChangeRequiredManifestSHA},
+		"none, absent":   {&config.ExecConfig{Sandbox: config.ExecSandboxNone, ReadOnlyPaths: goldenReadOnlyPaths}, preChangeNoneManifestSHA},
+		"none, false":    {&config.ExecConfig{Sandbox: config.ExecSandboxNone, ReadOnlyPaths: goldenReadOnlyPaths, ConversationOptOut: false}, preChangeNoneManifestSHA},
+		"nil exec table": {nil, nilWant},
 	} {
 		got, _ := buildOptOutManifest(t, tt.ex)
 		if sum := fmt.Sprintf("%x", sha256.Sum256(got)); sum != tt.want {
