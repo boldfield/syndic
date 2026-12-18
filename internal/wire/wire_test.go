@@ -374,6 +374,7 @@ func TestEventKindsConstant(t *testing.T) {
 		"budget_exhausted",
 		"override",
 		"conversation_created",
+		"conversation_sandbox_changed",
 		"tool_call_accepted",
 		"tool_result",
 		"observation",

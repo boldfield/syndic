@@ -18,6 +18,7 @@ import (
 	"github.com/boldfield/syndic/internal/evidence"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -270,6 +271,15 @@ func WithSecrets(r config.SecretResolver) Option {
 // through Options.Exec.
 func WithExec(x engine.ExecOptions) Option {
 	return func(o *options) { o.exec = x }
+}
+
+// WithExecFakes sets the engine's command execution seam with a confined fake
+// and an unconfined fake: the first is the backend under sandbox = "required",
+// the second the one the engine uses under sandbox = "none". Read what each
+// recorded together with sandbox.StartsConfined(confined, unconfined).
+func WithExecFakes(x engine.ExecOptions, confined, unconfined *sandbox.Fake) Option {
+	x.Backend, x.Unconfined = confined, unconfined
+	return WithExec(x)
 }
 
 // WithMCP sets the engine's seam to MCP servers.
