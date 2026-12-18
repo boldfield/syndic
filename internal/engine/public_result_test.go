@@ -168,15 +168,22 @@ func TestPublicResultRepeatedRequestStaysWithRecipient(t *testing.T) {
 			toolStepWith(fetchCall("c7", seedURL(otherHost, resNameD))),
 			toolStepWith(fetchCall("c8", seedURL(fetchHost, resNameA))), allowReply(),
 			toolStepWith(searchCall("c9", resNameD)), allowReply(),
+			// The echo, after the name is public for the recipient and in the
+			// corpus, did not make it public for another recipient.
+			toolStepWith(fetchCall("c10", seedURL(otherHost, resNameA))),
+			toolStepWith(fetchCall("c11", seedURL(otherHost, resNameD))),
 			enginetest.Reply("answer"),
 		},
 	}, resPages(map[string]string{
 		"/" + resNameA: "repeats " + resNameA + " and " + resNameB,
-		"/" + enc:      "repeats " + resNameC,
+		"/" + resNameC: "repeats " + resNameC,
 	}, map[string]string{resNameD: "you searched " + resNameD}), enginetest.WithSearchProvider(fakeProvider{}))
 	calls := runTurn(t, sh, "question", dir)
-	wantCalls(t, calls, executed, executed, executed, executed, refused, executed, refused, refused, executed, executed)
-	wantCanaryAt(t, sh, calls, 4, 6, 7)
+	wantCalls(t, calls, executed, executed, executed, executed, refused, executed, refused, refused, executed, executed, refused, refused)
+	wantCanaryAt(t, sh, calls, 4, 6, 7, 10, 11)
+	if got := resultText(t, sh, calls[1]); !strings.Contains(got, resNameC) {
+		t.Errorf("the percent-encoded fetch's page does not echo the name: %q", got)
+	}
 }
 
 // v27 acceptance line 11c: a name sent to one host before any file held it

@@ -341,15 +341,7 @@ func (e *Engine) seedPublicSet(tx *journal.Tx, s *tools.URLScreener, convID stri
 			if json.Unmarshal(c.Args, &a) != nil {
 				continue
 			}
-			recipient, ok := tools.Recipient(a.URL)
-			if !ok {
-				continue
-			}
-			sent, err := tools.SentURL(a.URL)
-			if err != nil {
-				continue
-			}
-			s.AddPublicFetched(recipient, []byte(sent))
+			s.AddPublicSentURL(a.URL)
 		case tools.NameWebSearch:
 			if presentHost == "" || manifestSearchHost(c.RunManifest) != presentHost {
 				continue

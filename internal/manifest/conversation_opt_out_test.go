@@ -111,7 +111,7 @@ const (
 	preChangeRequiredManifestSHA      = "f45f6f4bf28bb58c009e495854cbd6213e66b740293b8b2071e174a516e10867"
 	preChangeNoneManifestSHA          = "5a6c0c26e02493524e4274da28a136555cddb54b07099d16976f6d665da6cbaa"
 	preChangeNilExecManifestSHA       = "bd4a044e12d54977a14bd341d6952dc872a6b28903fdd5a0171ea5928eec866b"
-	preChangeNilExecDarwinManifestSHA = "ee9ec0a17ef0a96c9d347f1941221dc9b0fd5edc1086b1c203d8c1c45418eb8d"
+	preChangeNilExecDarwinManifestSHA = "7cfcce037a67330afa008c4f998144ac2654dc368522b79fcb1fe5e1f0dbcf3f"
 )
 
 // goldenReadOnlyPaths fixes the read-only paths of the before/after fixture.
