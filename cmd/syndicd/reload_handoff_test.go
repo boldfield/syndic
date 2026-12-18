@@ -67,9 +67,17 @@ func daemonProcess() int {
 		for _, e := range entries {
 			target, err := os.Readlink("/proc/self/fd/" + e.Name())
 			// The Go runtime opens its own descriptor on the cgroup limits.
-			if err == nil && !strings.HasPrefix(target, "/proc/") && !strings.HasPrefix(target, "/sys/fs/cgroup/") {
-				rec.FDs[e.Name()] = target
+			if err != nil || strings.HasPrefix(target, "/proc/") || strings.HasPrefix(target, "/sys/fs/cgroup/") {
+				continue
 			}
+			// A close-on-exec descriptor is the runtime's own (its poller,
+			// opened lazily), not one inherited across the replacement.
+			if n, err := strconv.Atoi(e.Name()); err == nil {
+				if flags, err := unix.FcntlInt(uintptr(n), unix.F_GETFD, 0); err == nil && flags&unix.FD_CLOEXEC != 0 {
+					continue
+				}
+			}
+			rec.FDs[e.Name()] = target
 		}
 	}
 	if status, err := os.ReadFile("/proc/self/status"); err == nil {
