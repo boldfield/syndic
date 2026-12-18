@@ -545,6 +545,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			BudgetJSON:        budgetJSON,
 			MaxRoundsInEffect: &maxRounds,
 			MaxRoundsCeiling:  &ceiling,
+			SandboxState:      journal.DefaultTurnSandboxState,
 		})
 		if err != nil {
 			return err

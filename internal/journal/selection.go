@@ -108,6 +108,7 @@ func (tx *Tx) CreateSelectingTurn(p SelectingTurnParams) (string, error) {
 		ContextHash:    p.ContextHash,
 		FileTainted:    p.FileTainted,
 		Input:          p.Input,
+		SandboxState:   DefaultTurnSandboxState,
 	})
 	if err != nil {
 		return "", err
