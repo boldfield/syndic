@@ -500,3 +500,6 @@ func (e *Engine) JournalClosed() bool {
 	defer e.gate.Unlock()
 	return e.closed
 }
+
+// ManifestSearchHostForTest exposes manifestSearchHost to the external tests.
+func ManifestSearchHostForTest(manifest string) string { return manifestSearchHost(manifest) }

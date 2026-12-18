@@ -1588,3 +1588,46 @@ func (tx *Tx) ObservationOwnerExec(turnID, path string) (bool, error) {
 	}
 	return exec, nil
 }
+
+// LineWebCall is one executed web call of a conversation's line: its tool
+// name, its arguments as the model gave them, and the manifest of the run the
+// call's turn belongs to (empty when that run has none).
+type LineWebCall struct {
+	TurnID      string
+	Name        string
+	Args        []byte
+	RunID       string
+	RunManifest string
+}
+
+// ExecutedWebCallsOfLine returns every web_fetch and web_search call of the
+// conversation's line (v24: its own turns and a fork's parents' turns up to
+// the fork point) that the journal records with the status executed, by any
+// role and whether or not a history document includes the turn (v27 delta,
+// section 3, item 2). One query reads them, in the order they were recorded.
+func (tx *Tx) ExecutedWebCallsOfLine(conversationID string) ([]LineWebCall, error) {
+	rows, err := tx.tx.Query(lineCTE+`
+		SELECT c.turn_id, c.name, ac.body, t.run_id, COALESCE(r.manifest, '')
+		FROM line l
+		JOIN turns t ON t.rowid = l.turn_rowid
+		JOIN tool_calls c ON c.turn_id = t.id
+		JOIN tool_results tr ON tr.tool_call_id = c.id AND tr.status = ?
+		JOIN tool_content ac ON ac.sha256 = c.args_sha256
+		LEFT JOIN runs r ON r.id = t.run_id
+		WHERE c.name IN ('web_fetch', 'web_search')
+		ORDER BY l.depth DESC, l.turn_rowid ASC, c.recorded_at, c.call_index, c.id
+	`, conversationID, ToolCallExecuted)
+	if err != nil {
+		return nil, fmt.Errorf("query executed web calls: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []LineWebCall
+	for rows.Next() {
+		var w LineWebCall
+		if err := rows.Scan(&w.TurnID, &w.Name, &w.Args, &w.RunID, &w.RunManifest); err != nil {
+			return nil, fmt.Errorf("scan executed web call: %w", err)
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
