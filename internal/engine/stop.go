@@ -37,6 +37,9 @@ var errStopTerminal = errors.New("engine: stop: terminal transaction failed")
 func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Lock()
 	if r := e.stop; r != nil {
+		// A stop signal after admission clears the pending reload: the stop
+		// continues and no replacement follows (v12 delta, section 3).
+		e.clearReloadLocked()
 		finished := r.finished
 		e.mu.Unlock()
 		if finished {
@@ -52,8 +55,14 @@ func (e *Engine) Stop(ctx context.Context) error {
 	r := &stopRun{done: make(chan struct{})}
 	e.stop = r
 	e.stopping = true
+	// A stop signal during the check cancels the check (section 3).
+	e.cancelCheckLocked()
 	e.mu.Unlock()
+	return e.runStop(ctx, r)
+}
 
+// runStop runs the stop that r stands for and reports it to the owner.
+func (e *Engine) runStop(ctx context.Context, r *stopRun) error {
 	err := e.doStop(ctx)
 	if e.mcp.Stop != nil {
 		e.mcp.Stop(ctx)
@@ -64,6 +73,9 @@ func (e *Engine) Stop(ctx context.Context) error {
 	r.finished = true
 	if errors.Is(err, errStopTerminal) {
 		e.stop = nil
+		e.clearReloadLocked()
+	} else {
+		e.reportStopLocked(err)
 	}
 	e.mu.Unlock()
 	close(r.done)
@@ -102,7 +114,7 @@ func (e *Engine) doStop(ctx context.Context) error {
 	// precedes everything they record and Stopping() is closed for the whole
 	// grace period.
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		return emit("", wire.EventKindEngineStopping, wire.EvEngineStopping{RunID: e.runID})
+		return emit("", wire.EventKindEngineStopping, wire.EvEngineStopping{RunID: e.runID, ReloadID: e.reloadID})
 	})
 	if err != nil {
 		e.closeJournal()
