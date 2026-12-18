@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -115,16 +118,60 @@ func sandboxExecOpts(t *testing.T) []enginetest.Option {
 	}
 }
 
-// startSandboxRun starts an engine under the roster, on the journal of prev
-// when there is one, and seeds a turn of its run as the old schema had it.
+// localMCPTOML is a configured local (stdio) MCP server and a preset granting
+// its tool: the rosters of the test below are rosters with local servers.
+const localMCPTOML = `
+[mcp.loc]
+transport = "stdio"
+command = "loc-server"
+[mcp.loc.tools]
+alpha = "read"
+
+[presets.locsolo]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["mcp:loc"]
+`
+
+const localMCPTool = `{"name":"alpha","description":"searches","inputSchema":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]}}`
+
+// startSandboxRun starts an engine under the roster and its local server,
+// listed by a fake and pinned, on the journal of prev when there is one, and
+// seeds a turn of its run as the old schema had it.
 func startSandboxRun(t *testing.T, prev *enginetest.Harness, roster, oldTurn string) *enginetest.Harness {
 	t.Helper()
-	opts := sandboxExecOpts(t)
+	opts := append(sandboxExecOpts(t), enginetest.WithMCP(engine.MCPOptions{
+		List: func(_ context.Context, _ string, _ config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
+			l, err := mcp.ListTools(func(string) (json.RawMessage, error) {
+				return json.RawMessage(`{"tools":[` + localMCPTool + `]}`), nil
+			}, o)
+			return engine.MCPListed{Listing: l, Revision: "2026-01-01"}, err
+		},
+	}), enginetest.NoStart())
 	if prev != nil {
 		prev.Crash()
 		opts = append(opts, enginetest.OnJournalOf(prev))
 	}
-	h := enginetest.New(t, roster, nil, opts...)
+	h := enginetest.New(t, roster+localMCPTOML, nil, opts...)
+	pins := filepath.Join(filepath.Dir(h.RosterPath), mcp.PinFileName)
+	snap, _, err := mcp.Load(pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := mcp.BuildDefinition([]byte(localMCPTool), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap, err = snap.Set("loc", def); err != nil {
+		t.Fatal(err)
+	}
+	if err := snap.Save(pins); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Engine.Start(); err != nil {
+		t.Fatal(err)
+	}
 	conn := h.DB.Conn()
 	if _, err := conn.Exec(`INSERT OR IGNORE INTO conversations (id, workspace) VALUES ('c1', '/ws')`); err != nil {
 		t.Fatal(err)
@@ -137,46 +184,53 @@ func startSandboxRun(t *testing.T, prev *enginetest.Harness, roster, oldTurn str
 
 // The turn reply carries sandbox "none" or "unknown" and omits it for
 // "required", for a recorded state and for one derived from the admitting
-// run's manifest, which here is the one the engine wrote under each roster
-// (v26 delta, section 4; acceptance lines 24 and 27a). The reply is the same
-// under a present roster of "required" with no preset granting exec.
+// run's manifest, which here is the one the engine wrote under each roster,
+// every one with a local server (v26 delta, section 4; acceptance lines 24
+// and 27a). Each reply is read under the roster that admitted the turn, which
+// is unchanged: "required" with a preset granting exec omits the member, and
+// "required" with the local server and no preset granting exec reads
+// "unknown".
 func TestTurnReplyCarriesTheSandboxState(t *testing.T) {
-	h := startSandboxRun(t, nil, sandboxRoster(sandboxReviewPresetTOML+fmt.Sprintf(sandboxTOML, "none")), "old-none")
-	h = startSandboxRun(t, h, sandboxRoster(sandboxReviewPresetTOML+fmt.Sprintf(sandboxTOML, "required")), "old-required")
-	// No preset grants exec here, so this run's manifest has no exec_sandbox.
-	h = startSandboxRun(t, h, sandboxRoster(fmt.Sprintf(sandboxTOML, "required")), "old-unknown")
-	conn := h.DB.Conn()
-	for id, state := range map[string]string{"new-none": "none", "new-required": "required"} {
-		if _, err := conn.Exec(`INSERT INTO turns (id, run_id, mode, conversation_id, sandbox_state) VALUES (?, ?, 'solo', 'c1', ?)`, id, h.Engine.Hello().RunID, state); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s := serve(t, h.Engine, h.Store, h.Hub)
-	r := s.raw()
-	r.hello()
-	for id, want := range map[string]string{
-		"old-none": "none", "old-required": "", "old-unknown": "unknown",
-		"new-none": "none", "new-required": "",
+	want := map[string]string{}
+	var h *enginetest.Harness
+	for _, c := range []struct{ turn, state, roster string }{
+		{"old-none", "none", sandboxRoster(sandboxReviewPresetTOML + fmt.Sprintf(sandboxTOML, "none"))},
+		{"old-required", "", sandboxRoster(sandboxReviewPresetTOML + fmt.Sprintf(sandboxTOML, "required"))},
+		// No preset grants exec here, so this run's manifest has no exec_sandbox.
+		{"old-unknown", "unknown", sandboxRoster(fmt.Sprintf(sandboxTOML, "required"))},
 	} {
-		r.send(id, wire.RequestTurn, wire.TurnRequest{TurnID: id})
-		f := r.read()
-		var members map[string]json.RawMessage
-		if err := json.Unmarshal(f.Body, &members); err != nil || f.Type != "reply" {
-			t.Fatalf("%s: frame = %s %s, %v", id, f.Type, f.Body, err)
+		h = startSandboxRun(t, h, c.roster, c.turn)
+		want[c.turn] = c.state
+		for id, state := range map[string]string{"new-none": "none", "new-required": "required"} {
+			if _, err := h.DB.Conn().Exec(`INSERT OR IGNORE INTO turns (id, run_id, mode, conversation_id, sandbox_state) VALUES (?, ?, 'solo', 'c1', ?)`, id, h.Engine.Hello().RunID, state); err != nil {
+				t.Fatal(err)
+			}
 		}
-		raw, present := members["sandbox"]
-		if (want == "") == present || (present && string(raw) != `"`+want+`"`) {
-			t.Errorf("%s: sandbox = %s (present %v); want %q", id, raw, present, want)
-		}
-		if _, ok := members["opt_out_not_applied"]; ok {
-			t.Errorf("%s: the turn reply carries opt_out_not_applied", id)
-		}
-		var n int
-		if err := conn.QueryRow(`SELECT COUNT(*) FROM turns WHERE id = ? AND sandbox_state IS NULL`, id).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		if strings.HasPrefix(id, "old-") && n != 1 {
-			t.Errorf("%s: the state column was written", id)
+		want["new-none"], want["new-required"] = "none", ""
+		s := serve(t, h.Engine, h.Store, h.Hub)
+		r := s.raw()
+		r.hello()
+		for id, w := range want {
+			r.send(id, wire.RequestTurn, wire.TurnRequest{TurnID: id})
+			f := r.read()
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(f.Body, &members); err != nil || f.Type != "reply" {
+				t.Fatalf("%s: frame = %s %s, %v", id, f.Type, f.Body, err)
+			}
+			raw, present := members["sandbox"]
+			if (w == "") == present || (present && string(raw) != `"`+w+`"`) {
+				t.Errorf("under the roster of %s: %s: sandbox = %s (present %v); want %q", c.turn, id, raw, present, w)
+			}
+			if _, ok := members["opt_out_not_applied"]; ok {
+				t.Errorf("%s: the turn reply carries opt_out_not_applied", id)
+			}
+			var n int
+			if err := h.DB.Conn().QueryRow(`SELECT COUNT(*) FROM turns WHERE id = ? AND sandbox_state IS NULL`, id).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(id, "old-") && n != 1 {
+				t.Errorf("%s: the state column was written", id)
+			}
 		}
 	}
 }

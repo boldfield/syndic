@@ -132,6 +132,41 @@ func oldTurnOfRun(t *testing.T, h *enginetest.Harness, turnID string) {
 	}
 }
 
+// localMCPRoster is a configured local (stdio) MCP server and a preset
+// granting its tool; every roster of these tests carries it, so the manifests
+// are those of a roster with local servers (v26 delta, section 9).
+const localMCPRoster = `
+[mcp.loc]
+transport = "stdio"
+command = "loc-server"
+[mcp.loc.tools]
+alpha = "read"
+
+[presets.locsolo]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["mcp:loc"]
+`
+
+// startSandboxEngine starts an engine under the roster and its local server,
+// listed by a fake and pinned, on the journal of prev when there is one.
+func startSandboxEngine(t *testing.T, prev *enginetest.Harness, roster string, opts []enginetest.Option) *enginetest.Harness {
+	t.Helper()
+	opts = append(append([]enginetest.Option{}, opts...),
+		enginetest.WithMCP(engine.MCPOptions{List: mcpFakeList(client2026, mcpToolJSON("alpha", "searches"))}), enginetest.NoStart())
+	if prev != nil {
+		prev.Crash()
+		opts = append(opts, enginetest.OnJournalOf(prev))
+	}
+	h := enginetest.New(t, roster+localMCPRoster, nil, opts...)
+	mcpPinServers(t, h.RosterPath, []string{"loc"}, mcpToolJSON("alpha", "searches"))
+	if err := h.Engine.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
 // sandboxRosters are the rosters whose runs write the manifests the old turns
 // are admitted by; each is started on the journal of the one before.
 func sandboxRosters(t *testing.T) []struct {
@@ -153,7 +188,8 @@ func sandboxRosters(t *testing.T) []struct {
 		// No backend on the host: the writer records the backend as null.
 		{"t-nobackend", "required", execRoster("\n[tools.exec]\nsandbox = \"required\"\n"),
 			execOpts(t, nil, fakeShell(t, "bash"))},
-		// A roster granting exec in no preset has no exec_sandbox.
+		// A roster with a local server whose presets grant no exec has no
+		// exec_sandbox, whatever its [tools.exec] says.
 		{"t-noexec", "unknown", refereeRoster("\n[tools.exec]\nsandbox = \"required\"\n"), refereeOpts()},
 	}
 }
@@ -191,8 +227,7 @@ func TestSandboxStateOfOldTurnsAcrossRestartsUnderTheOtherRoster(t *testing.T) {
 		{noneExecRoster, append(refereeOpts(), enginetest.WithExecFakes(engine.ExecOptions{Shells: []string{fakeShell(t, "bash")}, SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()}}, passingBackend(allCaps), sandbox.NewFakeUnconfined(sandbox.FakeScript{})))},
 	}
 	for round, p := range present {
-		prev.Crash()
-		h := enginetest.New(t, p.roster, nil, append(append([]enginetest.Option{}, p.opts...), enginetest.OnJournalOf(prev))...)
+		h := startSandboxEngine(t, prev, p.roster, p.opts)
 		for id, state := range want {
 			row, err := h.Store.GetTurn(id)
 			if err != nil {
