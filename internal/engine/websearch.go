@@ -290,7 +290,12 @@ func (e *Engine) webSearchEffect(t *openTurn, caller, attemptID string, hook fun
 		}
 		ctx, cancel := e.turnContext(t)
 		defer cancel()
-		return tools.NewWebSearchTools(e.store, searcher).Search(ctx, call.ID, lim, args, recheck)
+		return tools.NewWebSearchTools(e.store, searcher).OnExecuted(func(query string, result []byte) {
+			// v27 delta, section 3, items 2 and 3: the query and, less what
+			// the call itself sent, the result, as the result is recorded.
+			t.screener.AddPublicQuery([]byte(query))
+			t.screener.AddPublicResult(result, tools.QueryURL(sc.Host, query))
+		}).Search(ctx, call.ID, lim, args, recheck)
 	}
 }
 

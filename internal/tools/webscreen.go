@@ -183,6 +183,49 @@ func (s *URLScreener) AddPublicQuery(b []byte) {
 	addWindows(s.public.queries, b)
 }
 
+// AddPublicSentURL records, for rawURL's recipient, the string the engine sent
+// for its first request (v27 delta, section 3, item 2). A URL whose recipient
+// or sent string cannot be derived adds nothing.
+func (s *URLScreener) AddPublicSentURL(rawURL string) {
+	recipient, ok := Recipient(rawURL)
+	if !ok {
+		return
+	}
+	sent, err := SentURL(rawURL)
+	if err != nil {
+		return
+	}
+	s.AddPublicFetched(recipient, []byte(sent))
+}
+
+// AddPublicResult records the bytes of a recorded web result as public for
+// every web call of the turn (v27 delta, section 3, item 3), except the
+// windows that occur in a view the check takes of any of requestURLs: the
+// URLs the call sent, or the query as the check sees it. The views do not
+// depend on the corpus, so the exclusion holds while the corpus is empty.
+func (s *URLScreener) AddPublicResult(b []byte, requestURLs ...string) {
+	own := make(map[[canaryRun]byte]struct{})
+	for _, raw := range requestURLs {
+		views, ok := URLViews(raw)
+		if !ok {
+			continue
+		}
+		for _, v := range views {
+			for _, r := range v.Readings() {
+				addWindows(own, []byte(r))
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := 0; i+canaryRun <= len(b); i++ {
+		w := [canaryRun]byte(b[i : i+canaryRun])
+		if _, ok := own[w]; !ok {
+			s.public.everyCall[w] = struct{}{}
+		}
+	}
+}
+
 // Recipient is a URL's scheme, its hostname in lower case and punycode with a
 // trailing dot removed, and its port: the one the URL names, or 80 for http and
 // 443 for https where it names none. It reports false for a URL that does not

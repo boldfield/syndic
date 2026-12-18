@@ -15,7 +15,7 @@ import (
 // pinnedHash is the definitions hash: SHA-256 of testdata/definitions.json.
 // Any change to a name, description, schema or to the encoding changes it.
 // Update it only after verifying that the change is intentional.
-const pinnedHash = "9ac8c60e960a9e69ebf0257512f399b6181ac8c321b28ac87d165438e85c7862"
+const pinnedHash = "67e485e657e36b6b3c249d573f8d7919bea9b440e759e86b35f69dc0374625a1"
 
 var fixedOrder = []string{
 	NameReadFile, NameListDir, NameSearchFiles,

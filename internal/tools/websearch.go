@@ -296,12 +296,21 @@ type WebSearcher interface {
 type WebSearchTools struct {
 	j        *journal.Store
 	searcher WebSearcher
+	// onExecuted, when set, is called with the query and the result's bytes
+	// once a call is recorded as executed, before Search returns.
+	onExecuted func(query string, result []byte)
 }
 
 // NewWebSearchTools returns the search tool over the journal. The result limit
 // is passed with each call to Search.
 func NewWebSearchTools(j *journal.Store, s WebSearcher) *WebSearchTools {
 	return &WebSearchTools{j: j, searcher: s}
+}
+
+// OnExecuted sets the function called when a search is recorded as executed.
+func (t *WebSearchTools) OnExecuted(f func(query string, result []byte)) *WebSearchTools {
+	t.onExecuted = f
+	return t
 }
 
 type webSearchArgs struct {
@@ -350,7 +359,11 @@ func (t *WebSearchTools) Search(ctx context.Context, callID string, lim CallLimi
 	case len(body) > lim.Effective():
 		return t.finish(callID, lim, nil, oversizeErrorf(fmt.Sprintf("more than %d bytes", lim.Effective()), "result too large: more than %d bytes", lim.Effective()))
 	}
-	return t.finish(callID, lim, body, nil)
+	res, err := t.finish(callID, lim, body, nil)
+	if err == nil && res.ErrorCode == "" && t.onExecuted != nil {
+		t.onExecuted(args.Query, res.Content)
+	}
+	return res, err
 }
 
 // finish journals the outcome of the accepted call callID, as the read tools

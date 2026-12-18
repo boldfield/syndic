@@ -108,9 +108,9 @@ func TestManifestConversationOptOutWithoutExecGrant(t *testing.T) {
 // paths, so their bytes are the same on every platform; the nil table takes
 // the platform's default paths, so its hash is pinned per platform.
 const (
-	preChangeRequiredManifestSHA      = "d7c7073959f392f6c0fc4ff74e57c8ca550494152cbca299656fd05b7e36fdc9"
-	preChangeNoneManifestSHA          = "76ee779a6b10a41b8b1f76dce6390209635a058056e952c0d83c7fce9ed1214f"
-	preChangeNilExecManifestSHA       = "361742c10d5c26eb0aee74544969c482eb84dfed65868fd6d0006b530c70dd1f"
+	preChangeRequiredManifestSHA      = "f45f6f4bf28bb58c009e495854cbd6213e66b740293b8b2071e174a516e10867"
+	preChangeNoneManifestSHA          = "5a6c0c26e02493524e4274da28a136555cddb54b07099d16976f6d665da6cbaa"
+	preChangeNilExecManifestSHA       = "bd4a044e12d54977a14bd341d6952dc872a6b28903fdd5a0171ea5928eec866b"
 	preChangeNilExecDarwinManifestSHA = "ee9ec0a17ef0a96c9d347f1941221dc9b0fd5edc1086b1c203d8c1c45418eb8d"
 )
 

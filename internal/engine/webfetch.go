@@ -28,6 +28,7 @@ type rechecked struct {
 	f       tools.WebFetcher
 	recheck func() error
 	err     error
+	urls    []string // every URL handed to the fetcher: the call's hops
 }
 
 // check is the re-check handed to the fetcher for its inner waits.
@@ -42,6 +43,7 @@ func (r *rechecked) check() error {
 }
 
 func (r *rechecked) Fetch(ctx context.Context, rawURL string) (*http.Response, error) {
+	r.urls = append(r.urls, rawURL)
 	if err := r.recheck(); err != nil {
 		r.err = err
 		return nil, err
@@ -103,7 +105,17 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		if err != nil {
 			return tools.Result{}, err
 		}
-		return e.journalWebResult(call.ID, lim, res)
+		res, err = e.journalWebResult(call.ID, lim, res)
+		if err == nil && res.ErrorCode == "" {
+			// Recorded as executed (v27 delta, section 3, items 2 and 3): the
+			// string sent for the first request, and the result less what the
+			// call's own requests held, unless fetched pages are not public.
+			t.screener.AddPublicSentURL(a.URL)
+			if e.roster.FetchedPagesPublic() {
+				t.screener.AddPublicResult(res.Content, rc.urls...)
+			}
+		}
+		return res, err
 	}
 }
 
