@@ -51,6 +51,15 @@ type ApplyResult struct {
 // returned error aborts the apply there, as a crash would.
 var applyHook func(stage, path string) error
 
+// SetApplyHook installs a test hook on the apply stages and returns a restore
+// function. It is for tests, here and of the packages that apply through a
+// Store; nothing else sets it.
+func SetApplyHook(h func(stage, path string) error) (restore func()) {
+	prev := applyHook
+	applyHook = h
+	return func() { applyHook = prev }
+}
+
 func hook(stage, path string) error {
 	if applyHook == nil {
 		return nil

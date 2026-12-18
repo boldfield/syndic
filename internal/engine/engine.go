@@ -18,6 +18,7 @@ import (
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/manifest"
+	"github.com/boldfield/syndic/internal/reload"
 	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
@@ -130,6 +131,12 @@ type Options struct {
 	// declared metered or unknown (--probe-missing); none and flat endpoints
 	// are probed without it.
 	ProbeMissing bool
+
+	// Reload says how the check of a reload is run: the arguments, working
+	// directory and environment the engine was started with.
+	Reload reload.Config
+	// ReloadCheck replaces the check child; for tests.
+	ReloadCheck func(ctx context.Context) reload.Outcome
 	// ProbeTimeout is the timeout of each probe request; zero means 60s.
 	ProbeTimeout time.Duration
 	// ProbeRawDir and ProbeExportDir, when set, receive the raw record and
@@ -337,6 +344,14 @@ type Engine struct {
 	stop              *stopRun
 	stopping          bool
 	stoppingCh        chan struct{}
+	reloading         bool               // a reload is in steps 2 to 4
+	checkCancel       context.CancelFunc // kills the check child of that reload
+	checkDone         chan struct{}      // closed when the check of that reload has returned
+	reloadID          string             // the pending reload, once admitted
+	stoppedCh         chan struct{}      // closed with stopReport when the stop is over
+	stopReport        StopReport
+	reloadCfg         reload.Config
+	reloadCheck       func(ctx context.Context) reload.Outcome
 	gate              sync.Mutex
 	closed            bool
 
@@ -411,6 +426,9 @@ func New(o Options) (*Engine, error) {
 		deliveries:         make(map[string]*openTurn),
 		probed:             make(map[string]bool),
 		stoppingCh:         make(chan struct{}),
+		stoppedCh:          make(chan struct{}),
+		reloadCfg:          o.Reload,
+		reloadCheck:        o.ReloadCheck,
 		healthWake:         make(chan struct{}, 1),
 	}
 	e.cancelersOut = sync.NewCond(&e.mu)

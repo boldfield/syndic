@@ -18,6 +18,7 @@ import (
 	"github.com/boldfield/syndic/internal/evidence"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/reload"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -136,6 +137,7 @@ type options struct {
 	beforeEffect                      func(turnID, attemptID, name string)
 	afterWalk                         func(i int, name string)
 	beforeApply                       func(turnID string)
+	reloadCheck                       func(ctx context.Context) reload.Outcome
 	providers                         []tools.SearchProvider
 	searchNet                         *tools.SearchNetwork
 	secrets                           config.SecretResolver
@@ -234,6 +236,11 @@ func WithBeforeToolEffect(f func(turnID, attemptID, name string)) Option {
 // that next component in flight.
 func WithAfterWalkComponent(f func(i int, name string)) Option {
 	return func(o *options) { o.afterWalk = f }
+}
+
+// WithReloadCheck replaces the check child of a reload with f.
+func WithReloadCheck(f func(ctx context.Context) reload.Outcome) Option {
+	return func(o *options) { o.reloadCheck = f }
 }
 
 // WithBeforeApply calls f once an apply is open, before it touches the
@@ -502,6 +509,7 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 		FailLoadHolds:      o.failLoadHolds,
 		FailRecoverApplies: o.failRecoverApplies,
 		BeforeApply:        o.beforeApply,
+		ReloadCheck:        o.reloadCheck,
 		SearchProviders:    o.providers,
 		SearchNetwork:      o.searchNet,
 		Secrets:            o.secrets,
