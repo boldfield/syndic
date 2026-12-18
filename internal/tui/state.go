@@ -59,6 +59,8 @@ type ParticipantInfo struct {
 	// of that preset holds read or write, and that web is offered: the
 	// engine reports only a live exposure (wire.Participant.WebFile).
 	WebFile bool
+	// FetchedPages is the line the engine says of fetched pages beside WebFile.
+	FetchedPages string
 	// SearchOff is why web_search is not offered to the participant.
 	SearchOff string
 	// Endpoint is the participant's endpoint, as the roster names it.
@@ -869,6 +871,7 @@ func MergeStatus(s State, status *wire.StatusReply) State {
 			InDefaultPreset:          p.InDefaultPreset,
 			WebOff:                   webOff,
 			WebFile:                  p.WebFile,
+			FetchedPages:             p.FetchedPages,
 			SearchOff:                searchOff,
 			Endpoint:                 p.Endpoint,
 			Health:                   p.Health,

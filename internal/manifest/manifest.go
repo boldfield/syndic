@@ -1075,6 +1075,10 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 			if sc := roster.Tools.Web.Search; sc != nil {
 				webMap["search"] = map[string]interface{}{"provider": sc.Provider, "host": sc.Host}
 			}
+			// Recorded only when false: absent and true leave the bytes as they were.
+			if fp := roster.Tools.Web.FetchedPagesPublic; fp != nil && !*fp {
+				webMap["fetched_pages_public"] = false
+			}
 			if len(webMap) > 0 {
 				toolsMap["web"] = webMap
 			}

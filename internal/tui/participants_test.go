@@ -1145,3 +1145,37 @@ func TestParticipantsListMCPServers(t *testing.T) {
 		}
 	}
 }
+
+func TestParticipantsShowFetchedPagesLine(t *testing.T) {
+	asciiProfile(t)
+	s := MergeStatus(NewState(), &wire.StatusReply{Participants: []wire.Participant{
+		{ID: "a", WebFile: true, FetchedPages: "fetched pages do not count as public"},
+	}})
+	if s.Participants["a"].FetchedPages != "fetched pages do not count as public" {
+		t.Fatalf("state lost the line: %+v", s.Participants["a"])
+	}
+	v := renderParticipants(s, 100, 40, "a", time.Now())
+	if want := "  fetched pages do not count as public"; !strings.Contains(v, want) {
+		t.Errorf("view lacks %q:\n%s", want, v)
+	}
+}
+
+func TestParticipantsHeadShowsFetchedPagesWithUnexposedSelected(t *testing.T) {
+	asciiProfile(t)
+	for _, line := range []string{"fetched pages count as public", "fetched pages do not count as public"} {
+		s := MergeStatus(NewState(), &wire.StatusReply{Participants: []wire.Participant{
+			{ID: "author"},
+			{ID: "reviewer", WebFile: true, FetchedPages: line},
+		}})
+		v := renderParticipants(s, 100, 40, "author", time.Now())
+		for _, want := range []string{"web + file content: allowed for reviewer; pre-send checks + referee", line} {
+			if !strings.Contains(v, want) {
+				t.Errorf("view lacks %q:\n%s", want, v)
+			}
+		}
+	}
+	s := MergeStatus(NewState(), &wire.StatusReply{Participants: []wire.Participant{{ID: "author"}}})
+	if v := renderParticipants(s, 100, 40, "author", time.Now()); strings.Contains(v, "fetched pages") {
+		t.Errorf("line shown with no exposed participant:\n%s", v)
+	}
+}

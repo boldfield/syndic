@@ -473,6 +473,19 @@ type RoutingPolicy struct {
 type WebConfig struct {
 	AllowedHosts []string      `toml:"allowed_hosts"` // allowlist patterns for web fetch
 	Search       *SearchConfig `toml:"search"`        // the web_search provider; absent means web_search is not offered
+	// FetchedPagesPublic says whether a fetched page counts as public for the
+	// canary check (v27 delta section 3). Absent means true; a value that is
+	// not a boolean is refused at load by the decoder.
+	FetchedPagesPublic *bool `toml:"fetched_pages_public"`
+}
+
+// FetchedPagesPublic is the resolved value of tools.web.fetched_pages_public:
+// true when the key is absent.
+func (r *Roster) FetchedPagesPublic() bool {
+	if r == nil || r.Tools == nil || r.Tools.Web == nil || r.Tools.Web.FetchedPagesPublic == nil {
+		return true
+	}
+	return *r.Tools.Web.FetchedPagesPublic
 }
 
 // SearchConfig is [tools.web.search]: the search provider behind web_search
