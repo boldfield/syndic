@@ -315,6 +315,7 @@ func (l *localLister) build(ctx context.Context, roster *config.Roster) (*local.
 		Backend:         d.Exec.Backend,
 		NewBackend:      d.Exec.NewBackend,
 		Supervisor:      d.Exec.Supervisor,
+		Unconfined:      d.Exec.Unconfined,
 		SelfTest:        d.Exec.SelfTest,
 		RunSelfTest:     d.SelfTest,
 		RunTurnSelfTest: d.TurnSelfTest,

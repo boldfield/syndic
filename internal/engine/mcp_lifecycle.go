@@ -180,7 +180,7 @@ func (e *Engine) mcpRecoveryBackend(roster *config.Roster, execSt *execState) (s
 	}
 	switch {
 	case ex.Sandbox == config.ExecSandboxNone:
-		return sandbox.NewNone(e.exec.Supervisor), seq
+		return e.unconfinedBackend(), seq
 	case e.exec.Backend != nil:
 		return e.exec.Backend, seq
 	case e.exec.NewBackend != nil:
