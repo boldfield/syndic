@@ -100,6 +100,13 @@ func (e *Engine) newTurnScreener() (*tools.URLScreener, error) {
 		return nil, err
 	}
 	s.SetHostPolicy(policy)
+	// A screening runs under the journal's lock, as a result's recording and
+	// its additions to the public set do (v27 delta, section 3): no role is
+	// screened between a result being recorded and its windows being public.
+	s.SetGate(func(f func()) { _ = e.store.Tx(func(*journal.Tx) error { f(); return nil }) })
+	if e.screenerHook != nil {
+		e.screenerHook(s)
+	}
 	return s, nil
 }
 

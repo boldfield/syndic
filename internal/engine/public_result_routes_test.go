@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -54,7 +55,9 @@ func TestPublicResultCommandOutputPutsNothingPublic(t *testing.T) {
 	scripts = append(scripts, sandbox.FakeScript{Chunks: []sandbox.FakeChunk{{Data: []byte("commit " + resNameA + "\n")}}})
 	be := &probeBackend{Fake: sandbox.NewFake(allCaps, scripts...), area: area}
 	waitAreaGoneAtCleanup(t, area)
-	bashArgs, _ := json.Marshal(map[string]string{"command": "git log"})
+	// A command that prints a fetched page and one that prints git's log are
+	// alike to the engine: a command, whose output is only in the corpus.
+	bashArgs, _ := json.Marshal(map[string]string{"command": "curl https://" + fetchHost + "/page; git log"})
 	roster := execRoster(`
 [presets.execweb]
 mode = "solo"
@@ -63,6 +66,7 @@ required_reviewers = []
 tools = ["read", "exec", "web"]
 `)
 	h := enginetest.New(t, roster, map[string][]fake.Step{"author": {
+		readNotesStep(),
 		toolStepWith(call("b0", tools.NameBash, string(bashArgs))), enginetest.Reply(commandAllow),
 		toolStepWith(fetchCall("c1", seedURL(otherHost, resNameA))),
 		enginetest.Reply("answer"),
@@ -70,40 +74,49 @@ tools = ["read", "exec", "web"]
 		enginetest.WithExec(engine.ExecOptions{Backend: be, Shells: []string{fakeShell(t, "bash")}, SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()}, TempDir: area}),
 		enginetest.WithSearchNetwork(net.network()), enginetest.WithSecrets(secrets))...)
 	net.h = h
-	reply, err := h.Engine.Submit(toolReq("s1", "execweb", workspaceDir(t)))
+	reply, err := h.Engine.Submit(toolReq("s1", "execweb", workspaceWith(t, map[string]string{"notes.txt": seedNotes(resNameA)})))
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 	calls := toolCalls(t, h, reply.TurnID)
-	wantCalls(t, calls, executed, refused)
-	wantCanaryOf(t, h, calls[1])
+	wantCalls(t, calls, executed, executed, refused)
+	wantCanaryOf(t, h, calls[2])
 }
 
-// v27 acceptance line 7, an MCP call: the result of a file-holding server's
-// call enters the canary corpus and not the public set.
+// v27 acceptance line 7, an MCP call: the result of a call of any server,
+// one that holds file content or not, adds nothing public; a file read in the
+// turn holds the name, and a later URL holding it is refused.
 func TestPublicResultMCPResultPutsNothingPublic(t *testing.T) {
-	net := resultWebNet(t, okPage)
-	roster := strings.Replace(mcpTaintRoster("file_egress = true"), `tools = ["mcp:docs"]`, `tools = ["mcp:docs", "web"]`, 1)
-	c := mcpCallHarness{
-		roster: roster,
-		reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
-			return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: resNameA, RawText: [][]byte{[]byte(resNameA)}}}
-		},
-		scripts: map[string][]fake.Step{"author": {
-			toolStepWith(call("m0", "mcp_0_alpha", `{"q":"one"}`)), allowReply(),
-			toolStepWith(fetchCall("c1", seedURL(otherHost, resNameA))),
-			enginetest.Reply("answer"),
-		}},
-		opts: []enginetest.Option{enginetest.WithSearchNetwork(net.network()), enginetest.WithSecrets(&recordingSecrets{})},
+	for name, setting := range map[string]string{"file_holding": "file_egress = true", "other": ""} {
+		t.Run(name, func(t *testing.T) {
+			net := resultWebNet(t, okPage)
+			roster := strings.Replace(mcpTaintRoster(setting), `tools = ["mcp:docs"]`, `tools = ["read", "mcp:docs", "web"]`, 1)
+			c := mcpCallHarness{
+				roster: roster,
+				reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+					return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: resNameA, RawText: [][]byte{[]byte(resNameA)}}}
+				},
+				scripts: map[string][]fake.Step{"author": {
+					readNotesStep(),
+					toolStepWith(call("m0", "mcp_0_alpha", `{"q":"one"}`)), allowReply(),
+					toolStepWith(fetchCall("c1", seedURL(otherHost, resNameA))),
+					enginetest.Reply("answer"),
+				}},
+				opts: []enginetest.Option{enginetest.WithSearchNetwork(net.network()), enginetest.WithSecrets(&recordingSecrets{})},
+			}
+			h, _ := c.start(t)
+			net.h = h
+			reply, err := h.Engine.Submit(toolReq("s1", "mcpsolo", workspaceWith(t, map[string]string{"notes.txt": seedNotes(resNameA)})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+			calls := toolCalls(t, h, reply.TurnID)
+			wantCalls(t, calls, executed, executed, refused)
+			wantCanaryOf(t, h, calls[2])
+		})
 	}
-	h, _ := c.start(t)
-	net.h = h
-	turn := mcpSubmit(t, h, "s1")
-	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
-	calls := toolCalls(t, h, turn)
-	wantCalls(t, calls, executed, refused)
-	wantCanaryOf(t, h, calls[1])
 }
 
 // v27 acceptance line 7, an instruction file: a workspace file named as a
@@ -122,6 +135,10 @@ func TestPublicResultInstructionFilePutsNothingPublic(t *testing.T) {
 	wantCanaryAt(t, sh, calls, 1)
 }
 
+// abandonedFresh is the name the abandoned call of each test holds in its
+// URL or query.
+const abandonedFresh = "result-name-abandoned-1"
+
 // abandonedRun runs a first turn whose web call is cancelled by the server as
 // it is sent, then writes the files the second turn reads. The second turn,
 // in the same conversation, makes the later calls.
@@ -130,6 +147,8 @@ func abandonedRun(t *testing.T, first []fake.Step, handlerPath string, second []
 	turnCh := make(chan string, 1)
 	var sh *searchHarness
 	steps := append(append(first, second...), enginetest.Reply("unused"))
+	var screeners []*tools.URLScreener
+	var sm sync.Mutex
 	sh = newFetchHarness(t, searchRoster(searchTable), map[string][]fake.Step{"author": steps}, func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.String(), handlerPath) {
 			_ = sh.Engine.Cancel(<-turnCh)
@@ -138,6 +157,11 @@ func abandonedRun(t *testing.T, first []fake.Step, handlerPath string, second []
 		}
 		okPage(w, r)
 	}, enginetest.WithSearchProvider(fakeProvider{}))
+	sh.Engine.SetScreenerHook(func(s *tools.URLScreener) {
+		sm.Lock()
+		defer sm.Unlock()
+		screeners = append(screeners, s)
+	})
 	dir := workspaceWith(t, nil)
 	reply, err := sh.Engine.Submit(wire1(dir))
 	if err != nil {
@@ -151,6 +175,23 @@ func abandonedRun(t *testing.T, first []fake.Step, handlerPath string, second []
 	wantCalls(t, firstCalls, [2]string{journal.ToolCallAbandoned, ""})
 	if firstCalls[0].Result == nil || firstCalls[0].Result.ResultSHA256 != "" {
 		t.Fatalf("call %+v journaled a result after the cancel", firstCalls[0])
+	}
+	// The abandoned turn's own screener: with the names held by a file, a
+	// URL or query of the call, and the page it returned, are still refused,
+	// so neither the request nor the result entered its public set.
+	sm.Lock()
+	firstScreener := screeners[0]
+	sm.Unlock()
+	for _, n := range []string{resNameA, abandonedFresh} {
+		firstScreener.AddBytes(tools.RouteBase, []byte(n))
+	}
+	for _, u := range []string{seedURL(fetchHost, "abandon-"+abandonedFresh), seedURL(otherHost, abandonedFresh), seedURL(otherHost, resNameA)} {
+		if v := firstScreener.Screen(u); v.Allowed || v.Rule != tools.RuleCanary {
+			t.Fatalf("after the abandoned call %s: %+v, want a canary refusal", u, v)
+		}
+	}
+	if v := firstScreener.ScreenQuery(tools.QueryURL(fetchHost, "abandon-"+abandonedFresh)); v.Allowed || v.Rule != tools.RuleCanary {
+		t.Fatalf("query of the abandoned call: %+v, want a canary refusal", v)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte(secondFiles), 0o600); err != nil {
 		t.Fatal(err)
@@ -171,7 +212,7 @@ func wire1(dir string) wire.SubmitRequest {
 // v27 acceptance line 8 and the carried item, for a fetch: a call abandoned
 // after it was sent adds neither its URL nor its page.
 func TestPublicResultAbandonedFetchAddsNothing(t *testing.T) {
-	const fresh = "result-name-abandoned-1"
+	const fresh = abandonedFresh
 	sh, _, calls := abandonedRun(t,
 		[]fake.Step{toolStepWith(fetchCall("c1", seedURL(fetchHost, "abandon-"+fresh))), allowReply()},
 		"abandon-",
@@ -187,7 +228,7 @@ func TestPublicResultAbandonedFetchAddsNothing(t *testing.T) {
 
 // The same for a search: neither its query nor its response becomes public.
 func TestPublicResultAbandonedSearchAddsNothing(t *testing.T) {
-	const fresh = "result-name-abandoned-2"
+	const fresh = abandonedFresh
 	sh, _, calls := abandonedRun(t,
 		[]fake.Step{toolStepWith(searchCall("c1", "abandon-"+fresh)), allowReply()},
 		"abandon-",

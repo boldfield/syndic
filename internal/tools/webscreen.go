@@ -107,7 +107,14 @@ type URLScreener struct {
 	perHost  map[string]int
 	policy   *HostPolicy
 	totalNum int
+	gate     func(func())
 }
+
+// SetGate sets a function every screening runs inside. The engine passes one
+// that holds the journal's lock, so a screening is never interleaved with the
+// recording of a result and the additions it makes to the public set. It must
+// run its argument exactly once, and must be set before the screener is used.
+func (s *URLScreener) SetGate(g func(func())) { s.gate = g }
 
 // NewURLScreener returns a screener whose turn-wide fetch cap is maxPerTurn
 // (tools.max_fetches_per_turn); a value below one selects the default.
@@ -267,6 +274,15 @@ func (s *URLScreener) Screen(rawURL string) Verdict { return s.screen(rawURL, fa
 func (s *URLScreener) ScreenQuery(rawURL string) Verdict { return s.screen(rawURL, true) }
 
 func (s *URLScreener) screen(rawURL string, query bool) Verdict {
+	if s.gate == nil {
+		return s.screenLocked(rawURL, query)
+	}
+	var v Verdict
+	s.gate(func() { v = s.screenLocked(rawURL, query) })
+	return v
+}
+
+func (s *URLScreener) screenLocked(rawURL string, query bool) Verdict {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

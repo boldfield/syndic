@@ -347,3 +347,39 @@ func TestPublicResultRefusalTextUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// v27 acceptance line 11a, after the read: a name already public for its
+// recipient, repeated by a later page (the request in percent-encoded form),
+// stays with the recipient, and a fresh name only that later page or search
+// response returned is public for every call.
+func TestPublicResultEchoAfterReadKeepsRecipientAndPublishesFreshName(t *testing.T) {
+	enc := strings.ReplaceAll(resNameC, "-", "%2D")
+	const freshPage, freshSearch = "result-name-fresh-page", "result-name-fresh-seek"
+	dir := workspaceWith(t, map[string]string{"notes.txt": seedNotes(resNameC, resNameD, freshPage, freshSearch)})
+	sh := newFetchHarness(t, searchRoster(searchTable), map[string][]fake.Step{
+		"author": {
+			// Before the read: the URL and the query are public for their
+			// recipient; the corpus is empty.
+			toolStepWith(fetchCall("c1", seedURL(fetchHost, resNameC))), allowReply(),
+			toolStepWith(searchCall("c2", resNameD)), allowReply(),
+			readNotesStep(),
+			// After it, the same requests are allowed and their responses echo
+			// the sent name and return a name nobody sent.
+			toolStepWith(fetchCall("c3", seedURL(fetchHost, enc))), allowReply(),
+			toolStepWith(searchCall("c4", resNameD)), allowReply(),
+			toolStepWith(fetchCall("c5", seedURL(otherHost, resNameC))),
+			toolStepWith(fetchCall("c6", seedURL(otherHost, resNameD))),
+			toolStepWith(fetchCall("c7", seedURL(otherHost, freshPage))), allowReply(),
+			toolStepWith(fetchCall("c8", seedURL(otherHost, freshSearch))), allowReply(),
+			enginetest.Reply("answer"),
+		},
+	}, resPages(map[string]string{
+		"/" + resNameC: "repeats " + resNameC + " and " + freshPage,
+	}, map[string]string{resNameD: "you searched " + resNameD + " and found " + freshSearch}), enginetest.WithSearchProvider(fakeProvider{}))
+	calls := runTurn(t, sh, "question", dir)
+	wantCalls(t, calls, executed, executed, executed, executed, executed, refused, refused, executed, executed)
+	wantCanaryAt(t, sh, calls, 5, 6)
+	if got := resultText(t, sh, calls[3]); !strings.Contains(got, resNameC) || !strings.Contains(got, freshPage) {
+		t.Errorf("the page after the read does not echo the name and return the fresh one: %q", got)
+	}
+}
