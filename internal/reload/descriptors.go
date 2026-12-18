@@ -18,7 +18,11 @@ import (
 // the child.
 func startWithoutInheritance(start func() error) error {
 	names, _ := os.ReadDir("/dev/fd")
-	var marked []int
+	type markedFD struct {
+		fd       int
+		dev, ino uint64
+	}
+	var marked []markedFD
 	for _, e := range names {
 		fd, err := strconv.Atoi(e.Name())
 		if err != nil || fd <= 2 {
@@ -29,11 +33,20 @@ func startWithoutInheritance(start func() error) error {
 			continue
 		}
 		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, flags|unix.FD_CLOEXEC); err == nil {
-			marked = append(marked, fd)
+			var st unix.Stat_t
+			if unix.Fstat(fd, &st) == nil {
+				marked = append(marked, markedFD{fd, uint64(st.Dev), uint64(st.Ino)}) //nolint:unconvert // width differs by platform
+			}
 		}
 	}
 	err := start()
-	for _, fd := range marked {
+	for _, m := range marked {
+		fd := m.fd
+		// Only the descriptor that was marked; the number may have been reused.
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) != nil || uint64(st.Dev) != m.dev || uint64(st.Ino) != m.ino { //nolint:unconvert
+			continue
+		}
 		if flags, ferr := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); ferr == nil {
 			_, _ = unix.FcntlInt(uintptr(fd), unix.F_SETFD, flags&^unix.FD_CLOEXEC)
 		}

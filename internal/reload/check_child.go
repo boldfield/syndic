@@ -174,6 +174,43 @@ func readCapped(r io.Reader, max int, keep bool, excess chan<- struct{}) streamR
 	}
 }
 
+// checkOnlyFlags are the flags the check sets itself; Go flag parsing keeps
+// the last occurrence, so an original argument naming one would override it.
+var checkOnlyFlags = map[string]bool{"check": true, "check-deadline": true, "check-tmpdir": true}
+
+// valuelessFlags are the original flags that take no separate value.
+var valuelessFlags = map[string]bool{"check": true, "probe-missing": true, "version": true}
+
+// withoutCheckFlags drops the check-only flags from the original arguments,
+// as far as flag parsing reads flags: up to the first "--" or non-flag.
+func withoutCheckFlags(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || len(a) < 2 || a[0] != '-' {
+			return append(out, args[i:]...)
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
+		value := strings.Contains(name, "=")
+		if value {
+			name = name[:strings.Index(name, "=")]
+		}
+		takesNext := !value && !valuelessFlags[name]
+		if checkOnlyFlags[name] {
+			if takesNext {
+				i++
+			}
+			continue
+		}
+		out = append(out, a)
+		if takesNext && i+1 < len(args) {
+			i++
+			out = append(out, args[i])
+		}
+	}
+	return out
+}
+
 func runChild(ctx context.Context, cfg Config, id Identity) Outcome {
 	timeout := cfg.Timeout
 	if timeout <= 0 {
@@ -186,7 +223,7 @@ func runChild(ctx context.Context, cfg Config, id Identity) Outcome {
 	// What the child left, when it was killed or not, is removed.
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	args := append([]string{"-check", "-check-deadline=" + timeout.String(), "-check-tmpdir=" + tmp}, cfg.Args...)
+	args := append([]string{"-check", "-check-deadline=" + timeout.String(), "-check-tmpdir=" + tmp}, withoutCheckFlags(cfg.Args)...)
 	cmd := exec.Command(id.Path, args...) //nolint:gosec // the engine's own executable
 	cmd.Dir = cfg.Dir
 	cmd.Env = cfg.Env

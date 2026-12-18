@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,16 +138,28 @@ func fixture(t *testing.T, mode string) string {
 	path := filepath.Join(t.TempDir(), "report")
 	t.Setenv(modeEnv, mode)
 	t.Setenv(reportEnv, path)
-	// Every process a test starts is killed when it ends, by the pid it
-	// reported; only processes this test started report.
+	// Run kills and reaps what it starts, so a passing test leaves nothing to
+	// signal. When a test fails, a process may remain; it is signalled only
+	// if its environment still carries this test's unique report path, which
+	// shows it is one this test started and not a pid that was reused.
 	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
 		for _, p := range []string{path, path + ".gc"} {
-			if b, err := os.ReadFile(p); err == nil {
-				if pid, err := strconv.Atoi(string(b)); err == nil && pid > 1 && pid != os.Getpid() {
-					_ = syscall.Kill(-pid, syscall.SIGKILL)
-					_ = syscall.Kill(pid, syscall.SIGKILL)
-				}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
 			}
+			pid, err := strconv.Atoi(string(b))
+			if err != nil || pid <= 1 || pid == os.Getpid() {
+				continue
+			}
+			env, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+			if err != nil || !strings.Contains(string(env), reportEnv+"="+p+"\x00") {
+				continue
+			}
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
 	return path
@@ -352,7 +365,13 @@ func TestKilledCheckLeavesNoTemporaryFile(t *testing.T) {
 		t.Fatalf("temporary directory %s is not under %s", dir, parent)
 	}
 	clock.fire()
-	if out := <-done; out.Detail != DetailCheckTimeout {
+	var out Outcome
+	select {
+	case out = <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("check did not return after its deadline fired")
+	}
+	if out.Detail != DetailCheckTimeout {
 		t.Fatalf("outcome = %+v", out)
 	}
 	if entries, _ := os.ReadDir(parent); len(entries) != 0 {
@@ -513,5 +532,20 @@ func TestRunRecordsTheIdentityBeforeTheChildRuns(t *testing.T) {
 	self, _ := os.Executable()
 	if out.Identity.Path != self || !out.Identity.Unchanged() {
 		t.Fatalf("identity = %+v", out.Identity)
+	}
+}
+
+func TestWithoutCheckFlagsMakesTheCheckSettingsAuthoritative(t *testing.T) {
+	cases := []struct{ in, want []string }{
+		{[]string{"-check=false", "-roster", "r.toml"}, []string{"-roster", "r.toml"}},
+		{[]string{"--check-tmpdir", "/x", "-probe-missing"}, []string{"-probe-missing"}},
+		{[]string{"-check-deadline=1ns", "-journal", "-check=false"}, []string{"-journal", "-check=false"}},
+		{[]string{"-roster", "r", "--", "-check=false"}, []string{"-roster", "r", "--", "-check=false"}},
+		{[]string{"pos", "-check=false"}, []string{"pos", "-check=false"}},
+	}
+	for _, c := range cases {
+		if got := withoutCheckFlags(c.in); !slices.Equal(got, c.want) {
+			t.Errorf("withoutCheckFlags(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
