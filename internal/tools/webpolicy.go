@@ -260,8 +260,14 @@ func SentURL(rawURL string) (string, error) {
 		return "", err
 	}
 	head, rest, _ := strings.Cut(buf.String(), "\r\n")
-	fields := strings.Fields(head)
-	if len(fields) != 3 {
+	// Split on the ASCII space only: the target may hold other whitespace
+	// bytes, and every one of them is sent.
+	method, afterMethod, ok := strings.Cut(head, " ")
+	target, proto, ok2 := "", "", false
+	if i := strings.LastIndexByte(afterMethod, ' '); ok && i >= 0 {
+		target, proto, ok2 = afterMethod[:i], afterMethod[i+1:], true
+	}
+	if !ok2 || method != http.MethodGet || proto != "HTTP/1.1" || target == "" {
 		return "", refusal(RuleShape, "request line is not readable")
 	}
 	hostLine, _, _ := strings.Cut(rest, "\r\n")
@@ -269,7 +275,7 @@ func SentURL(rawURL string) (string, error) {
 	if !ok {
 		return "", refusal(RuleShape, "request has no Host header")
 	}
-	return req.URL.Scheme + "://" + host + fields[1], nil
+	return req.URL.Scheme + "://" + host + target, nil
 }
 
 // Resolver resolves a hostname. *net.Resolver satisfies it.

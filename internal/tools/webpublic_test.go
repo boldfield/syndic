@@ -65,13 +65,15 @@ func TestSentURLMatchesWhatServerReceived(t *testing.T) {
 		},
 	}}
 	for name, raw := range map[string]string{
-		"fragment":       "http://example.test/a/b?q=1#frag",
-		"upper-case":     "http://EXAMPLE.Test/Path",
-		"named port":     "http://example.test:80/x",
-		"ipv6 zone":      "http://[fe80::1%25eth0]:80/x?y=z",
-		"re-encoded":     "http://example.test/café/a|b c?q=ü",
-		"empty path":     "http://example.test",
-		"empty path, ?q": "http://example.test?q=1",
+		"fragment":                "http://example.test/a/b?q=1#frag",
+		"upper-case":              "http://EXAMPLE.Test/Path",
+		"named port":              "http://example.test:80/x",
+		"ipv6 zone":               "http://[fe80::1%25eth0]:80/x?y=z",
+		"re-encoded":              "http://example.test/café/a|b c?q=ü",
+		"empty path":              "http://example.test",
+		"empty path, ?q":          "http://example.test?q=1",
+		"embedded no-break space": "http://example.test/?q=hello\u00a0world",
+		"trailing em space":       "http://example.test/?q=\u2003",
 	} {
 		t.Run(name, func(t *testing.T) {
 			req, err := NewGETRequest(context.Background(), raw)
