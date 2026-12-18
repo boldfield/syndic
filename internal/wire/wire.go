@@ -1025,6 +1025,9 @@ type BudgetRecord struct {
 }
 
 type TurnReply struct {
+	// Sandbox is the turn's sandbox state, "none" or "unknown"; absent for a
+	// turn whose state is "required" (v26 delta, section 4).
+	Sandbox       string        `json:"sandbox,omitempty"`
 	State         string        `json:"state"`
 	Mode          string        `json:"mode"`
 	Preset        string        `json:"preset"`
