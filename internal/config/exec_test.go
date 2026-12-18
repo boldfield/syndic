@@ -124,6 +124,38 @@ func TestExecRules(t *testing.T) {
 		{"none with empty lists accepted", func(r *Roster) { ensureExec(r).Sandbox = "none" }, ""},
 		{"none with exec in solo", func(r *Roster) { ensureExec(r).Sandbox = "none"; solo("read", "exec")(r) }, "solo mode cannot have exec"},
 		{"required with exec in solo accepted", func(r *Roster) { solo("read", "exec")(r) }, ""},
+		{"opt-out key under none accepted", func(r *Roster) { e := ensureExec(r); e.Sandbox = "none"; e.ConversationOptOut = true }, ""},
+		{"opt-out under required with roster network_allow", func(r *Roster) {
+			e := ensureExec(r)
+			e.ConversationOptOut = true
+			e.NetworkAllow = []string{"example.com"}
+		}, ""},
+		{"opt-out under required with preset network_allow", func(r *Roster) {
+			ensureExec(r).ConversationOptOut = true
+			p := r.Presets["x"]
+			p.NetworkAllow = []string{"example.com"}
+			r.Presets["x"] = p
+		}, ""},
+		{"opt-out under required with exec in solo", func(r *Roster) { ensureExec(r).ConversationOptOut = true; solo("read", "exec")(r) }, ""},
+		{"opt-out under none with roster network_allow", func(r *Roster) {
+			e := ensureExec(r)
+			e.Sandbox = "none"
+			e.ConversationOptOut = true
+			e.NetworkAllow = []string{"example.com"}
+		}, "network_allow must be empty"},
+		{"opt-out under none with preset network_allow", func(r *Roster) {
+			ensureExec(r).Sandbox = "none"
+			ensureExec(r).ConversationOptOut = true
+			p := r.Presets["x"]
+			p.NetworkAllow = []string{"example.com"}
+			r.Presets["x"] = p
+		}, "network_allow must be empty"},
+		{"opt-out under none with exec in solo", func(r *Roster) {
+			e := ensureExec(r)
+			e.Sandbox = "none"
+			e.ConversationOptOut = true
+			solo("read", "exec")(r)
+		}, "solo mode cannot have exec"},
 		{"none without exec in solo accepted", func(r *Roster) { ensureExec(r).Sandbox = "none"; solo("read")(r) }, ""},
 		{"allow_web_with_read false with network list", func(r *Roster) {
 			r.Tools = &ToolsConfig{AllowWebWithRead: ptrBool(false)}
@@ -298,5 +330,51 @@ func TestExecLocationChecksNeedExec(t *testing.T) {
 	}
 	if err := execRoster(nil).Validate(); err == nil {
 		t.Fatal("roster granting exec accepted under HOME=/, want refusal")
+	}
+}
+
+func TestExecConversationOptOutKey(t *testing.T) {
+	pinExecEnv(t)
+	const head = `
+default_preset = "p"
+[[participants]]
+id = "a"
+model = "m"
+route = "api"
+endpoint = "e"
+eligible_roles = ["author"]
+[[endpoints]]
+name = "e"
+dialect = "chat_completions_v1"
+declared_location = "local"
+declared_execution = "local"
+declared_billing = "none"
+network_dependency = "none"
+referee_model = "r"
+[presets.p]
+mode = "solo"
+author = "a"
+tools = ["read"]
+`
+	load := func(tail string) (*Roster, error) {
+		path := filepath.Join(t.TempDir(), "roster.toml")
+		if err := os.WriteFile(path, []byte(head+tail), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	for tail, want := range map[string]bool{"": false, "[tools.exec]\nconversation_opt_out = true\n": true, "[tools.exec]\nconversation_opt_out = false\n": false} {
+		r, err := load(tail)
+		if err != nil {
+			t.Fatalf("Load(%q) = %v", tail, err)
+		}
+		if got := r.ExecSettings().ConversationOptOut; got != want {
+			t.Errorf("Load(%q) ConversationOptOut = %v, want %v", tail, got, want)
+		}
+	}
+	for _, v := range []string{`"true"`, `1`, `["x"]`} {
+		if _, err := load("[tools.exec]\nconversation_opt_out = " + v + "\n"); err == nil {
+			t.Errorf("conversation_opt_out = %s loaded", v)
+		}
 	}
 }

@@ -260,6 +260,19 @@ func (e *Engine) ExecSandboxNotice() string {
 	return manifest.SandboxNoneNotice
 }
 
+// ConversationOptOutNotice is the line the start log carries with
+// tools.exec.conversation_opt_out = true under sandbox = "required", or empty
+// otherwise (v26 delta, section 7).
+func (e *Engine) ConversationOptOutNotice() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ex := e.roster.ExecSettings()
+	if ex.ConversationOptOut && ex.Sandbox == config.ExecSandboxRequired {
+		return manifest.ConversationOptOutNotice
+	}
+	return ""
+}
+
 // execRunOff is the run-wide reason exec is unoffered. e.mu is held.
 func (e *Engine) execRunOff() string {
 	if reason, closed := e.execGate.Closed(); closed {
