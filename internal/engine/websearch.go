@@ -303,3 +303,84 @@ func (e *Engine) turnContext(t *openTurn) (context.Context, context.CancelFunc) 
 	}
 	return context.WithTimeout(context.Background(), remaining)
 }
+
+// seedPublicSet adds to the turn's public set what the user wrote and what the
+// conversation's line has already sent (v27 delta, section 3, items 1 and 2):
+// the input of every turn the history document includes and the input of this
+// submit, each as one sequence; the string the engine sent for the first
+// request of every executed web_fetch of the line, for that URL's recipient;
+// and the query of every executed web_search whose run's provider host is the
+// present run's. A call that was refused, failed or was abandoned is not read,
+// and no earlier result is added (section 10, O1). Everything is derived from
+// the journal, so it is the same after the engine is started again. It runs
+// in the submit transaction.
+func (e *Engine) seedPublicSet(tx *journal.Tx, s *tools.URLScreener, convID string, doc *history.Document, input string) error {
+	for _, turn := range doc.Included() {
+		s.AddPublicBytes(turn.Input)
+	}
+	s.AddPublicBytes([]byte(input))
+	calls, err := tx.ExecutedWebCallsOfLine(convID)
+	if err != nil {
+		return err
+	}
+	presentHost := ""
+	if sc := e.searchConfig(); sc != nil {
+		presentHost = tools.CanonicalHostname(sc.Host)
+	}
+	for _, c := range calls {
+		switch c.Name {
+		case tools.NameWebFetch:
+			var a struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(c.Args, &a) != nil {
+				continue
+			}
+			recipient, ok := tools.Recipient(a.URL)
+			if !ok {
+				continue
+			}
+			sent, err := tools.SentURL(a.URL)
+			if err != nil {
+				continue
+			}
+			s.AddPublicFetched(recipient, []byte(sent))
+		case tools.NameWebSearch:
+			if presentHost == "" || manifestSearchHost(c.RunManifest) != presentHost {
+				continue
+			}
+			var a struct {
+				Query string `json:"query"`
+			}
+			if json.Unmarshal(c.Args, &a) != nil {
+				continue
+			}
+			s.AddPublicQuery([]byte(a.Query))
+		}
+	}
+	return nil
+}
+
+// manifestSearchHost is the search provider's host a run manifest records,
+// compared as a recipient's hostname is; empty when the manifest records none.
+func manifestSearchHost(manifest string) string {
+	var m struct {
+		Roster struct {
+			Tools struct {
+				Web struct {
+					Search struct {
+						Host string `json:"host"`
+					} `json:"search"`
+				} `json:"web"`
+			} `json:"tools"`
+		} `json:"roster"`
+	}
+	if json.Unmarshal([]byte(manifest), &m) != nil {
+		return ""
+	}
+	host := m.Roster.Tools.Web.Search.Host
+	if host == "" {
+		return ""
+	}
+	return tools.CanonicalHostname(host)
+}
