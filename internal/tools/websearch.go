@@ -155,7 +155,7 @@ func NewPinnedSearcher(s *URLScreener, r Referee, p SearchProvider, host string,
 // is returned as is. The caller reads the body, re-checks again after that
 // wait, and journals.
 func (s *PinnedSearcher) Search(ctx context.Context, query string, recheck func() error) (*http.Response, error) {
-	if v := s.screener.Screen(QueryURL(s.host, query)); !v.Allowed {
+	if v := s.screener.ScreenQuery(QueryURL(s.host, query)); !v.Allowed {
 		return nil, refusal(v.Rule, v.Reason)
 	}
 	allow, _, err := s.referee.Allow(ctx, query)
