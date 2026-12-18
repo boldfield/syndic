@@ -58,6 +58,17 @@ func hook(stage, path string) error {
 	return applyHook(stage, path)
 }
 
+// SetApplyHook installs applyHook and returns a function that restores the
+// previous one. It exists for tests, of this package and of the engine, that
+// act or fail at a stage of an apply; nothing else calls it. The hook is a
+// package variable read without a lock: install it, and restore it, only
+// while no apply runs, and never from two tests at once.
+func SetApplyHook(h func(stage, path string) error) (restore func()) {
+	prev := applyHook
+	applyHook = h
+	return func() { applyHook = prev }
+}
+
 // Live states of a path in the workspace.
 type liveKind int
 

@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/prompt"
+	"github.com/boldfield/syndic/internal/reload"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
@@ -475,6 +477,28 @@ func (e *Engine) SelectorCharge(conversationID, input string) (charge int, cause
 		return err
 	})
 	return charge, cause, err
+}
+
+// SetReloadCheck installs the function that stands in for running the
+// executable with -check as a child: it receives the check's context, which
+// a stop signal or the requesting client's departure cancels, and returns
+// what the child's run would. Call it before any Reload.
+func (e *Engine) SetReloadCheck(f func(ctx context.Context) reload.Outcome) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reloadCheckFn = f
+}
+
+// ErrStopTerminal is the error of a stop, or of a reload's admission, whose
+// terminal transaction did not commit.
+var ErrStopTerminal = errStopTerminal
+
+// JournalClosed reports whether the engine has stopped writing to the
+// journal, which a stop does once the grace period is over.
+func (e *Engine) JournalClosed() bool {
+	e.gate.Lock()
+	defer e.gate.Unlock()
+	return e.closed
 }
 
 // ManifestSearchHostForTest exposes manifestSearchHost to the external tests.

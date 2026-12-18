@@ -74,13 +74,21 @@ func (e *Engine) deliverTerminal(t *openTurn, state, reason string) {
 	msgs := prompt.Delivery(in)
 	t.delivering = true
 	t.deliveryState = state
+	// The turn stays registered until every recipient has been scheduled:
+	// schedule may start a delivery at once, and one refused on the spot
+	// (not_sent:suspended, say) ends in this loop, before the recipients
+	// after it are queued or begun. Pruning there would lose a delivery that
+	// is still to come. The one pruning for the loop is after it.
 	e.deliveries[t.id] = t
+	t.schedulingDeliveries = true
 	for _, id := range recipients {
 		// A scheduling failure drops that one delivery and no other.
 		if err := e.schedule(t, id, func() { e.startDelivery(t, id, msgs) }); err != nil {
 			log.Printf("engine: turn %s: delivery to %s not scheduled: %v", t.id, id, err)
 		}
 	}
+	t.schedulingDeliveries = false
+	e.pruneDelivery(t)
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		return emit(t.id, wire.EventKindVerdictsDelivered, wire.EvVerdictsDelivered{TurnID: t.id, Recipients: recipients})
 	})
@@ -467,10 +475,13 @@ func (e *Engine) onDeliveryDeadline(t *openTurn, d reviewerDispatch) {
 }
 
 // pruneDelivery stops tracking a delivering turn once it has no delivery
-// begun and none still waiting for a pool slot, so Stop can always find a
-// delivery that is in flight or about to start. e.mu is held.
+// begun and none still waiting for a pool slot, so Stop and a reload's
+// admission can always find a delivery that is in flight or about to start.
+// While deliverTerminal is still scheduling recipients the turn is kept
+// whatever its state: deliverTerminal prunes once it has scheduled them all.
+// e.mu is held.
 func (e *Engine) pruneDelivery(t *openTurn) {
-	if !t.delivering || len(t.pending) != 0 {
+	if !t.delivering || t.schedulingDeliveries || len(t.pending) != 0 {
 		return
 	}
 	for _, p := range e.pools {
