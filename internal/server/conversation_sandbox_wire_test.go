@@ -44,10 +44,39 @@ func readSandboxViews(t *testing.T, c *client.Client, id string) sandboxView {
 	return v
 }
 
-// Lines 7, 8 and 24 of section 10: a conversation made by a submit, by
+// awaitTurnEnd blocks on the hub's events, not a clock, until the turn has a
+// terminal state.
+func awaitTurnEnd(t *testing.T, h *enginetest.Harness, turnID string) {
+	t.Helper()
+	sub, _, err := h.Hub.Subscribe(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	ctx := ctxT(t)
+	for {
+		ev, err := sub.Next(ctx)
+		if err != nil {
+			t.Fatalf("turn %s never ended: %v", turnID, err)
+		}
+		if ev.Kind != wire.EventKindTurnState || ev.TurnID != turnID {
+			continue
+		}
+		row, err := h.Store.GetTurn(turnID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.TerminalState != "" {
+			return
+		}
+	}
+}
+
+// Lines 8 and 24 of section 10: a conversation made by a submit, by
 // conversation_create and as a fork of one with the opt-out has none, by each
 // of the three reads; the opt-out is carried where it is set and omitted where
-// a newer row removes it; and a restart changes none of it.
+// a newer row removes it. The restart is also checked here (line 7, first
+// clause).
 func TestConversationSandboxOptOutOnTheWire(t *testing.T) {
 	scripts := map[string][]fake.Step{
 		"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText), enginetest.Reply(authorText)},
@@ -62,7 +91,7 @@ func TestConversationSandboxOptOutOnTheWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitTerminal(t, h, submitted.TurnID)
+	awaitTurnEnd(t, h, submitted.TurnID)
 	created := newConversation(t, c)
 	none := sandboxView{}
 	for name, id := range map[string]string{"submit": submitted.ConversationID, "conversation_create": created} {
@@ -100,7 +129,8 @@ func TestConversationSandboxOptOutOnTheWire(t *testing.T) {
 		t.Fatalf("conversation whose newest row removes the opt-out reads %+v", got)
 	}
 
-	// Line 8: after a restart the three reads say what they said.
+	// Line 7: after a restart the three reads say what they said.
+	h.Crash()
 	again := enginetest.New(t, enginetest.RosterTOML+optOutRoster, nil, enginetest.OnJournalOf(h))
 	c2 := serveWith(t, again.Engine, again.Store, again.Hub, nil).dial()
 	want := map[string]sandboxView{submitted.ConversationID: {true, true, true}, created: none, fork: none}
@@ -109,4 +139,65 @@ func TestConversationSandboxOptOutOnTheWire(t *testing.T) {
 			t.Fatalf("after a restart %s reads %+v, want %+v", id, got, w)
 		}
 	}
+}
+
+// Line 7, second clause: the newest row is chosen by seq when two rows have
+// equal set_at, and when the newest row's set_at is the earliest; the three
+// reads agree, and agree again after a restart.
+func TestConversationSandboxNewestBySeqOnTheWire(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML+optOutRoster, nil)
+	c := serveWith(t, h.Engine, h.Store, h.Hub, nil).dial()
+	ctx := ctxT(t)
+	id := newConversation(t, c)
+	if _, err := c.SetConversationSandbox(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SetConversationSandbox(ctx, id, false); err != nil {
+		t.Fatal(err)
+	}
+	conn := h.DB.Conn()
+	if _, err := conn.Exec(`DROP TRIGGER conversation_sandbox_update_prevented`); err != nil {
+		t.Fatal(err)
+	}
+	// Equal set_at on the opposite-state rows: the larger seq (off) wins.
+	if _, err := conn.Exec(`UPDATE conversation_sandbox SET set_at = '2026-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	check := func(c *client.Client, wantOn bool, wantSeq int64) {
+		t.Helper()
+		read, err := c.ConversationSandbox(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read.Seq != wantSeq {
+			t.Fatalf("read seq = %d, want %d", read.Seq, wantSeq)
+		}
+		want := sandboxView{wantOn, wantOn, wantOn}
+		if got := readSandboxViews(t, c, id); got != want {
+			t.Fatalf("reads = %+v, want %+v", got, want)
+		}
+	}
+	var offSeq int64
+	if err := conn.QueryRow(`SELECT MAX(seq) FROM conversation_sandbox`).Scan(&offSeq); err != nil {
+		t.Fatal(err)
+	}
+	check(c, false, offSeq)
+
+	// A newest row (on) whose set_at is earlier than every other row's.
+	_, err := c.SetConversationSandbox(ctx, id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onSeq int64
+	if err := conn.QueryRow(`SELECT MAX(seq) FROM conversation_sandbox`).Scan(&onSeq); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`UPDATE conversation_sandbox SET set_at = '2020-01-01T00:00:00Z' WHERE seq = ?`, onSeq); err != nil {
+		t.Fatal(err)
+	}
+	check(c, true, onSeq)
+
+	h.Crash()
+	again := enginetest.New(t, enginetest.RosterTOML+optOutRoster, nil, enginetest.OnJournalOf(h))
+	check(serveWith(t, again.Engine, again.Store, again.Hub, nil).dial(), true, onSeq)
 }
