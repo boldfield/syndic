@@ -159,10 +159,35 @@ func fixture(t *testing.T, mode string) string {
 			if err != nil || !strings.Contains(string(env), reportEnv+"="+p+"\x00") {
 				continue
 			}
+			// The child leads its own process group; take the group.
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
 	return path
+}
+
+// startRun runs the check in the background under a real outer deadline. When
+// the test ends, by failure or not, it cancels the run (which kills and reaps
+// the child's group) and joins it, so no setup failure leaves a child behind.
+func startRun(t *testing.T, ctx context.Context, cfg Config) (<-chan Outcome, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	done := make(chan Outcome, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- Run(ctx, cfg)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(60 * time.Second):
+			t.Error("check did not return after cancel")
+		}
+	})
+	return done, cancel
 }
 
 func runBounded(t *testing.T, cfg Config) Outcome {
@@ -292,8 +317,7 @@ func TestStderrAtItsCapIsNotExcessAndIsNeverReturned(t *testing.T) {
 func TestDeadlineKillsTheWholeGroupWithAGrandchildHoldingThePipes(t *testing.T) {
 	path := fixture(t, "grandchild")
 	clock := newFakeClock()
-	done := make(chan Outcome, 1)
-	go func() { done <- Run(context.Background(), Config{After: clock.after}) }()
+	done, _ := startRun(t, context.Background(), Config{After: clock.after})
 	var childPID, grandPID int
 	waitFor(t, "child and grandchild", func() bool {
 		a, ok1 := readReport(path)
@@ -322,9 +346,7 @@ func TestDeadlineKillsTheWholeGroupWithAGrandchildHoldingThePipes(t *testing.T) 
 
 func TestCancelKillsTheGroupAndReaps(t *testing.T) {
 	path := fixture(t, "sleep")
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan Outcome, 1)
-	go func() { done <- Run(ctx, Config{After: newFakeClock().after}) }()
+	done, cancel := startRun(t, context.Background(), Config{After: newFakeClock().after})
 	var pid int
 	waitFor(t, "child", func() bool {
 		s, ok := readReport(path)
@@ -349,8 +371,7 @@ func TestKilledCheckLeavesNoTemporaryFile(t *testing.T) {
 	path := fixture(t, "tmpfile")
 	parent := t.TempDir()
 	clock := newFakeClock()
-	done := make(chan Outcome, 1)
-	go func() { done <- Run(context.Background(), Config{After: clock.after, TempParent: parent}) }()
+	done, _ := startRun(t, context.Background(), Config{After: clock.after, TempParent: parent})
 	var dir string
 	waitFor(t, "the probe's file", func() bool {
 		d, ok := readReport(path)

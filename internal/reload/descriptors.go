@@ -16,6 +16,9 @@ import (
 // afterwards. Go opens its own descriptors close-on-exec and execs close only
 // those, so without this a descriptor made inheritable elsewhere would reach
 // the child.
+// afterIdentifyHook is a test seam between identifying a descriptor and marking it.
+var afterIdentifyHook func(fd int)
+
 func startWithoutInheritance(start func() error) error {
 	names, _ := os.ReadDir("/dev/fd")
 	type markedFD struct {
@@ -32,11 +35,22 @@ func startWithoutInheritance(start func() error) error {
 		if err != nil || flags&unix.FD_CLOEXEC != 0 {
 			continue
 		}
-		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, flags|unix.FD_CLOEXEC); err == nil {
-			var st unix.Stat_t
-			if unix.Fstat(fd, &st) == nil {
-				marked = append(marked, markedFD{fd, uint64(st.Dev), uint64(st.Ino)}) //nolint:unconvert // width differs by platform
-			}
+		// Identify the descriptor before marking it and again after, and
+		// remember it only when both agree: if the number was closed and
+		// reused in between, the replacement stays close-on-exec (the safe
+		// direction) and is never made inheritable again.
+		var before, after unix.Stat_t
+		if unix.Fstat(fd, &before) != nil {
+			continue
+		}
+		if afterIdentifyHook != nil {
+			afterIdentifyHook(fd)
+		}
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, flags|unix.FD_CLOEXEC); err != nil {
+			continue
+		}
+		if unix.Fstat(fd, &after) == nil && before.Dev == after.Dev && before.Ino == after.Ino {
+			marked = append(marked, markedFD{fd, uint64(before.Dev), uint64(before.Ino)}) //nolint:unconvert // width differs by platform
 		}
 	}
 	err := start()
