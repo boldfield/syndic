@@ -46,6 +46,9 @@ type ServerPolicy struct {
 	EnvNames []string
 
 	stateDir, tmpDir, workspaceDir string
+	// unconfined makes the document report the unconfined backend's
+	// capabilities, ["D"], in place of Capabilities.
+	unconfined bool
 }
 
 // NewServerPolicy builds the server policy. A listed environment name that
@@ -82,6 +85,24 @@ func NewServerPolicy(c ServerConfig) (ServerPolicy, error) {
 	return p, nil
 }
 
+// ServerPolicyDocument returns the canonical document of the server policy
+// of c and its hash, for an instance that is confined or not (v26 delta,
+// section 6, "Server identity"). The unconfined document is the confined one
+// with one member different: capabilities is ["D"]. The choice is made by what
+// the process is, never by which turn asked.
+func ServerPolicyDocument(c ServerConfig, confined bool) (doc []byte, hash string, err error) {
+	p, err := NewServerPolicy(c)
+	if err != nil {
+		return nil, "", err
+	}
+	p.unconfined = !confined
+	if doc, err = p.CanonicalJSON(); err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(doc)
+	return doc, hex.EncodeToString(sum[:]), nil
+}
+
 // Env builds the server's environment: v7's fixed set with HOME as the state
 // directory and TMPDIR as the temporary directory, plus each listed name
 // present in source. The result is sorted by name.
@@ -112,6 +133,11 @@ func (p ServerPolicy) Env(path, proxyURL string, source map[string]string) []str
 
 // canonicalServerPolicy fixes the encoding, fields in bytewise key order. The
 // per-instance directories appear by role only, never by path.
+//
+// The encoding of a server policy document, as built and not RFC 8785 (v26
+// delta, section 6): one object, keys sorted bytewise, no insignificant
+// whitespace, UTF-8, no trailing newline, lists as arrays; U+2028 and U+2029
+// escaped as \u2028 and \u2029, invalid UTF-8 replaced by U+FFFD.
 type canonicalServerPolicy struct {
 	Capabilities  []string `json:"capabilities"`
 	Devices       []string `json:"devices"`
@@ -132,8 +158,12 @@ func (p ServerPolicy) CanonicalJSON() ([]byte, error) {
 		roles = append(roles, "workspace")
 	}
 	sort.Strings(roles)
+	caps := p.Capabilities.Names()
+	if p.unconfined {
+		caps = Caps(D).Names()
+	}
 	c := canonicalServerPolicy{
-		Capabilities:  p.Capabilities.Names(),
+		Capabilities:  caps,
 		Devices:       orEmpty(p.System.Devices),
 		EnvNames:      orEmpty(p.EnvNames),
 		NetworkAllow:  orEmpty(p.NetworkAllow),

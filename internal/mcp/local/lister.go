@@ -68,7 +68,8 @@ func NewConfig(c RunConfig) Config {
 // PolicyHash is the hash of the sandbox policy the local server cfg runs
 // under (v9 delta, section 6, "Policy"), as its identity binds it. It names
 // the per-instance directories by role, so it is the same for every instance
-// of the server.
+// of the server. Under the unsandboxed backend every instance is unconfined and
+// the hash is that of the unconfined document (v26 delta, section 6).
 func (l *Lister) PolicyHash(cfg config.MCPServer) (string, error) {
 	var ws string
 	if cfg.Workspace == config.MCPWorkspaceScratch {
@@ -78,14 +79,12 @@ func (l *Lister) PolicyHash(cfg config.MCPServer) (string, error) {
 	for n := range cfg.Env {
 		names = append(names, n)
 	}
-	pol, err := sandbox.NewServerPolicy(sandbox.ServerConfig{
+	confined := l.run.Backend == nil || l.run.Backend.Name() != sandbox.NoneName
+	_, hash, err := sandbox.ServerPolicyDocument(sandbox.ServerConfig{
 		System: l.run.Launcher.System, StateDir: "state", TempDir: "tmp", WorkspaceDir: ws,
 		NetworkAllow: cfg.NetworkAllow, EnvNames: names,
-	})
-	if err != nil {
-		return "", err
-	}
-	return pol.Hash()
+	}, confined)
+	return hash, err
 }
 
 // Lister lists local servers: for each it opens a listing instance, detects
