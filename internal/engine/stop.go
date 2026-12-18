@@ -9,11 +9,40 @@ import (
 	"github.com/boldfield/syndic/internal/wire"
 )
 
-// stopRun is the first Stop call. Later calls wait on done while it runs.
+// stopRun is one attempt at the graceful stop, started by the first Stop
+// call or by the admission of a reload. Later Stop calls wait on done while
+// it runs.
 type stopRun struct {
 	done     chan struct{}
 	err      error
 	finished bool // guarded by Engine.mu
+}
+
+// stopPhase is what the first half of a stop, run under e.mu, hands to the
+// second half: the grace period's timer, started before any cancellation was
+// asked for.
+type stopPhase struct {
+	graceDone <-chan struct{}
+	stopGrace func() bool
+}
+
+// StopReport is what the engine tells its owner once a stop has finished
+// (v12 delta, section 4, step 1). It is read after Stopped() is closed.
+type StopReport struct {
+	// Err is nil when the graceful stop completed in full: the open turn
+	// ended, engine_stopping is in the journal, the cancellations had their
+	// grace period, every running command's outcome is journaled, and a
+	// check child of a reload has been reaped. A Stop whose context ended
+	// first reports that error, as does one whose terminal transaction did
+	// not commit; an explicit Stop retries the latter and a report of the
+	// retry replaces this one.
+	Err error
+	// Reload is true when a reload was admitted, no stop signal cleared it,
+	// and the stop completed: the owner replaces the image. ReloadID is the
+	// identifier the next run will carry. The engine itself replaces no
+	// image.
+	Reload   bool
+	ReloadID string
 }
 
 // errStopTerminal is returned by Stop when the transaction that ends the open
@@ -31,12 +60,27 @@ var errStopTerminal = errors.New("engine: stop: terminal transaction failed")
 // cancellations start; what they confirm within the grace period is recorded
 // after it, and after Stop returns nothing more is written to the journal.
 //
-// A call made while another runs waits for it and returns its result; a call
-// made after it finished returns nil. If ctx ends first Stop returns its
-// error at once, leaving what was committed, which is what a crash would.
+// The lifecycle state moves to stopping and the open turn's terminal outcome
+// is committed under one hold of the lifecycle lock, so no ordinary terminal
+// path can end the turn for another reason once the state has changed. A
+// stop signal is a Stop call: it cancels the reload whose check is running,
+// whose request is then answered stopping, and clears a reload that was
+// admitted, so that no replacement follows (v12 delta, section 3, "Stop
+// signals"); in both cases the stop proceeds as it does without a reload. A
+// cancelled check is joined before the stop is reported complete, after the
+// journal has closed, so the join neither extends the grace period nor
+// admits a late record.
+//
+// A call made while another runs, or while the stop of an admitted reload
+// runs, waits for it and returns its result; a call made after it finished
+// returns nil. If ctx ends first Stop returns its error at once, leaving what
+// was committed, which is what a crash would.
 func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Lock()
 	if r := e.stop; r != nil {
+		// A signal after admission cancels the replacement, whether the
+		// stop is still running or has finished and awaits the owner.
+		e.clearReloadLocked()
 		finished := r.finished
 		e.mu.Unlock()
 		if finished {
@@ -49,37 +93,82 @@ func (e *Engine) Stop(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	r := &stopRun{done: make(chan struct{})}
-	e.stop = r
+	r := e.newStopRunLocked()
 	e.stopping = true
+	e.clearReloadLocked()
+	check := e.reloadCheck
+	if check != nil {
+		check.cancel()
+	}
+	phase, err := e.beginStopLocked()
 	e.mu.Unlock()
 
-	err := e.doStop(ctx)
+	if err == nil {
+		err = e.finishStop(ctx, phase)
+	}
+	if check != nil {
+		// The check's group was killed when it was cancelled; the runner
+		// reaps it and removes its files before it returns. A context that
+		// ends first is the second signal: the stop was cut short.
+		select {
+		case <-check.done:
+		case <-ctx.Done():
+			if err == nil {
+				err = ctx.Err()
+			}
+		}
+	}
 	if e.mcp.Stop != nil {
 		e.mcp.Stop(ctx)
 	}
-
-	e.mu.Lock()
-	r.err = err
-	r.finished = true
-	if errors.Is(err, errStopTerminal) {
-		e.stop = nil
-	}
-	e.mu.Unlock()
-	close(r.done)
+	e.stopDone(r, err)
 	return err
 }
 
-// doStop runs the stop. e.mu is not held on entry or return.
-func (e *Engine) doStop(ctx context.Context) error {
-	e.mu.Lock()
+// newStopRunLocked starts a stop attempt. A report published by an earlier
+// attempt that failed is withdrawn: the owner learns how this one ends from
+// a new Stopped() channel. e.mu is held.
+func (e *Engine) newStopRunLocked() *stopRun {
+	r := &stopRun{done: make(chan struct{})}
+	e.stop = r
+	if e.stoppedClosed {
+		e.stoppedCh = make(chan struct{})
+		e.stoppedClosed = false
+		e.stopReport = StopReport{}
+	}
+	return r
+}
+
+// clearReloadLocked cancels a pending reload: the stop continues as one a
+// signal started, and the report says no replacement follows. e.mu is held.
+func (e *Engine) clearReloadLocked() {
+	e.reloadID = ""
+	e.stopReport.Reload = false
+	e.stopReport.ReloadID = ""
+}
+
+// beginStopLocked is the first half of a stop, with the lifecycle state
+// already stopping: it ends the open turn and the deliveries in flight in
+// the terminal transaction, announces engine_stopping and starts the adapter
+// cancellations. It returns errStopTerminal when the terminal transaction did
+// not commit, in which case nothing was written. e.mu is held.
+func (e *Engine) beginStopLocked() (*stopPhase, error) {
 	if !e.started {
 		e.closeJournal()
 		close(e.stoppingCh)
-		e.mu.Unlock()
-		return nil
+		return nil, nil
 	}
+	term, deliveries, err := e.stopTerminals()
+	if err != nil {
+		return nil, err
+	}
+	return e.announceStopLocked(term, deliveries)
+}
 
+// announceStopLocked is the part of a stop that follows a committed terminal
+// transaction: the grace period starts, engine_stopping goes out, Stopping()
+// closes and the adapter cancellations are launched. e.mu is held.
+func (e *Engine) announceStopLocked(term, deliveries *terminal) (*stopPhase, error) {
 	// The grace period starts here, before any cancellation can be asked
 	// for, so a test that advances the clock once a Cancel has begun is
 	// sure to find the timer. Close a channel on expiry to signal the main
@@ -91,28 +180,33 @@ func (e *Engine) doStop(ctx context.Context) error {
 		e.cancelersOut.Broadcast()
 		e.mu.Unlock()
 	})
-	defer func() { stopGrace() }()
 
-	term, deliveries, err := e.stopTerminals()
-	if err != nil {
-		e.mu.Unlock()
-		return err
-	}
 	// engine_stopping goes out before the adapter cancellations start, so it
 	// precedes everything they record and Stopping() is closed for the whole
-	// grace period.
-	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		return emit("", wire.EventKindEngineStopping, wire.EvEngineStopping{RunID: e.runID})
+	// grace period. It carries the reload_id of an admitted reload.
+	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		return emit("", wire.EventKindEngineStopping, wire.EvEngineStopping{RunID: e.runID, ReloadID: e.reloadID})
 	})
 	if err != nil {
+		stopGrace()
 		e.closeJournal()
-		e.mu.Unlock()
-		return err
+		return nil, err
 	}
 	close(e.stoppingCh)
 	e.launchCancels(term)
 	e.launchCancels(deliveries)
-	e.mu.Unlock()
+	return &stopPhase{graceDone: graceDone, stopGrace: stopGrace}, nil
+}
+
+// finishStop is the second half of a stop: it waits for the cancellations,
+// for at most the grace period, and for a running command's outcome, then
+// closes the journal. A nil phase is a stop of an engine that never started.
+// e.mu is not held on entry or return.
+func (e *Engine) finishStop(ctx context.Context, phase *stopPhase) error {
+	if phase == nil {
+		return nil
+	}
+	defer phase.stopGrace()
 
 	// Wait for the cancellations, for at most the grace period. What they
 	// confirm meanwhile is recorded as usual.
@@ -131,7 +225,7 @@ wait:
 		// grace and ctx both broadcast on cancelersOut when they fire, so
 		// the Wait below always wakes for them.
 		select {
-		case <-graceDone:
+		case <-phase.graceDone:
 			break wait
 		case <-ctx.Done():
 			ctxErr = ctx.Err()
@@ -158,6 +252,31 @@ wait:
 	e.closeJournal()
 	e.mu.Unlock()
 	return ctxErr
+}
+
+// stopDone records how a stop attempt ended and publishes it to the owner:
+// Stopped() closes and StopReport says whether the stop completed and
+// whether a reload is pending. A terminal transaction that did not commit
+// leaves the engine stopping and lets an explicit Stop try again. e.mu is
+// not held.
+func (e *Engine) stopDone(r *stopRun, err error) {
+	e.mu.Lock()
+	r.err = err
+	r.finished = true
+	if errors.Is(err, errStopTerminal) {
+		e.stop = nil
+	}
+	e.stopReport = StopReport{Err: err}
+	if err == nil && e.reloadID != "" {
+		e.stopReport.Reload = true
+		e.stopReport.ReloadID = e.reloadID
+	}
+	if !e.stoppedClosed {
+		close(e.stoppedCh)
+		e.stoppedClosed = true
+	}
+	e.mu.Unlock()
+	close(r.done)
 }
 
 // closeJournal stops the engine writing to the journal. e.mu is held.
@@ -231,6 +350,26 @@ func (e *Engine) stopDeliveriesIn(tx *journal.Tx, emit hub.Emit, term *terminal)
 // journal, so the server can close client connections at the right moment.
 func (e *Engine) Stopping() <-chan struct{} {
 	return e.stoppingCh
+}
+
+// Stopped returns a channel that is closed once the stop in progress, started
+// by Stop or by an admitted reload, has finished; StopReport then says how.
+// An attempt whose terminal transaction did not commit closes it too, with
+// Err set; an explicit Stop retries, and Stopped then returns a new channel
+// for the retry.
+func (e *Engine) Stopped() <-chan struct{} {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stoppedCh
+}
+
+// StopReport is the report of the stop whose Stopped() channel is closed. A
+// stop signal after the stop finished and before the owner has acted clears
+// its pending reload: the report read after that says no replacement follows.
+func (e *Engine) StopReport() StopReport {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stopReport
 }
 
 // RefuseIfStopping answers stopping once the engine's lifecycle state is

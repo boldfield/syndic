@@ -18,6 +18,7 @@ import (
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/manifest"
+	"github.com/boldfield/syndic/internal/reload"
 	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
@@ -205,6 +206,12 @@ type Options struct {
 	// daemon lists remote servers; a server with no listing stays unoffered
 	// and the participants reply says so. Tests inject fakes.
 	MCP MCPOptions
+
+	// ReloadArgs are the arguments the daemon was started with, without
+	// argv[0]: a reload's check child runs the executable with -check and
+	// these (v12 delta, section 3, step 4). The daemon sets them; tests
+	// stand the check in and leave them empty.
+	ReloadArgs []string
 }
 
 // Engine is the review engine.
@@ -335,10 +342,25 @@ type Engine struct {
 	probed            map[string]bool               // participants whose usable record was written by this start's probes
 	probeFailed       map[string]probeFailureDetail // start-time probe failures, by participant id or referee label
 	stop              *stopRun
-	stopping          bool
+	stopping          bool // the lifecycle state: running, then stopping; nothing moves it back
 	stoppingCh        chan struct{}
-	gate              sync.Mutex
-	closed            bool
+	// stoppedCh is closed when a stop attempt has finished and stopReport
+	// says how; a retry after a failed attempt replaces it (Stopped()).
+	stoppedCh     chan struct{}
+	stoppedClosed bool
+	stopReport    StopReport
+	// reloadID is the pending reload's identifier from admission until a
+	// stop signal clears it; reloadCheck is the reload whose check runs.
+	reloadID    string
+	reloadCheck *reloadCheck
+	gate        sync.Mutex
+	closed      bool
+
+	// reloadArgs and reloadCheckFn are the check child's arguments and, in
+	// tests, the function that stands in for running it. Set before any
+	// request and never changed afterwards.
+	reloadArgs    []string
+	reloadCheckFn func(ctx context.Context) reload.Outcome
 
 	// refereeAdapters is the adapter of each referee attempt in flight, by
 	// attempt id: a referee does not run on its caller's. A hold opened for
@@ -411,7 +433,9 @@ func New(o Options) (*Engine, error) {
 		deliveries:         make(map[string]*openTurn),
 		probed:             make(map[string]bool),
 		stoppingCh:         make(chan struct{}),
+		stoppedCh:          make(chan struct{}),
 		healthWake:         make(chan struct{}, 1),
+		reloadArgs:         o.ReloadArgs,
 	}
 	e.cancelersOut = sync.NewCond(&e.mu)
 	for _, p := range o.SearchProviders {
