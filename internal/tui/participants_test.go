@@ -1145,3 +1145,17 @@ func TestParticipantsListMCPServers(t *testing.T) {
 		}
 	}
 }
+
+func TestParticipantsShowFetchedPagesLine(t *testing.T) {
+	asciiProfile(t)
+	s := MergeStatus(NewState(), &wire.StatusReply{Participants: []wire.Participant{
+		{ID: "a", WebFile: true, FetchedPages: "fetched pages do not count as public"},
+	}})
+	if s.Participants["a"].FetchedPages != "fetched pages do not count as public" {
+		t.Fatalf("state lost the line: %+v", s.Participants["a"])
+	}
+	v := renderParticipants(s, 100, 40, "a", time.Now())
+	if want := "  fetched pages do not count as public"; !strings.Contains(v, want) {
+		t.Errorf("view lacks %q:\n%s", want, v)
+	}
+}

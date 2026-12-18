@@ -572,6 +572,9 @@ func participantDetail(s State, p ParticipantInfo, now time.Time) []string {
 	}
 	if p.WebFile {
 		lines = append(lines, "  web + file content: allowed, pre-send checks + referee")
+		if p.FetchedPages != "" {
+			lines = append(lines, "  "+plain(p.FetchedPages))
+		}
 	}
 	if p.WebOff != "" {
 		lines = append(lines, "  web: not offered, "+plain(p.WebOff))
