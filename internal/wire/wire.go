@@ -1201,6 +1201,9 @@ type ConversationSummary struct {
 	// Parent is the fork point of a child conversation; absent for a root
 	// (v24 delta, section 3).
 	Parent *ConversationParent `json:"parent,omitempty"`
+	// SandboxOptOut is true for a conversation whose newest conversation_sandbox
+	// row sets the opt-out; omitted otherwise (v26 delta, section 3).
+	SandboxOptOut bool `json:"sandbox_opt_out,omitempty"`
 }
 
 // ConversationParent is the fork point of a child conversation: the parent
@@ -1351,6 +1354,9 @@ type ConversationReply struct {
 	// none of the grandparent's, so a count of 0 is still sent.
 	Parent    *ConversationParent `json:"parent,omitempty"`
 	Inherited *int                `json:"inherited,omitempty"`
+	// SandboxOptOut is true when the conversation has the sandbox opt-out;
+	// omitted otherwise (v26 delta, section 3).
+	SandboxOptOut bool `json:"sandbox_opt_out,omitempty"`
 }
 
 // Event body types
