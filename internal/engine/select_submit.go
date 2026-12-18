@@ -444,6 +444,9 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 		if err := seedHistoryCorpus(tx, screener, doc, taintedTurns); err != nil {
 			return err
 		}
+		if err := e.seedPublicSet(tx, screener, convID, doc, req.Input); err != nil {
+			return err
+		}
 		// Taint, once, from every turn the journal records for the
 		// conversation, so a trim cannot launder it.
 		if sel.tainted, err = tx.ConversationFileTainted(convID); err != nil {
