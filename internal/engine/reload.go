@@ -16,11 +16,18 @@ import (
 // lifecycle lock. The handoff that replaces the image is the owner's.
 
 // reloadCheck is a reload whose check is running (steps 2 to 4). A second
-// reload meanwhile is busy; a stop signal cancels it and joins done.
+// reload meanwhile is busy; a stop signal cancels it and joins done. It is
+// published in Engine.reloadCheck fully formed, under the lifecycle lock, so
+// a stop that finds it there can cancel it at once.
 type reloadCheck struct {
+	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
 }
+
+// errReloadCheckCancelled is the error of a check that reported itself
+// cancelled when neither a stop signal nor the requesting context did it.
+var errReloadCheckCancelled = errors.New("engine: reload: check cancelled")
 
 // Reload asks the engine to end this run and start a new one in the same
 // process, after checking that the roster on disk would be accepted (v12
@@ -34,52 +41,39 @@ type reloadCheck struct {
 //
 // Neither the lifecycle lock nor any lock a request needs is held while the
 // check child runs. ctx bounds the check: a requesting client that goes
-// away during it ends the check, and the reload with it. Admission is one
-// hold of the lifecycle lock: the state becomes stopping, with a reload
-// pending and a fresh reload_id, in the same hold as the terminal
-// transaction that ends the open turn (possible only with force) and the
-// deliveries in flight, so no ordinary terminal path can end the turn for
-// another reason afterwards. From there the stop runs whether or not the
-// client is still connected, and whether or not ctx has ended; it is the
-// graceful stop in full, and the engine is in exactly the state a stop
-// signal puts it in. Should the terminal transaction not commit, the state
-// does not change and the request fails with the transaction's error.
+// away during it ends the check, and the reload with it. What the check
+// returned is read under the lifecycle lock, whatever it is: a stop signal
+// that arrived while the check ran wins over the check's own result, and the
+// request is answered stopping. Admission is the same hold of the lock: the
+// state becomes stopping, with a reload pending and a fresh reload_id, in
+// the same hold as the terminal transaction that ends the open turn
+// (possible only with force) and the deliveries in flight, so no ordinary
+// terminal path can end the turn for another reason afterwards. From there
+// the stop runs whether or not the client is still connected, and whether
+// or not ctx has ended; it is the graceful stop in full, and the engine is
+// in exactly the state a stop signal puts it in. Should the terminal
+// transaction not commit, the state does not change and the request fails
+// with the transaction's error.
 //
 // When the stop has finished the engine reports it through Stopped() and
 // StopReport, with the reload pending unless a stop signal cleared it.
 func (e *Engine) Reload(ctx context.Context, force bool) (wire.ReloadAcceptedReply, error) {
-	check, err := e.beginReloadCheck()
+	check, err := e.beginReloadCheck(ctx)
 	if err != nil {
 		return wire.ReloadAcceptedReply{}, err
 	}
-	cctx, cancel := context.WithCancel(ctx)
-	check.cancel = cancel
-	defer cancel()
-	out := e.runReloadCheck(cctx)
-	// The check is over, cancelled or not, before admission is decided or
-	// a refusal returned, and a stop that cancelled it may join it now.
-	defer e.endReloadCheck(check)
-
-	switch {
-	case out.Canceled:
-		// A stop signal, or the requesting client gone.
-		if err := e.RefuseIfStopping(); err != nil {
-			return wire.ReloadAcceptedReply{}, err
-		}
-		return wire.ReloadAcceptedReply{}, ctx.Err()
-	case len(out.Refusals) > 0:
-		invalid := refusal(wire.ErrorCodeRosterInvalid)
-		invalid.Refusals = out.Refusals
-		return wire.ReloadAcceptedReply{}, invalid
-	case !out.OK:
-		return wire.ReloadAcceptedReply{}, reloadUnavailable(out.Detail)
-	}
-	return e.admitReload(force, out)
+	defer check.cancel()
+	out := e.runReloadCheck(check.ctx)
+	// The check has returned, cancelled or not, before its result is read
+	// or a refusal returned; a stop that cancelled it may join it now.
+	defer close(check.done)
+	return e.decideReload(ctx, check, force, out)
 }
 
 // beginReloadCheck is steps 1 and 2: it refuses a reload the lifecycle state
-// or another reload's check refuses, and registers this one's check.
-func (e *Engine) beginReloadCheck() (*reloadCheck, error) {
+// or another reload's check refuses, and registers this one's check, with
+// the context a stop signal cancels, in one hold of the lifecycle lock.
+func (e *Engine) beginReloadCheck(ctx context.Context) (*reloadCheck, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch {
@@ -93,6 +87,7 @@ func (e *Engine) beginReloadCheck() (*reloadCheck, error) {
 		return nil, errors.New("engine: not started")
 	}
 	check := &reloadCheck{done: make(chan struct{})}
+	check.ctx, check.cancel = context.WithCancel(ctx)
 	e.reloadCheck = check
 	return check, nil
 }
@@ -106,47 +101,50 @@ func (e *Engine) runReloadCheck(ctx context.Context) reload.Outcome {
 	return reload.Run(ctx, reload.Config{Args: e.reloadArgs})
 }
 
-// endReloadCheck lets the next reload in and lets a stop that cancelled this
-// check know it has returned.
-func (e *Engine) endReloadCheck(check *reloadCheck) {
+// decideReload reads the check's result and, when it is ok, is step 5, in
+// one hold of the lifecycle lock, serialized with submit, apply and the
+// terminal transactions. The lifecycle state is consulted first whatever the
+// check returned: a stop signal that arrived while the check ran, or a
+// requesting client that went away, is answered before the check's own
+// refusal is. Then each refusal of admission in its order, and otherwise the
+// commit and the start of the stop. The check is unregistered in the same
+// hold, so the next reload is let in exactly when this one's fate is fixed.
+func (e *Engine) decideReload(ctx context.Context, check *reloadCheck, force bool, out reload.Outcome) (wire.ReloadAcceptedReply, error) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.reloadCheck == check {
 		e.reloadCheck = nil
 	}
-	e.mu.Unlock()
-	close(check.done)
-}
-
-// admitReload is step 5: under the lifecycle lock, serialized with submit,
-// apply and the terminal transactions, each refusal in its order, and
-// otherwise the commit and the start of the stop.
-func (e *Engine) admitReload(force bool, out reload.Outcome) (wire.ReloadAcceptedReply, error) {
-	e.mu.Lock()
 	switch {
 	case e.stopping:
-		e.mu.Unlock()
 		return wire.ReloadAcceptedReply{}, refusal(wire.ErrorCodeStopping)
+	case ctx.Err() != nil:
+		// The requesting client went away during the check.
+		return wire.ReloadAcceptedReply{}, ctx.Err()
+	case out.Canceled:
+		return wire.ReloadAcceptedReply{}, errReloadCheckCancelled
+	case len(out.Refusals) > 0:
+		invalid := refusal(wire.ErrorCodeRosterInvalid)
+		invalid.Refusals = out.Refusals
+		return wire.ReloadAcceptedReply{}, invalid
+	case !out.OK:
+		return wire.ReloadAcceptedReply{}, reloadUnavailable(out.Detail)
 	case !out.Identity.Unchanged():
-		e.mu.Unlock()
 		return wire.ReloadAcceptedReply{}, reloadUnavailable(wire.ReloadDetailExecutableChanged)
 	case e.applying != "":
 		// Whatever force is: a reload never interrupts an apply.
-		e.mu.Unlock()
 		return wire.ReloadAcceptedReply{}, busyRefusal(busyApply, e.applying)
 	case !force && e.open != nil:
 		// Any non-terminal state, selecting and waiting between retries
 		// included: an open turn is e.open until its terminal commits.
-		e.mu.Unlock()
 		return wire.ReloadAcceptedReply{}, busyRefusal(busyTurn, e.open.id)
 	case !force && len(e.deliveries) > 0:
 		// Ending a delivery would record a capacity hold for a request the
 		// operator did not ask to end.
-		e.mu.Unlock()
 		return wire.ReloadAcceptedReply{}, busyDetail(wire.BusyDetailDelivery)
 	}
 	reloadID, err := newReloadID(e.rand)
 	if err != nil {
-		e.mu.Unlock()
 		return wire.ReloadAcceptedReply{}, err
 	}
 
@@ -156,7 +154,6 @@ func (e *Engine) admitReload(force bool, out reload.Outcome) (wire.ReloadAccepte
 	// the state stays running.
 	term, deliveries, err := e.stopTerminals()
 	if err != nil {
-		e.mu.Unlock()
 		return wire.ReloadAcceptedReply{}, fmt.Errorf("engine: reload: %w", err)
 	}
 	e.stopping = true
@@ -164,11 +161,11 @@ func (e *Engine) admitReload(force bool, out reload.Outcome) (wire.ReloadAccepte
 	r := e.newStopRunLocked()
 	reply := wire.ReloadAcceptedReply{RunID: e.runID, ReloadID: reloadID, RosterFileSHA256: out.Hash}
 	phase, err := e.announceStopLocked(term, deliveries)
-	e.mu.Unlock()
 
-	// The rest of the stop, as a stop signal's, runs to its end on its own:
-	// the reply does not gate it and the client's connection does not bound
-	// it. Its outcome reaches the owner through Stopped() and StopReport.
+	// The rest of the stop, as a stop signal's, runs to its end on its own
+	// once the lock is released: the reply does not gate it and the client's
+	// connection does not bound it. Its outcome reaches the owner through
+	// Stopped() and StopReport.
 	go e.runReloadStop(r, phase, err)
 	return reply, nil
 }

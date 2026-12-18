@@ -469,6 +469,18 @@ func TestReloadWithADeliveryInFlight(t *testing.T) {
 	before := waitEnded(t, h, turn1)
 	waitFor(t, "author delivery in flight", func() bool { return len(deliveryCalls(h, "author")) == 1 })
 	deliveryID := deliveryCalls(h, "author")[0].Envelope.AttemptID
+	// r1's delivery completes on its own; the journal is quiet only once it
+	// has, and r1 is idle again, so that the snapshot below is of a run that
+	// writes nothing until the reload does.
+	waitFor(t, "r1's delivery to complete", func() bool {
+		for _, a := range deliveryAttempts(t, h, turn1) {
+			if a.Participant == "r1" && a.State == "completed" {
+				return true
+			}
+		}
+		return false
+	})
+	waitParticipantState(t, h, "r1", "idle")
 	hello := h.Engine.Hello()
 	seq, _ := h.Store.MaxSeq()
 
@@ -1034,4 +1046,179 @@ func TestStopOnASignalReportsNoReload(t *testing.T) {
 	}
 	wantStopped(t, h)
 	wantReport(t, h, engine.StopReport{})
+}
+
+// A reload request and a stop signal at the same instant, with no rendezvous
+// on the check having started: the check's cancellation is published under
+// the lifecycle lock with the check itself, so the signal finds it whole
+// whichever of the two took the lock first. The request is answered stopping
+// either way, the stop completes, and no replacement follows. Run under the
+// race detector it is the regression for the unsynchronized publication.
+func TestReloadAndStopSignalAtOnce(t *testing.T) {
+	for i := 0; i < 8; i++ {
+		h := enginetest.New(t, enginetest.RosterTOML, nil)
+		h.Engine.SetReloadCheck(func(ctx context.Context) reload.Outcome {
+			<-ctx.Done()
+			return reload.Outcome{Canceled: true}
+		})
+
+		var barrier sync.WaitGroup
+		barrier.Add(1)
+		reloading := make(chan reloadResult, 1)
+		stopping := make(chan error, 1)
+		go func() {
+			barrier.Wait()
+			reply, err := h.Engine.Reload(context.Background(), false)
+			reloading <- reloadResult{reply, err}
+		}()
+		go func() {
+			barrier.Wait()
+			stopping <- h.Engine.Stop(context.Background())
+		}()
+		barrier.Done()
+
+		r := wantReloadReturns(t, reloading)
+		wantRefusedStopping(t, "Reload", r.err)
+		if err := wantStopReturns(t, stopping); err != nil {
+			t.Fatal(err)
+		}
+		wantStopped(t, h)
+		wantReport(t, h, engine.StopReport{})
+		wantStoppingCarries(t, h, "")
+	}
+}
+
+// resultAfterCancel stands a check in whose result has arrived before the
+// stop signal reaches it: it reports entry, waits to be cancelled, reports
+// the cancellation, and once released returns out as it would have without
+// the signal. The real runner can select the child's exit before the
+// cancellation and still parse what the child printed.
+func resultAfterCancel(h *enginetest.Harness, out reload.Outcome) (entered, cancelled <-chan struct{}, release func()) {
+	in, c, gate := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.Engine.SetReloadCheck(func(ctx context.Context) reload.Outcome {
+		close(in)
+		<-ctx.Done()
+		close(c)
+		<-gate
+		return out
+	})
+	return in, c, func() { once.Do(func() { close(gate) }) }
+}
+
+// A stop signal during the check wins over whatever the check returns: a
+// roster the check refused, a check that failed, or a roster it accepted,
+// read after the state became stopping, are each answered stopping, and the
+// signal's stop is the only one.
+func TestReloadStopSignalDuringTheCheckWinsOverItsResult(t *testing.T) {
+	cases := []struct {
+		name string
+		out  func(t *testing.T) reload.Outcome
+	}{
+		{"roster refused", func(*testing.T) reload.Outcome { return reload.Outcome{Refusals: []string{"a line"}} }},
+		{"check failed", func(*testing.T) reload.Outcome { return reload.Outcome{Detail: reload.DetailCheckError} }},
+		{"roster accepted", func(t *testing.T) reload.Outcome { return okOutcome(t, checkHash) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := enginetest.New(t, enginetest.RosterTOML, nil)
+			entered, cancelled, release := resultAfterCancel(h, tc.out(t))
+			defer release()
+
+			reloading := reloadAsync(h, context.Background(), false)
+			<-entered
+			stopping := stopAsync(h, context.Background())
+			<-cancelled
+			wantRefusedStopping(t, "RefuseIfStopping", h.Engine.RefuseIfStopping())
+			wantStopStillRunning(t, stopping)
+
+			release()
+			r := wantReloadReturns(t, reloading)
+			wantRefusedStopping(t, "Reload", r.err)
+			if err := wantStopReturns(t, stopping); err != nil {
+				t.Fatal(err)
+			}
+			wantStopped(t, h)
+			wantReport(t, h, engine.StopReport{})
+			wantStoppingCarries(t, h, "")
+		})
+	}
+}
+
+// An apply that completes as the check returns: the refusal is read in the
+// same hold of the lifecycle lock as the decision, so it either names the
+// apply's turn or, the apply having recorded its last outcome first, the
+// reload is admitted. Under the race detector this is the regression for a
+// refusal read after the lock was released.
+func TestReloadDecidedAsAnApplyCompletes(t *testing.T) {
+	h, dir, reply := stagedTurn(t, approveStep())
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	t.Cleanup(journal.SetApplyHook(func(stage, path string) error {
+		if stage == "write" {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+		return nil
+	}))
+	checkEntered, releaseCheck := gatedCheck(h, okOutcome(t, checkHash))
+
+	applying := applyAsync(h, reply.TurnID)
+	<-entered
+	reloading := reloadAsync(h, context.Background(), false)
+	<-checkEntered
+
+	// Both at once: the apply's last outcome and the check's result.
+	close(release)
+	releaseCheck()
+	a := <-applying
+	if a.err != nil || a.reply.State != journal.ChangeSetApplied {
+		t.Fatalf("apply = %+v, err %v", a.reply, a.err)
+	}
+	fileIs(t, dir, "n1.txt", "one\n")
+	r := wantReloadReturns(t, reloading)
+	if r.err != nil {
+		wantBusyApply(t, h, r.err, reply.TurnID)
+		wantNoApplyAfterAdmission(t, h, reply.TurnID)
+		return
+	}
+	reloadID := wantAccepted(t, h, r.reply, r.err, checkHash)
+	wantStopped(t, h)
+	wantReport(t, h, engine.StopReport{Reload: true, ReloadID: reloadID})
+}
+
+// A turn that completes as the check returns: the busy refusal names the
+// turn's id read under the lifecycle lock, or the turn having ended first,
+// the reload is admitted. An unforced reload never commits while a turn is
+// open, so the turn ends normally in both cases.
+func TestReloadDecidedAsATurnCompletes(t *testing.T) {
+	for i := 0; i < 4; i++ {
+		h := enginetest.New(t, enginetest.RosterTOML, soloReplies)
+		releaseAuthor := h.Hold("author")
+		reply, err := h.Engine.Submit(soloReq("s1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitCount(t, h, wire.EventKindAttemptBegun, 1)
+		waitFor(t, "the author's attempt to be in flight", func() bool { return !h.HoldPending("author") })
+		checkEntered, releaseCheck := gatedCheck(h, okOutcome(t, checkHash))
+		reloading := reloadAsync(h, context.Background(), false)
+		<-checkEntered
+
+		// Both at once: the author's answer and the check's result.
+		releaseAuthor()
+		releaseCheck()
+		r := wantReloadReturns(t, reloading)
+		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+		if r.err != nil {
+			wantBusyTurn(t, h, r.err, reply.TurnID)
+			continue
+		}
+		reloadID := wantAccepted(t, h, r.reply, r.err, checkHash)
+		wantStopped(t, h)
+		wantReport(t, h, engine.StopReport{Reload: true, ReloadID: reloadID})
+	}
 }
