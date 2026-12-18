@@ -100,6 +100,13 @@ func (e *Engine) newTurnScreener() (*tools.URLScreener, error) {
 		return nil, err
 	}
 	s.SetHostPolicy(policy)
+	// A screening runs under the journal's lock, as a result's recording and
+	// its additions to the public set do (v27 delta, section 3): no role is
+	// screened between a result being recorded and its windows being public.
+	s.SetGate(e.store.Locked)
+	if e.screenerHook != nil {
+		e.screenerHook(s)
+	}
 	return s, nil
 }
 
@@ -290,7 +297,12 @@ func (e *Engine) webSearchEffect(t *openTurn, caller, attemptID string, hook fun
 		}
 		ctx, cancel := e.turnContext(t)
 		defer cancel()
-		return tools.NewWebSearchTools(e.store, searcher).Search(ctx, call.ID, lim, args, recheck)
+		return tools.NewWebSearchTools(e.store, searcher).OnExecuted(func(query string, result []byte) {
+			// v27 delta, section 3, items 2 and 3: the query and, less what
+			// the call itself sent, the result, as the result is recorded.
+			t.screener.AddPublicQuery([]byte(query))
+			t.screener.AddPublicResult(result, tools.QueryURL(sc.Host, query))
+		}).Search(ctx, call.ID, lim, args, recheck)
 	}
 }
 
@@ -336,15 +348,7 @@ func (e *Engine) seedPublicSet(tx *journal.Tx, s *tools.URLScreener, convID stri
 			if json.Unmarshal(c.Args, &a) != nil {
 				continue
 			}
-			recipient, ok := tools.Recipient(a.URL)
-			if !ok {
-				continue
-			}
-			sent, err := tools.SentURL(a.URL)
-			if err != nil {
-				continue
-			}
-			s.AddPublicFetched(recipient, []byte(sent))
+			s.AddPublicSentURL(a.URL)
 		case tools.NameWebSearch:
 			if presentHost == "" || manifestSearchHost(c.RunManifest) != presentHost {
 				continue

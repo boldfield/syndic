@@ -261,6 +261,8 @@ type Engine struct {
 	// that cannot be marshalled) to make a transaction fail after its row
 	// writes. It is set before any request and never changed afterwards.
 	payloadHook func(kind string, payload any) any
+	// screenerHook, when set, is given each turn's screener as it is made.
+	screenerHook func(*tools.URLScreener)
 	// accountHook lets tests alter the offers the author's tool account is
 	// built from, so a test can force a tool with no reason.
 	accountHook func(*authorToolOffers)

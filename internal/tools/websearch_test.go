@@ -573,6 +573,7 @@ func TestSearchCountsAgainstFetchCaps(t *testing.T) {
 // tools over a scripted searcher.
 type searchFixture struct {
 	t     *testing.T
+	db    *journal.DB
 	j     *journal.Store
 	att   string
 	calls int
@@ -586,7 +587,7 @@ func newSearchFixture(t *testing.T) *searchFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	f := &searchFixture{t: t, j: journal.NewStore(db)}
+	f := &searchFixture{t: t, db: db, j: journal.NewStore(db)}
 	err = f.j.Tx(func(tx *journal.Tx) error {
 		run, _, err := tx.CreateRun([]byte(`{}`))
 		if err != nil {
@@ -765,4 +766,64 @@ func TestQueryURL(t *testing.T) {
 	s := screenerWith(t, "secret value "+canaryText)
 	wantRule(t, s.Screen(QueryURL(searchHost, "find "+canaryText)), RuleCanary)
 	wantAllowed(t, s.Screen(QueryURL(searchHost, "find something else")))
+}
+
+// failExecutedCommits makes every commit that records an executed tool result
+// fail: a trigger inserts a row whose deferred foreign key is checked, and
+// violated, only when the transaction commits.
+func failExecutedCommits(t *testing.T, db *journal.DB) {
+	t.Helper()
+	for _, q := range []string{
+		`CREATE TABLE commit_fail_parent (id INTEGER PRIMARY KEY)`,
+		`CREATE TABLE commit_fail_child (ref INTEGER REFERENCES commit_fail_parent(id) DEFERRABLE INITIALLY DEFERRED)`,
+		`CREATE TRIGGER commit_fail AFTER INSERT ON tool_results WHEN NEW.status = 'executed'
+		 BEGIN INSERT INTO commit_fail_child (ref) VALUES (-1); END`,
+	} {
+		if _, err := db.Conn().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// v27 delta section 3, items 2 and 3: OnExecuted is told of a search only once
+// its executed result has committed; a result whose commit fails is not
+// recorded, and nothing is told.
+func TestWebSearchToolsOnExecutedOnlyAfterCommit(t *testing.T) {
+	ok := func(context.Context, string, func() error) (*http.Response, error) {
+		return response(200, "the body"), nil
+	}
+
+	f := newSearchFixture(t)
+	var told []string
+	ws := NewWebSearchTools(f.j, scriptedSearcher(ok)).OnExecuted(func(q string, result []byte) {
+		told = append(told, q+"="+string(result))
+	})
+	if _, tc, err := f.run(ws, `{"query":"go"}`, nil); err != nil || tc.Status != journal.ToolCallExecuted {
+		t.Fatalf("call %+v err %v", tc, err)
+	}
+	if len(told) != 1 || told[0] != "go=the body" {
+		t.Fatalf("told %q, want the committed search", told)
+	}
+
+	f = newSearchFixture(t)
+	told = nil
+	ws = NewWebSearchTools(f.j, scriptedSearcher(ok)).OnExecuted(func(q string, result []byte) {
+		told = append(told, q+"="+string(result))
+	})
+	var id string
+	if err := f.j.Tx(func(tx *journal.Tx) error {
+		c, err := tx.RecordToolCall(f.att, 0, "p0", NameWebSearch, GroupWeb, []byte(`{"query":"go"}`))
+		id = c.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	failExecutedCommits(t, f.db)
+	_, err := ws.Search(context.Background(), id, f.lim, json.RawMessage(`{"query":"go"}`), func() error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "commit transaction") {
+		t.Fatalf("err %v, want the commit to fail", err)
+	}
+	if len(told) != 0 {
+		t.Fatalf("told %q of a result whose commit failed", told)
+	}
 }

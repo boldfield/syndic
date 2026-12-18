@@ -296,12 +296,21 @@ type WebSearcher interface {
 type WebSearchTools struct {
 	j        *journal.Store
 	searcher WebSearcher
+	// onExecuted, when set, is called with the query and the result's bytes
+	// inside the transaction that records a call as executed.
+	onExecuted func(query string, result []byte)
 }
 
 // NewWebSearchTools returns the search tool over the journal. The result limit
 // is passed with each call to Search.
 func NewWebSearchTools(j *journal.Store, s WebSearcher) *WebSearchTools {
 	return &WebSearchTools{j: j, searcher: s}
+}
+
+// OnExecuted sets the function called when a search is recorded as executed.
+func (t *WebSearchTools) OnExecuted(f func(query string, result []byte)) *WebSearchTools {
+	t.onExecuted = f
+	return t
 }
 
 type webSearchArgs struct {
@@ -350,21 +359,40 @@ func (t *WebSearchTools) Search(ctx context.Context, callID string, lim CallLimi
 	case len(body) > lim.Effective():
 		return t.finish(callID, lim, nil, oversizeErrorf(fmt.Sprintf("more than %d bytes", lim.Effective()), "result too large: more than %d bytes", lim.Effective()))
 	}
-	return t.finish(callID, lim, body, nil)
+	var onOK func([]byte)
+	if t.onExecuted != nil {
+		onOK = func(content []byte) { t.onExecuted(args.Query, content) }
+	}
+	return t.finishWith(callID, lim, body, nil, onOK)
 }
 
 // finish journals the outcome of the accepted call callID, as the read tools
 // do: a *toolError becomes an error result carrying its text; any other
 // error is a failure of the engine itself, journals nothing and is returned.
 func (t *WebSearchTools) finish(callID string, lim CallLimit, content []byte, err error) (Result, error) {
+	return t.finishWith(callID, lim, content, err, nil)
+}
+
+// finishWith is finish with onOK, called once the recording transaction has
+// committed, with the result's bytes, when the call is recorded as executed.
+func (t *WebSearchTools) finishWith(callID string, lim CallLimit, content []byte, err error, onOK func([]byte)) (Result, error) {
 	res, status, err := outcome(content, err)
 	if err != nil {
 		return Result{}, err
 	}
 	res, status = FitStatus(lim, res, status, "")
 	if jerr := t.j.Tx(func(tx *journal.Tx) error {
-		_, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members())
-		return e
+		if _, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members()); e != nil {
+			return e
+		}
+		// After the commit, with the store lock still held: nothing is added
+		// unless the result is recorded, and a call of another role is not
+		// screened between the record and the additions.
+		if onOK != nil && status == journal.ToolCallExecuted {
+			content := res.Content
+			tx.AfterCommit(func() { onOK(content) })
+		}
+		return nil
 	}); jerr != nil {
 		return Result{}, fmt.Errorf("journal result of call %s: %w", callID, jerr)
 	}
