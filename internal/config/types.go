@@ -555,6 +555,9 @@ type ExecConfig struct {
 	KillGraceS        *int     `toml:"kill_grace_s"`        // default 5
 	CleanupDeadlineS  *int     `toml:"cleanup_deadline_s"`  // default 10
 	NetworkAllow      []string `toml:"network_allow"`       // host patterns, default empty
+	// ConversationOptOut permits a conversation to leave the sandbox (v26
+	// delta, section 2); default false.
+	ConversationOptOut bool `toml:"conversation_opt_out"`
 }
 
 // ExecSettings is the resolved [tools.exec]: every value present.
@@ -574,6 +577,8 @@ type ExecSettings struct {
 	KillGraceS        int
 	CleanupDeadlineS  int
 	NetworkAllow      []string
+
+	ConversationOptOut bool
 }
 
 // DefaultExecReadOnlyPaths returns the default tools.exec.read_only_paths for
@@ -609,6 +614,8 @@ func (e *ExecConfig) Settings() ExecSettings {
 		KillGraceS:        *c.KillGraceS,
 		CleanupDeadlineS:  *c.CleanupDeadlineS,
 		NetworkAllow:      slices.Clone(c.NetworkAllow),
+
+		ConversationOptOut: c.ConversationOptOut,
 	}
 }
 

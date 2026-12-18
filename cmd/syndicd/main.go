@@ -255,6 +255,9 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	if notice := eng.ExecSandboxNotice(); notice != "" {
 		_, _ = fmt.Fprintln(stderr, notice)
 	}
+	if notice := eng.ConversationOptOutNotice(); notice != "" {
+		_, _ = fmt.Fprintln(stderr, notice)
+	}
 	if notice := eng.FileWebNotice(); notice != "" {
 		_, _ = fmt.Fprintln(stderr, notice)
 	}
