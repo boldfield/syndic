@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -59,10 +61,13 @@ type Fake struct {
 	mu       sync.Mutex
 	enforced CapSet
 	reason   string
-	scripts  []FakeScript
-	starts   []Spec
-	terms    []FakeTermination
-	servers  map[int]*FakeServerProcess
+	// unconfined makes the fake stand for the None backend.
+	unconfined bool
+	scripts    []FakeScript
+	starts     []Spec
+	seqs       []uint64
+	terms      []FakeTermination
+	servers    map[int]*FakeServerProcess
 	// leftovers are what Recover reports, by scratch directory.
 	leftovers map[string]*FakeLeftover
 }
@@ -75,6 +80,56 @@ var ErrFakeExhausted = errors.New("sandbox: fake backend has no script queued")
 func NewFake(enforced CapSet, scripts ...FakeScript) *Fake {
 	return &Fake{enforced: enforced, scripts: append([]FakeScript{}, scripts...)}
 }
+
+// fakeStartSeq orders the starts of every fake, so that the starts of a
+// confined and an unconfined fake can be listed as one sequence.
+var fakeStartSeq atomic.Uint64
+
+// NewFakeUnconfined returns a fake of the unconfined backend: it reports the
+// name and capabilities of None (NoneName, {D}), replays scripts as Fake
+// does, and its starts are recorded as not confined.
+func NewFakeUnconfined(scripts ...FakeScript) *Fake {
+	f := NewFake(Caps(D), scripts...)
+	f.unconfined = true
+	return f
+}
+
+// FakeStart is one start recorded by a fake, with whether it was confined.
+type FakeStart struct {
+	Spec Spec
+	// Confined is false for a start on a fake made by NewFakeUnconfined.
+	Confined bool
+}
+
+// StartsConfined returns every start of the given fakes, command or local
+// instance alike, in the order they were made, with whether each was
+// confined.
+func StartsConfined(fakes ...*Fake) []FakeStart {
+	type entry struct {
+		seq uint64
+		FakeStart
+	}
+	var all []entry
+	for _, f := range fakes {
+		if f == nil {
+			continue
+		}
+		f.mu.Lock()
+		for i, sp := range f.starts {
+			all = append(all, entry{f.seqs[i], FakeStart{Spec: cloneSpec(sp), Confined: !f.unconfined}})
+		}
+		f.mu.Unlock()
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].seq < all[j].seq })
+	out := make([]FakeStart, len(all))
+	for i, e := range all {
+		out[i] = e.FakeStart
+	}
+	return out
+}
+
+// Confined reports whether the fake records its starts as confined.
+func (f *Fake) Confined() bool { return !f.unconfined }
 
 // SetCapabilities changes what the backend reports.
 func (f *Fake) SetCapabilities(enforced CapSet, reason string) {
@@ -105,7 +160,12 @@ func (f *Fake) Terminations() []FakeTermination {
 }
 
 // Name implements Backend.
-func (f *Fake) Name() string { return "fake" }
+func (f *Fake) Name() string {
+	if f.unconfined {
+		return NoneName
+	}
+	return "fake"
+}
 
 // Config implements Backend.
 func (f *Fake) Config() map[string]string { return map[string]string{} }
@@ -124,6 +184,7 @@ func (f *Fake) Start(ctx context.Context, spec Spec) (Process, error) {
 	defer f.mu.Unlock()
 	call := len(f.starts)
 	f.starts = append(f.starts, cloneSpec(spec))
+	f.seqs = append(f.seqs, fakeStartSeq.Add(1))
 	if len(f.scripts) == 0 {
 		return nil, ErrFakeExhausted
 	}

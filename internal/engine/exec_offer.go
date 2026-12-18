@@ -39,6 +39,19 @@ const (
 // defaultExecShells are the shells the design names, in order of preference.
 var defaultExecShells = []string{"/bin/bash", "/bin/sh"}
 
+// unconfinedBackend is the unconfined backend of this run: the one the
+// options supply, and otherwise sandbox.NewNone.
+func (e *Engine) unconfinedBackend() sandbox.Backend {
+	if e.exec.Unconfined != nil {
+		return e.exec.Unconfined
+	}
+	return sandbox.NewNone(e.exec.Supervisor)
+}
+
+// UnconfinedBackend is the backend a run's local servers use under
+// sandbox = "none"; pass it as local.RunOptions.Unconfined.
+func (e *Engine) UnconfinedBackend() sandbox.Backend { return e.unconfinedBackend() }
+
 // ExecOptions is the engine's seam to command execution. The zero value
 // offers nothing under sandbox = "required": no backend is available.
 type ExecOptions struct {
@@ -51,6 +64,9 @@ type ExecOptions struct {
 	NewBackend func(ctx context.Context, sup sandbox.Supervisor, sys sandbox.SystemLocations) sandbox.Backend
 	// Supervisor starts commands under tools.exec.sandbox = "none".
 	Supervisor sandbox.Supervisor
+	// Unconfined, when set, is the backend the engine uses where it would
+	// build sandbox.NewNone(Supervisor). Tests supply it; nil means NewNone.
+	Unconfined sandbox.Backend
 	// Shells are the candidate shell paths, in order; empty means /bin/bash
 	// then /bin/sh. A bash is run with --noprofile --norc, any other shell
 	// plainly, each with -c.
@@ -162,7 +178,7 @@ func (e *Engine) prepareExec(roster *config.Roster) (*execState, error) {
 	}
 	switch {
 	case st.none:
-		st.backend = sandbox.NewNone(e.exec.Supervisor)
+		st.backend = e.unconfinedBackend()
 	case e.exec.Backend != nil:
 		st.backend = e.exec.Backend
 	case e.exec.NewBackend != nil:
