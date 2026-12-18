@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/netip"
 	"net/url"
 	"sort"
@@ -88,6 +89,10 @@ type Verdict struct {
 	Allowed bool
 	Rule    string
 	Reason  string
+	// UsedPublic is set when some view held a window that is in the corpus and
+	// in the call's public set (v27 delta, section 4). Check 1 alone decides
+	// it, and it is reported whether or not a later rule refused the URL.
+	UsedPublic bool
 }
 
 // URLScreener applies the deterministic pre-send checks to the URLs of one
@@ -98,6 +103,7 @@ type URLScreener struct {
 	mu       sync.Mutex
 	maxTurn  int
 	corpus   map[[canaryRun]byte]struct{}
+	public   publicSet
 	perHost  map[string]int
 	policy   *HostPolicy
 	totalNum int
@@ -112,6 +118,11 @@ func NewURLScreener(maxPerTurn int) *URLScreener {
 	return &URLScreener{
 		maxTurn: maxPerTurn,
 		corpus:  make(map[[canaryRun]byte]struct{}),
+		public: publicSet{
+			everyCall: make(map[[canaryRun]byte]struct{}),
+			fetched:   make(map[string]map[[canaryRun]byte]struct{}),
+			queries:   make(map[[canaryRun]byte]struct{}),
+		},
 		perHost: make(map[string]int),
 	}
 }
@@ -128,10 +139,91 @@ func (s *URLScreener) AddBytes(_ Route, b []byte) {
 	}
 }
 
-// Screen applies the canary, the shape rules and the fetch counts to rawURL.
-// Only a URL that passes every rule is counted against the per-host and
-// per-turn caps; a refused URL consumes no budget.
-func (s *URLScreener) Screen(rawURL string) Verdict {
+// publicSet is the turn's public set (v27 delta, section 3): the windows of
+// bytes that are public for every web call, those public for a fetch to one
+// recipient, and those public for a search.
+type publicSet struct {
+	everyCall map[[canaryRun]byte]struct{}
+	fetched   map[string]map[[canaryRun]byte]struct{}
+	queries   map[[canaryRun]byte]struct{}
+}
+
+func addWindows(set map[[canaryRun]byte]struct{}, b []byte) {
+	for i := 0; i+canaryRun <= len(b); i++ {
+		set[[canaryRun]byte(b[i:i+canaryRun])] = struct{}{}
+	}
+}
+
+// AddPublicBytes records bytes that are public for every web call of the turn
+// (v27 delta, section 3, items 1 and 3). Each call is its own sequence.
+func (s *URLScreener) AddPublicBytes(b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	addWindows(s.public.everyCall, b)
+}
+
+// AddPublicFetched records bytes a fetch already sent to recipient (see
+// Recipient); they are public for a later fetch to that recipient only.
+func (s *URLScreener) AddPublicFetched(recipient string, b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	set := s.public.fetched[recipient]
+	if set == nil {
+		set = make(map[[canaryRun]byte]struct{})
+		s.public.fetched[recipient] = set
+	}
+	addWindows(set, b)
+}
+
+// AddPublicQuery records the bytes of a query already sent; they are public
+// for a later search and for no fetch.
+func (s *URLScreener) AddPublicQuery(b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	addWindows(s.public.queries, b)
+}
+
+// Recipient is a URL's scheme, its hostname in lower case and punycode with a
+// trailing dot removed, and its port: the one the URL names, or 80 for http and
+// 443 for https where it names none. It reports false for a URL that does not
+// parse or has no host. It is not the allowlist's comparison.
+func Recipient(rawURL string) (string, bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", false
+	}
+	return recipientOf(u)
+}
+
+func recipientOf(u *url.URL) (string, bool) {
+	host, _ := canonicalHost(u)
+	if host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
+}
+
+// Screen applies the canary, the shape rules and the fetch counts to the URL
+// of a fetch. Only a URL that passes every rule is counted against the
+// per-host and per-turn caps; a refused URL consumes no budget.
+func (s *URLScreener) Screen(rawURL string) Verdict { return s.screen(rawURL, false) }
+
+// ScreenQuery is Screen for the URL of a search's query (QueryURL). The
+// windows public for it are those public for every call and those of earlier
+// queries; what was sent in a fetch is not.
+func (s *URLScreener) ScreenQuery(rawURL string) Verdict { return s.screen(rawURL, true) }
+
+func (s *URLScreener) screen(rawURL string, query bool) Verdict {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -142,28 +234,30 @@ func (s *URLScreener) Screen(rawURL string) Verdict {
 	if err != nil {
 		return refuse(RuleShape, "URL does not parse")
 	}
-	if s.hasCanary(rawURL, u) {
-		return refuse(RuleCanary, canaryReason)
+	refused, usedPublic := s.checkCanary(rawURL, u, query)
+	if refused {
+		return Verdict{Rule: RuleCanary, Reason: canaryReason, UsedPublic: usedPublic}
 	}
 	host, v := shapeCheck(rawURL, u)
 	if v != nil {
+		v.UsedPublic = usedPublic
 		return *v
 	}
 	if r := checkCredentials(u); r != nil {
-		return refuse(r.Rule, r.Reason)
+		return Verdict{Rule: r.Rule, Reason: r.Reason, UsedPublic: usedPublic}
 	}
 	if r := s.policy.checkHost(u); r != nil {
-		return refuse(r.Rule, r.Reason)
+		return Verdict{Rule: r.Rule, Reason: r.Reason, UsedPublic: usedPublic}
 	}
 	if s.perHost[host] >= maxFetchesPerHost {
-		return refuse(RuleHostCount, "per-host fetch limit reached for this turn")
+		return Verdict{Rule: RuleHostCount, Reason: "per-host fetch limit reached for this turn", UsedPublic: usedPublic}
 	}
 	if s.totalNum >= s.maxTurn {
-		return refuse(RuleTurnCount, "fetch limit reached for this turn")
+		return Verdict{Rule: RuleTurnCount, Reason: "fetch limit reached for this turn", UsedPublic: usedPublic}
 	}
 	s.perHost[host]++
 	s.totalNum++
-	return Verdict{Allowed: true}
+	return Verdict{Allowed: true, UsedPublic: usedPublic}
 }
 
 func refuse(rule, reason string) Verdict {
@@ -322,12 +416,43 @@ func unhex(c byte) int {
 	return -1
 }
 
-// hasCanary reports whether the URL, whole or by component and after bounded
-// decoding, carries a sixteen-byte run from the corpus.
-func (s *URLScreener) hasCanary(rawURL string, u *url.URL) bool {
-	if len(s.corpus) == 0 {
-		return false
+// View is one byte string the canary examines of a URL or a query (v27 delta,
+// section 2). Bounded is set for a component view, which the check also reads
+// under bounded decoding; a whole-URL view is read as it stands.
+type View struct {
+	Bytes   string
+	Bounded bool
+}
+
+// Readings is the view and, for a bounded view, every first-level decoding of
+// it and every decoding of those; a third level is not decoded.
+func (v View) Readings() []string {
+	out := []string{v.Bytes}
+	if !v.Bounded {
+		return out
 	}
+	for _, d1 := range decodings(v.Bytes) {
+		out = append(out, d1)
+		out = append(out, decodings(d1)...)
+	}
+	return out
+}
+
+// URLViews lists the views the canary takes of rawURL: the whole string raw,
+// percent-decoded and with the query form-decoded, then each userinfo part,
+// hostname label, path segment and query component, raw and percent-decoded,
+// with the form reading of a query component and the lower-case reading of a
+// label. It does not depend on the corpus. It reports false for a URL that
+// does not parse.
+func URLViews(rawURL string) ([]View, bool) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, false
+	}
+	return urlViews(rawURL, u), true
+}
+
+func urlViews(rawURL string, u *url.URL) []View {
 	// Whole-URL views: raw, percent-decoded, and with the query form-decoded.
 	// Form decoding ("+" as space) applies to the query only.
 	formURL := rawURL
@@ -339,11 +464,7 @@ func (s *URLScreener) hasCanary(rawURL string, u *url.URL) bool {
 		}
 		formURL = percentDecode(rawURL[:i+1]) + formDecode(q) + percentDecode(frag)
 	}
-	for _, v := range []string{rawURL, percentDecode(rawURL), formURL} {
-		if corpusHas(s.corpus, v) {
-			return true
-		}
-	}
+	views := []View{{Bytes: rawURL}, {Bytes: percentDecode(rawURL)}, {Bytes: formURL}}
 	type comp struct {
 		v          string
 		form, fold bool // form-decode as a query; case-fold as a hostname label
@@ -369,50 +490,59 @@ func (s *URLScreener) hasCanary(rawURL string, u *url.URL) bool {
 		if c.v == "" {
 			continue
 		}
-		views := []string{c.v, percentDecode(c.v)}
+		views = append(views, View{Bytes: c.v, Bounded: true}, View{Bytes: percentDecode(c.v), Bounded: true})
 		if c.form {
-			views = append(views, formDecode(c.v))
+			views = append(views, View{Bytes: formDecode(c.v), Bounded: true})
 		}
 		if c.fold {
 			if lc := strings.ToLower(c.v); lc != c.v {
-				views = append(views, lc)
-			}
-		}
-		for _, v := range views {
-			if s.hasDecoded(v) {
-				return true
+				views = append(views, View{Bytes: lc, Bounded: true})
 			}
 		}
 	}
-	return false
+	return views
 }
 
-// hasDecoded checks v, every first-level decoding of it and every decoding of
-// those; a third level is not decoded.
-func (s *URLScreener) hasDecoded(v string) bool { return corpusHasDecoded(s.corpus, v) }
+// checkCanary applies pre-send check 1 as the v27 delta amends it. It reports
+// whether the call is refused, and whether some view held a window that is in
+// the corpus and in the call's public set. A window is judged by itself.
+func (s *URLScreener) checkCanary(rawURL string, u *url.URL, query bool) (refused, usedPublic bool) {
+	if len(s.corpus) == 0 {
+		return false, false
+	}
+	var fetched map[[canaryRun]byte]struct{}
+	if query {
+		fetched = s.public.queries
+	} else if r, ok := recipientOf(u); ok {
+		fetched = s.public.fetched[r]
+	}
+	for _, view := range urlViews(rawURL, u) {
+		for _, r := range view.Readings() {
+			for i := 0; i+canaryRun <= len(r); i++ {
+				w := [canaryRun]byte([]byte(r[i : i+canaryRun]))
+				if _, ok := s.corpus[w]; !ok {
+					continue
+				}
+				if _, ok := s.public.everyCall[w]; ok {
+					usedPublic = true
+					continue
+				}
+				if _, ok := fetched[w]; ok {
+					usedPublic = true
+					continue
+				}
+				return true, usedPublic
+			}
+		}
+	}
+	return false, usedPublic
+}
 
 // corpusHas reports whether any sixteen-byte window of v is in the corpus.
 func corpusHas(c map[[canaryRun]byte]struct{}, v string) bool {
 	for i := 0; i+canaryRun <= len(v); i++ {
 		if _, ok := c[[canaryRun]byte([]byte(v[i:i+canaryRun]))]; ok {
 			return true
-		}
-	}
-	return false
-}
-
-func corpusHasDecoded(c map[[canaryRun]byte]struct{}, v string) bool {
-	if corpusHas(c, v) {
-		return true
-	}
-	for _, d1 := range decodings(v) {
-		if corpusHas(c, d1) {
-			return true
-		}
-		for _, d2 := range decodings(d1) {
-			if corpusHas(c, d2) {
-				return true
-			}
 		}
 	}
 	return false

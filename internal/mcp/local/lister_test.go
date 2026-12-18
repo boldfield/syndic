@@ -397,3 +397,42 @@ func TestProxySecretsFromURL(t *testing.T) {
 		t.Fatalf("secrets of a URL with no credential = %q", got)
 	}
 }
+
+// namedBackend reports a backend name other than the fake's.
+type namedBackend struct {
+	sandbox.Backend
+	name string
+}
+
+func (b namedBackend) Name() string { return b.name }
+
+// v26 delta, section 10, line 19 and M9: under the unsandboxed backend the
+// policy hash is the unconfined document's; under a confined one it is the
+// confined document's, which is unchanged.
+func TestListerPolicyHashByBackend(t *testing.T) {
+	l, _, _, _, _ := listerFixture(t, mcptest.New(mcptest.Config{}), map[string]config.MCPServer{"srv": stdioServer()}, nil, nil)
+	confined, err := l.PolicyHash(stdioServer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := func(confined bool) string {
+		_, h, err := sandbox.ServerPolicyDocument(sandbox.ServerConfig{
+			System: l.run.Launcher.System, StateDir: "state", TempDir: "tmp",
+		}, confined)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	if confined != want(true) {
+		t.Errorf("confined hash %s", confined)
+	}
+	l.run.Backend = namedBackend{Backend: l.run.Backend, name: sandbox.NoneName}
+	unconfined, err := l.PolicyHash(stdioServer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unconfined != want(false) || unconfined == confined {
+		t.Errorf("unconfined hash %s, confined %s", unconfined, confined)
+	}
+}
