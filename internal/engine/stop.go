@@ -58,6 +58,10 @@ func (e *Engine) Stop(ctx context.Context) error {
 	// A stop signal during the check cancels the check (section 3).
 	e.cancelCheckLocked()
 	checkDone := e.checkDone
+	// The open turn and the deliveries are ended under the same hold of
+	// e.mu that moved the engine to stopping, so no other terminal path can
+	// end the turn for a reason of its own while the check is joined.
+	g, err := e.beginStopLocked()
 	e.mu.Unlock()
 	// The cancelled check is joined before the stop is reported, so its
 	// child is reaped and its files removed before the owner may exit.
@@ -67,12 +71,10 @@ func (e *Engine) Stop(ctx context.Context) error {
 		case <-ctx.Done():
 		}
 	}
-	return e.runStop(ctx, r)
-}
-
-// runStop runs the stop that r stands for and reports it to the owner.
-func (e *Engine) runStop(ctx context.Context, r *stopRun) error {
-	return e.stopDone(ctx, r, e.doStop(ctx))
+	if g != nil && err == nil {
+		err = e.finishStop(ctx, g)
+	}
+	return e.stopDone(ctx, r, err)
 }
 
 // stopDone records err as the result of the stop that r stands for and
@@ -100,17 +102,6 @@ func (e *Engine) stopDone(ctx context.Context, r *stopRun, err error) error {
 type stopGrace struct {
 	done   chan struct{} // closed when the grace period expires
 	cancel func() bool
-}
-
-// doStop runs the stop. e.mu is not held on entry or return.
-func (e *Engine) doStop(ctx context.Context) error {
-	e.mu.Lock()
-	g, err := e.beginStopLocked()
-	e.mu.Unlock()
-	if g == nil || err != nil {
-		return err
-	}
-	return e.finishStop(ctx, g)
 }
 
 // beginStopLocked ends the open turn and the deliveries, journals

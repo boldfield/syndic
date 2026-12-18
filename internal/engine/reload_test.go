@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -840,4 +841,56 @@ func TestReloadSignalAfterTheStopClearsTheReport(t *testing.T) {
 	if rep := h.Engine.StopReport(); rep.Reload || rep.ReloadID != "" || rep.Err != nil {
 		t.Fatalf("report = %+v, want no replacement", rep)
 	}
+}
+
+// A stop signal during the check ends the open turn under the same hold of
+// the lock that moves the engine to stopping: an author that returns while
+// the cancelled check is still being joined cannot end the turn for a reason
+// of its own.
+func TestReloadStopSignalDuringTheCheckEndsTheTurnAtOnce(t *testing.T) {
+	_, id := fakeExecutable(t)
+	seen, cleanup := make(chan struct{}), make(chan struct{})
+	h := enginetest.New(t, enginetest.RosterTOML, map[string][]fake.Step{"author": {enginetest.Reply("the answer")}},
+		enginetest.WithReloadCheck(func(ctx context.Context) reload.Outcome {
+			<-ctx.Done()
+			close(seen)
+			<-cleanup
+			return reload.Outcome{Canceled: true, Identity: id}
+		}))
+	// A failure leaves the check free to end before the harness stops.
+	var once sync.Once
+	closeCleanup := func() { once.Do(func() { close(cleanup) }) }
+	t.Cleanup(closeCleanup)
+	release := h.Hold("author")
+	defer release()
+	reply, err := h.Engine.Submit(soloReq("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	waitFor(t, "the author attempt in flight", func() bool { return !h.HoldPending("author") })
+	done := reloadAsync(h, false)
+	waitFor(t, "the check", func() bool { return engine.ReloadChecking(h.Engine) })
+	stopped := stopAsync(h, context.Background())
+	<-seen
+	// The check is cancelled and not yet over: the turn has already ended
+	// engine_stop and engine_stopping is journaled.
+	_ = wantRefusal(t, h.Engine.RefuseIfStopping(), wire.ErrorCodeStopping)
+	select {
+	case <-h.Engine.Stopping():
+	case <-time.After(5 * time.Second):
+		t.Fatal("engine_stopping is not journaled while the check is joined")
+	}
+	wantStopEnd(t, h, reply.TurnID, "engine_stop")
+	// The author returns while the check is still being joined.
+	release()
+	closeCleanup()
+	if err := wantStopReturns(t, stopped); err != nil {
+		t.Fatal(err)
+	}
+	_ = wantRefusal(t, wantReload(t, done).err, wire.ErrorCodeStopping)
+	if rep := wantStopped(t, h); rep.Err != nil || rep.Reload {
+		t.Fatalf("report = %+v", rep)
+	}
+	wantStopEnd(t, h, reply.TurnID, "engine_stop")
 }
