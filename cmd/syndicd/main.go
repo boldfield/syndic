@@ -63,9 +63,8 @@ var (
 	// the image replaced.
 	beforeReplaceHook func()
 	// beforeExecHook runs in a reload's handoff once everything but the
-	// replacement itself is done: the preparation of the system call's
-	// arguments, the last look for a stop signal and the call (replaceNow)
-	// come after it, and nothing else.
+	// replacement itself is done: the last look for a stop signal and
+	// syscall.Exec (replaceNow) come after it, and nothing else.
 	beforeExecHook func()
 	// startFailedHook runs when the engine's start has failed, before the
 	// server is closed.
@@ -707,11 +706,12 @@ func handOff(h handoffState, stderr io.Writer, signals <-chan os.Signal) int {
 	}
 	// Until the system call, a stop signal is caught and cancels the
 	// replacement, as one during the stop does; the look for one is the last
-	// thing before the call, which is the raw execve with its arguments
-	// built beforehand (replaceNow; what remains between them is OQ-25). The
-	// handlers stay in place to the end, and the system call gives both
-	// signals their default action in the new image, whatever the
-	// disposition this process was started with.
+	// thing before syscall.Exec, and nothing else runs between them
+	// (replaceNow). A signal caught after the look and before the system
+	// call takes effect is lost, and the new image starts: that is OQ-25, in
+	// docs/design/open-questions.md. The handlers stay in place to the end,
+	// and the system call gives both signals their default action in the new
+	// image, whatever the disposition this process was started with.
 	err := replaceImage(h.lock, h.exe, h.next, h.reloadID, signals)
 	var signalled stopSignalled
 	if errors.As(err, &signalled) {

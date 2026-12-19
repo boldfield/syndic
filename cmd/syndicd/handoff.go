@@ -91,9 +91,8 @@ func init() {
 	runtime.LockOSThread()
 }
 
-// execImage is the replacement itself: the arguments of the system call
-// prepared, the last look for a stop signal, and the system call that
-// replaces the image, which nothing separates from the look (replaceNow).
+// execImage is the replacement itself: the last look for a stop signal and
+// the call that replaces the image, which nothing separates (replaceNow).
 // Tests that must not replace their process substitute it.
 var execImage = replaceNow
 
@@ -105,75 +104,35 @@ func (n stopSignalled) Error() string {
 	return fmt.Sprintf("%d stop signals before the replacement", int(n))
 }
 
-// image is a process image as the execve system call takes it: the path of
-// the executable, the arguments and the environment as NUL-terminated byte
-// strings, each list ending in a nil pointer. It is built in full before
-// the last look for a stop signal, so that the system call is the only
-// thing after the look.
-type image struct {
-	exe  string  // the path, for the error when the system call fails
-	path *byte   // exe, NUL-terminated
-	argv []*byte // the arguments, then nil
-	envp []*byte // the environment, then nil
-	// The arguments and environment as given, for a platform where the
-	// system call is not made directly (handoff_other.go).
-	args, env []string
-}
-
-// prepareImage builds the image, which fails only when a string holds a
-// NUL byte. It allocates, which is why it comes before the last look.
-func prepareImage(exe string, argv, env []string) (*image, error) {
-	path, err := syscall.BytePtrFromString(exe)
-	if err != nil {
-		return nil, fmt.Errorf("executable path: %w", err)
-	}
-	argvp, err := syscall.SlicePtrFromStrings(argv)
-	if err != nil {
-		return nil, fmt.Errorf("arguments: %w", err)
-	}
-	envp, err := syscall.SlicePtrFromStrings(env)
-	if err != nil {
-		return nil, fmt.Errorf("environment: %w", err)
-	}
-	return &image{exe: exe, path: path, argv: argvp, envp: envp, args: argv, env: env}, nil
-}
-
-// replaceNow prepares the image, takes the last look for a stop signal and,
-// finding none, replaces the process image with the raw execve system call;
-// it does not return on success. The handlers os/signal installed stay in
-// place to the end: a signal they catch before the system call is on
-// signals and cancels the replacement, and the system call itself gives
-// every caught signal its default action in the new image, including one
-// the first image was started ignoring, since signal.Notify installs a
-// handler over an inherited ignore. Until the new image installs handlers
-// of its own, a stop signal ends it (v12 delta, section 3, "Stop signals").
+// replaceNow takes the last look for a stop signal and, finding none,
+// replaces the process image with syscall.Exec; it does not return on
+// success. The handlers os/signal installed stay in place to the end: a
+// signal they catch before the system call is on signals and cancels the
+// replacement, and the system call itself gives every caught signal its
+// default action in the new image, including one the first image was
+// started ignoring, since signal.Notify installs a handler over an
+// inherited ignore. Until the new image installs handlers of its own, a
+// stop signal ends it (v12 delta, section 3, "Stop signals").
 //
-// Between the look and the system call nothing of this program runs but the
-// call's own instruction sequence: the arguments were built before the
-// look, and the call is the system call itself, not syscall.Exec, which
-// would first allocate the arguments, take the runtime's exec lock and
-// restore the soft limit on open descriptors (OQ-25, in
-// docs/design/open-questions.md). What syscall.Exec does there, and is not
-// done here: the exec lock keeps the runtime from creating a thread during
-// the call, and on macOS waits for a preemption signal of this image still
-// on its way, which in the new image meets the default action for it, to be
-// ignored; neither can be taken or done from outside the runtime, and
-// neither bears on what the new image inherits. The soft limit on open
-// descriptors is left as the runtime raised it at this image's start: the
-// original value is the runtime's alone, so the new image starts with the
-// raised one, which its runtime leaves as it is.
+// After the look only syscall.Exec runs, and a signal caught before its
+// system call takes effect is lost: the new image starts as if none had
+// been sent (OQ-25, in docs/design/open-questions.md, and its interim
+// reading). The interval is what syscall.Exec does before the system call:
+// it builds the arguments, takes the runtime's exec guard, and restores the
+// soft limit on open descriptors the process started with. A raw execve in
+// its place would shorten the interval and is not used, as OQ-25 records:
+// on macOS it lets a preemption signal of the runtime cross the replacement
+// and end the new image, and on every platform it leaves the new image, and
+// each command and local MCP server it starts, with a soft limit on open
+// descriptors other than the one the engine was started with.
 func replaceNow(exe string, argv, env []string, signals <-chan os.Signal) error {
-	img, err := prepareImage(exe, argv, env)
-	if err != nil {
-		return err
-	}
 	if n := lastLook(signals); n > 0 {
 		return stopSignalled(n)
 	}
-	return execve(img)
+	return syscall.Exec(exe, argv, env)
 }
 
-// lastLook is the look for a stop signal immediately before the system call,
+// lastLook is the look for a stop signal immediately before syscall.Exec,
 // and reports how many are waiting on signals. The runtime's handler does
 // not put a caught signal on the channel itself: it notes the signal and
 // wakes a goroutine of os/signal that passes it on. A look at the channel
@@ -185,12 +144,12 @@ func replaceNow(exe string, argv, env []string, signals <-chan os.Signal) error 
 // stays registered.
 //
 // What remains, and is OQ-25 in docs/design/open-questions.md: a signal the
-// handler catches after the look has returned and before the execve system
-// call has taken effect is not seen, and the new image starts without it.
-// That interval is the return from this function and the entry into the
-// system call (execve, with the arguments already built), in which nothing
-// of this program runs that could look again. A signal caught there is
-// lost, and the new image starts: that is the interim reading of OQ-25.
+// handler catches after the look has returned and before the system call
+// has taken effect is not seen, and the new image starts without it. After
+// the look only syscall.Exec runs (replaceNow), and nothing of this program
+// that could look again. A signal caught there is lost, the new image
+// starts, and a signal sent to it stops it as any signal stops a running
+// engine: that is the interim reading of OQ-25.
 func lastLook(signals <-chan os.Signal) int {
 	flush := make(chan os.Signal, 1)
 	signal.Notify(flush, syscall.SIGINT, syscall.SIGTERM)

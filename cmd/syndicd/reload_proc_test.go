@@ -77,6 +77,7 @@ const (
 const (
 	maskedExecArg = "-syndicd-test-masked-exec" // block signals, then become the daemon
 	ignoredArg    = "-syndicd-test-ignored"     // ignore SIGINT and SIGTERM, then become the daemon
+	limitedArg    = "-syndicd-test-limited"     // lower the soft limit on open descriptors to what follows, then become the daemon
 	sweepArg      = "-syndicd-test-sweep"       // replace the image, the system call stood in for, in a way of sweeping descriptors
 	lastLookArg   = "-syndicd-test-last-look"   // take the last look for a stop signal on the first thread, after catching one there
 	recordArg     = "-syndicd-test-record"      // a command: record, then run what follows
@@ -209,6 +210,8 @@ func testRole() (int, bool) {
 			return maskedExec(os.Args[2:]), true
 		case ignoredArg:
 			return ignoredExec(os.Args[2:]), true
+		case limitedArg:
+			return limitedExec(os.Args[2:]), true
 		case sweepArg:
 			return sweepProcess(os.Args[2]), true
 		case lastLookArg:
@@ -253,6 +256,36 @@ func maskedExec(args []string) int {
 func ignoredExec(args []string) int {
 	signal.Ignore(syscall.SIGINT, syscall.SIGTERM)
 	err := syscall.Exec(args[0], args, os.Environ())
+	_, _ = fmt.Fprintln(os.Stderr, err)
+	return 70
+}
+
+// limitedExec lowers the soft limit on open descriptors to args[0] and
+// replaces itself with args[1:], so the daemon starts under that limit, as
+// one started under a shell's ulimit does. The runtime raises the limit for
+// itself at start and restores the original before syscall.Exec; setting it
+// through syscall.Setrlimit tells the runtime the limit is no longer its own
+// to restore, so the daemon is started with the lowered one.
+func limitedExec(args []string) int {
+	if len(args) < 2 {
+		return 2
+	}
+	n, err := strconv.ParseUint(args[0], 10, 64)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	var lim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 70
+	}
+	lim.Cur = n
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 70
+	}
+	err = syscall.Exec(args[1], args[1:], os.Environ())
 	_, _ = fmt.Fprintln(os.Stderr, err)
 	return 70
 }
@@ -941,6 +974,7 @@ type procOpts struct {
 	files  []*os.File // descriptors 3 and up of the process
 	masked bool       // started with SIGUSR1 and SIGTERM blocked
 	ignore bool       // started with SIGINT and SIGTERM ignored
+	nofile uint64     // when set, started with this soft limit on open descriptors
 	args   []string   // in place of the start's arguments
 }
 
@@ -973,6 +1007,9 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 	}
 	if o.ignore {
 		argv = append([]string{e.exe, ignoredArg}, argv...)
+	}
+	if o.nofile > 0 {
+		argv = append([]string{e.exe, limitedArg, strconv.FormatUint(o.nofile, 10)}, argv...)
 	}
 	p.cmd = exec.Command(argv[0], argv[1:]...)
 	p.cmd.Env = e.env(o.env...)

@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
@@ -241,6 +244,84 @@ func TestReloadForcedJournalsARunningCommandFirst(t *testing.T) {
 		t.Fatalf("the command's process group %d remains: %v", cmds[0].PGID, err)
 	}
 	p.stop()
+}
+
+// TestReloadCommandsOfTheNewRunKeepTheOpenFileLimit: a command run by the
+// reloaded engine has the same soft limit on open descriptors as one run
+// before the reload, which is the limit the engine was started with. The
+// runtime raises the limit for itself at each start and gives every child
+// the original; the replacement, syscall.Exec, restores the original before
+// the system call, so the new image is started with it as the first was
+// (OQ-25 records why a raw execve, which would leave the raised limit to the
+// new image and its children, is not used).
+func TestReloadCommandsOfTheNewRunKeepTheOpenFileLimit(t *testing.T) {
+	t.Parallel()
+	var lim unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
+		t.Fatal(err)
+	}
+	// A soft limit below the hard one, and below the hard one less one the
+	// runtime raises to, so that a command of an image started with the
+	// raised limit would show it.
+	soft := uint64(1024)
+	if lim.Max != unix.RLIM_INFINITY && lim.Max/2 < soft {
+		soft = lim.Max / 2
+	}
+	if soft < 64 {
+		t.Skipf("the hard limit on open descriptors, %d, leaves no room below it", lim.Max)
+	}
+	e := newChildrenEnv(t)
+	// Each command appends its pid and its soft limit from a shell, which
+	// the test binary becomes: the binary raises its own limit at start, and
+	// what it gives the shell is the one it was given.
+	limits := filepath.Join(e.records, "nofile")
+	cmd := recordCommand(e, fmt.Sprintf("/bin/sh -c 'echo $$ $(ulimit -n) >> %s'", limits))
+	p := e.start(procOpts{nofile: soft, env: []string{procScenarioEnv + "=exec", procCommandEnv + "=" + cmd}})
+	p.waitStarted()
+	runCommand := func(id string) {
+		t.Helper()
+		turn := submitExec(t, p, id, t.TempDir())
+		c := p.dial()
+		defer func() { _ = c.Close() }()
+		if got := waitTurnState(t, c, turn, "approved", "incomplete", "failed"); got.State != "approved" {
+			t.Fatalf("the turn %s ended %s: %v", id, got.State, *got.TerminalReason)
+		}
+	}
+	runCommand("s1")
+	reply := p.mustReload(false)
+	p.waitReloaded(reply.ReloadID)
+	runCommand("s2")
+	p.stop()
+
+	cmds := e.recorded("command")
+	after := afterStart(e.recorded(), 2)
+	if len(cmds) != 2 || len(after) == 0 || after[len(after)-1].Role != "command" {
+		t.Fatalf("commands %+v: want one before the reload and one run by the reloaded engine", cmds)
+	}
+	before, reloaded := cmds[0], cmds[1]
+	limitOf := map[int]uint64{}
+	b, err := os.ReadFile(limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			t.Fatalf("limit line %q, want a pid and a limit", line)
+		}
+		pid, err1 := strconv.Atoi(f[0])
+		n, err2 := strconv.ParseUint(f[1], 10, 64)
+		if err1 != nil || err2 != nil {
+			t.Fatalf("limit line %q: %v %v", line, err1, err2)
+		}
+		limitOf[pid] = n
+	}
+	if got, ok := limitOf[before.PID]; !ok || got != soft {
+		t.Fatalf("the command before the reload (pid %d) ran with soft limit %d (%v), want %d, the engine's at start; all %v", before.PID, got, ok, soft, limitOf)
+	}
+	if got, ok := limitOf[reloaded.PID]; !ok || got != soft {
+		t.Fatalf("the command of the reloaded engine (pid %d) ran with soft limit %d (%v), want %d as before the reload; all %v", reloaded.PID, got, ok, soft, limitOf)
+	}
 }
 
 // serverStatus is the participants reply's account of the stub server.
