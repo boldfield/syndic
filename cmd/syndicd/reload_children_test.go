@@ -253,7 +253,12 @@ func TestReloadForcedJournalsARunningCommandFirst(t *testing.T) {
 // the original; the replacement, syscall.Exec, restores the original before
 // the system call, so the new image is started with it as the first was
 // (OQ-25 records why a raw execve, which would leave the raised limit to the
-// new image and its children, is not used).
+// new image and its children, is not used). The runtime forgets the
+// original on any change of the limit made through it, so the handoff's own
+// change, when it must raise the limit to list the descriptors because the
+// process is at it, is made past the runtime: "listed_at_the_limit" is that
+// handoff, as on macOS, or on Linux without close_range, with the process
+// at its soft limit when the listing begins.
 func TestReloadCommandsOfTheNewRunKeepTheOpenFileLimit(t *testing.T) {
 	t.Parallel()
 	var lim unix.Rlimit
@@ -270,13 +275,44 @@ func TestReloadCommandsOfTheNewRunKeepTheOpenFileLimit(t *testing.T) {
 	if soft < 64 {
 		t.Skipf("the hard limit on open descriptors, %d, leaves no room below it", lim.Max)
 	}
+	t.Run("range", func(t *testing.T) {
+		t.Parallel()
+		commandsKeepTheOpenFileLimit(t, soft, 0, nil)
+	})
+	t.Run("listed_at_the_limit", func(t *testing.T) {
+		t.Parallel()
+		// A hard limit the process can be brought to by opening the null
+		// device, and above the soft one, so that the handoff can raise the
+		// soft limit to it for the listing.
+		hard := soft * 2
+		recs := commandsKeepTheOpenFileLimit(t, soft, hard, []string{procSweepEnv + "=list_full"})
+		var filled []procRecord
+		for _, r := range recs {
+			if r.Role == "at-limit" {
+				filled = append(filled, r)
+			}
+		}
+		if len(filled) != 1 || filled[0].Build != "" || filled[0].Count == 0 {
+			t.Fatalf("the first image reaching its limit on open descriptors before the listing: %+v, want one record of it with descriptors opened and no error", filled)
+		}
+	})
+}
+
+// commandsKeepTheOpenFileLimit starts the daemon under the soft limit soft
+// on open descriptors, and the hard limit hard unless that is 0, with the
+// additions env to its environment; runs a command, reloads, and runs
+// another; and requires both to have run with soft. It returns every record
+// of the test's processes.
+func commandsKeepTheOpenFileLimit(t *testing.T, soft, hard uint64, env []string) []procRecord {
+	t.Helper()
 	e := newChildrenEnv(t)
 	// Each command appends its pid and its soft limit from a shell, which
 	// the test binary becomes: the binary raises its own limit at start, and
 	// what it gives the shell is the one it was given.
 	limits := filepath.Join(e.records, "nofile")
 	cmd := recordCommand(e, fmt.Sprintf("/bin/sh -c 'echo $$ $(ulimit -n) >> %s'", limits))
-	p := e.start(procOpts{nofile: soft, env: []string{procScenarioEnv + "=exec", procCommandEnv + "=" + cmd}})
+	env = append(env, procScenarioEnv+"=exec", procCommandEnv+"="+cmd)
+	p := e.start(procOpts{nofile: soft, nofileMax: hard, env: env})
 	p.waitStarted()
 	runCommand := func(id string) {
 		t.Helper()
@@ -293,8 +329,9 @@ func TestReloadCommandsOfTheNewRunKeepTheOpenFileLimit(t *testing.T) {
 	runCommand("s2")
 	p.stop()
 
+	recs := e.recorded()
 	cmds := e.recorded("command")
-	after := afterStart(e.recorded(), 2)
+	after := afterStart(recs, 2)
 	if len(cmds) != 2 || len(after) == 0 || after[len(after)-1].Role != "command" {
 		t.Fatalf("commands %+v: want one before the reload and one run by the reloaded engine", cmds)
 	}
@@ -322,6 +359,7 @@ func TestReloadCommandsOfTheNewRunKeepTheOpenFileLimit(t *testing.T) {
 	if got, ok := limitOf[reloaded.PID]; !ok || got != soft {
 		t.Fatalf("the command of the reloaded engine (pid %d) ran with soft limit %d (%v), want %d as before the reload; all %v", reloaded.PID, got, ok, soft, limitOf)
 	}
+	return recs
 }
 
 // serverStatus is the participants reply's account of the stub server.

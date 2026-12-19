@@ -251,6 +251,15 @@ func closeOnExecAllBut(keep int) error {
 // limit on open descriptors raised to the hard one, which it restores
 // afterwards. first is why the listing failed without it, reported when the
 // limit cannot be raised.
+//
+// Both changes are made with setOpenFileLimit, not syscall.Setrlimit (which
+// unix.Setrlimit and unix.Prlimit call): the runtime raises the soft limit
+// for itself at start, keeps the one the process was started with, and gives
+// that one to every child it starts and to the new image syscall.Exec
+// starts, but it forgets it on any Setrlimit of RLIMIT_NOFILE made through
+// it (go.dev/issue/46279). Made that way, the raise for the listing would
+// leave the new image, and each command and local MCP server it starts,
+// with the runtime's raised limit instead of the engine's at start.
 func openDescriptorsRaisingTheLimit(first error) ([]int, error) {
 	var lim unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
@@ -263,14 +272,14 @@ func openDescriptorsRaisingTheLimit(first error) ([]int, error) {
 	// unlimited hard limit is; a few more than the soft limit then do.
 	raised := lim
 	raised.Cur = lim.Max
-	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &raised); err != nil {
+	if err := setOpenFileLimit(&raised); err != nil {
 		raised.Cur = min(lim.Cur+64, lim.Max)
-		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &raised); err != nil {
+		if err := setOpenFileLimit(&raised); err != nil {
 			return nil, first
 		}
 	}
 	fds, err := openDescriptors()
-	if rerr := unix.Setrlimit(unix.RLIMIT_NOFILE, &lim); rerr != nil && err == nil {
+	if rerr := setOpenFileLimit(&lim); rerr != nil && err == nil {
 		err = fmt.Errorf("restore the limit on open descriptors: %w", rerr)
 	}
 	return fds, err

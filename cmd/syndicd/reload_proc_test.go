@@ -71,13 +71,14 @@ const (
 	procReplyEnv    = "SYNDICD_TEST_REPLY"     // "after_gone": a reload's reply is held until its client has gone
 	procCommandEnv  = "SYNDICD_TEST_COMMAND"   // the command of the exec scenario
 	procContainEnv  = "SYNDICD_TEST_CONTAIN"   // "unverifiable": the first image cannot confirm containment
+	procSweepEnv    = "SYNDICD_TEST_SWEEP"     // "list_full": the handoff has no call for a range of descriptors, and the process is at its soft limit when it lists them
 )
 
 // The hidden first arguments of the test binary's other roles.
 const (
 	maskedExecArg = "-syndicd-test-masked-exec" // block signals, then become the daemon
 	ignoredArg    = "-syndicd-test-ignored"     // ignore SIGINT and SIGTERM, then become the daemon
-	limitedArg    = "-syndicd-test-limited"     // lower the soft limit on open descriptors to what follows, then become the daemon
+	limitedArg    = "-syndicd-test-limited"     // lower the soft limit on open descriptors to what follows, and the hard one to the next (0 leaves it), then become the daemon
 	sweepArg      = "-syndicd-test-sweep"       // replace the image, the system call stood in for, in a way of sweeping descriptors
 	lastLookArg   = "-syndicd-test-last-look"   // take the last look for a stop signal on the first thread, after catching one there
 	recordArg     = "-syndicd-test-record"      // a command: record, then run what follows
@@ -108,6 +109,7 @@ type procRecord struct {
 	Blocked       []int      `json:"blocked"`
 	SocketPresent bool       `json:"socket_present"`
 	Dir           string     `json:"dir"`
+	Count         int        `json:"count,omitempty"`
 }
 
 // has reports whether the environment had name.
@@ -260,18 +262,20 @@ func ignoredExec(args []string) int {
 	return 70
 }
 
-// limitedExec lowers the soft limit on open descriptors to args[0] and
-// replaces itself with args[1:], so the daemon starts under that limit, as
-// one started under a shell's ulimit does. The runtime raises the limit for
-// itself at start and restores the original before syscall.Exec; setting it
-// through syscall.Setrlimit tells the runtime the limit is no longer its own
-// to restore, so the daemon is started with the lowered one.
+// limitedExec lowers the soft limit on open descriptors to args[0], and the
+// hard one to args[1] unless that is 0, and replaces itself with args[2:],
+// so the daemon starts under those limits, as one started under a shell's
+// ulimit does. The runtime raises the soft limit for itself at start and
+// restores the original before syscall.Exec; setting it through
+// syscall.Setrlimit tells the runtime the limit is no longer its own to
+// restore, so the daemon is started with the lowered one.
 func limitedExec(args []string) int {
-	if len(args) < 2 {
+	if len(args) < 3 {
 		return 2
 	}
-	n, err := strconv.ParseUint(args[0], 10, 64)
-	if err != nil {
+	soft, err1 := strconv.ParseUint(args[0], 10, 64)
+	hard, err2 := strconv.ParseUint(args[1], 10, 64)
+	if err := errors.Join(err1, err2); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -280,14 +284,33 @@ func limitedExec(args []string) int {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return 70
 	}
-	lim.Cur = n
+	lim.Cur = soft
+	if hard > 0 {
+		lim.Max = hard
+	}
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return 70
 	}
-	err = syscall.Exec(args[1], args[1:], os.Environ())
+	err := syscall.Exec(args[2], args[2:], os.Environ())
 	_, _ = fmt.Fprintln(os.Stderr, err)
 	return 70
+}
+
+// fillDescriptors opens the null device, close-on-exec, until the process is
+// at its soft limit on open descriptors, and reports how many it opened. The
+// descriptors stay open: the image is about to be replaced.
+func fillDescriptors() (int, error) {
+	n := 0
+	for {
+		if _, err := unix.Open(os.DevNull, unix.O_RDONLY|unix.O_CLOEXEC, 0); err != nil {
+			if errors.Is(err, unix.EMFILE) {
+				return n, nil
+			}
+			return n, err
+		}
+		n++
+	}
 }
 
 // recordAndRun is a command: it records itself under args[0], then runs
@@ -475,6 +498,30 @@ func daemonProcess() int {
 			appendRecord(dir, procRecord{Role: "in-exec", PID: os.Getpid()})
 			waitFile(hold)
 			return replace(exe, argv, env, signals)
+		}
+	}
+	if os.Getenv(procSweepEnv) == "list_full" {
+		// The handoff's descriptors are swept by listing them, as on a
+		// system without a call for a range, and the process is at its soft
+		// limit when the listing begins, so that the listing needs the
+		// limit raised (openDescriptorsRaisingTheLimit).
+		closeRange = func(int) error {
+			// The record's file is opened before the table is filled, since
+			// nothing can be opened after, and stays open, so that the
+			// process is still at its limit when the listing begins.
+			f, ferr := os.OpenFile(filepath.Join(dir, "records.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			n, err := fillDescriptors()
+			rec := procRecord{Role: "at-limit", PID: os.Getpid(), Count: n}
+			if err = errors.Join(ferr, err); err != nil {
+				rec.Build = err.Error()
+			}
+			if f != nil {
+				recordMu.Lock()
+				line, _ := json.Marshal(rec)
+				_, _ = f.Write(append(line, '\n'))
+				recordMu.Unlock()
+			}
+			return errors.ErrUnsupported
 		}
 	}
 	if os.Getenv(procContainEnv) == "unverifiable" && !byReload {
@@ -970,12 +1017,13 @@ type procDaemon struct {
 
 // procOpts are the ways a test starts the daemon process.
 type procOpts struct {
-	env    []string   // additions to the environment
-	files  []*os.File // descriptors 3 and up of the process
-	masked bool       // started with SIGUSR1 and SIGTERM blocked
-	ignore bool       // started with SIGINT and SIGTERM ignored
-	nofile uint64     // when set, started with this soft limit on open descriptors
-	args   []string   // in place of the start's arguments
+	env       []string   // additions to the environment
+	files     []*os.File // descriptors 3 and up of the process
+	masked    bool       // started with SIGUSR1 and SIGTERM blocked
+	ignore    bool       // started with SIGINT and SIGTERM ignored
+	nofile    uint64     // when set, started with this soft limit on open descriptors
+	nofileMax uint64     // with nofile, the hard limit on open descriptors; 0 leaves it
+	args      []string   // in place of the start's arguments
 }
 
 // start starts the daemon process. It does not wait for the engine.
@@ -1009,7 +1057,7 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 		argv = append([]string{e.exe, ignoredArg}, argv...)
 	}
 	if o.nofile > 0 {
-		argv = append([]string{e.exe, limitedArg, strconv.FormatUint(o.nofile, 10)}, argv...)
+		argv = append([]string{e.exe, limitedArg, strconv.FormatUint(o.nofile, 10), strconv.FormatUint(o.nofileMax, 10)}, argv...)
 	}
 	p.cmd = exec.Command(argv[0], argv[1:]...)
 	p.cmd.Env = e.env(o.env...)
