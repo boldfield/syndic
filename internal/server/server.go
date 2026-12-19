@@ -58,6 +58,7 @@ type Engine interface {
 	CreateConversation(engine.ConversationCreation) (wire.ConversationCreateReply, error)
 	DescribePreset(name string) (wire.PresetReply, error)
 	ConversationSandbox(engine.ConversationSandboxChange) (wire.ConversationSandboxReply, error)
+	Reload(ctx context.Context, force bool) (wire.ReloadAcceptedReply, error)
 }
 
 // Options configures a Server.
@@ -106,6 +107,14 @@ type Options struct {
 	// members, and a submit's require_manifest_hash is still enforced rather
 	// than ignored, so nothing the seam withholds is ignored silently.
 	WithholdFeatures []string
+
+	// StopClients, when set, is what has the server tell its clients the
+	// engine is stopping, close them and close its listener, in place of the
+	// engine beginning to stop. The daemon's top level sets it, so that the
+	// handoff of a reload closes the clients and the listener only once the
+	// engine's work has ended (v12 delta, section 4, steps 1 and 2); until
+	// then every request is answered as the stopping state answers it.
+	StopClients <-chan struct{}
 }
 
 // Server serves the control socket protocol.
@@ -121,6 +130,7 @@ type Server struct {
 	afterWorkspaceHiddenChecks func(requestID string)
 	withholdName               func(requestID string) bool
 	withheld                   map[string]bool
+	stopClients                <-chan struct{}
 	turnStates                 turnStates
 
 	mu       sync.Mutex
@@ -143,6 +153,7 @@ func New(o Options) *Server {
 		afterWorkspaceHiddenChecks: o.AfterWorkspaceHiddenChecks,
 		withholdName:               o.WithholdNameReply,
 		withheld:                   withheldFeatures(o.WithholdFeatures),
+		stopClients:                o.StopClients,
 		conns:                      make(map[*connection]bool),
 	}
 }
@@ -172,8 +183,9 @@ func (s *Server) Listen() error {
 }
 
 // Serve accepts connections and handles requests until ctx is done or the
-// engine is stopping. Every open connection is sent error{code: "stopping"}
-// when the engine stops, and is closed either way before Serve returns.
+// engine is stopping (or, with Options.StopClients, until that is closed).
+// Every open connection is sent error{code: "stopping"} when the engine
+// stops, and is closed either way before Serve returns.
 func (s *Server) Serve(ctx context.Context) error {
 	s.mu.Lock()
 	listener := s.listener
@@ -181,13 +193,17 @@ func (s *Server) Serve(ctx context.Context) error {
 	if listener == nil {
 		return errors.New("server not listening")
 	}
+	stopClients := s.stopClients
+	if stopClients == nil {
+		stopClients = s.engine.Stopping()
+	}
 
 	stopped := make(chan bool, 1)
 	quit := make(chan struct{})
 	defer close(quit)
 	go func() {
 		select {
-		case <-s.engine.Stopping():
+		case <-stopClients:
 			stopped <- true
 		case <-ctx.Done():
 			stopped <- false
@@ -336,6 +352,9 @@ const (
 // writer of the socket.
 type connection struct {
 	server *Server
+	// ctx ends when the client's connection is done being read; set before
+	// the first request is handled.
+	ctx    context.Context
 	conn   net.Conn
 	reader *wire.Reader
 	writer *wire.Writer
@@ -369,6 +388,11 @@ type connection struct {
 	writtenSeq int64
 	wake       chan struct{}
 	senderDone chan struct{}
+	// reloads counts the reload requests whose reply is not yet queued;
+	// stopAt is when the stopping notice was asked for. The notice waits
+	// for those replies (stop).
+	reloads int
+	stopAt  time.Time
 }
 
 type outFrame struct {
@@ -525,13 +549,21 @@ func (c *connection) droppingLocked() bool {
 
 // stop sends the stopping notice once the subscriber, if any, has been queued
 // every event up to maxSeq, and waits for the sender to finish.
+//
+// A reload request on the connection is answered first: the engine stops
+// on admitting it, and its reload_accepted, or the stopping refusal of one
+// whose check a stop signal ended, goes out under the connection's ordinary
+// write deadline before the notice (v12 delta, section 3, step 6).
 func (c *connection) stop(maxSeq int64) {
 	start := time.Now()
 	// Set first: it releases a write that is already stuck.
 	_ = c.conn.SetWriteDeadline(start.Add(2 * stoppingGrace))
+	c.mu.Lock()
+	c.stopAt = start
+	c.mu.Unlock()
 	for time.Since(start) < stoppingGrace {
 		c.mu.Lock()
-		caughtUp := c.sub == nil || c.queuedSeq >= maxSeq || c.final != nil || c.shut
+		caughtUp := (c.sub == nil || c.queuedSeq >= maxSeq) && c.reloads == 0 || c.final != nil || c.shut
 		c.mu.Unlock()
 		if caughtUp {
 			break
@@ -701,6 +733,7 @@ func (g gateWriter) Write(p []byte) (int, error) {
 
 func (c *connection) handle() {
 	ctx, cancel := context.WithCancel(context.Background())
+	c.ctx = ctx
 	var requests sync.WaitGroup
 	defer func() {
 		cancel()
@@ -962,11 +995,24 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		c.handlePreset(frame)
 	case wire.RequestReload:
-		// No handler is registered yet: a later task of the v12 delta adds the
-		// engine behaviour behind this request. Until then every reload is
-		// unavailable because there is no executable to check.
-		detail := wire.ReloadDetailNoExecutable
-		c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeReloadUnavailable, Detail: &detail})
+		var req wire.ReloadRequest
+		if !c.decode(frame, &req) {
+			return
+		}
+		// The context ends with the connection: a client that goes away
+		// during the check ends the reload, and after admission the stop
+		// and the start go on without it.
+		c.mu.Lock()
+		c.reloads++
+		c.mu.Unlock()
+		reply, err := c.server.engine.Reload(c.ctx, req.Force)
+		if err == nil || c.ctx.Err() == nil || !errors.Is(err, context.Canceled) {
+			// A client gone during the check has no one to answer.
+			c.respond(frame.ID, "reload", reply, err)
+		}
+		c.mu.Lock()
+		c.reloads--
+		c.mu.Unlock()
 	case wire.RequestConversationName:
 		if !c.server.has(wire.FeatureConversationNames) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})

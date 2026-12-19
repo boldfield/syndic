@@ -39,10 +39,13 @@ type StopReport struct {
 	Err error
 	// Reload is true when a reload was admitted, no stop signal cleared it,
 	// and the stop completed: the owner replaces the image. ReloadID is the
-	// identifier the next run will carry. The engine itself replaces no
-	// image.
-	Reload   bool
-	ReloadID string
+	// identifier the next run will carry, and Executable the path of the
+	// executable the check ran and admission found unchanged (v12 delta,
+	// section 3, step 3), which the replacement executes. The engine itself
+	// replaces no image.
+	Reload     bool
+	ReloadID   string
+	Executable string
 }
 
 // errStopTerminal is returned by Stop when the transaction that ends the open
@@ -143,8 +146,10 @@ func (e *Engine) newStopRunLocked() *stopRun {
 // signal started, and the report says no replacement follows. e.mu is held.
 func (e *Engine) clearReloadLocked() {
 	e.reloadID = ""
+	e.reloadExe = ""
 	e.stopReport.Reload = false
 	e.stopReport.ReloadID = ""
+	e.stopReport.Executable = ""
 }
 
 // beginStopLocked is the first half of a stop, with the lifecycle state
@@ -270,6 +275,7 @@ func (e *Engine) stopDone(r *stopRun, err error) {
 	if err == nil && e.reloadID != "" {
 		e.stopReport.Reload = true
 		e.stopReport.ReloadID = e.reloadID
+		e.stopReport.Executable = e.reloadExe
 	}
 	if !e.stoppedClosed {
 		close(e.stoppedCh)
