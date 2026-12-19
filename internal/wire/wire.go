@@ -191,6 +191,11 @@ type Error struct {
 	// Refusals are the refusal lines of a roster_invalid error (v12 delta,
 	// section 3).
 	Refusals []string `json:"refusals,omitempty"`
+	// Preset names the preset of a solo_exec_unsandboxed or
+	// solo_local_server_unsandboxed refusal, and Server the local server of
+	// the latter (v26 delta, sections 5 and 6).
+	Preset *string `json:"preset,omitempty"`
+	Server *string `json:"server,omitempty"`
 }
 
 func (e *Error) Error() string {
@@ -1766,6 +1771,14 @@ const (
 	// ErrorCodeSandboxOptOutNotPermitted refuses an opt-out the roster's
 	// tools.exec.conversation_opt_out does not permit (v26 delta, section 3).
 	ErrorCodeSandboxOptOutNotPermitted = "sandbox_opt_out_not_permitted"
+	// ErrorCodeSoloExecUnsandboxed refuses a submit with a solo preset that
+	// holds exec to a conversation whose turn would be recorded none (v26
+	// delta, section 5).
+	ErrorCodeSoloExecUnsandboxed = "solo_exec_unsandboxed"
+	// ErrorCodeSoloLocalServerUnsandboxed is the like refusal for a solo
+	// preset that grants a local server with a turn instance (v26 delta,
+	// section 6).
+	ErrorCodeSoloLocalServerUnsandboxed = "solo_local_server_unsandboxed"
 )
 
 // The reasons of an invalid_name error (v21 section 2, "The text").

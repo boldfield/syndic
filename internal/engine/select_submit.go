@@ -57,7 +57,7 @@ func (e *Engine) selectRefusal(req wire.SubmitRequest) *wire.Error {
 // candidate and the reason of a turn ended by a repeated check.
 func refusalText(w *wire.Error) string {
 	parts := []string{w.Code}
-	for _, p := range []*string{w.Detail, w.Participant, w.Budget, w.Cause, w.Route} {
+	for _, p := range []*string{w.Detail, w.Participant, w.Budget, w.Cause, w.Route, w.Preset, w.Server} {
 		if p != nil && *p != "" {
 			parts = append(parts, *p)
 		}
@@ -130,7 +130,7 @@ func (e *Engine) txAvailability(tx *journal.Tx, failure *error) func(code, id st
 // refusal makes the candidate inadmissible; any other error is returned and
 // aborts the submit, removing no candidate. tainted is the conversation's
 // inherited taint.
-func (e *Engine) evaluateCandidate(tx *journal.Tx, created time.Time, name string, requestedRounds *int, allowProvisional *bool, input string, doc *history.Document, tainted bool, charge int) (candidateEval, error) {
+func (e *Engine) evaluateCandidate(tx *journal.Tx, created time.Time, name string, requestedRounds *int, allowProvisional *bool, input string, doc *history.Document, tainted bool, charge int, sandboxState string) (candidateEval, error) {
 	eff, err := e.roster.Resolve(name, "")
 	if err != nil {
 		return candidateEval{}, err
@@ -158,6 +158,9 @@ func (e *Engine) evaluateCandidate(tx *journal.Tx, created time.Time, name strin
 	if refused == nil && eff.Deadlines.Provisional != nil && *eff.Deadlines.Provisional &&
 		(allowProvisional == nil || !*allowProvisional) {
 		refused = refusal(wire.ErrorCodeProvisional)
+	}
+	if refused == nil {
+		refused = e.unsandboxedSoloRefusal(eff, sandboxState)
 	}
 	ev.refused = refused
 	return ev, nil
@@ -463,7 +466,7 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 			return err
 		}
 		for _, c := range cfg.Candidates {
-			ev, err := e.evaluateCandidate(tx, sel.created, c.Name, req.MaxRounds, req.AllowProvisional, req.Input, doc, sel.tainted, charge)
+			ev, err := e.evaluateCandidate(tx, sel.created, c.Name, req.MaxRounds, req.AllowProvisional, req.Input, doc, sel.tainted, charge, sandboxState)
 			if err != nil {
 				return err
 			}
@@ -631,6 +634,10 @@ func (e *Engine) enterChosen(t *openTurn, ev candidateEval, exhausted bool) {
 	// Availability may have changed since the evaluation: the checks are made
 	// again before any participant is dispatched.
 	if _, _, refused := e.presetChecks(ev.eff, sel.requested, sel.created, e.participantUnavailable); refused != nil {
+		e.finishLocked(t, StateIncomplete, reasonSubmitCheck+refusalText(refused))
+		return
+	}
+	if refused := e.unsandboxedSoloRefusal(ev.eff, t.sandboxState); refused != nil {
 		e.finishLocked(t, StateIncomplete, reasonSubmitCheck+refusalText(refused))
 		return
 	}
