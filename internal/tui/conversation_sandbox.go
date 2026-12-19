@@ -56,7 +56,10 @@ func (a *App) readSandboxNow() tea.Cmd {
 		return nil
 	}
 	a.sandboxReads++
-	cl, ctx, conv := a.cl, a.ctx, a.conversationID
+	return sandboxReadCmd(a.ctx, a.cl, a.conversationID)
+}
+
+func sandboxReadCmd(ctx context.Context, cl *client.Client, conv string) tea.Cmd {
 	return func() tea.Msg { return readSandbox(ctx, cl, conv) }
 }
 

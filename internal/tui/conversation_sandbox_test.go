@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
@@ -17,10 +18,11 @@ import (
 // sandboxEngine answers hello, status and subscribe on a unix socket, with
 // the features the test sets for the next connection, and records the id of
 // each conversation_sandbox request it receives, answering it with a read
-// that gives seq 1.
+// that gives the values set with reply (seq 1, required, by default).
 type sandboxEngine struct {
 	socket   string
 	features atomic.Pointer[[]string]
+	reply    atomic.Pointer[wire.ConversationSandboxReply] // the values of every reply but its conversation id
 
 	mu   sync.Mutex
 	asks []string // the id of each conversation_sandbox request, in order
@@ -41,6 +43,7 @@ func newSandboxEngine(t *testing.T, features ...string) *sandboxEngine {
 	t.Cleanup(func() { _ = l.Close() })
 	e := &sandboxEngine{socket: l.Addr().String()}
 	e.features.Store(&features)
+	e.reply.Store(&wire.ConversationSandboxReply{Seq: 1, Permitted: true, RosterSandbox: "required", NextTurn: "required"})
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -69,9 +72,13 @@ func newSandboxEngine(t *testing.T, features ...string) *sandboxEngine {
 						e.mu.Lock()
 						e.asks = append(e.asks, req.ID)
 						e.mu.Unlock()
-						body = wire.ConversationSandboxReply{ConversationID: req.ID, Seq: 1, RosterSandbox: "required", NextTurn: "required"}
+						rep := *e.reply.Load()
+						rep.ConversationID = req.ID
+						body = rep
 					default:
-						return
+						// Any other request the commands the App returns make is
+						// answered empty; the connection stays up for the reads.
+						body = struct{}{}
 					}
 					reply, _ := wire.NewReply(f.ID, body)
 					_ = w.Write(reply)
@@ -85,9 +92,10 @@ func newSandboxEngine(t *testing.T, features ...string) *sandboxEngine {
 // sandboxRig is an App with a conversation open, fed the messages the test
 // chooses in the order it chooses.
 type sandboxRig struct {
-	t   *testing.T
-	eng *sandboxEngine
-	app *App
+	t    *testing.T
+	eng  *sandboxEngine
+	app  *App
+	last []sandboxReplyMsg // the replies to the reads the last message sent, not yet handled
 }
 
 const sandboxConv = "conv-1"
@@ -103,6 +111,57 @@ func newSandboxRig(t *testing.T, eng *sandboxEngine) *sandboxRig {
 	return r
 }
 
+// run executes cmd and every command a batch holds, each on its own goroutine
+// since some wait for the engine's events, and returns the replies of the
+// reads. It waits for as many replies as reads were issued: a read whose
+// command was dropped never answers, and the test fails.
+func (r *sandboxRig) run(cmd tea.Cmd, issued int) []sandboxReplyMsg {
+	r.t.Helper()
+	replies := make(chan sandboxReplyMsg, 64)
+	var spawn func(tea.Cmd)
+	spawn = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		go func() {
+			switch m := c().(type) {
+			case sandboxReplyMsg:
+				replies <- m
+			case tea.BatchMsg:
+				for _, x := range m {
+					spawn(x)
+				}
+			}
+		}()
+	}
+	spawn(cmd)
+	var out []sandboxReplyMsg
+	for len(out) < issued {
+		select {
+		case m := <-replies:
+			out = append(out, m)
+		case <-time.After(5 * time.Second):
+			r.t.Fatalf("%d reads issued, %d reached the engine and were answered", issued, len(out))
+		}
+	}
+	return out
+}
+
+// update hands msg to the App, sends the reads its commands carry, and keeps
+// their replies, unhandled, in r.last.
+func (r *sandboxRig) update(msg tea.Msg) {
+	r.t.Helper()
+	before := r.app.sandboxReads
+	_, cmd := r.app.Update(msg)
+	r.last = r.run(cmd, r.app.sandboxReads-before)
+}
+
+// send runs a read the App issued outside Update.
+func (r *sandboxRig) send(cmd tea.Cmd) []sandboxReplyMsg {
+	r.t.Helper()
+	return r.run(cmd, 1)
+}
+
 // connect makes a connection, as the App's own command does, and hands it to
 // the App.
 func (r *sandboxRig) connect(kind connectKind) {
@@ -112,7 +171,7 @@ func (r *sandboxRig) connect(kind connectKind) {
 	if !ok {
 		r.t.Fatalf("connect returned %T", msg)
 	}
-	r.app.Update(cm)
+	r.update(cm)
 }
 
 // reconnect ends the present connection and makes another.
@@ -123,11 +182,11 @@ func (r *sandboxRig) reconnect() {
 	if !ok {
 		r.t.Fatal("reconnect did not connect")
 	}
-	r.app.Update(cm)
+	r.update(cm)
 }
 
-// reads is the number of reads the App has sent.
-func (r *sandboxRig) reads() int { return r.app.sandboxReads }
+// reads is the number of conversation_sandbox requests the engine received.
+func (r *sandboxRig) reads() int { return len(r.eng.requests()) }
 
 // replyOf is a reply of the present connection to a request for conv.
 func (r *sandboxRig) replyOf(conv string, seq int64, optOut bool, next string) sandboxReplyMsg {
@@ -138,7 +197,7 @@ func (r *sandboxRig) refusal() sandboxReplyMsg {
 	return sandboxReplyMsg{cl: r.app.cl, err: &wire.Error{Code: "busy"}}
 }
 
-func (r *sandboxRig) handle(msg sandboxReplyMsg) { r.app.Update(msg) }
+func (r *sandboxRig) handle(msg sandboxReplyMsg) { r.update(msg) }
 
 func (r *sandboxRig) eventFrame(conv string, seq int64, optOut bool) eventMsg {
 	body, _ := json.Marshal(wire.EvConversationSandboxChanged{ConversationID: conv, OptOut: optOut, Seq: seq})
@@ -146,22 +205,21 @@ func (r *sandboxRig) eventFrame(conv string, seq int64, optOut bool) eventMsg {
 }
 
 func (r *sandboxRig) event(conv string, seq int64, optOut bool) {
-	r.app.Update(r.eventFrame(conv, seq, optOut))
+	r.update(r.eventFrame(conv, seq, optOut))
 }
 
-// held is the snapshot as (seq, next_turn), or (0, "") when none is held.
-func (r *sandboxRig) held() (int64, string) {
-	s := r.app.sandboxHeld()
-	if s == nil {
-		return 0, ""
-	}
-	return s.Seq, s.NextTurn
-}
-
+// wantHeld checks the five values of the snapshot: the fixtures give opt_out
+// exactly when next_turn is "none", permitted true and roster_sandbox
+// "required". seq 0 wants none held.
 func (r *sandboxRig) wantHeld(what string, seq int64, next string) {
 	r.t.Helper()
-	if gs, gn := r.held(); gs != seq || gn != next {
-		r.t.Errorf("%s: held (seq %d, next_turn %q), want (seq %d, next_turn %q)", what, gs, gn, seq, next)
+	var want *sandboxSnapshot
+	if seq != 0 {
+		want = &sandboxSnapshot{OptOut: next == "none", Seq: seq, Permitted: true, RosterSandbox: "required", NextTurn: next}
+	}
+	got := r.app.sandboxHeld()
+	if (got == nil) != (want == nil) || got != nil && *got != *want {
+		r.t.Errorf("%s: held %+v, want %+v", what, got, want)
 	}
 }
 
@@ -192,21 +250,28 @@ const sandboxFeature = wire.FeatureConversationSandbox
 func TestSandboxOpeningAndConnectionSendOneRead(t *testing.T) {
 	eng := newSandboxEngine(t, sandboxFeature)
 	r := newSandboxRig(t, eng)
-	r.wantReads("connection with a conversation open", 1)
-	r.wantHeld("before the reply", 0, "")
-
-	// The read goes on the wire, and names the open conversation.
-	read := r.app.readSandboxNow()
-	msg := read().(sandboxReplyMsg)
+	// The connection's own read went on the wire, and names the open conversation.
 	if got := eng.requests(); !slices.Equal(got, []string{sandboxConv}) {
 		t.Fatalf("requests = %v, want one for %s", got, sandboxConv)
 	}
-	r.handle(msg)
+	r.wantHeld("before the reply", 0, "")
+	if len(r.last) != 1 {
+		t.Fatalf("the connection's read got %d replies, want 1", len(r.last))
+	}
+	r.handle(r.last[0])
 	r.wantHeld("after the reply", 1, "required")
 
 	r.reconnect()
-	r.wantReads("reconnection", 3)
+	if got := eng.requests(); !slices.Equal(got, []string{sandboxConv, sandboxConv}) {
+		t.Fatalf("requests after a reconnect = %v, want one more for %s", got, sandboxConv)
+	}
 	r.wantHeld("snapshot dropped at a connection", 0, "")
+
+	// An opening of another conversation sends one read, naming it.
+	r.update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: "conv-2"}})
+	if got := eng.requests(); !slices.Equal(got, []string{sandboxConv, sandboxConv, "conv-2"}) {
+		t.Fatalf("requests after an opening = %v", got)
+	}
 }
 
 func TestSandboxNoConversationNoRead(t *testing.T) {
@@ -219,6 +284,21 @@ func TestSandboxNoConversationNoRead(t *testing.T) {
 	}
 	r.reconnect()
 	r.wantReads("reconnect with none open", 1)
+
+	// The first submit creates a conversation: an opening, and one read.
+	r.update(submitMsg{turnID: "t1", conversationID: "conv-9", sub: submission{input: "hi"}})
+	if got := r.eng.requests(); !slices.Equal(got, []string{sandboxConv, "conv-9"}) {
+		t.Errorf("requests after the first submit = %v, want one for conv-9", got)
+	}
+	r.wantHeld("before the first submit's read is answered", 0, "")
+	if len(r.last) != 1 {
+		t.Fatalf("the first submit's read got %d replies, want 1", len(r.last))
+	}
+	r.handle(r.last[0])
+	r.wantHeld("the first submit's read answered", 1, "required")
+	// Another submit of the same conversation sends none.
+	r.update(submitMsg{turnID: "t2", conversationID: "conv-9", sub: submission{input: "again"}})
+	r.wantReads("a later submit", 2)
 }
 
 // An opening read (seq 1), a set's reply (seq 2) and the event (seq 2), in
@@ -330,7 +410,7 @@ func TestSandboxEventWhileOpeningReadAndSetOutstanding(t *testing.T) {
 func TestSandboxReopenedWhileReadOutstanding(t *testing.T) {
 	for _, newestFirst := range []bool{false, true} {
 		r := newSandboxRig(t, newSandboxEngine(t, sandboxFeature))
-		r.app.Update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: sandboxConv}})
+		r.update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: sandboxConv}})
 		r.wantReads("the second opening", 2)
 		older, newer := r.replyOf(sandboxConv, 1, false, "required"), r.replyOf(sandboxConv, 2, true, "none")
 		if newestFirst {
@@ -375,11 +455,16 @@ func TestSandboxRefusedReadThenEachMomentReads(t *testing.T) {
 	r.wantReads("an event while none is held", 2)
 	// So does /sandbox alone, at once, and it drops nothing.
 	r.handle(r.replyOf(sandboxConv, 1, true, "none"))
-	if r.app.readSandboxNow() == nil {
+	cmd := r.app.readSandboxNow()
+	if cmd == nil {
 		t.Fatal("no read sent")
 	}
+	r.send(cmd)
 	r.wantHeld("a read sent now drops nothing", 1, "none")
 	r.wantReads("/sandbox alone", 3)
+	if got := r.eng.requests(); !slices.Equal(got, []string{sandboxConv, sandboxConv, sandboxConv}) {
+		t.Errorf("requests = %v", got)
+	}
 }
 
 // A reply to a read of one connection, handled after a reconnect, is
@@ -392,7 +477,7 @@ func TestSandboxLateReplyAfterReconnect(t *testing.T) {
 	r.wantReads("the reconnect", 2)
 	r.handle(late)
 	r.wantHeld("the late reply", 0, "")
-	r.app.Update(lateEvent)
+	r.update(lateEvent)
 	r.wantReads("the late event", 2)
 	if _, seen := r.app.sandboxFloor[sandboxConv]; seen {
 		t.Error("a late reply or event counted toward the floor of the new connection")
@@ -411,20 +496,36 @@ func TestSandboxFloorDoesNotSurviveReconnect(t *testing.T) {
 	r.wantHeld("a lesser seq of the new engine", 1, "required")
 }
 
-// Another client's change reaches the TUI as an event, and sends one read.
+// Another client's change reaches the TUI as an event, sends one read, and
+// the answer to it replaces what was held.
 func TestSandboxEventOfAnotherClient(t *testing.T) {
-	r := newSandboxRig(t, newSandboxEngine(t, sandboxFeature))
+	eng := newSandboxEngine(t, sandboxFeature)
+	r := newSandboxRig(t, eng)
 	r.handle(r.replyOf(sandboxConv, 1, false, "required"))
 	r.event(sandboxConv, 1, false)
 	r.wantReads("an event of the held seq", 1)
 	r.wantHeld("an event of the held seq", 1, "required")
+
+	eng.reply.Store(&wire.ConversationSandboxReply{OptOut: true, Seq: 2, Permitted: true, RosterSandbox: "required", NextTurn: "none"})
 	r.event(sandboxConv, 2, true)
 	r.wantReads("a greater seq", 2)
 	r.wantHeld("a greater seq drops the snapshot", 0, "")
+	if got := r.eng.requests(); !slices.Equal(got, []string{sandboxConv, sandboxConv}) {
+		t.Errorf("requests = %v", got)
+	}
+	answer := r.last
+	if len(answer) != 1 {
+		t.Fatalf("the event's read got %d replies, want 1", len(answer))
+	}
+
 	// A reply with a lesser seq arriving after an event with a greater one.
 	r.handle(r.replyOf(sandboxConv, 1, false, "required"))
 	r.wantHeld("a lesser reply after the event", 0, "")
 	r.wantReads("a lesser reply after the event", 2)
+
+	r.handle(answer[0])
+	r.wantHeld("the answer to the event's read", 2, "none")
+	r.wantReads("the answer to the event's read", 2)
 }
 
 // An event for a conversation that is not open counts toward its floor and
@@ -444,7 +545,7 @@ func TestSandboxWithoutFeature(t *testing.T) {
 	eng := newSandboxEngine(t)
 	r := newSandboxRig(t, eng)
 	r.wantReads("connection without the feature", 0)
-	r.app.Update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: "conv-2"}})
+	r.update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: "conv-2"}})
 	r.wantReads("an opening without the feature", 0)
 	r.event("conv-2", 4, true)
 	r.wantReads("an event without the feature", 0)
@@ -475,4 +576,15 @@ func TestSandboxSnapshotAcrossEngineWithoutFeature(t *testing.T) {
 	r.reconnect()
 	r.wantReads("on an engine with the feature again", 2)
 	r.wantHeld("until the read is answered", 0, "")
+}
+
+// The first submit creates a conversation; on an engine without the feature it
+// sends no read.
+func TestSandboxFirstSubmitWithoutFeature(t *testing.T) {
+	eng := newSandboxEngine(t)
+	r := newSandboxRig(t, eng)
+	r.app.openConversation("", nil)
+	r.update(submitMsg{turnID: "t1", conversationID: "conv-9", sub: submission{input: "hi"}})
+	r.wantReads("the first submit without the feature", 0)
+	r.wantHeld("the first submit without the feature", 0, "")
 }

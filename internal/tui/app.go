@@ -69,8 +69,8 @@ type App struct {
 	submitsOut    map[string]*outstandingSubmit // submits this TUI sent that have no outcome yet, by submission id
 	hideHolds     map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
 	sandbox       *sandboxSnapshot              // the snapshot of the open conversation's sandbox state, if one is held
+	sandboxReads  int                           // the reads of the sandbox state issued; the tests check it against the requests the engine received
 	sandboxFloor  map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
-	sandboxReads  int                           // the reads of the sandbox state sent
 	hiddenSeqs    map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
 	hidesPending  map[string]int                // /hide requests of a conversation not yet decided
 	hideConflicts map[string]int                // what was seen that conflicts with leaving, per conversation with a /hide pending
@@ -1505,8 +1505,13 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 		return nil
 	}
 	// The reply names the conversation the turn joined; later submits continue it.
+	var opened tea.Cmd
 	if msg.conversationID != "" {
-		a.conversationID = msg.conversationID
+		if msg.conversationID != a.conversationID {
+			// The submit created the conversation it joined: an opening of section 7.
+			a.conversationID = msg.conversationID
+			opened = a.dropSandboxAndRead()
+		}
 		if a.state.Scope != nil {
 			a.state.Scope.ConversationID = msg.conversationID
 		}
@@ -1522,11 +1527,11 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 	}
 	a.state.NextPreset = "" // /mode applies to one submit
 	if isTerminalState(a.state.TurnState[msg.turnID]) {
-		return nil
+		return opened
 	}
 	a.state.CurrentTurn = msg.turnID
 	a.ensureTurnInfo()
-	return a.ensureTick()
+	return tea.Batch(opened, a.ensureTick())
 }
 
 func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
