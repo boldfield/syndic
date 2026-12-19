@@ -837,7 +837,8 @@ spending_control = "external"`,
 	}
 }
 
-func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster) {
+// adjust, when given, changes each record before it is journaled.
+func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster, adjust ...func(*evidence.Export)) {
 	t.Helper()
 	seeded := map[[2]string]bool{}
 	for _, p := range roster.Participants {
@@ -858,7 +859,7 @@ func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster)
 				break
 			}
 		}
-		seedProbeRecord(t, store, profile, p.Model, openai.AdapterVersion)
+		seedProbeRecord(t, store, profile, p.Model, openai.AdapterVersion, adjust...)
 	}
 	// A referee model is probed at start like a participant model.
 	for _, ep := range roster.Endpoints {
@@ -873,7 +874,7 @@ func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster)
 		seeded[key] = true
 		for _, exec := range roster.Endpoints {
 			if exec.Name == run {
-				seedProbeRecord(t, store, exec, ep.RefereeModel, openai.AdapterVersion)
+				seedProbeRecord(t, store, exec, ep.RefereeModel, openai.AdapterVersion, adjust...)
 				break
 			}
 		}
@@ -882,7 +883,7 @@ func seedProbeRecords(t *testing.T, store *journal.Store, roster *config.Roster)
 
 // seedProbeRecord journals a usable probe record of the model on the
 // endpoint, made by the adapter of the given version.
-func seedProbeRecord(t *testing.T, store *journal.Store, profile config.EndpointProfile, model, adapterVersion string) {
+func seedProbeRecord(t *testing.T, store *journal.Store, profile config.EndpointProfile, model, adapterVersion string, adjust ...func(*evidence.Export)) {
 	t.Helper()
 	export := evidence.Export{
 		Redacted:                 true,
@@ -909,6 +910,9 @@ func seedProbeRecord(t *testing.T, store *journal.Store, profile config.Endpoint
 
 	contextBound := enginetest.DefaultContextBound
 	export.ContextBound = &contextBound
+	for _, f := range adjust {
+		f(&export)
+	}
 
 	calibration := transport.Calibration{Available: true, BytesPerToken: enginetest.DefaultCalibration}
 

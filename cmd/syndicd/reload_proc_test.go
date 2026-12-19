@@ -1,0 +1,1190 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/boldfield/syndic/internal/client"
+	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/evidence"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/lockfile"
+	"github.com/boldfield/syndic/internal/mcp/local"
+	"github.com/boldfield/syndic/internal/mcp/mcptest"
+	"github.com/boldfield/syndic/internal/sandbox"
+	"github.com/boldfield/syndic/internal/server"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// The handoff of a reload (v12 delta, sections 4 and 8) is shown with real
+// processes, because descriptors, the lock and signals cannot be shown with
+// fakes. The test binary is the daemon: with procDaemonEnv set it runs as
+// main does, and a reload replaces its image with the file at its path and
+// its original arguments, so the replacement is the test binary again. The
+// endpoints are the fake adapter: the daemon process builds its adapters
+// from fake scripts and contacts no endpoint.
+//
+// Each image, check child, command and MCP server records what it sees in
+// the test's record directory. Every process a test starts is in its own
+// process group; only that group is signalled, every wait has a deadline, and
+// the group is killed when the test ends.
+
+// The environment of a daemon process. It is the environment of the original
+// start, so every image of the process has it.
+const (
+	procDaemonEnv   = "SYNDICD_TEST_DAEMON"    // the test binary runs as the daemon or as its check
+	procDirEnv      = "SYNDICD_TEST_DIR"       // the record directory
+	procSocketEnv   = "SYNDICD_TEST_SOCKET"    // the control socket's path
+	procLockEnv     = "SYNDICD_TEST_LOCK"      // the lock file's path
+	procGateEnv     = "SYNDICD_TEST_GATE"      // the handoff waits for this file before closing the journal
+	procScenarioEnv = "SYNDICD_TEST_SCENARIO"  // what the fake adapters do
+	procFailEnv     = "SYNDICD_TEST_FAIL"      // the step at which a start by a reload fails
+	procFailGateEnv = "SYNDICD_TEST_FAIL_GATE" // the failing step waits for fail-gate, and the failed start for exit-gate
+	procHoldEnv     = "SYNDICD_TEST_HOLD"      // an image started by a reload waits for this file before installing its handlers
+	procExecGateEnv = "SYNDICD_TEST_EXEC_GATE" // the handoff waits, immediately before the replacement, for this file or a stop signal
+	procExecSelfEnv = "SYNDICD_TEST_EXEC_SELF" // "INT" or "TERM": immediately before the replacement, the handoff's thread sends itself the signal and goes straight on
+	procExecHoldEnv = "SYNDICD_TEST_EXEC_HOLD" // the replacement itself (execImage) waits for this file first
+	procCheckEnv    = "SYNDICD_TEST_CHECK"     // how the check child behaves
+	procReplyEnv    = "SYNDICD_TEST_REPLY"     // "after_gone": a reload's reply is held until its client has gone
+	procCommandEnv  = "SYNDICD_TEST_COMMAND"   // the command of the exec scenario
+	procContainEnv  = "SYNDICD_TEST_CONTAIN"   // "unverifiable": the first image cannot confirm containment
+)
+
+// The hidden first arguments of the test binary's other roles.
+const (
+	maskedExecArg = "-syndicd-test-masked-exec" // block signals, then become the daemon
+	ignoredArg    = "-syndicd-test-ignored"     // ignore SIGINT and SIGTERM, then become the daemon
+	sweepArg      = "-syndicd-test-sweep"       // replace the image, the system call stood in for, in a way of sweeping descriptors
+	lastLookArg   = "-syndicd-test-last-look"   // take the last look for a stop signal on the first thread, after catching one there
+	recordArg     = "-syndicd-test-record"      // a command: record, then run what follows
+	mcpStubArg    = "-syndicd-test-mcp"         // a local MCP server
+	lingerArg     = "-syndicd-test-linger"      // a child that outlives the engine
+)
+
+// procBudget bounds every wait of a process test.
+const procBudget = 60 * time.Second
+
+// fdRecord is one descriptor a process holds that a new image of it would
+// inherit: one without close-on-exec.
+type fdRecord struct {
+	FD  int    `json:"fd"`
+	Dev uint64 `json:"dev"`
+	Ino uint64 `json:"ino"`
+}
+
+// procRecord is what a process of the test saw of itself.
+type procRecord struct {
+	Role          string     `json:"role"`
+	PID           int        `json:"pid"`
+	PGID          int        `json:"pgid"`
+	Build         string     `json:"build"`
+	Args          []string   `json:"args"`
+	Env           []string   `json:"env"`
+	FDs           []fdRecord `json:"fds"`
+	Blocked       []int      `json:"blocked"`
+	SocketPresent bool       `json:"socket_present"`
+	Dir           string     `json:"dir"`
+}
+
+// has reports whether the environment had name.
+func (r procRecord) has(name string) bool {
+	return slices.ContainsFunc(r.Env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+}
+
+// holdsFile reports whether one of the descriptors is the file at path.
+func (r procRecord) holdsFile(t *testing.T, path string) bool {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	for _, fd := range r.FDs {
+		if fd.Dev == uint64(st.Dev) && fd.Ino == uint64(st.Ino) { //nolint:unconvert,gosec // width differs by platform
+			return true
+		}
+	}
+	return false
+}
+
+// inheritable lists the process's descriptors without close-on-exec. The
+// runtime opens its own with the flag, so these are the ones the process
+// was given.
+func inheritable() []fdRecord {
+	d, err := os.Open("/dev/fd")
+	if err != nil {
+		return nil
+	}
+	names, _ := d.Readdirnames(-1)
+	_ = d.Close()
+	var out []fdRecord
+	for _, name := range names {
+		n, err := strconv.Atoi(name)
+		if err != nil {
+			continue
+		}
+		flags, err := unix.FcntlInt(uintptr(n), unix.F_GETFD, 0)
+		if err != nil || flags&unix.FD_CLOEXEC != 0 {
+			continue
+		}
+		var st unix.Stat_t
+		if unix.Fstat(n, &st) != nil {
+			continue
+		}
+		out = append(out, fdRecord{FD: n, Dev: uint64(st.Dev), Ino: uint64(st.Ino)}) //nolint:unconvert,gosec // width differs by platform
+	}
+	return out
+}
+
+// recordSelf appends what the process sees to the record directory dir.
+func recordSelf(dir, role string) {
+	if dir == "" {
+		return
+	}
+	rec := procRecord{
+		Role:  role,
+		PID:   os.Getpid(),
+		Build: version,
+		Args:  os.Args,
+		FDs:   inheritable(),
+	}
+	rec.PGID, _ = syscall.Getpgid(0)
+	rec.Dir, _ = os.Getwd()
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "SYNDIC") {
+			rec.Env = append(rec.Env, kv)
+		}
+	}
+	rec.Blocked, _ = blockedSignals()
+	if sock := os.Getenv(procSocketEnv); sock != "" {
+		_, err := os.Lstat(sock)
+		rec.SocketPresent = err == nil
+	}
+	appendRecord(dir, rec)
+}
+
+// recordMu serializes the records of one process.
+var recordMu sync.Mutex
+
+func appendRecord(dir string, rec procRecord) {
+	recordMu.Lock()
+	defer recordMu.Unlock()
+	line, _ := json.Marshal(rec)
+	f, err := os.OpenFile(filepath.Join(dir, "records.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(append(line, '\n'))
+	_ = f.Close()
+}
+
+// testRole runs the test binary's roles other than the tests. It reports
+// false when the binary is to run the tests.
+func testRole() (int, bool) {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case maskedExecArg:
+			return maskedExec(os.Args[2:]), true
+		case ignoredArg:
+			return ignoredExec(os.Args[2:]), true
+		case sweepArg:
+			return sweepProcess(os.Args[2]), true
+		case lastLookArg:
+			return lastLookProcess(), true
+		case recordArg:
+			return recordAndRun(os.Args[2:]), true
+		case mcpStubArg:
+			return mcpStub(os.Args[2:]), true
+		case lingerArg:
+			return linger(os.Args[2:]), true
+		}
+	}
+	if os.Getenv(procDaemonEnv) == "" {
+		return 0, false
+	}
+	if slices.Contains(os.Args[1:], "-check") || slices.Contains(os.Args[1:], "--check") {
+		return checkProcess(), true
+	}
+	return daemonProcess(), true
+}
+
+// maskedExec blocks SIGUSR1 and SIGTERM on its thread and replaces itself
+// with args, so the daemon starts with them blocked, as a process can be
+// started by a parent that blocks them. The runtime unblocks SIGTERM for
+// itself; SIGUSR1 stays blocked, and only the handoff's unblocking clears it
+// for the next image.
+func maskedExec(args []string) int {
+	runtime.LockOSThread()
+	if err := blockSignals(syscall.SIGUSR1, syscall.SIGTERM); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 70
+	}
+	err := syscall.Exec(args[0], args, os.Environ())
+	_, _ = fmt.Fprintln(os.Stderr, err)
+	return 70
+}
+
+// ignoredExec ignores SIGINT and SIGTERM and replaces itself with args, so
+// the daemon starts with both ignored, as a process started in the
+// background by a shell is with SIGINT. An ignored disposition, unlike a
+// caught one, survives a replacement of the image.
+func ignoredExec(args []string) int {
+	signal.Ignore(syscall.SIGINT, syscall.SIGTERM)
+	err := syscall.Exec(args[0], args, os.Environ())
+	_, _ = fmt.Fprintln(os.Stderr, err)
+	return 70
+}
+
+// recordAndRun is a command: it records itself under args[0], then runs
+// args[1:], if any, in its place.
+func recordAndRun(args []string) int {
+	if len(args) == 0 {
+		return 2
+	}
+	recordSelf(args[0], "command")
+	if len(args) == 1 {
+		return 0
+	}
+	err := syscall.Exec(args[1], args[1:], os.Environ())
+	_, _ = fmt.Fprintln(os.Stderr, err)
+	return 70
+}
+
+// linger is a child that outlives the engine: it records itself under
+// args[0] and exits once args[0]/release exists, or after procBudget.
+func linger(args []string) int {
+	if len(args) == 0 {
+		return 2
+	}
+	recordSelf(args[0], "linger")
+	for deadline := time.Now().Add(procBudget); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(args[0], "release")); err == nil {
+			return 0
+		}
+	}
+	return 0
+}
+
+// stubTool is the one tool of the stub server.
+var stubTool = mcptest.NewTool("alpha", "stub tool alpha")
+
+// mcpStub is a local MCP server with one tool, alpha. It records itself
+// under args[0], and when args[0]/detach exists it starts a lingering child
+// in a session of its own, which outlives the engine. It serves its standard
+// input until it ends, and ends by itself after procBudget.
+func mcpStub(args []string) int {
+	if len(args) == 0 {
+		return 2
+	}
+	dir := args[0]
+	time.AfterFunc(procBudget, func() { os.Exit(3) })
+	recordSelf(dir, "mcp")
+	if _, err := os.Stat(filepath.Join(dir, "detach")); err == nil {
+		exe, _ := os.Executable()
+		child := exec.Command(exe, lingerArg, dir)
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := child.Start(); err == nil {
+			_ = child.Process.Release()
+		}
+	}
+	br := bufio.NewReader(os.Stdin)
+	for {
+		line, err := br.ReadBytes('\n')
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(line, &req) == nil && req.ID != nil {
+			msg := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+			switch req.Method {
+			case "initialize":
+				msg["result"] = map[string]any{
+					"protocolVersion": "2025-11-25",
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]any{"name": "reload-stub", "version": "1"},
+				}
+			case "tools/list":
+				msg["result"] = map[string]any{"tools": []json.RawMessage{stubTool}}
+			case "tools/call":
+				msg["result"] = map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}}
+			default:
+				msg["error"] = map[string]any{"code": -32601, "message": "method not found"}
+			}
+			b, _ := json.Marshal(msg)
+			_, _ = os.Stdout.Write(append(b, '\n'))
+		}
+		if err != nil {
+			return 0
+		}
+	}
+}
+
+// checkProcess is the test binary run as the check child of a reload. It
+// records itself, and per procCheckEnv: "hold" holds its backend's support
+// probe forever, as the probe of a check the engine must kill; "gate", once
+// the marks have been read, records so and waits until the file check-gate
+// exists in the record directory.
+func checkProcess() int {
+	dir := os.Getenv(procDirEnv)
+	recordSelf(dir, "check")
+	switch os.Getenv(procCheckEnv) {
+	case "hold":
+		backendConstructor = holdingBackend
+	case "gate":
+		// The adapters are built in the acceptance phase's last step, after
+		// the marks are read.
+		backendConstructor = testBackend
+		var once sync.Once
+		adapterFailure = func(config.Participant) error {
+			once.Do(func() {
+				appendRecord(dir, procRecord{Role: "check-waiting", PID: os.Getpid()})
+				waitFile(filepath.Join(dir, "check-gate"))
+			})
+			return nil
+		}
+	default:
+		backendConstructor = testBackend
+	}
+	return run(os.Args[1:], os.Stdout, os.Stderr, make(chan os.Signal))
+}
+
+// testBackend is the backend of a daemon process and its check: one that
+// enforces nothing, so that exec under sandbox = "required" is unoffered on
+// every host alike, and a roster under sandbox = "none" runs its commands and
+// servers unconfined.
+func testBackend(context.Context, sandbox.Supervisor, sandbox.SystemLocations) sandbox.Backend {
+	return sandbox.NewFake(0)
+}
+
+// daemonProcess is the test binary run as the daemon.
+func daemonProcess() int {
+	dir := os.Getenv(procDirEnv)
+	byReload := os.Getenv(reloadIDEnv) != ""
+	if hold := os.Getenv(procHoldEnv); hold != "" && byReload {
+		// Before any handler is installed: a signal now has its default
+		// action.
+		recordSelf(dir, "holding")
+		waitFile(hold)
+	}
+	recordSelf(dir, "start")
+	backendConstructor = testBackend
+	handoffTakenHook = func() { recordSelf(dir, "taken") }
+	if gate := os.Getenv(procGateEnv); gate != "" {
+		beforeReplaceHook = func() {
+			appendRecord(dir, procRecord{Role: "gated", PID: os.Getpid()})
+			waitFile(gate)
+		}
+	}
+	if gate := os.Getenv(procExecGateEnv); gate != "" {
+		beforeExecHook = func() {
+			// A signal is waited for on a channel of the hook's own. Stop
+			// waits for the signal's delivery to every channel to end, so the
+			// handoff's channel has it once the hook returns.
+			got := make(chan os.Signal, 1)
+			signal.Notify(got, syscall.SIGINT, syscall.SIGTERM)
+			defer signal.Stop(got)
+			appendRecord(dir, procRecord{Role: "at-exec", PID: os.Getpid()})
+			for deadline := time.Now().Add(procBudget); time.Now().Before(deadline); {
+				select {
+				case <-got:
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+				if _, err := os.Stat(gate); err == nil {
+					return
+				}
+			}
+		}
+	}
+	if name := os.Getenv(procExecSelfEnv); name != "" {
+		// The signal is caught by the runtime's handler on this thread
+		// before the hook returns, and nothing here waits for it to be
+		// passed on: the handoff's own last look must see it.
+		sig := syscall.SIGTERM
+		if name == "INT" {
+			sig = syscall.SIGINT
+		}
+		beforeExecHook = func() {
+			appendRecord(dir, procRecord{Role: "at-exec", PID: os.Getpid()})
+			if err := signalOwnThread(sig); err != nil {
+				appendRecord(dir, procRecord{Role: "self-signal-failed", PID: os.Getpid(), Build: err.Error()})
+			}
+		}
+	}
+	if hold := os.Getenv(procExecHoldEnv); hold != "" {
+		// The replacement is held at the seam that stands for it, as a test
+		// holds it to look at the process: the last look is part of what is
+		// held, and comes after the hold.
+		replace := execImage
+		execImage = func(exe string, argv, env []string, signals <-chan os.Signal) error {
+			appendRecord(dir, procRecord{Role: "in-exec", PID: os.Getpid()})
+			waitFile(hold)
+			return replace(exe, argv, env, signals)
+		}
+	}
+	if os.Getenv(procContainEnv) == "unverifiable" && !byReload {
+		execOptionsHook = func(o *engine.ExecOptions) {
+			o.Unconfined = unverifiable{None: sandbox.NewNone(o.Supervisor), from: filepath.Join(dir, "unverifiable")}
+		}
+	}
+	scenario := os.Getenv(procScenarioEnv)
+	fail := ""
+	if byReload {
+		fail = os.Getenv(procFailEnv)
+	}
+	engineOptionsHook = func(o *engine.Options) {
+		build := o.NewAdapter
+		adapters := newScenario(scenario, dir)
+		o.NewAdapter = func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error) {
+			_, version, err := build(p, ep)
+			if err != nil {
+				return nil, "", err
+			}
+			return adapters.adapter(p.ID), version, nil
+		}
+		failing := func(err error) func() error {
+			return func() error {
+				if os.Getenv(procFailGateEnv) != "" {
+					appendRecord(dir, procRecord{Role: "at-failure", PID: os.Getpid()})
+					waitFile(filepath.Join(dir, "fail-gate"))
+				}
+				return err
+			}
+		}
+		switch fail {
+		case "run_opened":
+			opened := o.OnRunOpened
+			o.OnRunOpened = func() error {
+				if err := opened(); err != nil {
+					return err
+				}
+				return errors.New("test: the start fails after run_opened")
+			}
+		case "load_holds":
+			o.FailLoadHolds = failing(errors.New("test: hold loading fails"))
+		case "recover_applies":
+			o.FailRecoverApplies = failing(errors.New("test: apply recovery fails"))
+		}
+	}
+	if fail != "" && os.Getenv(procFailGateEnv) != "" {
+		// Each hello the engine is asked for, and its answer, is recorded,
+		// and the failed start keeps its server until exit-gate exists.
+		serverEngineHook = func(e server.Engine) server.Engine { return helloRecorder{e, dir} }
+		startFailedHook = func() {
+			appendRecord(dir, procRecord{Role: "start-failed", PID: os.Getpid()})
+			waitFile(filepath.Join(dir, "exit-gate"))
+		}
+	}
+	if os.Getenv(procReplyEnv) == "after_gone" {
+		serverEngineHook = func(e server.Engine) server.Engine { return replyAfterGone{e} }
+	}
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	return run(os.Args[1:], os.Stdout, os.Stderr, sig)
+}
+
+// unverifiable is the unconfined backend, whose processes are real and are
+// terminated for real, except that once the file from exists it never
+// confirms that nothing of one remains: containment cannot be verified by
+// the cleanup deadline.
+type unverifiable struct {
+	*sandbox.None
+	from string
+}
+
+func (b unverifiable) Start(ctx context.Context, spec sandbox.Spec) (sandbox.Process, error) {
+	p, err := b.None.Start(ctx, spec)
+	if err != nil {
+		return p, err
+	}
+	if sp, ok := p.(local.Process); ok {
+		return unconfirmedServer{sp, b.from}, nil
+	}
+	return unconfirmed{p, b.from}, nil
+}
+
+type unconfirmed struct {
+	sandbox.Process
+	from string
+}
+
+func (p unconfirmed) ConfirmEmpty(ctx context.Context) error {
+	return confirmUnless(ctx, p.from, p.Process.ConfirmEmpty)
+}
+
+type unconfirmedServer struct {
+	local.Process
+	from string
+}
+
+func (p unconfirmedServer) ConfirmEmpty(ctx context.Context) error {
+	return confirmUnless(ctx, p.from, p.Process.ConfirmEmpty)
+}
+
+// confirmUnless confirms as confirm does, unless the file from exists.
+func confirmUnless(ctx context.Context, from string, confirm func(context.Context) error) error {
+	if _, err := os.Stat(from); err != nil {
+		return confirm(ctx)
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// helloRecorder records each hello the server asks the engine for, before
+// asking and with the answer's reload_id and state, as role hello-asked and
+// "hello <reload_id> <state>".
+type helloRecorder struct {
+	server.Engine
+	dir string
+}
+
+func (e helloRecorder) Hello() wire.HelloReply {
+	appendRecord(e.dir, procRecord{Role: "hello-asked", PID: os.Getpid()})
+	h := e.Engine.Hello()
+	appendRecord(e.dir, procRecord{Role: "hello-answered", PID: os.Getpid(), Args: []string{h.ReloadID, h.State}})
+	return h
+}
+
+// replyAfterGone holds an admitted reload's reply until its client has gone,
+// so the reply is written to a connection that is closed.
+type replyAfterGone struct{ server.Engine }
+
+func (e replyAfterGone) Reload(ctx context.Context, force bool) (wire.ReloadAcceptedReply, error) {
+	reply, err := e.Engine.Reload(ctx, force)
+	if err == nil {
+		select {
+		case <-ctx.Done():
+			appendRecord(os.Getenv(procDirEnv), procRecord{Role: "client-gone", PID: os.Getpid()})
+		case <-time.After(procBudget):
+		}
+	}
+	return reply, err
+}
+
+// waitFile waits for path to exist, for at most procBudget.
+func waitFile(path string) {
+	for deadline := time.Now().Add(procBudget); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+	}
+}
+
+// scenario builds the daemon process's fake adapters, one per participant.
+type scenario struct {
+	name string
+	dir  string
+}
+
+func newScenario(name, dir string) scenario { return scenario{name: name, dir: dir} }
+
+func (s scenario) adapter(participant string) transport.Adapter {
+	opts := fake.Options{DefaultReportedModel: enginetest.DefaultReportedModel}
+	var steps []fake.Step
+	switch participant {
+	case "author":
+		switch s.name {
+		case "hang":
+			// The author's attempt is outstanding until it is cancelled, and
+			// the cancellation is not confirmed: a stop holds its capacity.
+			steps = []fake.Step{{Kind: fake.StepKindHang}}
+			opts.CancelUnconfirmed = true
+		case "exec", "mcp", "mcp-exec":
+			// For each turn, in order: a call of the server's tool alpha or
+			// one command, the referee's allow (it runs on the caller's
+			// adapter), then the answer.
+			for _, part := range strings.Split(s.name, "-") {
+				var call transport.ToolCall
+				if part == "mcp" {
+					call = toolCall("m1", "mcp_0_alpha", "{}")
+				} else {
+					args, _ := json.Marshal(map[string]string{"command": os.Getenv(procCommandEnv)})
+					call = toolCall("c1", tools.NameBash, string(args))
+				}
+				steps = append(steps, callStep(call), enginetest.Reply("allow the call reads files"), enginetest.Reply("done"))
+			}
+		case "health":
+			steps = []fake.Step{{Kind: fake.StepKindHang}}
+		case "stuck":
+			// The author's attempt is outstanding, and its cancellation is
+			// not confirmed while the file release is absent: the stop waits
+			// for it for stop_grace.
+			steps = []fake.Step{{Kind: fake.StepKindHang}}
+			opts.BlockingCancel = true
+		default:
+			steps = []fake.Step{enginetest.Reply("hello"), enginetest.Reply("hello"), enginetest.Reply("hello")}
+		}
+	default:
+		if strings.HasPrefix(participant, "referee") {
+			steps = []fake.Step{enginetest.Reply("allow the command reads files")}
+			break
+		}
+		approve := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+			return fake.VerdictApprove(req.Envelope.CandidateHash, req.Envelope.AttemptID)
+		})
+		steps = []fake.Step{approve, approve, approve}
+	}
+	if s.name == "health" {
+		// A health check is sent and never answered: it is in flight until
+		// the engine stops.
+		opts.ModelsChecks = []fake.ModelsCheckStep{{Gate: make(chan struct{})}}
+		return checkRecorder{Adapter: fake.New(steps, opts), dir: s.dir}
+	}
+	a := fake.New(steps, opts)
+	if opts.BlockingCancel {
+		go func() {
+			waitFile(filepath.Join(s.dir, "release"))
+			a.ReleaseBlockingCancel()
+		}()
+		return heldCancel{Adapter: a, dir: s.dir}
+	}
+	return a
+}
+
+// checkRecorder records each health check it is asked to send, and, as
+// health-check-ended with the error, each that ends unanswered.
+type checkRecorder struct {
+	*fake.Adapter
+	dir string
+}
+
+func (a checkRecorder) CheckModels(ctx context.Context) (transport.ModelsCheck, error) {
+	appendRecord(a.dir, procRecord{Role: "health-check", PID: os.Getpid()})
+	res, err := a.Adapter.CheckModels(ctx)
+	if err != nil {
+		appendRecord(a.dir, procRecord{Role: "health-check-ended", PID: os.Getpid(), Args: []string{err.Error()}})
+	}
+	return res, err
+}
+
+// heldCancel records each cancellation it is asked for before holding it.
+type heldCancel struct {
+	*fake.Adapter
+	dir string
+}
+
+func (a heldCancel) Cancel(ctx context.Context, attemptID string) (transport.CancelStatus, error) {
+	appendRecord(a.dir, procRecord{Role: "cancel-held", PID: os.Getpid()})
+	return a.Adapter.Cancel(ctx, attemptID)
+}
+
+// procEnv is the directories of a daemon process test: the roster, the
+// journal, the secrets, the runtime directory with the lock and the socket,
+// and the record directory. Nothing is set in the test's own environment, so
+// the tests run in parallel.
+type procEnv struct {
+	t           *testing.T
+	dir         string
+	runtimeDir  string
+	rosterPath  string
+	journalPath string
+	secretsDir  string
+	records     string
+	exe         string
+}
+
+// unreachableURL is the base URL of the rosters of the process tests. The
+// daemon's adapters are fakes, so it is never contacted.
+const unreachableURL = "http://127.0.0.1:9/v1"
+
+// newProcEnv prepares the directories, the roster and a journal seeded with
+// a usable probe record for every participant, and links the test binary at
+// a path of the test's own, so a test can remove or replace the executable.
+func newProcEnv(t *testing.T, rosterTOML string) *procEnv {
+	t.Helper()
+	return newProcEnvFor(t, func(*procEnv) string { return rosterTOML })
+}
+
+// newProcEnvFor is newProcEnv with a roster that names the test's paths.
+func newProcEnvFor(t *testing.T, roster func(*procEnv) string) *procEnv {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("the handoff runs on Linux and macOS")
+	}
+	// A short directory: the socket's path is bounded.
+	dir, err := os.MkdirTemp("", "syr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	e := &procEnv{
+		t:           t,
+		dir:         dir,
+		runtimeDir:  filepath.Join(dir, "rt"),
+		rosterPath:  filepath.Join(dir, "roster.toml"),
+		journalPath: filepath.Join(dir, "journal.db"),
+		secretsDir:  filepath.Join(dir, "secrets"),
+		records:     filepath.Join(dir, "rec"),
+		exe:         filepath.Join(dir, "bin", "syndicd"),
+	}
+	for _, p := range []string{e.runtimeDir, e.secretsDir, e.records, filepath.Dir(e.exe)} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(e.secretsDir, "openai.key"), []byte(sentinelSecret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.writeRoster(roster(e))
+	loaded, err := config.Load(e.rosterPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := journal.Open(e.journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every model answers tool calls, so that a roster's tools are offered.
+	seedProbeRecords(t, journal.NewStore(db), loaded, func(x *evidence.Export) { x.ToolCalls = transport.TriYes })
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(self, e.exe); err != nil {
+		copyFile(t, self, e.exe)
+	}
+	return e
+}
+
+func copyFile(t *testing.T, from, to string) {
+	t.Helper()
+	src, err := os.Open(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = src.Close() }()
+	dst, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *procEnv) writeRoster(toml string) {
+	e.t.Helper()
+	if err := os.WriteFile(e.rosterPath, []byte(toml), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *procEnv) paths() lockfile.Paths {
+	e.t.Helper()
+	paths, err := lockfile.Resolve(func(key string) string {
+		if key == "XDG_RUNTIME_DIR" {
+			return e.runtimeDir
+		}
+		return ""
+	}, e.dir)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return paths
+}
+
+// args are the arguments of a start.
+func (e *procEnv) args() []string {
+	return []string{"--roster", e.rosterPath, "--journal", e.journalPath, "--secrets-dir", e.secretsDir}
+}
+
+// env is the environment of a daemon process.
+func (e *procEnv) env(extra ...string) []string {
+	paths := e.paths()
+	return append(os.Environ(),
+		append([]string{
+			procDaemonEnv + "=1",
+			procDirEnv + "=" + e.records,
+			procSocketEnv + "=" + paths.Socket,
+			procLockEnv + "=" + paths.Lock,
+			"XDG_RUNTIME_DIR=" + e.runtimeDir,
+			"XDG_DATA_HOME=" + e.dir,
+			"XDG_CONFIG_HOME=" + e.dir,
+			"HOME=" + e.dir,
+		}, extra...)...)
+}
+
+// lockFree reports whether the lock can be acquired, and releases it if so.
+func (e *procEnv) lockFree() bool {
+	l, err := lockfile.Acquire(e.paths().Lock, time.Now())
+	if err != nil {
+		return false
+	}
+	_ = l.Release()
+	return true
+}
+
+// records returns what the processes of the test recorded, of the given
+// roles, in the order recorded.
+func (e *procEnv) recorded(roles ...string) []procRecord {
+	e.t.Helper()
+	b, err := os.ReadFile(filepath.Join(e.records, "records.jsonl"))
+	if err != nil && !os.IsNotExist(err) {
+		e.t.Fatal(err)
+	}
+	var out []procRecord
+	sc := bufio.NewScanner(strings.NewReader(string(b)))
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		var r procRecord
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			e.t.Fatalf("record %q: %v", sc.Text(), err)
+		}
+		if len(roles) == 0 || slices.Contains(roles, r.Role) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// touch creates the file name in the record directory.
+func (e *procEnv) touch(name string) {
+	e.t.Helper()
+	if err := os.WriteFile(filepath.Join(e.records, name), nil, 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// events returns the journal's events. The journal may be read while an
+// engine runs: SQLite gives the reader a committed snapshot.
+func (e *procEnv) events() []journal.Event {
+	e.t.Helper()
+	var evs []journal.Event
+	err := retryBusy(func() error {
+		db, err := journal.Open(e.journalPath)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		evs, err = journal.NewStore(db).EventsSince(0, 1000000)
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return evs
+}
+
+// eventsOf returns the bodies of the journal's events of kind.
+func (e *procEnv) eventsOf(kind string) []json.RawMessage {
+	e.t.Helper()
+	var out []json.RawMessage
+	for _, ev := range e.events() {
+		if ev.Kind == kind {
+			out = append(out, ev.Data)
+		}
+	}
+	return out
+}
+
+// retryBusy runs f until it does not fail with the database locked by the
+// engine, within procBudget.
+func retryBusy(f func() error) error {
+	deadline := time.Now().Add(procBudget)
+	for {
+		err := f()
+		if err == nil || !strings.Contains(err.Error(), "SQLITE_BUSY") && !strings.Contains(err.Error(), "database is locked") || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// procDaemon is the daemon as a process.
+type procDaemon struct {
+	t      *testing.T
+	e      *procEnv
+	cmd    *exec.Cmd
+	exited chan struct{}
+	state  *os.ProcessState
+	stdout string
+	stderr string
+
+	// reap is held while the process is reaped, and while it or its group
+	// is signalled, so that only a process not yet reaped is signalled: its
+	// identifier, and its group's, cannot have been reused.
+	reap   sync.Mutex
+	reaped bool
+}
+
+// procOpts are the ways a test starts the daemon process.
+type procOpts struct {
+	env    []string   // additions to the environment
+	files  []*os.File // descriptors 3 and up of the process
+	masked bool       // started with SIGUSR1 and SIGTERM blocked
+	ignore bool       // started with SIGINT and SIGTERM ignored
+	args   []string   // in place of the start's arguments
+}
+
+// start starts the daemon process. It does not wait for the engine.
+func (e *procEnv) start(o procOpts) *procDaemon {
+	e.t.Helper()
+	n := len(e.recorded("start")) + len(e.t.Name())
+	p := &procDaemon{
+		t:      e.t,
+		e:      e,
+		exited: make(chan struct{}),
+		stdout: filepath.Join(e.dir, fmt.Sprintf("stdout-%d", n)),
+		stderr: filepath.Join(e.dir, fmt.Sprintf("stderr-%d", n)),
+	}
+	out, err := os.Create(p.stdout)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	errf, err := os.Create(p.stderr)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	args := o.args
+	if args == nil {
+		args = e.args()
+	}
+	argv := append([]string{e.exe}, args...)
+	if o.masked {
+		argv = append([]string{e.exe, maskedExecArg}, argv...)
+	}
+	if o.ignore {
+		argv = append([]string{e.exe, ignoredArg}, argv...)
+	}
+	p.cmd = exec.Command(argv[0], argv[1:]...)
+	p.cmd.Env = e.env(o.env...)
+	p.cmd.Stdout, p.cmd.Stderr = out, errf
+	p.cmd.ExtraFiles = o.files
+	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := p.cmd.Start(); err != nil {
+		e.t.Fatal(err)
+	}
+	_ = out.Close()
+	_ = errf.Close()
+	go func() {
+		// The exit is waited for without reaping, so the signals below
+		// cannot reach a process that took the identifier over.
+		_ = waitUnreaped(p.cmd.Process.Pid)
+		p.reap.Lock()
+		_ = p.cmd.Wait()
+		p.reaped = true
+		p.reap.Unlock()
+		p.state = p.cmd.ProcessState
+		close(p.exited)
+	}()
+	e.t.Cleanup(func() {
+		// The group this test started, and nothing else: while its leader
+		// is not reaped.
+		_, _ = p.kill(syscall.SIGKILL, true)
+		select {
+		case <-p.exited:
+		case <-time.After(10 * time.Second):
+		}
+	})
+	return p
+}
+
+// kill sends sig to the process, or with group to its group, unless the
+// process has been reaped. It reports whether it was sent.
+func (p *procDaemon) kill(sig syscall.Signal, group bool) (bool, error) {
+	p.reap.Lock()
+	defer p.reap.Unlock()
+	if p.reaped {
+		return false, nil
+	}
+	pid := p.cmd.Process.Pid
+	if group {
+		pid = -pid
+	}
+	return true, syscall.Kill(pid, sig)
+}
+
+func (p *procDaemon) pid() int { return p.cmd.Process.Pid }
+
+func (p *procDaemon) errors() string {
+	b, _ := os.ReadFile(p.stderr)
+	return string(b)
+}
+
+func (p *procDaemon) output() string {
+	b, _ := os.ReadFile(p.stdout)
+	return string(b)
+}
+
+// hello dials the engine and returns its hello, or false when no engine
+// answers.
+func (p *procDaemon) hello() (wire.HelloReply, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	c, err := client.Dial(ctx, p.e.paths().Socket, "test", "1.0")
+	if err != nil {
+		return wire.HelloReply{}, false
+	}
+	defer func() { _ = c.Close() }()
+	return c.Hello(), true
+}
+
+// waitHello waits for an engine whose hello satisfies ok.
+func (p *procDaemon) waitHello(ok func(wire.HelloReply) bool) wire.HelloReply {
+	p.t.Helper()
+	for deadline := time.Now().Add(procBudget); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		select {
+		case <-p.exited:
+			p.t.Fatalf("daemon exited (%v): stderr %q", p.state, p.errors())
+		default:
+		}
+		if h, up := p.hello(); up && ok(h) {
+			return h
+		}
+	}
+	p.t.Fatalf("no engine in time: stderr %q", p.errors())
+	return wire.HelloReply{}
+}
+
+// waitStarted waits for the engine of an ordinary start.
+func (p *procDaemon) waitStarted() wire.HelloReply {
+	p.t.Helper()
+	return p.waitHello(func(h wire.HelloReply) bool { return h.State == "started" })
+}
+
+// waitReloaded waits for the engine of the reload reloadID to have started.
+func (p *procDaemon) waitReloaded(reloadID string) wire.HelloReply {
+	p.t.Helper()
+	return p.waitHello(func(h wire.HelloReply) bool { return h.ReloadID == reloadID && h.State == "started" })
+}
+
+// waitRole waits for a record of role from the process.
+func (p *procDaemon) waitRole(role string, n int) []procRecord {
+	p.t.Helper()
+	for deadline := time.Now().Add(procBudget); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if recs := p.e.recorded(role); len(recs) >= n {
+			return recs
+		}
+		select {
+		case <-p.exited:
+			p.t.Fatalf("daemon exited (%v) before %d %s records: stderr %q", p.state, n, role, p.errors())
+		default:
+		}
+	}
+	p.t.Fatalf("no %s record in time: stderr %q", role, p.errors())
+	return nil
+}
+
+// waitExit waits for the process to exit and returns its state.
+func (p *procDaemon) waitExit() *os.ProcessState {
+	p.t.Helper()
+	select {
+	case <-p.exited:
+		return p.state
+	case <-time.After(procBudget):
+		p.t.Fatalf("daemon did not exit: stderr %q", p.errors())
+		return nil
+	}
+}
+
+// exitCode waits for the process to exit and returns its exit status, -1
+// when a signal ended it.
+func (p *procDaemon) exitCode() int {
+	p.t.Helper()
+	return p.waitExit().ExitCode()
+}
+
+// signal sends sig to the daemon process, which must not have exited.
+func (p *procDaemon) signal(sig syscall.Signal) {
+	p.t.Helper()
+	sent, err := p.kill(sig, false)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if !sent {
+		p.t.Fatalf("the daemon exited (%v) before %v: %s", p.state, sig, p.errors())
+	}
+}
+
+// stop sends SIGTERM and waits for a clean exit.
+func (p *procDaemon) stop() {
+	p.t.Helper()
+	p.signal(syscall.SIGTERM)
+	if code := p.exitCode(); code != 0 {
+		p.t.Fatalf("exit %d after SIGTERM: %s", code, p.errors())
+	}
+}
+
+// dial connects a client to the engine.
+func (p *procDaemon) dial() *client.Client {
+	p.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := client.Dial(ctx, p.e.paths().Socket, "test", "1.0")
+	if err != nil {
+		p.t.Fatalf("dial: %v", err)
+	}
+	return c
+}
+
+// reload sends a reload request and returns its answer.
+func (p *procDaemon) reload(force bool) (wire.ReloadAcceptedReply, error) {
+	p.t.Helper()
+	c := p.dial()
+	defer func() { _ = c.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), procBudget)
+	defer cancel()
+	return c.Reload(ctx, force)
+}
+
+// mustReload sends a reload request that must be accepted.
+func (p *procDaemon) mustReload(force bool) wire.ReloadAcceptedReply {
+	p.t.Helper()
+	reply, err := p.reload(force)
+	if err != nil {
+		var werr *wire.Error
+		if errors.As(err, &werr) && werr.Detail != nil {
+			p.t.Fatalf("reload: %v (detail %s)", err, *werr.Detail)
+		}
+		p.t.Fatalf("reload: %v", err)
+	}
+	if len(reply.ReloadID) != 32 {
+		p.t.Fatalf("reload_accepted %+v", reply)
+	}
+	return reply
+}
+
+// reloadIDOf is the reload_id member of an event body.
+func reloadIDOf(t *testing.T, ev json.RawMessage) string {
+	t.Helper()
+	var body struct {
+		ReloadID string `json:"reload_id"`
+	}
+	if err := json.Unmarshal(ev, &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.ReloadID
+}
+
+// procRoster is the roster of the process tests.
+func procRoster() string {
+	return daemonRoster(unreachableURL, "", false)
+}
