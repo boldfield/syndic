@@ -184,6 +184,32 @@ func TestKeptRunsRule2OffsetsReachPastLeadingBytes(t *testing.T) {
 	}
 }
 
+// A run of one encoding is kept whole where a run of another alphabet
+// within it decodes to corpus bytes: its decodings to two levels are those of
+// its encoded runs of all three encodings.
+func TestKeptRunsRule2RunKeptByARunOfAnotherEncodingWithin(t *testing.T) {
+	secret := "abcdefghijklmnop"
+	cases := map[string]string{
+		"hex across spaces in base64": "zz " + hx(secret) + " zz",
+		"hex in base64url":            "zz_" + hx(secret) + "_zz",
+		"hex in base64":               "zz/" + hx(secret) + "/zz",
+	}
+	for name, outer := range cases {
+		t.Run(name, func(t *testing.T) {
+			answer := "Value: " + outer + " ; Done."
+			runs, found := keptRunsOf(answer, corpusOf(secret))
+			lo, hi := spanOf(t, answer, outer)
+			want := []KeptRun{{Offset: lo, Length: hi - lo}}
+			if len(runs) != 1 || runs[0] != want[0] {
+				t.Fatalf("runs = %v, want %v", runs, want)
+			}
+			if len(found) != 1 || found[0] != secret {
+				t.Fatalf("found = %q, want [%q]", found, secret)
+			}
+		})
+	}
+}
+
 func TestKeptRunsRule3Forms(t *testing.T) {
 	cases := []struct {
 		name, corpus, token string
@@ -302,7 +328,10 @@ func TestKeptRunsLine12aValueOfAnURL(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			answer := "Fetch " + c[0] + c[1] + " please"
+			// The ";" ends every encoded run: without it, a base64 run reaches
+			// across the space into "please", and the hex value within it
+			// keeps the whole run.
+			answer := "Fetch " + c[0] + c[1] + " ; please"
 			runs, _ := keptRunsOf(answer, corpusOf(secret))
 			wantCovered(t, answer, runs, strings.TrimRight(c[1], "="))
 			wantNotTouched(t, answer, runs, "Fetch")
@@ -313,8 +342,9 @@ func TestKeptRunsLine12aValueOfAnURL(t *testing.T) {
 		answer := "Fetch https://example.test/?q=" + pad[:20] + "\n" + pad[20:] + " please"
 		runs, _ := keptRunsOf(answer, corpusOf(secret))
 		lo, _ := spanOf(t, answer, pad[:20])
-		_, hi := spanOf(t, answer, pad[20:])
-		if !covers(runs, lo, hi-2) { // padding is not alphabet
+		// The value ends at its last alphabet byte: padding is not alphabet.
+		_, hi := spanOf(t, answer, strings.TrimRight(pad[20:], "="))
+		if !covers(runs, lo, hi) {
 			t.Fatalf("runs %v do not cover the value [%d,%d)", runs, lo, hi)
 		}
 	})
@@ -589,10 +619,11 @@ func TestKeptRunsRandomAnswersKeepTheirProperties(t *testing.T) {
 const largestAnswer = 3 * 16 << 20
 
 // The cost at the largest answer. The cost is linear in the answer, with a
-// factor that depends on its shape, from about 0.2 to 0.9 seconds per MiB.
-// Measured one shape at a time at the full 48 MiB on a 6-core host: base64 of file text 45 s, one base64 token 28 s, URL-
-// shaped token 28 s, wrapped base64 run 27 s, file text repeated 23 s, many
-// short URLs 17 s, percent-encoded token 9 s, prose 9 s. The heaviest shape runs
+// factor that depends on its shape, from about 0.2 to 1.1 seconds per MiB.
+// Measured one shape at a time at the full 48 MiB on a 6-core host: base64 of
+// file text 52 s, one base64 token 36 s, URL-shaped token 34 s, wrapped base64
+// run 34 s, file text repeated 26 s, many short URLs 19 s, percent-encoded
+// token 9 s, prose 9 s. The heaviest shape runs
 // at the full size; the others run at an eighth of it, 6 MiB, in parallel, so
 // that the package's test time stays ordinary.
 func TestKeptRunsLargestAnswerFinishesInOrdinaryTime(t *testing.T) {

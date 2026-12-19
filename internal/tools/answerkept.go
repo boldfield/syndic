@@ -25,11 +25,12 @@ type KeptRun struct {
 // The cost is linear in the answer's size A plus the corpus's size C, with a
 // constant factor: building the window filter visits each corpus window once,
 // every token and encoded run is examined in a fixed number of forms and
-// decodings, none of them nested more than two levels, and each examined string
-// is scanned once for corpus windows. Producing the output adds a sort of the
+// decodings, none of them nested more than two levels, the runs within an
+// encoded run are no longer than it and each is decoded once, and each
+// examined string is scanned once for corpus windows. Producing the output adds a sort of the
 // kept spans and of the found strings, O(n log n) in their number, which is at
-// most A. It takes from about 0.2 to 0.9 seconds per MiB of answer by the
-// answer's shape: from 9 to 45 seconds at 48 MiB, the largest answer a turn may
+// most A. It takes from about 0.2 to 1.1 seconds per MiB of answer by the
+// answer's shape: from 9 to 52 seconds at 48 MiB, the largest answer a turn may
 // carry for a profile whose secrets are all at least 17 bytes
 // (TestKeptRunsLargestAnswerFinishesInOrdinaryTime). A shorter secret lets the
 // scrub lengthen the answer past that, and the cost grows with it per byte.
@@ -311,27 +312,56 @@ func decodeTwo(s []byte, visit func([]byte)) {
 	})
 }
 
-// ruleEncodedRuns is rule 2.
+// ruleEncodedRuns is rule 2. The decodings to two levels of an encoded run
+// are those of its own encoded runs of all three encodings, so a run is kept
+// when a run of another alphabet within it decodes to corpus bytes: a hex run
+// inside a base64 run keeps the whole base64 run.
 func (k *keeper) ruleEncodedRuns(answer []byte) {
+	// The runs within a run are runs of the answer itself, or substrings of
+	// it, so each is examined once and its result reused: a hex run inside a
+	// base64 run is also a hex run of the answer.
+	memo := make(map[innerRun]bool)
 	for i := range encodings3 {
-		e := &encodings3[i]
-		for _, sp := range e.encodedRuns(answer) {
+		for _, sp := range encodings3[i].encodedRuns(answer) {
+			outer := answer[sp.lo:sp.hi]
 			hit := false
-			e.decodingsOf(strip(answer[sp.lo:sp.hi]), func(d1 []byte) {
-				if k.examine(d1) {
-					hit = true
-				}
-				levelOne(d1, func(d2 []byte) {
-					if k.examine(d2) {
+			for j := range encodings3 {
+				for _, in := range encodings3[j].encodedRuns(outer) {
+					if k.innerRunHits(memo, answer, innerRun{j, sp.lo + in.lo, sp.lo + in.hi}) {
 						hit = true
 					}
-				})
-			})
+				}
+			}
 			if hit {
 				k.kept = append(k.kept, sp)
 			}
 		}
 	}
+}
+
+// innerRun is an encoded run of one encoding at [lo, hi) of the answer.
+type innerRun struct{ enc, lo, hi int }
+
+// innerRunHits reports whether a decoding of r, or a decoding of an encoded
+// run of one, contains a corpus window, recording the found bytes the first
+// time r is examined.
+func (k *keeper) innerRunHits(memo map[innerRun]bool, answer []byte, r innerRun) bool {
+	if hit, ok := memo[r]; ok {
+		return hit
+	}
+	hit := false
+	encodings3[r.enc].decodingsOf(strip(answer[r.lo:r.hi]), func(d1 []byte) {
+		if k.examine(d1) {
+			hit = true
+		}
+		levelOne(d1, func(d2 []byte) {
+			if k.examine(d2) {
+				hit = true
+			}
+		})
+	})
+	memo[r] = hit
+	return hit
 }
 
 // ruleTokens is rules 3 and 4, token by token.
