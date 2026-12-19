@@ -426,11 +426,24 @@ func runLookupDirectory(flag, workspace string) string {
 	return wd
 }
 
+// detailOf is what follows a refusal's code: its detail, and the preset and,
+// for solo_local_server_unsandboxed, the server it names (v26 delta, sections
+// 5 and 6).
 func detailOf(we *wire.Error) string {
-	if we.Detail == nil || *we.Detail == "" {
+	var parts []string
+	if we.Detail != nil && *we.Detail != "" {
+		parts = append(parts, *we.Detail)
+	}
+	if we.Preset != nil && *we.Preset != "" {
+		parts = append(parts, "preset "+*we.Preset)
+	}
+	if we.Server != nil && *we.Server != "" {
+		parts = append(parts, "server "+*we.Server)
+	}
+	if len(parts) == 0 {
 		return ""
 	}
-	return ": " + *we.Detail
+	return ": " + strings.Join(parts, ", ")
 }
 
 // terminalStates are the states a turn ends in.
