@@ -22,10 +22,13 @@ type KeptRun struct {
 // every string those rules examined, each maximal run of its bytes covered by
 // windows that occur in the corpus. The public set plays no part.
 //
-// The cost is linear in the answer's size with a constant factor: every token
-// and encoded run is examined in a fixed number of forms and decodings, none
-// of them nested more than two levels, and each examined string is scanned
-// once for corpus windows.
+// The cost is linear in the answer's size A plus the corpus's size C, with a
+// constant factor: building the window filter visits each corpus window once,
+// every token and encoded run is examined in a fixed number of forms and
+// decodings, none of them nested more than two levels, and each examined string
+// is scanned once for corpus windows. Producing the output adds a sort of the
+// kept spans and of the found strings, O(n log n) in their number, which is at
+// most A.
 func KeptRuns(answer []byte, corpus CanarySet) ([]KeptRun, [][]byte) {
 	if len(corpus) == 0 || len(answer) == 0 {
 		return []KeptRun{}, [][]byte{}

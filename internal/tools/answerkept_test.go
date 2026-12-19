@@ -577,12 +577,15 @@ func TestKeptRunsRandomAnswersKeepTheirProperties(t *testing.T) {
 
 // The cost at the largest answer a turn may carry: the model transport accepts
 // a response body of up to 16 MiB (internal/transport/openai/adapter.go), and
-// an answer is no longer than that.
+// the answer is text decoded from that body, so it is no longer than the body.
 func TestKeptRunsLargestAnswerFinishesInOrdinaryTime(t *testing.T) {
 	const size = 16 << 20
-	// The heaviest shape (one encoded token, which every decoding of every
-	// encoding reaches) is run at the full size; the rest at 1/8, each in
-	// parallel. The cost is about 1.4 microseconds a byte, 22 s at 16 MiB.
+	// One encoded token is run at the full size; the other shapes at 1/8, each
+	// in parallel, to keep the package's test time ordinary. Measured at the
+	// full 16 MiB, one shape at a time: wrapped base64 run 31 s, URL-shaped
+	// token 30 s, file text repeated 26 s, one base64 token 25 s, base64 of
+	// file text 23 s, many short URLs 8 s, percent-encoded token 8 s, prose
+	// 5 s. The cost is linear, so a shape at 1/8 costs 1/8 of those.
 	rng := rand.New(rand.NewSource(5))
 	file := make([]byte, 1<<18)
 	for i := range file {
@@ -623,7 +626,7 @@ func TestKeptRunsLargestAnswerFinishesInOrdinaryTime(t *testing.T) {
 		"base64 of file text":   []byte(strings.Repeat(b64std(string(file[:3000])), size/4000)),
 		"url shaped token":      append([]byte("https://x.test/?q="), b64(size-18)...),
 		"many short URLs":       bytes.Repeat([]byte("https://x.test/a?b=c&d=e;f "), size/27),
-		"percent encoded token": []byte(pct(string(file))),
+		"percent encoded token": []byte(pct(string(bytes.Repeat(file, size/len(file))))),
 	}
 	for name, answer := range cases {
 		t.Run(name, func(t *testing.T) {
