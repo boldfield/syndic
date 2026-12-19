@@ -534,6 +534,11 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			(req.AllowProvisional == nil || !*req.AllowProvisional) {
 			return refusal(wire.ErrorCodeProvisional)
 		}
+		// The last tests of state, immediately before the turn is created
+		// (v26 delta, section 4).
+		if we := e.unsandboxedSoloRefusal(eff, sandboxState); we != nil {
+			return we
+		}
 		var ctxHash *string
 		if hash, bytes := frozenHistory(doc); bytes != nil {
 			if err := tx.StoreHistoryDocument(hash, bytes); err != nil {
