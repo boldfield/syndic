@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -207,5 +209,139 @@ func TestReloadReplaceImageHandsTheLockOn(t *testing.T) {
 	}
 	if err := replaceImage(lock, "", next, "id"); err == nil {
 		t.Fatal("no executable path accepted")
+	}
+}
+
+// sweepResult is what sweepProcess saw.
+type sweepResult struct {
+	Extra       int    `json:"extra"`
+	Called      bool   `json:"called"`
+	AtExec      []int  `json:"at_exec"`
+	AfterReturn []int  `json:"after_return"`
+	Err         string `json:"err"`
+}
+
+// inheritableAbove lists the descriptors from 3 to 1023 without
+// close-on-exec, but skip.
+func inheritableAbove(skip int) []int {
+	var out []int
+	for n := 3; n < 1024; n++ {
+		if n == skip {
+			continue
+		}
+		if flags, err := unix.FcntlInt(uintptr(n), unix.F_GETFD, 0); err == nil && flags&unix.FD_CLOEXEC == 0 {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// sweepProcess is the test binary run to replace its image, with the system
+// call stood in for, while it holds a descriptor without close-on-exec that
+// is not the lock. mode is the way the descriptors are swept: "range" as the
+// system does it; "list" with no call for a range, so they are listed;
+// "limit" with no call for a range and the process at its limit on open
+// descriptors, so they cannot be listed; "refuse" as "limit", with the limit
+// too high to try every number. It prints a sweepResult.
+func sweepProcess(mode string) int {
+	dir, err := os.MkdirTemp("", "sweep")
+	if err != nil {
+		return 70
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	lock, err := lockfile.Acquire(filepath.Join(dir, "engine.lock"), time.Now())
+	if err != nil {
+		return 70
+	}
+	defer func() { _ = lock.Release() }()
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		return 70
+	}
+	res := sweepResult{}
+	if res.Extra, err = unix.Dup(int(null.Fd())); err != nil {
+		return 70
+	}
+	if mode != "range" {
+		closeRange = func(int) error { return errors.ErrUnsupported }
+	}
+	if mode == "limit" || mode == "refuse" {
+		var lim unix.Rlimit
+		if unix.Getrlimit(unix.RLIMIT_NOFILE, &lim) != nil {
+			return 70
+		}
+		lim.Cur = 64
+		if unix.Setrlimit(unix.RLIMIT_NOFILE, &lim) != nil {
+			return 70
+		}
+		for {
+			if _, err := unix.Open(os.DevNull, unix.O_RDONLY|unix.O_CLOEXEC, 0); err != nil {
+				if !errors.Is(err, unix.EMFILE) {
+					return 70
+				}
+				break
+			}
+		}
+		if mode == "refuse" {
+			sweepLimit = 32
+		}
+	}
+	execImage = func(exe string, argv, env []string) error {
+		res.Called = true
+		lockFD := -1
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, reloadLockFDEnv+"="); ok {
+				lockFD, _ = strconv.Atoi(v)
+			}
+		}
+		res.AtExec = inheritableAbove(lockFD)
+		return syscall.ENOENT
+	}
+	if err := replaceImage(lock, "/nonexistent/syndicd", replacement{argv: []string{"syndicd"}}, "id"); err != nil {
+		res.Err = err.Error()
+	}
+	res.AfterReturn = inheritableAbove(-1)
+	b, _ := json.Marshal(res)
+	_, _ = os.Stdout.Write(b)
+	return 0
+}
+
+// TestReloadReplacementInheritsNoOtherDescriptor: a descriptor without
+// close-on-exec that is not the lock does not reach the new image, whether
+// the descriptors are swept by a range, by listing them, or, when they
+// cannot be listed because the process is at its limit, by trying every
+// number below it. When none of these can be done the replacement is not
+// made: it fails with the reason, the lock's descriptor is close-on-exec
+// again, and the caller releases the lock and exits non-zero.
+func TestReloadReplacementInheritsNoOtherDescriptor(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"range", "list", "limit", "refuse"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			code, out := runBounded(self, []string{sweepArg, mode}, os.Environ())
+			var res sweepResult
+			if code != 0 || json.Unmarshal([]byte(out), &res) != nil {
+				t.Fatalf("exit %d: %s", code, out)
+			}
+			if mode == "refuse" {
+				if res.Called || !strings.Contains(res.Err, "descriptors") {
+					t.Fatalf("%+v: want no replacement, and the reason", res)
+				}
+				if !slices.Equal(res.AfterReturn, []int{res.Extra}) {
+					t.Fatalf("inheritable after the refusal %v, want only the extra descriptor %d", res.AfterReturn, res.Extra)
+				}
+				return
+			}
+			if !res.Called || len(res.AtExec) != 0 {
+				t.Fatalf("%+v: want the replacement made with only the lock inheritable", res)
+			}
+			if !strings.Contains(res.Err, "no such file") || len(res.AfterReturn) != 0 {
+				t.Fatalf("%+v: want the failure, and nothing inheritable after it", res)
+			}
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -27,7 +28,9 @@ import (
 	"github.com/boldfield/syndic/internal/transport/openai"
 )
 
-const version = "dev"
+// version is the build's version, set at link time with
+// -ldflags "-X main.version=...".
+var version = "dev"
 
 // adapterHook, when set, wraps every adapter the daemon creates. It is nil
 // in the daemon and exists for tests that need to control an adapter.
@@ -59,6 +62,9 @@ var (
 	// closed and the socket file removed, before the journal is closed and
 	// the image replaced.
 	beforeReplaceHook func()
+	// startFailedHook runs when the engine's start has failed, before the
+	// server is closed.
+	startFailedHook func()
 )
 
 func main() {
@@ -278,15 +284,26 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	if serverEngineHook != nil {
 		served = serverEngineHook(eng)
 	}
+	// The top level decides when the clients are told the engine is
+	// stopping and the listener is closed: as the engine begins a stop a
+	// signal asked for, and, for a reload, only in the handoff, once the
+	// engine's work has ended (v12 delta, section 4, steps 1 and 2).
+	stopClients := make(chan struct{})
+	var stopClientsOnce sync.Once
+	closeClients := func() { stopClientsOnce.Do(func() { close(stopClients) }) }
 	srv = server.New(server.Options{
-		Paths:  paths,
-		Engine: served,
-		Store:  store,
-		Hub:    eventHub,
+		Paths:       paths,
+		Engine:      served,
+		Store:       store,
+		Hub:         eventHub,
+		StopClients: stopClients,
 	})
 
 	// Start the engine
 	if err := eng.Start(); err != nil {
+		if startFailedHook != nil {
+			startFailedHook()
+		}
 		_ = srv.Close()
 		var rosterErr *engine.RosterError
 		if errors.As(err, &rosterErr) {
@@ -317,8 +334,8 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 
 	// Wait for signals and handle graceful shutdown. An admitted reload ends
 	// in the engine's Stopped(), and the handoff follows (v12 delta, section
-	// 4). Serve returns as soon as the engine is stopping, which for a reload
-	// is its admission: that must not be taken for a failure of the server.
+	// 4). Until then the server answers every request as the stopping state
+	// answers it.
 	sigCount := 0
 	stopped := eng.Stopped()
 
@@ -335,19 +352,21 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 			}
 			if !rep.Reload {
 				// A signal cleared the reload after its stop finished.
+				closeClients()
 				endServe(serveDone, cancelServe, srv, stderr)
 				return 0
 			}
 			return handOff(handoffState{
-				paths:       paths,
-				lock:        lock,
-				db:          db,
-				srv:         srv,
-				serveDone:   serveDone,
-				cancelServe: cancelServe,
-				exe:         rep.Executable,
-				next:        next,
-				reloadID:    rep.ReloadID,
+				paths:        paths,
+				lock:         lock,
+				db:           db,
+				srv:          srv,
+				closeClients: closeClients,
+				serveDone:    serveDone,
+				cancelServe:  cancelServe,
+				exe:          rep.Executable,
+				next:         next,
+				reloadID:     rep.ReloadID,
 			}, stderr, signals)
 
 		case <-signals:
@@ -362,6 +381,11 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 				stopDone := make(chan error, 1)
 				go func() {
 					stopDone <- eng.Stop(stopCtx)
+				}()
+				// The clients are told as the engine begins to stop.
+				go func() {
+					<-eng.Stopping()
+					closeClients()
 				}()
 
 				// Wait for engine stop to complete, listening for a second signal
@@ -388,10 +412,10 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 							waitServe(serveDone)
 							return 130
 						}
-						// First signal completed normally. Serve sees the
-						// engine stopping, tells the clients and returns on
-						// its own; closing the server first would cut the
-						// notice short.
+						// First signal completed normally. Serve tells the
+						// clients and returns on its own; closing the server
+						// first would cut the notice short.
+						closeClients()
 						endServe(serveDone, cancelServe, srv, stderr)
 						return 0
 					}
@@ -402,8 +426,9 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 			select {
 			case <-eng.Stopping():
 				// The engine is stopping and no signal asked for it: a
-				// reload was admitted. Its stop runs to its end on its
-				// own; a signal now is handled by the case above.
+				// reload was admitted and Serve ended under it. Its stop
+				// runs to its end on its own; a signal now is handled by
+				// the case above.
 				if serveErr != nil {
 					_, _ = fmt.Fprintf(stderr, "serve: %v\n", serveErr)
 				}
@@ -597,15 +622,16 @@ func endServe(serveDone <-chan error, cancelServe context.CancelFunc, srv *serve
 
 // handoffState is what the handoff of a reload needs of the daemon's start.
 type handoffState struct {
-	paths       lockfile.Paths
-	lock        *lockfile.Lock
-	db          *journal.DB
-	srv         *server.Server
-	serveDone   <-chan error // nil once Serve has returned
-	cancelServe context.CancelFunc
-	exe         string // the executable the reload's check ran
-	next        replacement
-	reloadID    string
+	paths        lockfile.Paths
+	lock         *lockfile.Lock
+	db           *journal.DB
+	srv          *server.Server
+	closeClients func()       // has Serve tell the clients and close them and the listener
+	serveDone    <-chan error // nil once Serve has returned
+	cancelServe  context.CancelFunc
+	exe          string // the executable the reload's check ran
+	next         replacement
+	reloadID     string
 }
 
 // handOff is the handoff of v12 delta section 4, once the engine's stop has
@@ -628,6 +654,7 @@ func handOff(h handoffState, stderr io.Writer, signals <-chan os.Signal) int {
 	if h.serveDone != nil {
 		served := make(chan struct{})
 		go func() {
+			h.closeClients()
 			endServe(h.serveDone, h.cancelServe, h.srv, stderr)
 			close(served)
 		}()
@@ -671,9 +698,13 @@ func handOff(h handoffState, stderr io.Writer, signals <-chan os.Signal) int {
 		return exitOnSignals(n, nil)
 	}
 	// From here a signal ends the process by its default action, which no
-	// replacement follows; one that arrived before the handlers were removed
-	// is still in the channel.
-	signal.Reset(syscall.SIGINT, syscall.SIGTERM)
+	// replacement follows, and the new image starts with that action, even
+	// when this process was started with the signal ignored; one that
+	// arrived before the handlers were removed is still in the channel.
+	if err := defaultStopSignals(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "reload: default signal actions: %v\n", err)
+		return 1
+	}
 	if n := pendingSignals(signals); n > 0 {
 		return exitOnSignals(n, nil)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -135,6 +136,16 @@ func TestReloadKeepsHealth(t *testing.T) {
 	}
 
 	reply := p.mustReload(true)
+	// The check in flight is cancelled by the stop, before the image is
+	// replaced: the old image is held at the gate until it has ended.
+	p.waitRole("gated", 1)
+	ended := p.waitRole("health-check-ended", 1)
+	if ended[0].PID != p.pid() || ended[0].Args[0] != context.Canceled.Error() {
+		t.Fatalf("the check in flight ended %+v, want cancelled", ended[0])
+	}
+	if n := len(e.recorded("start")); n != 1 {
+		t.Fatalf("%d images started before the check was cancelled, want 1", n)
+	}
 	handOver(t, e, p, 1)
 	p.waitReloaded(reply.ReloadID)
 

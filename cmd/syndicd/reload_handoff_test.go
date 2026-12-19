@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/lockfile"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -31,6 +32,7 @@ import (
 type lockWatch struct {
 	t        *testing.T
 	stop     chan struct{}
+	stopOnce sync.Once
 	wg       sync.WaitGroup
 	acquired atomic.Int32
 	mu       sync.Mutex
@@ -43,6 +45,8 @@ type lockWatch struct {
 func watchLock(t *testing.T, e *procEnv, syndic string) *lockWatch {
 	t.Helper()
 	w := &lockWatch{t: t, stop: make(chan struct{})}
+	// The loops end with the test, however it ends; each attempt is bounded.
+	t.Cleanup(w.halt)
 	paths := e.paths()
 	w.loop(func() {
 		if l, err := lockfile.Acquire(paths.Lock, time.Now()); err == nil {
@@ -104,12 +108,17 @@ func (w *lockWatch) fail(format string, args ...any) {
 	w.failures = append(w.failures, strings.TrimSpace(fmt.Sprintf(format, args...)))
 }
 
+// halt stops the loops and waits for the attempts they have running.
+func (w *lockWatch) halt() {
+	w.stopOnce.Do(func() { close(w.stop) })
+	w.wg.Wait()
+}
+
 // end stops the watch and fails the test if anything took the lock, or if a
 // kind of attempt never ran.
 func (w *lockWatch) end() {
 	w.t.Helper()
-	close(w.stop)
-	w.wg.Wait()
+	w.halt()
 	if n := w.acquired.Load(); n != 0 {
 		w.t.Errorf("the lock was acquired %d times in the test's process", n)
 	}
@@ -124,7 +133,13 @@ func (w *lockWatch) end() {
 // runBounded runs a process of its own group to its end, within procBudget,
 // and returns its exit status and its combined output.
 func runBounded(exe string, args, env []string) (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), procBudget)
+	return runBoundedFor(procBudget, exe, args, env)
+}
+
+// runBoundedFor is runBounded within limit. The process's group is killed
+// when the limit is reached.
+func runBoundedFor(limit time.Duration, exe string, args, env []string) (int, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = env
@@ -143,17 +158,27 @@ func runBounded(exe string, args, env []string) (int, string) {
 	}
 }
 
+// buildLimit bounds a build a test makes.
+const buildLimit = 4 * time.Minute
+
 // buildSyndic builds the CLI into a directory of the test.
 func buildSyndic(t *testing.T) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "syndic")
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", out, "github.com/boldfield/syndic/cmd/syndic")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build syndic: %v\n%s", err, b)
+	if code, msg := runBoundedFor(buildLimit, "go", []string{"build", "-o", out, "github.com/boldfield/syndic/cmd/syndic"}, os.Environ()); code != 0 {
+		t.Fatalf("build syndic: exit %d\n%s", code, msg)
 	}
 	return out
+}
+
+// otherBuild is another build of the daemon's test binary, at path, whose
+// version is v: a different file, which says which build it is in hello.
+func otherBuild(t *testing.T, path, v string) {
+	t.Helper()
+	ldflags := "-X main.version=" + v + " -X github.com/boldfield/syndic/cmd/syndicd.version=" + v
+	if code, msg := runBoundedFor(buildLimit, "go", []string{"test", "-c", "-o", path, "-ldflags", ldflags, "github.com/boldfield/syndic/cmd/syndicd"}, os.Environ()); code != 0 {
+		t.Fatalf("build the other daemon: exit %d\n%s", code, msg)
+	}
 }
 
 func fileHash(t *testing.T, path string) string {
@@ -376,8 +401,16 @@ func TestReloadCompletesWhenTheRequestingClientDisconnects(t *testing.T) {
 	if err := w.Write(req); err != nil {
 		t.Fatal(err)
 	}
-	// Admitted: the engine is stopping and its listener closed.
-	p.waitNoEngine()
+	// Admitted: engine_stopping with a reload_id is journaled. The client
+	// goes away before its reply is written.
+	waitFor(t, func() bool {
+		for _, ev := range e.eventsOf(wire.EventKindEngineStopping) {
+			if reloadIDOf(t, ev) != "" {
+				return true
+			}
+		}
+		return false
+	})
 	_ = conn.Close()
 
 	second := p.waitHello(func(h wire.HelloReply) bool { return h.ReloadID != "" && h.State == "started" })
@@ -440,44 +473,38 @@ func TestReloadWhoseReplacementFailsReleasesTheLock(t *testing.T) {
 }
 
 // TestReloadStartsTheBuildThatReplacedTheExecutable: the executable is
-// replaced after admission by another valid build. That build starts and the
-// reload is confirmed.
+// replaced after admission by another valid build, one linked with another
+// version. That build starts in the same process and the reload is
+// confirmed: hello carries the reload_id and the other build's version.
 func TestReloadStartsTheBuildThatReplacedTheExecutable(t *testing.T) {
 	t.Parallel()
 	e := newProcEnv(t, procRoster())
+	const otherVersion = "k09-other-build"
+	next := e.exe + ".new"
+	otherBuild(t, next, otherVersion)
+	if same, err := sameFile(next, e.exe); err != nil || same || fileHash(t, next) == fileHash(t, e.exe) {
+		t.Fatalf("the other build is not another file: same %v, %v", same, err)
+	}
 	gate := filepath.Join(e.records, "gate")
 	p := e.start(procOpts{env: []string{procGateEnv + "=" + gate}})
-	p.waitStarted()
+	first := p.waitStarted()
+	if first.EngineVersion != version {
+		t.Fatalf("the first image is version %q, want %q", first.EngineVersion, version)
+	}
 	reply := p.mustReload(false)
 	p.waitRole("gated", 1)
-
-	// The other build is a file of its own at the path, which says so in
-	// what it records.
-	other := e.exe + "-other"
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(self, other); err != nil {
-		copyFile(t, self, other)
-	}
-	script := "#!/bin/sh\n" + procBuildEnv + "=replacement exec '" + other + "' \"$@\"\n"
-	next := e.exe + ".new"
-	if err := os.WriteFile(next, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Rename(next, e.exe); err != nil {
 		t.Fatal(err)
 	}
 	e.touch("gate")
 
 	second := p.waitReloaded(reply.ReloadID)
-	if second.RunID == reply.RunID {
-		t.Fatal("no new run")
+	if second.RunID == reply.RunID || second.EngineVersion != otherVersion {
+		t.Fatalf("hello %+v: want a new run of version %q", second, otherVersion)
 	}
 	starts := e.recorded("start")
-	if len(starts) != 2 || starts[0].Build != "" || starts[1].Build != "replacement" || starts[1].PID != p.pid() {
-		t.Fatalf("starts %+v: want the replacement build in the same process", starts)
+	if len(starts) != 2 || starts[0].Build != version || starts[1].Build != otherVersion || starts[1].PID != p.pid() {
+		t.Fatalf("starts %+v: want the other build in the same process", starts)
 	}
 	p.stop()
 }
@@ -601,6 +628,64 @@ func startHeldStop(t *testing.T) (*procEnv, *procDaemon, wire.ReloadAcceptedRepl
 	return e, p, reply
 }
 
+// TestReloadClosesClientsAndListenerOnlyOnceEngineWorkHasEnded: the stop of an
+// admitted reload is held by a cancellation that is not confirmed. Until it
+// ends, the socket file is there, a client connected before the reload is
+// not closed, and a new client is answered as the stopping state answers
+// (v12 delta, section 3, step 7). Once the cancellation is confirmed and the
+// stop has ended, the clients are told stopping and closed, the socket file
+// is removed, and the new image starts (section 4, steps 1 and 2).
+func TestReloadClosesClientsAndListenerOnlyOnceEngineWorkHasEnded(t *testing.T) {
+	t.Parallel()
+	e, p, reply := startHeldStop(t)
+	before := p.dial()
+	defer func() { _ = before.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), procBudget)
+	defer cancel()
+
+	if _, err := os.Lstat(e.paths().Socket); err != nil {
+		t.Fatalf("the socket file is gone while the engine's work runs: %v", err)
+	}
+	during := p.dial()
+	defer func() { _ = during.Close() }()
+	if h := during.Hello(); h.RunID != reply.RunID {
+		t.Fatalf("hello during the stop %+v, want the run that is ending", h)
+	}
+	preset := "solo"
+	_, err := during.Submit(ctx, wire.SubmitRequest{SubmissionID: "sub-during", Input: "x", Preset: &preset})
+	var werr *wire.Error
+	if !errors.As(err, &werr) || werr.Code != wire.ErrorCodeStopping {
+		t.Fatalf("submit during the stop: %v, want stopping", err)
+	}
+	// The connection from before the reload is still answered.
+	if _, err := before.Status(ctx); err != nil {
+		t.Fatalf("a client from before the reload was closed during the stop: %v", err)
+	}
+	if n := len(e.recorded("gated", "start")); n != 1 {
+		t.Fatalf("%d start and handoff records during the stop, want the first start only", n)
+	}
+
+	e.touch("release")
+	// Both connections are told stopping and closed.
+	for _, c := range []*client.Client{before, during} {
+		for {
+			if _, err := c.Status(ctx); err != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("a client was not closed once the stop had ended")
+		}
+	}
+	p.waitReloaded(reply.ReloadID)
+	starts := e.recorded("start")
+	if len(starts) != 2 || starts[1].SocketPresent {
+		t.Fatalf("starts %+v: want a second image that found no socket file", starts)
+	}
+	p.stop()
+}
+
 // TestReloadSignalAfterAdmissionCancelsTheReplacement: SIGTERM after admission,
 // during the stop: the stop completes, the process exits, and no new run
 // starts.
@@ -686,6 +771,38 @@ func TestReloadSignalBeforeTheNewImageHasHandlersEndsTheProcess(t *testing.T) {
 		t.Fatalf("the manual start carries reload_id %q", h.ReloadID)
 	}
 	manual.stop()
+}
+
+// TestReloadSignalBeforeHandlersEndsTheProcessThoughIgnoredAtStart: the first
+// image was started with SIGINT and SIGTERM ignored, a disposition that
+// survives a replacement. Each stop signal sent after the replacement and
+// before the new image has installed its handlers still ends the process by
+// its default action.
+func TestReloadSignalBeforeHandlersEndsTheProcessThoughIgnoredAtStart(t *testing.T) {
+	t.Parallel()
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
+			e := newProcEnv(t, procRoster())
+			p := e.start(procOpts{ignore: true, env: []string{procHoldEnv + "=" + filepath.Join(e.records, "never")}})
+			p.waitStarted()
+			p.mustReload(false)
+			p.waitRole("holding", 1)
+			p.signal(sig)
+			select {
+			case <-p.exited:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("the new image survived %v", sig)
+			}
+			ws, ok := p.state.Sys().(syscall.WaitStatus)
+			if !ok || !ws.Signaled() || ws.Signal() != sig {
+				t.Fatalf("process state %v: want ended by %v", p.state, sig)
+			}
+			if !e.lockFree() {
+				t.Fatal("the lock is held after the process ended")
+			}
+		})
+	}
 }
 
 // TestReloadNewImageThatCannotAdoptTheLockAcquiresItOrExits: a new image started

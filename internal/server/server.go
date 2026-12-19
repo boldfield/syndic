@@ -107,6 +107,14 @@ type Options struct {
 	// members, and a submit's require_manifest_hash is still enforced rather
 	// than ignored, so nothing the seam withholds is ignored silently.
 	WithholdFeatures []string
+
+	// StopClients, when set, is what has the server tell its clients the
+	// engine is stopping, close them and close its listener, in place of the
+	// engine beginning to stop. The daemon's top level sets it, so that the
+	// handoff of a reload closes the clients and the listener only once the
+	// engine's work has ended (v12 delta, section 4, steps 1 and 2); until
+	// then every request is answered as the stopping state answers it.
+	StopClients <-chan struct{}
 }
 
 // Server serves the control socket protocol.
@@ -122,6 +130,7 @@ type Server struct {
 	afterWorkspaceHiddenChecks func(requestID string)
 	withholdName               func(requestID string) bool
 	withheld                   map[string]bool
+	stopClients                <-chan struct{}
 	turnStates                 turnStates
 
 	mu       sync.Mutex
@@ -144,6 +153,7 @@ func New(o Options) *Server {
 		afterWorkspaceHiddenChecks: o.AfterWorkspaceHiddenChecks,
 		withholdName:               o.WithholdNameReply,
 		withheld:                   withheldFeatures(o.WithholdFeatures),
+		stopClients:                o.StopClients,
 		conns:                      make(map[*connection]bool),
 	}
 }
@@ -173,8 +183,9 @@ func (s *Server) Listen() error {
 }
 
 // Serve accepts connections and handles requests until ctx is done or the
-// engine is stopping. Every open connection is sent error{code: "stopping"}
-// when the engine stops, and is closed either way before Serve returns.
+// engine is stopping (or, with Options.StopClients, until that is closed).
+// Every open connection is sent error{code: "stopping"} when the engine
+// stops, and is closed either way before Serve returns.
 func (s *Server) Serve(ctx context.Context) error {
 	s.mu.Lock()
 	listener := s.listener
@@ -182,13 +193,17 @@ func (s *Server) Serve(ctx context.Context) error {
 	if listener == nil {
 		return errors.New("server not listening")
 	}
+	stopClients := s.stopClients
+	if stopClients == nil {
+		stopClients = s.engine.Stopping()
+	}
 
 	stopped := make(chan bool, 1)
 	quit := make(chan struct{})
 	defer close(quit)
 	go func() {
 		select {
-		case <-s.engine.Stopping():
+		case <-stopClients:
 			stopped <- true
 		case <-ctx.Done():
 			stopped <- false

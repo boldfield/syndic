@@ -41,3 +41,24 @@ func blockSignals(sigs ...syscall.Signal) error {
 	}
 	return nil
 }
+
+// waitid's idtype P_PID and its option WEXITED, of <sys/wait.h> on macOS.
+const (
+	idPID   = 1
+	wExited = 0x4
+)
+
+// waitUnreaped waits for the child pid to exit and leaves it to be reaped:
+// until it is, its process identifier, and so its group's, is not reused.
+func waitUnreaped(pid int) error {
+	var info [128]byte // a siginfo_t, unread
+	for {
+		_, _, errno := unix.Syscall6(unix.SYS_WAITID, idPID, uintptr(pid), uintptr(unsafe.Pointer(&info)), wExited|unix.WNOWAIT, 0, 0)
+		if errno != unix.EINTR {
+			if errno != 0 {
+				return errno
+			}
+			return nil
+		}
+	}
+}

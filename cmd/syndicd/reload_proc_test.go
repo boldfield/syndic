@@ -55,24 +55,26 @@ import (
 // The environment of a daemon process. It is the environment of the original
 // start, so every image of the process has it.
 const (
-	procDaemonEnv   = "SYNDICD_TEST_DAEMON"   // the test binary runs as the daemon or as its check
-	procDirEnv      = "SYNDICD_TEST_DIR"      // the record directory
-	procSocketEnv   = "SYNDICD_TEST_SOCKET"   // the control socket's path
-	procLockEnv     = "SYNDICD_TEST_LOCK"     // the lock file's path
-	procGateEnv     = "SYNDICD_TEST_GATE"     // the handoff waits for this file before closing the journal
-	procScenarioEnv = "SYNDICD_TEST_SCENARIO" // what the fake adapters do
-	procFailEnv     = "SYNDICD_TEST_FAIL"     // the step at which a start by a reload fails
-	procHoldEnv     = "SYNDICD_TEST_HOLD"     // an image started by a reload waits for this file before installing its handlers
-	procCheckEnv    = "SYNDICD_TEST_CHECK"    // how the check child behaves
-	procReplyEnv    = "SYNDICD_TEST_REPLY"    // "after_gone": a reload's reply is held until its client has gone
-	procBuildEnv    = "SYNDICD_TEST_BUILD"    // set by the stand-in for another valid build
-	procCommandEnv  = "SYNDICD_TEST_COMMAND"  // the command of the exec scenario
-	procContainEnv  = "SYNDICD_TEST_CONTAIN"  // "unverifiable": the first image cannot confirm containment
+	procDaemonEnv   = "SYNDICD_TEST_DAEMON"    // the test binary runs as the daemon or as its check
+	procDirEnv      = "SYNDICD_TEST_DIR"       // the record directory
+	procSocketEnv   = "SYNDICD_TEST_SOCKET"    // the control socket's path
+	procLockEnv     = "SYNDICD_TEST_LOCK"      // the lock file's path
+	procGateEnv     = "SYNDICD_TEST_GATE"      // the handoff waits for this file before closing the journal
+	procScenarioEnv = "SYNDICD_TEST_SCENARIO"  // what the fake adapters do
+	procFailEnv     = "SYNDICD_TEST_FAIL"      // the step at which a start by a reload fails
+	procFailGateEnv = "SYNDICD_TEST_FAIL_GATE" // the failing step waits for fail-gate, and the failed start for exit-gate
+	procHoldEnv     = "SYNDICD_TEST_HOLD"      // an image started by a reload waits for this file before installing its handlers
+	procCheckEnv    = "SYNDICD_TEST_CHECK"     // how the check child behaves
+	procReplyEnv    = "SYNDICD_TEST_REPLY"     // "after_gone": a reload's reply is held until its client has gone
+	procCommandEnv  = "SYNDICD_TEST_COMMAND"   // the command of the exec scenario
+	procContainEnv  = "SYNDICD_TEST_CONTAIN"   // "unverifiable": the first image cannot confirm containment
 )
 
 // The hidden first arguments of the test binary's other roles.
 const (
 	maskedExecArg = "-syndicd-test-masked-exec" // block signals, then become the daemon
+	ignoredArg    = "-syndicd-test-ignored"     // ignore SIGINT and SIGTERM, then become the daemon
+	sweepArg      = "-syndicd-test-sweep"       // replace the image, the system call stood in for, in a way of sweeping descriptors
 	recordArg     = "-syndicd-test-record"      // a command: record, then run what follows
 	mcpStubArg    = "-syndicd-test-mcp"         // a local MCP server
 	lingerArg     = "-syndicd-test-linger"      // a child that outlives the engine
@@ -160,7 +162,7 @@ func recordSelf(dir, role string) {
 	rec := procRecord{
 		Role:  role,
 		PID:   os.Getpid(),
-		Build: os.Getenv(procBuildEnv),
+		Build: version,
 		Args:  os.Args,
 		FDs:   inheritable(),
 	}
@@ -201,6 +203,10 @@ func testRole() (int, bool) {
 		switch os.Args[1] {
 		case maskedExecArg:
 			return maskedExec(os.Args[2:]), true
+		case ignoredArg:
+			return ignoredExec(os.Args[2:]), true
+		case sweepArg:
+			return sweepProcess(os.Args[2]), true
 		case recordArg:
 			return recordAndRun(os.Args[2:]), true
 		case mcpStubArg:
@@ -229,6 +235,17 @@ func maskedExec(args []string) int {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return 70
 	}
+	err := syscall.Exec(args[0], args, os.Environ())
+	_, _ = fmt.Fprintln(os.Stderr, err)
+	return 70
+}
+
+// ignoredExec ignores SIGINT and SIGTERM and replaces itself with args, so
+// the daemon starts with both ignored, as a process started in the
+// background by a shell is with SIGINT. An ignored disposition, unlike a
+// caught one, survives a replacement of the image.
+func ignoredExec(args []string) int {
+	signal.Ignore(syscall.SIGINT, syscall.SIGTERM)
 	err := syscall.Exec(args[0], args, os.Environ())
 	_, _ = fmt.Fprintln(os.Stderr, err)
 	return 70
@@ -394,6 +411,15 @@ func daemonProcess() int {
 			}
 			return adapters.adapter(p.ID), version, nil
 		}
+		failing := func(err error) func() error {
+			return func() error {
+				if os.Getenv(procFailGateEnv) != "" {
+					appendRecord(dir, procRecord{Role: "at-failure", PID: os.Getpid()})
+					waitFile(filepath.Join(dir, "fail-gate"))
+				}
+				return err
+			}
+		}
 		switch fail {
 		case "run_opened":
 			opened := o.OnRunOpened
@@ -404,9 +430,18 @@ func daemonProcess() int {
 				return errors.New("test: the start fails after run_opened")
 			}
 		case "load_holds":
-			o.FailLoadHolds = func() error { return errors.New("test: hold loading fails") }
+			o.FailLoadHolds = failing(errors.New("test: hold loading fails"))
 		case "recover_applies":
-			o.FailRecoverApplies = func() error { return errors.New("test: apply recovery fails") }
+			o.FailRecoverApplies = failing(errors.New("test: apply recovery fails"))
+		}
+	}
+	if fail != "" && os.Getenv(procFailGateEnv) != "" {
+		// Each hello the engine is asked for, and its answer, is recorded,
+		// and the failed start keeps its server until exit-gate exists.
+		serverEngineHook = func(e server.Engine) server.Engine { return helloRecorder{e, dir} }
+		startFailedHook = func() {
+			appendRecord(dir, procRecord{Role: "start-failed", PID: os.Getpid()})
+			waitFile(filepath.Join(dir, "exit-gate"))
 		}
 	}
 	if os.Getenv(procReplyEnv) == "after_gone" {
@@ -462,6 +497,21 @@ func confirmUnless(ctx context.Context, from string, confirm func(context.Contex
 	}
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+// helloRecorder records each hello the server asks the engine for, before
+// asking and with the answer's reload_id and state, as role hello-asked and
+// "hello <reload_id> <state>".
+type helloRecorder struct {
+	server.Engine
+	dir string
+}
+
+func (e helloRecorder) Hello() wire.HelloReply {
+	appendRecord(e.dir, procRecord{Role: "hello-asked", PID: os.Getpid()})
+	h := e.Engine.Hello()
+	appendRecord(e.dir, procRecord{Role: "hello-answered", PID: os.Getpid(), Args: []string{h.ReloadID, h.State}})
+	return h
 }
 
 // replyAfterGone holds an admitted reload's reply until its client has gone,
@@ -560,7 +610,8 @@ func (s scenario) adapter(participant string) transport.Adapter {
 	return a
 }
 
-// checkRecorder records each health check it is asked to send.
+// checkRecorder records each health check it is asked to send, and, as
+// health-check-ended with the error, each that ends unanswered.
 type checkRecorder struct {
 	*fake.Adapter
 	dir string
@@ -568,7 +619,11 @@ type checkRecorder struct {
 
 func (a checkRecorder) CheckModels(ctx context.Context) (transport.ModelsCheck, error) {
 	appendRecord(a.dir, procRecord{Role: "health-check", PID: os.Getpid()})
-	return a.Adapter.CheckModels(ctx)
+	res, err := a.Adapter.CheckModels(ctx)
+	if err != nil {
+		appendRecord(a.dir, procRecord{Role: "health-check-ended", PID: os.Getpid(), Args: []string{err.Error()}})
+	}
+	return res, err
 }
 
 // heldCancel records each cancellation it is asked for before holding it.
@@ -819,6 +874,12 @@ type procDaemon struct {
 	state  *os.ProcessState
 	stdout string
 	stderr string
+
+	// reap is held while the process is reaped, and while it or its group
+	// is signalled, so that only a process not yet reaped is signalled: its
+	// identifier, and its group's, cannot have been reused.
+	reap   sync.Mutex
+	reaped bool
 }
 
 // procOpts are the ways a test starts the daemon process.
@@ -826,6 +887,7 @@ type procOpts struct {
 	env    []string   // additions to the environment
 	files  []*os.File // descriptors 3 and up of the process
 	masked bool       // started with SIGUSR1 and SIGTERM blocked
+	ignore bool       // started with SIGINT and SIGTERM ignored
 	args   []string   // in place of the start's arguments
 }
 
@@ -856,6 +918,9 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 	if o.masked {
 		argv = append([]string{e.exe, maskedExecArg}, argv...)
 	}
+	if o.ignore {
+		argv = append([]string{e.exe, ignoredArg}, argv...)
+	}
 	p.cmd = exec.Command(argv[0], argv[1:]...)
 	p.cmd.Env = e.env(o.env...)
 	p.cmd.Stdout, p.cmd.Stderr = out, errf
@@ -867,19 +932,41 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 	_ = out.Close()
 	_ = errf.Close()
 	go func() {
+		// The exit is waited for without reaping, so the signals below
+		// cannot reach a process that took the identifier over.
+		_ = waitUnreaped(p.cmd.Process.Pid)
+		p.reap.Lock()
 		_ = p.cmd.Wait()
+		p.reaped = true
+		p.reap.Unlock()
 		p.state = p.cmd.ProcessState
 		close(p.exited)
 	}()
 	e.t.Cleanup(func() {
-		// The group this test started, and nothing else.
-		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+		// The group this test started, and nothing else: while its leader
+		// is not reaped.
+		_, _ = p.kill(syscall.SIGKILL, true)
 		select {
 		case <-p.exited:
 		case <-time.After(10 * time.Second):
 		}
 	})
 	return p
+}
+
+// kill sends sig to the process, or with group to its group, unless the
+// process has been reaped. It reports whether it was sent.
+func (p *procDaemon) kill(sig syscall.Signal, group bool) (bool, error) {
+	p.reap.Lock()
+	defer p.reap.Unlock()
+	if p.reaped {
+		return false, nil
+	}
+	pid := p.cmd.Process.Pid
+	if group {
+		pid = -pid
+	}
+	return true, syscall.Kill(pid, sig)
 }
 
 func (p *procDaemon) pid() int { return p.cmd.Process.Pid }
@@ -972,11 +1059,15 @@ func (p *procDaemon) exitCode() int {
 	return p.waitExit().ExitCode()
 }
 
-// signal sends sig to the daemon process.
+// signal sends sig to the daemon process, which must not have exited.
 func (p *procDaemon) signal(sig syscall.Signal) {
 	p.t.Helper()
-	if err := syscall.Kill(p.pid(), sig); err != nil {
+	sent, err := p.kill(sig, false)
+	if err != nil {
 		p.t.Fatal(err)
+	}
+	if !sent {
+		p.t.Fatalf("the daemon exited (%v) before %v: %s", p.state, sig, p.errors())
 	}
 }
 
@@ -1026,17 +1117,6 @@ func (p *procDaemon) mustReload(force bool) wire.ReloadAcceptedReply {
 		p.t.Fatalf("reload_accepted %+v", reply)
 	}
 	return reply
-}
-
-// waitNoEngine waits until no engine answers.
-func (p *procDaemon) waitNoEngine() {
-	p.t.Helper()
-	for deadline := time.Now().Add(procBudget); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if _, up := p.hello(); !up {
-			return
-		}
-	}
-	p.t.Fatal("an engine still answers")
 }
 
 // reloadIDOf is the reload_id member of an event body.

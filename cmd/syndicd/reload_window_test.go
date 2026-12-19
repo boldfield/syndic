@@ -48,9 +48,9 @@ func (e *procEnv) unreleasedHolds() int {
 }
 
 // journalCounts is what a start that fails, or a later start, must not add
-// to: the attempts sent and the turns ended.
+// to: the attempts sent, the turns ended and the effects dispatched.
 type journalCounts struct {
-	attempts, ended int
+	attempts, ended, dispatched int
 }
 
 func (e *procEnv) counts() journalCounts {
@@ -64,6 +64,8 @@ func (e *procEnv) counts() journalCounts {
 			if strings.Contains(string(ev.Data), `"incomplete"`) {
 				c.ended++
 			}
+		case wire.EventKindEffectDispatch:
+			c.dispatched++
 		}
 	}
 	return c
@@ -73,11 +75,78 @@ func (e *procEnv) counts() journalCounts {
 // forced reload's stop recorded holds for it; the old image is held at the
 // gate once its stop is complete.
 type failedStart struct {
-	e      *procEnv
-	p      *procDaemon
-	reply  wire.ReloadAcceptedReply
-	holds  int
-	counts journalCounts
+	e       *procEnv
+	p       *procDaemon
+	reply   wire.ReloadAcceptedReply
+	turn    string
+	effects []journal.Effect // as seeded
+	holds   int
+	counts  journalCounts
+}
+
+// seedEffects stages, on the turn, the effects of an apply that was cut
+// short: the first sent and done with its reply, the second dispatched with
+// no outcome, as a crash during its call leaves it, and the third pending.
+func (f *failedStart) seedEffects(t *testing.T) {
+	t.Helper()
+	in := make([]journal.EffectInput, 3)
+	for i := range in {
+		in[i] = journal.EffectInput{Server: "docs", ServerIdentity: "stub", Tool: "alpha", PinSHA256: strings.Repeat("ab", 32), Args: fmt.Appendf(nil, `{"q":%d}`, i)}
+	}
+	f.e.withStore(func(s *journal.Store) error {
+		return s.Tx(func(tx *journal.Tx) error {
+			set, err := tx.CreateEffectSet(f.turn, []byte("[]"), in)
+			if err != nil {
+				return err
+			}
+			if err := tx.DispatchEffect(set.Effects[0].ID); err != nil {
+				return err
+			}
+			if _, err := tx.RecordEffectOutcome(set.Effects[0].ID, journal.EffectDone, []byte("ok")); err != nil {
+				return err
+			}
+			return tx.DispatchEffect(set.Effects[1].ID)
+		})
+	})
+	f.effects = f.effectRows(t)
+}
+
+// effectRows reads the turn's effects.
+func (f *failedStart) effectRows(t *testing.T) []journal.Effect {
+	t.Helper()
+	var set journal.EffectSet
+	f.e.withStore(func(s *journal.Store) error {
+		return s.Tx(func(tx *journal.Tx) (err error) {
+			set, err = tx.EffectSet(f.turn)
+			return err
+		})
+	})
+	return set.Effects
+}
+
+// wantNoEffectRepeated asserts that the seeded effects were recovered as
+// recovery recovers them and nothing more: none was dispatched again, the
+// one done keeps its reply, the one cut short has its one outcome,
+// uncertain, and the pending one is still pending.
+func (f *failedStart) wantNoEffectRepeated(t *testing.T) {
+	t.Helper()
+	got := f.effectRows(t)
+	if len(got) != 3 {
+		t.Fatalf("%d effects, want 3", len(got))
+	}
+	if got[0].State != journal.EffectDone || got[0].ReplySHA256 != f.effects[0].ReplySHA256 ||
+		got[1].State != journal.EffectUncertain || got[2].State != journal.EffectPending {
+		t.Fatalf("effects %+v, seeded %+v", got, f.effects)
+	}
+	outcomes := 0
+	for _, ev := range f.e.events() {
+		if ev.Kind == wire.EventKindEffectOutcome && strings.Contains(string(ev.Data), got[1].ID) {
+			outcomes++
+		}
+	}
+	if outcomes != 1 {
+		t.Fatalf("%d outcomes of the effect cut short, want 1", outcomes)
+	}
 }
 
 // startFailing starts a daemon of roster with env, opens a turn whose author
@@ -92,12 +161,13 @@ func startFailing(t *testing.T, roster string, env ...string) *failedStart {
 	turn := submitSolo(t, c)
 	waitTurnState(t, c, turn, "author_dispatched")
 	_ = c.Close()
-	f := &failedStart{e: e, p: p, reply: p.mustReload(true)}
+	f := &failedStart{e: e, p: p, reply: p.mustReload(true), turn: turn}
 	p.waitRole("gated", 1)
+	f.seedEffects(t)
 	f.holds = e.unreleasedHolds()
 	f.counts = e.counts()
-	if f.holds == 0 || f.counts.ended != 1 {
-		t.Fatalf("the forced reload left %d holds and %d ended turns; want some holds and one", f.holds, f.counts.ended)
+	if f.holds == 0 || f.counts.ended != 1 || f.counts.dispatched != 2 {
+		t.Fatalf("the forced reload left %+v and %d holds; want some holds, one ended turn and the two seeded dispatches", f.counts, f.holds)
 	}
 	return f
 }
@@ -123,8 +193,9 @@ func (f *failedStart) wantFailed(t *testing.T, want string) {
 }
 
 // wantManualStart asserts that a manual start succeeds, with no effect
-// repeated and no hold lost: no attempt is sent again and no turn ended
-// again, and every hold the stop recorded is still held.
+// repeated and no hold lost: no attempt is sent again, no turn ended again
+// and no effect dispatched again, the seeded effects are as recovery leaves
+// them, and every hold the stop recorded is still held.
 func (f *failedStart) wantManualStart(t *testing.T) *procDaemon {
 	t.Helper()
 	manual := f.e.start(procOpts{})
@@ -138,6 +209,7 @@ func (f *failedStart) wantManualStart(t *testing.T) *procDaemon {
 	if got := f.e.unreleasedHolds(); got != f.holds {
 		t.Fatalf("%d holds after the manual start, %d at the stop: a hold was lost", got, f.holds)
 	}
+	f.wantNoEffectRepeated(t)
 	return manual
 }
 
@@ -235,7 +307,10 @@ func runIDOf(t *testing.T, ev []byte) string {
 // TestReloadStartFailingAfterEngineStartedNeverReportsStarted: a new start made to
 // fail in hold loading, and one made to fail in apply recovery, after
 // engine_started is journaled. A client polls hello throughout, and no hello
-// reports the reload's run started.
+// reports the reload's run started. The interleaving at the failure is held:
+// the start waits at the failing step, a hello is asked for there, and the
+// failed start keeps its server until that hello is answered, so the answer
+// given at the failure point is seen, and is not started.
 func TestReloadStartFailingAfterEngineStartedNeverReportsStarted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ step, reason string }{
@@ -245,17 +320,26 @@ func TestReloadStartFailingAfterEngineStartedNeverReportsStarted(t *testing.T) {
 		t.Run(tc.step, func(t *testing.T) {
 			t.Parallel()
 			e := newProcEnv(t, procRoster())
-			p := e.start(procOpts{env: []string{gateEnv(e), procFailEnv + "=" + tc.step}})
+			p := e.start(procOpts{env: []string{gateEnv(e), procFailEnv + "=" + tc.step, procFailGateEnv + "=1"}})
 			p.waitStarted()
 			reply := p.mustReload(false)
 			p.waitRole("gated", 1)
 
 			var seen sync.Map
 			var polls atomic.Int32
+			// The poller and the hello at the failure point end before the
+			// test's directories are removed, on failure too.
+			var clients sync.WaitGroup
 			stop := make(chan struct{})
-			done := make(chan struct{})
+			var stopOnce sync.Once
+			endPolling := func() {
+				stopOnce.Do(func() { close(stop) })
+				clients.Wait()
+			}
+			t.Cleanup(endPolling)
+			clients.Add(1)
 			go func() {
-				defer close(done)
+				defer clients.Done()
 				for {
 					select {
 					case <-stop:
@@ -270,9 +354,42 @@ func TestReloadStartFailingAfterEngineStartedNeverReportsStarted(t *testing.T) {
 				}
 			}()
 			e.touch("gate")
+
+			// The new start waits at its failing step, engine_started journaled.
+			p.waitRole("at-failure", 1)
+			journaled := false
+			for _, ev := range e.eventsOf(wire.EventKindEngineStarted) {
+				journaled = journaled || reloadIDOf(t, ev) == reply.ReloadID
+			}
+			if !journaled {
+				t.Fatal("engine_started of the failing start is not in the journal")
+			}
+			// A hello asked for at the failure point is answered once the
+			// step has failed, while the failed start still serves.
+			asked := len(e.recorded("hello-asked"))
+			at := make(chan wire.HelloReply, 1)
+			clients.Add(1)
+			go func() {
+				defer clients.Done()
+				h, _ := p.hello()
+				at <- h
+			}()
+			p.waitRole("hello-asked", asked+1)
+			e.touch("fail-gate")
+			p.waitRole("start-failed", 1)
+			var h wire.HelloReply
+			select {
+			case h = <-at:
+			case <-time.After(procBudget):
+				t.Fatal("the hello asked at the failure point was not answered")
+			}
+			if h.ReloadID != reply.ReloadID || h.State == "started" || h.State == "" {
+				t.Fatalf("hello at the failure point %+v: want the reload's run, not started", h)
+			}
+			e.touch("exit-gate")
+
 			code := p.exitCode()
-			close(stop)
-			<-done
+			endPolling()
 			if code == 0 {
 				t.Fatalf("exit 0 from a failed start: %s", p.errors())
 			}
@@ -282,14 +399,21 @@ func TestReloadStartFailingAfterEngineStartedNeverReportsStarted(t *testing.T) {
 			if _, bad := seen.Load(reply.ReloadID + "/started"); bad {
 				t.Fatal("hello reported the failed start started")
 			}
-			journaled := false
-			for _, ev := range e.eventsOf(wire.EventKindEngineStarted) {
-				journaled = journaled || reloadIDOf(t, ev) == reply.ReloadID
+			// Every answer the engine gave, delivered or not.
+			answered := 0
+			for _, r := range e.recorded("hello-answered") {
+				if r.Args[0] != reply.ReloadID {
+					continue
+				}
+				answered++
+				if r.Args[1] == "started" {
+					t.Fatalf("the failed start answered a hello %v", r.Args)
+				}
 			}
-			if !journaled {
-				t.Fatal("engine_started of the failed start is not in the journal")
+			if answered == 0 {
+				t.Fatal("the failed start answered no hello")
 			}
-			t.Logf("%d hellos answered during the failed start", polls.Load())
+			t.Logf("%d hellos answered to the poller, %d by the failed start", polls.Load(), answered)
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"runtime"
 	"strconv"
@@ -47,4 +48,16 @@ func blockSignals(sigs ...syscall.Signal) error {
 		set.Val[(int(s)-1)/64] |= 1 << ((uint(s) - 1) % 64)
 	}
 	return unix.PthreadSigmask(unix.SIG_BLOCK, &set, nil)
+}
+
+// waitUnreaped waits for the child pid to exit and leaves it to be reaped:
+// until it is, its process identifier, and so its group's, is not reused.
+func waitUnreaped(pid int) error {
+	for {
+		var info unix.Siginfo
+		err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
 }
