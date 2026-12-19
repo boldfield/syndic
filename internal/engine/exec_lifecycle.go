@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/boldfield/syndic/internal/journal"
@@ -185,7 +186,10 @@ func (e *Engine) recoverExecDirs(ctx context.Context) {
 	var seq sandbox.Sequence
 	var backend sandbox.Backend
 	if e.execState != nil {
-		seq, backend = e.execState.selfTest.Sequence, e.execState.backend
+		seq = e.execState.selfTest.Sequence
+		if !e.execState.none {
+			backend = e.execState.backend
+		}
 	}
 	for _, ent := range entries {
 		if !ent.IsDir() || !strings.HasPrefix(ent.Name(), execAreaPrefix) {
@@ -218,7 +222,7 @@ func (e *Engine) recoverExecDirs(ctx context.Context) {
 			continue
 		}
 		if started && !confirmed {
-			if cause, ok := e.establishNoContainment(ctx, backend, seq, callSpec(root)); !ok {
+			if cause, ok := e.establishNoContainment(ctx, e.recoveryBackend(tc.TurnID, backend), seq, callSpec(root)); !ok {
 				e.execGate.Close(fmt.Sprintf("call %s: containment of an earlier run not confirmed empty", callID))
 				if err := e.recordExecOutcome(callID, journal.ExecContainmentUnverified, cause); err != nil && !errors.Is(err, journal.ErrExecOutcomeRecorded) {
 					log.Printf("engine: call %s: containment outcome not journaled: %v", callID, err)
@@ -230,6 +234,32 @@ func (e *Engine) recoverExecDirs(ctx context.Context) {
 			log.Printf("engine: call %s: exec directory of an earlier run not removed: %v", callID, err)
 		}
 	}
+}
+
+// recoveryBackend is the backend that ran a call of turnID: the unconfined one
+// for a turn recorded "none", read from the turn's own record and not from the
+// conversation's present opt-out or the roster loaded now (v26 delta, section
+// 4). A turn whose state is "required" or unknown has the confined backend:
+// the run's when the run is confined, otherwise the one the options supply or
+// build, so that a roster loaded now with sandbox = "none" does not give a
+// turn recorded "required" the unconfined backend. When none can be had the
+// result is nil and the containment is not shown empty.
+func (e *Engine) recoveryBackend(turnID string, run sandbox.Backend) sandbox.Backend {
+	row, err := e.store.GetTurn(turnID)
+	if err == nil && row != nil && SandboxStateOfTurn(e.store, row) == journal.TurnSandboxNone {
+		return e.unconfinedBackend()
+	}
+	switch {
+	case run != nil:
+		return run
+	case e.exec.Backend != nil:
+		return e.exec.Backend
+	case e.exec.NewBackend != nil:
+		if b := e.exec.NewBackend(context.Background(), e.exec.Supervisor, sandbox.SystemLocations{Devices: slices.Clone(sandbox.DeviceNodes)}); b != nil {
+			return b
+		}
+	}
+	return nil
 }
 
 // establishNoContainment terminates whatever remains of an earlier run's

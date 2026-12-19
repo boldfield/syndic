@@ -211,9 +211,15 @@ func (e *Engine) runBash(fs *workspace.Confined, t *openTurn, caller, attemptID 
 	if reason == "" && !e.execGranted(t, caller, fs) {
 		reason = "not_granted:" + caller
 	}
-	st := e.execState
+	st := e.turnExec(t)
 	submitTime := t.submitTime
 	allow := e.roster.EffectiveNetworkAllow(t.eff.Preset)
+	if st.none {
+		// A turn recorded none has the network without restriction: the list
+		// is not applied, whatever the roster's or the preset's (v26 delta,
+		// section 5).
+		allow = nil
+	}
 	e.mu.Unlock()
 	if reason != "" {
 		return e.journalToolError(call.ID, lim, execErrNotOffered, "bash is not available: %s", reason)
