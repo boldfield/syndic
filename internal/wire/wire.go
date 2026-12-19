@@ -670,6 +670,13 @@ type SubmitReply struct {
 	// State is "selecting" in the reply to a selected submit, whose turn has
 	// no preset and no estimate yet (v11 delta, section 4); empty otherwise.
 	State string `json:"-"`
+	// Sandbox is "none" when the turn is recorded with the sandbox state
+	// none; absent for required and for a turn recorded before the state
+	// existed (v26 delta, section 4, "In the replies").
+	Sandbox string `json:"sandbox,omitempty"`
+	// OptOutNotApplied is true when the turn was admitted with a stored
+	// opt-out the roster did not permit.
+	OptOutNotApplied bool `json:"opt_out_not_applied,omitempty"`
 }
 
 // StateSelecting is the state of a turn created by a selected submit, until
@@ -677,16 +684,19 @@ type SubmitReply struct {
 const StateSelecting = "selecting"
 
 // MarshalJSON encodes the reply to a selected submit as turn_id, state,
-// conversation_id and context_hash and nothing else; any other reply encodes
+// conversation_id and context_hash, and the two sandbox members when they
+// apply, and nothing else; any other reply encodes
 // as it always has.
 func (r SubmitReply) MarshalJSON() ([]byte, error) {
 	if r.State == StateSelecting {
 		return json.Marshal(struct {
-			TurnID         string `json:"turn_id"`
-			State          string `json:"state"`
-			ConversationID string `json:"conversation_id"`
-			ContextHash    string `json:"context_hash"`
-		}{r.TurnID, r.State, r.ConversationID, r.ContextHash})
+			TurnID           string `json:"turn_id"`
+			State            string `json:"state"`
+			ConversationID   string `json:"conversation_id"`
+			ContextHash      string `json:"context_hash"`
+			Sandbox          string `json:"sandbox,omitempty"`
+			OptOutNotApplied bool   `json:"opt_out_not_applied,omitempty"`
+		}{r.TurnID, r.State, r.ConversationID, r.ContextHash, r.Sandbox, r.OptOutNotApplied})
 	}
 	type plain SubmitReply
 	return json.Marshal(plain(r))
