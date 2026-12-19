@@ -42,10 +42,11 @@ func blockSignals(sigs ...syscall.Signal) error {
 	return nil
 }
 
-// signalOwnThread sends sig to the process, whose first thread the caller
-// is: the kernel gives a signal sent to a process to the first thread that
-// may take it, so the runtime's handler has run on this thread before the
-// call returns.
+// signalOwnThread sends sig to the process. The kernel gives a signal sent
+// to a process to its first thread when that thread may take it, so the
+// caller must be the first thread (the main goroutine, which init locks to
+// it; a test's own goroutine is not on it): then the runtime's handler has
+// run on this thread before the call returns.
 func signalOwnThread(sig syscall.Signal) error {
 	return unix.Kill(unix.Getpid(), sig)
 }

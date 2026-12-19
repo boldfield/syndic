@@ -238,28 +238,69 @@ func TestReloadReplaceImageHandsTheLockOn(t *testing.T) {
 	}
 }
 
-// TestReloadLastLookSeesASignalCaughtOnItsOwnThread: a stop signal the
-// runtime's handler has caught on the very thread that takes the last look,
-// which has not yielded since, is seen by the look. The signal is sent to
-// the thread itself with one processor, so that nothing else has run between
-// the handler and the look.
-func TestReloadLastLookSeesASignalCaughtOnItsOwnThread(t *testing.T) {
+// lastLookResult is what lastLookProcess saw: the stop signals the last
+// look found after SIGINT, then SIGTERM, was caught on its thread, and after
+// none was sent.
+type lastLookResult struct {
+	Interrupt int    `json:"interrupt"`
+	Terminate int    `json:"terminate"`
+	None      int    `json:"none"`
+	Err       string `json:"err,omitempty"`
+}
+
+// lastLookProcess is the test binary run to take the last look where the
+// daemon takes it: on the main goroutine, which init locked to the process's
+// first thread. Each stop signal is sent to that thread by itself, with one
+// processor, so the runtime's handler has caught it on the very thread that
+// looks, and nothing else has run between the handler and the look. It
+// prints a lastLookResult.
+func lastLookProcess() int {
+	runtime.GOMAXPROCS(1)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signals)
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
-		if err := signalOwnThread(sig); err != nil {
-			t.Fatal(err)
+	var res lastLookResult
+	for _, c := range []struct {
+		sig syscall.Signal
+		n   *int
+	}{{syscall.SIGINT, &res.Interrupt}, {syscall.SIGTERM, &res.Terminate}} {
+		if err := signalOwnThread(c.sig); err != nil {
+			res.Err = fmt.Sprintf("%v: %v", c.sig, err)
+			break
 		}
-		if n := lastLook(signals); n != 1 {
-			t.Fatalf("%v: the last look found %d stop signals, want 1", sig, n)
-		}
+		*c.n = lastLook(signals)
 	}
-	if n := lastLook(signals); n != 0 {
-		t.Fatalf("the last look found %d stop signals with none sent", n)
+	res.None = lastLook(signals)
+	b, _ := json.Marshal(res)
+	_, _ = os.Stdout.Write(b)
+	return 0
+}
+
+// TestReloadLastLookSeesASignalCaughtOnItsOwnThread: a stop signal the
+// runtime's handler has caught on the very thread that takes the last look,
+// which has not yielded since, is seen by the look. The look is taken in a
+// process of its own, on its first thread (lastLookProcess): on macOS a
+// signal sent to the process is given to that thread, which a test's own
+// goroutine does not run on.
+func TestReloadLastLookSeesASignalCaughtOnItsOwnThread(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := runBounded(self, []string{lastLookArg}, os.Environ())
+	var res lastLookResult
+	if code != 0 || json.Unmarshal([]byte(out), &res) != nil {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if res.Err != "" {
+		t.Fatalf("signalling the looking thread: %s", res.Err)
+	}
+	if res.Interrupt != 1 || res.Terminate != 1 {
+		t.Fatalf("the last look found %d stop signals after SIGINT and %d after SIGTERM, want 1 and 1", res.Interrupt, res.Terminate)
+	}
+	if res.None != 0 {
+		t.Fatalf("the last look found %d stop signals with none sent", res.None)
 	}
 }
 

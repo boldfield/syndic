@@ -78,6 +78,7 @@ const (
 	maskedExecArg = "-syndicd-test-masked-exec" // block signals, then become the daemon
 	ignoredArg    = "-syndicd-test-ignored"     // ignore SIGINT and SIGTERM, then become the daemon
 	sweepArg      = "-syndicd-test-sweep"       // replace the image, the system call stood in for, in a way of sweeping descriptors
+	lastLookArg   = "-syndicd-test-last-look"   // take the last look for a stop signal on the first thread, after catching one there
 	recordArg     = "-syndicd-test-record"      // a command: record, then run what follows
 	mcpStubArg    = "-syndicd-test-mcp"         // a local MCP server
 	lingerArg     = "-syndicd-test-linger"      // a child that outlives the engine
@@ -210,6 +211,8 @@ func testRole() (int, bool) {
 			return ignoredExec(os.Args[2:]), true
 		case sweepArg:
 			return sweepProcess(os.Args[2]), true
+		case lastLookArg:
+			return lastLookProcess(), true
 		case recordArg:
 			return recordAndRun(os.Args[2:]), true
 		case mcpStubArg:
