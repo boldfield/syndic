@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/boldfield/syndic/internal/config"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/manifest"
 	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/transport"
@@ -104,6 +105,41 @@ type execState struct {
 type execTurn struct {
 	done   chan struct{}
 	reason string // set before done is closed; empty when it passed
+}
+
+// turnUnconfined reports whether t's commands run unconfined: the roster's
+// sandbox is "none", or t was recorded "none" at its submit (v26 delta,
+// section 4). A nil t has the run's own setting. Nothing here reads the
+// conversation's opt-out or the present roster.
+func (e *Engine) turnUnconfined(t *openTurn) bool {
+	if e.execState == nil {
+		return false
+	}
+	return e.execState.none || (t != nil && t.sandboxState == journal.TurnSandboxNone)
+}
+
+// turnExec is the execState t's commands run under: the run's own, or for a
+// turn recorded "none" under a roster whose sandbox is "required" a copy that
+// has the unconfined backend and no reason from the sandbox (v26 delta,
+// section 5): nothing of a self-test or of a missing or unsupported backend
+// withholds exec from it, only the absence of a shell and of any grant do.
+func (e *Engine) turnExec(t *openTurn) *execState {
+	st := e.execState
+	if st == nil || st.none || !e.turnUnconfined(t) {
+		return st
+	}
+	u := *st
+	u.none = true
+	u.backend = e.unconfinedBackend()
+	switch {
+	case st.off == execOffNotConfigured:
+		u.off = st.off
+	case st.shell == "":
+		u.off = execOffNoShell
+	default:
+		u.off = ""
+	}
+	return &u
 }
 
 // ExecGate returns the run's one execution gate, to be passed to whatever
@@ -286,14 +322,19 @@ func (e *Engine) ConversationOptOutNotice() string {
 }
 
 // execRunOff is the run-wide reason exec is unoffered. e.mu is held.
-func (e *Engine) execRunOff() string {
+func (e *Engine) execRunOff() string { return e.execRunOffFor(nil) }
+
+// execRunOffFor is the reason exec is unoffered to turn t: the gate's, then
+// the one the turn's own state has (turnExec); a nil t is the run's. e.mu is
+// held.
+func (e *Engine) execRunOffFor(t *openTurn) string {
 	if reason, closed := e.execGate.Closed(); closed {
 		return execOffGateClosed + ":" + reason
 	}
 	if e.execState == nil {
 		return execOffNotConfigured
 	}
-	return e.execState.off
+	return e.turnExec(t).off
 }
 
 // ExecOffered reports why exec is not offered to caller in the open turn, or
@@ -314,7 +355,7 @@ func (e *Engine) ExecOffered(turnID, caller string) string {
 // it is: the run's reason, then the caller's tool_calls, then its referee, then
 // the turn's self-test. e.mu is held.
 func (e *Engine) execOffReason(t *openTurn, caller string) string {
-	if r := e.execRunOff(); r != "" {
+	if r := e.execRunOffFor(t); r != "" {
 		return r
 	}
 	if e.built.Participants[caller].ToolCalls != transport.TriYes {
@@ -349,11 +390,11 @@ func (e *Engine) ExecBeforeCommand(ctx context.Context, turnID string) string {
 		e.mu.Unlock()
 		return "turn_not_open"
 	}
-	if r := e.execRunOff(); r != "" {
+	if r := e.execRunOffFor(t); r != "" {
 		e.mu.Unlock()
 		return r
 	}
-	st := e.execState
+	st := e.turnExec(t)
 	run := t.execTurn == nil && !st.none
 	if t.execTurn == nil {
 		t.execTurn = &execTurn{done: make(chan struct{})}

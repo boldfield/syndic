@@ -805,7 +805,7 @@ func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemp
 	if caller == t.author && hasEffectTool {
 		effects[tools.NameUnstageEffect] = e.mcpUnstageEffect(t, attemptID, hook)
 	}
-	if fs != nil && e.execState != nil && e.execState.off == "" {
+	if fs != nil && e.execState != nil && e.turnExec(t).off == "" {
 		effects[tools.NameBash] = e.bashEffect(fs, t, caller, attemptID, hook)
 	}
 	effects[tools.NameWebFetch] = e.webFetchEffect(t, caller, attemptID, hook)
