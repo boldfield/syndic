@@ -23,9 +23,12 @@ type RunConfig struct {
 	Launcher *Launcher
 	// Backend, Sequence and Gate are the run's sandbox backend, termination
 	// sequence and execution gate.
-	Backend  sandbox.Backend
-	Sequence sandbox.Sequence
-	Gate     *sandbox.Gate
+	Backend sandbox.Backend
+	// Unconfined starts the instances of a turn recorded "none" in a run
+	// whose Backend is confined; nil when the run is unconfined throughout.
+	Unconfined sandbox.Backend
+	Sequence   sandbox.Sequence
+	Gate       *sandbox.Gate
 	// Journal records the instances.
 	Journal *journal.Store
 	// StderrLimit is mcp.max_stderr_bytes; zero takes the design's value.
@@ -54,6 +57,7 @@ type RunConfig struct {
 func NewConfig(c RunConfig) Config {
 	return Config{
 		Backend:     c.Backend,
+		Unconfined:  c.Unconfined,
 		Sequence:    c.Sequence,
 		Gate:        c.Gate,
 		Journal:     c.Journal,
@@ -65,12 +69,35 @@ func NewConfig(c RunConfig) Config {
 	}
 }
 
+// backendNone reports whether every instance of the run is unconfined: the
+// roster's sandbox is "none".
+func (l *Lister) backendNone() bool {
+	return l.run.Backend != nil && l.run.Backend.Name() == sandbox.NoneName
+}
+
+// UnconfinedFor reports whether an instance of the server cfg runs
+// unconfined: every one does under sandbox = "none"; under "required" a turn
+// instance and the turn's listing instance do when the turn is recorded
+// "none", and the run instance never does, whatever the turn (v26 delta,
+// section 6, "Which process serves").
+func (l *Lister) UnconfinedFor(cfg config.MCPServer, turnNone bool) bool {
+	return l.backendNone() || turnNone && cfg.Instance != config.MCPInstanceRun
+}
+
 // PolicyHash is the hash of the sandbox policy the local server cfg runs
-// under (v9 delta, section 6, "Policy"), as its identity binds it. It names
-// the per-instance directories by role, so it is the same for every instance
-// of the server. Under the unsandboxed backend every instance is unconfined and
-// the hash is that of the unconfined document (v26 delta, section 6).
+// under (v9 delta, section 6, "Policy"), as its identity binds it, for a
+// turn that is not recorded "none". See PolicyHashFor.
 func (l *Lister) PolicyHash(cfg config.MCPServer) (string, error) {
+	return l.PolicyHashFor(cfg, false)
+}
+
+// PolicyHashFor is the hash of the policy the process that serves a turn
+// runs under: the confined document's, or the unconfined one's for an
+// unconfined instance (UnconfinedFor). It names the per-instance directories
+// by role, so it is the same for every instance of the server in one state.
+// turnNone is whether the turn is recorded "none"; a listing that belongs to
+// no turn passes false.
+func (l *Lister) PolicyHashFor(cfg config.MCPServer, turnNone bool) (string, error) {
 	var ws string
 	if cfg.Workspace == config.MCPWorkspaceScratch {
 		ws = "workspace"
@@ -79,11 +106,10 @@ func (l *Lister) PolicyHash(cfg config.MCPServer) (string, error) {
 	for n := range cfg.Env {
 		names = append(names, n)
 	}
-	confined := l.run.Backend == nil || l.run.Backend.Name() != sandbox.NoneName
 	_, hash, err := sandbox.ServerPolicyDocument(sandbox.ServerConfig{
 		System: l.run.Launcher.System, StateDir: "state", TempDir: "tmp", WorkspaceDir: ws,
 		NetworkAllow: cfg.NetworkAllow, EnvNames: names,
-	}, confined)
+	}, !l.UnconfinedFor(cfg, turnNone))
 	return hash, err
 }
 
@@ -100,12 +126,27 @@ func NewLister(c RunConfig) *Lister {
 	return &Lister{run: c, instances: New(NewConfig(c)), dirs: &mcp.StateDirs{Root: c.StateRoot}}
 }
 
-// Off returns why local servers are not offered for the run, or empty.
+// Off returns why local servers are not offered for the run, or empty. It
+// is the reason of confined instances: a failed self-test, an unsupported
+// backend or none. OffFor is what a server is offered by.
 func (l *Lister) Off() string {
 	if l.run.Off == nil {
 		return ""
 	}
 	return l.run.Off()
+}
+
+// OffFor returns why the server cfg is not offered to a turn recorded
+// "none" (turnNone) or not, or empty (v26 delta, section 6, "After a failed
+// self-test"). What fails is the confinement, so an unconfined instance is
+// not held back by it: a turn recorded "none" is offered a server whose
+// instance is "turn", and is not offered one whose instance is "run", whose
+// one process is confined.
+func (l *Lister) OffFor(cfg config.MCPServer, turnNone bool) string {
+	if l.UnconfinedFor(cfg, turnNone) {
+		return ""
+	}
+	return l.Off()
 }
 
 // Instances is the lister's instances, for the owner that ends the run.
@@ -118,13 +159,19 @@ func (l *Lister) Instances() *mcp.Instances { return l.instances }
 // gate is closed, that fails to start or does not answer in time is not
 // offered, and the error says why.
 func (l *Lister) List(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
+	return l.ListFor(ctx, name, cfg, opts, false)
+}
+
+// ListFor is List for a turn: turnNone says the turn is recorded "none", so
+// the listing instance of a server whose instance is "turn" runs unconfined
+// (v26 delta, section 6). The listing instance of a server whose instance is
+// "run" is confined under the roster's sandbox whatever the turn.
+func (l *Lister) ListFor(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, turnNone bool) (client.Listed, error) {
 	if cfg.Transport != "stdio" {
 		return client.Listed{}, fmt.Errorf("mcp: server %q is not a local server", name)
 	}
-	if l.run.Off != nil {
-		if reason := l.run.Off(); reason != "" {
-			return client.Listed{}, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, name, reason)
-		}
+	if reason := l.OffFor(cfg, turnNone); reason != "" {
+		return client.Listed{}, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, name, reason)
 	}
 	if l.run.Gate != nil {
 		if err := l.run.Gate.Enter(); err != nil {
@@ -146,7 +193,7 @@ func (l *Lister) List(ctx context.Context, name string, cfg config.MCPServer, op
 	}
 	req := mcp.InstanceRequest{InstanceRecord: state.For(mcp.InstanceRecord{
 		Server: name, Kind: mcp.ListingInstance, Owner: "listing", TempDir: filepath.Clean(tmp),
-	})}
+	}), Unconfined: !l.backendNone() && l.UnconfinedFor(cfg, turnNone)}
 	got, err := mcp.Offer(ctx, l.instances, req, timeout, func(ctx context.Context, inst *mcp.Instance) (client.Listed, error) {
 		s := &wire.Stream{Messages: wire.NewLineReader(inst.Stdout(), wire.DefaultLimits())}
 		return client.ListStdio(ctx, cfg.Protocol, inst.Stdin(), s, opts)

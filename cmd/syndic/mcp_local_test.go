@@ -193,3 +193,30 @@ func TestMCPDispatchesToInspectAndPin(t *testing.T) {
 		t.Errorf("no verb: code = %d", code)
 	}
 }
+
+// CS-11 deliverable 6: `syndic mcp inspect` and `pin` belong to no turn and
+// list under the roster's sandbox. Under "required" the listing instance
+// starts confined even when an unconfined backend is available, for a server
+// whose instance is "turn" and for one whose instance is "run".
+func TestInspectAndPinListUnderTheRostersSandbox(t *testing.T) {
+	for _, instance := range []string{config.MCPInstanceTurn, config.MCPInstanceRun} {
+		t.Run(instance, func(t *testing.T) {
+			srv := mcptest.New(mcptest.Config{Revisions: []string{mcptest.Legacy}, Tools: []json.RawMessage{mcptest.NewTool("search", "find")}})
+			tg, b := localTarget(t, srv)
+			tg.srv.Instance = instance
+			tg.roster.MCP.Servers["stub"] = tg.srv
+			unconf := &bridgeBackend{Fake: sandbox.NewFakeUnconfined(sandbox.FakeScript{Runtime: time.Hour}), srv: srv, t: t}
+			inner := adjustListing
+			adjustListing = func(o *local.RunOptions) {
+				inner(o)
+				o.Unconfined = unconf
+			}
+			if _, err := listServer(context.Background(), tg); err != nil {
+				t.Fatal(err)
+			}
+			if starts := sandbox.StartsConfined(b.Fake, unconf.Fake); len(starts) != 1 || !starts[0].Confined {
+				t.Fatalf("starts = %+v, want one confined", starts)
+			}
+		})
+	}
+}

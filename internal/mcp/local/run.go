@@ -160,6 +160,17 @@ func NewRun(ctx context.Context, o RunOptions) (*Lister, error) {
 			backend = b
 		}
 	}
+	// The backend of an unconfined instance in a run that is confined: a
+	// turn recorded "none" runs its turn instances there (v26 delta,
+	// section 6). Under sandbox = "none" every instance is unconfined and
+	// the run's backend is that one.
+	var unconfined sandbox.Backend
+	if !none {
+		unconfined = o.Unconfined
+		if unconfined == nil {
+			unconfined = sandbox.NewNone(o.Supervisor)
+		}
+	}
 	seq := sandbox.Sequence{
 		KillGrace:       time.Duration(ex.KillGraceS) * time.Second,
 		CleanupDeadline: time.Duration(ex.CleanupDeadlineS) * time.Second,
@@ -239,6 +250,7 @@ func NewRun(ctx context.Context, o RunOptions) (*Lister, error) {
 	return NewLister(RunConfig{
 		Launcher:     launcher,
 		Backend:      backend,
+		Unconfined:   unconfined,
 		Sequence:     seq,
 		Gate:         o.Gate,
 		Journal:      o.Journal,

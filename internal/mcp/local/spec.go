@@ -90,7 +90,9 @@ func (l *Launcher) Launch(req mcp.InstanceRequest) (Launch, error) {
 	}
 	var out Launch
 	var proxyURL string
-	if len(cfg.NetworkAllow) > 0 {
+	// An unconfined instance has no network list applied: no listener and no
+	// credential are made for it (v26 delta, section 6).
+	if len(cfg.NetworkAllow) > 0 && !req.Unconfined {
 		if l.Proxy == nil {
 			return Launch{}, fmt.Errorf("mcp: server %q: network_allow needs an instance proxy and there is none", req.Server)
 		}

@@ -60,6 +60,24 @@ type MCPListed struct {
 	Identity string
 }
 
+type mcpListTurnNoneKey struct{}
+
+// WithMCPListTurnNone returns ctx marked as the listing of a turn recorded
+// "none" (v26 delta, section 4): a List that starts a local instance for it
+// starts the turn's listing instance of a server whose instance is "turn"
+// unconfined, and gives the identity of that process. A listing whose ctx is
+// not marked belongs to no such turn.
+func WithMCPListTurnNone(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mcpListTurnNoneKey{}, true)
+}
+
+// MCPListTurnNone reports whether ctx is the listing of a turn recorded
+// "none".
+func MCPListTurnNone(ctx context.Context) bool {
+	v, _ := ctx.Value(mcpListTurnNoneKey{}).(bool)
+	return v
+}
+
 // MCPOptions is the engine's seam to MCP servers. The daemon injects the
 // listing for the transports it has; the zero value leaves every server
 // unoffered, and the participants reply says so.
@@ -230,7 +248,7 @@ type mcpListResult struct {
 
 // listMCPServers lists each server, in name order, bounded by the server's
 // timeout. It holds no lock.
-func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, servers []string) map[string]mcpListResult {
+func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, servers []string, turnNone bool) map[string]mcpListResult {
 	out := make(map[string]mcpListResult, len(servers))
 	for _, name := range servers {
 		cfg := roster.MCP.Servers[name]
@@ -247,6 +265,9 @@ func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, serv
 			timeout = time.Duration(*cfg.TimeoutS) * time.Second
 		}
 		lctx, cancel := context.WithTimeout(ctx, timeout)
+		if turnNone {
+			lctx = WithMCPListTurnNone(lctx)
+		}
 		listed, err := e.mcp.List(lctx, name, cfg, mcpListOptions(roster))
 		cancel()
 		if err == nil && listed.Listing == nil {
@@ -289,7 +310,7 @@ func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rost
 	if e.mcp.Prepare != nil {
 		e.mcp.Prepare(ctx, roster)
 	}
-	results := e.listMCPServers(ctx, roster, servers)
+	results := e.listMCPServers(ctx, roster, servers, false)
 	rec := &manifest.MCP{PinFileSHA256: hash, Servers: map[string]manifest.MCPServer{}}
 	listings := make(map[string]mcpServerListing, len(servers))
 	for _, name := range servers {
@@ -663,7 +684,7 @@ func (e *Engine) prepareMCPTurn(t *openTurn) {
 		return
 	}
 	ctx, cancel := e.mcpContext()
-	results := e.listMCPServers(ctx, roster, servers)
+	results := e.listMCPServers(ctx, roster, servers, t.sandboxState == journal.TurnSandboxNone)
 	cancel()
 	var all []config.MCPToolRef
 	for _, id := range mcpParticipants(t.eff.Preset) {

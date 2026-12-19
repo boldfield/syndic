@@ -69,6 +69,17 @@ type CallRequest struct {
 	// Workspace builds the workspace copy of a server with
 	// workspace = "scratch".
 	Workspace *mcp.WorkspaceSource
+	// TurnNone is set when the turn is recorded "none" (v26 delta, section
+	// 4): its turn instances run unconfined and no server self-test is run
+	// for it. It does not change the run instance, which is confined or not
+	// by the roster, and the apply instance is not given it here.
+	TurnNone bool
+}
+
+// unconfinedTurn is whether the request is for a turn recorded "none" and not
+// for an apply, whose instance is not given the turn's state here.
+func (r CallRequest) unconfinedTurn() bool {
+	return r.TurnNone && r.Participant != applyParticipant && !strings.HasPrefix(r.Owner, applyOwnerPrefix)
 }
 
 // RunOwner is the owner of the instance every participant shares.
@@ -150,7 +161,7 @@ func (c *Caller) admit(ctx context.Context, req CallRequest) (*slot, *live, func
 	if req.Config.Transport != config.MCPTransportStdio {
 		return nil, nil, nil, fmt.Errorf("mcp: server %q is not a local server", req.Server)
 	}
-	if reason := c.lister.Off(); reason != "" {
+	if reason := c.lister.OffFor(req.Config, req.unconfinedTurn()); reason != "" {
 		return nil, nil, nil, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason)
 	}
 	s, err := c.slot(req)
@@ -367,6 +378,12 @@ func (c *Caller) turnSelfTest(ctx context.Context, req CallRequest) string {
 	if req.Participant == applyParticipant || strings.HasPrefix(req.Owner, applyOwnerPrefix) {
 		return ""
 	}
+	if req.unconfinedTurn() {
+		// A turn recorded "none" runs no server self-test (v26 delta,
+		// section 6): its turn instances are unconfined, and the run
+		// instance is confined by the one of engine start.
+		return ""
+	}
 	return c.selfTest(ctx, req.TurnID)
 }
 
@@ -478,7 +495,8 @@ func (c *Caller) start(ctx context.Context, req CallRequest) (*live, error) {
 		}
 		rec.WorkspaceDir = l.wsDir
 	}
-	inst, err := c.lister.instances.Open(ctx, mcp.InstanceRequest{InstanceRecord: state.For(rec)})
+	unconfined := kind == mcp.TurnInstance && !c.lister.backendNone() && req.unconfinedTurn()
+	inst, err := c.lister.instances.Open(ctx, mcp.InstanceRequest{InstanceRecord: state.For(rec), Unconfined: unconfined})
 	if err != nil {
 		if errors.Is(err, mcp.ErrContainmentUnverified) {
 			// What may still run keeps its directories until it is confirmed

@@ -114,6 +114,10 @@ type MCPCallRequest struct {
 	// the read-only copy of the workspace the instance is given and reports
 	// the caller's present overlay.
 	Workspace *mcp.WorkspaceSource
+	// TurnNone is set when the turn is recorded "none" (v26 delta, section
+	// 4): the local instance that serves the call is unconfined when the
+	// server's instance is "turn". A call at apply does not set it.
+	TurnNone bool
 }
 
 // mcpSessionOwner is the owner of the session or instance a call by caller in
@@ -339,6 +343,7 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 			TurnID: t.id, Participant: caller,
 			Owner:         mcpSessionOwner(cfg, t.id, caller),
 			WorkspaceRoot: t.workspace,
+			TurnNone:      t.sandboxState == journal.TurnSandboxNone,
 		}
 		if cfg.Transport == config.MCPTransportStdio && cfg.Workspace == config.MCPWorkspaceScratch {
 			req.Workspace = e.mcpWorkspaceSource(fs, t, caller, attemptID)

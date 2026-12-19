@@ -615,3 +615,124 @@ func TestLocalServerIdentityByRosterSandbox(t *testing.T) {
 		t.Errorf("identity none=%s required=%s want none=%s", noneID, reqID, wantNone)
 	}
 }
+
+// localSeam is the engine's MCP seam over a local server on fakes: a
+// confined backend and an unconfined one that record each start.
+func localSeam(t *testing.T, instance string, startPasses bool) (engine.MCPOptions, *sandbox.Fake, *sandbox.Fake, config.MCPServer) {
+	t.Helper()
+	srv := mcptest.New(mcptest.Config{
+		Revisions: []string{mcptest.Current},
+		Tools:     []json.RawMessage{mcptest.NewTool("alpha", "searches")},
+		Calls:     map[string][]mcptest.Reply{"alpha": {mcptest.TextResult("1"), mcptest.TextResult("2"), mcptest.TextResult("3"), mcptest.TextResult("4")}},
+	})
+	selfTest := passingSelfTest
+	if !startPasses {
+		selfTest = func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+			return sandbox.SelfTestResult{Checks: []sandbox.CheckResult{{Check: sandbox.CheckReadState, Ran: true, Detail: "failed"}}}
+		}
+	}
+	deps, _, roster := localDepsFor(t, srv, sandbox.Required(false), selfTest)
+	hold := sandbox.FakeScript{Runtime: time.Hour}
+	b := &bridgeBackend{Fake: sandbox.NewFake(sandbox.Required(false), hold, hold, hold, hold, hold), srv: srv, t: t}
+	deps.Exec.Backend = b
+	unconf := &bridgeBackend{Fake: sandbox.NewFakeUnconfined(hold, hold, hold, hold, hold), srv: srv, t: t}
+	deps.Exec.Unconfined = unconf
+	deps.TurnSelfTest = passingSelfTest
+	cfg := config.MCPServer{Transport: "stdio", Command: "srv", Instance: instance}
+	roster.MCP.Servers["l"] = cfg
+	roster.Tools = &config.ToolsConfig{Exec: &config.ExecConfig{Sandbox: config.ExecSandboxRequired}}
+	opts := newMCPOptions(noSecrets{}, nil, deps)
+	t.Cleanup(func() { opts.Stop(context.Background()) })
+	opts.Prepare(t.Context(), roster)
+	return opts, b.Fake, unconf.Fake, cfg
+}
+
+// CS-11 lines 18 and 19 through the daemon's seam: the listing of a turn
+// recorded none runs unconfined and gives the unconfined identity for an
+// instance = "turn" server, the one identity of the sandboxed turn
+// otherwise; the call it makes is served by an unconfined instance.
+func TestSeamTurnNoneListingAndCallRunUnconfined(t *testing.T) {
+	opts, conf, unconf, cfg := localSeam(t, config.MCPInstanceTurn, true)
+	list := func(none bool) engine.MCPListed {
+		t.Helper()
+		ctx := t.Context()
+		if none {
+			ctx = engine.WithMCPListTurnNone(ctx)
+		}
+		got, err := opts.List(ctx, "l", cfg, mcp.ListOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	sandboxed1, sandboxed2, none1, none2 := list(false), list(false), list(true), list(true)
+	if sandboxed1.Identity == "" || sandboxed1.Identity != sandboxed2.Identity || none1.Identity != none2.Identity || none1.Identity == sandboxed1.Identity {
+		t.Fatalf("identities: sandboxed %q %q, none %q %q", sandboxed1.Identity, sandboxed2.Identity, none1.Identity, none2.Identity)
+	}
+	if len(conf.Starts()) != 2 || len(unconf.Starts()) != 2 {
+		t.Fatalf("listing starts: %d confined, %d unconfined", len(conf.Starts()), len(unconf.Starts()))
+	}
+	reply := opts.Call(t.Context(), engine.MCPCallRequest{
+		Server: "l", Config: cfg, Tool: "alpha", Revision: mcp.CurrentRevision,
+		TurnID: "t1", Participant: "alice", Owner: "turn:t1/alice", TurnNone: true,
+	})
+	if reply.Kind != mcp.CallResult {
+		t.Fatalf("call = %+v", reply)
+	}
+	if len(conf.Starts()) != 2 || len(unconf.Starts()) != 3 {
+		t.Fatalf("after the call: %d confined, %d unconfined", len(conf.Starts()), len(unconf.Starts()))
+	}
+}
+
+// CS-11 lines 13a, 18 and 19 through the daemon's seam: for an
+// instance = "run" server the identity is the same for a listing of either
+// state, and the calls of turns of both states reach one process, started
+// confined, with nothing started unconfined.
+func TestSeamRunInstanceServesBothStatesConfined(t *testing.T) {
+	opts, conf, unconf, cfg := localSeam(t, config.MCPInstanceRun, true)
+	a, err := opts.List(t.Context(), "l", cfg, mcp.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := opts.List(engine.WithMCPListTurnNone(t.Context()), "l", cfg, mcp.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Identity == "" || a.Identity != b.Identity {
+		t.Fatalf("identities %q, %q", a.Identity, b.Identity)
+	}
+	before := len(conf.Starts())
+	for i, none := range []bool{true, false, true} {
+		reply := opts.Call(t.Context(), engine.MCPCallRequest{
+			Server: "l", Config: cfg, Tool: "alpha", Revision: mcp.CurrentRevision,
+			TurnID: "t" + string(rune('1'+i)), Participant: "alice", Owner: "run", TurnNone: none,
+		})
+		if reply.Kind != mcp.CallResult {
+			t.Fatalf("call %d = %+v", i, reply)
+		}
+	}
+	if n := len(conf.Starts()) - before; n != 1 || len(unconf.Starts()) != 0 {
+		t.Fatalf("the run instance: %d starts after the listings, %d unconfined", n, len(unconf.Starts()))
+	}
+}
+
+// CS-11 line 18a through the daemon's seam: after a failed self-test at
+// start a turn recorded none lists and calls an instance = "turn" server and
+// is refused an instance = "run" one.
+func TestSeamFailedSelfTestOffersTurnNoneTurnServersOnly(t *testing.T) {
+	opts, conf, unconf, cfg := localSeam(t, config.MCPInstanceTurn, false)
+	ctx := engine.WithMCPListTurnNone(t.Context())
+	if _, err := opts.List(ctx, "l", cfg, mcp.ListOptions{}); err != nil {
+		t.Fatalf("turn none: %v", err)
+	}
+	if _, err := opts.List(t.Context(), "l", cfg, mcp.ListOptions{}); !errors.Is(err, mcp.ErrNotOffered) {
+		t.Fatalf("sandboxed turn: %v", err)
+	}
+	if len(conf.Starts()) != 0 || len(unconf.Starts()) != 1 {
+		t.Fatalf("starts: %d confined, %d unconfined", len(conf.Starts()), len(unconf.Starts()))
+	}
+	opts, _, _, cfg = localSeam(t, config.MCPInstanceRun, false)
+	if _, err := opts.List(ctx, "l", cfg, mcp.ListOptions{}); !errors.Is(err, mcp.ErrNotOffered) {
+		t.Fatalf("run server, turn none: %v", err)
+	}
+}

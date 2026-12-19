@@ -35,6 +35,10 @@ type Process interface {
 type Config struct {
 	// Backend starts server processes.
 	Backend sandbox.Backend
+	// Unconfined, when set, starts the instances whose request has
+	// Unconfined set, in a run whose Backend is confined (v26 delta,
+	// section 6).
+	Unconfined sandbox.Backend
 	// Sequence is the termination sequence.
 	Sequence sandbox.Sequence
 	// Gate is the run's execution gate; nil is one that stays open.
@@ -78,7 +82,17 @@ func New(c Config) *mcp.Instances {
 			}
 			spec := l.Spec
 			spec.ServerPipes = true
-			p, err := c.Backend.Start(ctx, spec)
+			backend := c.Backend
+			if req.Unconfined && c.Unconfined != nil {
+				backend = c.Unconfined
+			}
+			if backend == nil {
+				if l.End != nil {
+					l.End()
+				}
+				return nil, errors.New("mcp: no sandbox backend to start the server with")
+			}
+			p, err := backend.Start(ctx, spec)
 			if err != nil {
 				if l.End != nil {
 					l.End()
@@ -113,6 +127,8 @@ func New(c Config) *mcp.Instances {
 	}
 	if c.Backend != nil && c.Backend.Name() == sandbox.NoneName {
 		m.Unconfined = sandbox.NoneNotice
+	} else if c.Unconfined != nil {
+		m.TurnUnconfined = sandbox.NoneNotice
 	}
 	return m
 }

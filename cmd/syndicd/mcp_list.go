@@ -94,10 +94,11 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 				}
 			case "stdio":
 				var lister *local.Lister
-				if got, err = loc.list(ctx, name, cfg, opts); err == nil {
+				turnNone := engine.MCPListTurnNone(ctx)
+				if got, err = loc.list(ctx, name, cfg, opts, turnNone); err == nil {
 					if lister, err = loc.get(ctx); err == nil {
 						var hash string
-						if hash, err = lister.PolicyHash(cfg); err == nil {
+						if hash, err = lister.PolicyHashFor(cfg, turnNone); err == nil {
 							id, err = ids.local(cfg, hash)
 							err = identityErr(err)
 						}
@@ -156,6 +157,7 @@ func callRequest(req engine.MCPCallRequest) local.CallRequest {
 		Server: req.Server, Config: req.Config, Tool: req.Tool, Args: req.Args, Revision: req.Revision,
 		TurnID: req.TurnID, Participant: req.Participant, Owner: req.Owner,
 		WorkspaceRoot: req.WorkspaceRoot, Author: req.Author, Workspace: req.Workspace,
+		TurnNone: req.TurnNone,
 	}
 }
 
@@ -230,12 +232,12 @@ func (l *localLister) stop(context.Context) {
 	}
 }
 
-func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
+func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, turnNone bool) (client.Listed, error) {
 	lister, err := l.get(ctx)
 	if err != nil {
 		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
 	}
-	return lister.List(ctx, name, cfg, opts)
+	return lister.ListFor(ctx, name, cfg, opts, turnNone)
 }
 
 // prepare builds the run's lister from the run's roster at engine start,
