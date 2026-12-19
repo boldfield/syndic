@@ -62,6 +62,10 @@ var (
 	// closed and the socket file removed, before the journal is closed and
 	// the image replaced.
 	beforeReplaceHook func()
+	// beforeExecHook runs in a reload's handoff once everything but the
+	// system call that replaces the image is done, immediately before the
+	// last look for a stop signal.
+	beforeExecHook func()
 	// startFailedHook runs when the engine's start has failed, before the
 	// server is closed.
 	startFailedHook func()
@@ -647,8 +651,8 @@ type handoffState struct {
 // It returns the exit code of a process that is not replaced. A stop signal
 // before the replacement cancels it, and the process exits as on that signal
 // once its stop is complete, which it already is: 0 for one signal, 130 at
-// once for a second. A replacement that fails is reported, and the caller
-// releases the lock and exits 1.
+// once for a second. A socket file that cannot be removed, or a replacement
+// that fails, is reported, and the caller releases the lock and exits 1.
 func handOff(h handoffState, stderr io.Writer, signals <-chan os.Signal) int {
 	sigCount := 0
 	if h.serveDone != nil {
@@ -673,11 +677,17 @@ func handOff(h handoffState, stderr io.Writer, signals <-chan os.Signal) int {
 		}
 	}
 	_ = h.srv.Close()
-	if err := lockfile.RemoveStaleSocket(h.paths); err != nil {
-		_, _ = fmt.Fprintf(stderr, "reload: %v\n", err)
+	// The socket file must be absent between the two listeners: when it
+	// cannot be removed, no replacement is made.
+	removeErr := lockfile.RemoveStaleSocket(h.paths)
+	if removeErr != nil {
+		_, _ = fmt.Fprintf(stderr, "reload: %v\n", removeErr)
 	}
 	if sigCount > 0 {
 		return 0
+	}
+	if removeErr != nil {
+		return 1
 	}
 	if beforeReplaceHook != nil {
 		hooked := make(chan struct{})
@@ -694,21 +704,34 @@ func handOff(h handoffState, stderr io.Writer, signals <-chan os.Signal) int {
 	if err := h.db.Close(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "reload: close journal: %v\n", err)
 	}
-	if n := pendingSignals(signals); n > 0 {
-		return exitOnSignals(n, nil)
+	// Until the system call, a stop signal is caught and cancels the
+	// replacement, as one during the stop does. Last of all, SIGINT and
+	// SIGTERM are given their default action, so that the new image starts
+	// with it even when this process was started with the signal ignored; a
+	// signal that arrived before that is still in the channel. One that
+	// arrives in the few instructions between that and the system call ends
+	// the process by its default action, as it would a moment later in the
+	// new image.
+	ready := func() error {
+		if beforeExecHook != nil {
+			beforeExecHook()
+		}
+		if n := pendingSignals(signals); n > 0 {
+			return stopSignalled(n)
+		}
+		if err := defaultStopSignals(); err != nil {
+			return fmt.Errorf("default signal actions: %w", err)
+		}
+		if n := pendingSignals(signals); n > 0 {
+			return stopSignalled(n)
+		}
+		return nil
 	}
-	// From here a signal ends the process by its default action, which no
-	// replacement follows, and the new image starts with that action, even
-	// when this process was started with the signal ignored; one that
-	// arrived before the handlers were removed is still in the channel.
-	if err := defaultStopSignals(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "reload: default signal actions: %v\n", err)
-		return 1
+	err := replaceImage(h.lock, h.exe, h.next, h.reloadID, ready)
+	var signalled stopSignalled
+	if errors.As(err, &signalled) {
+		return exitOnSignals(int(signalled), nil)
 	}
-	if n := pendingSignals(signals); n > 0 {
-		return exitOnSignals(n, nil)
-	}
-	err := replaceImage(h.lock, h.exe, h.next, h.reloadID)
 	_, _ = fmt.Fprintf(stderr, "reload: %v\n", err)
 	return 1
 }

@@ -83,14 +83,25 @@ type replacement struct {
 // substitute it.
 var execImage = syscall.Exec
 
+// stopSignalled is the reason a replacement was not made: n stop signals
+// arrived before it.
+type stopSignalled int
+
+func (n stopSignalled) Error() string {
+	return fmt.Sprintf("%d stop signals before the replacement", int(n))
+}
+
 // replaceImage hands the held lock to a new image of exe and does not return
 // on success. The lock's descriptor is close-on-exec at all times but this
 // call: PrepareHandoff clears the flag immediately before the replacement.
 // Every other descriptor of the process is made close-on-exec, so exactly
 // standard input, output, error and the lock are inherited; when that cannot
-// be established the replacement is not made. When the replacement fails
-// the flag is set again and the error returned; the caller releases the lock.
-func replaceImage(lock *lockfile.Lock, exe string, r replacement, reloadID string) error {
+// be established the replacement is not made. ready runs last, immediately
+// before the system call, on the thread that makes it; when it returns an
+// error the replacement is not made and that error is returned as it is.
+// When the replacement is not made, or fails, the flag is set again and the
+// error returned; the caller releases the lock.
+func replaceImage(lock *lockfile.Lock, exe string, r replacement, reloadID string, ready func() error) error {
 	if exe == "" {
 		return errors.New("the executable's path is not known")
 	}
@@ -110,10 +121,20 @@ func replaceImage(lock *lockfile.Lock, exe string, r replacement, reloadID strin
 	env := append(slices.Clip(r.env),
 		reloadIDEnv+"="+reloadID,
 		reloadLockFDEnv+"="+strconv.Itoa(fd))
+	executed := false
 	err = withSignalsUnblocked(func() error {
+		if ready != nil {
+			if err := ready(); err != nil {
+				return err
+			}
+		}
+		executed = true
 		return execImage(exe, r.argv, env)
 	})
 	unix.CloseOnExec(fd)
+	if !executed {
+		return err
+	}
 	return fmt.Errorf("execute %s: %w", exe, err)
 }
 
@@ -122,42 +143,61 @@ func replaceImage(lock *lockfile.Lock, exe string, r replacement, reloadID strin
 // substitute it to take the other ways.
 var closeRange = closeRangeOnExec
 
-// sweepLimit is the most descriptor numbers closeOnExecAllBut tries one by
-// one when the open descriptors cannot be listed.
-var sweepLimit uint64 = 1 << 21
-
 // closeOnExecAllBut sets close-on-exec on every open descriptor above standard
 // error except keep, so a descriptor that was opened without the flag cannot
 // reach the new image. Where no system call does it for a range, the open
-// descriptors are listed; where they cannot be (for one, because the process
-// has as many open as it may), every number below the limit on open
-// descriptors is tried. It reports an error when none of these can be done.
+// descriptors are listed. Listing needs a descriptor of its own: when the
+// process has as many open as its soft limit allows, the limit is raised to
+// the hard one for the listing and then restored. Trying every number below
+// a limit would not do, because a descriptor opened before the limit was
+// lowered stays open above it. It reports an error when the descriptors can
+// be neither swept by a range nor listed.
 func closeOnExecAllBut(keep int) error {
 	if closeRange(keep) == nil {
 		return nil
 	}
-	if fds, err := openDescriptors(); err == nil {
-		for _, n := range fds {
-			if err := setCloseOnExec(n, keep); err != nil {
-				return err
-			}
-		}
-		return nil
+	fds, err := openDescriptors()
+	if err != nil {
+		fds, err = openDescriptorsRaisingTheLimit(err)
 	}
-	var lim unix.Rlimit
-	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
-		return fmt.Errorf("descriptors: the limit on open descriptors: %w", err)
+	if err != nil {
+		return fmt.Errorf("descriptors: they cannot be listed: %w", err)
 	}
-	limit := uint64(lim.Cur) //nolint:unconvert,gosec // the type differs by platform
-	if limit > sweepLimit {
-		return fmt.Errorf("descriptors: they cannot be listed, and %d are too many to try", limit)
-	}
-	for n := range int(limit) { //nolint:gosec // bounded by sweepLimit
+	for _, n := range fds {
 		if err := setCloseOnExec(n, keep); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// openDescriptorsRaisingTheLimit lists the open descriptors with the soft
+// limit on open descriptors raised to the hard one, which it restores
+// afterwards. first is why the listing failed without it, reported when the
+// limit cannot be raised.
+func openDescriptorsRaisingTheLimit(first error) ([]int, error) {
+	var lim unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
+		return nil, first
+	}
+	if lim.Cur >= lim.Max {
+		return nil, first
+	}
+	// macOS refuses a soft limit above the most a process may open, which an
+	// unlimited hard limit is; a few more than the soft limit then do.
+	raised := lim
+	raised.Cur = lim.Max
+	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &raised); err != nil {
+		raised.Cur = min(lim.Cur+64, lim.Max)
+		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &raised); err != nil {
+			return nil, first
+		}
+	}
+	fds, err := openDescriptors()
+	if rerr := unix.Setrlimit(unix.RLIMIT_NOFILE, &lim); rerr != nil && err == nil {
+		err = fmt.Errorf("restore the limit on open descriptors: %w", rerr)
+	}
+	return fds, err
 }
 
 // openDescriptors lists the process's open descriptors. On macOS the

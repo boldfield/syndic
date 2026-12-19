@@ -716,6 +716,79 @@ func TestReloadSignalAfterAdmissionCancelsTheReplacement(t *testing.T) {
 	}
 }
 
+// TestReloadSignalAtTheReplacementCancelsIt: a stop signal that arrives once
+// the descriptors are swept and the lock's descriptor is made inheritable,
+// immediately before the system call that replaces the image, is still
+// caught: the replacement is not made and the process exits as on that
+// signal, its stop being complete. It is so though the process was started
+// with the signal ignored.
+func TestReloadSignalAtTheReplacementCancelsIt(t *testing.T) {
+	t.Parallel()
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
+			e := newProcEnv(t, procRoster())
+			p := e.start(procOpts{ignore: true, env: []string{procExecGateEnv + "=" + filepath.Join(e.records, "never")}})
+			p.waitStarted()
+			reply := p.mustReload(false)
+			p.waitRole("at-exec", 1)
+			p.signal(sig)
+			st := p.waitExit()
+			if ws, ok := st.Sys().(syscall.WaitStatus); !ok || ws.Signaled() || ws.ExitStatus() != 0 {
+				t.Fatalf("process state %v, want a graceful exit 0: %s", st, p.errors())
+			}
+			if n := len(e.recorded("start")); n != 1 {
+				t.Fatalf("%d images started, want 1", n)
+			}
+			for _, ev := range e.eventsOf(wire.EventKindEngineStarted) {
+				if reloadIDOf(t, ev) == reply.ReloadID {
+					t.Fatal("a run started for the reload")
+				}
+			}
+			if !e.lockFree() {
+				t.Fatal("the lock is held")
+			}
+			if _, err := os.Lstat(e.paths().Socket); err == nil {
+				t.Fatal("the socket file remains")
+			}
+		})
+	}
+}
+
+// TestReloadWhoseSocketFileCannotBeRemovedIsNotMade: the socket file must be
+// absent between the two listeners (v12 delta, section 4, step 2). While the
+// stop of an admitted reload is held, the socket's path is made a directory
+// that is not empty, which cannot be removed. Once the stop ends, the process
+// reports the reason, releases the lock and exits 1 without replacing its
+// image.
+func TestReloadWhoseSocketFileCannotBeRemovedIsNotMade(t *testing.T) {
+	t.Parallel()
+	e, p, _ := startHeldStop(t)
+	socket := e.paths().Socket
+	if err := os.Remove(socket); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(socket, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(socket, "keep"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.touch("release")
+	if code := p.exitCode(); code != 1 {
+		t.Fatalf("exit %d, want 1: %s", code, p.errors())
+	}
+	if msg := p.errors(); !strings.Contains(msg, "reload: remove socket: ") {
+		t.Fatalf("stderr %q does not give the reason", msg)
+	}
+	if n := len(e.recorded("start")); n != 1 {
+		t.Fatalf("%d images started, want 1", n)
+	}
+	if !e.lockFree() {
+		t.Fatal("the lock is held after the handoff failed")
+	}
+}
+
 // TestReloadSecondSignalAfterAdmissionExitsAtOnce: with the stop held, a first
 // signal clears the replacement and a second exits at once, though the stop
 // would wait far longer.

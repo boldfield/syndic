@@ -64,6 +64,7 @@ const (
 	procFailEnv     = "SYNDICD_TEST_FAIL"      // the step at which a start by a reload fails
 	procFailGateEnv = "SYNDICD_TEST_FAIL_GATE" // the failing step waits for fail-gate, and the failed start for exit-gate
 	procHoldEnv     = "SYNDICD_TEST_HOLD"      // an image started by a reload waits for this file before installing its handlers
+	procExecGateEnv = "SYNDICD_TEST_EXEC_GATE" // the handoff waits, immediately before the replacement, for this file or a stop signal
 	procCheckEnv    = "SYNDICD_TEST_CHECK"     // how the check child behaves
 	procReplyEnv    = "SYNDICD_TEST_REPLY"     // "after_gone": a reload's reply is held until its client has gone
 	procCommandEnv  = "SYNDICD_TEST_COMMAND"   // the command of the exec scenario
@@ -389,6 +390,27 @@ func daemonProcess() int {
 		beforeReplaceHook = func() {
 			appendRecord(dir, procRecord{Role: "gated", PID: os.Getpid()})
 			waitFile(gate)
+		}
+	}
+	if gate := os.Getenv(procExecGateEnv); gate != "" {
+		beforeExecHook = func() {
+			// A signal is waited for on a channel of the hook's own. Stop
+			// waits for the signal's delivery to every channel to end, so the
+			// handoff's channel has it once the hook returns.
+			got := make(chan os.Signal, 1)
+			signal.Notify(got, syscall.SIGINT, syscall.SIGTERM)
+			defer signal.Stop(got)
+			appendRecord(dir, procRecord{Role: "at-exec", PID: os.Getpid()})
+			for deadline := time.Now().Add(procBudget); time.Now().Before(deadline); {
+				select {
+				case <-got:
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+				if _, err := os.Stat(gate); err == nil {
+					return
+				}
+			}
 		}
 	}
 	if os.Getenv(procContainEnv) == "unverifiable" && !byReload {

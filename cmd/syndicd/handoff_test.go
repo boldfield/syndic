@@ -188,7 +188,7 @@ func TestReloadReplaceImageHandsTheLockOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := replacement{argv: []string{"syndicd", "--roster", "r"}, env: []string{"A=1"}, dir: start}
-	err = replaceImage(lock, "/nonexistent/syndicd", next, "id123")
+	err = replaceImage(lock, "/nonexistent/syndicd", next, "id123", nil)
 	if err == nil || !errors.Is(err, syscall.ENOENT) || !strings.Contains(err.Error(), "/nonexistent/syndicd") {
 		t.Fatalf("err %v", err)
 	}
@@ -207,8 +207,28 @@ func TestReloadReplaceImageHandsTheLockOn(t *testing.T) {
 	if flags, _ := unix.FcntlInt(uintptr(fdSeen), unix.F_GETFD, 0); flags&unix.FD_CLOEXEC == 0 {
 		t.Fatal("the descriptor stays inheritable after a failed replacement")
 	}
-	if err := replaceImage(lock, "", next, "id"); err == nil {
+	if err := replaceImage(lock, "", next, "id", nil); err == nil {
 		t.Fatal("no executable path accepted")
+	}
+
+	// ready is asked last, with the lock's descriptor inheritable; its
+	// error stops the replacement and is returned as it is.
+	gotExe = ""
+	var readyInheritable bool
+	stop := stopSignalled(1)
+	err = replaceImage(lock, "/nonexistent/syndicd", next, "id", func() error {
+		flags, err := unix.FcntlInt(uintptr(fdSeen), unix.F_GETFD, 0)
+		readyInheritable = err == nil && flags&unix.FD_CLOEXEC == 0
+		return stop
+	})
+	if !errors.Is(err, stop) || gotExe != "" {
+		t.Fatalf("err %v, executed %q: want the ready error and no replacement", err, gotExe)
+	}
+	if !readyInheritable {
+		t.Fatal("ready was asked before the lock's descriptor was made inheritable")
+	}
+	if flags, _ := unix.FcntlInt(uintptr(fdSeen), unix.F_GETFD, 0); flags&unix.FD_CLOEXEC == 0 {
+		t.Fatal("the descriptor stays inheritable when ready refuses")
 	}
 }
 
@@ -240,9 +260,11 @@ func inheritableAbove(skip int) []int {
 // call stood in for, while it holds a descriptor without close-on-exec that
 // is not the lock. mode is the way the descriptors are swept: "range" as the
 // system does it; "list" with no call for a range, so they are listed;
-// "limit" with no call for a range and the process at its limit on open
-// descriptors, so they cannot be listed; "refuse" as "limit", with the limit
-// too high to try every number. It prints a sweepResult.
+// "limit" with no call for a range, the extra descriptor above the soft limit
+// on open descriptors, which is then lowered below it, and the process at
+// that limit, so they can be listed only once the limit is raised; "refuse"
+// as "limit", with the hard limit lowered too, so they cannot be listed at
+// all. It prints a sweepResult.
 func sweepProcess(mode string) int {
 	dir, err := os.MkdirTemp("", "sweep")
 	if err != nil {
@@ -259,7 +281,14 @@ func sweepProcess(mode string) int {
 		return 70
 	}
 	res := sweepResult{}
-	if res.Extra, err = unix.Dup(int(null.Fd())); err != nil {
+	if mode == "limit" || mode == "refuse" {
+		// Above the limit set below: trying every number under the limit
+		// would not find it.
+		res.Extra, err = unix.FcntlInt(null.Fd(), unix.F_DUPFD, 128)
+	} else {
+		res.Extra, err = unix.Dup(int(null.Fd()))
+	}
+	if err != nil {
 		return 70
 	}
 	if mode != "range" {
@@ -271,6 +300,9 @@ func sweepProcess(mode string) int {
 			return 70
 		}
 		lim.Cur = 64
+		if mode == "refuse" {
+			lim.Max = 64
+		}
 		if unix.Setrlimit(unix.RLIMIT_NOFILE, &lim) != nil {
 			return 70
 		}
@@ -281,9 +313,6 @@ func sweepProcess(mode string) int {
 				}
 				break
 			}
-		}
-		if mode == "refuse" {
-			sweepLimit = 32
 		}
 	}
 	execImage = func(exe string, argv, env []string) error {
@@ -297,7 +326,7 @@ func sweepProcess(mode string) int {
 		res.AtExec = inheritableAbove(lockFD)
 		return syscall.ENOENT
 	}
-	if err := replaceImage(lock, "/nonexistent/syndicd", replacement{argv: []string{"syndicd"}}, "id"); err != nil {
+	if err := replaceImage(lock, "/nonexistent/syndicd", replacement{argv: []string{"syndicd"}}, "id", nil); err != nil {
 		res.Err = err.Error()
 	}
 	res.AfterReturn = inheritableAbove(-1)
@@ -309,10 +338,11 @@ func sweepProcess(mode string) int {
 // TestReloadReplacementInheritsNoOtherDescriptor: a descriptor without
 // close-on-exec that is not the lock does not reach the new image, whether
 // the descriptors are swept by a range, by listing them, or, when they
-// cannot be listed because the process is at its limit, by trying every
-// number below it. When none of these can be done the replacement is not
-// made: it fails with the reason, the lock's descriptor is close-on-exec
-// again, and the caller releases the lock and exits non-zero.
+// cannot be listed because the process is at its soft limit and the
+// descriptor is above that limit, by listing them with the limit raised.
+// When none of these can be done the replacement is not made: it fails with
+// the reason, the lock's descriptor is close-on-exec again, and the caller
+// releases the lock and exits non-zero.
 func TestReloadReplacementInheritsNoOtherDescriptor(t *testing.T) {
 	t.Parallel()
 	self, err := os.Executable()
