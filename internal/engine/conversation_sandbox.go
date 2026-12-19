@@ -31,6 +31,32 @@ func TurnSandboxState(ex config.ExecSettings, optOut bool) string {
 	return journal.TurnSandboxRequired
 }
 
+// turnSandbox decides the sandbox state a turn being created in tx is
+// recorded with, from the roster's exec settings and the conversation's
+// stored opt-out (v26 delta, section 4). notApplied is true under the table's
+// last row: sandbox = "required", the key false, and a stored opt-out. A
+// conversation created by this submit has no opt-out. e.mu is held.
+func (e *Engine) turnSandbox(tx *journal.Tx, convID string) (state string, notApplied bool, err error) {
+	cur, err := tx.ConversationSandbox(convID)
+	if err != nil {
+		return "", false, err
+	}
+	ex := e.execSettings()
+	state = TurnSandboxState(ex, cur.OptOut)
+	notApplied = ex.Sandbox == config.ExecSandboxRequired && !ex.ConversationOptOut && cur.OptOut
+	return state, notApplied, nil
+}
+
+// sandboxReplyMembers are the two members a submit reply carries for a turn
+// recorded with state and notApplied: "none" only for none, and nothing for a
+// turn recorded before the state existed (empty state).
+func sandboxReplyMembers(state string, notApplied bool) (string, bool) {
+	if state == journal.TurnSandboxNone {
+		return journal.TurnSandboxNone, notApplied
+	}
+	return "", notApplied
+}
+
 // execSettings is the roster's exec settings, the defaults before a roster is
 // loaded. e.mu is held.
 func (e *Engine) execSettings() config.ExecSettings {

@@ -191,6 +191,11 @@ type Error struct {
 	// Refusals are the refusal lines of a roster_invalid error (v12 delta,
 	// section 3).
 	Refusals []string `json:"refusals,omitempty"`
+	// Preset names the preset of a solo_exec_unsandboxed or
+	// solo_local_server_unsandboxed refusal, and Server the local server of
+	// the latter (v26 delta, sections 5 and 6).
+	Preset *string `json:"preset,omitempty"`
+	Server *string `json:"server,omitempty"`
 }
 
 func (e *Error) Error() string {
@@ -670,6 +675,13 @@ type SubmitReply struct {
 	// State is "selecting" in the reply to a selected submit, whose turn has
 	// no preset and no estimate yet (v11 delta, section 4); empty otherwise.
 	State string `json:"-"`
+	// Sandbox is "none" when the turn is recorded with the sandbox state
+	// none; absent for required and for a turn recorded before the state
+	// existed (v26 delta, section 4, "In the replies").
+	Sandbox string `json:"sandbox,omitempty"`
+	// OptOutNotApplied is true when the turn was admitted with a stored
+	// opt-out the roster did not permit.
+	OptOutNotApplied bool `json:"opt_out_not_applied,omitempty"`
 }
 
 // StateSelecting is the state of a turn created by a selected submit, until
@@ -677,16 +689,19 @@ type SubmitReply struct {
 const StateSelecting = "selecting"
 
 // MarshalJSON encodes the reply to a selected submit as turn_id, state,
-// conversation_id and context_hash and nothing else; any other reply encodes
+// conversation_id and context_hash, and the two sandbox members when they
+// apply, and nothing else; any other reply encodes
 // as it always has.
 func (r SubmitReply) MarshalJSON() ([]byte, error) {
 	if r.State == StateSelecting {
 		return json.Marshal(struct {
-			TurnID         string `json:"turn_id"`
-			State          string `json:"state"`
-			ConversationID string `json:"conversation_id"`
-			ContextHash    string `json:"context_hash"`
-		}{r.TurnID, r.State, r.ConversationID, r.ContextHash})
+			TurnID           string `json:"turn_id"`
+			State            string `json:"state"`
+			ConversationID   string `json:"conversation_id"`
+			ContextHash      string `json:"context_hash"`
+			Sandbox          string `json:"sandbox,omitempty"`
+			OptOutNotApplied bool   `json:"opt_out_not_applied,omitempty"`
+		}{r.TurnID, r.State, r.ConversationID, r.ContextHash, r.Sandbox, r.OptOutNotApplied})
 	}
 	type plain SubmitReply
 	return json.Marshal(plain(r))
@@ -1025,6 +1040,9 @@ type BudgetRecord struct {
 }
 
 type TurnReply struct {
+	// Sandbox is the turn's sandbox state, "none" or "unknown"; absent for a
+	// turn whose state is "required" (v26 delta, section 4).
+	Sandbox       string        `json:"sandbox,omitempty"`
 	State         string        `json:"state"`
 	Mode          string        `json:"mode"`
 	Preset        string        `json:"preset"`
@@ -1753,6 +1771,14 @@ const (
 	// ErrorCodeSandboxOptOutNotPermitted refuses an opt-out the roster's
 	// tools.exec.conversation_opt_out does not permit (v26 delta, section 3).
 	ErrorCodeSandboxOptOutNotPermitted = "sandbox_opt_out_not_permitted"
+	// ErrorCodeSoloExecUnsandboxed refuses a submit with a solo preset that
+	// holds exec to a conversation whose turn would be recorded none (v26
+	// delta, section 5).
+	ErrorCodeSoloExecUnsandboxed = "solo_exec_unsandboxed"
+	// ErrorCodeSoloLocalServerUnsandboxed is the like refusal for a solo
+	// preset that grants a local server with a turn instance (v26 delta,
+	// section 6).
+	ErrorCodeSoloLocalServerUnsandboxed = "solo_local_server_unsandboxed"
 )
 
 // The reasons of an invalid_name error (v21 section 2, "The text").
