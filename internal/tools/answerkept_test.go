@@ -575,19 +575,22 @@ func TestKeptRunsRandomAnswersKeepTheirProperties(t *testing.T) {
 	}
 }
 
-// largestAnswer is the largest answer a turn may carry, 48 MiB. A model
+// largestAnswer is the largest answer a turn may carry for a profile whose
+// secrets are all at least 17 bytes, 48 MiB. A model
 // transport reads a response body of at most 16 MiB (defaultMaxBodySize,
 // internal/transport/openai/adapter.go) and takes the answer from it by JSON
 // decoding, which lengthens a string at most three times (an invalid UTF-8 byte
 // is decoded as U+FFFD, three bytes; every escape is no shorter than what it
 // decodes to), and by joining text parts, which adds no byte. The scrub that
 // follows replaces each secret with the 17-byte marker, so it adds no byte where
-// every secret of the profile is at least as long as the marker.
+// every secret of the profile is at least as long as the marker. A shorter
+// secret lengthens the answer by the scrub, without a fixed limit; the cost is
+// then stated per byte, by the measurements below.
 const largestAnswer = 3 * 16 << 20
 
 // The cost at the largest answer. The cost is linear in the answer, with a
-// factor that depends on its shape. Measured one shape at a time at the full
-// 48 MiB on a 6-core host: base64 of file text 45 s, one base64 token 28 s, URL-
+// factor that depends on its shape, from about 0.2 to 0.9 seconds per MiB.
+// Measured one shape at a time at the full 48 MiB on a 6-core host: base64 of file text 45 s, one base64 token 28 s, URL-
 // shaped token 28 s, wrapped base64 run 27 s, file text repeated 23 s, many
 // short URLs 17 s, percent-encoded token 9 s, prose 9 s. The heaviest shape runs
 // at the full size; the others run at an eighth of it, 6 MiB, in parallel, so

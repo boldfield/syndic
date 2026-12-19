@@ -28,8 +28,11 @@ type KeptRun struct {
 // decodings, none of them nested more than two levels, and each examined string
 // is scanned once for corpus windows. Producing the output adds a sort of the
 // kept spans and of the found strings, O(n log n) in their number, which is at
-// most A. At the largest answer a turn may carry, 48 MiB, it takes from 9 to 45
-// seconds by the answer's shape (TestKeptRunsLargestAnswerFinishesInOrdinaryTime).
+// most A. It takes from about 0.2 to 0.9 seconds per MiB of answer by the
+// answer's shape: from 9 to 45 seconds at 48 MiB, the largest answer a turn may
+// carry for a profile whose secrets are all at least 17 bytes
+// (TestKeptRunsLargestAnswerFinishesInOrdinaryTime). A shorter secret lets the
+// scrub lengthen the answer past that, and the cost grows with it per byte.
 func KeptRuns(answer []byte, corpus CanarySet) ([]KeptRun, [][]byte) {
 	if len(corpus) == 0 || len(answer) == 0 {
 		return []KeptRun{}, [][]byte{}
