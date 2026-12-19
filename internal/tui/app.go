@@ -69,7 +69,7 @@ type App struct {
 	submitsOut    map[string]*outstandingSubmit // submits this TUI sent that have no outcome yet, by submission id
 	hideHolds     map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
 	sandbox       *sandboxSnapshot              // the snapshot of the open conversation's sandbox state, if one is held
-	sandboxReads  int                           // the reads of the sandbox state issued; the tests check it against the requests the engine received
+	sandboxReads  int                           // the reads of the sandbox state issued; only the tests read it, to know how many replies to wait for
 	sandboxFloor  map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
 	hiddenSeqs    map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
 	hidesPending  map[string]int                // /hide requests of a conversation not yet decided
