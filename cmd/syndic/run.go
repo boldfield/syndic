@@ -209,6 +209,11 @@ func runCommand(ctx context.Context, socket string, o runOptions, stdin io.Reade
 		}
 		return runExitFailed
 	}
+	// What the reply says of the admitted turn is a warning, not progress, so
+	// --quiet does not silence it (v26 delta, section 7, Command line).
+	if line := sandboxNotice(reply); line != "" {
+		_, _ = fmt.Fprintln(stderr, line)
+	}
 	var progress *progressWriter
 	if !o.quiet {
 		_, _ = fmt.Fprintf(stderr, "turn %s  conversation %s  preset %s\n", reply.TurnID, reply.ConversationID, reply.Preset)
@@ -314,6 +319,24 @@ type runJSONResult struct {
 	Answer         *string           `json:"answer"`
 	ChangeSet      *runJSONChangeSet `json:"change_set"`
 	Patch          *string           `json:"patch"`
+	// Sandbox and OptOutNotApplied are the submit reply's members, omitted
+	// where the reply omits them (v26 delta, section 7).
+	Sandbox          string `json:"sandbox,omitempty"`
+	OptOutNotApplied bool   `json:"opt_out_not_applied,omitempty"`
+}
+
+// sandboxNotice is the line standard error carries before anything of the
+// turn, decided by the reply to the submit alone: "" when the reply has
+// neither sandbox member. The opt-out not applied takes the place of the
+// line for an unconfined turn.
+func sandboxNotice(reply wire.SubmitReply) string {
+	if reply.OptOutNotApplied {
+		return "sandbox opt-out not permitted by the roster; this turn runs sandboxed"
+	}
+	if reply.Sandbox == "none" {
+		return "no sandbox"
+	}
+	return ""
 }
 
 type runJSONChangeSet struct {
@@ -337,6 +360,9 @@ func writeRunJSON(w io.Writer, reply wire.SubmitReply, turn wire.TurnReply, answ
 		Preset:         reply.Preset,
 		Answer:         answer,
 		Patch:          patch,
+
+		Sandbox:          reply.Sandbox,
+		OptOutNotApplied: reply.OptOutNotApplied,
 	}
 	if turn.TerminalReason != nil && *turn.TerminalReason != "" {
 		res.Reason = turn.TerminalReason
