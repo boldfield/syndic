@@ -83,6 +83,10 @@ type SelectingTurnParams struct {
 	TurnDeadlineMS int64
 	// BudgetJSON is the turn's budget record, with the interim limit.
 	BudgetJSON json.RawMessage
+	// SandboxState and OptOutNotApplied are the turn's recorded sandbox
+	// state, as in TurnParams.
+	SandboxState     string
+	OptOutNotApplied bool
 }
 
 // CreateSelectingTurn creates a turn in the state selecting: no preset, with
@@ -108,7 +112,9 @@ func (tx *Tx) CreateSelectingTurn(p SelectingTurnParams) (string, error) {
 		ContextHash:    p.ContextHash,
 		FileTainted:    p.FileTainted,
 		Input:          p.Input,
-		SandboxState:   DefaultTurnSandboxState,
+		SandboxState:   p.SandboxState,
+
+		OptOutNotApplied: p.OptOutNotApplied,
 	})
 	if err != nil {
 		return "", err

@@ -427,6 +427,8 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 		screener                               *tools.URLScreener
 		sel                                    = &selection{cfg: cfg, created: e.clock.Now().UTC(), requested: req.MaxRounds}
 		exhausted                              bool
+		sandboxState                           string
+		optOutNotApplied                       bool
 	)
 	err = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		var err error
@@ -445,6 +447,9 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 			return err
 		}
 		if err := e.seedPublicSet(tx, screener, convID, doc, req.Input); err != nil {
+			return err
+		}
+		if sandboxState, optOutNotApplied, err = e.turnSandbox(tx, convID); err != nil {
 			return err
 		}
 		// Taint, once, from every turn the journal records for the
@@ -516,6 +521,9 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 			TurnDeadline:   sel.created.Add(fallbackTurn),
 			TurnDeadlineMS: fallbackTurn.Milliseconds(),
 			BudgetJSON:     budgetJSON,
+
+			SandboxState:     sandboxState,
+			OptOutNotApplied: optOutNotApplied,
 		})
 		if err != nil {
 			return err
@@ -565,6 +573,9 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 		selecting:       sel,
 		conversationID:  convID,
 		submissionID:    req.SubmissionID,
+
+		sandboxState:     sandboxState,
+		optOutNotApplied: optOutNotApplied,
 	}
 	if sel.ask {
 		sel.label = manifest.SelectorLabel(cfg.Endpoint, cfg.Model)
@@ -573,6 +584,7 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 	e.open = t
 	e.armTurn(t)
 	reply := wire.SubmitReply{TurnID: turnID, State: wire.StateSelecting, ConversationID: convID, ContextHash: contextHash}
+	reply.Sandbox, reply.OptOutNotApplied = sandboxReplyMembers(sandboxState, optOutNotApplied)
 	if e.open != t {
 		return reply, nil
 	}
