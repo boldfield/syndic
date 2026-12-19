@@ -5,9 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -77,21 +79,53 @@ func refusalScripts() map[string][]fake.Step {
 type sandboxRefusalFixture struct {
 	h       *enginetest.Harness
 	be      *sandbox.Fake
+	unconf  *sandbox.Fake
 	listed  *int
 	starts  int
+	ustarts int
 	listed0 int
 	ws      string
 }
 
+// execLocalRoster adds a turn-instance local server and the solo presets
+// that grant it to an exec roster: one that also holds exec, one that grants
+// the whole server, one that grants a single tool of it.
+const execLocalRoster = `
+[mcp.zloc]
+transport = "stdio"
+command = "zloc-server"
+timeout_s = 1
+[mcp.zloc.tools]
+alpha = "read"
+
+[presets.execloc]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["read", "exec", "mcp:zloc"]
+
+[presets.wholeloc]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["mcp:zloc"]
+
+[presets.toolloc]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["mcp:zloc/alpha"]
+`
+
 func localServerFixture(t *testing.T, key string, pin []string) *sandboxRefusalFixture {
 	t.Helper()
-	f := &sandboxRefusalFixture{be: sandbox.NewFake(allCaps), listed: new(int)}
+	f := &sandboxRefusalFixture{be: sandbox.NewFake(allCaps), unconf: sandbox.NewFakeUnconfined(sandbox.FakeScript{}), listed: new(int)}
 	c := mcpCallHarness{
 		roster:  mcpCallRoster + localServerRoster + key,
 		scripts: refusalScripts(),
 		pin:     pin,
 		listErr: func(_ context.Context, _ string) error { *f.listed++; return nil },
-		opts:    []enginetest.Option{enginetest.WithExec(engine.ExecOptions{Backend: f.be})},
+		opts:    []enginetest.Option{enginetest.WithExecFakes(engine.ExecOptions{}, f.be, f.unconf)},
 	}
 	f.h, _ = c.start(t)
 	f.mark()
@@ -100,14 +134,28 @@ func localServerFixture(t *testing.T, key string, pin []string) *sandboxRefusalF
 
 func execFixture(t *testing.T, key string) *sandboxRefusalFixture {
 	t.Helper()
-	f := &sandboxRefusalFixture{be: passingBackend(allCaps), listed: new(int)}
-	f.h = enginetest.New(t, execRoster(key), refusalScripts(), execOpts(t, f.be, fakeShell(t, "bash"))...)
+	return execFixtureWith(t, key, refusalScripts())
+}
+
+func execFixtureWith(t *testing.T, key string, scripts map[string][]fake.Step) *sandboxRefusalFixture {
+	t.Helper()
+	f := &sandboxRefusalFixture{be: passingBackend(allCaps), unconf: sandbox.NewFakeUnconfined(sandbox.FakeScript{}), listed: new(int)}
+	fakeList := mcpFakeList(client2026, mcpToolJSON("alpha", "searches"))
+	opts := append(refereeOpts(), enginetest.WithExecFakes(engine.ExecOptions{
+		Shells:   []string{fakeShell(t, "bash")},
+		SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+	}, f.be, f.unconf),
+		enginetest.WithMCP(engine.MCPOptions{List: func(ctx context.Context, name string, cfg config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
+			*f.listed++
+			return fakeList(ctx, name, cfg, o)
+		}}))
+	f.h = enginetest.New(t, execRoster(key+execLocalRoster), scripts, opts...)
 	f.mark()
 	return f
 }
 
 func (f *sandboxRefusalFixture) mark() {
-	f.starts, f.listed0 = len(f.be.Starts()), *f.listed
+	f.starts, f.ustarts, f.listed0 = len(f.be.Starts()), len(f.unconf.Starts()), *f.listed
 }
 
 // untouched asserts the refusal created and started nothing.
@@ -116,8 +164,18 @@ func (f *sandboxRefusalFixture) untouched(t *testing.T) {
 	if n := turnsOf(t, f.h); n != 0 {
 		t.Fatalf("%d turns after a refusal", n)
 	}
+	f.noProcesses(t)
+}
+
+// noProcesses asserts nothing was started, confined or not, and no listing
+// was made, since the fixture was marked.
+func (f *sandboxRefusalFixture) noProcesses(t *testing.T) {
+	t.Helper()
 	if n := len(f.be.Starts()); n != f.starts {
-		t.Fatalf("%d processes started after a refusal, %d before", n, f.starts)
+		t.Fatalf("%d confined processes started after a refusal, %d before", n, f.starts)
+	}
+	if n := len(f.unconf.Starts()); n != f.ustarts {
+		t.Fatalf("%d unconfined processes started after a refusal, %d before", n, f.ustarts)
 	}
 	if *f.listed != f.listed0 {
 		t.Fatalf("%d listings made after a refusal", *f.listed-f.listed0)
@@ -300,6 +358,35 @@ func TestSoloLocalServerRefusalComesAfterEarlierTests(t *testing.T) {
 	_ = wantRefusal(t, err, wire.ErrorCodeConfigChanged)
 	release()
 	waitEnded(t, f.h, open.TurnID)
+
+	// With nothing open and the hash matching, the same request is refused
+	// for the local server.
+	f.mark()
+	_, err = f.h.Engine.Submit(f.inConversation(t, "locsolo", "s3", conv))
+	wantUnsandboxed(t, err, wire.ErrorCodeSoloLocalServerUnsandboxed, "locsolo", "bloc")
+	if n := turnsOf(t, f.h); n != 1 {
+		t.Fatalf("%d turns, want the open turn alone", n)
+	}
+	f.noProcesses(t)
+}
+
+// Line 13a: the whole server and a single tool of it are each refused on
+// their own, and a preset that holds exec and grants such a server is
+// refused solo_exec_unsandboxed, naming no server.
+func TestSoloLocalServerGrantFormsAndExecFirst(t *testing.T) {
+	for _, tc := range []struct{ preset, code, server string }{
+		{"wholeloc", wire.ErrorCodeSoloLocalServerUnsandboxed, "zloc"},
+		{"toolloc", wire.ErrorCodeSoloLocalServerUnsandboxed, "zloc"},
+		{"execloc", wire.ErrorCodeSoloExecUnsandboxed, ""},
+	} {
+		t.Run(tc.preset, func(t *testing.T) {
+			f := execFixture(t, keyTrue)
+			conv := f.optedOut(t, "c1")
+			_, err := f.h.Engine.Submit(f.inConversation(t, tc.preset, "s1", conv))
+			wantUnsandboxed(t, err, tc.code, tc.preset, tc.server)
+			f.untouched(t)
+		})
+	}
 }
 
 // Line 13a and the table's last row: a stored opt-out the roster no longer
@@ -325,34 +412,38 @@ func TestSoloPresetsAdmittedUnderAWithdrawnKey(t *testing.T) {
 }
 
 // A retry meets the same tests: a retry of a turn naming a solo preset that
-// holds exec, to a conversation whose turn would be recorded none, is refused
-// and creates no turn.
+// holds exec, or one that grants a local server, to a conversation whose turn
+// would be recorded none, is refused and creates no turn.
 func TestRetryMeetsTheUnsandboxedRefusal(t *testing.T) {
-	f := execFixture(t, keyTrue)
-	scripts := map[string][]fake.Step{
-		"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText)},
-		"reviewer": {blockStep("b1"), blockStep("b2")},
-	}
-	f.h = enginetest.New(t, execRoster(keyTrue), scripts, execOpts(t, f.be, fakeShell(t, "bash"))...)
-	conv := f.optedOut(t, "c1")
-	source, err := f.h.Engine.Submit(f.inConversation(t, "review", "s1", conv))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := waitEnded(t, f.h, source.TurnID); row.TerminalState != engine.StateIncomplete {
-		t.Fatalf("source ended %q", row.TerminalState)
-	}
-	f.starts = len(f.be.Starts())
-	exec := "exec"
-	req := retryReq("r1", source.TurnID)
-	req.Preset = &exec
-	_, err = f.h.Engine.Submit(req)
-	wantUnsandboxed(t, err, wire.ErrorCodeSoloExecUnsandboxed, "exec", "")
-	if n := turnsOf(t, f.h); n != 1 {
-		t.Fatalf("%d turns, want the source alone", n)
-	}
-	if n := len(f.be.Starts()); n != f.starts {
-		t.Fatalf("a refused retry started %d processes", n-f.starts)
+	for _, tc := range []struct{ preset, code, server string }{
+		{"exec", wire.ErrorCodeSoloExecUnsandboxed, ""},
+		{"wholeloc", wire.ErrorCodeSoloLocalServerUnsandboxed, "zloc"},
+	} {
+		t.Run(tc.preset, func(t *testing.T) {
+			scripts := map[string][]fake.Step{
+				"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText)},
+				"reviewer": {blockStep("b1"), blockStep("b2")},
+			}
+			f := execFixtureWith(t, keyTrue, scripts)
+			conv := f.optedOut(t, "c1")
+			source, err := f.h.Engine.Submit(f.inConversation(t, "review", "s1", conv))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row := waitEnded(t, f.h, source.TurnID); row.TerminalState != engine.StateIncomplete {
+				t.Fatalf("source ended %q", row.TerminalState)
+			}
+			f.mark()
+			preset := tc.preset
+			req := retryReq("r1", source.TurnID)
+			req.Preset = &preset
+			_, err = f.h.Engine.Submit(req)
+			wantUnsandboxed(t, err, tc.code, tc.preset, tc.server)
+			if n := turnsOf(t, f.h); n != 1 {
+				t.Fatalf("%d turns, want the source alone", n)
+			}
+			f.noProcesses(t)
+		})
 	}
 }
 
