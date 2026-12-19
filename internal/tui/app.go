@@ -68,6 +68,9 @@ type App struct {
 	convName      *string                       // the open conversation's name, when it is known
 	submitsOut    map[string]*outstandingSubmit // submits this TUI sent that have no outcome yet, by submission id
 	hideHolds     map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
+	sandbox       *sandboxSnapshot              // the snapshot of the open conversation's sandbox state, if one is held
+	sandboxFloor  map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
+	sandboxReads  int                           // the reads of the sandbox state sent
 	hiddenSeqs    map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
 	hidesPending  map[string]int                // /hide requests of a conversation not yet decided
 	hideConflicts map[string]int                // what was seen that conflicts with leaving, per conversation with a /hide pending
@@ -840,6 +843,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onRowRead(msg)
 	case conversationNameMsg:
 		return a.onConversationName(msg)
+	case sandboxReplyMsg:
+		return a.onSandboxReply(msg)
 	case forkParentNameMsg:
 		return a.onForkParentName(msg)
 	case switchMsg:
@@ -1555,6 +1560,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID), a.readForkParentNameCmd()}
 	cmds = append(cmds, a.afterReconnectNames()...)
 	cmds = append(cmds, a.afterReconnectHidden()...)
+	cmds = append(cmds, a.sandboxAtConnect())
 	open := ""
 	for _, id := range msg.status.TurnsOpen {
 		if a.state.inScope(id) {
@@ -1767,6 +1773,8 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 			// The record carries the configured turn deadline and token limit.
 			cmds = append(cmds, a.beginRead(body.TurnID))
 		}
+	case wire.EventKindConversationSandboxChanged:
+		cmds = append(cmds, a.onSandboxChanged(msg.frame))
 	case wire.EventKindTurnState:
 		var body wire.EvTurnState
 		if json.Unmarshal(msg.frame.Body, &body) == nil && isTerminalState(body.State) {
@@ -1970,7 +1978,8 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 // hello shows a new run; status is fetched on every connect.
 func (a *App) reconnect() tea.Cmd {
 	a.gen++
-	a.hiddenSeqs = nil // the numbers of another connection's journal say nothing of these
+	a.hiddenSeqs = nil   // the numbers of another connection's journal say nothing of these
+	a.sandboxFloor = nil // likewise
 	if a.cl != nil {
 		_ = a.cl.Close()
 		a.cl = nil
