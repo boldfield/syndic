@@ -8,6 +8,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -177,6 +178,9 @@ func TestSubmitReplayOfATurnFromBeforeTheMigration(t *testing.T) {
 	if got := engine.SandboxStateOfTurn(h.Store, row); got != "none" {
 		t.Fatalf("derived state = %q", got)
 	}
+	if got := turnReplySandbox(h, reply.TurnID); got != "none" {
+		t.Fatalf("the turn reply's sandbox = %q", got)
+	}
 }
 
 // Toward line 27: under required with the key absent no reply gains a member.
@@ -270,5 +274,163 @@ func TestSandboxSetAndSubmitAreOrdered(t *testing.T) {
 	}
 	if state, _ := turnSandboxColumns(t, h, open.TurnID); state != "none" {
 		t.Fatalf("the first turn's record changed to %q", state)
+	}
+}
+
+// turnReplySandbox is the member the turn reply carries for a turn: the
+// engine's state of the turn, omitted for "required" (server/queries.go).
+func turnReplySandbox(h *enginetest.Harness, turnID string) string {
+	row, err := h.Store.GetTurn(turnID)
+	if err != nil {
+		panic(err)
+	}
+	if st := engine.SandboxStateOfTurn(h.Store, row); st != journal.TurnSandboxRequired {
+		return st
+	}
+	return ""
+}
+
+// Line 16 and deliverable 3: a retry of a turn recorded required, submitted
+// after its conversation took the opt-out, is recorded none, says so in its
+// reply and its replay, and leaves the source as it was.
+func TestRetryRecordsTheSandboxStateAtItsOwnSubmit(t *testing.T) {
+	h := newEgressHarness(t, egressRoster(t, "lan")+keyTrue, map[string][]fake.Step{
+		"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText)},
+		"reviewer": {blockStep("b1"), blockStep("b2")},
+	})
+	src := submitReply(t, h, wire.SubmitRequest{SubmissionID: "s1", Input: "q", Preset: ptr("review")})
+	row := waitEnded(t, h, src.TurnID)
+	if row.TerminalState != engine.StateIncomplete || row.CandidateID == "" {
+		t.Fatalf("source ended %q %q", row.TerminalState, row.TerminalReason)
+	}
+	if state, _ := turnSandboxColumns(t, h, src.TurnID); state != "required" || src.Sandbox != "" {
+		t.Fatalf("source recorded %q with member %q", state, src.Sandbox)
+	}
+	if _, err := h.Engine.ConversationSandbox(sandboxSet(src.ConversationID, true)); err != nil {
+		t.Fatal(err)
+	}
+	retry := submitReply(t, h, retryReq("r1", src.TurnID))
+	if retry.Sandbox != "none" || retry.OptOutNotApplied {
+		t.Fatalf("retry reply = %+v", retry)
+	}
+	if state, n := turnSandboxColumns(t, h, retry.TurnID); state != "none" || n {
+		t.Fatalf("retry recorded %q %v", state, n)
+	}
+	if state, _ := turnSandboxColumns(t, h, src.TurnID); state != "required" {
+		t.Fatalf("source recorded %q after the retry", state)
+	}
+	if got := turnReplySandbox(h, src.TurnID); got != "" {
+		t.Fatalf("source reads %q", got)
+	}
+	waitEnded(t, h, retry.TurnID)
+	replay := submitReply(t, h, retryReq("r1", src.TurnID))
+	if !reflect.DeepEqual(replay, retry) {
+		t.Fatalf("replay = %+v, want %+v", replay, retry)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// Line 10: a turn submitted sandboxed whose conversation is then given the
+// opt-out still reads required and the next turn reads none; the other way
+// round likewise. "Reads" is the turn reply's member.
+func TestTurnStateSurvivesALaterSetOfTheOptOut(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML+keyTrue, soloScriptN("a1", "a2", "a3"))
+	first := submitSolo(t, h, soloIn("s1", "q", nil))
+	conv := first.ConversationID
+	if _, err := h.Engine.ConversationSandbox(sandboxSet(conv, true)); err != nil {
+		t.Fatal(err)
+	}
+	second := submitSolo(t, h, soloIn("s2", "q", &conv))
+	if got := turnReplySandbox(h, first.TurnID); got != "" {
+		t.Fatalf("the sandboxed turn reads %q after the opt-out", got)
+	}
+	if got := turnReplySandbox(h, second.TurnID); got != "none" {
+		t.Fatalf("the next turn reads %q", got)
+	}
+	if _, err := h.Engine.ConversationSandbox(sandboxSet(conv, false)); err != nil {
+		t.Fatal(err)
+	}
+	third := submitSolo(t, h, soloIn("s3", "q", &conv))
+	if got := turnReplySandbox(h, second.TurnID); got != "none" {
+		t.Fatalf("the unconfined turn reads %q after the opt-out was cleared", got)
+	}
+	if got := turnReplySandbox(h, third.TurnID); got != "" {
+		t.Fatalf("the turn after the clear reads %q", got)
+	}
+}
+
+// Line 9a, last sentence: the key withdrawn and restored with no request
+// between, the conversation's next turn is recorded none.
+func TestKeyWithdrawnAndRestoredWithNoRequestBetween(t *testing.T) {
+	first := enginetest.New(t, enginetest.RosterTOML+keyTrue, nil)
+	conv := newConv(t, first.Engine, "c")
+	if _, err := first.Engine.ConversationSandbox(sandboxSet(conv, true)); err != nil {
+		t.Fatal(err)
+	}
+	first.Crash()
+	second := enginetest.New(t, enginetest.RosterTOML+keyFalse, nil, enginetest.OnJournalOf(first))
+	second.Crash()
+	third := enginetest.New(t, enginetest.RosterTOML+keyTrue, soloScriptN("a1"), enginetest.OnJournalOf(second))
+	next := submitSolo(t, third, soloIn("s1", "q", &conv))
+	if state, n := turnSandboxColumns(t, third, next.TurnID); state != "none" || n || next.Sandbox != "none" || next.OptOutNotApplied {
+		t.Fatalf("recorded %q %v, reply %+v", state, n, next)
+	}
+}
+
+// Deliverable 3: a selected submit under a stored opt-out records and says the
+// state of the table's rows: none when the key permits, required with
+// opt_out_not_applied when the key is false, the reply's JSON and its replay
+// alike.
+func TestSelectedSubmitUnderAStoredOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name, tail, sandbox string
+		notApplied          bool
+	}{
+		{"key true", keyTrue, "none", false},
+		{"key false", keyFalse, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := enginetest.New(t, selectorRoster("", keyTrue), nil)
+			conv := newConv(t, first.Engine, "c")
+			if _, err := first.Engine.ConversationSandbox(sandboxSet(conv, true)); err != nil {
+				t.Fatal(err)
+			}
+			first.Crash()
+			h := enginetest.New(t, selectorRoster("", tc.tail), reviewedScripts(), enginetest.OnJournalOf(first))
+			req := selectReq("s1", "pick")
+			req.ConversationID = &conv
+			reply, err := h.Engine.Submit(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reply.State != wire.StateSelecting || reply.Sandbox != tc.sandbox || reply.OptOutNotApplied != tc.notApplied {
+				t.Fatalf("reply = %+v", reply)
+			}
+			wantState := "required"
+			if tc.sandbox != "" {
+				wantState = tc.sandbox
+			}
+			if state, n := turnSandboxColumns(t, h, reply.TurnID); state != wantState || n != tc.notApplied {
+				t.Fatalf("recorded %q %v", state, n)
+			}
+			raw, err := json.Marshal(reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var members map[string]any
+			if err := json.Unmarshal(raw, &members); err != nil {
+				t.Fatal(err)
+			}
+			_, hasSandbox := members["sandbox"]
+			_, hasNotApplied := members["opt_out_not_applied"]
+			if hasSandbox != (tc.sandbox != "") || hasNotApplied != tc.notApplied {
+				t.Fatalf("encoded reply %s", raw)
+			}
+			replay, err := h.Engine.Submit(req)
+			if err != nil || !reflect.DeepEqual(replay, reply) {
+				t.Fatalf("replay = %+v, %v", replay, err)
+			}
+		})
 	}
 }
