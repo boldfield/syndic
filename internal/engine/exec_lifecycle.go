@@ -218,7 +218,7 @@ func (e *Engine) recoverExecDirs(ctx context.Context) {
 			continue
 		}
 		if started && !confirmed {
-			if cause, ok := e.establishNoContainment(ctx, backend, seq, callSpec(root)); !ok {
+			if cause, ok := e.establishNoContainment(ctx, e.recoveryBackend(tc.TurnID, backend), seq, callSpec(root)); !ok {
 				e.execGate.Close(fmt.Sprintf("call %s: containment of an earlier run not confirmed empty", callID))
 				if err := e.recordExecOutcome(callID, journal.ExecContainmentUnverified, cause); err != nil && !errors.Is(err, journal.ErrExecOutcomeRecorded) {
 					log.Printf("engine: call %s: containment outcome not journaled: %v", callID, err)
@@ -230,6 +230,21 @@ func (e *Engine) recoverExecDirs(ctx context.Context) {
 			log.Printf("engine: call %s: exec directory of an earlier run not removed: %v", callID, err)
 		}
 	}
+}
+
+// recoveryBackend is the backend that ran a call of turnID: the unconfined one
+// for a turn recorded "none", read from the turn's own record and not from the
+// conversation's present opt-out or the roster loaded now (v26 delta, section
+// 4). A turn whose state is "required" or unknown has the run's backend.
+func (e *Engine) recoveryBackend(turnID string, run sandbox.Backend) sandbox.Backend {
+	row, err := e.store.GetTurn(turnID)
+	if err != nil || row == nil {
+		return run
+	}
+	if SandboxStateOfTurn(e.store, row) == journal.TurnSandboxNone {
+		return e.unconfinedBackend()
+	}
+	return run
 }
 
 // establishNoContainment terminates whatever remains of an earlier run's
