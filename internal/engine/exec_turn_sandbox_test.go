@@ -1,7 +1,10 @@
 package engine_test
 
 import (
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +30,7 @@ author = "author"
 required_reviewers = ["reviewer"]
 tools = ["read", "exec"]
 reviewer_tools = ["read", "exec"]
+network_allow = ["preset.example.com"]
 
 [tools]
 max_calls_per_turn = 30
@@ -64,6 +68,71 @@ func authorAndReviewerBash(t *testing.T, prefix string) map[string][]fake.Step {
 	}
 }
 
+// twoRoundBash is the steps of a review turn of two rounds: the reviewer
+// blocks the first candidate, the author revises, and the reviewer approves
+// the second; the author and the reviewer each run one command in each round.
+func twoRoundBash(t *testing.T, prefix string) map[string][]fake.Step {
+	t.Helper()
+	args := func(c string) string {
+		b, _ := json.Marshal(map[string]string{"command": c})
+		return string(b)
+	}
+	return map[string][]fake.Step{
+		"author": {
+			toolStepWith(call(prefix+"a1", tools.NameBash, args("echo "+prefix+"-author-1"))),
+			enginetest.Reply(commandAllow),
+			enginetest.Reply(authorText),
+			enginetest.Reply(commandAllow),
+			toolStepWith(call(prefix+"a2", tools.NameBash, args("echo "+prefix+"-author-2"))),
+			enginetest.Reply(commandAllow),
+			enginetest.Reply(revisedText),
+			enginetest.Reply(commandAllow),
+		},
+		"reviewer": {
+			toolStepWith(call(prefix+"r1", tools.NameBash, args("echo "+prefix+"-reviewer-1"))),
+			blockStep("b1"),
+			toolStepWith(call(prefix+"r2", tools.NameBash, args("echo "+prefix+"-reviewer-2"))),
+			v2Verdict("1", "approve", "", "b1 withdrawn"),
+		},
+	}
+}
+
+// untilEvents blocks on the journal's event stream, checking cond before the
+// first event and after each, and fails the test if the stream stops or the
+// wait timeout passes first. It polls nothing and sleeps never.
+func untilEvents(t *testing.T, h *enginetest.Harness, what string, cond func() bool) {
+	t.Helper()
+	sub, _, err := h.Hub.Subscribe(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), enginetest.WaitTimeout)
+	defer cancel()
+	for !cond() {
+		if _, err := sub.Next(ctx); err != nil {
+			t.Fatalf("waiting for %s: %v", what, err)
+		}
+	}
+}
+
+// endsAs waits, on the event stream, for the turn to end and checks how.
+func endsAs(t *testing.T, h *enginetest.Harness, turnID, state, reason string) {
+	t.Helper()
+	var row *journal.TurnRow
+	untilEvents(t, h, "the turn to end", func() bool {
+		r, err := h.Store.GetTurn(turnID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row = r
+		return r.TerminalState != ""
+	})
+	if state != "" && (row.TerminalState != state || row.TerminalReason != reason) {
+		t.Fatalf("turn ended %q %q, want %q %q", row.TerminalState, row.TerminalReason, state, reason)
+	}
+}
+
 func reviewIn(id string, conv string) wire.SubmitRequest {
 	preset := "execreview"
 	return wire.SubmitRequest{SubmissionID: id, Input: "question", Preset: &preset, Workspace: "", ConversationID: &conv}
@@ -87,7 +156,7 @@ func execHarness(t *testing.T, roster string, steps map[string][]fake.Step, conf
 			SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir(), Network: fixtureNetwork},
 			TempDir:  t.TempDir(),
 		}, conf, unconf))
-	return enginetest.New(t, refereeRoster(roster), steps, append(opts, extra...)...)
+	return enginetest.New(t, strings.Replace(refereeRoster(roster), "max_rounds = 0", "max_rounds = 2", 1), steps, append(opts, extra...)...)
 }
 
 func submitExecReview(t *testing.T, h *enginetest.Harness, id, conv string) wire.SubmitReply {
@@ -98,7 +167,7 @@ func submitExecReview(t *testing.T, h *enginetest.Harness, id, conv string) wire
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	endsAs(t, h, reply.TurnID, engine.StateApproved, "all_approved")
 	return reply
 }
 
@@ -110,8 +179,8 @@ func submitExecReview(t *testing.T, h *enginetest.Harness, id, conv string) wire
 func TestTurnRecordedNoneRunsEveryCommandUnconfinedAndSandboxedTurnConfined(t *testing.T) {
 	scripts := append(sandbox.FakeSelfTestScripts("", true), sandbox.FakeSelfTestScripts("", true)...)
 	conf := sandbox.NewFake(allCaps, append(scripts, sandbox.FakeScript{}, sandbox.FakeScript{})...)
-	unconf := sandbox.NewFakeUnconfined(sandbox.FakeScript{}, sandbox.FakeScript{})
-	steps := authorAndReviewerBash(t, "n")
+	unconf := sandbox.NewFakeUnconfined(sandbox.FakeScript{}, sandbox.FakeScript{}, sandbox.FakeScript{}, sandbox.FakeScript{})
+	steps := twoRoundBash(t, "n")
 	more := authorAndReviewerBash(t, "s")
 	steps["author"] = append(steps["author"], more["author"]...)
 	steps["reviewer"] = append(steps["reviewer"], more["reviewer"]...)
@@ -124,8 +193,8 @@ func TestTurnRecordedNoneRunsEveryCommandUnconfinedAndSandboxedTurnConfined(t *t
 	}
 	first := submitExecReview(t, h, "s1", optOut)
 	starts := sandbox.StartsConfined(conf, unconf)[startsAtBoot:]
-	if len(starts) != 2 || len(unconf.Starts()) != 2 {
-		t.Fatalf("starts %+v, want the two commands, both on the unconfined fake", starts)
+	if len(starts) != 4 || len(unconf.Starts()) != 4 {
+		t.Fatalf("starts %+v, want the four commands of two rounds, all on the unconfined fake", starts)
 	}
 	for i, s := range starts {
 		if s.Confined {
@@ -136,7 +205,7 @@ func TestTurnRecordedNoneRunsEveryCommandUnconfinedAndSandboxedTurnConfined(t *t
 		}
 	}
 	calls, err := h.Store.ExecCallsByTurn(first.TurnID)
-	if err != nil || len(calls) != 2 {
+	if err != nil || len(calls) != 4 {
 		t.Fatalf("exec calls %+v, err %v", calls, err)
 	}
 	for _, c := range calls {
@@ -150,8 +219,8 @@ func TestTurnRecordedNoneRunsEveryCommandUnconfinedAndSandboxedTurnConfined(t *t
 	if second.Sandbox != "" {
 		t.Fatalf("reply sandbox %q", second.Sandbox)
 	}
-	if len(unconf.Starts()) != 2 {
-		t.Fatalf("a sandboxed turn started %d commands unconfined", len(unconf.Starts())-2)
+	if len(unconf.Starts()) != 4 {
+		t.Fatalf("a sandboxed turn started %d commands unconfined", len(unconf.Starts())-4)
 	}
 	var confined []sandbox.FakeStart
 	for _, s := range sandbox.StartsConfined(conf) {
@@ -283,7 +352,7 @@ func submitReviewNoReviewerExec(t *testing.T, h *enginetest.Harness, id, conv st
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitEnded(t, h, reply.TurnID)
+	endsAs(t, h, reply.TurnID, "", "")
 	return reply
 }
 
@@ -369,12 +438,13 @@ func TestRecoveryReadsTheTurnsRecordedState(t *testing.T) {
 	}
 	req := reviewIn("s1", conv)
 	req.Workspace = workspaceDir(t)
-	reply, err := h.Engine.Submit(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the command to start", func() bool { return len(unconf.Starts()) == 1 })
-	scratch := unconf.Starts()[0].ScratchDir
+	var reply wire.SubmitReply
+	scratch := untilCallJournaled(t, h, area, func() {
+		var err error
+		if reply, err = h.Engine.Submit(req); err != nil {
+			t.Fatal(err)
+		}
+	})
 	h.Crash()
 	t.Cleanup(func() { _ = engine.RemoveCallArea(strings.TrimSuffix(scratch, "/scratch")) })
 
@@ -396,5 +466,83 @@ func TestRecoveryReadsTheTurnsRecordedState(t *testing.T) {
 	}
 	if r := second.Engine.ExecOffReason(); r != "" {
 		t.Errorf("exec off after a confirmed recovery: %q", r)
+	}
+}
+
+// untilCallJournaled blocks until the first command's call is journaled,
+// which is after its directory and marker are made, and returns the scratch
+// directory the command is given in it. It waits on the engine's own hook, not
+// on a poll.
+func untilCallJournaled(t *testing.T, h *enginetest.Harness, area string, trigger func()) string {
+	t.Helper()
+	journaled := make(chan struct{})
+	var once sync.Once
+	h.Engine.SetExecBeforeRunHook(func() { once.Do(func() { close(journaled) }) })
+	trigger()
+	select {
+	case <-journaled:
+	case <-time.After(enginetest.WaitTimeout):
+		t.Fatal("the command was never journaled")
+	}
+	entries, err := os.ReadDir(area)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "syndic-exec-") {
+			return filepath.Join(area, e.Name(), "scratch")
+		}
+	}
+	t.Fatal("no call directory was made")
+	return ""
+}
+
+// Line 17, the other state: an unfinished turn recorded required is recovered
+// through the confined backend although the roster loaded now says none, whose
+// run backend is the unconfined one.
+func TestRecoveryOfTurnRecordedRequiredAcrossRosterChange(t *testing.T) {
+	conf := sandbox.NewFake(allCaps, append(append(sandbox.FakeSelfTestScripts("", true), sandbox.FakeSelfTestScripts("", true)...), sandbox.FakeScript{Runtime: time.Minute})...)
+	unconf := sandbox.NewFakeUnconfined()
+	args, _ := json.Marshal(map[string]string{"command": "sleep 100"})
+	steps := map[string][]fake.Step{
+		"author": {toolStepWith(call("u1", tools.NameBash, string(args))), enginetest.Reply(commandAllow)},
+	}
+	area := t.TempDir()
+	opts := func(c, u *sandbox.Fake) enginetest.Option {
+		return enginetest.WithExecFakes(engine.ExecOptions{
+			Shells:   []string{fakeShell(t, "bash")},
+			SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir(), Network: fixtureNetwork},
+			TempDir:  area,
+		}, c, u)
+	}
+	h := enginetest.New(t, refereeRoster(turnSandboxRoster), steps, append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes), opts(conf, unconf))...)
+	conv := newConv(t, h.Engine, "plain")
+	req := reviewIn("s1", conv)
+	req.Workspace = workspaceDir(t)
+	var reply wire.SubmitReply
+	scratch := untilCallJournaled(t, h, area, func() {
+		var err error
+		if reply, err = h.Engine.Submit(req); err != nil {
+			t.Fatal(err)
+		}
+	})
+	h.Crash()
+	t.Cleanup(func() { _ = engine.RemoveCallArea(strings.TrimSuffix(scratch, "/scratch")) })
+
+	none := strings.Replace(turnSandboxRoster, "[tools.exec]", "[tools.exec]\nsandbox = \"none\"", 1)
+	none = strings.Replace(none, "conversation_opt_out = true\n", "", 1)
+	none = strings.Replace(none, `network_allow = ["example.com"]`+"\n", "", 1)
+	none = strings.Replace(none, `network_allow = ["preset.example.com"]`+"\n", "", 1)
+	conf2 := sandbox.NewFake(allCaps)
+	unconf2 := sandbox.NewFakeUnconfined()
+	leftConfined := conf2.AddLeftover(scratch, sandbox.FakeScript{})
+	second := enginetest.New(t, refereeRoster(none), nil,
+		append(refereeOpts(), opts(conf2, unconf2), enginetest.OnJournalOf(h))...)
+	if leftConfined.Alive() {
+		t.Error("what the confined command left running was not found: recovery did not use the confined backend for a turn recorded required")
+	}
+	row, err := second.Store.GetTurn(reply.TurnID)
+	if err != nil || row.SandboxState != journal.TurnSandboxRequired {
+		t.Fatalf("turn %+v, err %v", row, err)
 	}
 }
