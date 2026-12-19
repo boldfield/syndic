@@ -34,6 +34,10 @@ type openTurn struct {
 	eff             config.Effective
 	attemptDeadline time.Duration
 	turnDeadline    time.Time
+	// sandboxState and optOutNotApplied are the turn's recorded sandbox state
+	// (v26 delta, section 4), fixed at submit.
+	sandboxState     string
+	optOutNotApplied bool
 
 	// Timers and in-flight attempts, owned by Engine.mu.
 	stopTurn    func() bool
@@ -269,14 +273,17 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			conflict.TurnID = strPtr(prior.ID)
 			return wire.SubmitReply{}, conflict
 		}
-		reply := wire.SubmitReply{TurnID: prior.ID, Preset: prior.Preset, ConversationID: prior.ConversationID}
+		// The sandbox members come from the turn's two columns alone, never
+		// from the roster or the conversation as they stand now.
+		sandboxMember, notApplied := sandboxReplyMembers(prior.SandboxState, prior.OptOutNotApplied)
+		reply := wire.SubmitReply{TurnID: prior.ID, Preset: prior.Preset, ConversationID: prior.ConversationID, Sandbox: sandboxMember, OptOutNotApplied: notApplied}
 		if prior.ContextHash != nil {
 			reply.ContextHash = *prior.ContextHash
 		}
 		if req.Select {
 			// A selected submit is replayed as it was first answered, in any
 			// state of its turn (v11 delta, section 4, "Creation").
-			return wire.SubmitReply{TurnID: prior.ID, State: wire.StateSelecting, ConversationID: prior.ConversationID, ContextHash: reply.ContextHash}, nil
+			return wire.SubmitReply{TurnID: prior.ID, State: wire.StateSelecting, ConversationID: prior.ConversationID, ContextHash: reply.ContextHash, Sandbox: sandboxMember, OptOutNotApplied: notApplied}, nil
 		}
 		stored, ok, err := readBudget(prior)
 		if err != nil {
@@ -431,6 +438,8 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		attachments                            []journal.AttachmentContent
 		stored                                 []prompt.Attachment
 		retryContext                           *retryTurnContext
+		sandboxState                           string
+		optOutNotApplied                       bool
 	)
 	// The attachment policy needs only the roster, so it runs before the
 	// transaction and before any file is opened.
@@ -457,6 +466,11 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		}
 		convID, workspace, err = adoptSubmitConversation(tx, emit, conversationID, req.Workspace)
 		if err != nil {
+			return err
+		}
+		// The state is read under the lock this submit holds and written by
+		// the INSERT below, in this transaction (v26 delta, section 3).
+		if sandboxState, optOutNotApplied, err = e.turnSandbox(tx, convID); err != nil {
 			return err
 		}
 		// The history is rendered once, here, and admission, the stored
@@ -553,7 +567,8 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			BudgetJSON:        budgetJSON,
 			MaxRoundsInEffect: &maxRounds,
 			MaxRoundsCeiling:  &ceiling,
-			SandboxState:      journal.DefaultTurnSandboxState,
+			SandboxState:      sandboxState,
+			OptOutNotApplied:  optOutNotApplied,
 		})
 		if err != nil {
 			return err
@@ -599,30 +614,32 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	}
 
 	t := &openTurn{
-		id:              turnID,
-		mode:            eff.Preset.Mode,
-		author:          author,
-		input:           input,
-		history:         doc,
-		contextHash:     contextHash,
-		attachmentBytes: attachmentBlockBytes(attachments),
-		attachments:     stored,
-		retryContext:    retryContext,
-		eff:             eff,
-		attemptDeadline: attempt,
-		turnDeadline:    turnDeadline,
-		submitTime:      e.clock.Now(),
-		workspace:       workspace,
-		screener:        screener,
-		required:        required,
-		approved:        map[string]bool{},
-		results:         map[string]reviewResult{},
-		maxRounds:       maxRounds,
-		stopAttempt:     map[string]func() bool{},
-		pending:         map[string]time.Time{},
-		mcpPins:         mcpPins,
-		mcpPinHash:      mcpPinHash,
-		mcpPinErr:       mcpPinErr,
+		id:               turnID,
+		mode:             eff.Preset.Mode,
+		author:           author,
+		input:            input,
+		history:          doc,
+		contextHash:      contextHash,
+		attachmentBytes:  attachmentBlockBytes(attachments),
+		attachments:      stored,
+		retryContext:     retryContext,
+		eff:              eff,
+		attemptDeadline:  attempt,
+		turnDeadline:     turnDeadline,
+		submitTime:       e.clock.Now(),
+		workspace:        workspace,
+		screener:         screener,
+		required:         required,
+		approved:         map[string]bool{},
+		results:          map[string]reviewResult{},
+		maxRounds:        maxRounds,
+		stopAttempt:      map[string]func() bool{},
+		pending:          map[string]time.Time{},
+		mcpPins:          mcpPins,
+		mcpPinHash:       mcpPinHash,
+		mcpPinErr:        mcpPinErr,
+		sandboxState:     sandboxState,
+		optOutNotApplied: optOutNotApplied,
 	}
 	e.open = t
 	e.armTurn(t)
@@ -631,6 +648,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	}
 
 	reply := wire.SubmitReply{TurnID: turnID, Preset: eff.PresetName, EstimatedTokens: int64(rec.Projected), WorstCaseEstimatedTokens: int64(rec.WorstCaseProjected), Phases: rec.Phases, ConversationID: convID, ContextHash: contextHash}
+	reply.Sandbox, reply.OptOutNotApplied = sandboxReplyMembers(sandboxState, optOutNotApplied)
 	if eff.QuickProfile != "" {
 		reply.QuickProfile = strPtr(eff.QuickProfile)
 	}
