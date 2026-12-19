@@ -1,0 +1,25 @@
+package main
+
+import (
+	"runtime"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+// sigSetmask is SIG_SETMASK of <signal.h> on macOS.
+const sigSetmask = 3
+
+// withSignalsUnblocked runs f, which replaces the process image, on a thread
+// whose signal mask is empty: the mask is inherited across the replacement,
+// and the new image must receive SIGTERM and SIGINT (v12 delta, section 4,
+// step 5). __pthread_sigmask sets the mask of the calling thread only.
+func withSignalsUnblocked(f func() error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var none uint32
+	if _, _, errno := unix.RawSyscall(unix.SYS___PTHREAD_SIGMASK, sigSetmask, uintptr(unsafe.Pointer(&none)), 0); errno != 0 {
+		return errno
+	}
+	return f()
+}

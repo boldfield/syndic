@@ -58,6 +58,7 @@ type Engine interface {
 	CreateConversation(engine.ConversationCreation) (wire.ConversationCreateReply, error)
 	DescribePreset(name string) (wire.PresetReply, error)
 	ConversationSandbox(engine.ConversationSandboxChange) (wire.ConversationSandboxReply, error)
+	Reload(ctx context.Context, force bool) (wire.ReloadAcceptedReply, error)
 }
 
 // Options configures a Server.
@@ -336,6 +337,9 @@ const (
 // writer of the socket.
 type connection struct {
 	server *Server
+	// ctx ends when the client's connection is done being read; set before
+	// the first request is handled.
+	ctx    context.Context
 	conn   net.Conn
 	reader *wire.Reader
 	writer *wire.Writer
@@ -369,6 +373,11 @@ type connection struct {
 	writtenSeq int64
 	wake       chan struct{}
 	senderDone chan struct{}
+	// reloads counts the reload requests whose reply is not yet queued;
+	// stopAt is when the stopping notice was asked for. The notice waits
+	// for those replies (stop).
+	reloads int
+	stopAt  time.Time
 }
 
 type outFrame struct {
@@ -525,13 +534,21 @@ func (c *connection) droppingLocked() bool {
 
 // stop sends the stopping notice once the subscriber, if any, has been queued
 // every event up to maxSeq, and waits for the sender to finish.
+//
+// A reload request on the connection is answered first: the engine stops
+// on admitting it, and its reload_accepted, or the stopping refusal of one
+// whose check a stop signal ended, goes out under the connection's ordinary
+// write deadline before the notice (v12 delta, section 3, step 6).
 func (c *connection) stop(maxSeq int64) {
 	start := time.Now()
 	// Set first: it releases a write that is already stuck.
 	_ = c.conn.SetWriteDeadline(start.Add(2 * stoppingGrace))
+	c.mu.Lock()
+	c.stopAt = start
+	c.mu.Unlock()
 	for time.Since(start) < stoppingGrace {
 		c.mu.Lock()
-		caughtUp := c.sub == nil || c.queuedSeq >= maxSeq || c.final != nil || c.shut
+		caughtUp := (c.sub == nil || c.queuedSeq >= maxSeq) && c.reloads == 0 || c.final != nil || c.shut
 		c.mu.Unlock()
 		if caughtUp {
 			break
@@ -701,6 +718,7 @@ func (g gateWriter) Write(p []byte) (int, error) {
 
 func (c *connection) handle() {
 	ctx, cancel := context.WithCancel(context.Background())
+	c.ctx = ctx
 	var requests sync.WaitGroup
 	defer func() {
 		cancel()
@@ -962,11 +980,24 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		}
 		c.handlePreset(frame)
 	case wire.RequestReload:
-		// No handler is registered yet: a later task of the v12 delta adds the
-		// engine behaviour behind this request. Until then every reload is
-		// unavailable because there is no executable to check.
-		detail := wire.ReloadDetailNoExecutable
-		c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeReloadUnavailable, Detail: &detail})
+		var req wire.ReloadRequest
+		if !c.decode(frame, &req) {
+			return
+		}
+		// The context ends with the connection: a client that goes away
+		// during the check ends the reload, and after admission the stop
+		// and the start go on without it.
+		c.mu.Lock()
+		c.reloads++
+		c.mu.Unlock()
+		reply, err := c.server.engine.Reload(c.ctx, req.Force)
+		if err == nil || c.ctx.Err() == nil || !errors.Is(err, context.Canceled) {
+			// A client gone during the check has no one to answer.
+			c.respond(frame.ID, "reload", reply, err)
+		}
+		c.mu.Lock()
+		c.reloads--
+		c.mu.Unlock()
 	case wire.RequestConversationName:
 		if !c.server.has(wire.FeatureConversationNames) {
 			c.sendError(frame.ID, &wire.Error{Code: wire.ErrorCodeBadRequest})
