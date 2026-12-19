@@ -575,10 +575,14 @@ func TestKeptRunsRandomAnswersKeepTheirProperties(t *testing.T) {
 	}
 }
 
-// The cost at the largest answer a turn may carry: the wire frame is 1 MiB, so
-// no answer is longer.
+// The cost at the largest answer a turn may carry: the model transport accepts
+// a response body of up to 16 MiB (internal/transport/openai/adapter.go), and
+// an answer is no longer than that.
 func TestKeptRunsLargestAnswerFinishesInOrdinaryTime(t *testing.T) {
-	const size = 1 << 20
+	const size = 16 << 20
+	// The heaviest shape (one encoded token, which every decoding of every
+	// encoding reaches) is run at the full size; the rest at 1/8, each in
+	// parallel. The cost is about 1.4 microseconds a byte, 22 s at 16 MiB.
 	rng := rand.New(rand.NewSource(5))
 	file := make([]byte, 1<<18)
 	for i := range file {
@@ -619,15 +623,39 @@ func TestKeptRunsLargestAnswerFinishesInOrdinaryTime(t *testing.T) {
 		"base64 of file text":   []byte(strings.Repeat(b64std(string(file[:3000])), size/4000)),
 		"url shaped token":      append([]byte("https://x.test/?q="), b64(size-18)...),
 		"many short URLs":       bytes.Repeat([]byte("https://x.test/a?b=c&d=e;f "), size/27),
-		"percent encoded token": []byte(pct(string(file[:size/4]))),
+		"percent encoded token": []byte(pct(string(file))),
 	}
 	for name, answer := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if name != "one base64 token" {
+				answer = answer[:len(answer)/8]
+			}
 			start := time.Now()
 			runs, found := KeptRuns(answer, c)
 			t.Logf("%d bytes: %d runs, %d found, %s", len(answer), len(runs), len(found), time.Since(start))
-			if d := time.Since(start); d > 20*time.Second {
+			if d := time.Since(start); d > 90*time.Second {
 				t.Fatalf("took %s", d)
+			}
+		})
+	}
+}
+
+func TestKeptRunsRule3LowerCaseIsUnicode(t *testing.T) {
+	cases := []struct{ name, corpus, token string }{
+		{"accented", "ñandúñandúñandú-élan", "ÑANDÚÑANDÚÑANDÚ-ÉLAN"},
+		// U+023A is two bytes and lower-cases to U+2C65, three bytes: the
+		// token is shorter than a window and its lower case is not.
+		{"growing short token", "ⱥⱥⱥⱥⱥⱥ", "ȺȺȺȺȺȺ"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := "see " + tc.token + " ok"
+			runs, found := keptRunsOf(answer, corpusOf(tc.corpus))
+			wantCovered(t, answer, runs, tc.token)
+			wantNotTouched(t, answer, runs, "see")
+			if !contains(found, tc.corpus) {
+				t.Fatalf("found = %q, want %q among them", found, tc.corpus)
 			}
 		})
 	}

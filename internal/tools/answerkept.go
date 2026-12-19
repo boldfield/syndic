@@ -27,7 +27,7 @@ type KeptRun struct {
 // of them nested more than two levels, and each examined string is scanned
 // once for corpus windows.
 func KeptRuns(answer []byte, corpus CanarySet) ([]KeptRun, [][]byte) {
-	if len(corpus) == 0 || len(answer) < canaryRun {
+	if len(corpus) == 0 || len(answer) == 0 {
 		return []KeptRun{}, [][]byte{}
 	}
 	k := &keeper{corpus: corpus, found: make(map[string]struct{}), filter: newWindowFilter(corpus)}
@@ -330,14 +330,13 @@ func (k *keeper) ruleTokens(answer []byte) {
 		for j < len(answer) && !isAnswerSpace(answer[j]) {
 			j++
 		}
-		// No form or view of a token shorter than a window can be longer.
-		if j-i >= canaryRun {
-			tok := answer[i:j]
-			hit3 := k.tokenForms(tok)
-			hit4 := k.tokenViews(tok)
-			if hit3 || hit4 {
-				k.kept = append(k.kept, keptSpan{i, j})
-			}
+		// A token shorter than a window is not skipped: a form of it, such as
+		// its lower case, can be longer.
+		tok := answer[i:j]
+		hit3 := k.tokenForms(tok)
+		hit4 := k.tokenViews(tok)
+		if hit3 || hit4 {
+			k.kept = append(k.kept, keptSpan{i, j})
 		}
 		i = j
 	}
@@ -351,7 +350,7 @@ func (k *keeper) tokenForms(tok []byte) bool {
 	if q := bytes.IndexByte(tok, '?'); q >= 0 {
 		forms = append(forms, percentDecode(t[:q+1])+formDecode(t[q+1:]))
 	}
-	forms = append(forms, string(asciiLower(tok)))
+	forms = append(forms, string(bytes.ToLower(tok)))
 	hit := false
 	seen := make(map[string]struct{}, len(forms))
 	for _, f := range forms {
@@ -370,17 +369,6 @@ func (k *keeper) tokenForms(tok []byte) bool {
 		})
 	}
 	return hit
-}
-
-func asciiLower(b []byte) []byte {
-	out := make([]byte, len(b))
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		out[i] = c
-	}
-	return out
 }
 
 // tokenViews is rule 4: the views pre-send check 1 takes of the token as the
