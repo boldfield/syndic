@@ -78,6 +78,12 @@ type StdioSession struct {
 // discovery and no second initialize; otherwise the revision is detected, and
 // the session returned is what was decided, a legacy session open. next numbers
 // the requests under the current revision; nil numbers them from 1.
+//
+// A listing that fails on a complete reply, a JSON-RPC error or a result the
+// listing's bounds refuse, leaves the stream in step: the session is returned
+// with the error, and the process can serve the next exchange. A listing that
+// fails before a reply was read, or before the revision was decided, returns
+// the zero session: the process's state is unknown.
 func ListStdioKeep(ctx context.Context, protocol string, w io.Writer, s *wire.Stream, opts mcp.ListOptions, kept StdioSession, next func() int64) (Listed, StdioSession, error) {
 	if next == nil {
 		var n int64
@@ -88,13 +94,13 @@ func ListStdioKeep(ctx context.Context, protocol string, w io.Writer, s *wire.St
 	case kept.Legacy != nil:
 		ls, err := listLegacy(ctx, kept.Legacy, opts)
 		if err != nil {
-			return Listed{}, StdioSession{}, err
+			return Listed{}, inStep(kept, err), err
 		}
 		return Listed{Listing: ls, Revision: mcp.LegacyRevision}, kept, nil
 	case kept.Revision == mcp.CurrentRevision:
 		ls, err := listCurrent(ctx, w, s, opts, info, next)
 		if err != nil {
-			return Listed{}, StdioSession{}, err
+			return Listed{}, inStep(kept, err), err
 		}
 		return Listed{Listing: ls, Revision: mcp.CurrentRevision}, kept, nil
 	}
@@ -114,22 +120,27 @@ func ListStdioKeep(ctx context.Context, protocol string, w io.Writer, s *wire.St
 	d := DiscoverStdio(protocol, wait, w, s, info)
 	switch d.Outcome {
 	case mcp.OutcomeCurrent:
+		decided := StdioSession{Revision: d.Revision}
 		ls, err := listCurrent(ctx, w, s, opts, info, next)
 		if err != nil {
-			return Listed{}, StdioSession{}, err
+			return Listed{}, inStep(decided, err), err
 		}
-		return Listed{Listing: ls, Revision: d.Revision}, StdioSession{Revision: d.Revision}, nil
+		return Listed{Listing: ls, Revision: d.Revision}, decided, nil
 	case mcp.OutcomeLegacy:
 		sess, err := OpenLegacyStdioContext(ctx, w, s, info)
 		if err != nil {
 			return Listed{}, StdioSession{}, err
 		}
+		decided := StdioSession{Revision: d.Revision, Legacy: sess}
 		ls, err := listLegacy(ctx, sess, opts)
 		if err != nil {
-			sess.Close()
-			return Listed{}, StdioSession{}, err
+			kept := inStep(decided, err)
+			if kept.Legacy == nil {
+				sess.Close()
+			}
+			return Listed{}, kept, err
 		}
-		return Listed{Listing: ls, Revision: d.Revision}, StdioSession{Revision: d.Revision, Legacy: sess}, nil
+		return Listed{Listing: ls, Revision: d.Revision}, decided, nil
 	}
 	if d.Err != nil {
 		return Listed{}, StdioSession{}, d.Err
@@ -137,11 +148,28 @@ func ListStdioKeep(ctx context.Context, protocol string, w io.Writer, s *wire.St
 	return Listed{}, StdioSession{}, errors.New(d.Reason)
 }
 
+// unanswered marks a listing that failed before a reply was read: the request
+// may be unwritten or its reply still to come, so the stream is not in step.
+type unanswered struct{ err error }
+
+func (u unanswered) Error() string { return u.err.Error() }
+func (u unanswered) Unwrap() error { return u.err }
+
+// inStep returns sess when err came after a complete reply, and the zero
+// session when it came before one.
+func inStep(sess StdioSession, err error) StdioSession {
+	var u unanswered
+	if errors.As(err, &u) {
+		return StdioSession{}
+	}
+	return sess
+}
+
 func listCurrent(ctx context.Context, w io.Writer, s *wire.Stream, opts mcp.ListOptions, info ClientInfo, next func() int64) (*mcp.Listing, error) {
 	return mcp.ListTools(func(cursor string) (json.RawMessage, error) {
 		r, err := SendCurrentStdioContext(ctx, w, s, next(), "tools/list", ListParams(cursor), info)
 		if err != nil {
-			return nil, err
+			return nil, unanswered{err}
 		}
 		return wireResult(r)
 	}, opts)
@@ -151,7 +179,7 @@ func listLegacy(ctx context.Context, sess *LegacyStdio, opts mcp.ListOptions) (*
 	return mcp.ListTools(func(cursor string) (json.RawMessage, error) {
 		r, err := sess.SendContext(ctx, sess.NextID(), "tools/list", ListParams(cursor))
 		if err != nil {
-			return nil, err
+			return nil, unanswered{err}
 		}
 		return wireResult(r)
 	}, opts)

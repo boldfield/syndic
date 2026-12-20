@@ -528,3 +528,81 @@ func TestUnconfinedInstanceIsMarkedForRecovery(t *testing.T) {
 		t.Fatal("the mark outlived its instance")
 	}
 }
+
+// CS-11 line 18: a listing the run server answers but that is refused, a
+// JSON-RPC error or a result over the listing's bounds, leaves the stream in
+// step, so the one process serves on: later listings and calls of turns of
+// both states reach it, with no second start and no second detection.
+func TestRunServerRefusedListingKeepsTheProcess(t *testing.T) {
+	two := []json.RawMessage{mcptest.NewTool("alpha", "searches"), mcptest.NewTool("beta", "reads")}
+	t.Run("over the tool limit", func(t *testing.T) {
+		srv := mcptest.New(mcptest.Config{Tools: two})
+		cfg := runServer()
+		f := newStateFixtureWith(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true, srv)
+		if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, ListTurn{None: false}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{MaxTools: 1}, ListTurn{None: true}); !errors.Is(err, mcp.ErrNotOffered) {
+			t.Fatalf("listing over the limit = %v, want refused", err)
+		}
+		got, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, ListTurn{None: true})
+		if err != nil {
+			t.Fatalf("listing after a refused one: %v", err)
+		}
+		if n := len(got.Listing.Tools); n != 2 {
+			t.Fatalf("%d tools listed, want 2", n)
+		}
+		if r := f.callFrom(t, "srv", cfg, "t1", true); r.Kind != mcp.CallResult {
+			t.Fatalf("call = %+v", r)
+		}
+		if n := srv.Count("server/discover"); n != 1 {
+			t.Fatalf("server/discover sent %d times, want once", n)
+		}
+		if s := f.starts(); len(s) != 1 || !s[0].Confined {
+			t.Fatalf("starts = %+v, want the run instance once, confined", s)
+		}
+		if n := len(f.conf.Terminations()); n != 0 {
+			t.Fatalf("%d terminations, want the process left running", n)
+		}
+	})
+	for _, rev := range []string{mcptest.Current, mcptest.Legacy} {
+		t.Run("server error/"+rev, func(t *testing.T) {
+			refuse := mcptest.ErrorReply(-32000, "temporarily unavailable")
+			srv := mcptest.New(mcptest.Config{
+				Revisions: []string{rev},
+				Tools:     two,
+				List:      &refuse,
+			})
+			cfg := runServer()
+			if rev == mcptest.Legacy {
+				cfg.Protocol = "2025-11-25"
+			}
+			f := newStateFixtureWith(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true, srv)
+			for i, none := range []bool{true, false, true} {
+				if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, ListTurn{None: none}); !errors.Is(err, mcp.ErrNotOffered) {
+					t.Fatalf("listing %d = %v, want refused", i, err)
+				}
+			}
+			req := callerRequest(cfg, RunOwner)
+			req.TurnID, req.TurnNone = "t1", true
+			if rev == mcptest.Legacy {
+				req.Revision = mcp.LegacyRevision
+			}
+			if r := f.c.Call(t.Context(), req); r.Kind != mcp.CallResult {
+				t.Fatalf("call after refused listings = %+v", r)
+			}
+			if n := srv.Count("tools/list"); n != 3 {
+				t.Fatalf("tools/list sent %d times, want 3", n)
+			}
+			if rev == mcptest.Current && srv.Count("server/discover") != 1 {
+				t.Fatalf("server/discover sent %d times, want once", srv.Count("server/discover"))
+			}
+			if rev == mcptest.Legacy && srv.Count("initialize") != 1 {
+				t.Fatalf("initialize sent %d times, want once", srv.Count("initialize"))
+			}
+			if s := f.starts(); len(s) != 1 || !s[0].Confined {
+				t.Fatalf("starts = %+v, want the run instance once, confined", s)
+			}
+		})
+	}
+}

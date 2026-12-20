@@ -170,7 +170,9 @@ func NewCaller(l *Lister) *Caller {
 // call to that process takes, so the two never share the pipes at once, and
 // it keeps the process's directories and its revision, with any legacy
 // session, for the calls and later listings: the process is detected once. A
-// listing that fails ends the process, its state being unknown.
+// listing refused on a complete reply, a JSON-RPC error or a result over the
+// listing's bounds, leaves the process and its session as they are; a listing
+// that fails with no reply ends the process, its state being unknown.
 func (c *Caller) listRun(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, timeout time.Duration) (client.Listed, error) {
 	req := CallRequest{Server: name, Config: cfg, Owner: RunOwner, listing: true}
 	s, l, release, err := c.admit(ctx, req)
@@ -185,17 +187,23 @@ func (c *Caller) listRun(ctx context.Context, name string, cfg config.MCPServer,
 	defer cancel()
 	var got client.Listed
 	var listErr error
+	inStep := false
 	reply := l.inst.Call(lctx, func(ctx context.Context) mcp.CallReply {
 		var kept client.StdioSession
 		got, kept, listErr = client.ListStdioKeep(ctx, cfg.Protocol, l.inst.Stdin(), l.stream, opts,
 			client.StdioSession{Revision: l.revision, Legacy: l.legacy}, func() int64 { return c.ids.Add(1) })
-		if listErr == nil {
+		if kept.Revision != "" {
 			l.revision, l.legacy = kept.Revision, kept.Legacy
+			inStep = true
 		}
 		return mcp.CallReply{Kind: mcp.CallResult, Err: listErr}
 	})
 	if reply.Kind == mcp.CallNotSent {
-		listErr = reply.Err
+		listErr, inStep = reply.Err, false
+	}
+	if listErr != nil && inStep {
+		// The server answered: the listing is refused, the process serves on.
+		return client.Listed{}, c.lister.scrubErr(fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, listErr))
 	}
 	if listErr != nil {
 		// A run server that did not answer is in an unknown state: it ends and
