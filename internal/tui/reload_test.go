@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"path/filepath"
 	"strings"
@@ -237,8 +238,12 @@ func TestReloadAcceptedShowsReloadingProbingThenClears(t *testing.T) {
 	if v := r.view(); !strings.Contains(v, "engine: reloading (probing)") {
 		t.Fatalf("no probing banner:\n%s", v)
 	}
-	// The new engine starts.
+	// The new engine starts: the event asks again, and the hello confirms.
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "started", ReloadID: "r1"}
+	})
 	r.app.Update(eventMsg{gen: r.app.gen, frame: startedFrame(9, "run-2", "r1")})
+	r.connect(connectResume)
 	if v := r.view(); strings.Contains(v, "engine: reload") || strings.Contains(v, "restart not confirmed") {
 		t.Fatalf("banner not cleared:\n%s", v)
 	}
@@ -283,7 +288,7 @@ func TestReloadNoEngineAfterTheDeadlineIsNotConfirmedAndKeepsTrying(t *testing.T
 	if strings.Contains(r.view(), "restart not confirmed") {
 		t.Fatal("not confirmed before the deadline")
 	}
-	r.app.Update(reloadDeadlineMsg{id: "r1"})
+	r.app.Update(reloadDeadlineMsg{id: "r1", seq: r.app.reloadDeadlineSeq})
 	if v := r.view(); !strings.Contains(v, "engine: restart not confirmed") || strings.Contains(v, "engine: reloading") {
 		t.Fatalf("after the deadline:\n%s", v)
 	}
@@ -307,7 +312,7 @@ func TestReloadDeadlineIgnoredOnceAnEngineAnswered(t *testing.T) {
 		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "probing", ReloadID: "r1"}
 	})
 	r.connect(connectResume)
-	r.app.Update(reloadDeadlineMsg{id: "r1"})
+	r.app.Update(reloadDeadlineMsg{id: "r1", seq: r.app.reloadDeadlineSeq})
 	if v := r.view(); strings.Contains(v, "restart not confirmed") {
 		t.Fatalf("an answering engine reported as unconfirmed:\n%s", v)
 	}
@@ -343,5 +348,100 @@ func TestHelpListsReload(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("/help does not list /reload")
+	}
+}
+
+func TestReloadEngineStartedEventDoesNotConfirmWhileHelloProbes(t *testing.T) {
+	r := newReloadRig(t)
+	r.app.Update(eventMsg{gen: r.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "probing", ReloadID: "r1"}
+	})
+	r.connect(connectResume)
+	r.app.Update(eventMsg{gen: r.app.gen, frame: startedFrame(9, "run-2", "r1")})
+	// The start fails after the event: the connection ends and nothing answers.
+	r.app.Update(eventMsg{gen: r.app.gen, err: errors.New("lost")})
+	r.app.Update(reloadDeadlineMsg{id: "r1", seq: r.app.reloadDeadlineSeq})
+	if v := r.view(); !strings.Contains(v, "engine: restart not confirmed") {
+		t.Fatalf("failed start after engine_started:\n%s", v)
+	}
+	// Held at probing across the event, the engine is still reloading.
+	r2 := newReloadRig(t)
+	r2.app.Update(eventMsg{gen: r2.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	r2.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "probing", ReloadID: "r1"}
+	})
+	r2.connect(connectResume)
+	r2.app.Update(eventMsg{gen: r2.app.gen, frame: startedFrame(9, "run-2", "r1")})
+	r2.connect(connectResume)
+	if v := r2.view(); !strings.Contains(v, "engine: reloading (probing)") {
+		t.Fatalf("probing across the event:\n%s", v)
+	}
+}
+
+func TestReloadProbingThenGoneIsNotConfirmedAtTheDeadline(t *testing.T) {
+	r := newReloadRig(t)
+	r.app.Update(eventMsg{gen: r.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "probing", ReloadID: "r1"}
+	})
+	r.connect(connectResume)
+	_, cmd := r.app.Update(eventMsg{gen: r.app.gen, err: errors.New("lost")})
+	if cmd == nil {
+		t.Fatal("no deadline armed after the loss")
+	}
+	if v := r.view(); strings.Contains(v, "(probing)") {
+		t.Fatalf("probing kept after the loss:\n%s", v)
+	}
+	r.app.Update(reloadDeadlineMsg{id: "r1", seq: r.app.reloadDeadlineSeq})
+	if v := r.view(); !strings.Contains(v, "engine: restart not confirmed") {
+		t.Fatalf("after the deadline:\n%s", v)
+	}
+}
+
+func TestReloadAcceptedReplyAfterTheConnectionWasLost(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) { e.reloadReply = wire.ReloadAcceptedReply{RunID: "run-1", ReloadID: "r1"} })
+	reply := dispatch(r.app, "/reload")()
+	r.app.Update(eventMsg{gen: r.app.gen, err: errors.New("EOF")})
+	_, cmd := r.app.Update(reply)
+	if cmd == nil {
+		t.Fatal("no deadline armed")
+	}
+	if v := r.view(); !strings.Contains(v, "engine: reloading") || strings.Contains(v, "engine: reconnecting") {
+		t.Fatalf("reload banner:\n%s", v)
+	}
+	r.app.Update(reloadDeadlineMsg{id: "r1", seq: r.app.reloadDeadlineSeq})
+	if v := r.view(); !strings.Contains(v, "engine: restart not confirmed") {
+		t.Fatalf("deadline banner:\n%s", v)
+	}
+	// A newer hello that already says started settles it.
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "started", ReloadID: "r1"}
+	})
+	r.connect(connectResume)
+	r.app.Update(reply)
+	if v := r.view(); strings.Contains(v, "engine: reload") {
+		t.Fatalf("settled reload shown again:\n%s", v)
+	}
+}
+
+func TestReloadRefusalKeepsAllSixtyFourLinesInOrder(t *testing.T) {
+	r := newReloadRig(t)
+	var lines []string
+	for i := range 64 {
+		lines = append(lines, fmt.Sprintf("line-%03d", i))
+	}
+	r.app.addEngineNotices([]string{"older notice"})
+	r.app.addEngineNotices(lines)
+	r.app.Update(tea.WindowSizeMsg{Width: 100, Height: 100})
+	v := r.view()
+	last := -1
+	for _, l := range lines {
+		i := strings.Index(v, l)
+		if i < 0 || i < last {
+			t.Fatalf("%s missing or out of order:\n%s", l, v)
+		}
+		last = i
 	}
 }

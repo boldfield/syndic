@@ -182,7 +182,7 @@ type App struct {
 	isFirstConnect         bool              // true until first successful connection
 	engineNotices          []string          // lines the engine refused with, shown in the chat
 	reloadTimerFor         string            // the reload whose observation deadline is armed
-	reloadAnswered         bool              // an engine answered since that reload began
+	reloadDeadlineSeq      int               // the newest observation deadline; older ones are stale
 	autoFlag               bool              // --auto was given and the roster has not yet been asked
 	emitBell               func()            // injectable bell emitter; if nil, bells are not emitted
 	reporter               *terminalReporter // the terminal's title; nil when none is written
@@ -1756,6 +1756,14 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 	if msg.frame.Kind == wire.EventKindEngineStopping {
 		return a, tea.Batch(a.armReloadDeadline(), a.reconnect())
 	}
+	if msg.frame.Kind == wire.EventKindEngineStarted && a.state.Reload.ID != "" {
+		// engine_started can be journaled before the start fails: only a hello
+		// that says started confirms the reload, so ask again.
+		var body wire.EvEngineStarted
+		if json.Unmarshal(msg.frame.Body, &body) == nil && body.ReloadID == a.state.Reload.ID {
+			return a, a.reconnect()
+		}
+	}
 
 	// The next read is always armed here, and only here, so there is exactly
 	// one outstanding read; status and turn replies never re-arm it.
@@ -2005,7 +2013,7 @@ func (a *App) reconnect() tea.Cmd {
 	if a.isFirstConnect {
 		kind = connectFirst // nothing has been subscribed to yet
 	}
-	return connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq)
+	return tea.Batch(connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq), a.onReloadConnectionLost())
 }
 
 // quit leaves the engine alone: closing the socket never cancels a turn.

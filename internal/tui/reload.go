@@ -52,7 +52,11 @@ type reloadReplyMsg struct {
 }
 
 // reloadDeadlineMsg says the observation deadline of reload id has passed.
-type reloadDeadlineMsg struct{ id string }
+// Only the newest deadline counts: each loss of the connection starts a new one.
+type reloadDeadlineMsg struct {
+	id  string
+	seq int
+}
 
 // cmdReload sends /reload or /reload force. There is no confirmation prompt.
 func cmdReload(a *App, args []string) tea.Cmd {
@@ -78,6 +82,11 @@ func cmdReload(a *App, args []string) tea.Cmd {
 
 // onReloadReply shows a refusal, or begins the observation of an accepted reload.
 func (a *App) onReloadReply(msg reloadReplyMsg) (tea.Model, tea.Cmd) {
+	if msg.err == nil {
+		// An accepted reload stands even when the connection was lost, and so
+		// the generation moved on, before the reply was read.
+		return a.onReloadAccepted(msg.reply)
+	}
 	if msg.gen != a.gen {
 		return a, nil
 	}
@@ -103,8 +112,17 @@ func (a *App) onReloadReply(msg reloadReplyMsg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	}
-	if a.state.Reload.ID != msg.reply.ReloadID {
-		a.state.Reload = ReloadState{ID: msg.reply.ReloadID, RunID: msg.reply.RunID}
+	return a, nil
+}
+
+// onReloadAccepted begins the observation of an accepted reload and reconciles
+// it with the hello of a connection made since.
+func (a *App) onReloadAccepted(reply wire.ReloadAcceptedReply) (tea.Model, tea.Cmd) {
+	if a.state.Reload.ID != reply.ReloadID {
+		a.state.Reload = ReloadState{ID: reply.ReloadID, RunID: reply.RunID}
+		if a.cl != nil {
+			a.observeReloadHello(a.state.Hello)
+		}
 	}
 	return a, a.armReloadDeadline()
 }
@@ -117,24 +135,39 @@ func (a *App) armReloadDeadline() tea.Cmd {
 		return nil
 	}
 	a.reloadTimerFor = id
-	a.reloadAnswered = false
-	return tea.Tick(reloadObservationDeadline, func(time.Time) tea.Msg { return reloadDeadlineMsg{id: id} })
+	return a.startReloadDeadline()
 }
 
-// onReloadDeadline says the restart is not confirmed when no engine has
-// answered since the reload began. A connection that is still up is an engine
-// still answering, so the deadline is armed again.
+// startReloadDeadline starts a new deadline, which makes any earlier one stale.
+func (a *App) startReloadDeadline() tea.Cmd {
+	id := a.state.Reload.ID
+	a.reloadDeadlineSeq++
+	seq := a.reloadDeadlineSeq
+	return tea.Tick(reloadObservationDeadline, func(time.Time) tea.Msg { return reloadDeadlineMsg{id: id, seq: seq} })
+}
+
+// onReloadConnectionLost is called when the connection ends while a reload is
+// unconfirmed: nothing answers now, so what the last engine said no longer
+// stands, and the time without an answer is counted from here.
+func (a *App) onReloadConnectionLost() tea.Cmd {
+	if a.state.Reload.ID == "" {
+		return nil
+	}
+	a.state.Reload.Probing = false
+	return a.startReloadDeadline()
+}
+
+// onReloadDeadline says the restart is not confirmed when no engine is
+// answering at the deadline. A connection that is still up is an engine still
+// answering, so the deadline is armed again.
 func (a *App) onReloadDeadline(msg reloadDeadlineMsg) (tea.Model, tea.Cmd) {
-	if a.state.Reload.ID != msg.id {
+	if a.state.Reload.ID != msg.id || msg.seq != a.reloadDeadlineSeq {
 		return a, nil
 	}
 	if a.cl != nil {
-		a.reloadTimerFor = ""
-		return a, a.armReloadDeadline()
+		return a, a.startReloadDeadline()
 	}
-	if !a.reloadAnswered {
-		a.state.Reload.Unconfirmed = true
-	}
+	a.state.Reload.Unconfirmed = true
 	return a, nil
 }
 
@@ -146,7 +179,6 @@ func (a *App) observeReloadHello(h wire.HelloReply) {
 	if r.ID == "" {
 		return
 	}
-	a.reloadAnswered = true
 	r.Unconfirmed = false
 	switch {
 	case h.ReloadID == r.ID && h.State == "started":
@@ -164,10 +196,12 @@ func (a *App) observeReloadHello(h wire.HelloReply) {
 
 // addEngineNotices adds lines to the chat as engine notices, in order.
 func (a *App) addEngineNotices(lines []string) {
-	a.engineNotices = append(a.engineNotices, lines...)
-	if n := len(a.engineNotices); n > maxEngineNotices {
-		a.engineNotices = append([]string(nil), a.engineNotices[n-maxEngineNotices:]...)
+	// The whole current list is kept, however long; only older notices go.
+	keep := max(maxEngineNotices-len(lines), 0)
+	if n := len(a.engineNotices); n > keep {
+		a.engineNotices = a.engineNotices[n-keep:]
 	}
+	a.engineNotices = append(append([]string(nil), a.engineNotices...), lines...)
 }
 
 // engineNoticeRows draws the engine notices as safe text, one item each.

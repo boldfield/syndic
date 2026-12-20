@@ -343,9 +343,6 @@ func apply(s State, f wire.Frame) State {
 	case wire.EventKindEngineStarted:
 		var body wire.EvEngineStarted
 		if json.Unmarshal(f.Body, &body) == nil {
-			if s.Reload.ID != "" && body.ReloadID == s.Reload.ID {
-				s.Reload = ReloadState{}
-			}
 			s.Run.ID = body.RunID
 			s.Run.ManifestHash = body.ManifestHash
 			s.Run.RosterHash = body.RosterHash
