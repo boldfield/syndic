@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/mcp"
@@ -74,6 +75,8 @@ type CallRequest struct {
 	// for it. It does not change the run instance, which is confined or not
 	// by the roster, and the apply instance is not given it here.
 	TurnNone bool
+	// listing marks the listing of a run server, which belongs to no turn.
+	listing bool
 }
 
 // unconfinedTurn is whether the request is for a turn recorded "none" and not
@@ -149,7 +152,57 @@ type live struct {
 // NewCaller returns the caller of a run's local servers, over its lister.
 func NewCaller(l *Lister) *Caller {
 	base, cancel := context.WithCancel(context.Background())
-	return &Caller{lister: l, info: client.DefaultClientInfo(), base: base, cancel: cancel}
+	c := &Caller{lister: l, info: client.DefaultClientInfo(), base: base, cancel: cancel}
+	// The listing of a server whose instance is "run" goes through the
+	// caller's slot, so a call and a listing share one process, one session
+	// and one lock.
+	l.caller = c
+	return c
+}
+
+// listRun lists a server whose instance is "run" on its run instance: the one
+// confined process of the engine, started here if no call has started it
+// (v26 delta, section 6, "Which process serves"). It takes the slot every
+// call to that process takes, so the two never share the pipes at once, and
+// it keeps the process's directories and legacy session for the calls. A
+// listing that fails ends the process, its state being unknown.
+func (c *Caller) listRun(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, timeout time.Duration) (client.Listed, error) {
+	req := CallRequest{Server: name, Config: cfg, Owner: RunOwner, listing: true}
+	s, l, release, err := c.admit(ctx, req)
+	if err != nil {
+		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, c.lister.scrubErr(err))
+	}
+	defer release()
+	lctx, cancel := ctx, context.CancelFunc(func() {})
+	if timeout > 0 {
+		lctx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	defer cancel()
+	var got client.Listed
+	var listErr error
+	reply := l.inst.Call(lctx, func(ctx context.Context) mcp.CallReply {
+		var sess *client.LegacyStdio
+		got, sess, listErr = client.ListStdioKeep(ctx, cfg.Protocol, l.inst.Stdin(), l.stream, opts, l.legacy)
+		if listErr == nil && sess != nil {
+			l.legacy = sess
+		}
+		return mcp.CallReply{Kind: mcp.CallResult, Err: listErr}
+	})
+	if reply.Kind == mcp.CallNotSent {
+		listErr = reply.Err
+	}
+	if listErr != nil {
+		// A run server that did not answer is in an unknown state: it ends and
+		// the next use starts a new one.
+		s.unresolved = c.retire(l)
+		s.cur = nil
+		err := fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, listErr)
+		if s.unresolved != nil {
+			err = errors.Join(err, s.unresolved)
+		}
+		return client.Listed{}, c.lister.scrubErr(err)
+	}
+	return got, nil
 }
 
 func notSent(err error) mcp.CallReply { return mcp.CallReply{Kind: mcp.CallNotSent, Err: err} }
@@ -375,7 +428,7 @@ func (c *Caller) selfTest(ctx context.Context, turn string) string {
 
 // turnSelfTest is selfTest for the turn of req, and nothing for an apply.
 func (c *Caller) turnSelfTest(ctx context.Context, req CallRequest) string {
-	if req.Participant == applyParticipant || strings.HasPrefix(req.Owner, applyOwnerPrefix) {
+	if req.listing || req.Participant == applyParticipant || strings.HasPrefix(req.Owner, applyOwnerPrefix) {
 		return ""
 	}
 	if req.unconfinedTurn() && req.Config.Instance != config.MCPInstanceRun {
@@ -392,6 +445,25 @@ func (c *Caller) turnSelfTest(ctx context.Context, req CallRequest) string {
 func (c *Caller) serve(ctx context.Context, req CallRequest, s *slot) (*live, error) {
 	if s.unresolved != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnresolved, s.unresolved)
+	}
+	// The self-test is the turn's and holds for every call of the turn, those
+	// served by an instance already running included: the run instance is
+	// started once and called by turns of both states, so each turn's own
+	// result must govern its calls. It runs once per turn, before the first
+	// instance of the turn starts, and never for a turn that has ended or a
+	// closed gate.
+	if g := c.lister.run.Gate; g != nil {
+		if err := g.Enter(); err != nil {
+			return nil, err
+		}
+	}
+	// An apply belongs to no turn that is open, so it runs no turn self-test;
+	// the one of engine start covers it.
+	if reason := c.turnSelfTest(ctx, req); reason != "" {
+		if err := c.live(s.turn); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason)
 	}
 	if l := s.cur; l != nil && !l.inst.Ended() {
 		if req.Workspace == nil {
@@ -414,21 +486,6 @@ func (c *Caller) serve(ctx context.Context, req CallRequest, s *slot) (*live, er
 			return nil, err
 		}
 		s.cur = nil
-	}
-	// The self-test runs here, before the first instance of the turn starts,
-	// and never for a turn that has ended or a closed gate.
-	if g := c.lister.run.Gate; g != nil {
-		if err := g.Enter(); err != nil {
-			return nil, err
-		}
-	}
-	// An apply belongs to no turn that is open, so it runs no turn self-test;
-	// the one of engine start covers it.
-	if reason := c.turnSelfTest(ctx, req); reason != "" {
-		if err := c.live(s.turn); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason)
 	}
 	if err := c.live(s.turn); err != nil {
 		return nil, err

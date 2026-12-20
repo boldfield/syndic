@@ -57,6 +57,25 @@ func wireResult(r wire.Response) (json.RawMessage, error) {
 // shows a legacy server; section 6: discovery and listing share the server's
 // timeout).
 func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream, opts mcp.ListOptions) (Listed, error) {
+	got, sess, err := ListStdioKeep(ctx, protocol, w, s, opts, nil)
+	if sess != nil {
+		sess.Close()
+	}
+	return got, err
+}
+
+// ListStdioKeep is ListStdio for a process that also serves calls and later
+// listings: a legacy session it opens is returned open, and one passed in as
+// kept is used as it is, with no discovery and no second initialize (v9
+// delta, section 3: the revision holds for the life of the process).
+func ListStdioKeep(ctx context.Context, protocol string, w io.Writer, s *wire.Stream, opts mcp.ListOptions, kept *LegacyStdio) (Listed, *LegacyStdio, error) {
+	if kept != nil {
+		ls, err := listLegacy(ctx, kept, opts)
+		if err != nil {
+			return Listed{}, nil, err
+		}
+		return Listed{Listing: ls, Revision: mcp.LegacyRevision}, kept, nil
+	}
 	if protocol == "" {
 		protocol = mcp.ProtocolAuto
 	}
@@ -65,7 +84,7 @@ func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream
 	if dl, ok := ctx.Deadline(); ok {
 		left := time.Until(dl)
 		if left <= 0 {
-			return Listed{}, context.DeadlineExceeded
+			return Listed{}, nil, context.DeadlineExceeded
 		}
 		if wait = left / 2; wait <= 0 {
 			wait = left
@@ -84,31 +103,35 @@ func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream
 			return wireResult(r)
 		}, opts)
 		if err != nil {
-			return Listed{}, err
+			return Listed{}, nil, err
 		}
-		return Listed{Listing: ls, Revision: d.Revision}, nil
+		return Listed{Listing: ls, Revision: d.Revision}, nil, nil
 	case mcp.OutcomeLegacy:
 		sess, err := OpenLegacyStdioContext(ctx, w, s, info)
 		if err != nil {
-			return Listed{}, err
+			return Listed{}, nil, err
 		}
-		defer sess.Close()
-		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
-			r, err := sess.SendContext(ctx, sess.NextID(), "tools/list", ListParams(cursor))
-			if err != nil {
-				return nil, err
-			}
-			return wireResult(r)
-		}, opts)
+		ls, err := listLegacy(ctx, sess, opts)
 		if err != nil {
-			return Listed{}, err
+			sess.Close()
+			return Listed{}, nil, err
 		}
-		return Listed{Listing: ls, Revision: d.Revision}, nil
+		return Listed{Listing: ls, Revision: d.Revision}, sess, nil
 	}
 	if d.Err != nil {
-		return Listed{}, d.Err
+		return Listed{}, nil, d.Err
 	}
-	return Listed{}, errors.New(d.Reason)
+	return Listed{}, nil, errors.New(d.Reason)
+}
+
+func listLegacy(ctx context.Context, sess *LegacyStdio, opts mcp.ListOptions) (*mcp.Listing, error) {
+	return mcp.ListTools(func(cursor string) (json.RawMessage, error) {
+		r, err := sess.SendContext(ctx, sess.NextID(), "tools/list", ListParams(cursor))
+		if err != nil {
+			return nil, err
+		}
+		return wireResult(r)
+	}, opts)
 }
 
 // RemoteLister lists remote servers and keeps each one's detected revision

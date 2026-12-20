@@ -119,6 +119,7 @@ type Lister struct {
 	run       RunConfig
 	instances *mcp.Instances
 	dirs      *mcp.StateDirs
+	caller    *Caller
 }
 
 // NewLister returns the lister of a run.
@@ -182,8 +183,11 @@ func (l *Lister) ListFor(ctx context.Context, name string, cfg config.MCPServer,
 	if cfg.TimeoutS != nil {
 		timeout = time.Duration(*cfg.TimeoutS) * time.Second
 	}
-	if cfg.Instance == config.MCPInstanceRun {
-		return l.listRun(ctx, name, cfg, opts, timeout)
+	if cfg.Instance == config.MCPInstanceRun && l.caller != nil {
+		// A run's own listing reaches the run instance its calls reach. A
+		// lister with no caller (syndic mcp inspect and pin) belongs to no
+		// turn: it lists on an instance of its own and ends it.
+		return l.caller.listRun(ctx, name, cfg, opts, timeout)
 	}
 	state, err := l.dirs.Acquire(mcp.StateRequest{Server: name, Kind: mcp.ListingInstance})
 	if err != nil {
@@ -208,44 +212,6 @@ func (l *Lister) ListFor(ctx context.Context, name string, cfg config.MCPServer,
 	_ = state.Release()
 	_ = os.RemoveAll(tmp)
 	_ = os.Remove(mcp.InstanceLock(tmp))
-	return got, l.scrubErr(err)
-}
-
-// listRun lists a server whose instance is "run" on its run instance: the one
-// confined process of the engine, started here if no call or listing has yet
-// started it (v26 delta, section 6, "Which process serves"). It is the same
-// process for a turn of either state and is left running. Its directories
-// belong to it and stay until the engine ends it; a start that fails removes
-// them.
-func (l *Lister) listRun(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, timeout time.Duration) (client.Listed, error) {
-	list := func(ctx context.Context, inst *mcp.Instance) (client.Listed, error) {
-		s := &wire.Stream{Messages: wire.NewLineReader(inst.Stdout(), wire.DefaultLimits())}
-		return client.ListStdio(ctx, cfg.Protocol, inst.Stdin(), s, opts)
-	}
-	if l.instances.RunRunning(name) {
-		got, err := mcp.Offer(ctx, l.instances, mcp.InstanceRequest{InstanceRecord: mcp.InstanceRecord{Server: name, Kind: mcp.RunInstance}}, timeout, list)
-		return got, l.scrubErr(err)
-	}
-	state, err := l.dirs.Acquire(mcp.StateRequest{Server: name, Kind: mcp.RunInstance, State: cfg.State})
-	if err != nil {
-		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
-	}
-	tmp, err := os.MkdirTemp(l.run.TempRoot, "mcp-instance-")
-	if err != nil {
-		_ = state.Release()
-		return client.Listed{}, fmt.Errorf("%w: %s: temporary directory: %w", mcp.ErrNotOffered, name, err)
-	}
-	tmp = filepath.Clean(tmp)
-	req := mcp.InstanceRequest{InstanceRecord: state.For(mcp.InstanceRecord{Server: name, Kind: mcp.RunInstance, TempDir: tmp})}
-	got, err := mcp.Offer(ctx, l.instances, req, timeout, list)
-	if errors.Is(err, mcp.ErrContainmentUnverified) {
-		return got, l.scrubErr(err)
-	}
-	if err != nil || !l.instances.RunRunning(name) {
-		_ = state.Release()
-		_ = os.RemoveAll(tmp)
-		_ = os.Remove(mcp.InstanceLock(tmp))
-	}
 	return got, l.scrubErr(err)
 }
 

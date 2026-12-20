@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/mcp/mcptest"
 	"github.com/boldfield/syndic/internal/sandbox"
 )
 
@@ -25,11 +27,15 @@ type stateFixture struct {
 
 func newStateFixture(t *testing.T, setting string, servers map[string]config.MCPServer, startPasses bool) *stateFixture {
 	t.Helper()
+	return newStateFixtureWith(t, setting, servers, startPasses, alphaServer())
+}
+
+func newStateFixtureWith(t *testing.T, setting string, servers map[string]config.MCPServer, startPasses bool, srv *mcptest.Server) *stateFixture {
+	t.Helper()
 	f := &stateFixture{}
 	var mu sync.Mutex
 	f.conf = sandbox.NewFake(sandbox.Required(true), longRunning, longRunning, longRunning, longRunning)
 	f.unconf = sandbox.NewFakeUnconfined(longRunning, longRunning, longRunning, longRunning)
-	srv := alphaServer()
 	startTest := func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
 		if startPasses {
 			return sandbox.SelfTestResult{}
@@ -287,5 +293,122 @@ func TestClosedGateStopsUnconfinedInstances(t *testing.T) {
 	}
 	if n := len(f.starts()); n != 0 {
 		t.Fatalf("%d processes started on a closed gate", n)
+	}
+}
+
+// CS-11 line 18: the run instance's directories have one owner. A persistent
+// run server that was listed is then called: the call joins the process the
+// listing started, takes no second state directory, and a fresh one's
+// directories are the ones the process runs in.
+func TestRunServerListedThenCalledSharesOneProcessAndDirectories(t *testing.T) {
+	for _, state := range []string{config.MCPStatePersistent, config.MCPStateFresh} {
+		t.Run(state, func(t *testing.T) {
+			cfg := runServer()
+			cfg.State = state
+			f := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
+			if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, false); err != nil {
+				t.Fatal(err)
+			}
+			for i, none := range []bool{false, true} {
+				if r := f.callFrom(t, "srv", cfg, "t"+string(rune('1'+i)), none); r.Kind != mcp.CallResult {
+					t.Fatalf("call %d = %+v", i, r)
+				}
+			}
+			if n := len(f.starts()); n != 1 {
+				t.Fatalf("%d starts, want the run instance once", n)
+			}
+		})
+	}
+}
+
+// CS-11 line 18: a legacy run server is initialized once for the life of its
+// process, however many listings and calls reach it, and a listing made while
+// a call is in flight does not share the pipes with it.
+func TestRunServerLegacySessionIsOneAndSerialized(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{
+		Revisions: []string{mcptest.Legacy},
+		Tools:     []json.RawMessage{mcptest.NewTool("alpha", "searches")},
+		Calls:     map[string][]mcptest.Reply{"alpha": {mcptest.TextResult("one")}},
+	})
+	cfg := runServer()
+	cfg.Protocol = "2025-11-25"
+	f := newStateFixtureWith(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true, srv)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, i%2 == 0); err != nil {
+				t.Error(err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			req := callerRequest(cfg, RunOwner)
+			req.Revision, req.TurnID = mcp.LegacyRevision, "t"+string(rune('1'+i))
+			if r := f.c.Call(t.Context(), req); r.Kind != mcp.CallResult && r.Kind != mcp.CallServerError {
+				t.Errorf("call = %+v", r)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := srv.Count("initialize"); n != 1 {
+		t.Fatalf("initialize sent %d times, want once", n)
+	}
+	if n := len(f.starts()); n != 1 {
+		t.Fatalf("%d starts, want one", n)
+	}
+}
+
+// CS-11 line 18a: the turn's self-test governs each turn's calls to the run
+// instance, one already running included: a sandboxed turn and then a turn
+// recorded none each run it, and a turn whose test fails is refused while the
+// other is served.
+func TestRunInstanceCallsAreHeldToEachTurnsSelfTest(t *testing.T) {
+	cfg := runServer()
+	f := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
+	for i, none := range []bool{false, true, false} {
+		if r := f.callFrom(t, "srv", cfg, "t"+string(rune('1'+i)), none); r.Kind != mcp.CallResult {
+			t.Fatalf("call %d = %+v", i, r)
+		}
+	}
+	if f.turnTests != 3 {
+		t.Fatalf("%d turn self-tests for three turns, want 3", f.turnTests)
+	}
+	// A second call of a turn does not run its test again.
+	if r := f.callFrom(t, "srv", cfg, "t1", false); r.Kind != mcp.CallResult {
+		t.Fatalf("repeat call = %+v", r)
+	}
+	if f.turnTests != 3 {
+		t.Fatalf("%d turn self-tests after a repeat call, want 3", f.turnTests)
+	}
+
+	// A failed per-turn test refuses that turn only.
+	failing := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
+	failing.l.run.TurnSelfTest = func(context.Context) string { return "turn_self_test_failed" }
+	if r := failing.callFrom(t, "srv", cfg, "t1", true); r.Sent || !errors.Is(r.Err, mcp.ErrNotOffered) {
+		t.Fatalf("run server, failed turn test: %+v", r)
+	}
+	turn := turnServer()
+	if r := failing.callFrom(t, "srv", turn, "t2", true); r.Kind != mcp.CallResult {
+		t.Fatalf("turn none server is held to a self-test: %+v", r)
+	}
+}
+
+// CS-11 deliverable 6: a listing that belongs to no turn, made by a lister
+// that has no caller, ends the run server's process when it is done.
+func TestListWithoutACallerEndsTheRunServerProcess(t *testing.T) {
+	cfg := runServer()
+	f := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
+	f.l.caller = nil
+	if _, err := f.l.List(t.Context(), "srv", cfg, mcp.ListOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.starts(); len(s) != 1 || !s[0].Confined {
+		t.Fatalf("starts = %+v, want one confined", s)
+	}
+	if len(f.conf.Terminations()) == 0 {
+		t.Fatal("the listing's process was left running")
 	}
 }
