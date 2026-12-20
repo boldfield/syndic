@@ -158,6 +158,7 @@ func (e *Engine) decideReload(ctx context.Context, check *reloadCheck, force boo
 	}
 	e.stopping = true
 	e.reloadID = reloadID
+	e.reloadExe = out.Identity.Path
 	r := e.newStopRunLocked()
 	reply := wire.ReloadAcceptedReply{RunID: e.runID, ReloadID: reloadID, RosterFileSHA256: out.Hash}
 	phase, err := e.announceStopLocked(term, deliveries)

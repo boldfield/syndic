@@ -17,6 +17,15 @@ func TestMain(m *testing.M) {
 	if isSupervise(os.Args[1:]) {
 		os.Exit(supervise(os.Stderr))
 	}
+	if isSelfTestHelper(os.Args[1:]) {
+		os.Exit(sandbox.SelfTestHelper(os.Args[2:], os.Stdout))
+	}
+	if isCheckTrampoline(os.Args[1:]) {
+		os.Exit(checkTrampoline(os.Args[2:], os.Stderr))
+	}
+	if code, ok := testRole(); ok {
+		os.Exit(code)
+	}
 	if os.Getenv(holdProbeEnv) != "" {
 		backendConstructor = holdingBackend
 		sig := make(chan os.Signal)

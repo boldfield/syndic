@@ -168,6 +168,14 @@ func wantReport(t *testing.T, h *enginetest.Harness, want engine.StopReport) {
 	if !errors.Is(got.Err, want.Err) || (got.Err == nil) != (want.Err == nil) || got.Reload != want.Reload || got.ReloadID != want.ReloadID {
 		t.Fatalf("StopReport = %+v, want %+v", got, want)
 	}
+	// A pending reload names the executable its check ran; no other report
+	// names one.
+	if want.Executable == "" && want.Reload {
+		want.Executable = testIdentity(t).Path
+	}
+	if got.Executable != want.Executable {
+		t.Fatalf("StopReport.Executable = %q, want %q", got.Executable, want.Executable)
+	}
 }
 
 // wantRunUnchanged checks that a refused reload changed nothing: the run,
