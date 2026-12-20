@@ -30,6 +30,8 @@ func (a *App) openConversation(id string, turnIDs []string) {
 	a.opening++
 	a.conversationID = id
 	a.sandbox = nil // an opening drops the snapshot; the caller that has the connection sends the read
+	a.sandboxNoticed = false
+	a.clearPresentStateNotice()
 	a.convName = nil
 	a.convNameKnown = false
 	a.fork = nil

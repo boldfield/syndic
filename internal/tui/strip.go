@@ -16,7 +16,7 @@ import (
 // cut from the right with … when the line is wider than width. Participant
 // states are on the chat's progress line and in the participants tab, not here.
 func renderStrip(s State, width int, now time.Time, plainMode bool) string {
-	l := statusItemsOf(s, now, plainMode, false).left()
+	l := statusItemsOf(s, now, plainMode, false, "").left()
 	if cellWidth(l) <= width {
 		return l
 	}
@@ -28,7 +28,15 @@ func renderStrip(s State, width int, now time.Time, plainMode bool) string {
 // them. reviews is set on the chat tab. In plainMode, the meter is omitted but
 // tokens/limit are kept.
 func renderStatusLine(s State, width int, now time.Time, reviews bool, plainMode bool) string {
-	return fitStatusLine(statusItemsOf(s, now, plainMode, reviews), width)
+	return renderStatusLineWith(s, "", width, now, reviews, plainMode)
+}
+
+// renderStatusLineWith is renderStatusLine with the sandbox phrase of the v26
+// delta the open conversation carries, or "" for none; the App supplies it,
+// since it rests on the connection's feature and the snapshot held, not on
+// the State alone.
+func renderStatusLineWith(s State, sandbox string, width int, now time.Time, reviews bool, plainMode bool) string {
+	return fitStatusLine(statusItemsOf(s, now, plainMode, reviews, sandbox), width)
 }
 
 // reviewsHint names the reviews drawer's key; it sits left of keyHint while
@@ -42,13 +50,15 @@ const keyHint = "tab: switch  /help"
 const budgetMeterCells = 8
 
 // statusItemsOf draws the status line's items, each escaped. engine:
-// connecting stands whole in place of the preset.
-func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems {
+// connecting stands whole in place of the preset. sandbox is the phrase of
+// the v26 delta, already decided, or "".
+func statusItemsOf(s State, now time.Time, plainMode, chatTab bool, sandbox string) statusItems {
 	it := statusItems{chatTab: chatTab}
 	if s.ConnState == ConnStateConnecting {
 		it.preset = "engine: connecting"
 		return it
 	}
+	it.sandbox = sandbox
 	next := func() {
 		if s.NextPreset != "" {
 			it.next = "next: " + presetWithReviewer(s, s.NextPreset)

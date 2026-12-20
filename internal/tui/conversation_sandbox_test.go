@@ -36,11 +36,15 @@ type sandboxEngine struct {
 	features atomic.Pointer[[]string]
 	reply    atomic.Pointer[wire.ConversationSandboxReply] // the values of every reply but its conversation id
 	refuse   atomic.Bool
+	submit   atomic.Pointer[wire.SubmitReply] // the reply to a submit; nil admits a turn "t-wire" of the conversation named
+	status   atomic.Pointer[wire.StatusReply] // the reply to status; nil is the empty reply
 
-	mu    sync.Mutex
-	asks  []sandboxAsk
-	conns []net.Conn // every connection accepted, closed at the test's end
-	ended bool       // the test has ended: a connection accepted now is closed
+	mu      sync.Mutex
+	asks    []sandboxAsk
+	submits []wire.SubmitRequest      // every submit received, a retry included
+	turns   map[string]wire.TurnReply // the reply to a turn request, by turn id; an unknown turn is answered empty
+	conns   []net.Conn                // every connection accepted, closed at the test's end
+	ended   bool                      // the test has ended: a connection accepted now is closed
 
 	serving sync.WaitGroup // the accept loop and every connection's server
 }
@@ -119,8 +123,32 @@ func (e *sandboxEngine) serve(c net.Conn) {
 			body = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1", Features: *e.features.Load()}
 		case wire.RequestStatus:
 			body = wire.StatusReply{}
+			if p := e.status.Load(); p != nil {
+				body = *p
+			}
 		case wire.RequestSubscribe:
 			body = wire.SubscribeReply{OK: true, LiveFromSeq: 1}
+		case wire.RequestSubmit:
+			var req wire.SubmitRequest
+			_ = json.Unmarshal(f.Body, &req)
+			e.mu.Lock()
+			e.submits = append(e.submits, req)
+			e.mu.Unlock()
+			rep := wire.SubmitReply{TurnID: "t-wire", ConversationID: sandboxConv}
+			if req.ConversationID != nil {
+				rep.ConversationID = *req.ConversationID
+			}
+			if p := e.submit.Load(); p != nil {
+				rep = *p
+			}
+			body = rep
+		case wire.RequestTurn:
+			var req wire.TurnRequest
+			_ = json.Unmarshal(f.Body, &req)
+			e.mu.Lock()
+			rep := e.turns[req.TurnID]
+			e.mu.Unlock()
+			body = rep
 		case wire.RequestConversationSandbox:
 			var req wire.ConversationSandboxRequest
 			_ = json.Unmarshal(f.Body, &req)
@@ -152,18 +180,26 @@ func (e *sandboxEngine) serve(c net.Conn) {
 // sandboxRig is an App with a conversation open, fed the messages the test
 // chooses in the order it chooses.
 type sandboxRig struct {
-	t    *testing.T
-	eng  *sandboxEngine
-	app  *App
-	last []sandboxReplyMsg // the replies to the reads the last message sent, not yet handled
+	t      *testing.T
+	eng    *sandboxEngine
+	app    *App
+	last   []sandboxReplyMsg // the replies to the reads the last message sent, not yet handled
+	others []tea.Msg         // every other message the last message's commands returned, not yet handled
 }
 
 const sandboxConv = "conv-1"
 
 func newSandboxRig(t *testing.T, eng *sandboxEngine) *sandboxRig {
 	t.Helper()
+	return newSandboxRigWith(t, eng, WithConversation(sandboxConv, nil))
+}
+
+// newSandboxRigWith is newSandboxRig with the App's options chosen: with none,
+// the App starts on no conversation, as it does without --conversation.
+func newSandboxRigWith(t *testing.T, eng *sandboxEngine, opts ...Option) *sandboxRig {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	app := NewApp(ctx, eng.socket, WithConversation(sandboxConv, nil))
+	app := NewApp(ctx, eng.socket, opts...)
 	// The present client, whichever connection made it, is closed at the
 	// test's end; reconnect closed each earlier one.
 	t.Cleanup(func() {
@@ -173,6 +209,8 @@ func newSandboxRig(t *testing.T, eng *sandboxEngine) *sandboxRig {
 		}
 	})
 	app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	// The one-second tick of an open turn is not waited for: no test sleeps.
+	app.tickRunning = true
 	r := &sandboxRig{t: t, eng: eng, app: app}
 	r.connect(connectFirst)
 	return r
@@ -184,10 +222,19 @@ func newSandboxRig(t *testing.T, eng *sandboxEngine) *sandboxRig {
 // been answered, so what the engine recorded is all that was sent.
 func (r *sandboxRig) run(cmd tea.Cmd) []sandboxReplyMsg {
 	r.t.Helper()
+	out, others := r.runAll(cmd)
+	r.others = others
+	return out
+}
+
+// runAll is run, returning every other message the commands made as well.
+func (r *sandboxRig) runAll(cmd tea.Cmd) ([]sandboxReplyMsg, []tea.Msg) {
+	r.t.Helper()
 	var (
-		wg  sync.WaitGroup
-		mu  sync.Mutex
-		out []sandboxReplyMsg
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		out    []sandboxReplyMsg
+		others []tea.Msg
 	)
 	var spawn func(tea.Cmd)
 	spawn = func(c tea.Cmd) {
@@ -206,6 +253,11 @@ func (r *sandboxRig) run(cmd tea.Cmd) []sandboxReplyMsg {
 				for _, x := range m {
 					spawn(x)
 				}
+			case nil:
+			default:
+				mu.Lock()
+				others = append(others, m)
+				mu.Unlock()
 			}
 		}()
 	}
@@ -217,7 +269,7 @@ func (r *sandboxRig) run(cmd tea.Cmd) []sandboxReplyMsg {
 	case <-time.After(10 * time.Second):
 		r.t.Fatal("the commands the App returned did not finish")
 	}
-	return out
+	return out, others
 }
 
 // update hands msg to the App, runs the commands it returns, and keeps the
@@ -473,22 +525,34 @@ func TestSandboxOpeningSetAndEventInEveryOrder(t *testing.T) {
 	}
 }
 
-// Carried from review: set reply (seq 2), opening reply (seq 1), event (seq
-// 2), the snapshot asserted after each.
+// Carried from review: set reply (seq 2, the opt-out removed), opening reply
+// (seq 1, the opt-out set and in force), event (seq 2), the snapshot and the
+// status line asserted after each: no sandbox does not return between the
+// stale reply and the event.
 func TestSandboxSetThenOpeningReplyThenEvent(t *testing.T) {
-	r := newSandboxRig(t, newSandboxEngine(t, sandboxFeature))
+	// Under a roster that sandboxes: the opening reply says the opt-out is in
+	// force, the set's reply that it was removed.
+	inForce := wire.ConversationSandboxReply{OptOut: true, Seq: 1, Permitted: true, RosterSandbox: "required", NextTurn: "none"}
+	removed := wire.ConversationSandboxReply{OptOut: false, Seq: 2, Permitted: true, RosterSandbox: "required", NextTurn: "required"}
+	eng := newSandboxEngine(t, sandboxFeature)
+	eng.reply.Store(&inForce)
+	r := newSandboxRig(t, eng)
 	opening := r.one("the connection")
-	setReply, err := r.set(false, setFix)
+	r.wantPhrase("the opening read not answered", phraseChecking)
+	setReply, err := r.set(false, removed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.takeSet(setReply)
-	r.wantHeld("after the set's reply", &setFix)
+	r.wantHeld("after the set's reply", &removed)
+	r.wantPhrase("after the set's reply", "")
 	r.handle(opening)
-	r.wantHeld("after the opening reply", &setFix)
+	r.wantHeld("after the opening reply", &removed)
+	r.wantPhrase("between the stale reply and the event", "")
 	r.wantReads("after the opening reply", sandboxConv)
 	r.event(sandboxConv, 2, false)
-	r.wantHeld("after the event", &setFix)
+	r.wantHeld("after the event", &removed)
+	r.wantPhrase("after the event", "")
 	r.wantReads("after the event, its seq equal to the snapshot's", sandboxConv)
 }
 

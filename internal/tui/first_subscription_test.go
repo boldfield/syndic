@@ -188,7 +188,7 @@ func TestTurnOpenElsewhereBeforeTheStartStillBlocksASubmit(t *testing.T) {
 	if got := a.state.Status.TurnsOpen; len(got) != 1 || got[0] != "o1" {
 		t.Fatalf("turns open = %v, want [o1]", got)
 	}
-	items := statusItemsOf(a.state, time.Now(), false, true)
+	items := statusItemsOf(a.state, time.Now(), false, true, "")
 	if items.state != "reviewing" {
 		t.Errorf("status line state = %q, want the open turn's state %q, not idle", items.state, "reviewing")
 	}

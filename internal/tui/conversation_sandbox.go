@@ -2,6 +2,10 @@ package tui
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/wire"
@@ -48,9 +52,11 @@ func (a *App) readSandboxNow() tea.Cmd {
 }
 
 // dropSandboxAndRead forgets the snapshot, then reads: a moment of section 7. The
-// read goes whatever other request is unanswered.
+// read goes whatever other request is unanswered. The notice of the present
+// state rests on the snapshot, so it leaves the screen with it.
 func (a *App) dropSandboxAndRead() tea.Cmd {
 	a.sandbox = nil
+	a.clearPresentStateNotice()
 	return a.readSandboxNow()
 }
 
@@ -92,6 +98,7 @@ func (a *App) takeSandboxReply(cl *client.Client, reply wire.ConversationSandbox
 		return false
 	}
 	a.sandbox = &sandboxSnapshot{OptOut: reply.OptOut, Seq: reply.Seq, Permitted: reply.Permitted, RosterSandbox: reply.RosterSandbox, NextTurn: reply.NextTurn}
+	a.noteSandboxSnapshot()
 	return true
 }
 
@@ -123,4 +130,279 @@ func (a *App) onSandboxChanged(f wire.Frame) tea.Cmd {
 		return nil
 	}
 	return a.dropSandboxAndRead()
+}
+
+// The three phrases the status line carries for the open conversation (v26
+// delta, section 7): one of them, or none.
+const (
+	// phraseNoSandbox is a warning: the conversation's opt-out is in force, or
+	// the open turn is recorded none.
+	phraseNoSandbox = "no sandbox"
+	// phraseNotPermitted is a notice: a stored opt-out the roster no longer
+	// permits, so the conversation's turns run sandboxed.
+	phraseNotPermitted = "sandboxed: opt-out not permitted"
+	// phraseChecking is a notice: the TUI holds no snapshot, and states no
+	// sandbox state it has not read on its present connection.
+	phraseChecking = "sandbox: checking"
+)
+
+// The two notices of section 7.
+const (
+	// noticePresentState is of the conversation's present state, shown on the
+	// read that gives it, once for a conversation while it stays open.
+	noticePresentState = "the roster no longer permits this conversation's sandbox opt-out; its turns run sandboxed"
+	// noticeAdmittedTurn is of an admitted turn and of nothing else, shown
+	// when the reply to a submit or a retry that carries opt_out_not_applied
+	// is handled.
+	noticeAdmittedTurn = "this turn runs sandboxed: the roster did not permit the conversation's sandbox opt-out when it was submitted"
+)
+
+// notPermitted says whether the snapshot gives a stored opt-out the roster
+// does not permit: opt_out true and next_turn required.
+func (snap *sandboxSnapshot) notPermitted() bool {
+	return snap != nil && snap.OptOut && snap.NextTurn == "required"
+}
+
+// inForce says whether the snapshot gives the opt-out in force: opt_out true
+// and next_turn none.
+func (snap *sandboxSnapshot) inForce() bool {
+	return snap != nil && snap.OptOut && snap.NextTurn == "none"
+}
+
+// sandboxPhraseOf decides the phrase of the status line (v26 delta, section
+// 7). With a turn open in the conversation the line follows that turn: no
+// sandbox exactly when its sandbox is "none", and for a turn recorded
+// required (an empty Sandbox) sandboxed: opt-out not permitted exactly when
+// the snapshot held says so; with no snapshot held, and for a turn of any
+// other state, none of the three. With no turn open it follows the snapshot,
+// and says sandbox: checking while none is held. It is "" on a connection
+// without the feature and with no conversation open.
+func sandboxPhraseOf(feature bool, conv string, snap *sandboxSnapshot, open *TurnInfo) string {
+	if !feature || conv == "" {
+		return ""
+	}
+	if open != nil {
+		switch open.Sandbox {
+		case "none":
+			return phraseNoSandbox
+		case "":
+			if snap.notPermitted() {
+				return phraseNotPermitted
+			}
+		}
+		return ""
+	}
+	switch {
+	case snap == nil:
+		return phraseChecking
+	case snap.notPermitted():
+		return phraseNotPermitted
+	case snap.inForce():
+		return phraseNoSandbox
+	}
+	return ""
+}
+
+// sandboxPhrase is the phrase the status line carries now, or "".
+func (a *App) sandboxPhrase() string {
+	var open *TurnInfo
+	if ti, ok := a.openTurnOfConversation(); ok {
+		open = &ti
+	}
+	return sandboxPhraseOf(a.sandboxFeature(), a.conversationID, a.sandboxHeld(), open)
+}
+
+// openTurnOfConversation is the turn open in the open conversation, the
+// latest submitted when records disagree, or false when none is. A turn is
+// the conversation's by the conversation its submit reply or turn_submitted
+// event named, else by the scope of the conversation's turns. A turn of no
+// known conversation outside the scope is not the conversation's: with the
+// TUI started on no conversation, every turn would otherwise count, another
+// client's included. The status line's own choice of turn (CurrentTurn, or
+// an open turn of another conversation) is not followed here.
+func (a *App) openTurnOfConversation() (TurnInfo, bool) {
+	conv := a.conversationID
+	if conv == "" {
+		return TurnInfo{}, false
+	}
+	s := a.state
+	var found TurnInfo
+	ok := false
+	for id, ti := range s.Turns {
+		if isTerminalState(ti.State) || isTerminalState(s.TurnState[id]) {
+			continue
+		}
+		known := s.TurnConversation[id]
+		inScope := s.Scope != nil && s.Scope.ConversationID == conv && s.Scope.Turns[id]
+		if known != conv && (known != "" || !inScope) {
+			continue
+		}
+		if !ok || ti.SubmitSeq > found.SubmitSeq || ti.SubmitSeq == found.SubmitSeq && ti.SubmittedAt.After(found.SubmittedAt) {
+			found, ok = ti, true
+		}
+	}
+	return found, ok
+}
+
+// The styles of the phrases, from the style table the TUI draws with
+// (form_theme.go): the blocking red for the warning, the accent for a notice.
+var (
+	sandboxWarningStyle = lipgloss.NewStyle().Foreground(colourBlock)
+	sandboxNoticeStyle  = lipgloss.NewStyle().Foreground(colourAccent)
+)
+
+// styleSandboxPhrase draws the phrase in its style within the fitted status
+// line, whose width it leaves as it is: the warning for no sandbox, the notice
+// style for the other two. A plain frame keeps the words and adds nothing; so
+// does a line the fit has cut the phrase from.
+func styleSandboxPhrase(line, phrase string, plain bool) string {
+	if phrase == "" || plain {
+		return line
+	}
+	at := -1
+	if strings.HasPrefix(line, phrase) {
+		at = 0
+	} else if i := strings.Index(line, statusSep+phrase); i >= 0 {
+		at = i + len(statusSep)
+	}
+	if at < 0 {
+		return line
+	}
+	rest := line[at+len(phrase):]
+	if rest != "" && !strings.HasPrefix(rest, statusSep) && !strings.HasPrefix(rest, " ") {
+		return line
+	}
+	style := sandboxNoticeStyle
+	if phrase == phraseNoSandbox {
+		style = sandboxWarningStyle
+	}
+	return line[:at] + style.Render(phrase) + rest
+}
+
+// noteSandboxSnapshot shows the notice of the present state when the snapshot
+// just taken gives a stored opt-out the roster no longer permits, once for a
+// conversation while it stays open, a reconnect notwithstanding. A snapshot
+// that gives another state takes the notice off the screen, since it no
+// longer describes what is held.
+func (a *App) noteSandboxSnapshot() {
+	if !a.sandbox.notPermitted() {
+		a.clearPresentStateNotice()
+		return
+	}
+	if a.sandboxNoticed {
+		return
+	}
+	a.sandboxNoticed = true
+	a.showSandboxNotice(noticePresentState)
+}
+
+// noteSubmitReply handles what the reply to a submit or a retry says of the
+// admitted turn. The notice of the admitted turn is shown when the reply
+// carries opt_out_not_applied, once per reply, whether or not a snapshot is
+// held; it changes neither the status line nor what the notice of the present
+// state rests on. The turn's record keeps the reply's members.
+func (a *App) noteSubmitReply(msg submitMsg) {
+	if msg.err != nil {
+		return
+	}
+	if msg.optOutNotApplied {
+		a.showSandboxNotice(noticeAdmittedTurn)
+	}
+	a.noteTurnSandbox(msg.turnID, msg.sandbox, msg.optOutNotApplied)
+}
+
+// turnSandbox is what a submit's reply said of a turn whose record does not
+// exist yet.
+type turnSandbox struct {
+	sandbox          string
+	optOutNotApplied bool
+}
+
+// noteTurnSandbox puts the reply's members on the turn's record, or keeps
+// them until the record exists: a reply can be handled before the turn has a
+// record, and a record is never made here, so a selected turn keeps the
+// state and time its selection gave it.
+func (a *App) noteTurnSandbox(turnID, sandbox string, optOutNotApplied bool) {
+	if turnID == "" || sandbox == "" && !optOutNotApplied {
+		return
+	}
+	if a.sandboxPending == nil {
+		a.sandboxPending = map[string]turnSandbox{}
+	}
+	a.sandboxPending[turnID] = turnSandbox{sandbox: sandbox, optOutNotApplied: optOutNotApplied}
+	a.settleTurnSandbox()
+}
+
+// settleTurnSandbox moves what replies said onto the records that now exist.
+func (a *App) settleTurnSandbox() {
+	if len(a.sandboxPending) == 0 {
+		return
+	}
+	var turns map[string]TurnInfo
+	for id, ts := range a.sandboxPending {
+		ti, ok := a.state.Turns[id]
+		if !ok {
+			continue
+		}
+		if turns == nil {
+			turns = copyMap(a.state.Turns)
+		}
+		if ts.sandbox != "" {
+			ti.Sandbox = ts.sandbox
+		}
+		ti.OptOutNotApplied = ti.OptOutNotApplied || ts.optOutNotApplied
+		turns[id] = ti
+		delete(a.sandboxPending, id)
+	}
+	if turns != nil {
+		a.state.Turns = turns
+	}
+}
+
+// showSandboxNotice shows a notice of this delta as App.say shows one, whole:
+// on the message line when it fits, else as the panel. While the /apply form
+// owns the panel the notice is drawn above the form, wrapped, and while a
+// question owns it the notice is drawn under the question's lines, wrapped,
+// so neither replaces nor clips it. Esc and Enter dismiss it as they do any
+// notice.
+func (a *App) showSandboxNotice(line string) {
+	switch {
+	case a.applyForm != nil:
+		if !slices.Contains(a.applyForm.sandboxNotices, line) {
+			a.applyForm.sandboxNotices = append(a.applyForm.sandboxNotices, line)
+		}
+	case a.question != nil:
+		if !slices.Contains(a.panel, line) {
+			a.panel = append(slices.Clone(a.panel), line)
+		}
+	default:
+		a.say(line)
+	}
+}
+
+// clearPresentStateNotice takes the notice of the present state off the
+// screen where it is still shown: when the snapshot it rested on is dropped,
+// or a snapshot of another state is taken, or the connection is lost. It
+// leaves every other message, panel and notice as it is, the notice of an
+// admitted turn included.
+func (a *App) clearPresentStateNotice() {
+	const line = noticePresentState
+	if a.refusal == line {
+		a.refusal = ""
+	}
+	if i := slices.Index(a.panel, line); i >= 0 {
+		if len(a.panel) == 1 {
+			// The panel App.say made for the line, whose first word is the
+			// message line.
+			a.panel, a.panelRow = nil, 0
+			if a.refusal == strings.Fields(line)[0] {
+				a.refusal = ""
+			}
+		} else {
+			a.panel = slices.Delete(slices.Clone(a.panel), i, i+1)
+		}
+	}
+	if f := a.applyForm; f != nil {
+		f.sandboxNotices = slices.DeleteFunc(slices.Clone(f.sandboxNotices), func(n string) bool { return n == line })
+	}
 }

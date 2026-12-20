@@ -48,45 +48,47 @@ type App struct {
 	gen int
 	cl  *client.Client
 
-	width, height int
-	state         State
-	tab           tab
-	input         textarea.Model
-	killBuf       string                        // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
-	killRun       bool                          // the last key was a kill, so the next kill joins killBuf
-	killPrev      bool                          // killRun as the current key found it
-	undo          undoList                      // the steps of undo for the main input
-	history       inputHistory                  // the texts submitted from the main input in this process; never written to disk
-	walk          *historyWalk                  // the walk through the history under way, or nil
-	search        *historySearch                // the Ctrl+R search under way, or nil
-	recalled      *inputState                   // the recalled entry no list opens on until the input differs from it, or nil
-	exitArmed     bool                          // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
-	refusal       string                        // the one-line message under the body: a refusal, or what a command did
-	panel         []string                      // lines shown in place of the tab until dismissed: /help, /why, the release warning
-	panelRow      int                           // first visible line of the panel; PgUp and PgDn move it
-	nameSeqs      map[string]int64              // the highest seq seen in a conversation_name reply, per conversation
-	convName      *string                       // the open conversation's name, when it is known
-	submitsOut    map[string]*outstandingSubmit // submits this TUI sent that have no outcome yet, by submission id
-	hideHolds     map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
-	sandbox       *sandboxSnapshot              // the snapshot of the open conversation's sandbox state, if one is held
-	sandboxFloor  map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
-	hiddenSeqs    map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
-	hidesPending  map[string]int                // /hide requests of a conversation not yet decided
-	hideConflicts map[string]int                // what was seen that conflicts with leaving, per conversation with a /hide pending
-	showsOut      map[string]int                // changes by this TUI that would show a conversation and have no outcome yet
-	hideWaits     []*hideDecision               // /hide requests that succeeded and wait for such a change
-	hiddenUnknown []hiddenPending               // conversations whose /hide or /unhide had no answer, to be read once connected
-	opening       int                           // counts the openings of the chat: a conversation opened again is another opening
-	nameUnknown   []string                      // conversations whose change of name had no answer, to be read once connected
-	fork          *forkMark                     // the open conversation's fork point when it is a child
-	convNameKnown bool                          // a reply has set convName for the open conversation
-	conv          *convChooser                  // the open /conversations list, or nil
-	convEpoch     int                           // counts openings of the list, to drop late replies
-	question      *question                     // the yes/no question being answered: a quick profile approval or provisional deadlines
-	questions     []*question                   // questions waiting behind it, or behind confirm
-	confirm       confirmPrompt                 // a confirmation prompt waiting for its reason; it takes the next line typed
-	applyForm     *applyForm                    // the /apply choice form, bound to one change set
-	reasonForm    *reasonForm                   // a form prompting for a required reason (Huh or fallback)
+	width, height  int
+	state          State
+	tab            tab
+	input          textarea.Model
+	killBuf        string                        // the text the last kills removed from the input, for Ctrl+Y; not persisted, not the clipboard
+	killRun        bool                          // the last key was a kill, so the next kill joins killBuf
+	killPrev       bool                          // killRun as the current key found it
+	undo           undoList                      // the steps of undo for the main input
+	history        inputHistory                  // the texts submitted from the main input in this process; never written to disk
+	walk           *historyWalk                  // the walk through the history under way, or nil
+	search         *historySearch                // the Ctrl+R search under way, or nil
+	recalled       *inputState                   // the recalled entry no list opens on until the input differs from it, or nil
+	exitArmed      bool                          // one Ctrl+C or Ctrl+D has been pressed where it detaches; the next one detaches
+	refusal        string                        // the one-line message under the body: a refusal, or what a command did
+	panel          []string                      // lines shown in place of the tab until dismissed: /help, /why, the release warning
+	panelRow       int                           // first visible line of the panel; PgUp and PgDn move it
+	nameSeqs       map[string]int64              // the highest seq seen in a conversation_name reply, per conversation
+	convName       *string                       // the open conversation's name, when it is known
+	submitsOut     map[string]*outstandingSubmit // submits this TUI sent that have no outcome yet, by submission id
+	hideHolds      map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
+	sandbox        *sandboxSnapshot              // the snapshot of the open conversation's sandbox state, if one is held
+	sandboxNoticed bool                          // the notice of the present state was shown for the conversation now open
+	sandboxPending map[string]turnSandbox        // what a submit's reply said of a turn whose record does not exist yet
+	sandboxFloor   map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
+	hiddenSeqs     map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
+	hidesPending   map[string]int                // /hide requests of a conversation not yet decided
+	hideConflicts  map[string]int                // what was seen that conflicts with leaving, per conversation with a /hide pending
+	showsOut       map[string]int                // changes by this TUI that would show a conversation and have no outcome yet
+	hideWaits      []*hideDecision               // /hide requests that succeeded and wait for such a change
+	hiddenUnknown  []hiddenPending               // conversations whose /hide or /unhide had no answer, to be read once connected
+	opening        int                           // counts the openings of the chat: a conversation opened again is another opening
+	nameUnknown    []string                      // conversations whose change of name had no answer, to be read once connected
+	fork           *forkMark                     // the open conversation's fork point when it is a child
+	convNameKnown  bool                          // a reply has set convName for the open conversation
+	conv           *convChooser                  // the open /conversations list, or nil
+	convEpoch      int                           // counts openings of the list, to drop late replies
+	question       *question                     // the yes/no question being answered: a quick profile approval or provisional deadlines
+	questions      []*question                   // questions waiting behind it, or behind confirm
+	confirm        confirmPrompt                 // a confirmation prompt waiting for its reason; it takes the next line typed
+	applyForm      *applyForm                    // the /apply choice form, bound to one change set
+	reasonForm     *reasonForm                   // a form prompting for a required reason (Huh or fallback)
 
 	statusRefreshPending bool
 	statusDirty          bool // a trigger arrived while a refresh was in flight
@@ -1467,6 +1469,7 @@ func (a *App) ensureTurnInfo() {
 		turns[id] = TurnInfo{ID: id, State: state, Preset: a.state.Run.DefaultPreset, ReviewerStates: map[string]string{}}
 	}
 	a.state.Turns = turns
+	a.settleTurnSandbox()
 }
 
 func (a *App) onSubmit(msg submitMsg) tea.Cmd {
@@ -1475,6 +1478,9 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 		return a.onProvisional(msg.sub)
 	}
 	a.submitAnswered(msg)
+	// What the reply says of the admitted turn's sandbox goes on the turn's
+	// record once each path below has made or found it.
+	defer a.noteSubmitReply(msg)
 	if msg.err != nil {
 		if errors.As(msg.err, &we) && we.Code == wire.ErrorCodeBusy {
 			// The open turn may be another conversation's, after /new or /switch.
@@ -1509,6 +1515,7 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 		if msg.conversationID != a.conversationID {
 			// The submit created the conversation it joined: an opening of section 7.
 			a.conversationID = msg.conversationID
+			a.sandboxNoticed = false
 			opened = a.dropSandboxAndRead()
 		}
 		if a.state.Scope != nil {
@@ -1725,6 +1732,7 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		return a, a.reconnect()
 	}
 	a.state = apply(a.state, msg.frame)
+	a.settleTurnSandbox()
 	if msg.frame.Kind == wire.EventKindTurnState {
 		// The override's reason travels on the turn_state event; the turn record
 		// that follows keeps only the literal "override".
@@ -1885,6 +1893,7 @@ func (a *App) onTurn(msg turnMsg) (tea.Model, tea.Cmd) {
 	prevHash := a.state.Turns[msg.id].CandidateHash
 	prevAttempts := a.state.Attempts
 	a.state = MergeTurn(a.state, msg.id, msg.turn, a.now())
+	a.settleTurnSandbox()
 	// A reply read while an attempt was running can arrive after the event that
 	// completed it; a completed attempt is never shown as running again.
 	for id, before := range prevAttempts {
@@ -1982,8 +1991,9 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 // hello shows a new run; status is fetched on every connect.
 func (a *App) reconnect() tea.Cmd {
 	a.gen++
-	a.hiddenSeqs = nil   // the numbers of another connection's journal say nothing of these
-	a.sandboxFloor = nil // likewise
+	a.hiddenSeqs = nil          // the numbers of another connection's journal say nothing of these
+	a.sandboxFloor = nil        // likewise
+	a.clearPresentStateNotice() // no snapshot is held without a connection
 	if a.cl != nil {
 		_ = a.cl.Close()
 		a.cl = nil
@@ -2357,7 +2367,9 @@ func (a *App) tabBar() string {
 // ctrl+o: reviews while the chat tab is active, then keyHint.
 func (a *App) statusLine(w int) string {
 	plainMode := a.plainMode()
-	return renderStatusLine(a.state, w, a.now(), a.tab == tabChat, plainMode)
+	phrase := a.sandboxPhrase()
+	line := renderStatusLineWith(a.state, phrase, w, a.now(), a.tab == tabChat, plainMode)
+	return styleSandboxPhrase(line, phrase, plainMode)
 }
 
 // View lays out the tab bar, the active tab, banners, the input and, last, the status line.

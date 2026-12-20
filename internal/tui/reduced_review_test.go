@@ -52,7 +52,7 @@ func TestStripShowsTheTerminalReasonAndDropsItBeforeTheState(t *testing.T) {
 	if got := renderStrip(s, 120, now, false); !strings.Contains(got, "approved · approved_reduced:rev-a") {
 		t.Errorf("strip = %q", got)
 	}
-	it := statusItemsOf(s, now, false, true)
+	it := statusItemsOf(s, now, false, true, "")
 	for w := 12; w < 80; w++ {
 		line := fitStatusLine(it, w)
 		if strings.Contains(line, "approved_reduced") && !strings.Contains(line, "approved ·") {
