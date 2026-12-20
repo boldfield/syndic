@@ -18,6 +18,16 @@ const reloadObservationDeadline = 15 * time.Second
 // maxEngineNotices bounds the engine notices the chat keeps.
 const maxEngineNotices = 50
 
+// reloadProbeInterval is how often the hello is read again while the engine
+// that carries the reload answers probing: no event follows its barrier.
+var reloadProbeInterval = time.Second
+
+// reloadProbeMsg asks for the hello to be read again.
+type reloadProbeMsg struct {
+	id  string
+	gen int
+}
+
 // ReloadState is what the TUI knows of a reload in progress: the identifier
 // the next run will carry, the run that is ending, and what has been observed
 // of the restart so far.
@@ -121,7 +131,7 @@ func (a *App) onReloadAccepted(reply wire.ReloadAcceptedReply) (tea.Model, tea.C
 	if a.state.Reload.ID != reply.ReloadID {
 		a.state.Reload = ReloadState{ID: reply.ReloadID, RunID: reply.RunID}
 		if a.cl != nil {
-			a.observeReloadHello(a.state.Hello)
+			return a, tea.Batch(a.observeReloadHello(a.state.Hello), a.armReloadDeadline())
 		}
 	}
 	return a, a.armReloadDeadline()
@@ -174,10 +184,10 @@ func (a *App) onReloadDeadline(msg reloadDeadlineMsg) (tea.Model, tea.Cmd) {
 // observeReloadHello folds the hello of a new connection into the reload in
 // progress: an engine answered, and what it answered says whether the reload is
 // confirmed, restarting, or some other start.
-func (a *App) observeReloadHello(h wire.HelloReply) {
+func (a *App) observeReloadHello(h wire.HelloReply) tea.Cmd {
 	r := a.state.Reload
 	if r.ID == "" {
-		return
+		return nil
 	}
 	r.Unconfirmed = false
 	switch {
@@ -192,6 +202,33 @@ func (a *App) observeReloadHello(h wire.HelloReply) {
 		r.Probing = false
 	}
 	a.state.Reload = r
+	if r.Probing {
+		return a.probeReloadHello()
+	}
+	return nil
+}
+
+// probeReloadHello reads the hello again after an interval.
+func (a *App) probeReloadHello() tea.Cmd {
+	id, gen := a.state.Reload.ID, a.gen
+	return tea.Tick(reloadProbeInterval, func(time.Time) tea.Msg { return reloadProbeMsg{id: id, gen: gen} })
+}
+
+// onReloadProbe reconnects to read the hello again while the engine still
+// answers probing. The strip keeps what it shows meanwhile.
+func (a *App) onReloadProbe(msg reloadProbeMsg) (tea.Model, tea.Cmd) {
+	if msg.id != a.state.Reload.ID || msg.gen != a.gen || a.cl == nil || !a.state.Reload.Probing {
+		return a, nil
+	}
+	return a, a.reconnectKeeping()
+}
+
+// engineNotice is one line the engine refused with, kept with the turn it
+// follows and an identifier that survives the trimming of older notices.
+type engineNotice struct {
+	id    int
+	text  string
+	after string // the last turn of the chat when the notice arrived, or ""
 }
 
 // addEngineNotices adds lines to the chat as engine notices, in order.
@@ -201,17 +238,26 @@ func (a *App) addEngineNotices(lines []string) {
 	if n := len(a.engineNotices); n > keep {
 		a.engineNotices = a.engineNotices[n-keep:]
 	}
-	a.engineNotices = append(append([]string(nil), a.engineNotices...), lines...)
+	after := ""
+	if ids := chatTurns(a.state); len(ids) > 0 {
+		after = ids[len(ids)-1]
+	}
+	notices := append([]engineNotice(nil), a.engineNotices...)
+	for _, l := range lines {
+		a.engineNoticeSeq++
+		notices = append(notices, engineNotice{id: a.engineNoticeSeq, text: l, after: after})
+	}
+	a.engineNotices = notices
 }
 
 // engineNoticeRows draws the engine notices as safe text, one item each.
-func engineNoticeRows(notices []string, width int, plain bool) ([]string, []FollowRow) {
+func engineNoticeRows(notices []engineNotice, width int, plain bool) ([]string, []FollowRow) {
 	var lines []string
 	var rows []FollowRow
-	for i, n := range notices {
-		item := "engine-notice/" + strconv.Itoa(i)
+	for _, n := range notices {
+		item := "engine-notice/" + strconv.Itoa(n.id)
 		char := 0
-		for _, l := range SafeTextWithPrefix(n, width) {
+		for _, l := range SafeTextWithPrefix(n.text, width) {
 			cl := max(rowChars(l), 1)
 			rows = append(rows, FollowRow{Item: item, Char: char, End: char + cl})
 			char += cl
@@ -222,4 +268,15 @@ func engineNoticeRows(notices []string, width int, plain bool) ([]string, []Foll
 		}
 	}
 	return lines, rows
+}
+
+// noticesAfter selects the notices that follow turn id ("" for the head of the chat).
+func noticesAfter(notices []engineNotice, id string) []engineNotice {
+	var out []engineNotice
+	for _, n := range notices {
+		if n.after == id {
+			out = append(out, n)
+		}
+	}
+	return out
 }

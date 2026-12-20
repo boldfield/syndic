@@ -180,7 +180,8 @@ type App struct {
 	missedTerminalEvents   map[string]string // turn ids -> outcome, for display on reconnect; keyed by turn id
 	missedTerminalEventsTm map[string]string // turn ids -> timestamp for missed terminal events
 	isFirstConnect         bool              // true until first successful connection
-	engineNotices          []string          // lines the engine refused with, shown in the chat
+	engineNotices          []engineNotice    // lines the engine refused with, shown in the chat
+	engineNoticeSeq        int               // the last engine notice identifier given
 	reloadTimerFor         string            // the reload whose observation deadline is armed
 	reloadDeadlineSeq      int               // the newest observation deadline; older ones are stale
 	autoFlag               bool              // --auto was given and the roster has not yet been asked
@@ -817,6 +818,8 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onReloadReply(msg)
 	case reloadDeadlineMsg:
 		return a.onReloadDeadline(msg)
+	case reloadProbeMsg:
+		return a.onReloadProbe(msg)
 	case connectedMsg:
 		return a.onConnected(msg)
 	case eventMsg:
@@ -1559,7 +1562,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	a.state.ConnState = ConnStateConnected
-	a.observeReloadHello(a.state.Hello)
+	probe := a.observeReloadHello(a.state.Hello)
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.liveFromSeq = msg.liveFromSeq
 	// The first connection's replay is history this process never saw live:
@@ -1605,7 +1608,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, a.beginRead(id))
 		}
 	}
-	cmds = append(cmds, a.ensureTick(), a.syncTranscript(), a.reloadTranscript())
+	cmds = append(cmds, a.ensureTick(), a.syncTranscript(), a.reloadTranscript(), probe)
 	return a, tea.Batch(cmds...)
 }
 
@@ -1999,6 +2002,11 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 // outstanding commands. The replay is across runs, so the seq is kept when
 // hello shows a new run; status is fetched on every connect.
 func (a *App) reconnect() tea.Cmd {
+	return tea.Batch(a.reconnectKeeping(), a.onReloadConnectionLost())
+}
+
+// reconnectKeeping is reconnect that leaves the reload observation as it is.
+func (a *App) reconnectKeeping() tea.Cmd {
 	a.gen++
 	a.hiddenSeqs = nil   // the numbers of another connection's journal say nothing of these
 	a.sandboxFloor = nil // likewise
@@ -2013,7 +2021,7 @@ func (a *App) reconnect() tea.Cmd {
 	if a.isFirstConnect {
 		kind = connectFirst // nothing has been subscribed to yet
 	}
-	return tea.Batch(connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq), a.onReloadConnectionLost())
+	return connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq)
 }
 
 // quit leaves the engine alone: closing the socket never cancels a turn.

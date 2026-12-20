@@ -445,3 +445,63 @@ func TestReloadRefusalKeepsAllSixtyFourLinesInOrder(t *testing.T) {
 		last = i
 	}
 }
+
+func TestReloadProbingIsReadAgainUntilHelloSaysStarted(t *testing.T) {
+	r := newReloadRig(t)
+	r.app.Update(eventMsg{gen: r.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "probing", ReloadID: "r1"}
+	})
+	r.connect(connectResume)
+	r.app.Update(eventMsg{gen: r.app.gen, frame: startedFrame(9, "run-2", "r1")})
+	r.connect(connectResume)
+	if v := r.view(); !strings.Contains(v, "engine: reloading (probing)") {
+		t.Fatalf("probing:\n%s", v)
+	}
+	// The barrier passes with no further event: the next read of the hello says started.
+	r.eng.set(func(e *reloadEngine) { e.hello.State = "started" })
+	_, cmd := r.app.Update(reloadProbeMsg{id: "r1", gen: r.app.gen})
+	if cmd == nil {
+		t.Fatal("the hello was not read again")
+	}
+	cm, ok := cmd().(connectedMsg)
+	if !ok {
+		t.Fatal("the probe did not connect")
+	}
+	t.Cleanup(func() { _ = cm.cl.Close() })
+	r.app.Update(cm)
+	if v := r.view(); strings.Contains(v, "engine: reload") {
+		t.Fatalf("banner kept after started:\n%s", v)
+	}
+}
+
+func TestReloadNoticesKeepStableIdentityAndPlaceAfterTheirTurn(t *testing.T) {
+	r := newReloadRig(t)
+	r.app.state.Turns = map[string]TurnInfo{"t1": {SubmitSeq: 1}}
+	var first []string
+	for i := range maxEngineNotices {
+		first = append(first, fmt.Sprintf("refusal %02d", i))
+	}
+	r.app.addEngineNotices(first)
+	idOf := func(text string) int {
+		for _, n := range r.app.engineNotices {
+			if n.text == text {
+				return n.id
+			}
+		}
+		return -1
+	}
+	before := idOf("refusal 05")
+	r.app.addEngineNotices([]string{"refusal 50"})
+	if got := idOf("refusal 05"); got != before || got < 0 {
+		t.Fatalf("identity of a kept notice moved: %d -> %d", before, got)
+	}
+	r.app.state.Turns["t2"] = TurnInfo{SubmitSeq: 2}
+	r.app.addEngineNotices([]string{"late refusal"})
+	if got := noticesAfter(r.app.engineNotices, "t1"); len(got) != maxEngineNotices-1 {
+		t.Fatalf("notices after t1: %d", len(got))
+	}
+	if got := noticesAfter(r.app.engineNotices, "t2"); len(got) != 1 || got[0].text != "late refusal" {
+		t.Fatalf("notice after t2: %v", got)
+	}
+}
