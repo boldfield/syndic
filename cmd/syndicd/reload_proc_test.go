@@ -503,8 +503,9 @@ func daemonProcess() int {
 	if os.Getenv(procSweepEnv) == "list_full" {
 		// The handoff's descriptors are swept by listing them, as on a
 		// system without a call for a range, and the process is at its soft
-		// limit when the listing begins, so that the listing needs the
-		// limit raised (openDescriptorsRaisingTheLimit).
+		// limit when the listing begins, so that the listing can open
+		// nothing until the spares reserved at start are released
+		// (listingSpares).
 		closeRange = func(int) error {
 			// The record's file is opened before the table is filled, since
 			// nothing can be opened after, and stays open, so that the

@@ -334,15 +334,22 @@ func inheritableAbove(skip int) []int {
 // system does it; "list" with no call for a range, so they are listed;
 // "limit" with no call for a range, the extra descriptor above the soft limit
 // on open descriptors, which is then lowered below it, and the process at
-// that limit, so they can be listed only once the limit is raised; "refuse"
-// as "limit", with the hard limit lowered too, so they cannot be listed at
-// all. It prints a sweepResult.
+// that limit, so they can be listed only on the descriptors reserved at
+// start for the listing, which the process holds as the daemon does;
+// "refuse" as "limit" with nothing reserved, as when what the release freed
+// was taken before the listing, so they cannot be listed at all. It prints
+// a sweepResult.
 func sweepProcess(mode string) int {
 	dir, err := os.MkdirTemp("", "sweep")
 	if err != nil {
 		return 70
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
+	if mode == "limit" {
+		if err := reserveListingDescriptors(); err != nil {
+			return 70
+		}
+	}
 	lock, err := lockfile.Acquire(filepath.Join(dir, "engine.lock"), time.Now())
 	if err != nil {
 		return 70
@@ -372,9 +379,6 @@ func sweepProcess(mode string) int {
 			return 70
 		}
 		lim.Cur = 64
-		if mode == "refuse" {
-			lim.Max = 64
-		}
 		if unix.Setrlimit(unix.RLIMIT_NOFILE, &lim) != nil {
 			return 70
 		}
@@ -411,8 +415,9 @@ func sweepProcess(mode string) int {
 // close-on-exec that is not the lock does not reach the new image, whether
 // the descriptors are swept by a range, by listing them, or, when they
 // cannot be listed because the process is at its soft limit and the
-// descriptor is above that limit, by listing them with the limit raised.
-// When none of these can be done the replacement is not made: it fails with
+// descriptor is above that limit, by listing them on the descriptors
+// reserved at start for the listing (listingSpares). When none of these can
+// be done the replacement is not made: it fails with
 // the reason, the lock's descriptor is close-on-exec again, and the caller
 // releases the lock and exits non-zero.
 func TestReloadReplacementInheritsNoOtherDescriptor(t *testing.T) {

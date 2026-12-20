@@ -254,11 +254,11 @@ func TestReloadForcedJournalsARunningCommandFirst(t *testing.T) {
 // the system call, so the new image is started with it as the first was
 // (OQ-25 records why a raw execve, which would leave the raised limit to the
 // new image and its children, is not used). The runtime forgets the
-// original on any change of the limit made through it, so the handoff's own
-// change, when it must raise the limit to list the descriptors because the
-// process is at it, is made past the runtime: "listed_at_the_limit" is that
-// handoff, as on macOS, or on Linux without close_range, with the process
-// at its soft limit when the listing begins.
+// original on any change of the limit made through it, so the handoff
+// changes no limit: when it must list the descriptors with the process at
+// its soft limit, it lists them on the descriptors it reserved at start.
+// "listed_at_the_limit" is that handoff, as on macOS, or on Linux without
+// close_range, with the process at its soft limit when the listing begins.
 func TestReloadCommandsOfTheNewRunKeepTheOpenFileLimit(t *testing.T) {
 	t.Parallel()
 	var lim unix.Rlimit
@@ -282,8 +282,8 @@ func TestReloadCommandsOfTheNewRunKeepTheOpenFileLimit(t *testing.T) {
 	t.Run("listed_at_the_limit", func(t *testing.T) {
 		t.Parallel()
 		// A hard limit the process can be brought to by opening the null
-		// device, and above the soft one, so that the handoff can raise the
-		// soft limit to it for the listing.
+		// device: the runtime raises the soft limit to one below it at
+		// start, and the fixture fills the table to that.
 		hard := soft * 2
 		recs := commandsKeepTheOpenFileLimit(t, soft, hard, []string{procSweepEnv + "=list_full"})
 		var filled []procRecord

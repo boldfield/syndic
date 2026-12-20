@@ -96,6 +96,11 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	if handoffTakenHook != nil {
 		handoffTakenHook()
 	}
+	// The descriptors a handoff needs to list the open ones are held from
+	// now, while the table has room (closeOnExecAllBut).
+	if err := reserveListingDescriptors(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "reload: reserve descriptors for the handoff: %v\n", err)
+	}
 	next := replacement{
 		argv: append([]string{os.Args[0]}, args...),
 		env:  os.Environ(),

@@ -222,20 +222,18 @@ var closeRange = closeRangeOnExec
 // closeOnExecAllBut sets close-on-exec on every open descriptor above standard
 // error except keep, so a descriptor that was opened without the flag cannot
 // reach the new image. Where no system call does it for a range, the open
-// descriptors are listed. Listing needs a descriptor of its own: when the
-// process has as many open as its soft limit allows, the limit is raised to
-// the hard one for the listing and then restored. Trying every number below
-// a limit would not do, because a descriptor opened before the limit was
-// lowered stays open above it. It reports an error when the descriptors can
-// be neither swept by a range nor listed.
+// descriptors are listed. The listing needs descriptors of its own, which a
+// process at its soft limit on open descriptors has none of, so the spares
+// reserved for it at start are closed first (listingSpares). Trying every
+// number below a limit would not do, because a descriptor opened before the
+// limit was lowered stays open above it. It reports an error when the
+// descriptors can be neither swept by a range nor listed.
 func closeOnExecAllBut(keep int) error {
 	if closeRange(keep) == nil {
 		return nil
 	}
+	releaseListingDescriptors()
 	fds, err := openDescriptors()
-	if err != nil {
-		fds, err = openDescriptorsRaisingTheLimit(err)
-	}
 	if err != nil {
 		return fmt.Errorf("descriptors: they cannot be listed: %w", err)
 	}
@@ -247,42 +245,39 @@ func closeOnExecAllBut(keep int) error {
 	return nil
 }
 
-// openDescriptorsRaisingTheLimit lists the open descriptors with the soft
-// limit on open descriptors raised to the hard one, which it restores
-// afterwards. first is why the listing failed without it, reported when the
-// limit cannot be raised.
-//
-// Both changes are made with setOpenFileLimit, not syscall.Setrlimit (which
-// unix.Setrlimit and unix.Prlimit call): the runtime raises the soft limit
-// for itself at start, keeps the one the process was started with, and gives
-// that one to every child it starts and to the new image syscall.Exec
-// starts, but it forgets it on any Setrlimit of RLIMIT_NOFILE made through
-// it (go.dev/issue/46279). Made that way, the raise for the listing would
-// leave the new image, and each command and local MCP server it starts,
-// with the runtime's raised limit instead of the engine's at start.
-func openDescriptorsRaisingTheLimit(first error) ([]int, error) {
-	var lim unix.Rlimit
-	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &lim); err != nil {
-		return nil, first
-	}
-	if lim.Cur >= lim.Max {
-		return nil, first
-	}
-	// macOS refuses a soft limit above the most a process may open, which an
-	// unlimited hard limit is; a few more than the soft limit then do.
-	raised := lim
-	raised.Cur = lim.Max
-	if err := setOpenFileLimit(&raised); err != nil {
-		raised.Cur = min(lim.Cur+64, lim.Max)
-		if err := setOpenFileLimit(&raised); err != nil {
-			return nil, first
+// listingSpares are the descriptors held from the daemon's start for the
+// listing of its open descriptors at the handoff (closeOnExecAllBut): as
+// many as the listing needs at once on this platform (listingDescriptors),
+// on the null device, close-on-exec, so that no child has them. A process
+// at its soft limit on open descriptors could open nothing for the listing
+// otherwise, and raising the limit for it would not do: the runtime raises
+// the soft limit to one below the hard one at its start, so a raise frees
+// one descriptor at most, and on macOS the listing needs two.
+var listingSpares []int
+
+// reserveListingDescriptors opens the spares, while the table has room. It
+// reports the error when they cannot all be opened, keeping those opened;
+// the listing then fails only if the process is at its limit when the
+// handoff comes, and the replacement is refused with the reason.
+func reserveListingDescriptors() error {
+	for len(listingSpares) < listingDescriptors {
+		fd, err := unix.Open(os.DevNull, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
 		}
+		listingSpares = append(listingSpares, fd)
 	}
-	fds, err := openDescriptors()
-	if rerr := setOpenFileLimit(&lim); rerr != nil && err == nil {
-		err = fmt.Errorf("restore the limit on open descriptors: %w", rerr)
+	return nil
+}
+
+// releaseListingDescriptors closes the spares, so that the listing can open
+// what it needs. The process is replaced or exits after the handoff, so
+// they are not reserved again.
+func releaseListingDescriptors() {
+	for _, fd := range listingSpares {
+		_ = unix.Close(fd)
 	}
-	return fds, err
+	listingSpares = nil
 }
 
 // openDescriptors lists the process's open descriptors. On macOS the

@@ -2,11 +2,7 @@
 
 package main
 
-import (
-	"errors"
-
-	"golang.org/x/sys/unix"
-)
+import "errors"
 
 // withSignalsUnblocked runs f, which replaces the process image. Linux and
 // macOS are the supported platforms; elsewhere the mask is left as the
@@ -21,11 +17,7 @@ func closeRangeOnExec(int) error {
 	return errors.ErrUnsupported
 }
 
-// setOpenFileLimit sets the process's limits on open descriptors to lim.
-// On the supported platforms the change is made by a system call made
-// directly, so that the runtime keeps the limit the process was started
-// with for the new image; here it is made through the runtime, which then
-// forgets that limit (openDescriptorsRaisingTheLimit).
-func setOpenFileLimit(lim *unix.Rlimit) error {
-	return unix.Setrlimit(unix.RLIMIT_NOFILE, lim)
-}
+// listingDescriptors is how many descriptors the listing of the open
+// descriptors needs at once (openDescriptors): the most a supported
+// platform needs.
+const listingDescriptors = 2
