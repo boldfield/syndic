@@ -46,6 +46,7 @@ var commands = map[string]commandHandler{
 	"name":            cmdNameUnrecognised,
 	"hide":            cmdHide,
 	"unhide":          cmdUnhide,
+	"reload":          cmdReload,
 }
 
 // commandHelp is one line per command, in the order /help lists them.
@@ -75,6 +76,7 @@ var commandHelp = []string{
 	"/raw on|off               show answers unrendered (on) or as Markdown (off)",
 	"/notify on|off            ring the terminal on a live terminal event",
 	"/mouse on|off             enable or disable mouse input for tabs and drawer",
+	"/reload [force]           restart under the roster on disk; force ends a turn",
 	"/resume [<what>]          reconnect; or resume a participant, endpoint or scope",
 	"/suspend <what> <reason>  suspend <participant>|endpoint <n>; asks first",
 	"/quit                     leave; an open turn keeps running",

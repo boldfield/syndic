@@ -180,6 +180,11 @@ type App struct {
 	missedTerminalEvents   map[string]string // turn ids -> outcome, for display on reconnect; keyed by turn id
 	missedTerminalEventsTm map[string]string // turn ids -> timestamp for missed terminal events
 	isFirstConnect         bool              // true until first successful connection
+	reloadSeq              int               // numbers the reload observation's deadlines; an older one is stale
+	probeSeq               int               // numbers the chains that read hello again while the engine answers probing
+	confirmedReloads       map[string]bool   // the reload ids some hello answered with state started
+	notices                []engineNotice    // the engine's lines shown in the chat, oldest first
+	noticeSeq              int               // numbers the notices
 	autoFlag               bool              // --auto was given and the roster has not yet been asked
 	emitBell               func()            // injectable bell emitter; if nil, bells are not emitted
 	reporter               *terminalReporter // the terminal's title; nil when none is written
@@ -351,6 +356,7 @@ func (a *App) chatIn() chatInput {
 		holding:              a.firstLoadInProgress(),
 		openedSettled:        a.firstLoad != nil && a.firstLoad.state == firstLoadEnded,
 		fork:                 a.forkRowIn(),
+		notices:              a.noticesOf(a.opening),
 	}
 	if a.reviewsDrawer.IsOpen() {
 		ci.selectedDrawerTurnID = a.reviewsDrawer.selectedTurnID()
@@ -685,7 +691,7 @@ func (a *App) scrollTranscriptRows(n int) {
 
 // Init starts the first connection, from the beginning of the journal.
 func (a *App) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, connectCmd(a.ctx, a.gen, a.socket, connectFirst, 0))
+	return tea.Batch(textarea.Blink, connectCmd(a.ctx, a.gen, a.socket, connectFirst, 0, 0))
 }
 
 // Update handles one message, then starts any content fetch the answer tab
@@ -810,8 +816,19 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.updateMouse(msg)
 	case connectedMsg:
 		return a.onConnected(msg)
+	case helloOnlyMsg:
+		return a, a.onHelloOnly(msg)
 	case eventMsg:
 		return a.onFrame(msg)
+	case reloadReplyMsg:
+		return a, a.onReloadReply(msg)
+	case reloadDeadlineMsg:
+		a.onReloadDeadline(msg)
+		return a, nil
+	case reloadProbeTickMsg:
+		return a, a.onReloadProbeTick(msg)
+	case reloadProbeMsg:
+		return a, a.onReloadProbe(msg)
 	case submitMsg:
 		return a, a.onSubmit(msg)
 	case statusMsg:
@@ -1540,6 +1557,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	}
 	a.cl = msg.cl
 	a.state.Hello = msg.cl.Hello()
+	a.observeReloadHello(a.state.Hello)
 	a.state = MergeStatus(a.state, &msg.status)
 	a.updateQuickProfileState()
 	if a.autoFlag {
@@ -1561,7 +1579,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		a.state.LastSeq = max(a.state.LastSeq, msg.sinceSeq)
 		a.isFirstConnect = false
 	}
-	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID), a.readForkParentNameCmd()}
+	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID), a.readForkParentNameCmd(), a.reloadProbeChain()}
 	cmds = append(cmds, a.afterReconnectNames()...)
 	cmds = append(cmds, a.afterReconnectHidden()...)
 	cmds = append(cmds, a.sandboxAtConnect())
@@ -1744,7 +1762,13 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		a.onEvent(msg.frame)
 	}
 	if msg.frame.Kind == wire.EventKindEngineStopping {
-		return a, a.reconnect()
+		// A stop that is the first half of a reload is observed as one, by
+		// this TUI and every other connected one; a replayed stop is history.
+		var begin tea.Cmd
+		if id, oldRun := reloadOfStopping(a.state, msg.frame); id != "" && msg.frame.Seq >= a.liveFromSeq {
+			begin = a.beginReload(id, oldRun)
+		}
+		return a, tea.Batch(begin, a.reconnect())
 	}
 
 	// The next read is always armed here, and only here, so there is exactly
@@ -1984,18 +2008,29 @@ func (a *App) reconnect() tea.Cmd {
 	a.gen++
 	a.hiddenSeqs = nil   // the numbers of another connection's journal say nothing of these
 	a.sandboxFloor = nil // likewise
+	var lost tea.Cmd
 	if a.cl != nil {
 		_ = a.cl.Close()
 		a.cl = nil
+		// A connection was held and is gone. A /resume while already
+		// disconnected loses nothing and leaves the reload's deadline as it is.
+		lost = a.onReloadConnectionLost()
 	}
 	a.state.ConnState = ConnStateReconnecting
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.tLoading, a.tReload = false, false
+	return tea.Batch(a.connectCmd(0), lost)
+}
+
+// connectCmd is the connection attempt that resumes after the last seq seen,
+// or the first subscription when nothing has been subscribed to yet, after
+// delay.
+func (a *App) connectCmd(delay time.Duration) tea.Cmd {
 	kind := connectResume
 	if a.isFirstConnect {
 		kind = connectFirst // nothing has been subscribed to yet
 	}
-	return connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq)
+	return connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq, delay)
 }
 
 // quit leaves the engine alone: closing the socket never cancels a turn.

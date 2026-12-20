@@ -220,6 +220,15 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		lines, rows = append(lines, fl...), append(rows, fr...)
 	}
 	slots, held := chatSlots(s, ids, in)
+	// The engine's notices stand where they were made: at the head of the chat, or after the
+	// turn that was last when the command was typed. Like the fork row they read no turn's
+	// values and are not kept. One whose turn is not drawn follows everything that is.
+	present := map[string]bool{}
+	for _, slot := range slots {
+		present[slot.id] = true
+	}
+	nl, nr := noticeRows(in.notices, "", in.width)
+	lines, rows = append(lines, nl...), append(rows, nr...)
 	for i, slot := range slots {
 		id := slot.id
 		first := i == 0 && !held
@@ -248,6 +257,14 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		}
 		lines = append(lines, tl...)
 		rows = append(rows, tr...)
+		nl, nr := noticeRows(in.notices, id, in.width)
+		lines, rows = append(lines, nl...), append(rows, nr...)
+	}
+	for _, n := range in.notices {
+		if n.after != "" && !present[n.after] {
+			nl, nr := noticeRows([]engineNotice{n}, n.after, in.width)
+			lines, rows = append(lines, nl...), append(rows, nr...)
+		}
 	}
 	if c != nil {
 		c.sized = [2]int{len(lines), len(rows)}

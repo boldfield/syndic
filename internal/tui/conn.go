@@ -69,15 +69,39 @@ type submitMsg struct {
 // tickMsg is sent every second for elapsed time updates.
 type tickMsg struct{}
 
-// connectCmd dials until it succeeds, then fetches status and subscribes after
-// the seq the kind of connection calls for: for connectResume, lastSeq. It
-// touches no shared state; everything it learns travels in the returned message.
-func connectCmd(ctx context.Context, gen int, socket string, kind connectKind, lastSeq int64) tea.Cmd {
+// helloOnlyMsg reports a connection attempt in which the engine answered
+// hello and then status or subscribe failed. The attempt is over; Update
+// records what the hello said (a reload is confirmed or seen probing by the
+// hello alone, v12 delta, section 6) and starts the next attempt.
+type helloOnlyMsg struct {
+	gen   int
+	hello wire.HelloReply
+	err   error
+}
+
+// connectCmd waits delay, then dials until it succeeds, then fetches status
+// and subscribes after the seq the kind of connection calls for: for
+// connectResume, lastSeq. An attempt in which hello was answered but a later
+// request failed ends the command with helloOnlyMsg; Update starts the next.
+// It touches no shared state; everything it learns travels in the returned
+// message.
+func connectCmd(ctx context.Context, gen int, socket string, kind connectKind, lastSeq int64, delay time.Duration) tea.Cmd {
 	return func() tea.Msg {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(delay):
+			}
+		}
 		backoff := minBackoff
 		for {
-			if cl, status, liveFromSeq, sinceSeq, err := connectOnce(ctx, socket, kind, lastSeq); err == nil {
+			cl, status, liveFromSeq, sinceSeq, hello, err := connectOnce(ctx, socket, kind, lastSeq)
+			if err == nil {
 				return connectedMsg{gen: gen, cl: cl, status: status, liveFromSeq: liveFromSeq, sinceSeq: sinceSeq}
+			}
+			if hello != nil {
+				return helloOnlyMsg{gen: gen, hello: *hello, err: err}
 			}
 			select {
 			case <-ctx.Done():
@@ -89,14 +113,17 @@ func connectCmd(ctx context.Context, gen int, socket string, kind connectKind, l
 	}
 }
 
-func connectOnce(ctx context.Context, socket string, kind connectKind, lastSeq int64) (*client.Client, wire.StatusReply, int64, int64, error) {
+// connectOnce is one attempt. When the dial and hello succeeded and a later
+// request failed, hello is what the engine answered, beside the error.
+func connectOnce(ctx context.Context, socket string, kind connectKind, lastSeq int64) (*client.Client, wire.StatusReply, int64, int64, *wire.HelloReply, error) {
 	cl, err := client.Dial(ctx, socket, "syndic-tui", "0")
 	if err != nil {
-		return nil, wire.StatusReply{}, 0, 0, err
+		return nil, wire.StatusReply{}, 0, 0, nil, err
 	}
+	hello := cl.Hello()
 	sinceSeq := lastSeq
 	if kind == connectFirst && firstSubscriptionAtCurrentRun {
-		sinceSeq = max(0, cl.Hello().RunFirstSeq-1)
+		sinceSeq = max(0, hello.RunFirstSeq-1)
 	}
 	status, err := cl.Status(ctx)
 	var liveFromSeq int64
@@ -105,9 +132,9 @@ func connectOnce(ctx context.Context, socket string, kind connectKind, lastSeq i
 	}
 	if err != nil {
 		_ = cl.Close()
-		return nil, wire.StatusReply{}, 0, 0, err
+		return nil, wire.StatusReply{}, 0, 0, &hello, err
 	}
-	return cl, status, liveFromSeq, sinceSeq, nil
+	return cl, status, liveFromSeq, sinceSeq, nil, nil
 }
 
 // readCmd waits for the connection's next event.

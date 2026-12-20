@@ -1,0 +1,810 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/boldfield/syndic/internal/wire"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// reloadEngine is a fake engine on a unix socket. It answers hello with
+// what hello holds, status with status or statusErr, subscribe with a live
+// seq, and reload with reloadErr or an accepted reply. It records the reload
+// requests it was sent and can drop every connection it holds.
+type reloadEngine struct {
+	t      *testing.T
+	socket string
+	ln     net.Listener
+
+	mu        sync.Mutex
+	hello     wire.HelloReply
+	status    wire.StatusReply
+	statusErr *wire.Error
+	reloadErr *wire.Error
+	accepted  wire.ReloadAcceptedReply
+	reloads   []wire.ReloadRequest
+}
+
+func newReloadEngine(t *testing.T) *reloadEngine {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "e31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	e := &reloadEngine{t: t, socket: filepath.Join(dir, "s")}
+	e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1", State: "started"}
+	e.status = wire.StatusReply{DefaultPreset: "review", Revision: wire.Revision{Default: 2, Ceiling: 5}}
+	e.accepted = wire.ReloadAcceptedReply{RunID: "run-1", ReloadID: "r1", RosterFileSHA256: "abc"}
+	e.listen()
+	return e
+}
+
+func (e *reloadEngine) listen() {
+	ln, err := net.Listen("unix", e.socket)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.ln = ln
+	e.t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go e.serve(conn)
+		}
+	}()
+}
+
+// set changes what the engine answers, under its lock.
+func (e *reloadEngine) set(f func(e *reloadEngine)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	f(e)
+}
+
+func (e *reloadEngine) sent() []wire.ReloadRequest {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]wire.ReloadRequest(nil), e.reloads...)
+}
+
+func (e *reloadEngine) serve(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	r, w := wire.NewReader(conn), wire.NewWriter(conn)
+	for {
+		f, err := r.Read()
+		if err != nil {
+			return
+		}
+		var body any = struct{}{}
+		var fail *wire.Error
+		e.mu.Lock()
+		switch f.Type {
+		case wire.RequestHello:
+			body = e.hello
+		case wire.RequestStatus:
+			body, fail = e.status, e.statusErr
+		case wire.RequestSubscribe:
+			body = wire.SubscribeReply{OK: true, LiveFromSeq: 100}
+		case wire.RequestReload:
+			var req wire.ReloadRequest
+			_ = json.Unmarshal(f.Body, &req)
+			e.reloads = append(e.reloads, req)
+			body, fail = e.accepted, e.reloadErr
+		}
+		e.mu.Unlock()
+		var out wire.Frame
+		if fail != nil {
+			out, err = wire.NewError(f.ID, fail)
+		} else {
+			out, err = wire.NewReply(f.ID, body)
+		}
+		if err != nil {
+			e.t.Error(err)
+			return
+		}
+		if err := w.Write(out); err != nil {
+			return
+		}
+	}
+}
+
+// reloadRig is an App against a reloadEngine. The App's commands are run by
+// the test, in the foreground, so nothing waits on a clock.
+type reloadRig struct {
+	t   *testing.T
+	app *App
+	eng *reloadEngine
+}
+
+func newReloadRig(t *testing.T) *reloadRig {
+	t.Helper()
+	asciiProfile(t)
+	eng := newReloadEngine(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a := NewApp(ctx, eng.socket, WithWorkDir(t.TempDir()))
+	a.now = func() time.Time { return chatNow }
+	a.Update(resizeMsg(100, 40))
+	return &reloadRig{t: t, app: a, eng: eng}
+}
+
+// connect runs one connection attempt as the TUI runs it and hands the App
+// what it returned: a connected TUI, or the hello of an engine whose status
+// failed. It returns the App's reply.
+func (r *reloadRig) connect() tea.Cmd {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.app.ctx, 5*time.Second)
+	defer cancel()
+	msg := connectCmd(ctx, r.app.gen, r.eng.socket, connectResume, r.app.state.LastSeq, 0)()
+	if msg == nil {
+		r.t.Fatal("the connection attempt gave up")
+	}
+	_, cmd := r.app.Update(msg)
+	return cmd
+}
+
+// dispatch runs a typed command line and returns what the App replied once
+// the command's request, if it sent one, was answered.
+func (r *reloadRig) dispatch(line string) tea.Cmd {
+	r.t.Helper()
+	cmd := dispatch(r.app, line)
+	if cmd == nil {
+		return nil
+	}
+	_, next := r.app.Update(cmd())
+	return next
+}
+
+// lose ends the connection's event read with an error, as a closed
+// connection does.
+func (r *reloadRig) lose() tea.Cmd {
+	r.t.Helper()
+	_, cmd := r.app.Update(eventMsg{gen: r.app.gen, err: errors.New("EOF")})
+	return cmd
+}
+
+// deadline fires the current observation deadline.
+func (r *reloadRig) deadline() {
+	r.app.Update(reloadDeadlineMsg{seq: r.app.reloadSeq})
+}
+
+// probe runs one hello probe of the chain: the tick, then the dial.
+func (r *reloadRig) probe() tea.Cmd {
+	r.t.Helper()
+	_, cmd := r.app.Update(reloadProbeTickMsg{gen: r.app.gen, seq: r.app.probeSeq})
+	if cmd == nil {
+		return nil
+	}
+	_, next := r.app.Update(cmd())
+	return next
+}
+
+func (r *reloadRig) stopping(seq int64, runID, reloadID string) tea.Cmd {
+	_, cmd := r.app.Update(eventMsg{gen: r.app.gen, frame: chatFrame(r.t, seq, wire.EventKindEngineStopping, wire.EvEngineStopping{RunID: runID, ReloadID: reloadID})})
+	return cmd
+}
+
+// resume types /resume and leaves the reconnect it begins unrun.
+func (r *reloadRig) resume() {
+	r.t.Helper()
+	dispatch(r.app, "/resume")
+}
+
+func (r *reloadRig) banners() []string { return renderBanners(r.app.state) }
+
+func (r *reloadRig) wantBanner(want string) {
+	r.t.Helper()
+	v := r.app.View()
+	if !strings.Contains(v, want) {
+		r.t.Fatalf("the view lacks %q; banners %q:\n%s", want, r.banners(), v)
+	}
+	for _, other := range []string{"engine: reloading", "engine: reloading (probing)", "engine: restart not confirmed", "engine: reconnecting"} {
+		if other == want || !strings.Contains(v, other) {
+			continue
+		}
+		if want != "engine: reloading (probing)" || other != "engine: reloading" {
+			r.t.Fatalf("the view shows %q beside %q:\n%s", other, want, v)
+		}
+	}
+}
+
+func (r *reloadRig) wantNoEngineBanner() {
+	r.t.Helper()
+	v := r.app.View()
+	for _, b := range []string{"engine: reloading", "engine: restart not confirmed", "engine: reconnecting"} {
+		if strings.Contains(v, b) {
+			r.t.Fatalf("the view still shows %q:\n%s", b, v)
+		}
+	}
+}
+
+func TestHelpListsReloadAndTheCommandIsKnown(t *testing.T) {
+	found := false
+	for _, l := range commandHelp {
+		if strings.HasPrefix(l, "/reload [force] ") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("/help does not list /reload [force]")
+	}
+	if _, ok := commands["reload"]; !ok {
+		t.Fatal("reload is not a command")
+	}
+	a := offlineApp(t)
+	if cmd := dispatch(a, "/reload now"); cmd != nil || a.refusal != reloadUsage {
+		t.Fatalf("/reload now: cmd %v, refusal %q", cmd != nil, a.refusal)
+	}
+	if cmd := dispatch(a, "/reload"); cmd != nil || a.refusal != "engine: not connected" {
+		t.Fatalf("/reload while not connected: cmd %v, refusal %q", cmd != nil, a.refusal)
+	}
+}
+
+// Section 6: each refusal's text, and no confirmation prompt.
+func TestReloadRefusalTexts(t *testing.T) {
+	turn := "t9"
+	for _, tc := range []struct {
+		name string
+		err  *wire.Error
+		want string
+	}{
+		{"busy with a turn", &wire.Error{Code: wire.ErrorCodeBusy, TurnID: &turn}, reloadBusyTurn},
+		{"busy with a delivery", &wire.Error{Code: wire.ErrorCodeBusy, Detail: ptr(wire.BusyDetailDelivery)}, reloadBusyDelivery},
+		{"busy with an apply", &wire.Error{Code: wire.ErrorCodeBusy, Detail: ptr(wire.BusyDetailApply)}, reloadBusyApply},
+		{"an engine without the request", &wire.Error{Code: wire.ErrorCodeBadRequest}, reloadNotUnderstood},
+		{"busy with another reload", &wire.Error{Code: wire.ErrorCodeBusy, Detail: ptr(wire.BusyDetailReload)}, "busy: reload"},
+		{"unavailable", &wire.Error{Code: wire.ErrorCodeReloadUnavailable, Detail: ptr(wire.ReloadDetailCheckTimeout)}, "reload_unavailable: check_timeout"},
+		{"stopping", &wire.Error{Code: "stopping"}, "stopping"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReloadRig(t)
+			r.eng.set(func(e *reloadEngine) { e.reloadErr = tc.err })
+			r.connect()
+			if r.app.question != nil || r.app.confirm != nil || r.app.reasonForm != nil {
+				t.Fatal("a prompt is open before the command")
+			}
+			r.dispatch("/reload")
+			if r.app.refusal != tc.want {
+				t.Fatalf("refusal = %q, want %q", r.app.refusal, tc.want)
+			}
+			if !strings.Contains(r.app.View(), tc.want) {
+				t.Fatalf("the view lacks %q:\n%s", tc.want, r.app.View())
+			}
+			if r.app.question != nil || r.app.confirm != nil || r.app.reasonForm != nil {
+				t.Fatal("/reload asked a confirmation")
+			}
+			if r.app.state.Reload != nil {
+				t.Fatal("a refused reload is being observed")
+			}
+		})
+	}
+}
+
+func TestReloadForceSendsForceAndAsksNothing(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.dispatch("/reload force")
+	r.dispatch("/reload")
+	sent := r.eng.sent()
+	if len(sent) != 2 || !sent[0].Force || sent[1].Force {
+		t.Fatalf("requests sent = %+v, want force then not", sent)
+	}
+	if r.app.question != nil || r.app.confirm != nil || r.app.reasonForm != nil {
+		t.Fatal("a confirmation was asked")
+	}
+}
+
+// refusalLines is a roster_invalid reply of n lines, one with a control
+// character and one with a bidirectional override, in a fixed order that is
+// not sorted, so the order shown is the order received.
+func refusalLines(n int) []string {
+	lines := make([]string, 0, n)
+	for i := n - 1; i >= 0; i-- {
+		l := fmt.Sprintf("refusal %02d: key participants[%d].x is not known", i, i)
+		switch i {
+		case 7:
+			l += " \x1b[31mred\x1b[0m"
+		case 11:
+			l += " \u202eoverride"
+		}
+		lines = append(lines, l)
+	}
+	return lines
+}
+
+// chatBody is the chat tab's rows as the View shows them, without the chrome.
+func chatBody(a *App) string {
+	l := a.layoutChat()
+	return strings.Join(l.lines, "\n")
+}
+
+// Section 6: refused roster_invalid shows the refusal lines in the chat as an
+// engine notice, in the order received, as safe text. Section 2 allows 64.
+func TestReloadRefusedShowsEveryLineInOrderAsSafeText(t *testing.T) {
+	r := newReloadRig(t)
+	r.app.Update(resizeMsg(120, 100))
+	lines := refusalLines(64)
+	r.eng.set(func(e *reloadEngine) { e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: lines} })
+	r.connect()
+	addTurn(r.app, "t1", 1, "approved", "first question", "first answer")
+	r.dispatch("/reload")
+
+	v := r.app.View()
+	if strings.Contains(v, "\x1b[31m") || strings.Contains(v, "\u202e") {
+		t.Fatalf("a control or bidi character reached the terminal:\n%q", v)
+	}
+	at := strings.Index(v, "first answer")
+	if at < 0 {
+		t.Fatalf("the turn is not shown:\n%s", v)
+	}
+	if h := strings.Index(v, reloadRefusedHeadline); h < at {
+		t.Fatalf("the notice (%d) is not after the turn (%d):\n%s", h, at, v)
+	}
+	last := -1
+	for i := 63; i >= 0; i-- {
+		want := fmt.Sprintf("refusal %02d: key participants[%d].x is not known", i, i)
+		pos := strings.Index(v, want)
+		if pos < 0 {
+			t.Fatalf("line %q is not shown:\n%s", want, v)
+		}
+		if pos < last {
+			t.Fatalf("line %q is out of the order received:\n%s", want, v)
+		}
+		last = pos
+	}
+	if !strings.Contains(v, `\x1b[31mred\x1b[0m`) || !strings.Contains(v, `\u202eoverride`) {
+		t.Fatalf("the escapes are not shown as safe text:\n%s", v)
+	}
+	if r.app.refusal != "" {
+		t.Fatalf("message line = %q, want nothing beside the notice", r.app.refusal)
+	}
+}
+
+// v6 addendum 1 section 3: the notice stands after the turn it was typed
+// after, so a later turn's answer is what a chat at the bottom follows.
+func TestReloadRefusalDoesNotHideALaterTurnWhileFollowing(t *testing.T) {
+	r := newReloadRig(t)
+	lines := refusalLines(64)
+	r.eng.set(func(e *reloadEngine) { e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: lines} })
+	r.connect()
+	addTurn(r.app, "t1", 1, "approved", "first question", "first answer")
+	r.dispatch("/reload")
+	var answer []string
+	for i := range 40 {
+		answer = append(answer, fmt.Sprintf("new answer %d", i))
+	}
+	addTurn(r.app, "t2", 2, "approved", "second question", strings.Join(answer, "\n"))
+
+	body := chatBody(r.app)
+	n, a1, a2 := strings.Index(body, "refusal 63"), strings.Index(body, "first answer"), strings.Index(body, "new answer 39")
+	if a1 >= n || n >= a2 {
+		t.Fatalf("order: first answer %d, notice %d, second answer %d:\n%s", a1, n, a2, body)
+	}
+	if v := r.app.View(); !strings.Contains(v, "new answer 39") || strings.Contains(v, "refusal 00:") {
+		t.Fatalf("a chat at the bottom does not show the later turn's last rows:\n%s", v)
+	}
+}
+
+func TestReloadRefusalTypedBeforeAnyTurnHeadsTheChat(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) {
+		e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: []string{"the only line"}}
+	})
+	r.connect()
+	r.dispatch("/reload")
+	addTurn(r.app, "t1", 1, "approved", "first question", "first answer")
+	body := chatBody(r.app)
+	if n, a := strings.Index(body, "the only line"), strings.Index(body, "first answer"); n < 0 || a < 0 || n > a {
+		t.Fatalf("notice %d, answer %d:\n%s", n, a, body)
+	}
+}
+
+// A notice belongs to the opening of the chat it was typed in: another
+// conversation's turns never follow it.
+func TestReloadRefusalStaysInTheOpeningItWasTypedIn(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) {
+		e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: refusalLines(64)}
+	})
+	r.connect()
+	r.app.openConversation("c1", nil)
+	addTurn(r.app, "t1", 1, "approved", "first question", "first answer")
+	r.dispatch("/reload")
+	if !strings.Contains(chatBody(r.app), "refusal 63") {
+		t.Fatal("the notice is not shown where it was typed")
+	}
+	r.app.openConversation("", nil)
+	r.app.state.Scope = &TurnScope{ConversationID: "c2", Turns: map[string]bool{"t2": true}, Submissions: map[string]bool{}}
+	addTurn(r.app, "t2", 2, "approved", "second question", "second answer")
+	body := chatBody(r.app)
+	if strings.Contains(body, "refusal") || !strings.Contains(body, "second answer") {
+		t.Fatalf("the notice followed into another opening:\n%s", body)
+	}
+}
+
+// A notice's rows keep their anchor when older notices are dropped.
+func TestReloadNoticeRowsHaveStableItemsAcrossTrimming(t *testing.T) {
+	a := chatApp(t)
+	for i := range maxEngineNotices + 1 {
+		a.addEngineNotice(a.opening, "", []string{fmt.Sprintf("line %d", i)})
+	}
+	if len(a.notices) != maxEngineNotices || a.notices[0].lines[0] != "line 1" || a.notices[0].id != 2 {
+		t.Fatalf("notices after one too many: %d, first %+v", len(a.notices), a.notices[0])
+	}
+	_, rows := noticeRows(a.noticesOf(a.opening), "", 80)
+	if rows[0].Item != "notice/2" || rows[0].Char != 0 || rows[1].Item != "notice/2" || rows[1].Char == 0 {
+		t.Fatalf("rows %+v", rows[:3])
+	}
+}
+
+// The engine's refusal was answered: a reconnect in between does not drop it.
+func TestReloadRefusalIsShownAfterAResume(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) {
+		e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: []string{"refusal after request"}}
+	})
+	r.connect()
+	cmd := dispatch(r.app, "/reload")
+	reply := cmd()
+	r.resume()
+	r.app.Update(reply)
+	if !strings.Contains(chatBody(r.app), "refusal after request") {
+		t.Fatalf("the refusal is not shown:\n%s", chatBody(r.app))
+	}
+	r2 := newReloadRig(t)
+	r2.eng.set(func(e *reloadEngine) {
+		e.reloadErr = &wire.Error{Code: wire.ErrorCodeBusy, Detail: ptr(wire.BusyDetailApply)}
+	})
+	r2.connect()
+	cmd = dispatch(r2.app, "/reload")
+	reply = cmd()
+	dispatch(r2.app, "/resume")
+	r2.app.Update(reply)
+	if r2.app.refusal != reloadBusyApply {
+		t.Fatalf("message line = %q, want the busy text", r2.app.refusal)
+	}
+}
+
+// Section 8, Clients: accepted shows engine: reloading, then engine: reloading
+// (probing), reconnects, and the banner clears. The engine_started event does
+// not clear it (R9); the started hello does.
+func TestReloadAcceptedStripStates(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.app.state.Status.RosterFileChanged = true
+	r.wantBanner(rosterChangedBanner)
+	r.dispatch("/reload")
+	if r.app.refusal != "" {
+		t.Fatalf("message line = %q", r.app.refusal)
+	}
+	r.wantBanner("engine: reloading")
+	// The old engine still answers while it stops; a deadline here says nothing.
+	r.deadline()
+	r.wantBanner("engine: reloading")
+	if !strings.Contains(r.app.View(), rosterChangedBanner) {
+		t.Fatal("the roster banner is gone before the new manifest was read")
+	}
+
+	// The handoff closes every client.
+	seq := r.app.reloadSeq
+	r.lose()
+	r.wantBanner("engine: reloading")
+	if r.app.state.ConnState != ConnStateReconnecting || r.app.reloadSeq == seq {
+		t.Fatalf("after the loss: %s, deadline %d (was %d)", r.app.state.ConnState, r.app.reloadSeq, seq)
+	}
+
+	// The new image answers probing with the reload's id.
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+		e.status.RosterFileChanged = false
+	})
+	chains := r.app.probeSeq
+	r.connect()
+	r.wantBanner("engine: reloading (probing)")
+	if r.app.probeSeq == chains {
+		t.Fatal("no probe chain was begun")
+	}
+	// engine_started arrives live before the started barrier: not confirmation.
+	r.app.Update(eventMsg{gen: r.app.gen, frame: chatFrame(t, 101, wire.EventKindEngineStarted, wire.EvEngineStarted{RunID: "run-2", ManifestHash: "m2", RosterHash: "h2"})})
+	r.wantBanner("engine: reloading (probing)")
+	// A probe that still reads probing keeps the chain going.
+	if next := r.probe(); next == nil {
+		t.Fatal("the chain ended while the engine answers probing")
+	}
+	r.wantBanner("engine: reloading (probing)")
+	// The barrier passes: the next probe reads started and the banner clears.
+	r.eng.set(func(e *reloadEngine) { e.hello.State = "started" })
+	next := r.probe()
+	r.wantNoEngineBanner()
+	if r.app.state.Reload != nil || !r.app.confirmedReloads["r1"] {
+		t.Fatalf("reload %+v confirmed %v", r.app.state.Reload, r.app.confirmedReloads)
+	}
+	// A refresh is sent, or marked wanted behind the one the engine_started
+	// event has in flight.
+	if next == nil && !r.app.statusDirty {
+		t.Fatal("status was not asked again after the confirmation")
+	}
+	if strings.Contains(r.app.View(), "roster file changed") {
+		t.Fatalf("the roster banner stayed after reconnecting to the new manifest:\n%s", r.app.View())
+	}
+	// The chain is over.
+	if r.probe() != nil {
+		t.Fatal("the chain went on after the confirmation")
+	}
+}
+
+// Section 8, Clients: a second TUI shows the same on the event; with no engine
+// after 15 seconds it shows engine: restart not confirmed and keeps trying.
+func TestReloadSecondTUIOnTheStoppingEvent(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	cmd := r.stopping(101, "run-1", "r1")
+	if r.app.state.Reload == nil || r.app.state.Reload.ID != "r1" || r.app.state.Reload.OldRun != "run-1" {
+		t.Fatalf("reload = %+v", r.app.state.Reload)
+	}
+	if cmd == nil || r.app.reloadSeq == 0 {
+		t.Fatal("no reconnect and deadline were begun")
+	}
+	r.wantBanner("engine: reloading")
+	if r.app.state.ConnState != ConnStateReconnecting {
+		t.Fatalf("conn state %s", r.app.state.ConnState)
+	}
+	r.deadline()
+	r.wantBanner("engine: restart not confirmed")
+	if r.app.state.ConnState != ConnStateReconnecting {
+		t.Fatal("the TUI stopped trying")
+	}
+	// Still no engine: nothing changes.
+	r.deadline()
+	r.wantBanner("engine: restart not confirmed")
+
+	// The new engine comes up started, the file matching the new manifest.
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "started"}
+	})
+	r.connect()
+	r.wantNoEngineBanner()
+	if r.app.state.Reload != nil || r.app.state.ConnState != ConnStateConnected {
+		t.Fatalf("reload %+v, state %s", r.app.state.Reload, r.app.state.ConnState)
+	}
+	if strings.Contains(r.app.View(), "roster file changed") {
+		t.Fatal("the roster banner shows while the file matches the manifest")
+	}
+}
+
+// R3: the banner names /reload, and after reconnecting it stands only while
+// the file differs from the new manifest.
+func TestRosterChangedBannerAfterReconnect(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.stopping(101, "run-1", "r1")
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "started"}
+		e.status.RosterFileChanged = true
+	})
+	r.connect()
+	if !strings.Contains(r.app.View(), "roster file changed since start; /reload to apply") {
+		t.Fatalf("the banner is not shown while the file differs:\n%s", r.app.View())
+	}
+	if strings.Contains(r.app.View(), "restart the engine") {
+		t.Fatal("the banner still says to restart the engine by hand")
+	}
+}
+
+// A replayed stop is history: it begins no observation.
+func TestReloadReplayedStoppingIsNotObserved(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.app.liveFromSeq = 100
+	r.stopping(5, "run-0", "r0")
+	if r.app.state.Reload != nil {
+		t.Fatalf("reload = %+v, want none for a replayed stop", r.app.state.Reload)
+	}
+}
+
+// Probing, then gone: the strip never stays on (probing) with no engine, and
+// reaches restart not confirmed at the deadline.
+func TestReloadProbingThenGoneReachesNotConfirmed(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.stopping(101, "run-1", "r1")
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+	})
+	r.connect()
+	r.wantBanner("engine: reloading (probing)")
+	before := r.app.reloadSeq
+	r.lose()
+	r.wantBanner("engine: reloading")
+	if r.app.reloadSeq == before {
+		t.Fatal("the loss armed no deadline")
+	}
+	r.deadline()
+	r.wantBanner("engine: restart not confirmed")
+}
+
+// A hello alone counts as an engine answering: status failing afterwards does
+// not make the strip say no engine answered.
+func TestReloadHelloCountsWhenStatusFails(t *testing.T) {
+	for _, state := range []string{"probing", "started"} {
+		t.Run(state, func(t *testing.T) {
+			r := newReloadRig(t)
+			r.connect()
+			r.stopping(101, "run-1", "r1")
+			r.eng.set(func(e *reloadEngine) {
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: state}
+				e.statusErr = &wire.Error{Code: wire.ErrorCodeInternal}
+			})
+			seq := r.app.reloadSeq
+			next := r.connect()
+			if r.app.state.ConnState != ConnStateReconnecting {
+				t.Fatalf("connected without status: %s", r.app.state.ConnState)
+			}
+			if next == nil {
+				t.Fatal("the TUI stopped trying after the hello")
+			}
+			switch state {
+			case "probing":
+				r.wantBanner("engine: reloading (probing)")
+				if r.app.reloadSeq == seq {
+					t.Fatal("the hello re-armed no deadline")
+				}
+				// The deadline from before the answer is stale; the one armed
+				// by the answer runs its 15 seconds from it.
+				r.app.Update(reloadDeadlineMsg{seq: seq})
+				r.wantBanner("engine: reloading (probing)")
+				r.deadline()
+				r.wantBanner("engine: restart not confirmed")
+			case "started":
+				r.deadline()
+				r.wantBanner("engine: reconnecting")
+				if r.app.state.Reload != nil {
+					t.Fatalf("reload %+v after a started hello", r.app.state.Reload)
+				}
+			}
+		})
+	}
+}
+
+// A /resume while already disconnected resets no clock.
+func TestReloadResumeWhileDisconnectedKeepsTheDeadline(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.stopping(101, "run-1", "r1")
+	seq := r.app.reloadSeq
+	r.resume()
+	if r.app.reloadSeq != seq {
+		t.Fatalf("a /resume while disconnected re-armed the deadline: %d, was %d", r.app.reloadSeq, seq)
+	}
+	r.app.Update(reloadDeadlineMsg{seq: seq})
+	r.wantBanner("engine: restart not confirmed")
+}
+
+// A late accepted reply never reopens a reload a started hello has confirmed,
+// whatever came between.
+func TestReloadLateAcceptedAfterAConfirmingHello(t *testing.T) {
+	for _, between := range []string{"nothing", "a second loss", "the stopping event"} {
+		t.Run(between, func(t *testing.T) {
+			r := newReloadRig(t)
+			r.connect()
+			cmd := dispatch(r.app, "/reload")
+			reply := cmd()
+			if between == "the stopping event" {
+				r.stopping(101, "run-1", "r1")
+			} else {
+				r.lose()
+			}
+			r.eng.set(func(e *reloadEngine) {
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "started"}
+			})
+			r.connect()
+			r.wantNoEngineBanner()
+			if between == "a second loss" {
+				r.lose()
+				r.wantBanner("engine: reconnecting")
+			}
+			r.app.Update(reply)
+			if r.app.state.Reload != nil {
+				t.Fatalf("the late reply reopened the reload: %+v", r.app.state.Reload)
+			}
+			r.deadline()
+			if strings.Contains(r.app.View(), "restart not confirmed") || strings.Contains(r.app.View(), "engine: reloading") {
+				t.Fatalf("the strip reports a confirmed reload:\n%s", r.app.View())
+			}
+		})
+	}
+}
+
+// An accepted reply handled after the connection was lost still begins the
+// observation, with its deadline.
+func TestReloadAcceptedReplyAfterTheConnectionWasLost(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	cmd := dispatch(r.app, "/reload")
+	reply := cmd()
+	r.lose()
+	r.wantBanner("engine: reconnecting")
+	seq := r.app.reloadSeq
+	r.app.Update(reply)
+	r.wantBanner("engine: reloading")
+	if r.app.reloadSeq == seq {
+		t.Fatal("no deadline was armed")
+	}
+	r.deadline()
+	r.wantBanner("engine: restart not confirmed")
+}
+
+// A started hello of another run without the id is some other start: the
+// engine that is up is not restarting. The old run still answering is not.
+func TestReloadAnotherStartEndsTheObservation(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.stopping(101, "run-1", "r1")
+	// The old engine, still stopping, answers hello as before.
+	r.connect()
+	r.wantBanner("engine: reloading")
+	r.lose()
+	// A start by hand after the reload's start failed.
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "started"}
+	})
+	r.connect()
+	r.wantNoEngineBanner()
+	if r.app.state.Reload != nil {
+		t.Fatalf("reload %+v after another start", r.app.state.Reload)
+	}
+}
+
+// Section 8, Clients: against an engine without the request the TUI shows
+// the line of section 6, through the real client.
+func TestReloadAgainstAnEngineWithoutTheRequest(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) {
+		e.reloadErr = &wire.Error{Code: wire.ErrorCodeBadRequest, Detail: ptr("unknown request: reload")}
+	})
+	r.connect()
+	r.dispatch("/reload")
+	if r.app.refusal != reloadNotUnderstood {
+		t.Fatalf("refusal = %q", r.app.refusal)
+	}
+}
+
+// The reload banner stands in place of the reconnect banner, never beside it,
+// and the strip itself carries neither.
+func TestReloadBannerReplacesReconnecting(t *testing.T) {
+	s := NewState()
+	s.ConnState = ConnStateReconnecting
+	s.Reload = &ReloadState{ID: "r1"}
+	if b := renderBanners(s); len(b) != 1 || b[0] != "engine: reloading" {
+		t.Fatalf("banners = %q", b)
+	}
+	s.Reload.Probing = true
+	if b := renderBanners(s); b[0] != "engine: reloading (probing)" {
+		t.Fatalf("banners = %q", b)
+	}
+	s.Reload.Unconfirmed = true
+	if b := renderBanners(s); b[0] != "engine: restart not confirmed" {
+		t.Fatalf("banners = %q", b)
+	}
+	if strings.Contains(renderStrip(s, 200, time.Time{}, false), "reload") {
+		t.Fatal("the reload is in the strip's left part")
+	}
+	s.Reload = nil
+	if b := renderBanners(s); len(b) != 1 || b[0] != "engine: reconnecting" {
+		t.Fatalf("banners = %q", b)
+	}
+}
