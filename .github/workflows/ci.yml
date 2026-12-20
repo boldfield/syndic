@@ -63,6 +63,8 @@ jobs:
           pkgs="./internal/sandbox/... ./internal/instructions/..."
           if [ -d internal/command ]; then pkgs="$pkgs ./internal/command/..."; fi
           go test -count=1 -timeout 5m $pkgs
+      - name: Reload handoff as real processes
+        run: go test -count=1 -timeout 10m -run '^TestReload' -v ./cmd/syndicd/
       - name: Sandbox enforcement (macos-sandbox-exec)
         run: SYNDIC_SANDBOX_TEST=1 go test -count=1 -timeout 5m -run TestMacOSSandboxExecEnforcement -v ./internal/sandbox/
       - name: Exec acceptance on the real backend (macos-sandbox-exec)
