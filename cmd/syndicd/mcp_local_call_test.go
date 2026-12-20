@@ -25,6 +25,7 @@ import (
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // Daemon-level tests of a call to a local server: the daemon's real
@@ -656,5 +657,51 @@ func TestDaemonLocalStopDuringATurnKillsItsInstance(t *testing.T) {
 	}
 	if !killed {
 		t.Fatalf("Engine.Stop returned before the turn instance was killed; terminations %+v", b.Terminations())
+	}
+}
+
+// CS-11 line 13a, the part of this task, end to end through the daemon's
+// seam: under sandbox = "required" with the opt-out permitted, a solo preset
+// that grants only a local server whose instance is "run" is accepted for a
+// turn recorded none, and the run instance its listing and its call reach is
+// one process, started confined; nothing starts unconfined.
+func TestDaemonSoloRunServerForATurnRecordedNoneIsConfined(t *testing.T) {
+	srv := localReadServer(mcptest.Current)
+	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+	hold := sandbox.FakeScript{Runtime: time.Hour}
+	unconf := &bridgeBackend{Fake: sandbox.NewFakeUnconfined(hold, hold), srv: srv, t: t}
+	deps.Exec.Unconfined = unconf
+	roster := localCallRoster(5, `instance = "run"`) + "\n[tools.exec]\nsandbox = \"required\"\nconversation_opt_out = true\n"
+	h := startLocal(t, srv, deps, roster, authorCallsAlpha(`{"q":"a"}`))
+	conv, err := h.Engine.CreateConversation(engine.ConversationCreation{CreationID: "c1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.ChangeConversationSandbox(conv.ConversationID, true)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preset := "mcpsolo"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "question", Preset: &preset,
+		Workspace: t.TempDir(), ConversationID: &conv.ConversationID})
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if reply.Sandbox != "none" {
+		t.Fatalf("the turn was admitted %q, want none", reply.Sandbox)
+	}
+	waitTerminal(t, h, reply.TurnID)
+	calls := authorCalls(t, h, reply.TurnID)
+	if len(calls) != 1 || calls[0].Result == nil || calls[0].Result.ErrorCode != "" {
+		t.Fatalf("author's calls %+v", calls)
+	}
+	if n := srv.Count("tools/call"); n != 1 {
+		t.Fatalf("fixture received %d tools/call", n)
+	}
+	starts := sandbox.StartsConfined(b.Fake, unconf.Fake)
+	if len(starts) != 1 || !starts[0].Confined {
+		t.Fatalf("starts = %+v, want the run instance once, confined", starts)
 	}
 }
