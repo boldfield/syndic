@@ -68,6 +68,15 @@ type MCPOptions struct {
 	// the revision the server's configuration and detection give. It must
 	// start nothing that outlives the call. opts carries the roster's bounds.
 	List func(ctx context.Context, server string, cfg config.MCPServer, opts mcp.ListOptions) (MCPListed, error)
+	// ListFor, when set, is List for the engine's own listings, at start
+	// and before each turn, and carries whose the listing is and the state
+	// it runs in (v26 delta, section 6, "Which process serves"): a turn's
+	// listing of a local server whose instance is "turn" runs in the turn's
+	// recorded state, and the identity it gives is that of the process that
+	// serves the turn. A nil ListFor leaves those listings to List, under
+	// the roster's setting. The listing of an apply (mcp_apply.go) uses
+	// List; the state an apply instance runs in is another task's.
+	ListFor func(ctx context.Context, req MCPListRequest) (MCPListed, error)
 	// Call sends one tools/call, once, under req.Revision, and returns its
 	// classified reply as mcp.Call gives it. It must never send the request
 	// again: not after a dropped stream, a refreshed token, a re-made
@@ -123,6 +132,22 @@ type MCPOptions struct {
 	// "Termination"). Each end is bounded by the termination sequence's own
 	// timeouts; the context is not consulted.
 	Stop func(ctx context.Context)
+}
+
+// MCPListRequest is one listing of the engine's handed to MCPOptions.ListFor.
+type MCPListRequest struct {
+	Server string
+	Config config.MCPServer
+	// Options carries the roster's bounds on the listing.
+	Options mcp.ListOptions
+	// TurnID is the turn the listing is made for, before it runs; empty for
+	// the listing at engine start, which belongs to no turn.
+	TurnID string
+	// SandboxState is the recorded sandbox state of that turn (v26 delta,
+	// section 4): journal.TurnSandboxNone for a turn recorded none, whose
+	// own local instances run unconfined, journal.TurnSandboxRequired for a
+	// sandboxed one; empty for a listing that belongs to no turn.
+	SandboxState string
 }
 
 // MCPServing is what Open chose to serve one call: for a local server, one
@@ -229,12 +254,16 @@ type mcpListResult struct {
 }
 
 // listMCPServers lists each server, in name order, bounded by the server's
-// timeout. It holds no lock.
-func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, servers []string) map[string]mcpListResult {
+// timeout, for the turn t or, with t nil, for no turn at engine start. A
+// turn's listing carries the turn's recorded sandbox state, so a local
+// server's listing instance runs as the turn does and the identity listed is
+// that of the process that will serve the turn (v26 delta, section 6). It
+// holds no lock.
+func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, servers []string, t *openTurn) map[string]mcpListResult {
 	out := make(map[string]mcpListResult, len(servers))
 	for _, name := range servers {
 		cfg := roster.MCP.Servers[name]
-		if e.mcp.List == nil {
+		if e.mcp.List == nil && e.mcp.ListFor == nil {
 			out[name] = mcpListResult{err: errMCPNoTransport}
 			continue
 		}
@@ -247,7 +276,17 @@ func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, serv
 			timeout = time.Duration(*cfg.TimeoutS) * time.Second
 		}
 		lctx, cancel := context.WithTimeout(ctx, timeout)
-		listed, err := e.mcp.List(lctx, name, cfg, mcpListOptions(roster))
+		var listed MCPListed
+		var err error
+		if e.mcp.ListFor != nil {
+			req := MCPListRequest{Server: name, Config: cfg, Options: mcpListOptions(roster)}
+			if t != nil {
+				req.TurnID, req.SandboxState = t.id, t.sandboxState
+			}
+			listed, err = e.mcp.ListFor(lctx, req)
+		} else {
+			listed, err = e.mcp.List(lctx, name, cfg, mcpListOptions(roster))
+		}
 		cancel()
 		if err == nil && listed.Listing == nil {
 			err = fmt.Errorf("no listing returned")
@@ -289,7 +328,7 @@ func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rost
 	if e.mcp.Prepare != nil {
 		e.mcp.Prepare(ctx, roster)
 	}
-	results := e.listMCPServers(ctx, roster, servers)
+	results := e.listMCPServers(ctx, roster, servers, nil)
 	rec := &manifest.MCP{PinFileSHA256: hash, Servers: map[string]manifest.MCPServer{}}
 	listings := make(map[string]mcpServerListing, len(servers))
 	for _, name := range servers {
@@ -663,7 +702,7 @@ func (e *Engine) prepareMCPTurn(t *openTurn) {
 		return
 	}
 	ctx, cancel := e.mcpContext()
-	results := e.listMCPServers(ctx, roster, servers)
+	results := e.listMCPServers(ctx, roster, servers, t)
 	cancel()
 	var all []config.MCPToolRef
 	for _, id := range mcpParticipants(t.eff.Preset) {
