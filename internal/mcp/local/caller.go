@@ -316,7 +316,11 @@ func (c *Caller) slot(req CallRequest) (*slot, error) {
 // An apply belongs to no turn that is open and runs none; the one of engine
 // start covers it. A turn recorded none runs none for its own instances,
 // which are unconfined, and does for the run instance, whose one process is
-// confined (v26 delta, section 6).
+// confined (v26 delta, section 6). A turn that has ended runs none either,
+// and leaves no entry behind: its own instances are refused before this
+// (live), and a call of its that still reaches the run instance, which is
+// the run's and is left running when the turn ends, is served as an apply's
+// is, under the self-test of engine start.
 func (c *Caller) turnSelfTest(ctx context.Context, req CallRequest) string {
 	if req.Participant == applyParticipant || strings.HasPrefix(req.Owner, applyOwnerPrefix) {
 		return ""
@@ -328,7 +332,9 @@ func (c *Caller) turnSelfTest(ctx context.Context, req CallRequest) string {
 	ended := c.stopped || c.ended[req.TurnID]
 	c.mu.Unlock()
 	if ended {
-		// An ended turn runs no self-test and leaves no entry behind.
+		if req.Owner == RunOwner {
+			return ""
+		}
 		return "turn_ended"
 	}
 	return c.lister.selfTest(ctx, req.TurnID)
