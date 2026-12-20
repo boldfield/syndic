@@ -508,3 +508,9 @@ func ManifestSearchHostForTest(manifest string) string { return manifestSearchHo
 // look at what the turn added to its public set. Call it before the first
 // request.
 func (e *Engine) SetScreenerHook(f func(*tools.URLScreener)) { e.screenerHook = f }
+
+// SetBeforeTerminalEmit makes a test able to look into, and fail, the terminal
+// transaction after its rows are written. Call it before the first request.
+func (e *Engine) SetBeforeTerminalEmit(f func(tx *journal.Tx, turnID, state string) error) {
+	e.beforeTerminalEmit = f
+}

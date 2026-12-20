@@ -246,6 +246,11 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 	if err != nil {
 		return nil, err
 	}
+	if e.beforeTerminalEmit != nil {
+		if err := e.beforeTerminalEmit(tx, t.id, state); err != nil {
+			return nil, err
+		}
+	}
 	if err := emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: state, Reason: &reason, Excused: excused}); err != nil {
 		return nil, err
 	}

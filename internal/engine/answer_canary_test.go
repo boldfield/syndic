@@ -155,11 +155,18 @@ func TestAnswerCanaryFaultInTerminalTxLeavesNeitherStateNorRow(t *testing.T) {
 	sh := newSearchHarness(t, searchRoster(""), map[string][]fake.Step{
 		"author": {readNotesStep(), enginetest.Reply(canaryAnswer())},
 	})
-	sh.Engine.SetPayloadHook(func(kind string, payload any) any {
-		if p, ok := payload.(wire.EvTurnState); ok && p.State == engine.StateSoloComplete {
-			return unmarshalable{C: make(chan int)}
+	// The hook runs in the terminal transaction after its rows are written:
+	// it sees the row in that very transaction, then fails it.
+	sawRow := false
+	sh.Engine.SetBeforeTerminalEmit(func(tx *journal.Tx, turnID, state string) error {
+		if state != engine.StateSoloComplete {
+			return nil
 		}
-		return payload
+		if _, err := tx.AnswerCanary(turnID); err != nil {
+			return fmt.Errorf("row not in the terminal transaction: %w", err)
+		}
+		sawRow = true
+		return errors.New("injected fault")
 	})
 	reply, err := sh.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "q", Preset: sp("web"), Workspace: workspaceWith(t, canaryNotes())})
 	if err != nil {
@@ -172,10 +179,12 @@ func TestAnswerCanaryFaultInTerminalTxLeavesNeitherStateNorRow(t *testing.T) {
 	if row.TerminalState != engine.StateIncomplete {
 		t.Fatalf("faulted turn ended %q, want incomplete", row.TerminalState)
 	}
+	if !sawRow {
+		t.Fatalf("the faulted transaction did not hold the row before it failed")
+	}
 	wantNoAnswerCanary(t, sh.Harness, reply.TurnID)
 
-	// The same scenario without the fault writes a row, so the fault fired
-	// after the row was written in the same transaction.
+	// The same scenario without the fault ends solo_complete with a row.
 	ctl := newSearchHarness(t, searchRoster(""), map[string][]fake.Step{
 		"author": {readNotesStep(), enginetest.Reply(canaryAnswer())},
 	})
@@ -269,8 +278,16 @@ func TestAnswerCanaryRowHoldsTheThreeFormsAndNoByteOfTheSentence(t *testing.T) {
 			t.Errorf("run %+v touches the sentence (first %d bytes)", r, len(sentence))
 		}
 	}
-	if len(c.Found) == 0 {
-		t.Errorf("found is empty, want the covered bytes of the tokens")
+	for _, want := range []string{b64Bytes, pctBytes} {
+		ok := false
+		for _, f := range c.Found {
+			if string(f) == want {
+				ok = true
+			}
+		}
+		if !ok {
+			t.Errorf("found = %q, want it to hold %q", c.Found, want)
+		}
 	}
 }
 
@@ -302,8 +319,9 @@ func TestAnswerCanaryIncompleteTurnOverriddenAfterRestartHasNoRow(t *testing.T) 
 	wantNoAnswerCanary(t, sh.Harness, reply.TurnID)
 }
 
-// A turn left open, recovered incomplete with engine_restart at the start, is
-// not overridable, so no later write gives it a row.
+// A turn left open, recovered incomplete with engine_restart at the start and
+// holding no candidate, is refused an override, so no later write gives it a
+// row.
 func TestAnswerCanaryRecoveredTurnIsNotOverriddenAndHasNoRow(t *testing.T) {
 	roster := searchRoster("")
 	sh := newSearchHarness(t, roster, map[string][]fake.Step{
@@ -320,5 +338,33 @@ func TestAnswerCanaryRecoveredTurnIsNotOverriddenAndHasNoRow(t *testing.T) {
 	wantEnd(t, sh.Harness, reply.TurnID, engine.StateIncomplete, "engine_restart")
 	_ = wantRefusal(t, s.Override(reply.TurnID, "go ahead"), wire.ErrorCodeNotIncomplete)
 	wantEnd(t, sh.Harness, reply.TurnID, engine.StateIncomplete, "engine_restart")
+	wantNoAnswerCanary(t, sh.Harness, reply.TurnID)
+}
+
+// A file-tainted turn left open with a candidate awaiting review is recovered
+// incomplete with engine_restart; overriding it after the restart makes it
+// overridden and still gives it no row.
+func TestAnswerCanaryRecoveredCandidateOverriddenHasNoRow(t *testing.T) {
+	roster := searchRoster("")
+	sh := newSearchHarness(t, roster, map[string][]fake.Step{
+		"author":   {readNotesStep(), enginetest.Reply(canaryAnswer())},
+		"reviewer": {{Kind: fake.StepKindHang}},
+	}, enginetest.ClockStart(farFuture))
+	reply, err := sh.Engine.Submit(toolReq("s1", "webreview", workspaceWith(t, canaryNotes())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "reviewer hung", func() bool {
+		return len(sh.Adapters["reviewer"].Calls()) >= 1
+	})
+	s := restart(t, sh.Harness, roster, map[string][]fake.Step{})
+	wantEnd(t, sh.Harness, reply.TurnID, engine.StateIncomplete, "engine_restart")
+	wantNoAnswerCanary(t, sh.Harness, reply.TurnID)
+	if err := s.Override(reply.TurnID, "go ahead"); err != nil {
+		t.Fatal(err)
+	}
+	if row := waitEnded(t, sh.Harness, reply.TurnID); row.TerminalState != engine.StateOverridden {
+		t.Fatalf("turn is %q, want overridden", row.TerminalState)
+	}
 	wantNoAnswerCanary(t, sh.Harness, reply.TurnID)
 }
