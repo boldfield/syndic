@@ -1256,6 +1256,19 @@ func (p *procDaemon) reload(force bool) (wire.ReloadAcceptedReply, error) {
 	return c.Reload(ctx, force)
 }
 
+// reloadBefore is reload with dial and request both ended by deadline.
+func (p *procDaemon) reloadBefore(deadline time.Time, force bool) (wire.ReloadAcceptedReply, error) {
+	p.t.Helper()
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	c, err := client.Dial(ctx, p.e.paths().Socket, "test", "1.0")
+	if err != nil {
+		return wire.ReloadAcceptedReply{}, err
+	}
+	defer func() { _ = c.Close() }()
+	return c.Reload(ctx, force)
+}
+
 // waitProcTurnState waits for a turn of a process test to reach one of the
 // states, within procBudget.
 func waitProcTurnState(t *testing.T, c *client.Client, turnID string, states ...string) wire.TurnReply {
@@ -1271,10 +1284,10 @@ func waitProcTurnState(t *testing.T, c *client.Client, turnID string, states ...
 func (p *procDaemon) mustReload(force bool) wire.ReloadAcceptedReply {
 	p.t.Helper()
 	deadline := time.Now().Add(procBudget)
-	reply, err := p.reload(force)
+	reply, err := p.reloadBefore(deadline, force)
 	for err != nil && isDeliveryBusy(err) && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-		reply, err = p.reload(force)
+		time.Sleep(100 * time.Millisecond)
+		reply, err = p.reloadBefore(deadline, force)
 	}
 	if err != nil {
 		var werr *wire.Error

@@ -249,7 +249,7 @@ func waitTurnStateWithin(t *testing.T, budget time.Duration, c *client.Client, t
 	deadline := time.Now().Add(budget)
 	var last wire.TurnReply
 	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), min(2*time.Second, time.Until(deadline)))
 		reply, err := c.Turn(ctx, turnID)
 		cancel()
 		if err == nil {

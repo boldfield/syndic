@@ -135,7 +135,9 @@ func TestReloadChildrenOfTheNewRunDoNotHoldTheLock(t *testing.T) {
 		t.Fatalf("the turn ended %s: %v", got.State, *got.TerminalReason)
 	}
 	_ = c.Close()
-	// The check child of a second reload is started by the reloaded run.
+	// The check child of a second reload is started by the reloaded run. A
+	// reload refused while the turn's delivery ends is sent again, and each
+	// request runs a check of its own: every one is validated below.
 	reply2 := p.mustReload(false)
 
 	lock := e.paths().Lock
@@ -154,7 +156,7 @@ func TestReloadChildrenOfTheNewRunDoNotHoldTheLock(t *testing.T) {
 			t.Errorf("a %s of the reloaded run has the additions: %v", r.Role, r.Env)
 		}
 	}
-	if seen["command"] != 1 || seen["mcp"] == 0 || seen["check"] != 1 || seen["linger"] == 0 {
+	if seen["command"] != 1 || seen["mcp"] == 0 || seen["check"] == 0 || seen["linger"] == 0 {
 		t.Fatalf("children of the reloaded run: %v; want a command, a check, a server and its child", seen)
 	}
 	p.waitReloaded(reply2.ReloadID)
