@@ -33,6 +33,7 @@ func (a *App) openConversation(id string, turnIDs []string) {
 	a.convName = nil
 	a.convNameKnown = false
 	a.fork = nil
+	a.engineNotices = nil // a notice belongs to the chat it was shown in
 	a.convTurns = len(turnIDs)
 	a.openTurns = turnIDs
 	a.beginFirstLoad(turnIDs)

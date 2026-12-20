@@ -220,6 +220,19 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		lines, rows = append(lines, fl...), append(rows, fr...)
 	}
 	slots, held := chatSlots(s, ids, in)
+	placed := map[int]bool{}
+	addNotices := func(after string) {
+		ns := noticesAfter(in.engineNotices, after)
+		if len(ns) == 0 {
+			return
+		}
+		nl, nr := engineNoticeRows(ns, in.width, in.plainNotices)
+		lines, rows = append(lines, nl...), append(rows, nr...)
+		for _, n := range ns {
+			placed[n.id] = true
+		}
+	}
+	addNotices("")
 	for i, slot := range slots {
 		id := slot.id
 		first := i == 0 && !held
@@ -248,6 +261,18 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		}
 		lines = append(lines, tl...)
 		rows = append(rows, tr...)
+		addNotices(id)
+	}
+	// A notice whose turn is out of scope is drawn at the end.
+	var rest []engineNotice
+	for _, n := range in.engineNotices {
+		if !placed[n.id] {
+			rest = append(rest, n)
+		}
+	}
+	if len(rest) > 0 {
+		nl, nr := engineNoticeRows(rest, in.width, in.plainNotices)
+		lines, rows = append(lines, nl...), append(rows, nr...)
 	}
 	if c != nil {
 		c.sized = [2]int{len(lines), len(rows)}
