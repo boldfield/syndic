@@ -83,7 +83,8 @@ func runConversations(ctx context.Context, api conversationListAPI, workspace *s
 
 // listConversations prints one line per conversation, latest activity first,
 // following every page: id, last activity, turn count, workspace, name in quotes
-// when it has one, preview. With includeHidden the listing is the inclusive
+// when it has one, preview. A conversation with the sandbox opt-out is marked
+// no-sandbox beside its other marks. With includeHidden the listing is the inclusive
 // one and a hidden conversation is marked; a row the engine sent without
 // `hidden` is read with conversation_hidden, and if that read fails the
 // listing fails and the row is not printed as not hidden.
@@ -115,6 +116,10 @@ func listConversations(ctx context.Context, api conversationListAPI, workspace *
 		if c.Running {
 			running = " running"
 		}
+		optOut := ""
+		if c.SandboxOptOut {
+			optOut = " no-sandbox"
+		}
 		text := c.Preview
 		if c.Name.Text != nil {
 			text = quotedName(*c.Name.Text) + " " + text
@@ -123,7 +128,7 @@ func listConversations(ctx context.Context, api conversationListAPI, workspace *
 		if c.LastSubmittedAt != nil {
 			last = *c.LastSubmittedAt
 		}
-		_, _ = fmt.Fprintf(w, "%s  %s  %d turns%s%s  %s  %s\n", c.ID, last, c.TurnCount, running, hidden, ws, text)
+		_, _ = fmt.Fprintf(w, "%s  %s  %d turns%s%s%s  %s  %s\n", c.ID, last, c.TurnCount, running, hidden, optOut, ws, text)
 		return true
 	})
 	if readErr != nil {

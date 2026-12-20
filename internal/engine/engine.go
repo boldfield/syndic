@@ -212,6 +212,11 @@ type Options struct {
 	// these (v12 delta, section 3, step 4). The daemon sets them; tests
 	// stand the check in and leave them empty.
 	ReloadArgs []string
+
+	// ReloadID is the identifier of the reload that started this process
+	// image, from its environment; empty for an ordinary start. The start's
+	// engine_started and hello carry it (v12 delta, section 3, step 8).
+	ReloadID string
 }
 
 // Engine is the review engine.
@@ -362,11 +367,17 @@ type Engine struct {
 	gate        sync.Mutex
 	closed      bool
 
+	// reloadExe is the path of the executable the pending reload's check
+	// ran, which the replacement executes; set and cleared with reloadID.
+	reloadExe string
+
 	// reloadArgs and reloadCheckFn are the check child's arguments and, in
 	// tests, the function that stands in for running it. Set before any
 	// request and never changed afterwards.
-	reloadArgs    []string
-	reloadCheckFn func(ctx context.Context) reload.Outcome
+	reloadArgs []string
+	// startedByReload is Options.ReloadID: the reload this run follows.
+	startedByReload string
+	reloadCheckFn   func(ctx context.Context) reload.Outcome
 
 	// refereeAdapters is the adapter of each referee attempt in flight, by
 	// attempt id: a referee does not run on its caller's. A hold opened for
@@ -442,6 +453,7 @@ func New(o Options) (*Engine, error) {
 		stoppedCh:          make(chan struct{}),
 		healthWake:         make(chan struct{}, 1),
 		reloadArgs:         o.ReloadArgs,
+		startedByReload:    o.ReloadID,
 	}
 	e.cancelersOut = sync.NewCond(&e.mu)
 	for _, p := range o.SearchProviders {
@@ -838,6 +850,7 @@ func (e *Engine) Start() error {
 			Cooldowns:          cooldowns,
 			UnmatchedCooldowns: unmatchedCooldowns,
 			SuspendedRows:      suspendedRows,
+			ReloadID:           e.startedByReload,
 		})
 	})
 	if err != nil {
@@ -907,6 +920,7 @@ func (e *Engine) Hello() wire.HelloReply {
 		RunFirstSeq:      e.runFirstSeq,
 		RosterHash:       e.built.RosterHash,
 		RosterFileSHA256: e.built.RosterFileSHA256,
+		ReloadID:         e.startedByReload,
 		ManifestHash:     manifestHash,
 		State:            e.runState,
 		Features:         []string{wire.FeatureConversationNames, wire.FeatureConversationSelect, wire.FeatureWorkspaces, wire.FeatureConversationHidden, wire.FeatureRetry, wire.FeatureCacheUsage, wire.FeatureSubmissions, wire.FeatureForks, wire.FeaturePresets, wire.FeatureConversationSandbox},
