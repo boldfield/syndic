@@ -120,12 +120,35 @@ func (e *Engine) newTurnScreener() (*tools.URLScreener, error) {
 // they are covered whether or not the rendered document carries them yet.
 // It runs in the submit transaction.
 func seedHistoryCorpus(tx *journal.Tx, s *tools.URLScreener, doc *history.Document, tainted map[string]bool) error {
-	for _, turn := range doc.Included() {
+	included := doc.Included()
+	var taintedIDs []string
+	for _, turn := range included {
+		if tainted[turn.ID] {
+			taintedIDs = append(taintedIDs, turn.ID)
+		}
+	}
+	// One query for every included file-tainted turn; a row that cannot be
+	// read is treated as no row (v27 delta, section 5).
+	rows, _, err := tx.AnswerCanaries(taintedIDs)
+	if err != nil {
+		return err
+	}
+	for _, turn := range included {
 		seedEffectFields(s, turn)
 		if !tainted[turn.ID] {
 			continue
 		}
-		s.AddBytes(tools.RouteHistory, turn.Answer)
+		if row, ok := rows[turn.ID]; ok && runsFit(row.Runs, len(turn.Answer)) {
+			// The kept runs and found bytes stand in for the whole answer.
+			for _, r := range row.Runs {
+				s.AddBytes(tools.RouteHistory, turn.Answer[r.Offset:r.Offset+r.Length])
+			}
+			for _, f := range row.Found {
+				s.AddBytes(tools.RouteHistory, f)
+			}
+		} else {
+			s.AddBytes(tools.RouteHistory, turn.Answer)
+		}
 		for _, c := range turn.Changes {
 			s.AddBytes(tools.RouteHistory, history.ChangeField(c))
 		}
@@ -141,6 +164,16 @@ func seedHistoryCorpus(tx *journal.Tx, s *tools.URLScreener, doc *history.Docume
 		}
 	}
 	return nil
+}
+
+// runsFit reports whether every run lies within an answer of n bytes.
+func runsFit(runs []journal.AnswerRun, n int) bool {
+	for _, r := range runs {
+		if r.Offset < 0 || r.Length < 0 || r.Offset+r.Length > n {
+			return false
+		}
+	}
+	return true
 }
 
 // seedEffectFields adds the effect fields of a turn: the design's MCP canary

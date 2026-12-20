@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -156,4 +157,41 @@ func (tx *Tx) TurnAnswer(turnID string) (string, error) {
 		return "", fmt.Errorf("read turn answer: %w", err)
 	}
 	return answer, nil
+}
+
+// AnswerCanaries reads the rows of several turns with one query. A turn with
+// no row is absent from the result; a turn whose row cannot be read maps to
+// ErrAnswerCanaryUnreadable in the second map, which a caller treats as no row.
+func (tx *Tx) AnswerCanaries(turnIDs []string) (map[string]AnswerCanary, map[string]error, error) {
+	rows := map[string]AnswerCanary{}
+	bad := map[string]error{}
+	if len(turnIDs) == 0 {
+		return rows, bad, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(turnIDs)), ",")
+	args := make([]any, len(turnIDs))
+	for i, id := range turnIDs {
+		args[i] = id
+	}
+	r, err := tx.tx.Query(`SELECT turn_id, runs, found FROM answer_canary WHERE turn_id IN (`+marks+`)`, args...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read answer canaries: %w", err)
+	}
+	defer func() { _ = r.Close() }()
+	for r.Next() {
+		var id, runs, found string
+		if err := r.Scan(&id, &runs, &found); err != nil {
+			return nil, nil, fmt.Errorf("read answer canaries: %w", err)
+		}
+		c, perr := parseAnswerCanary(runs, found)
+		if perr != nil {
+			bad[id] = perr
+			continue
+		}
+		rows[id] = c
+	}
+	if err := r.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read answer canaries: %w", err)
+	}
+	return rows, bad, nil
 }
