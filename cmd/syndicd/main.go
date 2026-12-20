@@ -96,11 +96,6 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	if handoffTakenHook != nil {
 		handoffTakenHook()
 	}
-	// The descriptors a handoff needs to list the open ones are held from
-	// now, while the table has room (closeOnExecAllBut).
-	if err := reserveListingDescriptors(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "reload: reserve descriptors for the handoff: %v\n", err)
-	}
 	next := replacement{
 		argv: append([]string{os.Args[0]}, args...),
 		env:  os.Environ(),
@@ -199,6 +194,17 @@ func run(args []string, stdout, stderr io.Writer, signals <-chan os.Signal) int 
 	defer func() {
 		_ = lock.Release()
 	}()
+	// The descriptors a handoff needs to list the open ones are held from
+	// now, while the table has room (closeOnExecAllBut), and only now that
+	// the lock is held: a spare opened before it could take the number of
+	// an offered descriptor that was absent, which the failed adoption would
+	// close and the ordinary acquisition then give the lock, so that the
+	// release of the spares before the listing would release the lock. No
+	// spare can have the lock's number once the lock is open first (v12
+	// delta, section 4: the lock is held at every instant).
+	if err := reserveListingDescriptors(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "reload: reserve descriptors for the handoff: %v\n", err)
+	}
 
 	// Create journal directory if it doesn't exist
 	journalDir := filepath.Dir(*journalPath)

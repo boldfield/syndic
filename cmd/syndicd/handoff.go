@@ -245,20 +245,25 @@ func closeOnExecAllBut(keep int) error {
 	return nil
 }
 
-// listingSpares are the descriptors held from the daemon's start for the
-// listing of its open descriptors at the handoff (closeOnExecAllBut): as
-// many as the listing needs at once on this platform (listingDescriptors),
-// on the null device, close-on-exec, so that no child has them. A process
-// at its soft limit on open descriptors could open nothing for the listing
-// otherwise, and raising the limit for it would not do: the runtime raises
-// the soft limit to one below the hard one at its start, so a raise frees
-// one descriptor at most, and on macOS the listing needs two.
+// listingSpares are the descriptors held from the daemon's start, once it
+// holds the lock, for the listing of its open descriptors at the handoff
+// (closeOnExecAllBut): as many as the listing needs at once on this platform
+// (listingDescriptors), on the null device, close-on-exec, so that no child
+// has them. A process at its soft limit on open descriptors could open
+// nothing for the listing otherwise, and raising the limit for it would not
+// do: the runtime raises the soft limit to one below the hard one at its
+// start, so a raise frees one descriptor at most, and on macOS the listing
+// needs two.
 var listingSpares []int
 
 // reserveListingDescriptors opens the spares, while the table has room. It
-// reports the error when they cannot all be opened, keeping those opened;
-// the listing then fails only if the process is at its limit when the
-// handoff comes, and the replacement is refused with the reason.
+// is called once the lock is held, never before: a spare opened before the
+// lock could take the number of an offered descriptor that is absent, and
+// that number, freed when the adoption fails, could then be the lock's, so
+// that releasing the spares would release the lock. It reports the error
+// when they cannot all be opened, keeping those opened; the listing then
+// fails only if the process is at its limit when the handoff comes, and the
+// replacement is refused with the reason.
 func reserveListingDescriptors() error {
 	for len(listingSpares) < listingDescriptors {
 		fd, err := unix.Open(os.DevNull, unix.O_RDONLY|unix.O_CLOEXEC, 0)

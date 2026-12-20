@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1034,4 +1035,94 @@ func TestReloadNewImageThatCannotAdoptTheLockAcquiresItOrExits(t *testing.T) {
 		wantTaken(t, e, p.pid())
 		other.stop()
 	})
+}
+
+// TestReloadAfterAnAbsentLockDescriptorKeepsTheLockThroughTheListing: a new
+// image offered, as the lock's descriptor, a number that is not open, as
+// when the descriptor is absent, acquires the lock in the ordinary way, and a
+// reload of that image whose handoff lists the open descriptors, with the
+// process at its soft limit, on the descriptors reserved for the listing
+// keeps the lock at every instant (v12 delta, section 4). The number offered
+// is the lowest one not open in the daemon once it has taken the handoff
+// from its environment, which a first daemon of the test reports: the number
+// a descriptor opened before the lock is taken would get. The reserved
+// descriptors are opened once the lock is held, so the adoption finds the
+// number absent, nothing having taken it. Opened before the lock, one would
+// take that number, the failed adoption would close it, the ordinary
+// acquisition would open the lock on the same number, and the release of the
+// reserved descriptors before the listing would close the lock. The process
+// is held immediately before the replacement, the listing done, and there
+// neither the test's process nor a second syndicd can take the lock; the
+// replacement is then made, and the new image holds exactly the standard
+// descriptors and the lock.
+func TestReloadAfterAnAbsentLockDescriptorKeepsTheLockThroughTheListing(t *testing.T) {
+	t.Parallel()
+	e := newProcEnv(t, procRoster())
+	// The lowest descriptor number not open in a daemon of this test once
+	// it has taken the handoff, before it opens anything else: the
+	// runtime's own descriptors decide it.
+	probe := e.start(procOpts{})
+	probe.waitStarted()
+	taken := e.recorded("taken")
+	if len(taken) != 1 || taken[0].Free < 3 {
+		t.Fatalf("taken records %+v: want one with the lowest free descriptor", taken)
+	}
+	absent := taken[0].Free
+	probe.stop()
+
+	gate := filepath.Join(e.records, "go")
+	p := e.start(procOpts{env: []string{
+		reloadIDEnv + "=" + strings.Repeat("3c", 16),
+		reloadLockFDEnv + "=" + strconv.Itoa(absent),
+		procSweepEnv + "=list_full",
+		procExecGateEnv + "=" + gate,
+	}})
+	p.waitStarted()
+	// The number is absent at the adoption: nothing of the daemon's has
+	// taken it.
+	reason := fmt.Sprintf("lock descriptor not adopted, acquiring: stat descriptor %d: bad file descriptor", absent)
+	if msg := p.errors(); !strings.Contains(msg, reason) {
+		t.Fatalf("stderr %q: want the ordinary acquisition after descriptor %d was found absent", msg, absent)
+	}
+	holder, err := lockfile.ReadHolder(e.paths().Lock)
+	if err != nil || holder.PID != p.pid() {
+		t.Fatalf("holder %+v, %v; want pid %d", holder, err, p.pid())
+	}
+
+	reply := p.mustReload(false)
+	// Held immediately before the replacement: the descriptors have been
+	// listed, with the process at its limit, on the reserved descriptors.
+	p.waitRole("at-exec", 1)
+	if filled := e.recorded("at-limit"); len(filled) != 1 || filled[0].Build != "" || filled[0].Count == 0 {
+		t.Fatalf("the image reaching its limit on open descriptors before the listing: %+v, want one record with descriptors opened and no error", filled)
+	}
+	if l, err := lockfile.Acquire(e.paths().Lock, time.Now()); err == nil {
+		_ = l.Release()
+		t.Fatal("the lock was acquired in the test's process before the replacement: the handoff released it")
+	} else {
+		var held *lockfile.HeldError
+		if !errors.As(err, &held) || held.Holder.PID != p.pid() {
+			t.Fatalf("acquiring the lock before the replacement: %v; want it held by pid %d", err, p.pid())
+		}
+	}
+	other := filepath.Join(e.dir, "rec-second")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A second engine exits 3, as it does while another holds the lock.
+	if code, out := runBounded(e.exe, e.args(), e.env(procDirEnv+"="+other)); code != 3 || !strings.Contains(out, "is already running") {
+		t.Fatalf("a second syndicd before the replacement: exit %d: %s; want 3, the lock being held", code, out)
+	}
+
+	e.touch("go")
+	p.waitReloaded(reply.ReloadID)
+	starts := e.recorded("start")
+	if len(starts) != 3 || starts[1].PID != p.pid() || starts[2].PID != p.pid() {
+		t.Fatalf("starts %+v: want the first daemon's, then two images of the second in one process", starts)
+	}
+	wantHandedOn(t, e, p, starts[2])
+	p.stop()
+	if !e.lockFree() {
+		t.Fatal("the lock is held after the daemon exited")
+	}
 }

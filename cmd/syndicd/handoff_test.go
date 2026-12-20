@@ -345,16 +345,17 @@ func sweepProcess(mode string) int {
 		return 70
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	if mode == "limit" {
-		if err := reserveListingDescriptors(); err != nil {
-			return 70
-		}
-	}
 	lock, err := lockfile.Acquire(filepath.Join(dir, "engine.lock"), time.Now())
 	if err != nil {
 		return 70
 	}
 	defer func() { _ = lock.Release() }()
+	if mode == "limit" {
+		// Once the lock is held, as the daemon reserves them.
+		if err := reserveListingDescriptors(); err != nil {
+			return 70
+		}
+	}
 	null, err := os.Open(os.DevNull)
 	if err != nil {
 		return 70

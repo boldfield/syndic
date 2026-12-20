@@ -110,6 +110,7 @@ type procRecord struct {
 	SocketPresent bool       `json:"socket_present"`
 	Dir           string     `json:"dir"`
 	Count         int        `json:"count,omitempty"`
+	Free          int        `json:"free,omitempty"` // the lowest descriptor number not open, before the record opened anything
 }
 
 // has reports whether the environment had name.
@@ -166,12 +167,14 @@ func recordSelf(dir, role string) {
 	if dir == "" {
 		return
 	}
+	free := lowestFreeDescriptor()
 	rec := procRecord{
 		Role:  role,
 		PID:   os.Getpid(),
 		Build: version,
 		Args:  os.Args,
 		FDs:   inheritable(),
+		Free:  free,
 	}
 	rec.PGID, _ = syscall.Getpgid(0)
 	rec.Dir, _ = os.Getwd()
@@ -186,6 +189,18 @@ func recordSelf(dir, role string) {
 		rec.SocketPresent = err == nil
 	}
 	appendRecord(dir, rec)
+}
+
+// lowestFreeDescriptor is the lowest descriptor number above standard error
+// that is not open: the number the next descriptor opened would get. It
+// opens nothing to find it.
+func lowestFreeDescriptor() int {
+	for n := 3; n < 1<<20; n++ {
+		if _, err := unix.FcntlInt(uintptr(n), unix.F_GETFD, 0); errors.Is(err, unix.EBADF) {
+			return n
+		}
+	}
+	return -1
 }
 
 // recordMu serializes the records of one process.
