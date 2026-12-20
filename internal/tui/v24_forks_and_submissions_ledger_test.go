@@ -155,6 +155,9 @@ func TestV27CanaryPublicLedger(t *testing.T) {
 		}
 		rows++
 		spans := span.FindAllString(cells[1], -1)
+		if rest := strings.ReplaceAll(span.ReplaceAllString(cells[1], ""), "; ", ""); rest != "" {
+			t.Errorf("row %d: the tests cell holds text outside backticked references: %q", rows, rest)
+		}
 		if len(spans) == 0 {
 			t.Errorf("row %d names no test", rows)
 		}
