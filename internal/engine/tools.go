@@ -186,9 +186,15 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 	}
 	// abandonEntered answers a call whose effect was invoked and then ended by
 	// the step, recording that it entered with the limit it ran under.
-	abandonEntered := func(call journal.ToolCall, lim tools.CallLimit) error {
+	abandonEntered := func(call journal.ToolCall, lim tools.CallLimit, cause error) error {
+		m := lim.Members()
+		var pa publicAbandon
+		if errors.As(cause, &pa) {
+			public := true
+			m.CanaryPublic = &public
+		}
 		if err := store.Tx(func(tx *journal.Tx) error {
-			_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallAbandoned, nil, "", lim.Members())
+			_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallAbandoned, nil, "", m)
 			return err
 		}); err != nil {
 			return fmt.Errorf("journal result of call %s: %w", call.ID, err)
@@ -362,7 +368,7 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 		res, err := step.effects[call.Name](call, lim, args, recheck)
 		switch {
 		case errors.Is(err, errToolAbandoned):
-			if err := abandonEntered(call, lim); err != nil {
+			if err := abandonEntered(call, lim, err); err != nil {
 				return out, err
 			}
 		case err != nil:

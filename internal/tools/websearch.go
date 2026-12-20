@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"github.com/boldfield/syndic/internal/journal"
 )
@@ -123,6 +124,8 @@ type PinnedSearcher struct {
 	host       string
 	credential CredentialSource
 	net        SearchNetwork
+	// public is set once check 1 passed the query by the public set.
+	public atomic.Bool
 }
 
 // NewPinnedSearcher returns a searcher. Every component is required: a
@@ -142,6 +145,10 @@ func NewPinnedSearcher(s *URLScreener, r Referee, p SearchProvider, host string,
 	return ps, nil
 }
 
+// CanaryPublic reports whether check 1 passed a query this searcher was given
+// by the public set (v27 delta, section 6).
+func (s *PinnedSearcher) CanaryPublic() bool { return s.public.Load() }
+
 // Search sends one query and returns the provider's response, unread. A
 // pre-send refusal, a referee deny, a failed address rule and a provider
 // request that breaks the rules are each a *RefusalError. An error from the
@@ -155,7 +162,11 @@ func NewPinnedSearcher(s *URLScreener, r Referee, p SearchProvider, host string,
 // is returned as is. The caller reads the body, re-checks again after that
 // wait, and journals.
 func (s *PinnedSearcher) Search(ctx context.Context, query string, recheck func() error) (*http.Response, error) {
-	if v := s.screener.ScreenQuery(QueryURL(s.host, query)); !v.Allowed {
+	v := s.screener.ScreenQuery(QueryURL(s.host, query))
+	if v.UsedPublic && v.Rule != RuleCanary {
+		s.public.Store(true)
+	}
+	if !v.Allowed {
 		return nil, refusal(v.Rule, v.Reason)
 	}
 	allow, _, err := s.referee.Allow(ctx, query)
@@ -282,6 +293,22 @@ func (s *PinnedSearcher) dialPinned(ctx context.Context, network string, addrs [
 	return nil, lastErr
 }
 
+// CanaryReporter is implemented by a web tool's transport that knows whether
+// check 1 passed one of the call's URLs or queries by the public set.
+type CanaryReporter interface{ CanaryPublic() bool }
+
+// WebMembers is the record's members for a web call that entered its tool: lim's
+// and, when w reports it, canary_public (v27 delta, section 6). A w that is
+// not a CanaryReporter, or reports false, adds nothing.
+func WebMembers(lim CallLimit, w any) journal.ToolResultMembers {
+	m := lim.Members()
+	if r, ok := w.(CanaryReporter); ok && r.CanaryPublic() {
+		public := true
+		m.CanaryPublic = &public
+	}
+	return m
+}
+
 // WebSearcher sends one screened, refereed query. *PinnedSearcher is the
 // implementation and owns the checks, the referee, address validation and
 // pinning, so WebSearchTools adds none of them.
@@ -382,7 +409,7 @@ func (t *WebSearchTools) finishWith(callID string, lim CallLimit, content []byte
 	}
 	res, status = FitStatus(lim, res, status, "")
 	if jerr := t.j.Tx(func(tx *journal.Tx) error {
-		if _, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, lim.Members()); e != nil {
+		if _, e := tx.RecordToolResultWith(callID, status, res.Content, res.ErrorCode, WebMembers(lim, t.searcher)); e != nil {
 			return e
 		}
 		// After the commit, with the store lock still held: nothing is added

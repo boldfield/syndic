@@ -54,7 +54,7 @@ func TestJournalWebResultAddsOnlyAfterCommit(t *testing.T) {
 			}
 		}
 		var told []string
-		_, err = e.journalWebResult(callID, tools.CallLimit{}, tools.Result{Content: []byte("the page")}, func(content []byte) {
+		_, err = e.journalWebResult(callID, tools.CallLimit{}, tools.Result{Content: []byte("the page")}, nil, func(content []byte) {
 			told = append(told, string(content))
 		})
 		if failCommit {

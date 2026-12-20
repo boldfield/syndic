@@ -344,16 +344,23 @@ func dumpExistingTables(t *testing.T, conn *sql.DB, tables []string) map[string]
 		if err := conn.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE name = ?`, name).Scan(&schema); err != nil {
 			t.Fatalf("schema of %s: %v", name, err)
 		}
-		rows, err := conn.Query(`SELECT * FROM "` + name + `" ORDER BY 1, 2`)
+		cols := "*"
+		if name == "tool_results" {
+			// Migration 043 adds canary_public to this table in place: the
+			// table is read as it was before, schema text and columns.
+			schema = strings.Replace(schema, ", canary_public INTEGER CHECK (canary_public IS NULL OR canary_public = 1)", "", 1)
+			cols = "id, tool_call_id, status, result_sha256, result_byte_len, error_code, journal_seq, recorded_at, entered, result_limit, limit_source"
+		}
+		rows, err := conn.Query(`SELECT ` + cols + ` FROM "` + name + `" ORDER BY 1, 2`)
 		if err != nil {
 			t.Fatalf("rows of %s: %v", name, err)
 		}
-		cols, _ := rows.Columns()
+		colNames, _ := rows.Columns()
 		var b strings.Builder
 		b.WriteString(schema)
 		for rows.Next() {
-			vals := make([]any, len(cols))
-			ptrs := make([]any, len(cols))
+			vals := make([]any, len(colNames))
+			ptrs := make([]any, len(colNames))
 			for i := range vals {
 				ptrs[i] = &vals[i]
 			}

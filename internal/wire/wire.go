@@ -2008,6 +2008,11 @@ const (
 // "Discovery").
 const FeatureConversationSandbox = "conversation_sandbox"
 
+// FeatureCanaryPublic is the hello feature of canary_public, the member of a
+// web call's tool_result event that says check 1 passed the call by the public
+// set (v27 delta, section 6, "Discovery").
+const FeatureCanaryPublic = "canary_public"
+
 // The outcomes of a submission reply (v24 delta, section 2).
 const (
 	SubmissionAdmitted = "admitted"
