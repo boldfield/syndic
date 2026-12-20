@@ -421,6 +421,35 @@ The main settings, in `[tools.exec]`:
 
 `tools.web.allowed_hosts` restricts fetches to the hosts you list. Without it, any public host that passes the checks may be fetched.
 
+#### Web with file content
+
+A preset may give a participant web beside `read` or `write`. The participants view then says `web + file content: allowed, pre-send checks + referee`. Both layers are heuristics that reduce exposure; neither is prevention.
+
+The first fixed rule refuses a URL or a query that holds 16 bytes of file content read in the turn, as they stand or in the encodings it undoes. Before v27 that was all or nothing; now the rule lets through bytes that are *public* for the turn:
+
+- what the user wrote: the input of this submit and of the turns the submit includes (not an attachment);
+- what the engine already sent, for the host it was sent to: a URL fetched earlier in the conversation's line, for a later fetch to the same scheme, host and port, and a query, for a later query to the same search provider host;
+- what a search returned in this turn and, unless the key below says not, what a fetched page returned in this turn, less whatever the call's own request held.
+
+The result of an MCP call, a command's output, a git result, an instruction file and an attachment are never public. A call that passes the rule this way is still put to the shape check, the limit of ten fetches to one host and the referee, is journaled with its full URL, and carries `canary_public`, shown in the TUI as `canary: public`.
+
+An earlier answer is protected in later turns only where it holds file bytes, as they stand or in the encodings the check undoes. Before v27 the whole answer was protected. A sentence the model wrote in its own words is not. This applies to a turn that has a usable record of what its answer kept, written when the turn finished. A turn without one keeps its whole answer protected, as before: a turn that finished before the journal was upgraded to v27, a turn whose record cannot be read, and a turn that finished when the engine did not hold its file content, such as an unfinished turn overridden after the engine was started again.
+
+`tools.web.fetched_pages_public` (boolean, `true` when absent) says whether a fetched page counts as public. With `false`, a name that only a fetched page returned, and that a file also holds, cannot be searched for or fetched until a search result returns it. That is its cost. It closes two of the cases below (a fetched page that is not public, and a page returning what was sent earlier) and does not close a search response that is not all index. It is recorded in the run manifest when `false`, and the participants view says `fetched pages count as public` or `fetched pages do not count as public`. A value that is not a boolean is refused when the roster loads. `tools.allow_web_with_read = false` remains the setting that prevents the combination.
+
+What this costs, plainly:
+
+- **Names a file shares with the web.** A turn can search for, and fetch a page about, a name that occurs in a file once a search result or a page of the turn has returned it, the user has written it, or, for a request to the same host, the engine sent it there before. A search tells the search provider that someone is interested in the name. Where a file's list of the software it uses is itself confidential, that is a loss.
+- **A fetched page that is not public.** A host on a public address that answers by where the request comes from (an organisation's own service), and a URL that is itself the grant (a presigned link the user pasted), return content that is not public. Where such a page holds bytes a file also holds, a later URL carrying them to another host passes the rule, which v5 refused. This is open whenever fetched pages count as public; `fetched_pages_public = false` closes it.
+- **A search response that is not all index.** If the provider returns, in a successful response, bytes that are not from its public index and that a file also holds, a later call may carry them anywhere. The key does not close this. No such field is known in the provider the engine has; an operator who adds a provider should know it.
+- **A host that repeats a request back, in another form.** The result of a call is public less the windows its own request held, in the views the check takes. A host that returns what it was sent in a form no view holds, reversed for one, makes those bytes public for every recipient.
+- **What was sent stays with its recipient, unless a page returns it.** Bytes sent to one scheme, host and port are public only for a later request to the same three. A host keeps what it was sent and may return it in answer to a later request; a search provider may return an earlier query in answer to another. The bytes are then public for every recipient in that turn, and a value sent to one host before a file held it can go to a second host after the file is read. `fetched_pages_public = false` closes this for a fetched page and not for a search response.
+- **What the user typed.** A string the user wrote that is also in a file, a secret included, is no longer refused in a web call.
+- **File bytes the corpus holds no window of.** Bytes of a file that reached the turn in two pieces (a file read in two ranges whose boundary they cross, or two earlier answers that each held a part) are not a window of the corpus, and are kept only where a rule keeps them on other grounds. A later turn may then send them.
+- **An earlier answer in the model's own words.** For a turn with a usable record of what its answer kept (see above), a later turn can quote a sentence the model wrote, to a search provider or in a URL, unless it holds 16 bytes of a file as they stand or in an encoding the check undoes. An answer that describes a private file in the model's words is no longer covered by the canary in later turns, nor is file content held in a form the rules do not keep (reversed, re-spelled, translated, encoded three levels deep).
+
+Do not read this list as the only ways a secret can leave: the rule is a list of forms, and a URL of a later turn can frame bytes in a way the answer did not.
+
 ### Searching the web
 
 `web_search` sends a query to Brave Search and gives the model Brave's reply. The same fixed checks and the same referee that stand before a fetch stand before a query. The query itself is sent to Brave, so what the model writes in it leaves your machine.

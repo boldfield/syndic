@@ -90,3 +90,92 @@ func TestV24ForksAndSubmissionsLedger(t *testing.T) {
 		t.Errorf("the ledger has %d rows, want %d", rows, len(lines))
 	}
 }
+
+// TestV27CanaryPublicLedger keeps docs/acceptance/v27-canary-public.md honest: it
+// has a row for every line of section 9 of the delta, quoting it, and every
+// test it names exists.
+func TestV27CanaryPublicLedger(t *testing.T) {
+	root := filepath.Join("..", "..")
+	raw, err := os.ReadFile(filepath.Join(root, "docs", "acceptance", "v27-canary-public.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	design, err := os.ReadFile(filepath.Join(root, "docs", "design", "v27-delta-canary-public.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := string(design)[strings.Index(string(design), "## 9. Acceptance"):]
+	section = section[:strings.Index(section, "\n## 10.")]
+	caseLine := regexp.MustCompile(`^[0-9]+[a-z]?\. `)
+	var lines []string
+	for _, l := range strings.Split(section, "\n") {
+		if caseLine.MatchString(l) {
+			lines = append(lines, l)
+		}
+	}
+
+	cache := map[string]map[string]bool{}
+	funcs := func(dir string) map[string]bool {
+		if m, ok := cache[dir]; ok {
+			return m
+		}
+		m := map[string]bool{}
+		cache[dir] = m
+		files, _ := filepath.Glob(filepath.Join(root, filepath.FromSlash(dir), "*_test.go"))
+		if len(files) == 0 {
+			t.Errorf("no test files in %s", dir)
+		}
+		for _, name := range files {
+			f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range f.Decls {
+				if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil {
+					m[fn.Name.Name] = true
+				}
+			}
+		}
+		return m
+	}
+
+	span := regexp.MustCompile("`[^`]*`")
+	ref := regexp.MustCompile(`^((?:cmd|internal)/[A-Za-z0-9_/]+)\.(Test[A-Za-z0-9_]+)$`)
+	rows := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(line, "| ") {
+			continue
+		}
+		cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |"), " | ")
+		if len(cells) != 2 || cells[0] == "Case" || strings.HasPrefix(cells[0], "---") {
+			continue
+		}
+		if rows < len(lines) && cells[0] != lines[rows] {
+			t.Errorf("row %d does not quote section 9 line %d verbatim:\n got %q\nwant %q", rows+1, rows+1, cells[0], lines[rows])
+		}
+		rows++
+		spans := span.FindAllString(cells[1], -1)
+		if rest := strings.ReplaceAll(span.ReplaceAllString(cells[1], ""), "; ", ""); rest != "" {
+			t.Errorf("row %d: the tests cell holds text outside backticked references: %q", rows, rest)
+		}
+		if len(spans) == 0 {
+			t.Errorf("row %d names no test", rows)
+		}
+		for _, sp := range spans {
+			m := ref.FindStringSubmatch(strings.Trim(sp, "`"))
+			if m == nil {
+				t.Errorf("row %d: %s is not a package.TestName reference", rows, sp)
+				continue
+			}
+			if !funcs(m[1])[m[2]] {
+				t.Errorf("row %d: %s has no test %s", rows, m[1], m[2])
+			}
+		}
+	}
+	if len(lines) != 36 {
+		t.Errorf("section 9 has %d lines, want 36", len(lines))
+	}
+	if rows != len(lines) {
+		t.Errorf("the ledger has %d rows, want %d", rows, len(lines))
+	}
+}
