@@ -167,3 +167,53 @@ func TestReloadRefusedBusyExits1(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, errb)
 	}
 }
+
+// crossingDialer answers the first dial as the engine that takes the request;
+// the second dial advances the clock past the wait before it answers with h.
+func crossingDialer(clock *fakeReloadClock, h wire.HelloReply, crossBy time.Duration) reloadDialer {
+	n := 0
+	return func(context.Context) (reloadSession, error) {
+		n++
+		if n == 1 {
+			return acceptedSession(nil), nil
+		}
+		clock.now = clock.now.Add(crossBy)
+		return &fakeReloadSession{hello: h}, nil
+	}
+}
+
+func TestReloadConfirmationAfterTheWaitIsNotAConfirmation(t *testing.T) {
+	clock := &fakeReloadClock{now: time.Unix(1000, 0)}
+	dial := crossingDialer(clock, wire.HelloReply{RunID: "new", ReloadID: "rid", State: "started"}, 2*time.Second)
+	var out, errb bytes.Buffer
+	code := runReload(context.Background(), dial, clock, false, time.Second, &out, &errb)
+	if code != 3 || strings.Contains(out.String(), "reloaded") || !strings.Contains(errb.String(), "restart not confirmed within 1s") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+	if !strings.Contains(errb.String(), "no engine answering") {
+		t.Errorf("last observation not preserved: %q", errb.String())
+	}
+}
+
+func TestReloadObservationDialIsBoundedByTheRemainingWait(t *testing.T) {
+	clock := &fakeReloadClock{now: time.Unix(1000, 0)}
+	var bound time.Duration
+	n := 0
+	dial := func(ctx context.Context) (reloadSession, error) {
+		n++
+		if n == 1 {
+			return acceptedSession(nil), nil
+		}
+		if d, ok := ctx.Deadline(); ok && bound == 0 {
+			bound = time.Until(d)
+		}
+		return nil, errors.New("connection refused")
+	}
+	var out, errb bytes.Buffer
+	if code := runReload(context.Background(), dial, clock, false, 2*time.Second, &out, &errb); code != 3 {
+		t.Fatalf("exit %d", code)
+	}
+	if bound <= 0 || bound > 2*time.Second {
+		t.Errorf("observation dial deadline %v, want within the 2s wait", bound)
+	}
+}

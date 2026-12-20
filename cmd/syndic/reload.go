@@ -120,7 +120,18 @@ func runReload(ctx context.Context, dial reloadDialer, clock reloadClock, force 
 
 	last := reloadNoEngine
 	for {
-		obs, hello, ok := observeReload(ctx, dial, accepted.ReloadID)
+		remaining := deadline.Sub(clock.Now())
+		if remaining <= 0 || ctx.Err() != nil {
+			break
+		}
+		// An observation never outlasts the wait.
+		obsCtx, cancel := context.WithTimeout(ctx, remaining)
+		obs, hello, ok := observeReload(obsCtx, dial, accepted.ReloadID)
+		cancel()
+		if clock.Now().After(deadline) {
+			// A reply that arrives after the wait is not a confirmation.
+			break
+		}
 		switch {
 		case !ok:
 			last = reloadNoEngine
@@ -137,7 +148,7 @@ func runReload(ctx context.Context, dial reloadDialer, clock reloadClock, force 
 		default:
 			last = reloadOtherStart
 		}
-		remaining := deadline.Sub(clock.Now())
+		remaining = deadline.Sub(clock.Now())
 		if remaining <= 0 || ctx.Err() != nil {
 			break
 		}
