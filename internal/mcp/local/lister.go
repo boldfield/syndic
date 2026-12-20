@@ -361,18 +361,29 @@ func (l *Lister) endTurn(turn string) {
 	l.mu.Unlock()
 }
 
-// Stop ends every run instance, forgets every turn's self-test and
-// interrupts one in progress; no listing or call starts an instance
-// afterwards. Caller.Stop calls it after ending the turns' instances.
-func (l *Lister) Stop() error {
+// interrupt stops the lister's self-tests: one in progress is cancelled and
+// returns interrupted, and none starts afterwards. It takes no slot, so it
+// returns while a self-test still holds the slot of the listing or call that
+// asked for it; that slot is released when the self-test returns.
+func (l *Lister) interrupt() {
 	l.mu.Lock()
 	l.stopped = true
+	l.mu.Unlock()
+	l.cancel()
+}
+
+// Stop ends every run instance, forgets every turn's self-test and
+// interrupts one in progress; no listing or call starts an instance
+// afterwards. Caller.Stop calls it after interrupting the self-tests and
+// ending the turns' instances.
+func (l *Lister) Stop() error {
+	l.interrupt()
+	l.mu.Lock()
 	slots := make([]*slot, 0, len(l.shared))
 	for _, s := range l.shared {
 		slots = append(slots, s)
 	}
 	l.mu.Unlock()
-	l.cancel()
 	for _, s := range slots {
 		l.endSlot(s)
 	}

@@ -372,6 +372,110 @@ func TestSharedRunInstanceKeptOnRefusedListing(t *testing.T) {
 	})
 }
 
+// Deliverable 3, and v9 delta sections 3 and 6 as v26 section 6 keeps them:
+// a listing on the shared run instance is bounded by its context during
+// discovery as it is during tools/list, as mcp.Offer bounds a listing
+// instance's. The process here never reads its standard input, so the
+// client's server/discover is held in the write, which no bound of the
+// protocol clients' own covers. A listing cancelled, or past its deadline,
+// while the process holds it returns with the context's error; the process,
+// whose stream's state is unknown, is ended and its directories removed
+// before the slot is released; and the next listing starts another, confined.
+func TestSharedRunInstanceListingBoundedDuringDiscovery(t *testing.T) {
+	held := func(t *testing.T) (*stateFixture, *bridgeBackend) {
+		t.Helper()
+		f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: map[string]config.MCPServer{"shared": runServer()}})
+		return f, f.l.run.Backend.(*bridgeBackend)
+	}
+	// released checks what the bound left: the one process ended, nothing
+	// of it on disk, and the slot free for a listing that starts another.
+	released := func(t *testing.T, f *stateFixture, bb *bridgeBackend) {
+		t.Helper()
+		if distinctTerminated(f.conf) != 1 {
+			t.Fatal("a run instance whose listing was abandoned was not ended")
+		}
+		if dirs := instanceDirs(t, f.l.run.TempRoot); len(dirs) != 0 {
+			t.Fatalf("temporary directories after the abandoned listing = %v, want none", dirs)
+		}
+		bb.srv = alphaFixture(mcptest.Current)
+		if got, err := f.list("shared", ListRequest{TurnID: "t2"}); err != nil || len(got.Listing.Tools) != 1 {
+			t.Fatalf("listing after the abandoned one: %+v, %v", got, err)
+		}
+		if starts := f.starts(); len(starts) != 2 || !starts[0].Confined || !starts[1].Confined {
+			t.Fatalf("starts = %+v, want a second confined run instance", starts)
+		}
+	}
+	t.Run("cancelled", func(t *testing.T) {
+		f, bb := held(t)
+		started := make(chan struct{}, 1)
+		bb.started = func(int) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		errs := make(chan error, 1)
+		go func() {
+			_, err := f.l.ListFor(ctx, "shared", f.servers["shared"], mcp.ListOptions{}, ListRequest{TurnID: "t1"})
+			errs <- err
+		}()
+		// The process has started and the listing's discovery is on its
+		// pipes, held, when the listing is cancelled.
+		<-started
+		cancel()
+		if err := <-errs; !errors.Is(err, mcp.ErrNotOffered) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want the cancellation", err)
+		}
+		released(t, f, bb)
+	})
+	t.Run("deadline", func(t *testing.T) {
+		f, bb := held(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		_, err := f.l.ListFor(ctx, "shared", f.servers["shared"], mcp.ListOptions{}, ListRequest{TurnID: "t1"})
+		if !errors.Is(err, mcp.ErrNotOffered) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want the deadline", err)
+		}
+		released(t, f, bb)
+	})
+}
+
+// Caller.Stop interrupts a turn's server self-test in progress before it
+// waits for the turn's slots: the self-test holds the slot of the call that
+// asked for it, so a Stop that waited for the slot first would wait out the
+// self-test's bound, SelfTestTimeout. The self-test here returns only when
+// its context ends. Stop returns; the context the self-test saw end was
+// cancelled by Stop, not by its bound; the call is refused as the engine's
+// stop; and no process was started.
+func TestCallerStopInterruptsTheTurnSelfTestBeforeWaitingForSlots(t *testing.T) {
+	f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: map[string]config.MCPServer{"docs": turnServer()}, srv: alphaFixture(mcptest.Current)})
+	began := make(chan struct{})
+	saw := make(chan error, 1)
+	f.l.run.TurnSelfTest = func(ctx context.Context) string {
+		close(began)
+		<-ctx.Done()
+		saw <- ctx.Err()
+		return ""
+	}
+	replies := make(chan mcp.CallReply, 1)
+	go func() { replies <- f.call("docs", "t1", false, mcp.CurrentRevision) }()
+	<-began
+	if err := f.c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-saw; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the self-test's context ended with %v, want it cancelled by Stop", err)
+	}
+	if r := <-replies; r.Sent || !errors.Is(r.Err, ErrStopped) {
+		t.Fatalf("reply after Stop = %+v, want the call refused as stopped", r)
+	}
+	if starts := f.starts(); len(starts) != 0 {
+		t.Fatalf("starts = %+v, want none", starts)
+	}
+}
+
 // Line 18a and deliverable 4: with the server self-test failed at start, or
 // for the turn, a turn recorded none is offered an instance = "turn" server,
 // which it runs unconfined, and not an instance = "run" server, whose one

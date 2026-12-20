@@ -194,9 +194,12 @@ func (l *Lister) start(ctx context.Context, req CallRequest) (*live, error) {
 // listShared lists the server through its run instance, for the turn turnID
 // or for no turn. It takes the run slot, runs the turn's self-test when the
 // listing is a turn's, starts the run instance if it is not running, lists
-// on its stream and leaves it running. A listing that the process answered
-// whole but that is refused keeps the process; one that times out or leaves
-// the stream's state unknown ends it, and the next use starts another.
+// on its stream and leaves it running. The listing is bounded by ctx and the
+// server's timeout_s through discovery as through tools/list (listBounded).
+// A listing that the process answered whole but that is refused keeps the
+// process; one that is cancelled, times out or leaves the stream's state
+// unknown ends it before the slot is released, and the next use starts
+// another.
 func (l *Lister) listShared(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, turnID string) (client.Listed, error) {
 	notOffered := func(err error) (client.Listed, error) {
 		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
@@ -222,7 +225,7 @@ func (l *Lister) listShared(ctx context.Context, name string, cfg config.MCPServ
 	}
 	lctx, cancel := context.WithTimeout(ctx, timeout(cfg))
 	defer cancel()
-	got, err := l.listOn(lctx, lv, cfg, opts)
+	got, abandoned, err := l.listBounded(lctx, lv, cfg, opts)
 	if err != nil {
 		var endErr error
 		if !keepsStream(err) || lv.inst.Ended() {
@@ -231,6 +234,12 @@ func (l *Lister) listShared(ctx context.Context, name string, cfg config.MCPServ
 			endErr = l.retire(lv)
 			s.unresolved = endErr
 			s.cur = nil
+			if endErr == nil && abandoned != nil {
+				// The process is confirmed gone and its pipes closed, so the
+				// abandoned listing has returned or is about to: the slot is
+				// released only once nothing of it runs.
+				<-abandoned
+			}
 		}
 		_, nerr := notOffered(err)
 		return client.Listed{}, errors.Join(nerr, endErr)
@@ -240,6 +249,43 @@ func (l *Lister) listShared(ctx context.Context, name string, cfg config.MCPServ
 		s.cur = nil
 	}
 	return got, nil
+}
+
+// listed is the outcome of a listing run by listBounded.
+type listed struct {
+	v   client.Listed
+	err error
+}
+
+// listBounded runs listOn under ctx and returns when it returns or when ctx
+// ends, whichever is first, as mcp.Offer bounds the listing of a listing
+// instance (v9 delta, sections 3 and 6). A write the process does not read,
+// or a read of an answer it does not send, is held by no bound of the
+// protocol clients' own, so a listing cancelled or past its deadline during
+// discovery would otherwise wait on the process. When ctx ends first, the
+// listing is abandoned with ctx's error and the returned channel, closed
+// when the abandoned listing has returned, is non-nil: it returns once the
+// process's pipes close, which retiring the process does. A result that
+// raced the bound still counts.
+func (l *Lister) listBounded(ctx context.Context, lv *live, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, <-chan struct{}, error) {
+	ch := make(chan listed, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		v, err := l.listOn(ctx, lv, cfg, opts)
+		ch <- listed{v, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.v, nil, r.err
+	case <-ctx.Done():
+		select {
+		case r := <-ch:
+			return r.v, nil, r.err
+		default:
+		}
+		return client.Listed{}, done, ctx.Err()
+	}
 }
 
 // keepsStream reports whether a listing's error left the process's stream

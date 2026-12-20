@@ -395,9 +395,11 @@ func (c *Caller) endSlots(match func(slotKey, *slot) bool) {
 }
 
 // Stop ends every instance of the run: the turns', the applies' and the run
-// instances. No call starts one afterwards. A turn instance whose EndTurn is
-// still running is waited for: Stop returns only once its termination
-// sequence has.
+// instances. No call starts one afterwards. A turn's server self-test in
+// progress is interrupted first: it holds the slot of the call that asked
+// for it, and Stop waits for the slots, so it would otherwise wait out the
+// self-test's bound. A turn instance whose EndTurn is still running is waited
+// for: Stop returns only once its termination sequence has.
 func (c *Caller) Stop() error {
 	c.mu.Lock()
 	c.stopped = true
@@ -406,6 +408,7 @@ func (c *Caller) Stop() error {
 		slots = append(slots, s)
 	}
 	c.mu.Unlock()
+	c.lister.interrupt()
 	for _, s := range slots {
 		c.lister.endSlot(s)
 	}
