@@ -384,6 +384,19 @@ func Offer[T any](ctx context.Context, m *Instances, req InstanceRequest, timeou
 	return res.v, nil
 }
 
+// RunRunning reports whether the run instance of server is running.
+func (m *Instances) RunRunning(server string) bool {
+	m.mu.Lock()
+	slot := m.run[server]
+	m.mu.Unlock()
+	if slot == nil {
+		return false
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	return slot.inst != nil && !slot.inst.Ended()
+}
+
 // EndRun ends every run instance, at engine stop.
 func (m *Instances) EndRun() error {
 	m.mu.Lock()

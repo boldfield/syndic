@@ -378,10 +378,10 @@ func (c *Caller) turnSelfTest(ctx context.Context, req CallRequest) string {
 	if req.Participant == applyParticipant || strings.HasPrefix(req.Owner, applyOwnerPrefix) {
 		return ""
 	}
-	if req.unconfinedTurn() {
-		// A turn recorded "none" runs no server self-test (v26 delta,
-		// section 6): its turn instances are unconfined, and the run
-		// instance is confined by the one of engine start.
+	if req.unconfinedTurn() && req.Config.Instance != config.MCPInstanceRun {
+		// A turn recorded "none" runs no server self-test for its own
+		// unconfined instances (v26 delta, section 6). The run instance is
+		// confined, so a call to it is held to the turn's self-test.
 		return ""
 	}
 	return c.selfTest(ctx, req.TurnID)

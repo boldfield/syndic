@@ -701,7 +701,10 @@ func TestSeamRunInstanceServesBothStatesConfined(t *testing.T) {
 	if a.Identity == "" || a.Identity != b.Identity {
 		t.Fatalf("identities %q, %q", a.Identity, b.Identity)
 	}
-	before := len(conf.Starts())
+	before := 0
+	if n := len(conf.Starts()); n != 1 {
+		t.Fatalf("the listings started %d processes, want the run instance once", n)
+	}
 	for i, none := range []bool{true, false, true} {
 		reply := opts.Call(t.Context(), engine.MCPCallRequest{
 			Server: "l", Config: cfg, Tool: "alpha", Revision: mcp.CurrentRevision,
@@ -712,7 +715,7 @@ func TestSeamRunInstanceServesBothStatesConfined(t *testing.T) {
 		}
 	}
 	if n := len(conf.Starts()) - before; n != 1 || len(unconf.Starts()) != 0 {
-		t.Fatalf("the run instance: %d starts after the listings, %d unconfined", n, len(unconf.Starts()))
+		t.Fatalf("the run instance: %d starts in all, %d unconfined", n, len(unconf.Starts()))
 	}
 }
 

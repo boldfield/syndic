@@ -145,13 +145,15 @@ func TestRunInstanceIsOneConfinedProcessForBothStates(t *testing.T) {
 	cfg := runServer()
 	f := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
 
+	for _, none := range []bool{true, false} {
+		if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, none); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for i, none := range []bool{true, false, true, false} {
 		if r := f.callFrom(t, "srv", cfg, "t"+string(rune('1'+i)), none); r.Kind != mcp.CallResult {
 			t.Fatalf("call %d = %+v", i, r)
 		}
-	}
-	if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, true); err != nil {
-		t.Fatal(err)
 	}
 	var runStarts int
 	for _, s := range f.starts() {
@@ -160,9 +162,9 @@ func TestRunInstanceIsOneConfinedProcessForBothStates(t *testing.T) {
 		}
 		runStarts++
 	}
-	// One run instance for the four calls, and one listing instance.
-	if runStarts != 2 {
-		t.Fatalf("%d starts, want the run instance once and the one listing instance", runStarts)
+	// One run instance for the four calls and the listing.
+	if runStarts != 1 {
+		t.Fatalf("%d starts, want the run instance once", runStarts)
 	}
 	if len(f.unconf.Starts()) != 0 {
 		t.Fatal("an unconfined process started")

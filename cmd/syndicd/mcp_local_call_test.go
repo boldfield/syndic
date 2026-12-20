@@ -206,8 +206,9 @@ func TestDaemonLocalCallSendsOnceUnderEachRevision(t *testing.T) {
 func TestDaemonLocalInstancesByOwner(t *testing.T) {
 	for _, tc := range []struct {
 		instance  string
-		processes int // beyond the listing instance
-	}{{config.MCPInstanceTurn, 2}, {config.MCPInstanceRun, 1}} {
+		listings  int // listing instances; a run server's listings use the run instance
+		processes int // beyond the listing instances
+	}{{config.MCPInstanceTurn, listings, 2}, {config.MCPInstanceRun, 0, 1}} {
 		t.Run(tc.instance, func(t *testing.T) {
 			srv := localReadServer(mcptest.Current)
 			deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
@@ -223,7 +224,7 @@ func TestDaemonLocalInstancesByOwner(t *testing.T) {
 			if n := srv.Count("tools/call"); n != 2 {
 				t.Fatalf("fixture received %d tools/call, want 2", n)
 			}
-			if n := len(b.Starts()) - listings; n != tc.processes {
+			if n := len(b.Starts()) - tc.listings; n != tc.processes {
 				t.Fatalf("%d call instances, want %d", n, tc.processes)
 			}
 			waitTerminations := func(want int) {
@@ -235,7 +236,7 @@ func TestDaemonLocalInstancesByOwner(t *testing.T) {
 			}
 			if tc.instance == config.MCPInstanceTurn {
 				// Both are ended when the turn ends, with no stop.
-				waitTerminations(listings + tc.processes)
+				waitTerminations(tc.listings + tc.processes)
 				if got := terminatedCalls(b); got != listings+tc.processes {
 					t.Fatalf("%d instances ended at the turn's end, want %d", got, listings+tc.processes)
 				}
@@ -243,14 +244,14 @@ func TestDaemonLocalInstancesByOwner(t *testing.T) {
 			}
 			// The run instance outlives the turn and ends at stop.
 			time.Sleep(50 * time.Millisecond)
-			if got := terminatedCalls(b); got != listings {
+			if got := terminatedCalls(b); got != tc.listings {
 				t.Fatalf("%d instances ended before stop, want only the listings'", got)
 			}
 			if err := h.Engine.Stop(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if got := terminatedCalls(b); got != listings+1 {
-				t.Fatalf("%d instances ended after stop, want %d", got, listings+1)
+			if got := terminatedCalls(b); got != tc.listings+1 {
+				t.Fatalf("%d instances ended after stop, want %d", got, tc.listings+1)
 			}
 		})
 	}
