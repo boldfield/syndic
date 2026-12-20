@@ -26,13 +26,14 @@ type reloadEngine struct {
 	socket string
 	ln     net.Listener
 
-	mu        sync.Mutex
-	hello     wire.HelloReply
-	status    wire.StatusReply
-	statusErr *wire.Error
-	reloadErr *wire.Error
-	accepted  wire.ReloadAcceptedReply
-	reloads   []wire.ReloadRequest
+	mu              sync.Mutex
+	hello           wire.HelloReply
+	closeAfterHello bool // the connection is dropped once hello is answered
+	status          wire.StatusReply
+	statusErr       *wire.Error
+	reloadErr       *wire.Error
+	accepted        wire.ReloadAcceptedReply
+	reloads         []wire.ReloadRequest
 }
 
 func newReloadEngine(t *testing.T) *reloadEngine {
@@ -92,9 +93,10 @@ func (e *reloadEngine) serve(conn net.Conn) {
 		var body any = struct{}{}
 		var fail *wire.Error
 		e.mu.Lock()
+		drop := false
 		switch f.Type {
 		case wire.RequestHello:
-			body = e.hello
+			body, drop = e.hello, e.closeAfterHello
 		case wire.RequestStatus:
 			body, fail = e.status, e.statusErr
 		case wire.RequestSubscribe:
@@ -117,6 +119,9 @@ func (e *reloadEngine) serve(conn net.Conn) {
 			return
 		}
 		if err := w.Write(out); err != nil {
+			return
+		}
+		if drop {
 			return
 		}
 	}
@@ -142,18 +147,70 @@ func newReloadRig(t *testing.T) *reloadRig {
 	return &reloadRig{t: t, app: a, eng: eng}
 }
 
-// connect runs one connection attempt as the TUI runs it and hands the App
-// what it returned: a connected TUI, or the hello of an engine whose status
-// failed. It returns the App's reply.
-func (r *reloadRig) connect() tea.Cmd {
+// connectForTest makes a connection as the App's own commands do, the dial
+// and then status and subscribe, without the App: it returns the connectedMsg
+// the commands would have produced.
+func connectForTest(t *testing.T, a *App, socket string, kind connectKind, lastSeq int64) connectedMsg {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	dm, ok := dialCmd(ctx, a.gen, socket, 0)().(dialedMsg)
+	if !ok {
+		t.Fatal("the dial gave up")
+	}
+	msg := subscribeCmd(ctx, a.gen, dm.cl, kind, lastSeq)()
+	cm, ok := msg.(connectedMsg)
+	if !ok {
+		t.Fatalf("connect returned %T", msg)
+	}
+	return cm
+}
+
+// finishConnect runs a reconnect the App began, the dial and then status and
+// subscribe, handing the App the dialed connection's hello as the App's own
+// Update would see it, and returns the connectedMsg that ends it.
+func finishConnect(t *testing.T, a *App, dial tea.Cmd) connectedMsg {
+	t.Helper()
+	dm, ok := dial().(dialedMsg)
+	if !ok {
+		t.Fatal("the reconnect did not dial")
+	}
+	_, next := a.Update(dm)
+	if next == nil {
+		t.Fatal("the dial was not followed by status and subscribe")
+	}
+	cm, ok := next().(connectedMsg)
+	if !ok {
+		t.Fatal("the reconnect did not connect")
+	}
+	return cm
+}
+
+// dial runs the dial of one connection attempt as the TUI runs it, and hands
+// the App the hello the engine answered. It returns the App's reply: the
+// status and subscribe that follow.
+func (r *reloadRig) dial() tea.Cmd {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(r.app.ctx, 5*time.Second)
 	defer cancel()
-	msg := connectCmd(ctx, r.app.gen, r.eng.socket, connectResume, r.app.state.LastSeq, 0)()
+	msg := dialCmd(ctx, r.app.gen, r.eng.socket, 0)()
 	if msg == nil {
-		r.t.Fatal("the connection attempt gave up")
+		r.t.Fatal("the dial gave up")
 	}
 	_, cmd := r.app.Update(msg)
+	return cmd
+}
+
+// connect runs one connection attempt as the TUI runs it, the dial and then
+// status and subscribe, and hands the App each result: a connected TUI, or a
+// hello of an engine whose status failed. It returns the App's last reply.
+func (r *reloadRig) connect() tea.Cmd {
+	r.t.Helper()
+	next := r.dial()
+	if next == nil {
+		r.t.Fatal("the dial was not followed by status and subscribe")
+	}
+	_, cmd := r.app.Update(next())
 	return cmd
 }
 
@@ -806,5 +863,188 @@ func TestReloadBannerReplacesReconnecting(t *testing.T) {
 	s.Reload = nil
 	if b := renderBanners(s); len(b) != 1 || b[0] != "engine: reconnecting" {
 		t.Fatalf("banners = %q", b)
+	}
+}
+
+// Section 6: an engine answers by hello alone. A hello read while status and
+// subscribe are still in flight is seen at once: the strip shows probing from
+// it, a started one confirms the reload, and a deadline that fires meanwhile
+// says nothing, since an engine answered.
+func TestReloadHelloIsSeenWhileStatusAndSubscribeAreInFlight(t *testing.T) {
+	for _, state := range []string{"probing", "started"} {
+		t.Run(state, func(t *testing.T) {
+			r := newReloadRig(t)
+			r.connect()
+			r.stopping(101, "run-1", "r1")
+			r.wantBanner("engine: reloading")
+			seq := r.app.reloadSeq
+			r.eng.set(func(e *reloadEngine) {
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: state}
+			})
+			// The dial answered hello; status and subscribe are not yet sent.
+			next := r.dial()
+			if next == nil || r.app.pending == nil || r.app.cl != nil || r.app.state.ConnState != ConnStateReconnecting {
+				t.Fatalf("after the dial: next %v, pending %v, cl %v, %s", next != nil, r.app.pending != nil, r.app.cl != nil, r.app.state.ConnState)
+			}
+			// The deadline armed at the loss, and the current one, fire now.
+			r.app.Update(reloadDeadlineMsg{seq: seq})
+			r.deadline()
+			switch state {
+			case "probing":
+				r.wantBanner("engine: reloading (probing)")
+			case "started":
+				r.wantBanner("engine: reconnecting")
+				if r.app.state.Reload != nil || !r.app.confirmedReloads["r1"] {
+					t.Fatalf("reload %+v confirmed %v after a started hello", r.app.state.Reload, r.app.confirmedReloads)
+				}
+			}
+			// Status and subscribe finish.
+			r.app.Update(next())
+			if r.app.cl == nil || r.app.pending != nil || r.app.state.ConnState != ConnStateConnected {
+				t.Fatalf("after status and subscribe: cl %v, pending %v, %s", r.app.cl != nil, r.app.pending != nil, r.app.state.ConnState)
+			}
+			if state == "probing" {
+				r.wantBanner("engine: reloading (probing)")
+			} else {
+				r.wantNoEngineBanner()
+			}
+		})
+	}
+}
+
+// An engine that answers hello and then drops the connection before status
+// is answered is gone: probing is no longer what is seen, and the 15 seconds
+// run from the loss.
+func TestReloadConnectionDroppedAfterHelloIsALoss(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.stopping(101, "run-1", "r1")
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+		e.closeAfterHello = true
+	})
+	seq := r.app.reloadSeq
+	next := r.dial()
+	r.wantBanner("engine: reloading (probing)")
+	_, again := r.app.Update(next())
+	if again == nil {
+		t.Fatal("the TUI stopped trying after the connection dropped")
+	}
+	r.wantBanner("engine: reloading")
+	if r.app.reloadSeq == seq || r.app.pending != nil || r.app.lastHello != nil {
+		t.Fatalf("after the drop: deadline %d (was %d), pending %v, last hello %v", r.app.reloadSeq, seq, r.app.pending != nil, r.app.lastHello)
+	}
+	r.deadline()
+	r.wantBanner("engine: restart not confirmed")
+}
+
+// A /resume while an engine has answered hello on a connection being made
+// gives that connection up: nothing answers until the next does.
+func TestReloadResumeWhileStatusIsInFlightIsALoss(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.stopping(101, "run-1", "r1")
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+	})
+	next := r.dial()
+	r.wantBanner("engine: reloading (probing)")
+	seq := r.app.reloadSeq
+	r.resume()
+	if r.app.pending != nil || r.app.reloadSeq == seq {
+		t.Fatalf("after /resume: pending %v, deadline %d (was %d)", r.app.pending != nil, r.app.reloadSeq, seq)
+	}
+	r.wantBanner("engine: reloading")
+	// The given-up connection's status and subscribe are of an ended attempt.
+	r.app.Update(next())
+	if r.app.cl != nil || r.app.state.ConnState != ConnStateReconnecting {
+		t.Fatal("an ended attempt's connection was taken up")
+	}
+	r.deadline()
+	r.wantBanner("engine: restart not confirmed")
+}
+
+// A late accepted reply takes up the latest hello an engine answered and is
+// held to answer: the new engine answering probing before the reply was
+// handled is shown as probing, whether the hello came alone or with a
+// connection.
+func TestReloadLateAcceptedAfterAProbingHello(t *testing.T) {
+	for _, how := range []string{"hello alone", "connected"} {
+		t.Run(how, func(t *testing.T) {
+			r := newReloadRig(t)
+			r.connect()
+			cmd := dispatch(r.app, "/reload")
+			reply := cmd()
+			r.lose()
+			r.wantBanner("engine: reconnecting")
+			r.eng.set(func(e *reloadEngine) {
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+				if how == "hello alone" {
+					e.statusErr = &wire.Error{Code: wire.ErrorCodeInternal}
+				}
+			})
+			r.connect()
+			if r.app.state.Reload != nil {
+				t.Fatalf("reload %+v before the accepted reply", r.app.state.Reload)
+			}
+			seq, chains := r.app.reloadSeq, r.app.probeSeq
+			r.app.Update(reply)
+			r.wantBanner("engine: reloading (probing)")
+			switch how {
+			case "hello alone":
+				if r.app.reloadSeq == seq {
+					t.Fatal("no deadline was armed while nothing is held")
+				}
+				r.deadline()
+				r.wantBanner("engine: restart not confirmed")
+			case "connected":
+				if r.app.probeSeq == chains {
+					t.Fatal("no probe chain was begun on the probing engine")
+				}
+				r.eng.set(func(e *reloadEngine) { e.hello.State = "started" })
+				r.probe()
+				r.wantNoEngineBanner()
+			}
+		})
+	}
+}
+
+// A probe's hello handled after the connection it was asked beside was lost
+// proves what it proves: a started one confirms the reload, the evidence
+// not lost with the connection. What it said of the moment is not taken: a
+// probing one does not say an engine answers now.
+func TestReloadProbeHandledAfterTheConnectionWasLost(t *testing.T) {
+	for _, state := range []string{"started", "probing"} {
+		t.Run(state, func(t *testing.T) {
+			r := newReloadRig(t)
+			r.connect()
+			r.stopping(101, "run-1", "r1")
+			r.eng.set(func(e *reloadEngine) {
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+			})
+			r.connect()
+			r.wantBanner("engine: reloading (probing)")
+			r.eng.set(func(e *reloadEngine) { e.hello.State = state })
+			_, dialProbe := r.app.Update(reloadProbeTickMsg{gen: r.app.gen, seq: r.app.probeSeq})
+			answer := dialProbe()
+			r.lose()
+			r.wantBanner("engine: reloading")
+			_, next := r.app.Update(answer)
+			if next != nil {
+				t.Fatal("a probe of a lost connection asked for more")
+			}
+			switch state {
+			case "started":
+				if r.app.state.Reload != nil || !r.app.confirmedReloads["r1"] {
+					t.Fatalf("reload %+v confirmed %v after the probe's started hello", r.app.state.Reload, r.app.confirmedReloads)
+				}
+				r.deadline()
+				r.wantBanner("engine: reconnecting")
+			case "probing":
+				r.wantBanner("engine: reloading")
+				r.deadline()
+				r.wantBanner("engine: restart not confirmed")
+			}
+		})
 	}
 }

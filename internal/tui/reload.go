@@ -29,8 +29,9 @@ const (
 	// strip says the restart is not confirmed.
 	reloadObservationDeadline = 15 * time.Second
 	// reloadProbeInterval is how often hello is read again while the engine
-	// the TUI is connected to answers probing, and how long a connection
-	// attempt waits after an engine answered hello but not status.
+	// the TUI is connected to answers probing, and how long the next
+	// connection attempt waits after an engine answered hello and refused
+	// status or subscribe.
 	reloadProbeInterval = time.Second
 	// maxEngineNotices is how many notices the chat keeps; the oldest whole
 	// notice goes first. A notice is never cut.
@@ -209,7 +210,10 @@ func noticeRows(notices []engineNotice, after string, width int) (lines []string
 
 // beginReload starts observing the reload id, whose ending run is oldRun,
 // unless a hello already confirmed it or it is the one being observed. The
-// connection's hello, when there is one, settles what can be settled at once.
+// latest hello an engine answered and is held to be answering, whether on
+// the connection held, on one being made or by a probe, settles what can be
+// settled at once: the new engine may have answered probing before the
+// accepted reply was handled.
 func (a *App) beginReload(id, oldRun string) tea.Cmd {
 	if id == "" || a.confirmedReloads[id] {
 		return nil
@@ -219,57 +223,78 @@ func (a *App) beginReload(id, oldRun string) tea.Cmd {
 	}
 	a.state.Reload = &ReloadState{ID: id, OldRun: oldRun}
 	var cmds []tea.Cmd
-	if a.cl != nil {
-		a.observeReloadHello(a.cl.Hello())
-		if cmd := a.reloadProbeChain(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
+	if a.lastHello != nil {
+		a.observeReloadHello(*a.lastHello, true)
 	}
-	if a.state.Reload != nil {
+	if cmd := a.reloadProbeChain(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if a.state.Reload != nil && a.cl == nil && a.pending == nil {
 		cmds = append(cmds, a.armReloadDeadline())
 	}
 	return tea.Batch(cmds...)
 }
 
 // observeReloadHello folds what an engine answered as hello into the
-// observation. Every hello is recorded, so a reload confirmed before its
-// accepted reply or stopping event is handled is never observed afterwards.
-func (a *App) observeReloadHello(h wire.HelloReply) {
+// observation. What the hello proves is recorded whatever connection it came
+// on, so a reload confirmed before its accepted reply or stopping event is
+// handled is never observed afterwards, and a confirmation read just before
+// the connection was lost is not lost with it. What it says of the moment,
+// that an engine answers and answers probing, is recorded only when live:
+// when the engine that answered is held to be answering still.
+func (a *App) observeReloadHello(h wire.HelloReply, live bool) {
 	if h.ReloadID != "" && h.State == "started" {
 		if a.confirmedReloads == nil {
 			a.confirmedReloads = map[string]bool{}
 		}
 		a.confirmedReloads[h.ReloadID] = true
 	}
+	if live {
+		a.lastHello = &h
+	}
 	r := a.state.Reload
 	if r == nil {
 		return
 	}
-	r.Unconfirmed = false
 	switch client.ClassifyReloadHello(h, r.ID) {
 	case client.ReloadConfirmed:
 		a.state.Reload = nil
 	case client.ReloadRestarting:
-		r.Probing = true
+		if live {
+			r.Unconfirmed, r.Probing = false, true
+		}
 	default:
-		r.Probing = false
 		if h.State == "started" && h.RunID != r.OldRun {
 			// Some other start: the old run has ended and the engine that is
 			// up is not restarting.
 			a.state.Reload = nil
+		} else if live {
+			r.Unconfirmed, r.Probing = false, false
 		}
 	}
 }
 
-// onReloadConnectionLost is called when a connection the TUI held is gone.
-// Nothing is answering now: probing is no longer what is seen, and the 15
-// seconds run from here.
+// onReloadConnectionLost is called when a connection the TUI held, or one an
+// engine had answered hello on, is gone. Nothing is answering now: probing
+// is no longer what is seen, and the 15 seconds run from here.
 func (a *App) onReloadConnectionLost() tea.Cmd {
+	a.lastHello = nil
 	r := a.state.Reload
 	if r == nil {
 		return nil
 	}
 	r.Probing = false
+	return a.armReloadDeadline()
+}
+
+// onReloadAnswered is called when an engine answered hello on a connection
+// that then ended with its refusal of status or subscribe. The engine is
+// answering, so what its hello said stands, and the 15 seconds run from
+// this answer.
+func (a *App) onReloadAnswered() tea.Cmd {
+	if a.state.Reload == nil {
+		return nil
+	}
 	return a.armReloadDeadline()
 }
 
@@ -282,29 +307,15 @@ func (a *App) armReloadDeadline() tea.Cmd {
 
 // onReloadDeadline marks the restart not confirmed when the deadline is the
 // current one and no engine is answering. A deadline that finds the TUI
-// connected changes nothing: an engine answered, and losing it arms another.
+// connected, or an engine's hello answered on a connection being made,
+// changes nothing: an engine answered, and losing it arms another.
 func (a *App) onReloadDeadline(msg reloadDeadlineMsg) {
 	r := a.state.Reload
-	if msg.seq != a.reloadSeq || r == nil || a.cl != nil {
+	if msg.seq != a.reloadSeq || r == nil || a.cl != nil || a.pending != nil {
 		return
 	}
 	r.Unconfirmed = true
 	r.Probing = false
-}
-
-// onHelloOnly records a hello from an attempt whose status or subscribe
-// failed, re-arms the deadline while a reload is observed, and continues
-// connecting after a pause.
-func (a *App) onHelloOnly(msg helloOnlyMsg) tea.Cmd {
-	if msg.gen != a.gen {
-		return nil
-	}
-	a.observeReloadHello(msg.hello)
-	cmds := []tea.Cmd{a.connectCmd(reloadProbeInterval)}
-	if a.state.Reload != nil {
-		cmds = append(cmds, a.armReloadDeadline())
-	}
-	return tea.Batch(cmds...)
 }
 
 // reloadProbeChain begins reading hello again every second while the TUI is
@@ -351,16 +362,20 @@ func reloadHelloCmd(ctx context.Context, socket string, gen, seq int) tea.Cmd {
 // while the engine still answers probing. A dial that failed while the
 // connection stands is asked again too; the connection's loss ends the chain.
 // A confirmation refreshes status, so the roster banner reads the finished
-// manifest.
+// manifest. A probe of an ended chain still proves what its hello proves: a
+// started hello read just before the connection was lost confirms the
+// reload; what it said of the moment is not taken, and it asks nothing more.
 func (a *App) onReloadProbe(msg reloadProbeMsg) tea.Cmd {
-	if msg.gen != a.gen || msg.seq != a.probeSeq || a.state.Reload == nil || a.cl == nil {
+	current := msg.gen == a.gen && msg.seq == a.probeSeq && a.cl != nil
+	observed := a.state.Reload != nil
+	if msg.err == nil {
+		a.observeReloadHello(msg.hello, current)
+	}
+	if !current || !observed {
 		return nil
 	}
-	if msg.err == nil {
-		a.observeReloadHello(msg.hello)
-		if a.state.Reload == nil {
-			return a.requestStatus()
-		}
+	if a.state.Reload == nil {
+		return a.requestStatus()
 	}
 	if r := a.state.Reload; r != nil && r.Probing {
 		return reloadProbeTickCmd(msg.gen, msg.seq)

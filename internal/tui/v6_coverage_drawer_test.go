@@ -493,10 +493,7 @@ func TestV6CoverageResumeShowsOneNoticeAndNoBell(t *testing.T) {
 			t.Fatal("/resume returned no reconnect command")
 		}
 		h.eng.liveFrom.Store(liveFrom)
-		cm, ok := cmd().(connectedMsg)
-		if !ok {
-			t.Fatal("/resume did not connect")
-		}
+		cm := finishConnect(t, h.app, cmd)
 		h.app.Update(cm)
 		_ = cm.cl.Close()
 	}

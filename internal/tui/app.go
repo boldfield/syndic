@@ -180,6 +180,8 @@ type App struct {
 	missedTerminalEvents   map[string]string // turn ids -> outcome, for display on reconnect; keyed by turn id
 	missedTerminalEventsTm map[string]string // turn ids -> timestamp for missed terminal events
 	isFirstConnect         bool              // true until first successful connection
+	pending                *client.Client    // a dialed connection whose status and subscribe are in flight; nil when none
+	lastHello              *wire.HelloReply  // the latest hello an engine answered while it is held to be answering; nil when nothing answers
 	reloadSeq              int               // numbers the reload observation's deadlines; an older one is stale
 	probeSeq               int               // numbers the chains that read hello again while the engine answers probing
 	confirmedReloads       map[string]bool   // the reload ids some hello answered with state started
@@ -691,7 +693,7 @@ func (a *App) scrollTranscriptRows(n int) {
 
 // Init starts the first connection, from the beginning of the journal.
 func (a *App) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, connectCmd(a.ctx, a.gen, a.socket, connectFirst, 0, 0))
+	return tea.Batch(textarea.Blink, dialCmd(a.ctx, a.gen, a.socket, 0))
 }
 
 // Update handles one message, then starts any content fetch the answer tab
@@ -814,10 +816,12 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.updateKey(msg)
 	case tea.MouseMsg:
 		return a.updateMouse(msg)
+	case dialedMsg:
+		return a, a.onDialed(msg)
+	case subscribeFailedMsg:
+		return a, a.onSubscribeFailed(msg)
 	case connectedMsg:
 		return a.onConnected(msg)
-	case helloOnlyMsg:
-		return a, a.onHelloOnly(msg)
 	case eventMsg:
 		return a.onFrame(msg)
 	case reloadReplyMsg:
@@ -1555,9 +1559,9 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		_ = msg.cl.Close()
 		return a, nil
 	}
-	a.cl = msg.cl
+	a.cl, a.pending = msg.cl, nil
 	a.state.Hello = msg.cl.Hello()
-	a.observeReloadHello(a.state.Hello)
+	a.observeReloadHello(a.state.Hello, true)
 	a.state = MergeStatus(a.state, &msg.status)
 	a.updateQuickProfileState()
 	if a.autoFlag {
@@ -2009,38 +2013,82 @@ func (a *App) reconnect() tea.Cmd {
 	a.hiddenSeqs = nil   // the numbers of another connection's journal say nothing of these
 	a.sandboxFloor = nil // likewise
 	var lost tea.Cmd
-	if a.cl != nil {
-		_ = a.cl.Close()
-		a.cl = nil
-		// A connection was held and is gone. A /resume while already
-		// disconnected loses nothing and leaves the reload's deadline as it is.
+	if a.cl != nil || a.pending != nil {
+		// A connection was held, or an engine had answered hello on one being
+		// made, and it is gone. A /resume while already disconnected loses
+		// nothing and leaves the reload's deadline as it is.
+		a.closeConnections()
 		lost = a.onReloadConnectionLost()
 	}
 	a.state.ConnState = ConnStateReconnecting
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.tLoading, a.tReload = false, false
-	return tea.Batch(a.connectCmd(0), lost)
+	return tea.Batch(a.dialCmd(0), lost)
 }
 
-// connectCmd is the connection attempt that resumes after the last seq seen,
-// or the first subscription when nothing has been subscribed to yet, after
-// delay.
-func (a *App) connectCmd(delay time.Duration) tea.Cmd {
+// closeConnections closes the connection held and the one being made, if any.
+func (a *App) closeConnections() {
+	if a.cl != nil {
+		_ = a.cl.Close()
+		a.cl = nil
+	}
+	if a.pending != nil {
+		_ = a.pending.Close()
+		a.pending = nil
+	}
+}
+
+// dialCmd is the connection attempt of the current generation, after delay.
+func (a *App) dialCmd(delay time.Duration) tea.Cmd {
+	return dialCmd(a.ctx, a.gen, a.socket, delay)
+}
+
+// onDialed takes the hello an engine answered on a connection being made, and
+// goes on to status and subscribe. A connection of an ended generation is
+// closed; what its hello settles of a reload is still recorded.
+func (a *App) onDialed(msg dialedMsg) tea.Cmd {
+	if msg.gen != a.gen {
+		_ = msg.cl.Close()
+		a.observeReloadHello(msg.cl.Hello(), false)
+		return nil
+	}
+	a.pending = msg.cl
+	a.observeReloadHello(msg.cl.Hello(), true)
+	return a.subscribeCmd(msg.cl)
+}
+
+// subscribeCmd fetches status and subscribes on cl after the last seq seen,
+// or from the first subscription when nothing has been subscribed to yet.
+func (a *App) subscribeCmd(cl *client.Client) tea.Cmd {
 	kind := connectResume
 	if a.isFirstConnect {
 		kind = connectFirst // nothing has been subscribed to yet
 	}
-	return connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq, delay)
+	return subscribeCmd(a.ctx, a.gen, cl, kind, a.state.LastSeq)
+}
+
+// onSubscribeFailed ends a connection whose status or subscribe failed and
+// starts the next attempt. An engine that refused the request is answering:
+// its hello stands, and the next attempt waits a moment. A transport error
+// means the connection is gone, like a held one lost.
+func (a *App) onSubscribeFailed(msg subscribeFailedMsg) tea.Cmd {
+	_ = msg.cl.Close()
+	if msg.gen != a.gen {
+		return nil
+	}
+	a.pending = nil
+	var we *wire.Error
+	if errors.As(msg.err, &we) {
+		return tea.Batch(a.dialCmd(reloadProbeInterval), a.onReloadAnswered())
+	}
+	return tea.Batch(a.dialCmd(0), a.onReloadConnectionLost())
 }
 
 // quit leaves the engine alone: closing the socket never cancels a turn.
 func (a *App) quit() tea.Cmd {
 	a.gen++
 	a.cancel()
-	if a.cl != nil {
-		_ = a.cl.Close()
-		a.cl = nil
-	}
+	a.closeConnections()
 	return tea.Quit
 }
 
