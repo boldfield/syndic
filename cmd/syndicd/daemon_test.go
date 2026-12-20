@@ -240,7 +240,13 @@ func submitSolo(t *testing.T, c *client.Client) string {
 
 func waitTurnState(t *testing.T, c *client.Client, turnID string, states ...string) wire.TurnReply {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	return waitTurnStateWithin(t, 10*time.Second, c, turnID, states...)
+}
+
+// waitTurnStateWithin is waitTurnState with the budget of the caller.
+func waitTurnStateWithin(t *testing.T, budget time.Duration, c *client.Client, turnID string, states ...string) wire.TurnReply {
+	t.Helper()
+	deadline := time.Now().Add(budget)
 	var last wire.TurnReply
 	for time.Now().Before(deadline) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

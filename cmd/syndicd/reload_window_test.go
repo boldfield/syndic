@@ -159,7 +159,7 @@ func startFailing(t *testing.T, roster string, env ...string) *failedStart {
 	p.waitStarted()
 	c := p.dial()
 	turn := submitSolo(t, c)
-	waitTurnState(t, c, turn, "author_dispatched")
+	waitProcTurnState(t, c, turn, "author_dispatched")
 	_ = c.Close()
 	f := &failedStart{e: e, p: p, reply: p.mustReload(true), turn: turn}
 	p.waitRole("gated", 1)
@@ -484,7 +484,7 @@ func TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart(t *testing.T) {
 	// ends before admission.
 	turn := submitTo(t, p, "m1", "mcp", t.TempDir())
 	c := p.dial()
-	got := waitTurnState(t, c, turn, "solo_complete", "incomplete", "failed")
+	got := waitProcTurnState(t, c, turn, "solo_complete", "incomplete", "failed")
 	_ = c.Close()
 	if got.State != "solo_complete" {
 		t.Fatalf("the turn ended %s", got.State)

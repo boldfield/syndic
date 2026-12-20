@@ -131,7 +131,7 @@ func TestReloadChildrenOfTheNewRunDoNotHoldTheLock(t *testing.T) {
 
 	turn := submitExec(t, p, "s1", t.TempDir())
 	c := p.dial()
-	if got := waitTurnState(t, c, turn, "approved", "incomplete", "failed"); got.State != "approved" {
+	if got := waitProcTurnState(t, c, turn, "approved", "incomplete", "failed"); got.State != "approved" {
 		t.Fatalf("the turn ended %s: %v", got.State, *got.TerminalReason)
 	}
 	_ = c.Close()
@@ -319,7 +319,7 @@ func commandsKeepTheOpenFileLimit(t *testing.T, soft, hard uint64, env []string)
 		turn := submitExec(t, p, id, t.TempDir())
 		c := p.dial()
 		defer func() { _ = c.Close() }()
-		if got := waitTurnState(t, c, turn, "approved", "incomplete", "failed"); got.State != "approved" {
+		if got := waitProcTurnState(t, c, turn, "approved", "incomplete", "failed"); got.State != "approved" {
 			t.Fatalf("the turn %s ended %s: %v", id, got.State, *got.TerminalReason)
 		}
 	}
@@ -389,7 +389,7 @@ func runInstance(t *testing.T, e *procEnv, p *procDaemon) (string, procRecord) {
 	t.Helper()
 	turn := submitTo(t, p, "m1", "mcp", t.TempDir())
 	c := p.dial()
-	got := waitTurnState(t, c, turn, "solo_complete", "incomplete", "failed")
+	got := waitProcTurnState(t, c, turn, "solo_complete", "incomplete", "failed")
 	_ = c.Close()
 	if got.State != "solo_complete" {
 		t.Fatalf("the turn ended %s: %v", got.State, *got.TerminalReason)

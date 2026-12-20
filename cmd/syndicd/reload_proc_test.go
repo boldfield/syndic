@@ -1256,10 +1256,26 @@ func (p *procDaemon) reload(force bool) (wire.ReloadAcceptedReply, error) {
 	return c.Reload(ctx, force)
 }
 
-// mustReload sends a reload request that must be accepted.
+// waitProcTurnState waits for a turn of a process test to reach one of the
+// states, within procBudget.
+func waitProcTurnState(t *testing.T, c *client.Client, turnID string, states ...string) wire.TurnReply {
+	t.Helper()
+	return waitTurnStateWithin(t, procBudget, c, turnID, states...)
+}
+
+// mustReload sends a reload request that must be accepted. A refusal of
+// busy with detail delivery means the terminal delivery of an earlier turn is
+// still in flight; the request is then sent again, as the client's line for it
+// says, until it is accepted or procBudget ends. Any other refusal fails the
+// test at once.
 func (p *procDaemon) mustReload(force bool) wire.ReloadAcceptedReply {
 	p.t.Helper()
+	deadline := time.Now().Add(procBudget)
 	reply, err := p.reload(force)
+	for err != nil && isDeliveryBusy(err) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		reply, err = p.reload(force)
+	}
 	if err != nil {
 		var werr *wire.Error
 		if errors.As(err, &werr) && werr.Detail != nil {
@@ -1288,4 +1304,11 @@ func reloadIDOf(t *testing.T, ev json.RawMessage) string {
 // procRoster is the roster of the process tests.
 func procRoster() string {
 	return daemonRoster(unreachableURL, "", false)
+}
+
+// isDeliveryBusy reports whether err is the refusal busy with detail delivery.
+func isDeliveryBusy(err error) bool {
+	var werr *wire.Error
+	return errors.As(err, &werr) && werr.Code == wire.ErrorCodeBusy &&
+		werr.Detail != nil && *werr.Detail == wire.BusyDetailDelivery
 }
