@@ -1285,8 +1285,15 @@ func (p *procDaemon) mustReload(force bool) wire.ReloadAcceptedReply {
 	p.t.Helper()
 	deadline := time.Now().Add(procBudget)
 	reply, err := p.reloadBefore(deadline, force)
-	for err != nil && isDeliveryBusy(err) && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
+	for err != nil && isDeliveryBusy(err) {
+		pause := min(100*time.Millisecond, time.Until(deadline))
+		if pause <= 0 {
+			break
+		}
+		time.Sleep(pause)
+		if !time.Now().Before(deadline) {
+			break
+		}
 		reply, err = p.reloadBefore(deadline, force)
 	}
 	if err != nil {

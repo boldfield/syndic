@@ -260,7 +260,7 @@ func waitTurnStateWithin(t *testing.T, budget time.Duration, c *client.Client, t
 				}
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(min(20*time.Millisecond, max(time.Until(deadline), 0)))
 	}
 	t.Fatalf("turn never reached %v; last state %q", states, last.State)
 	return last
