@@ -75,6 +75,13 @@ func main() {
 			runCmd.PrintDefaults()
 		}
 		os.Exit(cmdRun(runCmd, args))
+	case "reload":
+		reloadCmd := flag.NewFlagSet("reload", flag.ContinueOnError)
+		reloadCmd.Usage = func() {
+			fmt.Fprintf(os.Stderr, "usage: syndic reload [-force] [-wait <duration>]\n")
+			reloadCmd.PrintDefaults()
+		}
+		os.Exit(cmdReload(reloadCmd, args))
 	case "mcp":
 		os.Exit(cmdMCP(args))
 	default:
@@ -91,7 +98,7 @@ func routeArgs(args []string) (subcommand string, rest []string, ok bool) {
 		return "tui", nil, true
 	}
 	switch first := args[0]; {
-	case first == "tui" || first == "probe" || first == "conversations" || first == "workspaces" || first == "hide" || first == "unhide" || first == "run" || first == "mcp":
+	case first == "tui" || first == "probe" || first == "conversations" || first == "workspaces" || first == "hide" || first == "unhide" || first == "run" || first == "reload" || first == "mcp":
 		return first, args[1:], true
 	case strings.HasPrefix(first, "-"):
 		return "tui", args, true
