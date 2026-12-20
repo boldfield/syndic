@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,9 +10,11 @@ import (
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp/mcptest"
 	"github.com/boldfield/syndic/internal/sandbox"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -20,10 +23,19 @@ import (
 // order: sandboxed, none, sandboxed, none.
 var identityTurns = []bool{false, true, false, true}
 
+// identityHarness is the daemon's seam of the identity tests. delivered has a
+// channel for each participant, given the id of each turn whose terminal
+// delivery that participant is sent.
+type identityHarness struct {
+	*enginetest.Harness
+	delivered map[string]chan string
+}
+
 // startIdentityHarness starts the daemon's seam under sandbox = "required"
 // with the opt-out permitted, the docs server's instance set to instance and
-// steps repeated once for each of identityTurns.
-func startIdentityHarness(t *testing.T, instance string, roster func(string) string, steps map[string][]fake.Step) *enginetest.Harness {
+// steps, followed by an answer to the terminal delivery, repeated once for
+// each of identityTurns.
+func startIdentityHarness(t *testing.T, instance string, roster func(string) string, steps map[string][]fake.Step) *identityHarness {
 	t.Helper()
 	srv := effectServer(mcptest.TextResult("found it"))
 	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
@@ -34,25 +46,35 @@ func startIdentityHarness(t *testing.T, instance string, roster func(string) str
 	}
 	b.Fake = sandbox.NewFake(sandbox.Required(false), holds...)
 	deps.Exec.Unconfined = &bridgeBackend{Fake: sandbox.NewFakeUnconfined(holds...), srv: srv, t: t}
+	delivered := map[string]chan string{}
 	all := map[string][]fake.Step{}
-	for range identityTurns {
-		for p, s := range steps {
-			all[p] = append(all[p], s...)
+	for p := range steps {
+		ch := make(chan string, len(identityTurns))
+		delivered[p] = ch
+		answer := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+			ch <- req.Envelope.TurnID
+			return "noted"
+		})
+		for range identityTurns {
+			all[p] = append(all[p], steps[p]...)
+			all[p] = append(all[p], answer)
 		}
 	}
 	r := roster(localCallRoster(5, `instance = "`+instance+`"`)) +
 		"\n[tools.exec]\nsandbox = \"required\"\nconversation_opt_out = true\n"
-	return startLocal(t, srv, deps, r, all)
+	return &identityHarness{Harness: startLocal(t, srv, deps, r, all), delivered: delivered}
 }
-
-// delivered answers a participant's terminal delivery.
-func delivered() fake.Step { return enginetest.Reply("noted") }
 
 // runIdentityTurns submits one turn of preset for each of identityTurns, a
 // turn recorded none in a conversation that opted out, and returns their ids
-// once each has ended in want.
-func runIdentityTurns(t *testing.T, h *enginetest.Harness, preset, want string) []string {
+// once each has ended in want and been delivered to every participant.
+func runIdentityTurns(t *testing.T, h *identityHarness, preset, want string) []string {
 	t.Helper()
+	sub, _, err := h.Hub.Subscribe(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
 	var turns []string
 	for i, none := range identityTurns {
 		ws := t.TempDir()
@@ -80,34 +102,45 @@ func runIdentityTurns(t *testing.T, h *enginetest.Harness, preset, want string) 
 		if (reply.Sandbox == "none") != none {
 			t.Fatalf("turn %d admitted %q, recorded none = %v", i, reply.Sandbox, none)
 		}
-		if row := waitTerminal(t, h, reply.TurnID); row.TerminalState != want {
+		if row := nextTerminal(t, h, sub, reply.TurnID); row.TerminalState != want {
 			t.Fatalf("turn %d ended %q %q", i, row.TerminalState, row.TerminalReason)
 		}
-		waitDelivered(t, h, reply.TurnID)
+		// The terminal delivery follows the commit of the terminal state.
+		// Once each participant has been sent it, the next steps either is
+		// given are the next turn's.
+		for p, ch := range h.delivered {
+			if got := <-ch; got != reply.TurnID {
+				t.Fatalf("turn %d: %s was sent the delivery of turn %s", i, p, got)
+			}
+		}
 		turns = append(turns, reply.TurnID)
 	}
 	return turns
 }
 
-// waitDelivered waits until the author and the reviewer have each been sent
-// the terminal delivery of turn, so the next turn's steps are the next ones
-// either is given.
-func waitDelivered(t *testing.T, h *enginetest.Harness, turn string) {
+// nextTerminal reads sub's events until a turn_state event of turn finds the
+// turn's row terminal, and returns the row.
+func nextTerminal(t *testing.T, h *identityHarness, sub *hub.Subscription, turn string) *journal.TurnRow {
 	t.Helper()
-	delivered := func(p string) bool {
-		for _, c := range h.Adapters[p].Calls() {
-			if c.Request.Envelope.TurnID == turn && c.Request.Envelope.Phase == "terminal_delivery" {
-				return true
-			}
+	for {
+		ev, err := sub.Next(t.Context())
+		if err != nil {
+			t.Fatalf("turn %s: %v", turn, err)
 		}
-		return false
-	}
-	deadline := time.Now().Add(15 * time.Second)
-	for !delivered("author") || !delivered("reviewer") {
-		if time.Now().After(deadline) {
-			t.Fatalf("turn %s was not delivered to both participants", turn)
+		if ev.Kind != wire.EventKindTurnState {
+			continue
 		}
-		time.Sleep(5 * time.Millisecond)
+		var p wire.EvTurnState
+		if err := json.Unmarshal(ev.Data, &p); err != nil || p.TurnID != turn {
+			continue
+		}
+		row, err := h.Store.GetTurn(turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.TerminalState != "" {
+			return row
+		}
 	}
 }
 
@@ -137,12 +170,12 @@ func TestDaemonJournaledCallIdentityFollowsTheServingProcess(t *testing.T) {
 	for _, instance := range []string{"turn", "run"} {
 		t.Run(instance, func(t *testing.T) {
 			h := startIdentityHarness(t, instance, func(r string) string { return r }, map[string][]fake.Step{
-				"author":   {callStep(toolCall("c1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(), enginetest.Reply(callAuthorText), delivered()},
-				"reviewer": {approveVerdict(), delivered()},
+				"author":   {callStep(toolCall("c1", "mcp_0_alpha", `{"q":"a"}`)), allowStep(), enginetest.Reply(callAuthorText)},
+				"reviewer": {approveVerdict()},
 			})
 			var ids []string
 			for i, turn := range runIdentityTurns(t, h, "mcpreview", engine.StateApproved) {
-				rows := journaledMCPCalls(t, h, turn)
+				rows := journaledMCPCalls(t, h.Harness, turn)
 				if len(rows) != 1 || rows[0].State != journal.MCPStateResult {
 					t.Fatalf("turn %d journaled %+v", i, rows)
 				}
@@ -159,11 +192,7 @@ func TestDaemonJournaledCallIdentityFollowsTheServingProcess(t *testing.T) {
 func TestDaemonStagedEffectIdentityFollowsTheServingProcess(t *testing.T) {
 	for _, instance := range []string{"turn", "run"} {
 		t.Run(instance, func(t *testing.T) {
-			steps := stagedAuthor(`{"q":"a"}`)
-			for p := range steps {
-				steps[p] = append(steps[p], delivered())
-			}
-			h := startIdentityHarness(t, instance, effectRoster, steps)
+			h := startIdentityHarness(t, instance, effectRoster, stagedAuthor(`{"q":"a"}`))
 			var ids []string
 			for i, turn := range runIdentityTurns(t, h, "mcpreview", engine.StateApproved) {
 				var set journal.EffectSet
