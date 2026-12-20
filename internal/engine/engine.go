@@ -923,7 +923,7 @@ func (e *Engine) Hello() wire.HelloReply {
 		ReloadID:         e.startedByReload,
 		ManifestHash:     manifestHash,
 		State:            e.runState,
-		Features:         []string{wire.FeatureConversationNames, wire.FeatureConversationSelect, wire.FeatureWorkspaces, wire.FeatureConversationHidden, wire.FeatureRetry, wire.FeatureCacheUsage, wire.FeatureSubmissions, wire.FeatureForks, wire.FeaturePresets, wire.FeatureConversationSandbox},
+		Features:         []string{wire.FeatureConversationNames, wire.FeatureConversationSelect, wire.FeatureWorkspaces, wire.FeatureConversationHidden, wire.FeatureRetry, wire.FeatureCacheUsage, wire.FeatureSubmissions, wire.FeatureForks, wire.FeaturePresets, wire.FeatureConversationSandbox, wire.FeatureCanaryPublic},
 	}
 }
 

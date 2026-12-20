@@ -123,6 +123,9 @@ type ToolResult struct {
 	Entered     *bool
 	ResultLimit *int64
 	LimitSource *string
+	// CanaryPublic is true on a web call that check 1 passed by the public
+	// set, and nil otherwise (v27 delta, section 6).
+	CanaryPublic *bool
 }
 
 // Limit sources a tool result may record.
@@ -134,9 +137,10 @@ const (
 // ToolResultMembers are the optional members of a tool result's record. A nil
 // member is stored as null and left out of the tool_result event.
 type ToolResultMembers struct {
-	Entered     *bool
-	ResultLimit *int64
-	LimitSource *string
+	Entered      *bool
+	ResultLimit  *int64
+	LimitSource  *string
+	CanaryPublic *bool
 }
 
 // Observation is one record of the turn's snapshot. ContentSHA256 names the
@@ -456,6 +460,9 @@ func (tx *Tx) RecordToolResultWith(toolCallID, status string, result []byte, err
 	if m.ResultLimit != nil && *m.ResultLimit <= 0 {
 		return ToolResult{}, fmt.Errorf("result limit must be > 0, got %d", *m.ResultLimit)
 	}
+	if m.CanaryPublic != nil && !*m.CanaryPublic {
+		return ToolResult{}, fmt.Errorf("canary_public is recorded true or not at all")
+	}
 	if m.LimitSource != nil && *m.LimitSource != LimitSourceConfigured && *m.LimitSource != LimitSourceAllowance {
 		return ToolResult{}, fmt.Errorf("unknown limit source %q", *m.LimitSource)
 	}
@@ -516,9 +523,9 @@ func (tx *Tx) RecordToolResultWith(toolCallID, status string, result []byte, err
 	at := nowStamp()
 	if _, err := tx.tx.Exec(`
 		INSERT INTO tool_results (id, tool_call_id, status, result_sha256, result_byte_len, error_code, journal_seq, recorded_at,
-			entered, result_limit, limit_source)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, toolCallID, status, resultSHA, resultLen, code, seq, at, m.Entered, m.ResultLimit, m.LimitSource); err != nil {
+			entered, result_limit, limit_source, canary_public)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, toolCallID, status, resultSHA, resultLen, code, seq, at, m.Entered, m.ResultLimit, m.LimitSource, m.CanaryPublic); err != nil {
 		return ToolResult{}, fmt.Errorf("insert tool result: %w", err)
 	}
 	payload := map[string]any{"result_id": id, "call_id": toolCallID, "status": status, "journal_seq": seq}
@@ -538,11 +545,14 @@ func (tx *Tx) RecordToolResultWith(toolCallID, status string, result []byte, err
 	if m.LimitSource != nil {
 		payload["limit_source"] = *m.LimitSource
 	}
+	if m.CanaryPublic != nil {
+		payload["canary_public"] = *m.CanaryPublic
+	}
 	if err := tx.emitTools(turnID, "tool_result", payload); err != nil {
 		return ToolResult{}, err
 	}
 	out := ToolResult{ID: id, ToolCallID: toolCallID, Status: status, ErrorCode: errorCode, JournalSeq: seq,
-		Entered: m.Entered, ResultLimit: m.ResultLimit, LimitSource: m.LimitSource}
+		Entered: m.Entered, ResultLimit: m.ResultLimit, LimitSource: m.LimitSource, CanaryPublic: m.CanaryPublic}
 	out.RecordedAt, _ = parseTime(at)
 	if resultSHA != nil {
 		out.ResultSHA256, out.ResultByteLen = *resultSHA, *resultLen
@@ -554,7 +564,7 @@ const toolCallSelect = `
 	SELECT c.id, c.attempt_id, c.turn_id, c.participant, c.call_index, c.provider_call_id, c.name, c.class,
 	       c.args_sha256, ac.byte_len, c.recorded_at,
 	       r.id, r.status, r.result_sha256, r.result_byte_len, r.error_code, r.journal_seq, r.recorded_at,
-	       r.entered, r.result_limit, r.limit_source
+	       r.entered, r.result_limit, r.limit_source, r.canary_public
 	FROM tool_calls c
 	JOIN tool_content ac ON ac.sha256 = c.args_sha256
 	LEFT JOIN tool_results r ON r.tool_call_id = c.id
@@ -567,9 +577,10 @@ func scanToolCall(sc interface{ Scan(...any) error }) (ToolCall, error) {
 	var rLen, rSeq, rLimit sql.NullInt64
 	var rEntered sql.NullBool
 	var rSource sql.NullString
+	var rPublic sql.NullBool
 	if err := sc.Scan(&c.ID, &c.AttemptID, &c.TurnID, &c.Participant, &c.CallIndex, &c.ProviderCallID, &c.Name, &c.Class,
 		&c.ArgsSHA256, &c.ArgsByteLen, &recordedAt, &rID, &rStatus, &rSHA, &rLen, &rCode, &rSeq, &rAt,
-		&rEntered, &rLimit, &rSource); err != nil {
+		&rEntered, &rLimit, &rSource, &rPublic); err != nil {
 		return ToolCall{}, err
 	}
 	var err error
@@ -591,6 +602,9 @@ func scanToolCall(sc interface{ Scan(...any) error }) (ToolCall, error) {
 		}
 		if rSource.Valid {
 			r.LimitSource = &rSource.String
+		}
+		if rPublic.Valid {
+			r.CanaryPublic = &rPublic.Bool
 		}
 		c.Result = r
 		c.Status = r.Status
