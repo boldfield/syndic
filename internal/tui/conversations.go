@@ -29,6 +29,7 @@ func (a *App) openConversation(id string, turnIDs []string) {
 	a.recalled = nil
 	a.opening++
 	a.conversationID = id
+	a.sandbox = nil // an opening drops the snapshot; the caller that has the connection sends the read
 	a.convName = nil
 	a.convNameKnown = false
 	a.fork = nil
@@ -258,7 +259,7 @@ func (a *App) onSwitch(msg switchMsg) (tea.Model, tea.Cmd) {
 	// Every record of the scope is read at each opening, whether or not it was
 	// merged before: a change set merged earlier is unsettled until this read lands.
 	cmds = append(cmds, a.beginScopeReads()...)
-	cmds = append(cmds, readNameCmd(a.ctx, a.cl, msg.conv.ID), a.readForkParentNameCmd())
+	cmds = append(cmds, readNameCmd(a.ctx, a.cl, msg.conv.ID), a.readForkParentNameCmd(), a.readSandboxNow())
 	a.say(fmt.Sprintf("switched to conversation %s, %d turns", shortID(msg.conv.ID), len(ids)) + a.runningElsewhere())
 	return a, tea.Batch(cmds...)
 }

@@ -118,6 +118,24 @@ func readCmd(ctx context.Context, gen int, cl *client.Client) tea.Cmd {
 	}
 }
 
+// sandboxReplyMsg carries the reply to a read of the open conversation's
+// sandbox state, or the refusal. It names the client that sent the request,
+// since a reply is handled against the connection that is present when it is
+// handled.
+type sandboxReplyMsg struct {
+	cl    *client.Client
+	reply wire.ConversationSandboxReply
+	err   error
+}
+
+// sandboxReadCmd reads the sandbox state of conversation conv on cl.
+func sandboxReadCmd(ctx context.Context, cl *client.Client, conv string) tea.Cmd {
+	return func() tea.Msg {
+		reply, err := cl.ConversationSandbox(ctx, conv)
+		return sandboxReplyMsg{cl: cl, reply: reply, err: err}
+	}
+}
+
 // submission is a submit as the user made it: the input, with the preset, quick profile and provisional flag, if any.
 type submission struct {
 	id               string

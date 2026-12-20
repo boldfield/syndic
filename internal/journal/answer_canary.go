@@ -157,3 +157,36 @@ func (tx *Tx) TurnAnswer(turnID string) (string, error) {
 	}
 	return answer, nil
 }
+
+// AnswerCanaries reads the rows of several turns with one query, the ids
+// bound as one JSON array so that the number of turns is not bounded by the
+// variable limit of the database. A turn with no row, and a turn whose row
+// cannot be read, are absent from the result: a caller treats both as no row.
+func (tx *Tx) AnswerCanaries(turnIDs []string) (map[string]AnswerCanary, error) {
+	rows := map[string]AnswerCanary{}
+	if len(turnIDs) == 0 {
+		return rows, nil
+	}
+	ids, err := json.Marshal(turnIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read answer canaries: %w", err)
+	}
+	r, err := tx.tx.Query(`SELECT turn_id, runs, found FROM answer_canary WHERE turn_id IN (SELECT value FROM json_each(?))`, string(ids))
+	if err != nil {
+		return nil, fmt.Errorf("read answer canaries: %w", err)
+	}
+	defer func() { _ = r.Close() }()
+	for r.Next() {
+		var id, runs, found string
+		if err := r.Scan(&id, &runs, &found); err != nil {
+			return nil, fmt.Errorf("read answer canaries: %w", err)
+		}
+		if c, perr := parseAnswerCanary(runs, found); perr == nil {
+			rows[id] = c
+		}
+	}
+	if err := r.Err(); err != nil {
+		return nil, fmt.Errorf("read answer canaries: %w", err)
+	}
+	return rows, nil
+}
