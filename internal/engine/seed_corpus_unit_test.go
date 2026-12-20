@@ -153,3 +153,42 @@ func TestSeedHistoryCorpusMisfitRowAddsWholeAnswer(t *testing.T) {
 		t.Fatal("a run beyond the answer left the whole answer out of the corpus")
 	}
 }
+
+// v27 deliverable 4 and section 8: the canary set stored in the journal with an
+// effect set, read back and parsed as an apply does, refuses arguments holding
+// found bytes of an earlier answer's row, and not its sentence.
+func TestSeedHistoryCorpusStoredEffectSetRefusesFoundBytesAtApply(t *testing.T) {
+	const (
+		sentence = "my own sentence about nothing in any file"
+		found    = "bytes-the-answer-carried-in-base64"
+	)
+	db := openSeedJournal(t)
+	defer func() { _ = db.Close() }()
+	store := journal.NewStore(db)
+	row := &journal.AnswerCanary{Runs: []journal.AnswerRun{}, Found: [][]byte{[]byte(found)}}
+	turn := seedCorpusTurn(t, store, row, sentence, history.Effect{ID: "e", Server: "s", Tool: "t", Arguments: []byte(`{}`), State: history.EffectDone})
+	s := seededScreener(t, store, turn)
+	var set journal.EffectSet
+	if err := store.Tx(func(tx *journal.Tx) (err error) {
+		if _, err = tx.CreateEffectSet(turn.ID, s.CanarySet().Bytes(), []journal.EffectInput{{Server: "s", ServerIdentity: "i", Tool: "t", PinSHA256: "p", Args: []byte(`{}`)}}); err != nil {
+			return err
+		}
+		set, err = tx.EffectSet(turn.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	canary, err := parseCanarySet(set.Canary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(arg string) tools.Verdict {
+		return tools.CheckMCPArguments([]byte(`{"q":"`+arg+`"}`), canary, 1<<16)
+	}
+	if v := check(found[2:30]); v.Allowed || v.Rule != tools.RuleMCPCanary {
+		t.Errorf("found bytes allowed at apply: %+v", v)
+	}
+	if v := check(sentence[2:30]); !v.Allowed {
+		t.Errorf("sentence refused at apply: %+v", v)
+	}
+}
