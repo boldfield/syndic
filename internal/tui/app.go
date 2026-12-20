@@ -181,6 +181,7 @@ type App struct {
 	missedTerminalEventsTm map[string]string // turn ids -> timestamp for missed terminal events
 	isFirstConnect         bool              // true until first successful connection
 	pending                *client.Client    // a dialed connection whose status and subscribe are in flight; nil when none
+	redial                 time.Duration     // the wait before the next dial after a dialed connection dropped; grows to maxBackoff
 	lastHello              *wire.HelloReply  // the latest hello an engine answered while it is held to be answering; nil when nothing answers
 	reloadSeq              int               // numbers the reload observation's deadlines; an older one is stale
 	probeSeq               int               // numbers the chains that read hello again while the engine answers probing
@@ -1559,7 +1560,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		_ = msg.cl.Close()
 		return a, nil
 	}
-	a.cl, a.pending = msg.cl, nil
+	a.cl, a.pending, a.redial = msg.cl, nil, 0
 	a.state.Hello = msg.cl.Hello()
 	a.observeReloadHello(a.state.Hello, true)
 	a.state = MergeStatus(a.state, &msg.status)
@@ -2023,7 +2024,22 @@ func (a *App) reconnect() tea.Cmd {
 	a.state.ConnState = ConnStateReconnecting
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.tLoading, a.tReload = false, false
+	a.redial = 0
 	return tea.Batch(a.dialCmd(0), lost)
+}
+
+// nextRedial is how long the next attempt waits after a connection that an
+// engine answered hello on was dropped before status and subscribe were
+// answered: the backoff a dial that fails has, from 100 ms doubling to 2 s,
+// so an engine that answers hello and drops the connection is not dialed in
+// a tight loop. A connection made, or a /resume, starts it over.
+func (a *App) nextRedial() time.Duration {
+	if a.redial < minBackoff {
+		a.redial = minBackoff
+	}
+	delay := a.redial
+	a.redial = min(2*delay, maxBackoff)
+	return delay
 }
 
 // closeConnections closes the connection held and the one being made, if any.
@@ -2070,7 +2086,8 @@ func (a *App) subscribeCmd(cl *client.Client) tea.Cmd {
 // onSubscribeFailed ends a connection whose status or subscribe failed and
 // starts the next attempt. An engine that refused the request is answering:
 // its hello stands, and the next attempt waits a moment. A transport error
-// means the connection is gone, like a held one lost.
+// means the connection is gone, like a held one lost, and the next attempt
+// waits the backoff a failing dial would.
 func (a *App) onSubscribeFailed(msg subscribeFailedMsg) tea.Cmd {
 	_ = msg.cl.Close()
 	if msg.gen != a.gen {
@@ -2081,7 +2098,7 @@ func (a *App) onSubscribeFailed(msg subscribeFailedMsg) tea.Cmd {
 	if errors.As(msg.err, &we) {
 		return tea.Batch(a.dialCmd(reloadProbeInterval), a.onReloadAnswered())
 	}
-	return tea.Batch(a.dialCmd(0), a.onReloadConnectionLost())
+	return tea.Batch(a.dialCmd(a.nextRedial()), a.onReloadConnectionLost())
 }
 
 // quit leaves the engine alone: closing the socket never cancels a turn.

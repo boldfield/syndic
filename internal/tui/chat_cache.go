@@ -220,9 +220,9 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		lines, rows = append(lines, fl...), append(rows, fr...)
 	}
 	slots, held := chatSlots(s, ids, in)
-	// The engine's notices stand where they were made: at the head of the chat, or after the
-	// turn that was last when the command was typed. Like the fork row they read no turn's
-	// values and are not kept. One whose turn is not drawn follows everything that is.
+	// The engine's notices stand where the chat ended when they arrived: at the head of the
+	// chat, or after the turn that was last then. Like the fork row they read no turn's values
+	// and are not kept. One whose turn is not drawn follows everything that is.
 	present := map[string]bool{}
 	for _, slot := range slots {
 		present[slot.id] = true

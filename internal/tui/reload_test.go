@@ -1048,3 +1048,169 @@ func TestReloadProbeHandledAfterTheConnectionWasLost(t *testing.T) {
 		})
 	}
 }
+
+// v12 section 6 and v6 addendum 1 section 3: a refusal that arrives after a
+// later turn did, since the check runs beside other clients' turns, is
+// placed where the chat ends as it arrives, so a chat following at the
+// bottom shows it; a turn that arrives after it follows it.
+func TestReloadLateRefusalIsShownWhileFollowing(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) {
+		e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: []string{"late roster refusal", "and its second line"}}
+	})
+	r.connect()
+	addTurn(r.app, "t1", 1, "approved", "first question", "first answer")
+	cmd := dispatch(r.app, "/reload")
+	reply := cmd()
+	// Another client's turn arrives, with an answer taller than the window,
+	// before the engine's refusal is handled.
+	var answer []string
+	for i := range 80 {
+		answer = append(answer, fmt.Sprintf("new answer %d", i))
+	}
+	addTurn(r.app, "t2", 2, "approved", "second question", strings.Join(answer, "\n"))
+	if v := r.app.View(); !strings.Contains(v, "new answer 79") {
+		t.Fatalf("the chat is not at the bottom before the refusal:\n%s", v)
+	}
+
+	r.app.Update(reply)
+	v := r.app.View()
+	if !strings.Contains(v, "late roster refusal") || !strings.Contains(v, "and its second line") {
+		t.Fatalf("the refusal that arrived is out of sight of a chat at the bottom:\n%s", v)
+	}
+	body := chatBody(r.app)
+	a2, n := strings.Index(body, "new answer 79"), strings.Index(body, "late roster refusal")
+	if a2 < 0 || n < a2 {
+		t.Fatalf("order: second answer %d, notice %d:\n%s", a2, n, body)
+	}
+
+	// A turn that arrives after the notice follows it, and the chat follows
+	// that turn.
+	addTurn(r.app, "t3", 3, "approved", "third question", "third answer")
+	body = chatBody(r.app)
+	n, a3 := strings.Index(body, "late roster refusal"), strings.Index(body, "third answer")
+	if n < 0 || a3 < n {
+		t.Fatalf("order: notice %d, third answer %d:\n%s", n, a3, body)
+	}
+	if v := r.app.View(); !strings.Contains(v, "third answer") {
+		t.Fatalf("the chat stopped following at the notice:\n%s", v)
+	}
+}
+
+// v12 sections 5 and 6: a stale hello of an earlier connection's unrelated
+// run neither confirms a reload nor ends its observation. Only what a stale
+// hello proves, that an engine started with a reload's id, is taken from it.
+func TestReloadStaleHelloOfAnotherRunDoesNotEndANewerObservation(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	// A /resume dials; its connection answers run-1 started, and the answer
+	// is held back while another /resume replaces the attempt.
+	r.resume()
+	ctx, cancel := context.WithTimeout(r.app.ctx, 5*time.Second)
+	defer cancel()
+	stale := dialCmd(ctx, r.app.gen, r.eng.socket, 0)()
+	if _, ok := stale.(dialedMsg); !ok {
+		t.Fatalf("the dial gave %T", stale)
+	}
+	r.resume()
+	r.connect()
+
+	// A reload of run-1 is confirmed by run-2's started hello; then run-2
+	// reloads in turn.
+	r.stopping(101, "run-1", "r1")
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "started"}
+	})
+	r.connect()
+	r.wantNoEngineBanner()
+	r.stopping(102, "run-2", "r2")
+	r.wantBanner("engine: reloading")
+
+	// The held-back answer of the earlier attempt arrives: run-1 started,
+	// without r2. It is not the engine that is up, and it ends nothing.
+	r.app.Update(stale)
+	if r.app.state.Reload == nil || r.app.state.Reload.ID != "r2" {
+		t.Fatalf("reload %+v after a stale hello of an unrelated run", r.app.state.Reload)
+	}
+	r.wantBanner("engine: reloading")
+	r.deadline()
+	r.wantBanner("engine: restart not confirmed")
+}
+
+// v12 section 6: an engine answering without the reload's id is some other
+// start. One the TUI connects to while it is still probing is read again
+// until it says started, with no event to wait for after the barrier (R9);
+// its started hello ends the observation as any other start does.
+func TestReloadAnotherStartProbingThenStartedEndsTheObservation(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	r.stopping(101, "run-1", "r1")
+	// The reload's start failed; a start by hand is probing, with no id.
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "probing"}
+	})
+	chains := r.app.probeSeq
+	r.connect()
+	// (probing) is the reload's own restart; this engine is not it.
+	r.wantBanner("engine: reloading")
+	if r.app.probeSeq == chains {
+		t.Fatal("no probe chain was begun on the probing engine")
+	}
+	if next := r.probe(); next == nil {
+		t.Fatal("the chain ended while the engine answers probing")
+	}
+	r.wantBanner("engine: reloading")
+	// A deadline while connected to an answering engine says nothing.
+	r.deadline()
+	r.wantBanner("engine: reloading")
+
+	// The barrier passes with no event: the next probe reads started.
+	r.eng.set(func(e *reloadEngine) { e.hello.State = "started" })
+	next := r.probe()
+	r.wantNoEngineBanner()
+	if r.app.state.Reload != nil || r.app.confirmedReloads["r1"] {
+		t.Fatalf("reload %+v confirmed %v after another start", r.app.state.Reload, r.app.confirmedReloads)
+	}
+	if next == nil && !r.app.statusDirty {
+		t.Fatal("status was not asked again after the other start")
+	}
+	if r.probe() != nil {
+		t.Fatal("the chain went on after the other start")
+	}
+}
+
+// An engine that answers hello and drops the connection before status and
+// subscribe are answered is redialed with the backoff a failing dial has,
+// not in a tight loop; a connection made, or a /resume, starts it over.
+func TestRedialBacksOffAfterAConnectionDroppedAfterHello(t *testing.T) {
+	r := newReloadRig(t)
+	want := []time.Duration{minBackoff, 2 * minBackoff, 4 * minBackoff, 8 * minBackoff, 16 * minBackoff, maxBackoff, maxBackoff}
+	for i, w := range want {
+		if got := r.app.nextRedial(); got != w {
+			t.Fatalf("delay %d = %s, want %s", i, got, w)
+		}
+	}
+	r.app.redial = 0
+
+	r.eng.set(func(e *reloadEngine) { e.closeAfterHello = true })
+	for i, w := range want[1:3] {
+		next := r.dial()
+		_, again := r.app.Update(next())
+		if again == nil {
+			t.Fatal("the TUI stopped trying after the connection dropped")
+		}
+		if r.app.redial != w {
+			t.Fatalf("after drop %d the next wait is %s, want %s", i, r.app.redial, w)
+		}
+	}
+	r.eng.set(func(e *reloadEngine) { e.closeAfterHello = false })
+	r.connect()
+	if r.app.redial != 0 || r.app.state.ConnState != ConnStateConnected {
+		t.Fatalf("after connecting: wait %s, %s", r.app.redial, r.app.state.ConnState)
+	}
+	r.app.redial = maxBackoff
+	r.resume()
+	if r.app.redial != 0 {
+		t.Fatalf("after /resume: wait %s", r.app.redial)
+	}
+}

@@ -20,9 +20,13 @@ import (
 // started. engine_started is journaled before the start can still fail (R9),
 // so it confirms nothing. A hello with the id and state probing is the new
 // engine restarting; a started hello of another run without the id is some
-// other start, and the engine that is up is not restarting. No engine
-// answering is not proof of failure: after 15 seconds without an answer the
-// strip says the restart is not confirmed, and the TUI keeps trying.
+// other start, and the engine that is up is not restarting. An engine that
+// answers probing, with the id or without it, is read again until it says
+// started. No engine answering is not proof of failure: after 15 seconds
+// without an answer the strip says the restart is not confirmed, and the TUI
+// keeps trying. What a hello proves of a reload, that an engine started with
+// its id, is taken from any connection, however stale; what it says of the
+// moment, and of which run is up, is taken only from a live one.
 
 const (
 	// reloadObservationDeadline is how long no engine may answer before the
@@ -49,14 +53,11 @@ const (
 )
 
 // reloadReplyMsg is the engine's answer to a /reload: the accepted reply, or
-// the refusal. It names the chat opening and the turn the command was typed
-// after, so refusal lines are shown where the command was made.
+// the refusal. gen is the connection it was asked on.
 type reloadReplyMsg struct {
-	gen     int
-	opening int
-	after   string
-	reply   wire.ReloadAcceptedReply
-	err     error
+	gen   int
+	reply wire.ReloadAcceptedReply
+	err   error
 }
 
 // reloadDeadlineMsg fires 15 seconds after the observation began or the
@@ -76,11 +77,13 @@ type reloadProbeMsg struct {
 }
 
 // engineNotice is lines of the engine's shown in the chat as content: the
-// refusal lines of a reload, in the order received. It stands after the turn
-// the command was typed after, in the chat opening it was typed in.
+// refusal lines of a reload, in the order received. It stands where the chat
+// ended when it arrived: after the turn the chat then showed last, in the
+// opening then open. So a chat at the bottom shows it as it arrives (v6
+// addendum 1, section 3), and turns that arrive after it follow it.
 type engineNotice struct {
 	id      int      // unique for the life of the process, so a row's anchor survives trimming
-	opening int      // the opening of the chat the command was typed in
+	opening int      // the opening of the chat it arrived in
 	after   string   // the turn it follows; "" for the head of the chat
 	lines   []string // raw lines; drawn as safe text
 }
@@ -101,10 +104,10 @@ func cmdReload(a *App, args []string) tea.Cmd {
 		a.refusal = "engine: not connected"
 		return nil
 	}
-	gen, cl, opening, after := a.gen, a.cl, a.opening, a.lastChatTurn()
+	gen, cl := a.gen, a.cl
 	return func() tea.Msg {
 		reply, err := cl.Reload(context.Background(), force)
-		return reloadReplyMsg{gen: gen, opening: opening, after: after, reply: reply, err: err}
+		return reloadReplyMsg{gen: gen, reply: reply, err: err}
 	}
 }
 
@@ -121,6 +124,9 @@ func (a *App) lastChatTurn() string {
 // engine's refusal is shown whatever connection it arrived on: the engine
 // answered it, and a reconnect in between does not unsay it. A transport
 // failure of a connection since replaced is dropped like any stale message.
+// Refusal lines go where the chat ends as they arrive: the check runs beside
+// other clients' turns, so a turn may have arrived since the command was
+// typed, and a chat following at the bottom must show the lines.
 func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 	if msg.err == nil {
 		return a.beginReload(msg.reply.ReloadID, msg.reply.RunID)
@@ -139,7 +145,7 @@ func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 			a.say(formatRefusal(msg.err))
 			return nil
 		}
-		a.addEngineNotice(msg.opening, msg.after, we.Refusals)
+		a.addEngineNotice(a.opening, a.lastChatTurn(), we.Refusals)
 	case wire.ErrorCodeBusy:
 		switch {
 		case we.TurnID != nil:
@@ -263,15 +269,30 @@ func (a *App) observeReloadHello(h wire.HelloReply, live bool) {
 		if live {
 			r.Unconfirmed, r.Probing = false, true
 		}
-	default:
+	case client.ReloadOtherStart:
+		if !live {
+			// A hello of an earlier connection's run says nothing of what is
+			// up now: only the reload's own id proves anything when stale.
+			return
+		}
 		if h.State == "started" && h.RunID != r.OldRun {
 			// Some other start: the old run has ended and the engine that is
 			// up is not restarting.
 			a.state.Reload = nil
-		} else if live {
-			r.Unconfirmed, r.Probing = false, false
+			return
 		}
+		// The old run still stopping, or another start still probing. The
+		// latter is read again until it says started (reloadProbeChain).
+		r.Unconfirmed, r.Probing = false, false
 	}
+}
+
+// engineAnswersProbing reports whether the engine the TUI is connected to
+// answered probing as its latest hello, with the observed reload's id or
+// without it. Either way nothing follows the started barrier (R9) but hello
+// itself, so hello is what is read again.
+func (a *App) engineAnswersProbing() bool {
+	return a.cl != nil && a.lastHello != nil && a.lastHello.State == "probing"
 }
 
 // onReloadConnectionLost is called when a connection the TUI held, or one an
@@ -318,13 +339,15 @@ func (a *App) onReloadDeadline(msg reloadDeadlineMsg) {
 	r.Probing = false
 }
 
-// reloadProbeChain begins reading hello again every second while the TUI is
-// connected to an engine answering probing for the observed reload, or
-// returns nil. The connection itself is kept: only the started barrier (R9)
-// is being waited for, and no event follows it.
+// reloadProbeChain begins reading hello again every second while a reload is
+// observed and the TUI is connected to an engine answering probing, or
+// returns nil. With the reload's id, the engine is the restart, and its
+// started hello confirms the reload; without it, it is some other start,
+// which its started hello establishes and which ends the observation. The
+// connection itself is kept: only the started barrier (R9) is being waited
+// for, and no event follows it.
 func (a *App) reloadProbeChain() tea.Cmd {
-	r := a.state.Reload
-	if r == nil || !r.Probing || a.cl == nil {
+	if a.state.Reload == nil || !a.engineAnswersProbing() {
 		return nil
 	}
 	a.probeSeq++
@@ -338,8 +361,7 @@ func reloadProbeTickCmd(gen, seq int) tea.Cmd {
 // onReloadProbeTick reads hello with a dial of its own, while the chain is
 // current and there is still a probing engine to ask.
 func (a *App) onReloadProbeTick(msg reloadProbeTickMsg) tea.Cmd {
-	r := a.state.Reload
-	if msg.gen != a.gen || msg.seq != a.probeSeq || r == nil || !r.Probing || a.cl == nil {
+	if msg.gen != a.gen || msg.seq != a.probeSeq || a.state.Reload == nil || !a.engineAnswersProbing() {
 		return nil
 	}
 	return reloadHelloCmd(a.ctx, a.socket, msg.gen, msg.seq)
@@ -361,10 +383,12 @@ func reloadHelloCmd(ctx context.Context, socket string, gen, seq int) tea.Cmd {
 // onReloadProbe folds the hello a probe read, and asks again in a second
 // while the engine still answers probing. A dial that failed while the
 // connection stands is asked again too; the connection's loss ends the chain.
-// A confirmation refreshes status, so the roster banner reads the finished
-// manifest. A probe of an ended chain still proves what its hello proves: a
-// started hello read just before the connection was lost confirms the
-// reload; what it said of the moment is not taken, and it asks nothing more.
+// A hello that ends the observation, the reload's confirmation or another
+// start's started hello, refreshes status, so the roster banner reads the
+// finished manifest. A probe of an ended chain still proves what its hello
+// proves: a started hello read just before the connection was lost confirms
+// the reload; what it said of the moment is not taken, and it asks nothing
+// more.
 func (a *App) onReloadProbe(msg reloadProbeMsg) tea.Cmd {
 	current := msg.gen == a.gen && msg.seq == a.probeSeq && a.cl != nil
 	observed := a.state.Reload != nil
@@ -377,7 +401,7 @@ func (a *App) onReloadProbe(msg reloadProbeMsg) tea.Cmd {
 	if a.state.Reload == nil {
 		return a.requestStatus()
 	}
-	if r := a.state.Reload; r != nil && r.Probing {
+	if a.engineAnswersProbing() {
 		return reloadProbeTickCmd(msg.gen, msg.seq)
 	}
 	return nil
