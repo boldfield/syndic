@@ -511,8 +511,9 @@ func URLViews(rawURL string) ([]View, bool) {
 	return urlViews(rawURL, u), true
 }
 
-func urlViews(rawURL string, u *url.URL) []View {
-	// Whole-URL views: raw, percent-decoded, and with the query form-decoded.
+// wholeURLViews lists the views the canary takes of the whole string, which
+// need no parse: raw, percent-decoded, and with the query form-decoded.
+func wholeURLViews(rawURL string) []View {
 	// Form decoding ("+" as space) applies to the query only.
 	formURL := rawURL
 	if i := strings.IndexByte(rawURL, '?'); i >= 0 {
@@ -523,7 +524,11 @@ func urlViews(rawURL string, u *url.URL) []View {
 		}
 		formURL = percentDecode(rawURL[:i+1]) + formDecode(q) + percentDecode(frag)
 	}
-	views := []View{{Bytes: rawURL}, {Bytes: percentDecode(rawURL)}, {Bytes: formURL}}
+	return []View{{Bytes: rawURL}, {Bytes: percentDecode(rawURL)}, {Bytes: formURL}}
+}
+
+func urlViews(rawURL string, u *url.URL) []View {
+	views := wholeURLViews(rawURL)
 	type comp struct {
 		v          string
 		form, fold bool // form-decode as a query; case-fold as a hostname label
