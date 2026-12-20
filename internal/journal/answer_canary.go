@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -159,39 +158,35 @@ func (tx *Tx) TurnAnswer(turnID string) (string, error) {
 	return answer, nil
 }
 
-// AnswerCanaries reads the rows of several turns with one query. A turn with
-// no row is absent from the result; a turn whose row cannot be read maps to
-// ErrAnswerCanaryUnreadable in the second map, which a caller treats as no row.
-func (tx *Tx) AnswerCanaries(turnIDs []string) (map[string]AnswerCanary, map[string]error, error) {
+// AnswerCanaries reads the rows of several turns with one query, the ids
+// bound as one JSON array so that the number of turns is not bounded by the
+// variable limit of the database. A turn with no row, and a turn whose row
+// cannot be read, are absent from the result: a caller treats both as no row.
+func (tx *Tx) AnswerCanaries(turnIDs []string) (map[string]AnswerCanary, error) {
 	rows := map[string]AnswerCanary{}
-	bad := map[string]error{}
 	if len(turnIDs) == 0 {
-		return rows, bad, nil
+		return rows, nil
 	}
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(turnIDs)), ",")
-	args := make([]any, len(turnIDs))
-	for i, id := range turnIDs {
-		args[i] = id
-	}
-	r, err := tx.tx.Query(`SELECT turn_id, runs, found FROM answer_canary WHERE turn_id IN (`+marks+`)`, args...)
+	ids, err := json.Marshal(turnIDs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read answer canaries: %w", err)
+		return nil, fmt.Errorf("read answer canaries: %w", err)
+	}
+	r, err := tx.tx.Query(`SELECT turn_id, runs, found FROM answer_canary WHERE turn_id IN (SELECT value FROM json_each(?))`, string(ids))
+	if err != nil {
+		return nil, fmt.Errorf("read answer canaries: %w", err)
 	}
 	defer func() { _ = r.Close() }()
 	for r.Next() {
 		var id, runs, found string
 		if err := r.Scan(&id, &runs, &found); err != nil {
-			return nil, nil, fmt.Errorf("read answer canaries: %w", err)
+			return nil, fmt.Errorf("read answer canaries: %w", err)
 		}
-		c, perr := parseAnswerCanary(runs, found)
-		if perr != nil {
-			bad[id] = perr
-			continue
+		if c, perr := parseAnswerCanary(runs, found); perr == nil {
+			rows[id] = c
 		}
-		rows[id] = c
 	}
 	if err := r.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read answer canaries: %w", err)
+		return nil, fmt.Errorf("read answer canaries: %w", err)
 	}
-	return rows, bad, nil
+	return rows, nil
 }

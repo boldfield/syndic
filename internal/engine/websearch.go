@@ -129,7 +129,7 @@ func seedHistoryCorpus(tx *journal.Tx, s *tools.URLScreener, doc *history.Docume
 	}
 	// One query for every included file-tainted turn; a row that cannot be
 	// read is treated as no row (v27 delta, section 5).
-	rows, _, err := tx.AnswerCanaries(taintedIDs)
+	rows, err := tx.AnswerCanaries(taintedIDs)
 	if err != nil {
 		return err
 	}

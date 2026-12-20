@@ -203,3 +203,44 @@ func TestAnswerCanaryMigrationLeavesEveryRowAndTheTableEmpty(t *testing.T) {
 		t.Fatalf("turn from before the table: %v, want no row", err)
 	}
 }
+
+// AnswerCanaries reads several turns with one query: a turn with no row and a
+// turn whose row cannot be read are absent, and the number of turns is not
+// bounded by the database's variable limit.
+func TestAnswerCanariesReadsSeveralTurnsAtOnce(t *testing.T) {
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	withRow, bad, none := canaryTurn(t, store), canaryTurn(t, store), canaryTurn(t, store)
+	err := store.Tx(func(tx *journal.Tx) error {
+		if err := tx.WriteAnswerCanary(withRow, journal.AnswerCanary{Runs: []journal.AnswerRun{{Offset: 1, Length: 20}}, Found: [][]byte{[]byte("f")}}, time.Now()); err != nil {
+			return err
+		}
+		return tx.WriteAnswerCanary(bad, journal.AnswerCanary{}, time.Now())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Conn().Exec(`DROP TRIGGER answer_canary_update_prevented`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Conn().Exec(`UPDATE answer_canary SET runs = '{' WHERE turn_id = ?`, bad); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{withRow, bad, none}
+	for i := 0; i < 5000; i++ {
+		ids = append(ids, "no-such-turn")
+	}
+	var got map[string]journal.AnswerCanary
+	if err := store.Tx(func(tx *journal.Tx) error {
+		var err error
+		got, err = tx.AnswerCanaries(ids)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got[withRow].Runs) != 1 || got[withRow].Runs[0] != (journal.AnswerRun{Offset: 1, Length: 20}) || string(got[withRow].Found[0]) != "f" {
+		t.Fatalf("rows = %+v, want only the readable one", got)
+	}
+}
