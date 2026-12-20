@@ -116,6 +116,7 @@ func TestAnswerCanaryUnreadableRowsAreToldApart(t *testing.T) {
 		{"malformed found", `[]`, `["a"`},
 		{"found not base64", `[]`, `["!!!"]`},
 		{"found not strings", `[]`, `[1]`},
+		{"null found element", `[]`, `[null]`},
 		{"null found", `[]`, `null`},
 	}
 	for _, c := range cases {

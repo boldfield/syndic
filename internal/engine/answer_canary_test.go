@@ -1,7 +1,10 @@
 package engine_test
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -166,7 +169,24 @@ func TestAnswerCanaryFaultInTerminalTxLeavesNeitherStateNorRow(t *testing.T) {
 	if row.TerminalState == engine.StateSoloComplete {
 		t.Fatalf("turn ended solo_complete although its terminal transaction failed")
 	}
+	if row.TerminalState != engine.StateIncomplete {
+		t.Fatalf("faulted turn ended %q, want incomplete", row.TerminalState)
+	}
 	wantNoAnswerCanary(t, sh.Harness, reply.TurnID)
+
+	// The same scenario without the fault writes a row, so the fault fired
+	// after the row was written in the same transaction.
+	ctl := newSearchHarness(t, searchRoster(""), map[string][]fake.Step{
+		"author": {readNotesStep(), enginetest.Reply(canaryAnswer())},
+	})
+	cr, err := ctl.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "q", Preset: sp("web"), Workspace: workspaceWith(t, canaryNotes())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, ctl.Harness, cr.TurnID, engine.StateSoloComplete, "solo_ok")
+	if _, err := answerCanaryOf(t, ctl.Harness, cr.TurnID); err != nil {
+		t.Fatalf("control turn has no row: %v", err)
+	}
 }
 
 // v27 acceptance line 19: a turn found open at start is ended incomplete with
@@ -187,6 +207,118 @@ func TestAnswerCanaryRecoveryOfAnOpenTurnWritesNoRow(t *testing.T) {
 	if err := s.Start(); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
+	wantEnd(t, sh.Harness, reply.TurnID, engine.StateIncomplete, "engine_restart")
+	wantNoAnswerCanary(t, sh.Harness, reply.TurnID)
+}
+
+// percentEncoded writes every byte of s as %XX.
+func percentEncoded(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		fmt.Fprintf(&b, "%%%02X", s[i])
+	}
+	return b.String()
+}
+
+// v27 acceptance line 12, at the journal: an answer holding a sentence in the
+// model's words with a 20-byte name no file holds, a 40-byte line quoted from
+// a file, the base64 of 30 bytes of a file and a percent-encoded form of 20
+// bytes of a file has a row of runs covering the three tokens and no byte of
+// the sentence.
+func TestAnswerCanaryRowHoldsTheThreeFormsAndNoByteOfTheSentence(t *testing.T) {
+	const (
+		name   = "zq-unknown-name-0042"                     // 20 bytes, in no file
+		line   = "the quoted line of the file, 40 bytes ok" // 40 bytes
+		b64Src = "base64 source bytes of file 30!!"         // trimmed below to 30
+		pctSrc = "pct source of file 20"                    // trimmed below to 20
+	)
+	b64Bytes := b64Src[:30]
+	pctBytes := pctSrc[:20]
+	if len(name) != 20 || len(line) != 40 {
+		t.Fatalf("fixture sizes: name %d line %d", len(name), len(line))
+	}
+	file := line + "\n" + b64Bytes + "\n" + pctBytes + "\n"
+	b64 := base64.StdEncoding.EncodeToString([]byte(b64Bytes))
+	pct := percentEncoded(pctBytes)
+	sentence := "My own words name " + name + " and nothing more, then the file says: "
+	answer := sentence + line + " -- my own commentary on the matter at hand, then -- " + b64 + " -- more of my own commentary, then -- " + pct + " end."
+
+	sh := newSearchHarness(t, searchRoster(""), map[string][]fake.Step{
+		"author": {readNotesStep(), enginetest.Reply(answer)},
+	})
+	reply, err := sh.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "q", Preset: sp("web"), Workspace: workspaceWith(t, map[string]string{"notes.txt": file})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	c, err := answerCanaryOf(t, sh.Harness, reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Runs) != 3 {
+		t.Fatalf("runs = %+v, want three", c.Runs)
+	}
+	for i, tok := range []string{line, b64, pct} {
+		at := strings.Index(answer, tok)
+		if c.Runs[i].Offset > at || c.Runs[i].Offset+c.Runs[i].Length < at+len(tok) {
+			t.Errorf("run %d = %+v does not cover %q at %d", i, c.Runs[i], tok, at)
+		}
+	}
+	for _, r := range c.Runs {
+		if r.Offset < len(sentence) {
+			t.Errorf("run %+v touches the sentence (first %d bytes)", r, len(sentence))
+		}
+	}
+	if len(c.Found) == 0 {
+		t.Errorf("found is empty, want the covered bytes of the tokens")
+	}
+}
+
+// v27 acceptance line 19a: an incomplete file-tainted turn overridden after the
+// engine was started again has no row.
+func TestAnswerCanaryIncompleteTurnOverriddenAfterRestartHasNoRow(t *testing.T) {
+	roster := searchRoster("")
+	sh := newSearchHarness(t, roster, map[string][]fake.Step{
+		"author":   {readNotesStep(), enginetest.Reply(canaryAnswer())},
+		"reviewer": {blockStep("b1")},
+	})
+	zero := 0
+	req := toolReq("s1", "webreview", workspaceWith(t, canaryNotes()))
+	req.MaxRounds = &zero
+	reply, err := sh.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := waitEnded(t, sh.Harness, reply.TurnID); row.TerminalState != engine.StateIncomplete || !row.FileTainted {
+		t.Fatalf("turn ended %q, tainted %v; want incomplete and tainted", row.TerminalState, row.FileTainted)
+	}
+	s := restart(t, sh.Harness, roster, map[string][]fake.Step{})
+	if err := s.Override(reply.TurnID, "go ahead"); err != nil {
+		t.Fatal(err)
+	}
+	if row := waitEnded(t, sh.Harness, reply.TurnID); row.TerminalState != engine.StateOverridden {
+		t.Fatalf("turn is %q, want overridden", row.TerminalState)
+	}
+	wantNoAnswerCanary(t, sh.Harness, reply.TurnID)
+}
+
+// A turn left open, recovered incomplete with engine_restart at the start, is
+// not overridable, so no later write gives it a row.
+func TestAnswerCanaryRecoveredTurnIsNotOverriddenAndHasNoRow(t *testing.T) {
+	roster := searchRoster("")
+	sh := newSearchHarness(t, roster, map[string][]fake.Step{
+		"author": {readNotesStep(), {Kind: fake.StepKindHang}},
+	}, enginetest.ClockStart(farFuture))
+	reply, err := sh.Engine.Submit(toolReq("s1", "webreview", workspaceWith(t, canaryNotes())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "author hung", func() bool {
+		return len(sh.Adapters["author"].Calls()) >= 2
+	})
+	s := restart(t, sh.Harness, roster, map[string][]fake.Step{})
+	wantEnd(t, sh.Harness, reply.TurnID, engine.StateIncomplete, "engine_restart")
+	_ = wantRefusal(t, s.Override(reply.TurnID, "go ahead"), wire.ErrorCodeNotIncomplete)
 	wantEnd(t, sh.Harness, reply.TurnID, engine.StateIncomplete, "engine_restart")
 	wantNoAnswerCanary(t, sh.Harness, reply.TurnID)
 }

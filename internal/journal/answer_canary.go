@@ -114,12 +114,16 @@ func parseAnswerCanary(runs, found string) (AnswerCanary, error) {
 		}
 		out.Runs = append(out.Runs, AnswerRun{Offset: v[0], Length: v[1]})
 	}
-	var strs []string
+	var strs []json.RawMessage
 	if err := json.Unmarshal([]byte(found), &strs); err != nil || strs == nil {
 		return bad("found is not a JSON array of strings")
 	}
 	out.Found = make([][]byte, 0, len(strs))
-	for _, s := range strs {
+	for _, raw := range strs {
+		var s string
+		if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
+			return bad("a found element is not a string")
+		}
 		b, err := base64.StdEncoding.DecodeString(s)
 		if err != nil {
 			return bad("a found string is not base64")
