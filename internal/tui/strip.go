@@ -201,11 +201,13 @@ func renderBanners(s State) []string {
 			banners = append(banners, "deadlines: provisional")
 		}
 		if s.Status.RosterFileChanged {
-			banners = append(banners, "roster file changed since start; restart the engine to apply")
+			banners = append(banners, "roster file changed since start; /reload to apply")
 		}
 	}
 
-	if s.ConnState == ConnStateReconnecting {
+	if b := reloadBanner(s); b != "" {
+		banners = append(banners, b)
+	} else if s.ConnState == ConnStateReconnecting {
 		banners = append(banners, "engine: reconnecting")
 	}
 

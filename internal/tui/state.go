@@ -217,6 +217,7 @@ type State struct {
 	StreamTurn          string
 	LastSeq             int64
 	ConnState           ConnectionState
+	Reload              ReloadState
 	TurnState           map[string]string
 	Run                 RunInfo
 	Participants        map[string]ParticipantInfo
@@ -342,12 +343,19 @@ func apply(s State, f wire.Frame) State {
 	case wire.EventKindEngineStarted:
 		var body wire.EvEngineStarted
 		if json.Unmarshal(f.Body, &body) == nil {
+			if s.Reload.ID != "" && body.ReloadID == s.Reload.ID {
+				s.Reload = ReloadState{}
+			}
 			s.Run.ID = body.RunID
 			s.Run.ManifestHash = body.ManifestHash
 			s.Run.RosterHash = body.RosterHash
 		}
 	case wire.EventKindEngineStopping:
-		// Engine stopping; no state update needed from this event alone.
+		// A stop that is the first half of a reload says what follows it.
+		var body wire.EvEngineStopping
+		if json.Unmarshal(f.Body, &body) == nil && body.ReloadID != "" && body.ReloadID != s.Reload.ID {
+			s.Reload = ReloadState{ID: body.ReloadID, RunID: body.RunID}
+		}
 
 	case wire.EventKindTurnSubmitted:
 		var body wire.EvTurnSubmitted

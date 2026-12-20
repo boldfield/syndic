@@ -249,6 +249,10 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		lines = append(lines, tl...)
 		rows = append(rows, tr...)
 	}
+	if len(in.engineNotices) > 0 {
+		nl, nr := engineNoticeRows(in.engineNotices, in.width, in.plainNotices)
+		lines, rows = append(lines, nl...), append(rows, nr...)
+	}
 	if c != nil {
 		c.sized = [2]int{len(lines), len(rows)}
 		c.turns = kept // the turns that left the scope are dropped with it

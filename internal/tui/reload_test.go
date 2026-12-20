@@ -1,0 +1,347 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/wire"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// reloadEngine is a fake engine that answers hello, status, subscribe and
+// reload as it is told to.
+type reloadEngine struct {
+	socket string
+
+	mu          sync.Mutex
+	hello       wire.HelloReply
+	fileChanged bool
+	reloadErr   *wire.Error // when set, a reload is refused with it
+	reloadReply wire.ReloadAcceptedReply
+	reloadSeen  []wire.ReloadRequest
+	badRequest  bool // an engine that predates the request
+}
+
+func newReloadEngine(t *testing.T) *reloadEngine {
+	t.Helper()
+	l, err := net.Listen("unix", filepath.Join(t.TempDir(), "e.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	e := &reloadEngine{socket: l.Addr().String(), hello: wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1", State: "started"}}
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go e.serve(c)
+		}
+	}()
+	return e
+}
+
+func (e *reloadEngine) serve(c net.Conn) {
+	defer func() { _ = c.Close() }()
+	r, w := wire.NewReader(c), wire.NewWriter(c)
+	for {
+		f, err := r.Read()
+		if err != nil {
+			return
+		}
+		e.mu.Lock()
+		var body any
+		var refusal *wire.Error
+		switch f.Type {
+		case wire.RequestHello:
+			body = e.hello
+		case wire.RequestStatus:
+			body = wire.StatusReply{RosterFileChanged: e.fileChanged}
+		case wire.RequestSubscribe:
+			body = wire.SubscribeReply{OK: true}
+		case wire.RequestReload:
+			var req wire.ReloadRequest
+			_ = json.Unmarshal(f.Body, &req)
+			e.reloadSeen = append(e.reloadSeen, req)
+			switch {
+			case e.badRequest:
+				refusal = &wire.Error{Code: wire.ErrorCodeBadRequest}
+			case e.reloadErr != nil:
+				refusal = e.reloadErr
+			default:
+				body = e.reloadReply
+			}
+		default:
+			e.mu.Unlock()
+			return
+		}
+		e.mu.Unlock()
+		var out wire.Frame
+		if refusal != nil {
+			out, _ = wire.NewError(f.ID, refusal)
+		} else {
+			out, _ = wire.NewReply(f.ID, body)
+		}
+		_ = w.Write(out)
+	}
+}
+
+func (e *reloadEngine) set(f func(*reloadEngine)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	f(e)
+}
+
+type reloadRig struct {
+	t   *testing.T
+	eng *reloadEngine
+	app *App
+}
+
+func newReloadRig(t *testing.T) *reloadRig {
+	t.Helper()
+	r := &reloadRig{t: t, eng: newReloadEngine(t)}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	r.app = NewApp(ctx, r.eng.socket)
+	r.app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	r.connect(connectFirst)
+	return r
+}
+
+// connect runs the App's own connect command for its current generation.
+func (r *reloadRig) connect(kind connectKind) {
+	r.t.Helper()
+	cm, ok := connectCmd(r.app.ctx, r.app.gen, r.eng.socket, kind, r.app.state.LastSeq)().(connectedMsg)
+	if !ok {
+		r.t.Fatal("connect did not connect")
+	}
+	r.app.Update(cm)
+	r.t.Cleanup(func() { _ = cm.cl.Close() })
+}
+
+// run sends a command line and delivers the outcome of its request.
+func (r *reloadRig) run(line string) tea.Cmd {
+	r.t.Helper()
+	cmd := dispatch(r.app, line)
+	if cmd == nil {
+		return nil
+	}
+	_, next := r.app.Update(cmd())
+	return next
+}
+
+func (r *reloadRig) view() string { return r.app.View() }
+
+func (r *reloadRig) say() string { return r.app.refusal + "\n" + strings.Join(r.app.panel, "\n") }
+
+func stoppingFrame(seq int64, runID, reloadID string) wire.Frame {
+	b, _ := json.Marshal(wire.EvEngineStopping{RunID: runID, ReloadID: reloadID})
+	return wire.Frame{Seq: seq, Kind: wire.EventKindEngineStopping, At: "2024-01-01T00:00:00Z", Body: b}
+}
+
+func startedFrame(seq int64, runID, reloadID string) wire.Frame {
+	b, _ := json.Marshal(wire.EvEngineStarted{RunID: runID, ReloadID: reloadID})
+	return wire.Frame{Seq: seq, Kind: wire.EventKindEngineStarted, At: "2024-01-01T00:00:00Z", Body: b}
+}
+
+func TestReloadRefusedRosterInvalidShowsTheLinesInOrderAsSafeText(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) {
+		e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: []string{"zeta: first line", "alpha: \x1b[31mred\x1b[0m second"}}
+	})
+	r.run("/reload")
+	v := r.view()
+	first, second := strings.Index(v, "zeta: first line"), strings.Index(v, `alpha: \x1b[31mred\x1b[0m second`)
+	if first < 0 || second < 0 || first > second {
+		t.Fatalf("refusal lines missing or out of order (%d, %d):\n%s", first, second, v)
+	}
+	if strings.Contains(v, "\x1b[31m") {
+		t.Fatal("the refusal line was not escaped")
+	}
+	if r.app.state.Reload.ID != "" {
+		t.Fatal("a refused reload began a reload")
+	}
+	if strings.Contains(v, "engine: reloading") {
+		t.Fatalf("a refusal changed the strip:\n%s", v)
+	}
+}
+
+func TestReloadRefusalMessages(t *testing.T) {
+	cases := []struct {
+		name string
+		err  *wire.Error
+		bad  bool
+		want string
+	}{
+		{"busy turn", &wire.Error{Code: wire.ErrorCodeBusy, TurnID: strp("t1")}, false, "a turn is open; /reload force ends it incomplete"},
+		{"busy delivery", &wire.Error{Code: wire.ErrorCodeBusy, Detail: strp(wire.BusyDetailDelivery)}, false, "a delivery is in flight; retry shortly, or /reload force"},
+		{"busy apply", &wire.Error{Code: wire.ErrorCodeBusy, Detail: strp(wire.BusyDetailApply)}, false, "an apply is in progress; reload when it has finished"},
+		{"engine without the request", nil, true, "this engine cannot reload; restart it by hand"},
+		{"other error", &wire.Error{Code: wire.ErrorCodeReloadUnavailable, Detail: strp(wire.ReloadDetailNoExecutable)}, false, "reload_unavailable: no_executable"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newReloadRig(t)
+			r.eng.set(func(e *reloadEngine) { e.reloadErr, e.badRequest = c.err, c.bad })
+			r.run("/reload")
+			if got := r.say(); !strings.Contains(got, c.want) {
+				t.Fatalf("got %q, want %q", got, c.want)
+			}
+			if r.app.state.Reload.ID != "" {
+				t.Fatal("a refusal began a reload")
+			}
+		})
+	}
+}
+
+func TestReloadForceAndNoPrompt(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) { e.reloadReply = wire.ReloadAcceptedReply{RunID: "run-1", ReloadID: "r1"} })
+	r.run("/reload force")
+	r.run("/reload")
+	r.eng.mu.Lock()
+	defer r.eng.mu.Unlock()
+	if len(r.eng.reloadSeen) != 2 || !r.eng.reloadSeen[0].Force || r.eng.reloadSeen[1].Force {
+		t.Fatalf("requests = %+v", r.eng.reloadSeen)
+	}
+	if r.app.confirm != nil || r.app.question != nil {
+		t.Fatal("a prompt was opened")
+	}
+}
+
+func TestReloadAcceptedShowsReloadingProbingThenClears(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) { e.reloadReply = wire.ReloadAcceptedReply{RunID: "run-1", ReloadID: "r1"} })
+	r.run("/reload")
+	if !strings.Contains(r.view(), "engine: reloading") {
+		t.Fatalf("no reloading banner:\n%s", r.view())
+	}
+	// The engine stops, then answers probing with the reload_id.
+	r.app.Update(eventMsg{gen: r.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	v := r.view()
+	if !strings.Contains(v, "engine: reloading") || strings.Contains(v, "engine: reconnecting") {
+		t.Fatalf("after the stop:\n%s", v)
+	}
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "probing", ReloadID: "r1"}
+	})
+	r.connect(connectResume)
+	if v := r.view(); !strings.Contains(v, "engine: reloading (probing)") {
+		t.Fatalf("no probing banner:\n%s", v)
+	}
+	// The new engine starts.
+	r.app.Update(eventMsg{gen: r.app.gen, frame: startedFrame(9, "run-2", "r1")})
+	if v := r.view(); strings.Contains(v, "engine: reload") || strings.Contains(v, "restart not confirmed") {
+		t.Fatalf("banner not cleared:\n%s", v)
+	}
+	if r.app.state.Reload.ID != "" {
+		t.Fatal("reload state kept")
+	}
+}
+
+func TestReloadConfirmedByHelloStarted(t *testing.T) {
+	r := newReloadRig(t)
+	r.app.Update(eventMsg{gen: r.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "started", ReloadID: "r1"}
+	})
+	r.connect(connectResume)
+	if v := r.view(); strings.Contains(v, "engine: reload") {
+		t.Fatalf("banner kept after confirmation:\n%s", v)
+	}
+}
+
+func TestReloadSecondTUIShowsTheSameOnTheEvent(t *testing.T) {
+	// This TUI sent no reload; it learns of it from the event alone.
+	r := newReloadRig(t)
+	_, cmd := r.app.Update(eventMsg{gen: r.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	if cmd == nil {
+		t.Fatal("no reconnect")
+	}
+	if v := r.view(); !strings.Contains(v, "engine: reloading") || strings.Contains(v, "engine: reconnecting") {
+		t.Fatalf("second TUI:\n%s", v)
+	}
+	// A stop with no reload_id is an ordinary stop.
+	r2 := newReloadRig(t)
+	r2.app.Update(eventMsg{gen: r2.app.gen, frame: stoppingFrame(5, "run-1", "")})
+	if v := r2.view(); !strings.Contains(v, "engine: reconnecting") || strings.Contains(v, "engine: reloading") {
+		t.Fatalf("ordinary stop:\n%s", v)
+	}
+}
+
+func TestReloadNoEngineAfterTheDeadlineIsNotConfirmedAndKeepsTrying(t *testing.T) {
+	r := newReloadRig(t)
+	r.app.Update(eventMsg{gen: r.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	if strings.Contains(r.view(), "restart not confirmed") {
+		t.Fatal("not confirmed before the deadline")
+	}
+	r.app.Update(reloadDeadlineMsg{id: "r1"})
+	if v := r.view(); !strings.Contains(v, "engine: restart not confirmed") || strings.Contains(v, "engine: reloading") {
+		t.Fatalf("after the deadline:\n%s", v)
+	}
+	if r.app.state.ConnState != ConnStateReconnecting {
+		t.Fatal("the TUI stopped trying")
+	}
+	// An engine that answers late still ends the reload.
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "probing", ReloadID: "r1"}
+	})
+	r.connect(connectResume)
+	if v := r.view(); !strings.Contains(v, "engine: reloading (probing)") || strings.Contains(v, "restart not confirmed") {
+		t.Fatalf("late answer:\n%s", v)
+	}
+}
+
+func TestReloadDeadlineIgnoredOnceAnEngineAnswered(t *testing.T) {
+	r := newReloadRig(t)
+	r.app.Update(eventMsg{gen: r.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "probing", ReloadID: "r1"}
+	})
+	r.connect(connectResume)
+	r.app.Update(reloadDeadlineMsg{id: "r1"})
+	if v := r.view(); strings.Contains(v, "restart not confirmed") {
+		t.Fatalf("an answering engine reported as unconfirmed:\n%s", v)
+	}
+}
+
+func TestRosterBannerTextAndClearsAfterReconnect(t *testing.T) {
+	const banner = "roster file changed since start; /reload to apply"
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) { e.fileChanged = true })
+	r.app.Update(eventMsg{gen: r.app.gen, err: errors.New("lost")})
+	r.connect(connectResume)
+	if !strings.Contains(r.view(), banner) {
+		t.Fatalf("no banner:\n%s", r.view())
+	}
+	// A reload ends with the file matching the new manifest.
+	r.app.Update(eventMsg{gen: r.app.gen, frame: stoppingFrame(5, "run-1", "r1")})
+	r.eng.set(func(e *reloadEngine) {
+		e.fileChanged = false
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", State: "started", ReloadID: "r1"}
+	})
+	r.connect(connectResume)
+	if v := r.view(); strings.Contains(v, banner) || strings.Contains(v, "engine: reload") {
+		t.Fatalf("banner kept:\n%s", v)
+	}
+}
+
+func TestHelpListsReload(t *testing.T) {
+	found := false
+	for _, l := range commandHelp {
+		if strings.HasPrefix(l, "/reload") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("/help does not list /reload")
+	}
+}

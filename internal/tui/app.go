@@ -180,6 +180,9 @@ type App struct {
 	missedTerminalEvents   map[string]string // turn ids -> outcome, for display on reconnect; keyed by turn id
 	missedTerminalEventsTm map[string]string // turn ids -> timestamp for missed terminal events
 	isFirstConnect         bool              // true until first successful connection
+	engineNotices          []string          // lines the engine refused with, shown in the chat
+	reloadTimerFor         string            // the reload whose observation deadline is armed
+	reloadAnswered         bool              // an engine answered since that reload began
 	autoFlag               bool              // --auto was given and the roster has not yet been asked
 	emitBell               func()            // injectable bell emitter; if nil, bells are not emitted
 	reporter               *terminalReporter // the terminal's title; nil when none is written
@@ -351,6 +354,8 @@ func (a *App) chatIn() chatInput {
 		holding:              a.firstLoadInProgress(),
 		openedSettled:        a.firstLoad != nil && a.firstLoad.state == firstLoadEnded,
 		fork:                 a.forkRowIn(),
+		engineNotices:        a.engineNotices,
+		plainNotices:         a.plainMode(),
 	}
 	if a.reviewsDrawer.IsOpen() {
 		ci.selectedDrawerTurnID = a.reviewsDrawer.selectedTurnID()
@@ -808,6 +813,10 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.updateKey(msg)
 	case tea.MouseMsg:
 		return a.updateMouse(msg)
+	case reloadReplyMsg:
+		return a.onReloadReply(msg)
+	case reloadDeadlineMsg:
+		return a.onReloadDeadline(msg)
 	case connectedMsg:
 		return a.onConnected(msg)
 	case eventMsg:
@@ -1550,6 +1559,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	a.state.ConnState = ConnStateConnected
+	a.observeReloadHello(a.state.Hello)
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.liveFromSeq = msg.liveFromSeq
 	// The first connection's replay is history this process never saw live:
@@ -1744,7 +1754,7 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		a.onEvent(msg.frame)
 	}
 	if msg.frame.Kind == wire.EventKindEngineStopping {
-		return a, a.reconnect()
+		return a, tea.Batch(a.armReloadDeadline(), a.reconnect())
 	}
 
 	// The next read is always armed here, and only here, so there is exactly

@@ -25,6 +25,8 @@ type chatInput struct {
 	holding              bool                            // a first load is in progress: the opened turns are not drawn
 	openedSettled        bool                            // the first load ended: an opened turn with no record is drawn as one row
 	fork                 *forkRow                        // the row above a child's first own row, or nil for a root
+	engineNotices        []string                        // engine notices, drawn after the last turn
+	plainNotices         bool                            // the notices are drawn without the dim role
 }
 
 // userMark begins a user input in column 0.

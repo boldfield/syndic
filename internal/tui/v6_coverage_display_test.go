@@ -577,7 +577,7 @@ func TestV6ParticipantsTabListsEveryFoldedBanner(t *testing.T) {
 	for _, want := range []string{
 		"identity: unknown(name-matched): alpha",
 		"deadlines: provisional",
-		"roster file changed since start; restart the engine to apply",
+		"roster file changed since start; /reload to apply",
 		"engine: reconnecting",
 		"quick: unapproved fast",
 	} {
