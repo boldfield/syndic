@@ -52,6 +52,7 @@ func (a *App) readSandboxNow() tea.Cmd {
 // read goes whatever other request is unanswered.
 func (a *App) dropSandboxAndRead() tea.Cmd {
 	a.sandbox = nil
+	a.clearWithdrewNotice()
 	return a.readSandboxNow()
 }
 
@@ -93,6 +94,9 @@ func (a *App) takeSandboxReply(cl *client.Client, reply wire.ConversationSandbox
 		return false
 	}
 	a.sandbox = &sandboxSnapshot{OptOut: reply.OptOut, Seq: reply.Seq, Permitted: reply.Permitted, RosterSandbox: reply.RosterSandbox, NextTurn: reply.NextTurn}
+	if !reply.OptOut || reply.NextTurn != "required" {
+		a.clearWithdrewNotice()
+	}
 	a.noteSandboxSnapshot()
 	return true
 }
@@ -175,6 +179,26 @@ func sandboxPhrase(s State, open *TurnInfo) string {
 	return ""
 }
 
+// openTurnInScope is the turn open in the conversation shown, whichever turn
+// the status line's own selection follows: the current turn when it is open
+// and in scope, otherwise an open turn of the scope, the latest submitted.
+func openTurnInScope(s State) *TurnInfo {
+	if ti, ok := s.Turns[s.CurrentTurn]; ok && !isTerminalState(ti.State) && s.inScope(s.CurrentTurn) {
+		return &ti
+	}
+	var found *TurnInfo
+	for id, ti := range s.Turns {
+		if isTerminalState(ti.State) || !s.inScope(id) {
+			continue
+		}
+		if found == nil || ti.SubmittedAt.After(found.SubmittedAt) {
+			t := ti
+			found = &t
+		}
+	}
+	return found
+}
+
 // sandboxWarning and sandboxNotice style the phrases on the status line, from
 // styles the TUI has: the red of a blocking mark and the accent.
 var (
@@ -218,6 +242,20 @@ func (a *App) noteSandboxSnapshot() {
 	}
 	a.sandboxNoticed = true
 	a.say(noticeRosterWithdrew)
+}
+
+// clearWithdrewNotice takes the notice of the present state off the screen
+// when it is still the line shown: the state it described is no longer held.
+// Any other line, the admitted turn's notice included, stays.
+func (a *App) clearWithdrewNotice() {
+	if len(a.panel) == 1 && a.panel[0] == noticeRosterWithdrew {
+		a.panel = nil
+		a.refusal = ""
+		return
+	}
+	if a.refusal == noticeRosterWithdrew {
+		a.refusal = ""
+	}
 }
 
 // noteOptOutNotApplied shows the notice of an admitted turn when the reply

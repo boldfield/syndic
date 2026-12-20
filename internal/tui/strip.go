@@ -49,7 +49,7 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		it.preset = "engine: connecting"
 		return it
 	}
-	var open *TurnInfo
+	it.sandbox = sandboxPhrase(s, openTurnInScope(s))
 	next := func() {
 		if s.NextPreset != "" {
 			it.next = "next: " + presetWithReviewer(s, s.NextPreset)
@@ -68,7 +68,6 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		}
 	}
 	if current == "" {
-		it.sandbox = sandboxPhrase(s, nil)
 		if s.Status != nil {
 			it.preset = presetWithReviewer(s, s.Status.DefaultPreset)
 			it.auto = autoItem(s)
@@ -87,10 +86,6 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		return it
 	}
 
-	if !isTerminalState(ti.State) && s.inScope(current) {
-		open = &ti
-	}
-	it.sandbox = sandboxPhrase(s, open)
 	it.preset = presetWithReviewer(s, ti.Preset)
 	it.auto = autoItem(s)
 	if ti.State == wire.StateSelecting && it.auto == "" {
