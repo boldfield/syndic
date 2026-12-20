@@ -623,7 +623,7 @@ func startHeldStop(t *testing.T) (*procEnv, *procDaemon, wire.ReloadAcceptedRepl
 	c := p.dial()
 	defer func() { _ = c.Close() }()
 	turn := submitSolo(t, c)
-	waitTurnState(t, c, turn, "author_dispatched")
+	waitProcTurnState(t, c, turn, "author_dispatched")
 	reply := p.mustReload(true)
 	p.waitRole("cancel-held", 1)
 	return e, p, reply

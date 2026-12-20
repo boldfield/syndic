@@ -1256,10 +1256,46 @@ func (p *procDaemon) reload(force bool) (wire.ReloadAcceptedReply, error) {
 	return c.Reload(ctx, force)
 }
 
-// mustReload sends a reload request that must be accepted.
+// reloadBefore is reload with dial and request both ended by deadline.
+func (p *procDaemon) reloadBefore(deadline time.Time, force bool) (wire.ReloadAcceptedReply, error) {
+	p.t.Helper()
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	c, err := client.Dial(ctx, p.e.paths().Socket, "test", "1.0")
+	if err != nil {
+		return wire.ReloadAcceptedReply{}, err
+	}
+	defer func() { _ = c.Close() }()
+	return c.Reload(ctx, force)
+}
+
+// waitProcTurnState waits for a turn of a process test to reach one of the
+// states, within procBudget.
+func waitProcTurnState(t *testing.T, c *client.Client, turnID string, states ...string) wire.TurnReply {
+	t.Helper()
+	return waitTurnStateWithin(t, procBudget, c, turnID, states...)
+}
+
+// mustReload sends a reload request that must be accepted. A refusal of
+// busy with detail delivery means the terminal delivery of an earlier turn is
+// still in flight; the request is then sent again, as the client's line for it
+// says, until it is accepted or procBudget ends. Any other refusal fails the
+// test at once.
 func (p *procDaemon) mustReload(force bool) wire.ReloadAcceptedReply {
 	p.t.Helper()
-	reply, err := p.reload(force)
+	deadline := time.Now().Add(procBudget)
+	reply, err := p.reloadBefore(deadline, force)
+	for err != nil && isDeliveryBusy(err) {
+		pause := min(100*time.Millisecond, time.Until(deadline))
+		if pause <= 0 {
+			break
+		}
+		time.Sleep(pause)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		reply, err = p.reloadBefore(deadline, force)
+	}
 	if err != nil {
 		var werr *wire.Error
 		if errors.As(err, &werr) && werr.Detail != nil {
@@ -1288,4 +1324,11 @@ func reloadIDOf(t *testing.T, ev json.RawMessage) string {
 // procRoster is the roster of the process tests.
 func procRoster() string {
 	return daemonRoster(unreachableURL, "", false)
+}
+
+// isDeliveryBusy reports whether err is the refusal busy with detail delivery.
+func isDeliveryBusy(err error) bool {
+	var werr *wire.Error
+	return errors.As(err, &werr) && werr.Code == wire.ErrorCodeBusy &&
+		werr.Detail != nil && *werr.Detail == wire.BusyDetailDelivery
 }
