@@ -1,7 +1,10 @@
 package engine_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/boldfield/syndic/internal/config"
@@ -15,6 +18,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -747,5 +751,156 @@ func TestApplyKeysTheApplyInstanceByTheStagingAuthorAcrossARosterChange(t *testi
 	seam2.mu.Unlock()
 	if got.Participant != "apply" || got.Author != "author" {
 		t.Fatalf("apply call participant %q author %q, want apply and the staging author", got.Participant, got.Author)
+	}
+}
+
+// v27 deliverable 4 and section 8: a later turn seeded from an earlier
+// answer's row stores, with its effect set, a canary set that holds the found
+// bytes of that row and no window of the sentence the row stands in for; the
+// set is read back from the journal, and the apply that follows is the check
+// against that stored set.
+func TestApplyStoredCanarySetOfALaterTurnHoldsTheFoundBytesOfAnEarlierAnswer(t *testing.T) {
+	const (
+		sentence = "my own sentence about nothing in any file"
+		quote    = "quoted-line-from-the-file-0123456789-abcdef"
+	)
+	roster := strings.Replace(mcpEffectRoster, `tools = ["mcp:docs"]`, `tools = ["mcp:docs", "read"]`, 1)
+	roster = strings.Replace(roster, "max_calls = 4", "max_calls = 20\nmax_effects = 8", 1)
+	args, _ := json.Marshal(map[string]string{"q": "a"})
+	c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
+		"author": {
+			toolStepWith(readCall("r1")), enginetest.Reply(sentence + " " + quote + " end"),
+			toolStepWith(call("e1", "mcp_0_alpha", string(args))), enginetest.Reply(authorText),
+		},
+		"reviewer": {approveStep(), approveStep()},
+	}}
+	h, seam := c.start(t)
+	dir := workspaceWith(t, map[string]string{"a.txt": quote + "\n"})
+	first, err := h.Engine.Submit(toolReq("s1", "mcpreview", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, first.TurnID, engine.StateApproved, "all_approved")
+	row, err := h.Store.AnswerCanary(first.TurnID)
+	if err != nil || len(row.Found) == 0 {
+		t.Fatalf("row of the first turn = %+v, %v", row, err)
+	}
+	second, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "again", Preset: sp("mcpreview"), Workspace: dir, ConversationID: &first.ConversationID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, second.TurnID, engine.StateApproved, "all_approved")
+
+	var stored []string
+	if err := json.Unmarshal(effectSet(t, h, second.TurnID).Canary, &stored); err != nil {
+		t.Fatal(err)
+	}
+	has := func(window string) bool {
+		want := hex.EncodeToString([]byte(window[:16]))
+		for _, w := range stored {
+			if w == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(string(row.Found[0])) {
+		t.Errorf("the stored canary set lacks the found bytes of the earlier answer")
+	}
+	if has(sentence) {
+		t.Errorf("the stored canary set holds a window of the sentence")
+	}
+	if _, err := h.Engine.Apply(second.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	wantStates(t, effectSet(t, h, second.TurnID), journal.EffectSetApplied, journal.EffectDone)
+	if seam.sent() != 1 {
+		t.Fatalf("sent %d", seam.sent())
+	}
+}
+
+// v27 deliverable 4 and section 8, at apply: the found bytes of an earlier
+// answer, which no kept run of it holds, are in the canary set stored with a
+// later turn's effect set, and the apply's own check refuses an effect whose
+// arguments carry them. The effects are staged while the server is
+// file_egress = true, which skips the check in the turn; the engine restarted
+// with file_egress = false checks them only against the stored set, which
+// refuses the found bytes and allows the answer's own sentence.
+func TestApplyRefusesTheFoundBytesOfAnEarlierAnswerByTheStoredCanarySet(t *testing.T) {
+	const (
+		sentence = "my own sentence about nothing in any file"
+		line     = "line-of-the-file-0123456789-abcdef"
+	)
+	encoded := base64.StdEncoding.EncodeToString([]byte(line))
+	// Punctuation ends the sentence, so the encoded run is the base64 alone.
+	answer := sentence + ". (" + encoded + ")."
+	if strings.Contains(encoded, line[:16]) || strings.Contains(sentence, line[:16]) {
+		t.Fatal("fixture: the found window is in a kept run or the sentence")
+	}
+	roster := strings.Replace(mcpEffectRoster, `tools = ["mcp:docs"]`, `tools = ["mcp:docs", "read"]`, 1)
+	roster = strings.Replace(roster, "max_calls = 4", "max_calls = 20\nmax_effects = 8", 1)
+	egress := strings.Replace(roster, "timeout_s = 1\n", "timeout_s = 1\nfile_egress = true\n", 1)
+	if egress == roster {
+		t.Fatal("fixture: file_egress not set")
+	}
+	own, _ := json.Marshal(map[string]string{"q": sentence[:30]})
+	leak, _ := json.Marshal(map[string]string{"q": "x " + line[2:30]})
+	c := mcpCallHarness{roster: egress, scripts: map[string][]fake.Step{
+		"author": {
+			toolStepWith(readCall("r1")), enginetest.Reply(answer),
+			toolStepWith(call("e1", "mcp_0_alpha", string(own)), call("e2", "mcp_0_alpha", string(leak))), enginetest.Reply(authorText),
+		},
+		"reviewer": {approveStep(), approveStep()},
+	}}
+	h, _ := c.start(t)
+	dir := workspaceWith(t, map[string]string{"a.txt": line + "\n"})
+	first, err := h.Engine.Submit(toolReq("s1", "mcpreview", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, first.TurnID, engine.StateApproved, "all_approved")
+	row, err := h.Store.AnswerCanary(first.TurnID)
+	if err != nil || len(row.Runs) == 0 || !bytes.Contains(bytes.Join(row.Found, nil), []byte(line[:16])) {
+		t.Fatalf("row of the first turn = %+v, %v; want the encoded line kept and the line found", row, err)
+	}
+	for _, r := range row.Runs {
+		if strings.Contains(answer[r.Offset:r.Offset+r.Length], line[:16]) {
+			t.Fatal("fixture: a kept run holds the found window")
+		}
+	}
+	second, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "again", Preset: sp("mcpreview"), Workspace: dir, ConversationID: &first.ConversationID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, second.TurnID, engine.StateApproved, "all_approved")
+
+	var stored []string
+	if err := json.Unmarshal(effectSet(t, h, second.TurnID).Canary, &stored); err != nil {
+		t.Fatal(err)
+	}
+	has := func(window string) bool {
+		want := hex.EncodeToString([]byte(window[:16]))
+		for _, w := range stored {
+			if w == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(line) || has(sentence) {
+		t.Fatalf("stored canary set: found window %v (want true), sentence window %v (want false)", has(line), has(sentence))
+	}
+
+	h2, seam2 := (mcpCallHarness{roster: roster, prev: h}).start(t)
+	if _, err := h2.Engine.Apply(second.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	set := effectSet(t, h2, second.TurnID)
+	wantStates(t, set, journal.EffectSetStopped, journal.EffectDone, journal.EffectSkipped)
+	if r := set.Effects[1].SkippedRule; r != tools.RuleMCPCanary {
+		t.Fatalf("rule %q, want %q", r, tools.RuleMCPCanary)
+	}
+	if seam2.sent() != 1 {
+		t.Fatalf("sent %d, want only the sentence", seam2.sent())
 	}
 }
