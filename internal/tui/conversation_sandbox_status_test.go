@@ -32,13 +32,14 @@ func (r *sandboxRig) wantPhrase(what, want string) {
 	}
 }
 
-// notice returns the notice shown since the last call, and clears it.
+// notice returns the last sandbox notice drawn since the last call, and
+// takes the notices off the screen.
 func (r *sandboxRig) notice() string {
-	n := r.app.refusal
-	if len(r.app.panel) > 0 {
-		n = r.app.panel[0]
+	n := ""
+	if lines := r.app.sandboxNoticeLines(1000); len(lines) > 0 {
+		n = lines[len(lines)-1]
 	}
-	r.app.refusal, r.app.panel = "", nil
+	r.app.dismissSandboxNotes()
 	return n
 }
 

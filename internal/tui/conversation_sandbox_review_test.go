@@ -254,7 +254,7 @@ func TestSandboxFreshStartIgnoresAnotherConversationsTurn(t *testing.T) {
 	}
 }
 
-// At 80 columns the present-state notice is in the panel. A conversation
+// At 80 columns the present-state notice is wrapped in its rows. A conversation
 // opened by /switch takes it off the screen, though the snapshot that showed
 // it arrived between the command and its reply, and the switch's own message
 // stays while the new conversation's read is outstanding and after it.
@@ -265,9 +265,6 @@ func TestSandboxSwitchTakesOffPresentStateNotice(t *testing.T) {
 	r.update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	// /switch conv-2 is typed; its reply has not come.
 	r.handle(opening)
-	if len(r.app.panel) != 1 || r.app.panel[0] != noticeRosterWithdrew {
-		t.Fatalf("the notice is not in the panel: %q", r.app.panel)
-	}
 	if !strings.Contains(r.screen(), noticeRosterWithdrew) {
 		t.Fatalf("the notice is not on the screen:\n%s", r.screen())
 	}
@@ -288,8 +285,8 @@ func TestSandboxSwitchTakesOffPresentStateNotice(t *testing.T) {
 }
 
 // A command's outcome shown after the present-state notice is kept when the
-// notice is taken off, at 80 columns where the notice is in the panel and at
-// 100 where it is the line under the body.
+// notice is taken off, at 80 columns where the notice wraps and at 100 where
+// it is one line.
 func TestSandboxNoticeTakenOffKeepsLaterOutcome(t *testing.T) {
 	for _, width := range []int{80, 100} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {

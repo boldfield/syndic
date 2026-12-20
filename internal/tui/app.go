@@ -70,6 +70,7 @@ type App struct {
 	hideHolds      map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
 	sandbox        *sandboxSnapshot              // the snapshot of the open conversation's sandbox state, if one is held
 	sandboxNoticed bool                          // the notice of the present state was shown for the conversation now open
+	sandboxNotes   []string                      // the sandbox notices on screen, in the order shown
 	sandboxFloor   map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
 	hiddenSeqs     map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
 	hidesPending   map[string]int                // /hide requests of a conversation not yet decided
@@ -1071,6 +1072,7 @@ func (a *App) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "esc":
 		a.panel, a.refusal, a.panelRow = nil, "", 0
+		a.dismissSandboxNotes()
 		return a, a.closeDrawer()
 	case "ctrl+o":
 		if a.tab == tabChat {
@@ -1371,6 +1373,7 @@ func (a *App) enter() tea.Cmd {
 	a.history.add(line)
 	a.discardUndo()
 	a.refusal, a.panel, a.panelRow = "", nil, 0
+	a.dismissSandboxNotes()
 	if isCommand(line) {
 		a.clearInput()
 		return dispatch(a, line)
@@ -1988,8 +1991,9 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 // hello shows a new run; status is fetched on every connect.
 func (a *App) reconnect() tea.Cmd {
 	a.gen++
-	a.hiddenSeqs = nil   // the numbers of another connection's journal say nothing of these
-	a.sandboxFloor = nil // likewise
+	a.hiddenSeqs = nil      // the numbers of another connection's journal say nothing of these
+	a.sandboxFloor = nil    // likewise
+	a.clearWithdrewNotice() // the connection that held its snapshot is gone
 	if a.cl != nil {
 		_ = a.cl.Close()
 		a.cl = nil
@@ -2030,6 +2034,7 @@ func (a *App) layout() heights {
 		Height:     a.height,
 		Width:      a.width,
 		Banners:    len(renderBanners(a.state)),
+		Notices:    len(a.sandboxNoticeLines(a.width)),
 		InputLines: rows,
 		Want:       a.regionWant(),
 		BandOn:     a.bandOn(),
@@ -2564,6 +2569,10 @@ func (a *App) View() string {
 	}
 	for range hs.Help {
 		output = append(output, paint(ansi.Truncate(a.shortHelpLine(), w, "")))
+	}
+	noticeLines := a.sandboxNoticeLines(w)
+	for i := range hs.Notices {
+		output = append(output, paint(padLine(noticeLines, i, w)))
 	}
 
 	if band {

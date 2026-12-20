@@ -255,33 +255,56 @@ func (a *App) noteSandboxSnapshot() {
 		return
 	}
 	a.sandboxNoticed = true
-	a.say(noticeRosterWithdrew)
+	a.sandboxNotes = append(a.sandboxNotes, noticeRosterWithdrew)
 }
 
 // clearWithdrewNotice takes the notice of the present state off the screen
-// when it is still shown: the state it described is no longer held. Any other
-// line, the admitted turn's notice and a later command's outcome included,
-// stays.
+// when it is still shown: the state it described is no longer held. The
+// admitted turn's notice stays.
 func (a *App) clearWithdrewNotice() {
-	// say puts a notice too wide for the line in the panel and leaves its
-	// first word under the body; that word goes with it unless replaced since.
-	if len(a.panel) == 1 && a.panel[0] == noticeRosterWithdrew {
-		a.panel = nil
-		if a.refusal == strings.TrimSuffix(strings.Fields(noticeRosterWithdrew)[0], ":") {
-			a.refusal = ""
+	kept := a.sandboxNotes[:0:0]
+	for _, n := range a.sandboxNotes {
+		if n != noticeRosterWithdrew {
+			kept = append(kept, n)
 		}
 	}
-	if a.refusal == noticeRosterWithdrew {
-		a.refusal = ""
-	}
+	a.sandboxNotes = kept
 }
 
 // noteOptOutNotApplied shows the notice of an admitted turn when the reply
 // that admitted it says the roster did not permit the opt-out.
 func (a *App) noteOptOutNotApplied(msg submitMsg) {
 	if msg.optOutNotApplied {
-		a.say(noticeNotApplied)
+		a.sandboxNotes = append(a.sandboxNotes, noticeNotApplied)
 	}
+}
+
+// dismissSandboxNotes takes both notices off the screen: the operator
+// dismissed them, or an opening left the conversation they were of.
+func (a *App) dismissSandboxNotes() { a.sandboxNotes = nil }
+
+// sandboxNoticeLines is the notices as drawn, wrapped to the width, in the
+// order they were shown. They have their own rows above the input, so no
+// panel, form, question or line under the body replaces or clips them. The
+// notice of the present state is drawn only while the snapshot held still
+// says it: never with no snapshot held, a dropped connection included.
+func (a *App) sandboxNoticeLines(width int) []string {
+	if len(a.sandboxNotes) == 0 {
+		return nil
+	}
+	snap := a.sandboxHeld()
+	withdrew := snap != nil && snap.OptOut && snap.NextTurn == "required"
+	var shown []string
+	for _, n := range a.sandboxNotes {
+		if n == noticeRosterWithdrew && !withdrew {
+			continue
+		}
+		shown = append(shown, n)
+	}
+	if len(shown) == 0 {
+		return nil
+	}
+	return strings.Split(renderPanel(shown, nil, width), "\n")
 }
 
 // noteSubmitSandbox keeps the sandbox members of an admitting reply on the
