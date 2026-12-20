@@ -71,12 +71,14 @@ type tickMsg struct{}
 
 // connectCmd dials until it succeeds, then fetches status and subscribes after
 // the seq the kind of connection calls for: for connectResume, lastSeq. It
-// touches no shared state; everything it learns travels in the returned message.
-func connectCmd(ctx context.Context, gen int, socket string, kind connectKind, lastSeq int64) tea.Cmd {
+// touches no shared state but seen, where each hello it receives is recorded
+// as it arrives (nil records nothing); everything else it learns travels in
+// the returned message.
+func connectCmd(ctx context.Context, gen int, socket string, kind connectKind, lastSeq int64, seen *helloLog) tea.Cmd {
 	return func() tea.Msg {
 		backoff := minBackoff
 		for {
-			if cl, status, liveFromSeq, sinceSeq, err := connectOnce(ctx, socket, kind, lastSeq); err == nil {
+			if cl, status, liveFromSeq, sinceSeq, err := connectOnce(ctx, socket, kind, lastSeq, seen); err == nil {
 				return connectedMsg{gen: gen, cl: cl, status: status, liveFromSeq: liveFromSeq, sinceSeq: sinceSeq}
 			}
 			select {
@@ -89,11 +91,12 @@ func connectCmd(ctx context.Context, gen int, socket string, kind connectKind, l
 	}
 }
 
-func connectOnce(ctx context.Context, socket string, kind connectKind, lastSeq int64) (*client.Client, wire.StatusReply, int64, int64, error) {
+func connectOnce(ctx context.Context, socket string, kind connectKind, lastSeq int64, seen *helloLog) (*client.Client, wire.StatusReply, int64, int64, error) {
 	cl, err := client.Dial(ctx, socket, "syndic-tui", "0")
 	if err != nil {
 		return nil, wire.StatusReply{}, 0, 0, err
 	}
+	seen.record(cl.Hello())
 	sinceSeq := lastSeq
 	if kind == connectFirst && firstSubscriptionAtCurrentRun {
 		sinceSeq = max(0, cl.Hello().RunFirstSeq-1)

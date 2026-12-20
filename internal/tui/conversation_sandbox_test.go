@@ -232,7 +232,7 @@ func (r *sandboxRig) update(msg tea.Msg) {
 // the App.
 func (r *sandboxRig) connect(kind connectKind) {
 	r.t.Helper()
-	msg := connectCmd(r.app.ctx, r.app.gen, r.eng.socket, kind, 0)()
+	msg := connectCmd(r.app.ctx, r.app.gen, r.eng.socket, kind, 0, nil)()
 	cm, ok := msg.(connectedMsg)
 	if !ok {
 		r.t.Fatalf("connect returned %T", msg)

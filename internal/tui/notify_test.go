@@ -106,7 +106,7 @@ func newNotifyHarness(t *testing.T, notify bool) *notifyHarness {
 func (h *notifyHarness) connect(liveFrom int64) {
 	h.t.Helper()
 	h.eng.liveFrom.Store(liveFrom)
-	msg := connectCmd(h.app.ctx, h.app.gen, h.eng.socket, connectFirst, 0)()
+	msg := connectCmd(h.app.ctx, h.app.gen, h.eng.socket, connectFirst, 0, nil)()
 	cm, ok := msg.(connectedMsg)
 	if !ok {
 		h.t.Fatalf("connect returned %T", msg)

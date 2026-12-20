@@ -27,7 +27,10 @@ type reloadEngine struct {
 	reloadErr   *wire.Error // when set, a reload is refused with it
 	reloadReply wire.ReloadAcceptedReply
 	reloadSeen  []wire.ReloadRequest
-	badRequest  bool // an engine that predates the request
+	badRequest  bool          // an engine that predates the request
+	statusErr   *wire.Error   // when set, a status is refused with it
+	statusSeen  chan struct{} // when set, told of each status request
+	statusHold  chan struct{} // when set, a status is answered only once it is closed
 }
 
 func newReloadEngine(t *testing.T) *reloadEngine {
@@ -66,6 +69,18 @@ func (e *reloadEngine) serve(c net.Conn) {
 			body = e.hello
 		case wire.RequestStatus:
 			body = wire.StatusReply{RosterFileChanged: e.fileChanged}
+			refusal = e.statusErr
+			if e.statusSeen != nil {
+				select {
+				case e.statusSeen <- struct{}{}:
+				default:
+				}
+			}
+			if hold := e.statusHold; hold != nil {
+				e.mu.Unlock()
+				<-hold
+				e.mu.Lock()
+			}
 		case wire.RequestSubscribe:
 			body = wire.SubscribeReply{OK: true}
 		case wire.RequestReload:
@@ -121,7 +136,7 @@ func newReloadRig(t *testing.T) *reloadRig {
 // connect runs the App's own connect command for its current generation.
 func (r *reloadRig) connect(kind connectKind) {
 	r.t.Helper()
-	cm, ok := connectCmd(r.app.ctx, r.app.gen, r.eng.socket, kind, r.app.state.LastSeq)().(connectedMsg)
+	cm, ok := connectCmd(r.app.ctx, r.app.gen, r.eng.socket, kind, r.app.state.LastSeq, r.app.hellos)().(connectedMsg)
 	if !ok {
 		r.t.Fatal("connect did not connect")
 	}
@@ -516,6 +531,94 @@ func TestReloadEngineLostWhileProbingIsNotConfirmedAtTheDeadline(t *testing.T) {
 	r.deadline()
 	if v := r.view(); !strings.Contains(v, "engine: restart not confirmed") {
 		t.Fatalf("after the second loss:\n%s", v)
+	}
+}
+
+// A hello answers whether or not the status and subscription that follow it
+// succeed: v12 section 6 confirms a reload by the hello alone.
+func TestReloadHelloAnswersWhenTheStatusFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hello wire.HelloReply
+		want  string // the reload line of the strip, or "" when it is cleared
+	}{
+		"probing": {probingHello("r1"), "engine: reloading (probing)"},
+		"started": {startedHello("r1"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReloadRig(t)
+			r.frame(stoppingFrame(5, "run-1", "r1"))
+			r.eng.set(func(e *reloadEngine) {
+				e.hello = tc.hello
+				e.statusErr = &wire.Error{Code: wire.ErrorCodeInternal}
+			})
+			if _, _, _, _, err := connectOnce(r.app.ctx, r.eng.socket, connectResume, r.app.state.LastSeq, r.app.hellos); err == nil {
+				t.Fatal("the status did not fail")
+			}
+			r.deadline()
+			v := r.view()
+			if strings.Contains(v, "restart not confirmed") {
+				t.Fatalf("an engine that answered hello reported as unconfirmed:\n%s", v)
+			}
+			if tc.want == "" {
+				if strings.Contains(v, "engine: reload") || r.app.state.Reload.ID != "" {
+					t.Fatalf("a started hello did not confirm the reload:\n%s", v)
+				}
+				return
+			}
+			if !strings.Contains(v, tc.want) {
+				t.Fatalf("want %q:\n%s", tc.want, v)
+			}
+			// The answer counts the time anew; with no answer after it, the
+			// restart is not confirmed.
+			r.deadline()
+			if v := r.view(); !strings.Contains(v, "engine: restart not confirmed") || strings.Contains(v, "(probing)") {
+				t.Fatalf("no answer after the probing hello:\n%s", v)
+			}
+		})
+	}
+}
+
+// A hello received while the status that follows it is still awaited counts
+// at the deadline, and is shown at once by the wait on hellos.
+func TestReloadHelloAnswersWhileTheStatusIsAwaited(t *testing.T) {
+	r := newReloadRig(t)
+	r.frame(stoppingFrame(5, "run-1", "r1"))
+	seen, hold := make(chan struct{}, 1), make(chan struct{})
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = probingHello("r1")
+		e.statusSeen, e.statusHold = seen, hold
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if cl, _, _, _, err := connectOnce(r.app.ctx, r.eng.socket, connectResume, r.app.state.LastSeq, r.app.hellos); err == nil {
+			_ = cl.Close()
+		}
+	}()
+	t.Cleanup(func() { <-done })
+	t.Cleanup(func() { close(hold) })
+	<-seen
+	r.app.Update(helloSeenMsg{})
+	if v := r.view(); !strings.Contains(v, "engine: reloading (probing)") {
+		t.Fatalf("the hello was not shown at once:\n%s", v)
+	}
+	r.deadline()
+	if v := r.view(); !strings.Contains(v, "engine: restart not confirmed") {
+		t.Fatalf("no answer since the hello:\n%s", v)
+	}
+}
+
+// /resume while no connection is up is another attempt, not a loss: the time
+// without an answer goes on counting from the loss.
+func TestReloadResumeWhileDisconnectedKeepsTheDeadline(t *testing.T) {
+	r := newReloadRig(t)
+	r.frame(stoppingFrame(5, "run-1", "r1"))
+	first := reloadDeadlineMsg{id: "r1", seq: r.app.reloadDeadlineSeq}
+	dispatch(r.app, "/resume")
+	dispatch(r.app, "/resume")
+	r.app.Update(first)
+	if v := r.view(); !strings.Contains(v, "engine: restart not confirmed") {
+		t.Fatalf("/resume restarted the deadline:\n%s", v)
 	}
 }
 

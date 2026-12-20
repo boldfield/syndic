@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/boldfield/syndic/internal/client"
@@ -82,6 +83,52 @@ type reloadHelloMsg struct {
 	seq   int
 	hello wire.HelloReply
 	err   error
+}
+
+// helloSeenMsg says a connection attempt received a hello.
+type helloSeenMsg struct{}
+
+// helloLog records each hello the App's connection attempts receive, as it
+// arrives: an engine that answered the hello has answered, even when the
+// status or the subscription that follows it fails or has not finished, and
+// so the connection is not up.
+type helloLog struct {
+	mu     sync.Mutex
+	n      int
+	last   wire.HelloReply
+	notify chan struct{}
+}
+
+func newHelloLog() *helloLog { return &helloLog{notify: make(chan struct{}, 1)} }
+
+// record keeps h as the newest hello and wakes a wait.
+func (l *helloLog) record(h wire.HelloReply) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.n++
+	l.last = h
+	l.mu.Unlock()
+	select {
+	case l.notify <- struct{}{}:
+	default:
+	}
+}
+
+// read returns how many hellos were recorded, and the newest.
+func (l *helloLog) read() (int, wire.HelloReply) {
+	if l == nil {
+		return 0, wire.HelloReply{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.n, l.last
+}
+
+func (l *helloLog) count() int {
+	n, _ := l.read()
+	return n
 }
 
 // engineNotice is one line the engine refused with, as the chat shows it: it
@@ -164,12 +211,69 @@ func (a *App) onReloadAccepted(reply wire.ReloadAcceptedReply) tea.Cmd {
 	return a.observeReloadHello(a.state.Hello)
 }
 
-// startReloadDeadline starts a new deadline, which makes any earlier one stale.
+// startReloadDeadline starts a new deadline, which makes any earlier one
+// stale. Only a hello received from now on is an answer within it; while no
+// connection is up, one is waited for.
 func (a *App) startReloadDeadline() tea.Cmd {
 	id := a.state.Reload.ID
 	a.reloadDeadlineSeq++
 	seq := a.reloadDeadlineSeq
-	return tea.Tick(reloadObservationDeadline, func(time.Time) tea.Msg { return reloadDeadlineMsg{id: id, seq: seq} })
+	a.hellosFolded = a.hellos.count()
+	tick := tea.Tick(reloadObservationDeadline, func(time.Time) tea.Msg { return reloadDeadlineMsg{id: id, seq: seq} })
+	if a.cl != nil {
+		return tick
+	}
+	return tea.Batch(tick, a.waitHello())
+}
+
+// waitHello waits for the next hello a connection attempt receives, unless a
+// wait is already outstanding.
+func (a *App) waitHello() tea.Cmd {
+	if a.helloWaiting || a.hellos == nil {
+		return nil
+	}
+	a.helloWaiting = true
+	ctx, l := a.ctx, a.hellos
+	return func() tea.Msg {
+		select {
+		case <-l.notify:
+			return helloSeenMsg{}
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// onHelloSeen takes in a hello a connection attempt received, and waits for
+// the next while a reload is observed with no connection up.
+func (a *App) onHelloSeen() (tea.Model, tea.Cmd) {
+	a.helloWaiting = false
+	_, cmd := a.foldSeenHello()
+	if a.state.Reload.ID != "" && a.cl == nil {
+		cmd = tea.Batch(cmd, a.waitHello())
+	}
+	return a, cmd
+}
+
+// foldSeenHello takes into the reload the newest hello a connection attempt
+// received while no connection is up: an engine answered, and what it
+// answered stands until the connection is up or a newer deadline passes with
+// no answer. It reports whether there was such a hello.
+func (a *App) foldSeenHello() (bool, tea.Cmd) {
+	n, h := a.hellos.read()
+	if n == a.hellosFolded {
+		return false, nil
+	}
+	a.hellosFolded = n
+	if a.cl != nil || a.state.Reload.ID == "" {
+		return false, nil
+	}
+	a.observeReloadHello(h)
+	if a.state.Reload.ID == "" {
+		return true, nil
+	}
+	// The time without an answer is counted from this answer.
+	return true, a.startReloadDeadline()
 }
 
 // onReloadConnectionLost is called when the connection ends: nothing answers
@@ -187,19 +291,25 @@ func (a *App) onReloadConnectionLost() tea.Cmd {
 // onReloadDeadline says the restart is not confirmed when no engine has
 // answered since the deadline began. The connection is dropped only by a loss,
 // and each loss starts a newer deadline, so a connection that is up at the
-// newest deadline is an engine that is answering.
+// newest deadline is an engine that is answering; with none up, a hello a
+// connection attempt received since is an answer too.
 func (a *App) onReloadDeadline(msg reloadDeadlineMsg) (tea.Model, tea.Cmd) {
 	if a.state.Reload.ID != msg.id || msg.seq != a.reloadDeadlineSeq || a.cl != nil {
 		return a, nil
 	}
+	if answered, cmd := a.foldSeenHello(); answered {
+		return a, cmd
+	}
 	a.state.Reload.Unconfirmed = true
+	a.state.Reload.Probing = false
 	return a, nil
 }
 
 // observeReloadHello folds the hello of the engine the TUI is connected to
 // into the reload in progress: an engine answered, and what it answered says
 // whether the reload is confirmed, restarting, or some other start. While the
-// engine answers probing its hello is read again until it says otherwise.
+// engine of a connection that is up answers probing its hello is read again
+// until it says otherwise.
 func (a *App) observeReloadHello(h wire.HelloReply) tea.Cmd {
 	r := a.state.Reload
 	if r.ID == "" {
@@ -220,7 +330,7 @@ func (a *App) observeReloadHello(h wire.HelloReply) tea.Cmd {
 		r = ReloadState{}
 	}
 	a.state.Reload = r
-	if r.Probing && !wasProbing {
+	if r.Probing && !wasProbing && a.cl != nil {
 		a.reloadProbeSeq++
 		return a.nextReloadProbe()
 	}
