@@ -648,6 +648,60 @@ func TestReloadAcceptedReplyAfterTheConnectionWasLost(t *testing.T) {
 	}
 }
 
+// An accepted reply read late is reconciled with the hello a connection
+// attempt received since the connection was lost, even when the status after
+// it failed: a matching started hello confirms the reload (v12 sections 5 and
+// 6), and a reload already confirmed is not begun again by the reply.
+func TestReloadLateAcceptedReplyAfterAStartedHelloBeforeTheStatus(t *testing.T) {
+	for _, lossBy := range []string{"readEOF", "stoppingEvent"} {
+		t.Run(lossBy, func(t *testing.T) {
+			r := newReloadRig(t)
+			r.eng.set(func(e *reloadEngine) { e.reloadReply = wire.ReloadAcceptedReply{RunID: "run-1", ReloadID: "r1"} })
+			reply := dispatch(r.app, "/reload")()
+			if lossBy == "readEOF" {
+				r.lose()
+			} else {
+				r.frame(stoppingFrame(5, "run-1", "r1"))
+			}
+			r.eng.set(func(e *reloadEngine) {
+				e.hello = startedHello("r1")
+				e.statusErr = &wire.Error{Code: wire.ErrorCodeInternal}
+			})
+			if _, _, _, _, err := connectOnce(r.app.ctx, r.eng.socket, connectResume, r.app.state.LastSeq, r.app.hellos); err == nil {
+				t.Fatal("the status did not fail")
+			}
+			if lossBy == "stoppingEvent" {
+				r.app.Update(helloSeenMsg{})
+				if v := r.view(); strings.Contains(v, "engine: reload") || strings.Contains(v, "restart not confirmed") {
+					t.Fatalf("the started hello did not confirm the reload:\n%s", v)
+				}
+			}
+			r.app.Update(reply)
+			r.app.Update(helloSeenMsg{})
+			r.app.Update(reloadDeadlineMsg{id: "r1", seq: r.app.reloadDeadlineSeq})
+			if v := r.view(); strings.Contains(v, "engine: reload") || strings.Contains(v, "restart not confirmed") || r.app.state.Reload.ID != "" {
+				t.Fatalf("the late reply reopened a confirmed reload:\n%s", v)
+			}
+		})
+	}
+}
+
+// The stop of a reload already confirmed, read again on a later connection,
+// does not begin its observation anew.
+func TestReloadStopOfASettledReloadReadAgain(t *testing.T) {
+	r := newReloadRig(t)
+	r.frame(stoppingFrame(5, "run-1", "r1"))
+	r.eng.set(func(e *reloadEngine) { e.hello = startedHello("r1") })
+	r.connect(connectResume)
+	if r.app.state.Reload.ID != "" {
+		t.Fatal("the started hello did not confirm the reload")
+	}
+	r.frame(stoppingFrame(5, "run-1", "r1"))
+	if v := r.view(); strings.Contains(v, "engine: reload") || r.app.state.Reload.ID != "" {
+		t.Fatalf("a settled reload begun again:\n%s", v)
+	}
+}
+
 func TestRosterBannerTextAndClearsAfterReconnect(t *testing.T) {
 	const banner = "roster file changed since start; /reload to apply"
 	r := newReloadRig(t)

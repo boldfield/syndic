@@ -186,6 +186,8 @@ type App struct {
 	reloadProbeSeq         int               // the newest chain of hello probes; older ones are stale
 	hellos                 *helloLog         // each hello a connection attempt received
 	hellosFolded           int               // how many of hellos the reload observation has taken in
+	hellosAtLoss           int               // how many of hellos were received when the connection was last lost
+	settledReloads         map[string]bool   // reloads confirmed, or ended by another start; a late word of one does not begin it again
 	helloWaiting           bool              // a wait on hellos is outstanding
 	autoFlag               bool              // --auto was given and the roster has not yet been asked
 	emitBell               func()            // injectable bell emitter; if nil, bells are not emitted
@@ -1749,7 +1751,12 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		return a, a.reconnect()
 	}
+	prevReload := a.state.Reload
 	a.state = apply(a.state, msg.frame)
+	if id := a.state.Reload.ID; id != prevReload.ID && a.settledReloads[id] {
+		// The stop of a reload already settled, read again, does not begin it anew.
+		a.state.Reload = prevReload
+	}
 	if msg.frame.Kind == wire.EventKindTurnState {
 		// The override's reason travels on the turn_state event; the turn record
 		// that follows keeps only the literal "override".
@@ -2023,6 +2030,7 @@ func (a *App) reconnect() tea.Cmd {
 	if a.cl != nil {
 		_ = a.cl.Close()
 		a.cl = nil
+		a.hellosAtLoss = a.hellos.count()
 	}
 	a.state.ConnState = ConnStateReconnecting
 	a.statusRefreshPending, a.statusDirty = false, false

@@ -199,14 +199,20 @@ func (a *App) onReloadReply(msg reloadReplyMsg) (tea.Model, tea.Cmd) {
 // event already began it, and reconciles it with the hello of a connection
 // made since.
 func (a *App) onReloadAccepted(reply wire.ReloadAcceptedReply) tea.Cmd {
-	if reply.ReloadID == "" || a.state.Reload.ID == reply.ReloadID {
+	if reply.ReloadID == "" || a.state.Reload.ID == reply.ReloadID || a.settledReloads[reply.ReloadID] {
 		return nil
 	}
 	a.state.Reload = ReloadState{ID: reply.ReloadID, RunID: reply.RunID}
 	if a.cl == nil {
-		// The connection was lost before the reply was read: nothing answers
-		// now, and the time without an answer is counted from here.
-		return a.startReloadDeadline()
+		// The connection was lost before the reply was read: the time without
+		// an answer is counted from here, but a hello a connection attempt
+		// received since the loss is an answer already.
+		deadline := a.startReloadDeadline()
+		a.hellosFolded = a.hellosAtLoss
+		if answered, cmd := a.foldSeenHello(); answered {
+			return tea.Batch(deadline, cmd)
+		}
+		return deadline
 	}
 	return a.observeReloadHello(a.state.Hello)
 }
@@ -319,6 +325,7 @@ func (a *App) observeReloadHello(h wire.HelloReply) tea.Cmd {
 	r.Unconfirmed = false
 	switch {
 	case h.ReloadID == r.ID && h.State == "started":
+		a.settleReload(r.ID)
 		r = ReloadState{}
 	case h.ReloadID == r.ID:
 		r.Probing = true
@@ -327,6 +334,7 @@ func (a *App) observeReloadHello(h wire.HelloReply) tea.Cmd {
 		r.Probing = false
 	default:
 		// Another start, not this reload's: nothing more to wait for.
+		a.settleReload(r.ID)
 		r = ReloadState{}
 	}
 	a.state.Reload = r
@@ -335,6 +343,15 @@ func (a *App) observeReloadHello(h wire.HelloReply) tea.Cmd {
 		return a.nextReloadProbe()
 	}
 	return nil
+}
+
+// settleReload remembers that reload id is settled, so a reply or an event
+// about it read later does not begin its observation again.
+func (a *App) settleReload(id string) {
+	if a.settledReloads == nil {
+		a.settledReloads = map[string]bool{}
+	}
+	a.settledReloads[id] = true
 }
 
 // nextReloadProbe waits, then reads the hello again.
