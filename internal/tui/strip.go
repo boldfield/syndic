@@ -49,6 +49,7 @@ func statusItemsOf(s State, now time.Time, plainMode, chatTab bool) statusItems 
 		it.preset = "engine: connecting"
 		return it
 	}
+	it.sandbox = sandboxPhrase(s, openTurnInScope(s))
 	next := func() {
 		if s.NextPreset != "" {
 			it.next = "next: " + presetWithReviewer(s, s.NextPreset)
