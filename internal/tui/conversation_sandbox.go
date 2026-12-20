@@ -219,7 +219,12 @@ func (a *App) sandboxPhrase() string {
 // known conversation outside the scope is not the conversation's: with the
 // TUI started on no conversation, every turn would otherwise count, another
 // client's included. The status line's own choice of turn (CurrentTurn, or
-// an open turn of another conversation) is not followed here.
+// an open turn of another conversation) is not followed here. The turn's
+// Sandbox is what the submit's reply or the turn reply gave; an open turn
+// the TUI has seen neither reply for, another client's before its turn
+// record is read, has an empty Sandbox and is drawn as a turn recorded
+// required, which is what the status line follows (section 7: "from the
+// submit's reply and the turn reply").
 func (a *App) openTurnOfConversation() (TurnInfo, bool) {
 	conv := a.conversationID
 	if conv == "" {
@@ -359,47 +364,53 @@ func (a *App) settleTurnSandbox() {
 	}
 }
 
-// showSandboxNotice shows a notice of this delta as App.say shows one, whole:
-// on the message line when it fits, else as the panel. While the /apply form
-// owns the panel the notice is drawn above the form, wrapped, and while a
-// question owns it the notice is drawn under the question's lines, wrapped,
-// so neither replaces nor clips it. Esc and Enter dismiss it as they do any
-// notice.
+// showSandboxNotice shows a notice of this delta whole, as a line of the
+// panel. View wraps the panel to the width the terminal has at each frame, so
+// a resize never clips the notice, and PgUp and PgDn scroll it where the body
+// is short. The panel keeps what it holds, and the notice goes under it: the
+// other notice of this delta, a yes/no question's lines, the context and
+// warning of a confirmation awaiting its reason, a /help, a wide outcome. So
+// neither notice replaces the other, and neither replaces what the operator
+// was looking at. While the /apply form owns the panel, which its refresh
+// redraws at each message, the notice is kept on the form and drawn above it.
+// The message line under the body is left as it is. Esc and Enter dismiss a
+// notice as they do any panel.
 func (a *App) showSandboxNotice(line string) {
-	switch {
-	case a.applyForm != nil:
-		if !slices.Contains(a.applyForm.sandboxNotices, line) {
-			a.applyForm.sandboxNotices = append(a.applyForm.sandboxNotices, line)
+	if f := a.applyForm; f != nil {
+		if !slices.Contains(f.sandboxNotices, line) {
+			f.sandboxNotices = append(f.sandboxNotices, line)
 		}
-	case a.question != nil:
-		if !slices.Contains(a.panel, line) {
-			a.panel = append(slices.Clone(a.panel), line)
-		}
-	default:
-		a.say(line)
+		return
 	}
+	if slices.Contains(a.panel, line) {
+		return
+	}
+	a.panel = append(slices.Clone(a.panel), line)
+}
+
+// sandboxNoticesShown is the notices of this delta the panel holds now, in
+// their order, for a prompt that takes the panel over to keep them in view.
+func (a *App) sandboxNoticesShown() []string {
+	var shown []string
+	for _, l := range a.panel {
+		if l == noticePresentState || l == noticeAdmittedTurn {
+			shown = append(shown, l)
+		}
+	}
+	return shown
 }
 
 // clearPresentStateNotice takes the notice of the present state off the
 // screen where it is still shown: when the snapshot it rested on is dropped,
 // or a snapshot of another state is taken, or the connection is lost. It
-// leaves every other message, panel and notice as it is, the notice of an
-// admitted turn included.
+// removes that line alone and leaves every other message, panel line and
+// notice as it is, the notice of an admitted turn included.
 func (a *App) clearPresentStateNotice() {
 	const line = noticePresentState
-	if a.refusal == line {
-		a.refusal = ""
-	}
 	if i := slices.Index(a.panel, line); i >= 0 {
-		if len(a.panel) == 1 {
-			// The panel App.say made for the line, whose first word is the
-			// message line.
+		a.panel = slices.Delete(slices.Clone(a.panel), i, i+1)
+		if len(a.panel) == 0 {
 			a.panel, a.panelRow = nil, 0
-			if a.refusal == strings.Fields(line)[0] {
-				a.refusal = ""
-			}
-		} else {
-			a.panel = slices.Delete(slices.Clone(a.panel), i, i+1)
 		}
 	}
 	if f := a.applyForm; f != nil {

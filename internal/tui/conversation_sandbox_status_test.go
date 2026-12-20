@@ -96,6 +96,15 @@ func (r *sandboxRig) turnSubmitted(id, conv string, seq int64) {
 // submit was refused.
 func (r *sandboxRig) enter(text string) submitMsg {
 	r.t.Helper()
+	reply := r.sendEnter(text)
+	r.update(reply)
+	return reply
+}
+
+// sendEnter is enter with the reply returned unhandled, so a test can hand
+// it to the App after another reply.
+func (r *sandboxRig) sendEnter(text string) submitMsg {
+	r.t.Helper()
 	r.app.input.SetValue(text)
 	r.update(tea.KeyMsg{Type: tea.KeyEnter})
 	var reply *submitMsg
@@ -110,7 +119,6 @@ func (r *sandboxRig) enter(text string) submitMsg {
 	if reply.err != nil {
 		r.t.Fatalf("the submit was refused: %v", reply.err)
 	}
-	r.update(*reply)
 	return *reply
 }
 
@@ -348,23 +356,27 @@ func TestSandboxLateReplyAfterReconnectIsNotDrawn(t *testing.T) {
 // with no turn open, the status line carries sandbox: checking and neither
 // other phrase, the notice of the present state is not shown, and Enter
 // submits as at any other time, the reply saying what the turn is; when the
-// read is answered the line carries what it gives.
+// read is answered the line carries what it gives. One roster throughout,
+// sandbox required with the key true: the conversation has no opt-out, the
+// other client sets one, so the turn Enter submits is recorded none, and
+// the read gives the opt-out in force.
 func TestSandboxCheckingEnterSubmits(t *testing.T) {
 	eng := newSandboxEngine(t, sandboxFeature)
-	eng.reply.Store(&noneFix)
+	eng.reply.Store(&plainFix)
 	r := newSandboxRig(t, eng)
 	r.handle(r.one("the connection"))
-	r.wantPhrase("the opt-out in force", phraseNoSandbox)
+	r.wantPhrase("no opt-out", "")
+	r.wantNotice("no opt-out", false, false)
 
-	// Another client removes the opt-out; the roster no longer permits it.
-	o := at(openFix, 8)
-	eng.reply.Store(&o)
-	r.event(sandboxConv, 8, false)
+	// Another client sets the opt-out, which the roster permits.
+	inForce := at(noneFix, 8)
+	eng.reply.Store(&inForce)
+	r.event(sandboxConv, 8, true)
 	eventRead := r.one("the event")
 	r.wantPhrase("the event, its read not answered", phraseChecking)
 	r.wantNotice("while checking", false, false)
 
-	// Enter submits; the engine admits the turn recorded none (the reply says so).
+	// Enter submits; the engine admits the turn recorded none, and the reply says so.
 	eng.submit.Store(&wire.SubmitReply{TurnID: "t1", ConversationID: sandboxConv, Sandbox: "none"})
 	msg := r.enter("hello")
 	if got := eng.submitted(); len(got) != 1 || got[0].Input != "hello" {
@@ -374,12 +386,15 @@ func TestSandboxCheckingEnterSubmits(t *testing.T) {
 		t.Fatalf("the reply's sandbox was not kept: %+v, record %+v", msg, r.app.state.Turns["t1"])
 	}
 	r.wantPhrase("a turn recorded none open, no snapshot held", phraseNoSandbox)
-	r.endTurn("t1")
-	r.wantPhrase("the turn ended, no snapshot held", phraseChecking)
+	r.wantNotice("the reply", false, false)
 
 	r.handle(eventRead)
-	r.wantPhrase("the event's read answered", phraseNotPermitted)
-	r.wantNotice("the event's read answered", true, false)
+	r.wantPhrase("the event's read answered, the turn open", phraseNoSandbox)
+	r.wantHeld("the event's read answered", &inForce)
+	r.wantNotice("the event's read answered", false, false)
+	r.endTurn("t1")
+	r.wantPhrase("the turn ended: idle on what the read gave", phraseNoSandbox)
+	r.wantNotice("the turn ended", false, false)
 }
 
 // Line 25: a submit's reply carrying opt_out_not_applied handled while the
@@ -420,7 +435,8 @@ func TestSandboxNotPermittedWithTurnOpen(t *testing.T) {
 
 	r.submit("t1", "", true)
 	r.wantPhrase("a turn admitted required open", phraseNotPermitted)
-	r.wantNotice("the first submit", false, true)
+	// The admitted turn's notice is shown beside the present state's, which stays.
+	r.wantNotice("the first submit", true, true)
 	if ti := r.app.state.Turns["t1"]; !ti.OptOutNotApplied || ti.Sandbox != "" {
 		t.Errorf("the record of t1: %+v", ti)
 	}
@@ -454,6 +470,7 @@ func TestSandboxReplayOfSameSubmissionAfterKeyRestored(t *testing.T) {
 
 	eng.submit.Store(&wire.SubmitReply{TurnID: "t9", ConversationID: sandboxConv, OptOutNotApplied: true})
 	first := r.enter("hello")
+	// Enter dismissed the present state's notice, as it dismisses any panel.
 	r.wantNotice("the turn admitted", false, true)
 	r.wantPhrase("the turn admitted", phraseNotPermitted)
 	r.endTurn("t9")

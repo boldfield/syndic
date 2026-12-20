@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,14 +85,14 @@ func TestSandboxPresentStateNoticeOncePerOpening(t *testing.T) {
 // under the body, stays.
 func TestSandboxPresentStateNoticeLeavesWithTheSnapshot(t *testing.T) {
 	for _, width := range []int{100, 80} {
-		t.Run(map[int]string{100: "on the message line", 80: "as the panel"}[width], func(t *testing.T) {
+		t.Run(strconv.Itoa(width)+" columns", func(t *testing.T) {
 			eng := newSandboxEngine(t, sandboxFeature) // openFix
 			r := newSandboxRig(t, eng)
 			r.resize(width, 30)
 			r.handle(r.one("the connection"))
-			r.wantNotice("the read answered", true, false)
-			if width == 80 && len(r.app.panel) == 0 {
-				t.Fatal("at 80 columns the notice is longer than the line and is the panel")
+			r.wantNoticesWhole("the read answered", true, false)
+			if len(r.app.panel) == 0 || r.app.refusal != "" {
+				t.Fatalf("the notice is the panel and leaves the message line alone: panel %q, line %q", r.app.panel, r.app.refusal)
 			}
 			// A command's outcome since, on the message line.
 			r.app.say("hidden")
@@ -183,36 +184,195 @@ func TestSandboxPresentStateNoticeLeavesAtOpening(t *testing.T) {
 	r.wantNotice("conv-2's read", true, false)
 }
 
-// Deliverables 4 and 5: at the smallest size the TUI draws, the notices are
-// shown whole, as the panel, with the status line's phrase.
-func TestSandboxNoticesWholeAt40x10(t *testing.T) {
-	eng := newSandboxEngine(t, sandboxFeature) // openFix
-	r := newSandboxRig(t, eng)
-	r.resize(40, 10)
-	opening := r.one("the connection")
-	eng.submit.Store(&wire.SubmitReply{TurnID: "t1", ConversationID: sandboxConv, OptOutNotApplied: true})
-	r.enter("hello")
-	rows := strings.Split(r.app.View(), "\n")
-	if len(rows) != 10 {
-		t.Fatalf("%d rows", len(rows))
+// wantNoticesWhole checks, through App.View, that each notice wanted is on
+// the screen whole and each not wanted is absent: every wrapped line of the
+// panel is seen on some page as PgDn scrolls it from the top, and the panel's
+// text, joined, carries the notice entire. No row is wider than the terminal.
+func (r *sandboxRig) wantNoticesWhole(what string, present, admitted bool) {
+	r.t.Helper()
+	a := r.app
+	for range 40 {
+		if a.panelRow == 0 {
+			break
+		}
+		r.update(tea.KeyMsg{Type: tea.KeyPgUp})
 	}
-	for _, row := range rows {
-		if cellWidth(row) > 40 {
-			t.Errorf("a row wider than 40: %q", row)
+	seen := map[string]bool{}
+	pages := 0
+	for {
+		pages++
+		for _, row := range strings.Split(a.View(), "\n") {
+			if cellWidth(row) > a.width {
+				r.t.Errorf("%s: a row wider than %d: %q", what, a.width, row)
+			}
+			seen[row] = true
+		}
+		before := a.panelRow
+		r.update(tea.KeyMsg{Type: tea.KeyPgDown})
+		if min(a.panelRow, a.maxPanelRow()) == min(before, a.maxPanelRow()) || pages > 40 {
+			break
 		}
 	}
-	r.wantNotice("the admitted turn, 40x10", false, true)
-	r.handle(opening)
-	r.wantNotice("the present state, 40x10", true, false)
-	// The line carries the notice phrase; at 40 cells the fit drops it, as
-	// it drops a notice phrase before the turn state (fitStatusLine).
-	if got := r.phrases(); got != phraseNotPermitted {
-		t.Errorf("the line carries %q", got)
+	whole := ""
+	if len(a.panel) > 0 {
+		lines := a.panelLines()
+		for _, l := range lines {
+			if !seen[l] {
+				r.t.Errorf("%s: the panel's line %q is on no page", what, l)
+			}
+		}
+		whole = flat(strings.Join(lines, " "))
 	}
-	if footer := r.footer(); cellWidth(footer) > 40 {
-		t.Errorf("the status row at 40 cells: %q", footer)
+	if got := strings.Contains(whole, noticePresentState); got != present {
+		r.t.Errorf("%s: the notice of the present state whole on the screen = %v, want %v:\n%s", what, got, present, a.View())
 	}
+	if got := strings.Contains(whole, noticeAdmittedTurn); got != admitted {
+		r.t.Errorf("%s: the notice of the admitted turn whole on the screen = %v, want %v:\n%s", what, got, admitted, a.View())
+	}
+	r.wantNotice(what, present, admitted)
+}
+
+// Deliverables 4 and 5: Enter is pressed while the opening read is
+// outstanding (line 25), and the two replies, the read's and the submit's
+// carrying opt_out_not_applied, are then handled with no key between them,
+// as they arrive in one frame. The two notices are shown together, each
+// whole, in whichever order the replies are handled, so neither goes undrawn;
+// at 100 columns both fit the body, and at the smallest size the TUI draws,
+// 40x10, PgDn scrolls the panel to the rest. The submit goes over the wire.
+// The status line carries the phrase of the snapshot beside them.
+func TestSandboxNoticesCoexistInEitherOrder(t *testing.T) {
+	sizes := []struct{ w, h int }{{100, 30}, {40, 10}}
+	for _, size := range sizes {
+		for _, presentFirst := range []bool{true, false} {
+			name := map[bool]string{true: "present state first", false: "admitted turn first"}[presentFirst]
+			t.Run(name+"/"+strconv.Itoa(size.w)+"x"+strconv.Itoa(size.h), func(t *testing.T) {
+				eng := newSandboxEngine(t, sandboxFeature) // openFix
+				r := newSandboxRig(t, eng)
+				r.resize(size.w, size.h)
+				opening := r.one("the connection")
+				eng.submit.Store(&wire.SubmitReply{TurnID: "t1", ConversationID: sandboxConv, OptOutNotApplied: true})
+				admitted := r.sendEnter("hello")
+				// The line's phrase before the fit, which at 40 cells drops it.
+				if got := r.phrases(); got != phraseChecking {
+					t.Errorf("Enter while checking: the line carries %q", got)
+				}
+				if presentFirst {
+					r.handle(opening)
+					r.wantNoticesWhole("the present state", true, false)
+					r.update(admitted)
+					r.wantNoticesWhole("then the admitted turn", true, true)
+				} else {
+					r.update(admitted)
+					r.wantNoticesWhole("the admitted turn", false, true)
+					r.handle(opening)
+					r.wantNoticesWhole("then the present state", true, true)
+				}
+				if rows := strings.Split(r.app.View(), "\n"); len(rows) != size.h {
+					t.Errorf("%d rows, want %d", len(rows), size.h)
+				}
+				// The line carries the notice phrase; at 40 cells the fit drops it,
+				// as it drops a notice phrase before the turn state (fitStatusLine).
+				if got := r.phrases(); got != phraseNotPermitted {
+					t.Errorf("the line carries %q", got)
+				}
+				if footer := r.footer(); cellWidth(footer) > size.w {
+					t.Errorf("the status row at %d cells: %q", size.w, footer)
+				}
+				// The event that clears the opt-out takes the present state's
+				// notice off and leaves the admitted turn's, whole.
+				p := at(plainFix, 2)
+				eng.reply.Store(&p)
+				r.event(sandboxConv, 2, false)
+				r.wantNoticesWhole("the clearing event", false, true)
+				r.esc()
+				r.wantNoticesWhole("dismissed", false, false)
+				r.endTurn("t1")
+			})
+		}
+	}
+}
+
+// Deliverables 4 and 5: a notice shown stays readable whole when the terminal
+// is resized: the panel is wrapped to the width of each frame, so a notice
+// that fit one line at 120 columns is whole at 60 and at 40x10, and whole
+// again when the terminal grows; both kinds.
+func TestSandboxNoticesFollowResize(t *testing.T) {
+	eng := newSandboxEngine(t, sandboxFeature) // openFix
+	r := newSandboxRig(t, eng)
+	r.resize(120, 30)
+	r.handle(r.one("the connection"))
+	r.wantNoticesWhole("the read answered at 120 columns", true, false)
+	r.resize(60, 30)
+	r.wantNoticesWhole("shrunk to 60 columns", true, false)
+	if r.app.sandboxHeld() == nil {
+		t.Fatal("the snapshot left with the resize")
+	}
+	r.submit("t1", "", true)
+	r.wantNoticesWhole("the admitted turn at 60 columns", true, true)
+	r.resize(40, 10)
+	r.wantNoticesWhole("shrunk to 40x10", true, true)
+	r.resize(120, 30)
+	r.wantNoticesWhole("grown to 120 columns", true, true)
+	r.wantPhrase("grown to 120 columns", phraseNotPermitted)
 	r.endTurn("t1")
+}
+
+// Deliverables 4 and 5: with a /release confirmation awaiting its reason, a
+// notice is drawn whole under the confirmation's lines, which stay with their
+// warning, and the reason field stays the operator's to answer: on the plain
+// reason prompt and on the Huh form alike. Esc then cancels the confirmation
+// as it would have.
+func TestSandboxNoticesWithReasonConfirmOpen(t *testing.T) {
+	for _, huh := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain reason prompt", true: "Huh form"}[huh], func(t *testing.T) {
+			eng := newSandboxEngine(t, sandboxFeature) // openFix
+			r := newSandboxRigWith(t, eng, WithConversation(sandboxConv, nil), WithTerminalCapabilities(TerminalCapabilities{Color: huh}))
+			r.resize(80, 30)
+			opening := r.one("the connection")
+			r.app.input.SetValue("/release pool-a")
+			r.update(tea.KeyMsg{Type: tea.KeyEnter})
+			if r.app.confirm == nil {
+				t.Fatalf("no confirmation open: %q", r.app.refusal)
+			}
+			if got := r.app.reasonForm != nil && r.app.reasonForm.useHuh; got != huh {
+				t.Fatalf("Huh form = %v, want %v", got, huh)
+			}
+			wantConfirm := func(what string) {
+				t.Helper()
+				s := r.screen()
+				for _, want := range []string{"release held capacity on pool pool-a?", "dispatch to this pool may overlap it.", "reason>"} {
+					if !strings.Contains(s, want) {
+						t.Errorf("%s: %q is not on the screen:\n%s", what, want, r.app.View())
+					}
+				}
+				if r.app.confirm == nil {
+					t.Errorf("%s: the confirmation is no longer open", what)
+				}
+			}
+			wantConfirm("the confirmation open")
+			r.handle(opening)
+			r.wantNoticesWhole("the read answered with the confirmation open", true, false)
+			wantConfirm("the read answered")
+
+			eng.submit.Store(&wire.SubmitReply{TurnID: "t1", ConversationID: sandboxConv, OptOutNotApplied: true})
+			msg, ok := submitCmd(r.app.ctx, r.app.cl, submission{id: "sub-1", input: "hello"}, nil)().(submitMsg)
+			if !ok || msg.err != nil || !msg.optOutNotApplied {
+				t.Fatalf("the submit answered %+v", msg)
+			}
+			r.update(msg)
+			r.wantNoticesWhole("the submit's reply with the confirmation open", true, true)
+			wantConfirm("the submit's reply")
+
+			r.esc()
+			if r.app.confirm != nil {
+				t.Fatal("esc left the confirmation open")
+			}
+			if v := r.app.View(); !strings.Contains(v, "release cancelled; nothing sent") {
+				t.Errorf("the cancel's outcome is not shown:\n%s", v)
+			}
+			r.endTurn("t1")
+		})
+	}
 }
 
 // Deliverables 4 and 5: with a yes/no question open, the notices are drawn
@@ -248,6 +408,21 @@ func TestSandboxNoticesWholeWithQuestionOpen(t *testing.T) {
 	if v := r.app.View(); !strings.Contains(v, "provisional deadlines not accepted") {
 		t.Errorf("the answer's outcome is not shown:\n%s", v)
 	}
+
+	// A question asked while a notice is shown keeps the notice in view
+	// under its lines.
+	r.submit("t2", "", true)
+	r.wantNoticesWhole("a reply with opt_out_not_applied, no question", false, true)
+	r.update(submitMsg{sub: submission{id: "s2", input: "again"}, err: &wire.Error{Code: wire.ErrorCodeProvisional}})
+	if r.app.question == nil {
+		t.Fatal("no question open")
+	}
+	r.wantNoticesWhole("a question asked after the notice", false, true)
+	if s := r.screen(); !strings.Contains(s, provisionalQuestionText) {
+		t.Fatalf("the question is not whole:\n%s", r.app.View())
+	}
+	r.esc()
+	r.wantNotice("the question answered", false, false)
 }
 
 // withApplyTurn gives the rig's App an approved turn t1 of the open
