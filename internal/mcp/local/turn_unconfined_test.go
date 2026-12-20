@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -102,7 +103,7 @@ func TestTurnNoneTurnInstancesStartUnconfined(t *testing.T) {
 	cfg.NetworkAllow = []string{"example.com"}
 	f := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
 
-	if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, true); err != nil {
+	if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, ListTurn{None: true}); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.callFrom(t, "srv", cfg, "t1", true); r.Kind != mcp.CallResult {
@@ -152,7 +153,7 @@ func TestRunInstanceIsOneConfinedProcessForBothStates(t *testing.T) {
 	f := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
 
 	for _, none := range []bool{true, false} {
-		if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, none); err != nil {
+		if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, ListTurn{None: none}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -193,13 +194,13 @@ func TestFailedSelfTestOffersTurnNoneOnlyTurnInstanceServers(t *testing.T) {
 	if r := f.callFrom(t, "perturn", servers["perturn"], "t1", true); r.Kind != mcp.CallResult {
 		t.Fatalf("turn server, turn none: %+v", r)
 	}
-	if _, err := f.l.ListFor(t.Context(), "perturn", servers["perturn"], mcp.ListOptions{}, true); err != nil {
+	if _, err := f.l.ListFor(t.Context(), "perturn", servers["perturn"], mcp.ListOptions{}, ListTurn{None: true}); err != nil {
 		t.Fatalf("listing of a turn server for a turn none: %v", err)
 	}
 	if r := f.callFrom(t, "perrun", servers["perrun"], "t1", true); r.Sent || !errors.Is(r.Err, mcp.ErrNotOffered) {
 		t.Fatalf("run server, turn none: %+v", r)
 	}
-	if _, err := f.l.ListFor(t.Context(), "perrun", servers["perrun"], mcp.ListOptions{}, true); !errors.Is(err, mcp.ErrNotOffered) {
+	if _, err := f.l.ListFor(t.Context(), "perrun", servers["perrun"], mcp.ListOptions{}, ListTurn{None: true}); !errors.Is(err, mcp.ErrNotOffered) {
 		t.Fatalf("listing of a run server for a turn none: %v", err)
 	}
 	for _, name := range []string{"perturn", "perrun"} {
@@ -285,7 +286,7 @@ func TestClosedGateStopsUnconfinedInstances(t *testing.T) {
 	cfg := turnServer()
 	f := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
 	f.l.run.Gate.Close("a command was not confirmed gone")
-	if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, true); !errors.Is(err, mcp.ErrNotOffered) {
+	if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, ListTurn{None: true}); !errors.Is(err, mcp.ErrNotOffered) {
 		t.Fatalf("listing: %v", err)
 	}
 	if r := f.callFrom(t, "srv", cfg, "t1", true); r.Sent {
@@ -306,7 +307,7 @@ func TestRunServerListedThenCalledSharesOneProcessAndDirectories(t *testing.T) {
 			cfg := runServer()
 			cfg.State = state
 			f := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
-			if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, false); err != nil {
+			if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, ListTurn{}); err != nil {
 				t.Fatal(err)
 			}
 			for i, none := range []bool{false, true} {
@@ -339,7 +340,7 @@ func TestRunServerLegacySessionIsOneAndSerialized(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, i%2 == 0); err != nil {
+			if _, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, ListTurn{None: i%2 == 0}); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -410,5 +411,120 @@ func TestListWithoutACallerEndsTheRunServerProcess(t *testing.T) {
 	}
 	if len(f.conf.Terminations()) == 0 {
 		t.Fatal("the listing's process was left running")
+	}
+}
+
+// CS-11 line 18: a current-revision run server is detected once for the life
+// of its process: successive listings and a call reach the one process with
+// one server/discover (v9 delta, section 3).
+func TestRunServerKeepsItsRevisionForTheProcess(t *testing.T) {
+	srv := alphaServer()
+	cfg := runServer()
+	f := newStateFixtureWith(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true, srv)
+	for i, none := range []bool{false, true, false} {
+		got, err := f.l.ListFor(t.Context(), "srv", cfg, mcp.ListOptions{}, ListTurn{None: none})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Revision != mcp.CurrentRevision {
+			t.Fatalf("listing %d revision = %q", i, got.Revision)
+		}
+	}
+	if r := f.callFrom(t, "srv", cfg, "t1", false); r.Kind != mcp.CallResult {
+		t.Fatalf("call = %+v", r)
+	}
+	if n := srv.Count("server/discover"); n != 1 {
+		t.Fatalf("server/discover sent %d times over three listings, want once", n)
+	}
+	if n := len(f.starts()); n != 1 {
+		t.Fatalf("%d starts, want one", n)
+	}
+}
+
+// CS-11 line 18a and deliverable 4: the turn's own server self-test governs
+// the turn's listings as it governs its calls. With it failed, a sandboxed
+// turn is offered neither kind of server and a turn recorded none is offered
+// an instance = "turn" server, listed unconfined, and not an instance = "run"
+// one. The test runs once per turn, and not at all for a turn recorded none
+// whose servers all run unconfined.
+func TestTurnSelfTestGovernsTheTurnsListings(t *testing.T) {
+	servers := map[string]config.MCPServer{"perturn": turnServer(), "perrun": runServer()}
+	f := newStateFixture(t, config.ExecSandboxRequired, servers, true)
+	var tests []string
+	f.l.run.TurnSelfTest = func(context.Context) string {
+		tests = append(tests, "ran")
+		return OffSelfTest + ":read_state"
+	}
+	list := func(name, turn string, none bool) error {
+		t.Helper()
+		_, err := f.l.ListFor(t.Context(), name, servers[name], mcp.ListOptions{}, ListTurn{ID: turn, None: none})
+		return err
+	}
+	for _, name := range []string{"perturn", "perrun"} {
+		if err := list(name, "sandboxed", false); !errors.Is(err, mcp.ErrNotOffered) || !strings.Contains(err.Error(), OffSelfTest) {
+			t.Fatalf("%s listed for a sandboxed turn whose self-test failed: %v", name, err)
+		}
+	}
+	if len(tests) != 1 {
+		t.Fatalf("%d self-tests for one sandboxed turn, want 1", len(tests))
+	}
+
+	// A turn recorded none whose granted servers all run unconfined runs no
+	// self-test, and its listing is served unconfined.
+	f.c.BeginTurn(t.Context(), "none-turn-only", true, []config.MCPServer{servers["perturn"]})
+	if err := list("perturn", "none-turn-only", true); err != nil {
+		t.Fatalf("turn server for a turn none: %v", err)
+	}
+	if len(tests) != 1 {
+		t.Fatalf("a self-test ran for a turn recorded none with no confined server")
+	}
+
+	// A turn recorded none that also reaches the run instance runs it once,
+	// before its listings, and it refuses the run server only.
+	f.c.BeginTurn(t.Context(), "none-both", true, []config.MCPServer{servers["perturn"], servers["perrun"]})
+	if len(tests) != 2 {
+		t.Fatalf("%d self-tests, want BeginTurn to run the turn's", len(tests))
+	}
+	if err := list("perturn", "none-both", true); err != nil {
+		t.Fatalf("turn server for a turn none: %v", err)
+	}
+	if err := list("perrun", "none-both", true); !errors.Is(err, mcp.ErrNotOffered) {
+		t.Fatalf("run server for a turn none whose self-test failed: %v", err)
+	}
+	if len(tests) != 2 {
+		t.Fatalf("%d self-tests, want one for the turn", len(tests))
+	}
+	starts := f.starts()
+	if len(starts) != 2 || starts[0].Confined || starts[1].Confined {
+		t.Fatalf("starts = %+v, want the two unconfined listing instances only", starts)
+	}
+}
+
+// CS-11 deliverable 7: an instance that runs unconfined under a roster whose
+// sandbox is "required" is marked so beside its lock while it may run, so
+// that recovery ends it by the unconfined backend; a confined one is not, and
+// the mark goes with the instance.
+func TestUnconfinedInstanceIsMarkedForRecovery(t *testing.T) {
+	cfg := turnServer()
+	f := newStateFixture(t, config.ExecSandboxRequired, map[string]config.MCPServer{"srv": cfg}, true)
+	for i, none := range []bool{true, false} {
+		if r := f.callFrom(t, "srv", cfg, "t"+string(rune('1'+i)), none); r.Kind != mcp.CallResult {
+			t.Fatalf("call %d = %+v", i, r)
+		}
+	}
+	starts := f.starts()
+	if len(starts) != 2 {
+		t.Fatalf("starts = %+v", starts)
+	}
+	marked := func(s sandbox.FakeStart) bool {
+		_, err := os.Stat(mcp.InstanceUnconfined(s.Spec.TempDir))
+		return err == nil
+	}
+	if !marked(starts[0]) || marked(starts[1]) {
+		t.Fatalf("marks: unconfined %v, confined %v", marked(starts[0]), marked(starts[1]))
+	}
+	f.c.EndTurn("t1")
+	if marked(starts[0]) {
+		t.Fatal("the mark outlived its instance")
 	}
 }

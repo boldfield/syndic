@@ -620,6 +620,13 @@ func TestLocalServerIdentityByRosterSandbox(t *testing.T) {
 // confined backend and an unconfined one that record each start.
 func localSeam(t *testing.T, instance string, startPasses bool) (engine.MCPOptions, *sandbox.Fake, *sandbox.Fake, config.MCPServer) {
 	t.Helper()
+	return localSeamTurnTest(t, instance, startPasses, passingSelfTest)
+}
+
+// localSeamTurnTest is localSeam with turnTest as the turn's server
+// self-test.
+func localSeamTurnTest(t *testing.T, instance string, startPasses bool, turnTest func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult) (engine.MCPOptions, *sandbox.Fake, *sandbox.Fake, config.MCPServer) {
+	t.Helper()
 	srv := mcptest.New(mcptest.Config{
 		Revisions: []string{mcptest.Current},
 		Tools:     []json.RawMessage{mcptest.NewTool("alpha", "searches")},
@@ -637,7 +644,7 @@ func localSeam(t *testing.T, instance string, startPasses bool) (engine.MCPOptio
 	deps.Exec.Backend = b
 	unconf := &bridgeBackend{Fake: sandbox.NewFakeUnconfined(hold, hold, hold, hold, hold), srv: srv, t: t}
 	deps.Exec.Unconfined = unconf
-	deps.TurnSelfTest = passingSelfTest
+	deps.TurnSelfTest = turnTest
 	cfg := config.MCPServer{Transport: "stdio", Command: "srv", Instance: instance}
 	roster.MCP.Servers["l"] = cfg
 	roster.Tools = &config.ToolsConfig{Exec: &config.ExecConfig{Sandbox: config.ExecSandboxRequired}}
@@ -657,7 +664,7 @@ func TestSeamTurnNoneListingAndCallRunUnconfined(t *testing.T) {
 		t.Helper()
 		ctx := t.Context()
 		if none {
-			ctx = engine.WithMCPListTurnNone(ctx)
+			ctx = engine.WithMCPListTurn(ctx, engine.MCPListTurn{None: true})
 		}
 		got, err := opts.List(ctx, "l", cfg, mcp.ListOptions{})
 		if err != nil {
@@ -694,7 +701,7 @@ func TestSeamRunInstanceServesBothStatesConfined(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := opts.List(engine.WithMCPListTurnNone(t.Context()), "l", cfg, mcp.ListOptions{})
+	b, err := opts.List(engine.WithMCPListTurn(t.Context(), engine.MCPListTurn{None: true}), "l", cfg, mcp.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -724,7 +731,7 @@ func TestSeamRunInstanceServesBothStatesConfined(t *testing.T) {
 // is refused an instance = "run" one.
 func TestSeamFailedSelfTestOffersTurnNoneTurnServersOnly(t *testing.T) {
 	opts, conf, unconf, cfg := localSeam(t, config.MCPInstanceTurn, false)
-	ctx := engine.WithMCPListTurnNone(t.Context())
+	ctx := engine.WithMCPListTurn(t.Context(), engine.MCPListTurn{None: true})
 	if _, err := opts.List(ctx, "l", cfg, mcp.ListOptions{}); err != nil {
 		t.Fatalf("turn none: %v", err)
 	}
@@ -737,5 +744,45 @@ func TestSeamFailedSelfTestOffersTurnNoneTurnServersOnly(t *testing.T) {
 	opts, _, _, cfg = localSeam(t, config.MCPInstanceRun, false)
 	if _, err := opts.List(ctx, "l", cfg, mcp.ListOptions{}); !errors.Is(err, mcp.ErrNotOffered) {
 		t.Fatalf("run server, turn none: %v", err)
+	}
+}
+
+// CS-11 line 18a through the daemon's seam: with the turn's own server
+// self-test failed, BeginTurn runs it before the turn's listings, which it
+// then governs: a sandboxed turn lists neither kind of server, and a turn
+// recorded none lists an instance = "turn" server, unconfined and with no
+// self-test of its own, and not an instance = "run" one.
+func TestSeamTurnSelfTestGovernsTheTurnsListings(t *testing.T) {
+	for _, instance := range []string{config.MCPInstanceTurn, config.MCPInstanceRun} {
+		t.Run(instance, func(t *testing.T) {
+			var tests atomic.Int32
+			failing := func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
+				tests.Add(1)
+				return sandbox.SelfTestResult{Checks: []sandbox.CheckResult{{Check: sandbox.CheckReadState, Ran: true, Detail: "failed"}}}
+			}
+			opts, conf, unconf, cfg := localSeamTurnTest(t, instance, true, failing)
+			// The run's own listing at start belongs to no turn.
+			startConf := len(conf.Starts())
+			for _, turn := range []engine.MCPListTurn{{ID: "sandboxed"}, {ID: "none", None: true}} {
+				before := tests.Load()
+				opts.BeginTurn(t.Context(), turn, []config.MCPServer{cfg})
+				ran := tests.Load() - before
+				_, err := opts.List(engine.WithMCPListTurn(t.Context(), turn), "l", cfg, mcp.ListOptions{})
+				offered := turn.None && instance == config.MCPInstanceTurn
+				if offered != (err == nil) || (!offered && !errors.Is(err, mcp.ErrNotOffered)) {
+					t.Fatalf("turn %+v: listing error %v, want offered %v", turn, err, offered)
+				}
+				if wantRan := !offered; (ran == 1) != wantRan || tests.Load()-before != ran {
+					t.Fatalf("turn %+v: %d self-tests at BeginTurn, %d in all", turn, ran, tests.Load()-before)
+				}
+			}
+			wantUnconf := 0
+			if instance == config.MCPInstanceTurn {
+				wantUnconf = 1
+			}
+			if len(conf.Starts()) != startConf || len(unconf.Starts()) != wantUnconf {
+				t.Fatalf("starts: %d confined after the start's %d, %d unconfined", len(conf.Starts()), startConf, len(unconf.Starts()))
+			}
+		})
 	}
 }

@@ -144,7 +144,11 @@ type live struct {
 	wsDir  string
 	view   mcp.WorkspaceView
 	stream *wire.Stream
-	legacy *client.LegacyStdio
+	// revision is the revision decided for the process by its first listing
+	// or call, kept for its life (v9 delta, section 3); legacy is the
+	// session under the legacy revision.
+	revision string
+	legacy   *client.LegacyStdio
 
 	once sync.Once
 }
@@ -164,7 +168,8 @@ func NewCaller(l *Lister) *Caller {
 // confined process of the engine, started here if no call has started it
 // (v26 delta, section 6, "Which process serves"). It takes the slot every
 // call to that process takes, so the two never share the pipes at once, and
-// it keeps the process's directories and legacy session for the calls. A
+// it keeps the process's directories and its revision, with any legacy
+// session, for the calls and later listings: the process is detected once. A
 // listing that fails ends the process, its state being unknown.
 func (c *Caller) listRun(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, timeout time.Duration) (client.Listed, error) {
 	req := CallRequest{Server: name, Config: cfg, Owner: RunOwner, listing: true}
@@ -181,10 +186,11 @@ func (c *Caller) listRun(ctx context.Context, name string, cfg config.MCPServer,
 	var got client.Listed
 	var listErr error
 	reply := l.inst.Call(lctx, func(ctx context.Context) mcp.CallReply {
-		var sess *client.LegacyStdio
-		got, sess, listErr = client.ListStdioKeep(ctx, cfg.Protocol, l.inst.Stdin(), l.stream, opts, l.legacy)
-		if listErr == nil && sess != nil {
-			l.legacy = sess
+		var kept client.StdioSession
+		got, kept, listErr = client.ListStdioKeep(ctx, cfg.Protocol, l.inst.Stdin(), l.stream, opts,
+			client.StdioSession{Revision: l.revision, Legacy: l.legacy}, func() int64 { return c.ids.Add(1) })
+		if listErr == nil {
+			l.revision, l.legacy = kept.Revision, kept.Legacy
 		}
 		return mcp.CallReply{Kind: mcp.CallResult, Err: listErr}
 	})
@@ -426,6 +432,22 @@ func (c *Caller) selfTest(ctx context.Context, turn string) string {
 	return t.reason
 }
 
+// BeginTurn runs the server self-test of the turn before its first local
+// instance, the listing instances included, when a confined process would
+// serve it: some server of servers is served confined for a turn recorded
+// "none" (turnNone) or not. A turn recorded "none" whose servers all run
+// unconfined runs none (v26 delta, section 6). The result is kept for the
+// turn's listings and calls, so the test runs once and outside any listing's
+// timeout.
+func (c *Caller) BeginTurn(ctx context.Context, turnID string, turnNone bool, servers []config.MCPServer) {
+	for _, cfg := range servers {
+		if cfg.Transport == config.MCPTransportStdio && !c.lister.UnconfinedFor(cfg, turnNone) {
+			c.selfTest(ctx, turnID)
+			return
+		}
+	}
+}
+
 // turnSelfTest is selfTest for the turn of req, and nothing for an apply.
 func (c *Caller) turnSelfTest(ctx context.Context, req CallRequest) string {
 	if req.listing || req.Participant == applyParticipant || strings.HasPrefix(req.Owner, applyOwnerPrefix) {
@@ -573,6 +595,7 @@ func (c *Caller) start(ctx context.Context, req CallRequest) (*live, error) {
 func (c *Caller) exchange(ctx context.Context, req CallRequest, l *live) (mcp.Exchange, error) {
 	switch req.Revision {
 	case mcp.CurrentRevision:
+		l.revision = req.Revision
 		return client.CurrentStdioCall(l.inst.Stdin(), l.stream, c.ids.Add(1), c.info), nil
 	case mcp.LegacyRevision:
 		if l.legacy == nil {
@@ -581,7 +604,7 @@ func (c *Caller) exchange(ctx context.Context, req CallRequest, l *live) (mcp.Ex
 				// The call was not sent; the session's state is unknown.
 				return mcp.Exchange{}, fmt.Errorf("mcp: initialize server %q: %w", req.Server, err)
 			}
-			l.legacy = sess
+			l.revision, l.legacy = req.Revision, sess
 		}
 		return client.LegacyStdioCall(l.legacy), nil
 	}
@@ -616,6 +639,7 @@ func (c *Caller) remove(l *live) {
 	}
 	if l.tmp != "" {
 		_ = os.Remove(mcp.InstanceLock(l.tmp))
+		_ = os.Remove(mcp.InstanceUnconfined(l.tmp))
 	}
 }
 

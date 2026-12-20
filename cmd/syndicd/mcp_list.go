@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -62,8 +63,9 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 	caller := &client.RemoteCaller{Lister: remote}
 	loc := &localLister{secrets: secrets, deps: deps, scrub: scrub}
 	return engine.MCPOptions{
-		Prepare: loc.prepare,
-		Scrub:   scrub,
+		Prepare:   loc.prepare,
+		BeginTurn: loc.beginTurn,
+		Scrub:     scrub,
 		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
 			return mcpCall(ctx, caller, loc, req)
 		},
@@ -94,11 +96,11 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 				}
 			case "stdio":
 				var lister *local.Lister
-				turnNone := engine.MCPListTurnNone(ctx)
-				if got, err = loc.list(ctx, name, cfg, opts, turnNone); err == nil {
+				turn := engine.MCPListTurnOf(ctx)
+				if got, err = loc.list(ctx, name, cfg, opts, turn); err == nil {
 					if lister, err = loc.get(ctx); err == nil {
 						var hash string
-						if hash, err = lister.PolicyHashFor(cfg, turnNone); err == nil {
+						if hash, err = lister.PolicyHashFor(cfg, turn.None); err == nil {
 							id, err = ids.local(cfg, hash)
 							err = identityErr(err)
 						}
@@ -232,12 +234,26 @@ func (l *localLister) stop(context.Context) {
 	}
 }
 
-func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, turnNone bool) (client.Listed, error) {
+func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, turn engine.MCPListTurn) (client.Listed, error) {
 	lister, err := l.get(ctx)
 	if err != nil {
 		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
 	}
-	return lister.ListFor(ctx, name, cfg, opts, turnNone)
+	return lister.ListFor(ctx, name, cfg, opts, local.ListTurn{ID: turn.ID, None: turn.None})
+}
+
+// beginTurn runs the turn's server self-test, before its listing, when a
+// confined process would serve one of servers. A run whose local servers
+// cannot be built runs none: its listings say why.
+func (l *localLister) beginTurn(ctx context.Context, turn engine.MCPListTurn, servers []config.MCPServer) {
+	if !slices.ContainsFunc(servers, func(s config.MCPServer) bool { return s.Transport == config.MCPTransportStdio }) {
+		return
+	}
+	c, err := l.caller(ctx)
+	if err != nil || c == nil {
+		return
+	}
+	c.BeginTurn(ctx, turn.ID, turn.None, servers)
 }
 
 // prepare builds the run's lister from the run's roster at engine start,

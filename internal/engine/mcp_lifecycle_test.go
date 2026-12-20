@@ -300,3 +300,74 @@ func TestGateClosedByCommandStopsServerStarts(t *testing.T) {
 		t.Fatalf("participants reply off %q", off)
 	}
 }
+
+// CS-11 deliverable 7: an engine start resolves the instances an earlier
+// engine left, under a roster whose sandbox is "required", by the backend
+// that started each: a confined instance by the confined backend and a turn's
+// own instance of a turn recorded "none", marked unconfined, by the
+// unconfined one. Both are ended and their directories and marks removed.
+func TestStartResolvesConfinedAndUnconfinedInstances(t *testing.T) {
+	type left struct {
+		dir, state string
+		unconfined bool
+		leftover   *sandbox.FakeLeftover
+	}
+	be := sandbox.NewFake(allCaps, append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)...)
+	unconf := sandbox.NewFakeUnconfined()
+	var lefts []*left
+	for _, unconfined := range []bool{false, true} {
+		l := &left{dir: t.TempDir(), state: filepath.Join(t.TempDir(), "fresh", "state-1"), unconfined: unconfined}
+		if err := os.MkdirAll(l.state, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mcp.InstanceLock(l.dir), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		owner := be
+		if unconfined {
+			if err := os.WriteFile(mcp.InstanceUnconfined(l.dir), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			owner = unconf
+		}
+		l.leftover = owner.AddLeftover(l.state, sandbox.FakeScript{})
+		lefts = append(lefts, l)
+	}
+	c := mcpCallHarness{roster: mcpGateRoster + "\n[tools.exec]\nsandbox = \"required\"\nkill_grace_s = 1\ncleanup_deadline_s = 1\n", pin: []string{"docs", "loc"},
+		opts: []enginetest.Option{enginetest.WithExec(engine.ExecOptions{
+			Backend:    be,
+			Unconfined: unconf,
+			Shells:     []string{fakeShell(t, "bash")},
+			SelfTest:   sandbox.SelfTestConfig{Dir: t.TempDir()},
+			TempDir:    t.TempDir(),
+		})},
+		marks: func(tx *journal.Tx) error {
+			for _, l := range lefts {
+				if _, err := tx.RecordMCPInstanceStarted(journal.MCPInstanceInput{Server: "loc", Kind: journal.MCPInstanceTurn, Owner: "author", StateDir: l.state, TempDir: l.dir}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}}
+	h, _ := c.start(t)
+	var open []journal.MCPInstance
+	if err := h.Store.Tx(func(tx *journal.Tx) (err error) {
+		open, err = tx.UnresolvedMCPInstances("")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reason, closed := h.Engine.ExecGate().Closed(); closed || len(open) != 0 {
+		t.Fatalf("unresolved %v, gate %q", open, reason)
+	}
+	for _, l := range lefts {
+		if l.leftover.Alive() {
+			t.Errorf("unconfined %v: the leftover was not ended", l.unconfined)
+		}
+		for _, p := range []string{l.dir, l.state, mcp.InstanceLock(l.dir), mcp.InstanceUnconfined(l.dir)} {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Errorf("unconfined %v: %s remains (%v)", l.unconfined, p, err)
+			}
+		}
+	}
+}

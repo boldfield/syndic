@@ -60,21 +60,28 @@ type MCPListed struct {
 	Identity string
 }
 
-type mcpListTurnNoneKey struct{}
-
-// WithMCPListTurnNone returns ctx marked as the listing of a turn recorded
-// "none" (v26 delta, section 4): a List that starts a local instance for it
-// starts the turn's listing instance of a server whose instance is "turn"
-// unconfined, and gives the identity of that process. A listing whose ctx is
-// not marked belongs to no such turn.
-func WithMCPListTurnNone(ctx context.Context) context.Context {
-	return context.WithValue(ctx, mcpListTurnNoneKey{}, true)
+// MCPListTurn is the turn a listing is made for: its id, and whether it is
+// recorded "none" (v26 delta, section 4). The zero value is a listing that
+// belongs to no turn: the run's own at start, or one at apply.
+type MCPListTurn struct {
+	ID   string
+	None bool
 }
 
-// MCPListTurnNone reports whether ctx is the listing of a turn recorded
-// "none".
-func MCPListTurnNone(ctx context.Context) bool {
-	v, _ := ctx.Value(mcpListTurnNoneKey{}).(bool)
+type mcpListTurnKey struct{}
+
+// WithMCPListTurn returns ctx marked as the listing of turn. A List that
+// starts a local instance for it starts the turn's listing instance of a
+// server whose instance is "turn" in the turn's recorded state, unconfined
+// for a turn recorded "none", and gives the identity of the process that
+// serves it (v26 delta, section 6).
+func WithMCPListTurn(ctx context.Context, turn MCPListTurn) context.Context {
+	return context.WithValue(ctx, mcpListTurnKey{}, turn)
+}
+
+// MCPListTurnOf is the turn ctx is the listing of, or the zero value.
+func MCPListTurnOf(ctx context.Context) MCPListTurn {
+	v, _ := ctx.Value(mcpListTurnKey{}).(MCPListTurn)
 	return v
 }
 
@@ -123,6 +130,14 @@ type MCPOptions struct {
 	// "Self-test"). ctx is the engine's start context, which ends when the
 	// engine stops; Prepare bounds its own work within it.
 	Prepare func(ctx context.Context, roster *config.Roster)
+
+	// BeginTurn, when set, is called once before a turn's listing, with the
+	// turn and the configurations of the servers its preset grants, outside
+	// every listing's timeout: the daemon runs the turn's server self-test
+	// here when a confined process would serve one of them (v9 delta,
+	// section 6, "Self-test": before the first local instance of each turn;
+	// v26 delta, section 6).
+	BeginTurn func(ctx context.Context, turn MCPListTurn, servers []config.MCPServer)
 
 	// EndTurn is called once a turn has become terminal, with its id: any
 	// remote session held for the turn ends (v9 delta, section 9). It runs
@@ -248,7 +263,7 @@ type mcpListResult struct {
 
 // listMCPServers lists each server, in name order, bounded by the server's
 // timeout. It holds no lock.
-func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, servers []string, turnNone bool) map[string]mcpListResult {
+func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, servers []string, turn MCPListTurn) map[string]mcpListResult {
 	out := make(map[string]mcpListResult, len(servers))
 	for _, name := range servers {
 		cfg := roster.MCP.Servers[name]
@@ -265,8 +280,8 @@ func (e *Engine) listMCPServers(ctx context.Context, roster *config.Roster, serv
 			timeout = time.Duration(*cfg.TimeoutS) * time.Second
 		}
 		lctx, cancel := context.WithTimeout(ctx, timeout)
-		if turnNone {
-			lctx = WithMCPListTurnNone(lctx)
+		if turn != (MCPListTurn{}) {
+			lctx = WithMCPListTurn(lctx, turn)
 		}
 		listed, err := e.mcp.List(lctx, name, cfg, mcpListOptions(roster))
 		cancel()
@@ -310,7 +325,7 @@ func (e *Engine) mcpStartRecord(ctx context.Context, roster *config.Roster, rost
 	if e.mcp.Prepare != nil {
 		e.mcp.Prepare(ctx, roster)
 	}
-	results := e.listMCPServers(ctx, roster, servers, false)
+	results := e.listMCPServers(ctx, roster, servers, MCPListTurn{})
 	rec := &manifest.MCP{PinFileSHA256: hash, Servers: map[string]manifest.MCPServer{}}
 	listings := make(map[string]mcpServerListing, len(servers))
 	for _, name := range servers {
@@ -684,7 +699,15 @@ func (e *Engine) prepareMCPTurn(t *openTurn) {
 		return
 	}
 	ctx, cancel := e.mcpContext()
-	results := e.listMCPServers(ctx, roster, servers, t.sandboxState == journal.TurnSandboxNone)
+	turn := MCPListTurn{ID: t.id, None: t.sandboxState == journal.TurnSandboxNone}
+	if e.mcp.BeginTurn != nil {
+		cfgs := make([]config.MCPServer, 0, len(servers))
+		for _, name := range servers {
+			cfgs = append(cfgs, roster.MCP.Servers[name])
+		}
+		e.mcp.BeginTurn(ctx, turn, cfgs)
+	}
+	results := e.listMCPServers(ctx, roster, servers, turn)
 	cancel()
 	var all []config.MCPToolRef
 	for _, id := range mcpParticipants(t.eff.Preset) {

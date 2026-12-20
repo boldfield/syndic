@@ -158,25 +158,41 @@ func (l *Lister) Instances() *mcp.Instances { return l.instances }
 // instance receives no tool call and keeps no state: its directories are
 // removed once the instance has ended. A server that is off for the run, whose
 // gate is closed, that fails to start or does not answer in time is not
-// offered, and the error says why.
+// offered, and the error says why. A listing made by List belongs to no turn
+// and runs under the roster's sandbox.
 func (l *Lister) List(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
-	return l.ListFor(ctx, name, cfg, opts, false)
+	return l.ListFor(ctx, name, cfg, opts, ListTurn{})
 }
 
-// ListFor is List for a turn: turnNone says the turn is recorded "none", so
-// the listing instance of a server whose instance is "turn" runs unconfined
-// (v26 delta, section 6). The listing instance of a server whose instance is
-// "run" is confined under the roster's sandbox whatever the turn.
-func (l *Lister) ListFor(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, turnNone bool) (client.Listed, error) {
+// ListTurn is the turn a listing is made for: its id, and whether it is
+// recorded "none". The zero value is a listing that belongs to no turn.
+type ListTurn struct {
+	ID   string
+	None bool
+}
+
+// ListFor is List for a turn (v26 delta, section 6). The listing instance of
+// a server whose instance is "turn" runs in the turn's recorded state,
+// unconfined for a turn recorded "none"; a server whose instance is "run" is
+// listed on the run instance, confined or not by the roster whatever the
+// turn. A listing that a confined process serves is held to the turn's server
+// self-test, run once for the turn (BeginTurn), as the turn's calls are; one
+// that an unconfined process serves runs none.
+func (l *Lister) ListFor(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, turn ListTurn) (client.Listed, error) {
 	if cfg.Transport != "stdio" {
 		return client.Listed{}, fmt.Errorf("mcp: server %q is not a local server", name)
 	}
-	if reason := l.OffFor(cfg, turnNone); reason != "" {
+	if reason := l.OffFor(cfg, turn.None); reason != "" {
 		return client.Listed{}, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, name, reason)
 	}
 	if l.run.Gate != nil {
 		if err := l.run.Gate.Enter(); err != nil {
 			return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
+		}
+	}
+	if turn.ID != "" && l.caller != nil && !l.UnconfinedFor(cfg, turn.None) {
+		if reason := l.caller.selfTest(ctx, turn.ID); reason != "" {
+			return client.Listed{}, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, name, reason)
 		}
 	}
 	timeout := time.Duration(config.DefaultMCPTimeoutS) * time.Second
@@ -200,7 +216,7 @@ func (l *Lister) ListFor(ctx context.Context, name string, cfg config.MCPServer,
 	}
 	req := mcp.InstanceRequest{InstanceRecord: state.For(mcp.InstanceRecord{
 		Server: name, Kind: mcp.ListingInstance, Owner: "listing", TempDir: filepath.Clean(tmp),
-	}), Unconfined: !l.backendNone() && l.UnconfinedFor(cfg, turnNone)}
+	}), Unconfined: !l.backendNone() && l.UnconfinedFor(cfg, turn.None)}
 	got, err := mcp.Offer(ctx, l.instances, req, timeout, func(ctx context.Context, inst *mcp.Instance) (client.Listed, error) {
 		s := &wire.Stream{Messages: wire.NewLineReader(inst.Stdout(), wire.DefaultLimits())}
 		return client.ListStdio(ctx, cfg.Protocol, inst.Stdin(), s, opts)
@@ -212,6 +228,7 @@ func (l *Lister) ListFor(ctx context.Context, name string, cfg config.MCPServer,
 	_ = state.Release()
 	_ = os.RemoveAll(tmp)
 	_ = os.Remove(mcp.InstanceLock(tmp))
+	_ = os.Remove(mcp.InstanceUnconfined(tmp))
 	return got, l.scrubErr(err)
 }
 

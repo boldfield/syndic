@@ -251,19 +251,36 @@ func (m *Instances) open(ctx context.Context, req InstanceRequest) (*Instance, e
 	// The supervisor lock exists, empty, before the instance is journaled:
 	// recovery reads an empty one as nothing started, and a journaled
 	// instance with none as one whose start it cannot account for.
+	// An instance that runs unconfined in a run whose instances are
+	// otherwise confined is marked so, beside its lock and before it is
+	// journaled, so that recovery ends it with the backend that started it.
+	mark := ""
+	if req.TempDir != "" && req.Unconfined && m.Unconfined == "" && m.TurnUnconfined != "" {
+		mark = InstanceUnconfined(req.TempDir)
+		f, err := os.OpenFile(mark, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("mcp: unconfined mark: %w", err)
+		}
+		_ = f.Close()
+	}
 	lock := ""
 	if req.TempDir != "" {
 		lock = InstanceLock(req.TempDir)
 		f, err := os.OpenFile(lock, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
+			if mark != "" {
+				_ = os.Remove(mark)
+			}
 			return nil, fmt.Errorf("mcp: supervisor lock: %w", err)
 		}
 		_ = f.Close()
 	}
 	id, err := m.Journal.Started(req.InstanceRecord)
 	if err != nil {
-		if lock != "" {
-			_ = os.Remove(lock)
+		for _, f := range []string{lock, mark} {
+			if f != "" {
+				_ = os.Remove(f)
+			}
 		}
 		return nil, fmt.Errorf("mcp: journal instance start: %w", err)
 	}
@@ -523,4 +540,13 @@ func (i *Instance) finish() error {
 // finds it from the journaled instance alone.
 func InstanceLock(tempDir string) string {
 	return filepath.Clean(tempDir) + ".supervisor.lock"
+}
+
+// InstanceUnconfined is the mark, beside the lock, of an instance whose
+// temporary directory is tempDir and that runs unconfined in a run whose
+// instances are otherwise confined: a turn's own instance of a turn recorded
+// "none" (v26 delta, section 6). Recovery reads it to end the instance with
+// the backend that started it; it is removed with the lock.
+func InstanceUnconfined(tempDir string) string {
+	return filepath.Clean(tempDir) + ".unconfined"
 }

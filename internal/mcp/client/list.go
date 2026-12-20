@@ -57,34 +57,55 @@ func wireResult(r wire.Response) (json.RawMessage, error) {
 // shows a legacy server; section 6: discovery and listing share the server's
 // timeout).
 func ListStdio(ctx context.Context, protocol string, w io.Writer, s *wire.Stream, opts mcp.ListOptions) (Listed, error) {
-	got, sess, err := ListStdioKeep(ctx, protocol, w, s, opts, nil)
-	if sess != nil {
-		sess.Close()
+	got, kept, err := ListStdioKeep(ctx, protocol, w, s, opts, StdioSession{}, nil)
+	if kept.Legacy != nil {
+		kept.Legacy.Close()
 	}
 	return got, err
 }
 
+// StdioSession is what a stdio process that serves more than one exchange
+// keeps of its revision (v9 delta, section 3: the revision holds for the life
+// of the process): the revision decided, and under the legacy revision the
+// session initialized on it. The zero value is a process not yet detected.
+type StdioSession struct {
+	Revision string
+	Legacy   *LegacyStdio
+}
+
 // ListStdioKeep is ListStdio for a process that also serves calls and later
-// listings: a legacy session it opens is returned open, and one passed in as
-// kept is used as it is, with no discovery and no second initialize (v9
-// delta, section 3: the revision holds for the life of the process).
-func ListStdioKeep(ctx context.Context, protocol string, w io.Writer, s *wire.Stream, opts mcp.ListOptions, kept *LegacyStdio) (Listed, *LegacyStdio, error) {
-	if kept != nil {
-		ls, err := listLegacy(ctx, kept, opts)
+// listings. A session kept from an earlier exchange is used as it is, with no
+// discovery and no second initialize; otherwise the revision is detected, and
+// the session returned is what was decided, a legacy session open. next numbers
+// the requests under the current revision; nil numbers them from 1.
+func ListStdioKeep(ctx context.Context, protocol string, w io.Writer, s *wire.Stream, opts mcp.ListOptions, kept StdioSession, next func() int64) (Listed, StdioSession, error) {
+	if next == nil {
+		var n int64
+		next = func() int64 { n++; return n }
+	}
+	info := DefaultClientInfo()
+	switch {
+	case kept.Legacy != nil:
+		ls, err := listLegacy(ctx, kept.Legacy, opts)
 		if err != nil {
-			return Listed{}, nil, err
+			return Listed{}, StdioSession{}, err
 		}
 		return Listed{Listing: ls, Revision: mcp.LegacyRevision}, kept, nil
+	case kept.Revision == mcp.CurrentRevision:
+		ls, err := listCurrent(ctx, w, s, opts, info, next)
+		if err != nil {
+			return Listed{}, StdioSession{}, err
+		}
+		return Listed{Listing: ls, Revision: mcp.CurrentRevision}, kept, nil
 	}
 	if protocol == "" {
 		protocol = mcp.ProtocolAuto
 	}
-	info := DefaultClientInfo()
 	var wait time.Duration
 	if dl, ok := ctx.Deadline(); ok {
 		left := time.Until(dl)
 		if left <= 0 {
-			return Listed{}, nil, context.DeadlineExceeded
+			return Listed{}, StdioSession{}, context.DeadlineExceeded
 		}
 		if wait = left / 2; wait <= 0 {
 			wait = left
@@ -93,35 +114,37 @@ func ListStdioKeep(ctx context.Context, protocol string, w io.Writer, s *wire.St
 	d := DiscoverStdio(protocol, wait, w, s, info)
 	switch d.Outcome {
 	case mcp.OutcomeCurrent:
-		var n int64
-		ls, err := mcp.ListTools(func(cursor string) (json.RawMessage, error) {
-			n++
-			r, err := SendCurrentStdioContext(ctx, w, s, n, "tools/list", ListParams(cursor), info)
-			if err != nil {
-				return nil, err
-			}
-			return wireResult(r)
-		}, opts)
+		ls, err := listCurrent(ctx, w, s, opts, info, next)
 		if err != nil {
-			return Listed{}, nil, err
+			return Listed{}, StdioSession{}, err
 		}
-		return Listed{Listing: ls, Revision: d.Revision}, nil, nil
+		return Listed{Listing: ls, Revision: d.Revision}, StdioSession{Revision: d.Revision}, nil
 	case mcp.OutcomeLegacy:
 		sess, err := OpenLegacyStdioContext(ctx, w, s, info)
 		if err != nil {
-			return Listed{}, nil, err
+			return Listed{}, StdioSession{}, err
 		}
 		ls, err := listLegacy(ctx, sess, opts)
 		if err != nil {
 			sess.Close()
-			return Listed{}, nil, err
+			return Listed{}, StdioSession{}, err
 		}
-		return Listed{Listing: ls, Revision: d.Revision}, sess, nil
+		return Listed{Listing: ls, Revision: d.Revision}, StdioSession{Revision: d.Revision, Legacy: sess}, nil
 	}
 	if d.Err != nil {
-		return Listed{}, nil, d.Err
+		return Listed{}, StdioSession{}, d.Err
 	}
-	return Listed{}, nil, errors.New(d.Reason)
+	return Listed{}, StdioSession{}, errors.New(d.Reason)
+}
+
+func listCurrent(ctx context.Context, w io.Writer, s *wire.Stream, opts mcp.ListOptions, info ClientInfo, next func() int64) (*mcp.Listing, error) {
+	return mcp.ListTools(func(cursor string) (json.RawMessage, error) {
+		r, err := SendCurrentStdioContext(ctx, w, s, next(), "tools/list", ListParams(cursor), info)
+		if err != nil {
+			return nil, err
+		}
+		return wireResult(r)
+	}, opts)
 }
 
 func listLegacy(ctx context.Context, sess *LegacyStdio, opts mcp.ListOptions) (*mcp.Listing, error) {

@@ -112,6 +112,7 @@ func (e *Engine) recoverMCPInstances(ctx context.Context, roster *config.Roster,
 			}
 			if in.TempDir != "" && filepath.IsAbs(in.TempDir) {
 				_ = os.Remove(mcp.InstanceLock(in.TempDir))
+				_ = os.Remove(mcp.InstanceUnconfined(in.TempDir))
 			}
 			for _, dir := range []string{in.TempDir, in.WorkspaceDir, freshStateDir(in.StateDir)} {
 				if dir == "" || !filepath.IsAbs(dir) {
@@ -138,6 +139,16 @@ func (e *Engine) recoverMCPInstances(ctx context.Context, roster *config.Roster,
 // v7's sequence, bounded by the cleanup deadline, ends what it finds.
 func (e *Engine) establishNoInstance(ctx context.Context, roster *config.Roster, execSt *execState, in journal.MCPInstance) bool {
 	backend, seq := e.mcpRecoveryBackend(roster, execSt)
+	if in.TempDir != "" {
+		// A turn's own instance of a turn recorded "none" ran unconfined in
+		// a run whose instances were otherwise confined, and was marked so
+		// before it was journaled: the unconfined backend started it, and
+		// only that backend can find what remains of it (v26 delta, section
+		// 6).
+		if _, err := os.Lstat(mcp.InstanceUnconfined(in.TempDir)); err == nil {
+			backend = e.unconfinedBackend()
+		}
+	}
 	if backend == nil {
 		return false
 	}

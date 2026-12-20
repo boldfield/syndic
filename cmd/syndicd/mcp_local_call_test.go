@@ -314,6 +314,16 @@ func TestDaemonLocalCallRefusalsSendNothing(t *testing.T) {
 				t.Fatalf("fixture received %d tools/call", n)
 			}
 			calls := authorCalls(t, h, turn)
+			if name == "self-test" {
+				// The turn's self-test runs before its listing, and its failure
+				// leaves the server unoffered for the turn: the turn's listing
+				// starts nothing and no call is recorded (v9 delta, section 6,
+				// "Self-test"; v26 delta, section 6).
+				if len(calls) != 0 || len(b.Starts()) != listings-1 {
+					t.Fatalf("author's calls %+v, %d starts; want none and only the start listing's", calls, len(b.Starts()))
+				}
+				return
+			}
 			if len(calls) != 1 || calls[0].Result == nil || calls[0].Result.ErrorCode != "mcp_not_sent" {
 				t.Fatalf("author's calls %+v", calls)
 			}
