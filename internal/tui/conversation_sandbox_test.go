@@ -36,11 +36,13 @@ type sandboxEngine struct {
 	features atomic.Pointer[[]string]
 	reply    atomic.Pointer[wire.ConversationSandboxReply] // the values of every reply but its conversation id
 	refuse   atomic.Bool
+	submit   atomic.Pointer[wire.SubmitReply] // the reply to a submit, or a turn "t-wire" when not set
 
-	mu    sync.Mutex
-	asks  []sandboxAsk
-	conns []net.Conn // every connection accepted, closed at the test's end
-	ended bool       // the test has ended: a connection accepted now is closed
+	mu      sync.Mutex
+	asks    []sandboxAsk
+	submits []wire.SubmitRequest // every submit received, a retry included
+	conns   []net.Conn           // every connection accepted, closed at the test's end
+	ended   bool                 // the test has ended: a connection accepted now is closed
 
 	serving sync.WaitGroup // the accept loop and every connection's server
 }
@@ -121,6 +123,17 @@ func (e *sandboxEngine) serve(c net.Conn) {
 			body = wire.StatusReply{}
 		case wire.RequestSubscribe:
 			body = wire.SubscribeReply{OK: true, LiveFromSeq: 1}
+		case wire.RequestSubmit:
+			var req wire.SubmitRequest
+			_ = json.Unmarshal(f.Body, &req)
+			e.mu.Lock()
+			e.submits = append(e.submits, req)
+			e.mu.Unlock()
+			rep := wire.SubmitReply{TurnID: "t-wire", ConversationID: sandboxConv}
+			if p := e.submit.Load(); p != nil {
+				rep = *p
+			}
+			body = rep
 		case wire.RequestConversationSandbox:
 			var req wire.ConversationSandboxRequest
 			_ = json.Unmarshal(f.Body, &req)
@@ -173,6 +186,8 @@ func newSandboxRig(t *testing.T, eng *sandboxEngine) *sandboxRig {
 		}
 	})
 	app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	// The one-second tick of an open turn is not waited for.
+	app.tickRunning = true
 	r := &sandboxRig{t: t, eng: eng, app: app}
 	r.connect(connectFirst)
 	return r
@@ -301,6 +316,13 @@ var (
 func at(f wire.ConversationSandboxReply, seq int64) wire.ConversationSandboxReply {
 	f.Seq = seq
 	return f
+}
+
+// submitted is the submits the engine received.
+func (e *sandboxEngine) submitted() []wire.SubmitRequest {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.submits)
 }
 
 // wantHeld checks all five values of the snapshot against f, or that none is
@@ -476,19 +498,29 @@ func TestSandboxOpeningSetAndEventInEveryOrder(t *testing.T) {
 // Carried from review: set reply (seq 2), opening reply (seq 1), event (seq
 // 2), the snapshot asserted after each.
 func TestSandboxSetThenOpeningReplyThenEvent(t *testing.T) {
-	r := newSandboxRig(t, newSandboxEngine(t, sandboxFeature))
+	// Under a roster that sandboxes: the opening reply (seq 1) says the
+	// opt-out is in force, the set's reply (seq 2) says it was removed.
+	inForce := wire.ConversationSandboxReply{OptOut: true, Seq: 1, Permitted: true, RosterSandbox: "required", NextTurn: "none"}
+	removed := wire.ConversationSandboxReply{OptOut: false, Seq: 2, Permitted: true, RosterSandbox: "required", NextTurn: "required"}
+	eng := newSandboxEngine(t, sandboxFeature)
+	eng.reply.Store(&inForce)
+	r := newSandboxRig(t, eng)
 	opening := r.one("the connection")
-	setReply, err := r.set(false, setFix)
+	r.wantPhrase("the opening read not answered", phraseSandboxChecks)
+	setReply, err := r.set(false, removed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.takeSet(setReply)
-	r.wantHeld("after the set's reply", &setFix)
+	r.wantHeld("after the set's reply", &removed)
+	r.wantPhrase("after the set's reply", "")
 	r.handle(opening)
-	r.wantHeld("after the opening reply", &setFix)
+	r.wantHeld("after the opening reply", &removed)
+	r.wantPhrase("between the stale reply and the event", "")
 	r.wantReads("after the opening reply", sandboxConv)
 	r.event(sandboxConv, 2, false)
-	r.wantHeld("after the event", &setFix)
+	r.wantHeld("after the event", &removed)
+	r.wantPhrase("after the event", "")
 	r.wantReads("after the event, its seq equal to the snapshot's", sandboxConv)
 }
 

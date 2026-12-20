@@ -1478,6 +1478,10 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 	a.submitAnswered(msg)
 	if msg.err == nil {
 		a.noteOptOutNotApplied(msg)
+		if msg.state == wire.StateSelecting && a.state.TurnState[msg.turnID] == "" {
+			// The turn appears at once; its preset and estimate arrive with the selection.
+			a.state = setTurnState(a.state, msg.turnID, wire.StateSelecting)
+		}
 		a.noteSubmitSandbox(msg)
 	}
 	if msg.err != nil {
@@ -1494,10 +1498,6 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 		a.inputs[msg.turnID] = msg.sub.input
 	}
 	a.state.TurnConversation = withTurnConversation(a.state.TurnConversation, msg.turnID, msg.conversationID)
-	if msg.state == wire.StateSelecting && a.state.TurnState[msg.turnID] == "" {
-		// The turn appears at once; its preset and estimate arrive with the selection.
-		a.state = setTurnState(a.state, msg.turnID, wire.StateSelecting)
-	}
 	// A reply that belongs to an earlier opening does not move the screen:
 	// the conversation was left since, and what is typed now is not its input.
 	if msg.sub.openingSet && msg.sub.opening != a.opening {

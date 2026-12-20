@@ -1,11 +1,14 @@
 package tui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/wire"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 // statusHas says which of the three phrases of the v26 delta the status line
@@ -160,15 +163,78 @@ func TestSandboxStatusOpening(t *testing.T) {
 	r.wantPhrase("opening answered", phraseNoSandbox)
 }
 
-// Holding no snapshot withholds nothing: Enter submits.
+// Holding no snapshot withholds nothing: Enter submits and a retry is sent,
+// each request reaching the engine and its reply handled.
 func TestSandboxCheckingSubmitIsSent(t *testing.T) {
-	eng := newSandboxEngine(t, sandboxFeature)
+	eng := newSandboxEngine(t, sandboxFeature, wire.FeatureRetry)
 	r := newSandboxRig(t, eng)
 	r.wantPhrase("checking", phraseSandboxChecks)
 	r.app.input.SetValue("hello")
 	cmd := r.app.enter()
 	if cmd == nil {
 		t.Fatal("Enter sent nothing while no snapshot was held")
+	}
+	msg, ok := cmd().(submitMsg)
+	if !ok || msg.err != nil {
+		t.Fatalf("submit answered %+v", msg)
+	}
+	if got := eng.submitted(); len(got) != 1 || got[0].Input != "hello" || got[0].RetryOf != "" {
+		t.Fatalf("submits received: %+v", got)
+	}
+	r.update(msg)
+	r.wantPhrase("a submit answered, no snapshot", "")
+	r.endTurn("t-wire")
+
+	r.app.sandbox = nil
+	retry := cmdRetry(r.app, nil)
+	if retry == nil {
+		t.Fatalf("a retry was not sent while checking: %q", r.app.refusal)
+	}
+	if msg, ok = retry().(submitMsg); !ok || msg.err != nil {
+		t.Fatalf("retry answered %+v", msg)
+	}
+	if got := eng.submitted(); len(got) != 2 || got[1].RetryOf != "t-wire" {
+		t.Fatalf("submits received: %+v", got)
+	}
+	r.update(msg)
+	r.wantPhrase("a retry answered, its turn already ended, no snapshot", phraseSandboxChecks)
+}
+
+// A replayed reply after the key is restored: the roster permits the opt-out
+// again, the line says no sandbox when idle, and neither notice but the one of
+// the admitted turn is shown.
+func TestSandboxReplayAfterKeyRestored(t *testing.T) {
+	eng := newSandboxEngine(t, sandboxFeature)
+	r := newSandboxRig(t, eng) // openFix: the key false, an opt-out stored
+	r.handle(r.one("the connection"))
+	r.wantPhrase("key false", phraseNotPermitted)
+	if n := r.notice(); n != noticeRosterWithdrew {
+		t.Fatalf("notice at the first snapshot: %q", n)
+	}
+	eng.reply.Store(&noneFix) // the key restored
+	r.reconnect()
+	r.handle(r.one("the reconnect"))
+	r.wantPhrase("key restored, idle", phraseNoSandbox)
+	if n := r.notice(); n != "" {
+		t.Errorf("a notice at the snapshot after the key was restored: %q", n)
+	}
+	// The replay of the submit the roster admitted required: its reply is
+	// rebuilt from the turn's row and still says the opt-out was not applied.
+	eng.submit.Store(&wire.SubmitReply{TurnID: "t9", ConversationID: sandboxConv, OptOutNotApplied: true})
+	r.app.input.SetValue("hello")
+	msg, ok := r.app.enter()().(submitMsg)
+	if !ok || msg.err != nil {
+		t.Fatalf("submit answered %+v", msg)
+	}
+	r.update(msg)
+	if n := r.notice(); n != noticeNotApplied {
+		t.Errorf("notice of the replayed reply: %q", n)
+	}
+	r.wantPhrase("the replayed turn open", "")
+	r.endTurn("t9")
+	r.wantPhrase("idle after the replayed turn", phraseNoSandbox)
+	if n := r.notice(); n != "" {
+		t.Errorf("a notice at the end of the turn: %q", n)
 	}
 }
 
@@ -184,8 +250,16 @@ func TestSandboxStatusOpenTurn(t *testing.T) {
 	// Turn recorded required while the snapshot says in force (stale): no phrase.
 	r.submit("t1", "", false)
 	r.wantPhrase("a turn recorded required, stale snapshot in force", "")
+	// The event that clears the opt-out and the read it sends are handled
+	// before the turn ends: the idle line is the refreshed snapshot's.
+	p19 := at(plainFix, 19)
+	eng.reply.Store(&p19)
+	r.event(sandboxConv, 19, false)
+	r.wantPhrase("the clearing event, read not answered", "")
+	r.handle(r.one("the clearing event's read"))
+	r.wantPhrase("the refreshed snapshot, turn open", "")
 	r.endTurn("t1")
-	r.wantPhrase("after the turn", phraseNoSandbox)
+	r.wantPhrase("after the turn, refreshed snapshot", "")
 
 	// Turn recorded none: no sandbox, even if the snapshot says not permitted.
 	o20 := at(openFix, 20)
@@ -245,18 +319,77 @@ func TestSandboxTurnReplyCarriesSandbox(t *testing.T) {
 		t.Fatalf("turn reply's sandbox not kept: %q", got)
 	}
 	r.wantPhrase("turn reply none", phraseNoSandbox)
-	// The submit's reply was handled before turn_submitted: the record keeps it.
 	r.endTurn("t1")
-	r.submit("t4", "none", true)
-	body := wire.Frame{Type: "event", Kind: wire.EventKindTurnSubmitted, Seq: 50}
-	_ = body
-	ti := r.app.state.Turns["t4"]
-	if ti.Sandbox != "none" || !ti.OptOutNotApplied {
-		t.Errorf("record of the submit's reply: %+v", ti)
+	r.app.state = MergeTurn(r.app.state, "t1", &wire.TurnReply{State: "approved", Sandbox: "unknown"}, r.app.now())
+	r.app.state.CurrentTurn = "t1"
+	r.wantPhrase("a turn whose sandbox is unknown", "")
+}
+
+// The submit's reply handled before turn_submitted: the record keeps what the
+// reply gave, for a turn recorded none and for a turn admitted required with
+// the opt-out not applied, and the line shows it after the event.
+func TestSandboxSubmitReplyBeforeTurnSubmitted(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		sandbox    string
+		notApplied bool
+		want       string
+	}{
+		{"none", "none", false, phraseNoSandbox},
+		{"required, opt-out not applied", "", true, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eng := newSandboxEngine(t, sandboxFeature)
+			eng.reply.Store(&plainFix)
+			r := newSandboxRig(t, eng)
+			r.handle(r.one("the connection"))
+			r.submit("t4", c.sandbox, c.notApplied)
+			body, _ := json.Marshal(wire.EvTurnSubmitted{TurnID: "t4", ConversationID: sandboxConv})
+			r.app.state = apply(r.app.state, wire.Frame{Type: "event", Kind: wire.EventKindTurnSubmitted, Seq: 50, Body: body})
+			ti := r.app.state.Turns["t4"]
+			if ti.Sandbox != c.sandbox || ti.OptOutNotApplied != c.notApplied {
+				t.Errorf("record after turn_submitted: %+v", ti)
+			}
+			r.wantPhrase("after turn_submitted", c.want)
+		})
 	}
-	r.wantPhrase("unknown turn", phraseNoSandbox)
-	r.app.state = MergeTurn(r.app.state, "t4", &wire.TurnReply{State: "submitted", Sandbox: "unknown"}, r.app.now())
-	r.wantPhrase("a turn whose state is unknown", "")
+}
+
+// A selected submit's reply carrying the sandbox members keeps the turn
+// selecting, with its time and no preset, whichever the members.
+func TestSandboxSelectingSubmitKeepsSelecting(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		sandbox    string
+		notApplied bool
+		want       string
+	}{
+		{"required", "", false, ""},
+		{"none", "none", false, phraseNoSandbox},
+		{"required, opt-out not applied", "", true, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eng := newSandboxEngine(t, sandboxFeature)
+			eng.reply.Store(&plainFix)
+			r := newSandboxRig(t, eng)
+			r.handle(r.one("the connection"))
+			r.update(submitMsg{turnID: "t1", conversationID: sandboxConv, state: wire.StateSelecting, sub: submission{input: "hi"}, sandbox: c.sandbox, optOutNotApplied: c.notApplied})
+			if got := r.app.state.TurnState["t1"]; got != wire.StateSelecting {
+				t.Errorf("turn state %q, want selecting", got)
+			}
+			ti := r.app.state.Turns["t1"]
+			if ti.State != wire.StateSelecting || ti.SubmittedAt.IsZero() || ti.Preset != "" {
+				t.Errorf("record %+v, want selecting with its time and no preset", ti)
+			}
+			if ti.Sandbox != c.sandbox || ti.OptOutNotApplied != c.notApplied {
+				t.Errorf("record %+v lost the sandbox members", ti)
+			}
+			r.wantPhrase("selecting", c.want)
+			if line := r.app.statusLine(200); !strings.Contains(line, "selecting") {
+				t.Errorf("status line %q lost the selecting state", line)
+			}
+		})
+	}
 }
 
 // The notice of the present state: once for a conversation while it stays
@@ -362,6 +495,18 @@ func TestSandboxStatusWithoutFeature(t *testing.T) {
 	r.wantPhrase("a snapshot held without the feature", "")
 	r.submit("t1", "none", false)
 	r.wantPhrase("a none turn without the feature", "")
+	r.endTurn("t1")
+	r.app.input.SetValue("hello")
+	cmd := r.app.enter()
+	if cmd == nil {
+		t.Fatal("Enter sent nothing on an engine without the feature")
+	}
+	msg, ok := cmd().(submitMsg)
+	if !ok || msg.err != nil || len(eng.submitted()) != 1 {
+		t.Fatalf("submit answered %+v, received %+v", msg, eng.submitted())
+	}
+	r.update(msg)
+	r.wantPhrase("a submit answered without the feature", "")
 }
 
 // A snapshot held on a connection with the feature is not drawn on a
@@ -397,17 +542,31 @@ func TestSandboxStatusFit(t *testing.T) {
 	}
 }
 
-// Styles: the phrase is wrapped in a style when colour is on, and the words
-// are the same in the plain frame.
+// Styles: with colour on the warning and the notice are drawn in the styles
+// the TUI has, and the plain frame carries the same words and no escape.
 func TestSandboxStyledPhrase(t *testing.T) {
-	line := "p · " + phraseNoSandbox + "    tab: switch  /help"
-	if got := styleSandboxPhrase(line, phraseNoSandbox, true); got != line {
-		t.Errorf("plain frame changed the line: %q", got)
-	}
-	if got := styleSandboxPhrase(line, phraseNoSandbox, false); !strings.Contains(got, phraseNoSandbox) {
-		t.Errorf("styled line lost the words: %q", got)
-	}
-	if lipgloss.NewStyle().Render("x") != "x" {
-		t.Skip("unexpected renderer")
+	prev := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prev) })
+	for _, c := range []struct {
+		phrase string
+		style  lipgloss.Style
+	}{
+		{phraseNoSandbox, draftBanner},
+		{phraseNotPermitted, promptMark},
+		{phraseSandboxChecks, promptMark},
+	} {
+		line := "p · " + c.phrase + "    tab: switch  /help"
+		if got := styleSandboxPhrase(line, c.phrase, true); got != line {
+			t.Errorf("plain frame changed the line: %q", got)
+		}
+		got := styleSandboxPhrase(line, c.phrase, false)
+		want := "p · " + c.style.Render(c.phrase) + "    tab: switch  /help"
+		if got != want || !strings.Contains(got, "\x1b[") {
+			t.Errorf("%q drawn %q, want %q", c.phrase, got, want)
+		}
+		if ansi.Strip(got) != line {
+			t.Errorf("styled line carries other words: %q", ansi.Strip(got))
+		}
 	}
 }
