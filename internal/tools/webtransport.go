@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sync/atomic"
 	"time"
 )
 
@@ -78,6 +79,9 @@ type PinnedFetcher struct {
 	resolver Resolver
 	recheck  func() error
 
+	// public is set once check 1 passed a URL of the call by the public set.
+	public atomic.Bool
+
 	// Test seams; unexported so production code cannot weaken the rules.
 	dial      func(ctx context.Context, network, addr string) (net.Conn, error)
 	tlsConfig *tls.Config
@@ -120,9 +124,20 @@ func (f *PinnedFetcher) check() error {
 	return f.recheck()
 }
 
+// CanaryPublic reports whether check 1 passed some URL this fetcher was asked
+// for, the model's or a redirect target, with a view holding a window that is
+// in the corpus and in the call's public set (v27 delta, section 6). It is a
+// fact of the call: once true it stays true, whatever a later hop, the
+// referee or the step decided.
+func (f *PinnedFetcher) CanaryPublic() bool { return f.public.Load() }
+
 // Fetch sends one GET. A refusal is a *RefusalError.
 func (f *PinnedFetcher) Fetch(ctx context.Context, rawURL string) (*http.Response, error) {
-	if v := f.screener.Screen(rawURL); !v.Allowed {
+	v := f.screener.Screen(rawURL)
+	if v.UsedPublic && v.Rule != RuleCanary {
+		f.public.Store(true)
+	}
+	if !v.Allowed {
 		return nil, refusal(v.Rule, v.Reason)
 	}
 	req, err := NewGETRequest(ctx, rawURL)

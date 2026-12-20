@@ -144,6 +144,7 @@ func TestPublicResultOtherHostByKey(t *testing.T) {
 			}, resPages(map[string]string{"/p": resNameA[:16]}, nil))
 			calls := runTurn(t, sh, "question", dir)
 			wantCalls(t, calls, executed, executed, tc.want)
+			wantPublic(t, sh, calls, false, false, tc.want == executed)
 		})
 	}
 }
@@ -221,6 +222,7 @@ func TestPublicResultHostReturnsEarlierRequest(t *testing.T) {
 			wantEnd(t, sh.Harness, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 			calls := toolCalls(t, sh.Harness, reply.TurnID)
 			wantCalls(t, calls, executed, executed, tc.want)
+			wantPublic(t, sh, calls, false, false, tc.want == executed)
 		})
 	}
 }
