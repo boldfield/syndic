@@ -12,6 +12,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -235,6 +236,9 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 	if err := tx.EndTurn(t.id, state, reason); err != nil {
 		return nil, err
 	}
+	if err := e.writeAnswerCanaryIn(tx, t, state); err != nil {
+		return nil, err
+	}
 	if err := e.storeEffectSetIn(tx, t, state); err != nil {
 		return nil, err
 	}
@@ -242,10 +246,45 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 	if err != nil {
 		return nil, err
 	}
+	if e.beforeTerminalEmit != nil {
+		if err := e.beforeTerminalEmit(tx, t.id, state); err != nil {
+			return nil, err
+		}
+	}
 	if err := emit(t.id, wire.EventKindTurnState, wire.EvTurnState{TurnID: t.id, State: state, Reason: &reason, Excused: excused}); err != nil {
 		return nil, err
 	}
 	return term, nil
+}
+
+// writeAnswerCanaryIn writes the turn's answer_canary row (v27 delta, section
+// 5) in the Tx that made it terminal: when the turn is file-tainted and
+// becomes terminal with an answer the history document carries (approved or
+// solo_complete; an incomplete or cancelled turn carries the missing-answer
+// line), the kept runs and found bytes of that answer, as the journal gives
+// the history its bytes, against the turn's corpus as it stands. A turn the
+// engine holds no corpus for (no screener) gets no row. e.mu is held.
+func (e *Engine) writeAnswerCanaryIn(tx *journal.Tx, t *openTurn, state string) error {
+	if (state != StateApproved && state != StateSoloComplete) || t.screener == nil {
+		return nil
+	}
+	row, err := tx.GetTurn(t.id)
+	if err != nil {
+		return err
+	}
+	if !row.FileTainted {
+		return nil
+	}
+	answer, err := tx.TurnAnswer(t.id)
+	if err != nil {
+		return err
+	}
+	runs, found := tools.KeptRuns([]byte(answer), t.screener.CanarySet())
+	c := journal.AnswerCanary{Runs: make([]journal.AnswerRun, len(runs)), Found: found}
+	for i, r := range runs {
+		c.Runs[i] = journal.AnswerRun{Offset: r.Offset, Length: r.Length}
+	}
+	return tx.WriteAnswerCanary(t.id, c, e.clock.Now())
 }
 
 // commitTerminal applies a committed terminal Tx to memory: the holds count
