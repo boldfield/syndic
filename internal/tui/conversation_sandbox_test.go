@@ -37,8 +37,12 @@ type sandboxEngine struct {
 	reply    atomic.Pointer[wire.ConversationSandboxReply] // the values of every reply but its conversation id
 	refuse   atomic.Bool
 
-	mu   sync.Mutex
-	asks []sandboxAsk
+	mu    sync.Mutex
+	asks  []sandboxAsk
+	conns []net.Conn // every connection accepted, closed at the test's end
+	ended bool       // the test has ended: a connection accepted now is closed
+
+	serving sync.WaitGroup // the accept loop and every connection's server
 }
 
 const fillerEvents = 1000
@@ -62,17 +66,40 @@ func newSandboxEngine(t *testing.T, features ...string) *sandboxEngine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Close() })
 	e := &sandboxEngine{socket: l.Addr().String()}
 	e.features.Store(&features)
 	e.reply.Store(&openFix)
+	// At the test's end the listener and every connection accepted are
+	// closed, and the test waits for each goroutine serving them to return.
+	t.Cleanup(func() {
+		_ = l.Close()
+		e.mu.Lock()
+		e.ended = true
+		for _, c := range e.conns {
+			_ = c.Close()
+		}
+		e.mu.Unlock()
+		e.serving.Wait()
+	})
+	e.serving.Add(1)
 	go func() {
+		defer e.serving.Done()
 		for {
 			c, err := l.Accept()
 			if err != nil {
 				return
 			}
-			go e.serve(c)
+			e.mu.Lock()
+			if e.ended {
+				_ = c.Close()
+			}
+			e.conns = append(e.conns, c)
+			e.mu.Unlock()
+			e.serving.Add(1)
+			go func() {
+				defer e.serving.Done()
+				e.serve(c)
+			}()
 		}
 	}()
 	return e
@@ -136,8 +163,15 @@ const sandboxConv = "conv-1"
 func newSandboxRig(t *testing.T, eng *sandboxEngine) *sandboxRig {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	app := NewApp(ctx, eng.socket, WithConversation(sandboxConv, nil))
+	// The present client, whichever connection made it, is closed at the
+	// test's end; reconnect closed each earlier one.
+	t.Cleanup(func() {
+		cancel()
+		if app.cl != nil {
+			_ = app.cl.Close()
+		}
+	})
 	app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	r := &sandboxRig{t: t, eng: eng, app: app}
 	r.connect(connectFirst)
@@ -476,10 +510,10 @@ func TestSandboxNewerEventWhileReadOutstanding(t *testing.T) {
 	r.wantReads("the second read's reply", sandboxConv, sandboxConv)
 }
 
-// An opening read and a set both outstanding when a newer event is handled;
-// the set is refused busy, the opening read's reply is ignored, and the read
-// the event sent is answered and its values held: in every order of the
-// three.
+// An opening read and the operator's /sandbox off set both outstanding when a
+// newer event is handled; the set is refused busy, the opening read's reply is
+// ignored, and the read the event sent is answered and its values held: in
+// every order of the three, what is held asserted after each.
 func TestSandboxEventWhileOpeningReadAndSetOutstanding(t *testing.T) {
 	steps := []string{"set refused busy", "opening reply", "event's read reply"}
 	for _, order := range permutations(3) {
@@ -488,7 +522,7 @@ func TestSandboxEventWhileOpeningReadAndSetOutstanding(t *testing.T) {
 			r := newSandboxRig(t, eng)
 			opening := r.one("the connection")
 			eng.refuse.Store(true)
-			_, setErr := r.set(false, setFix)
+			_, setErr := r.set(true, setFix) // /sandbox off
 			var we *wire.Error
 			if !errors.As(setErr, &we) || we.Code != wire.ErrorCodeBusy {
 				t.Fatalf("the set was answered %v, want busy", setErr)
@@ -497,7 +531,9 @@ func TestSandboxEventWhileOpeningReadAndSetOutstanding(t *testing.T) {
 			eng.reply.Store(&inForceFix) // another client's change
 			r.event(sandboxConv, inForceFix.Seq, true)
 			r.wantReads("the newer event", sandboxConv, sandboxConv)
+			r.wantHeld("the newer event", nil)
 			eventRead := r.one("the newer event")
+			var held *wire.ConversationSandboxReply // none, until the event's read is answered
 			for _, i := range order {
 				switch i {
 				case 0:
@@ -507,7 +543,9 @@ func TestSandboxEventWhileOpeningReadAndSetOutstanding(t *testing.T) {
 					r.handle(opening)
 				case 2:
 					r.handle(eventRead)
+					held = &inForceFix
 				}
+				r.wantHeld("after the "+steps[i], held)
 				r.wantReads("after the "+steps[i], sandboxConv, sandboxConv)
 			}
 			r.wantHeld("end", &inForceFix)
@@ -546,25 +584,48 @@ func TestSandboxReopenedWhileReadOutstanding(t *testing.T) {
 	}
 }
 
+// A read of a conversation that was left, answered after another was opened,
+// is not held as the open conversation's snapshot.
+func TestSandboxReplyOfConversationLeft(t *testing.T) {
+	eng := newSandboxEngine(t, sandboxFeature)
+	r := newSandboxRig(t, eng)
+	left := r.one("the opening of conv-1")
+	eng.reply.Store(&setFix)
+	r.update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: "conv-2"}})
+	r.wantReads("the opening of conv-2", sandboxConv, "conv-2")
+	opened := r.one("the opening of conv-2")
+	r.handle(left)
+	r.wantHeld("conv-1's reply after conv-2 was opened", nil)
+	r.handle(opened)
+	r.wantHeld("conv-2's reply", &setFix)
+	r.handle(left)
+	r.wantHeld("conv-1's reply after conv-2's", &setFix)
+	r.wantReads("end", sandboxConv, "conv-2")
+}
+
 // The opening read is refused by the engine: no snapshot, and the read is not
-// sent again. A set's reply that arrives after the refusal is taken.
+// sent again. A set sent while the read was outstanding, whose reply arrives
+// after the refusal, is taken: the refusal does not discard it.
 func TestSandboxRefusedReadIsNotSentAgain(t *testing.T) {
 	eng := newSandboxEngine(t, sandboxFeature)
 	eng.refuse.Store(true)
 	r := newSandboxRig(t, eng)
 	refused := r.one("the connection")
-	if refused.err == nil {
-		t.Fatal("the opening read was not refused")
+	var we *wire.Error
+	if !errors.As(refused.err, &we) || we.Code != wire.ErrorCodeBusy {
+		t.Fatalf("the opening read was answered %v, want busy", refused.err)
 	}
 	eng.refuse.Store(false)
-	r.handle(refused)
-	r.wantHeld("after the refusal", nil)
-	r.wantReads("after the refusal", sandboxConv)
-
+	// The set is sent and answered while the refusal is not yet handled.
 	setReply, err := r.set(false, setFix)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	r.handle(refused)
+	r.wantHeld("after the refusal", nil)
+	r.wantReads("after the refusal", sandboxConv)
+
 	if !r.takeSet(setReply) {
 		t.Error("a set's reply after a refusal was not taken")
 	}
