@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/wire"
@@ -92,6 +93,7 @@ func (a *App) takeSandboxReply(cl *client.Client, reply wire.ConversationSandbox
 		return false
 	}
 	a.sandbox = &sandboxSnapshot{OptOut: reply.OptOut, Seq: reply.Seq, Permitted: reply.Permitted, RosterSandbox: reply.RosterSandbox, NextTurn: reply.NextTurn}
+	a.noteSandboxSnapshot()
 	return true
 }
 
@@ -123,4 +125,130 @@ func (a *App) onSandboxChanged(f wire.Frame) tea.Cmd {
 		return nil
 	}
 	return a.dropSandboxAndRead()
+}
+
+// The phrases of the status line (v26 delta, section 7).
+const (
+	phraseNoSandbox     = "no sandbox"
+	phraseNotPermitted  = "sandboxed: opt-out not permitted"
+	phraseSandboxChecks = "sandbox: checking"
+)
+
+// The two notices (v26 delta, section 7).
+const (
+	noticeRosterWithdrew = "the roster no longer permits this conversation's sandbox opt-out; its turns run sandboxed"
+	noticeNotApplied     = "this turn runs sandboxed: the roster did not permit the conversation's sandbox opt-out when it was submitted"
+)
+
+// sandboxPhrase is the phrase the status line carries for the open
+// conversation, or "". open is the turn open in the conversation, nil when
+// there is none. With a turn open the line follows that turn's recorded
+// state: no sandbox exactly when it is "none"; for a turn recorded required
+// (an empty Sandbox), the not-permitted phrase exactly when the snapshot held
+// says so; for any other state, nothing. With no turn open it follows the
+// snapshot, or says it is checking while none is held.
+func sandboxPhrase(s State, open *TurnInfo) string {
+	if !s.sandboxFeature {
+		return ""
+	}
+	snap := s.sandboxSnap
+	notPermitted := snap != nil && snap.OptOut && snap.NextTurn == "required"
+	if open != nil {
+		switch open.Sandbox {
+		case "none":
+			return phraseNoSandbox
+		case "":
+			if notPermitted {
+				return phraseNotPermitted
+			}
+		}
+		return ""
+	}
+	switch {
+	case snap == nil:
+		return phraseSandboxChecks
+	case notPermitted:
+		return phraseNotPermitted
+	case snap.OptOut && snap.NextTurn == "none":
+		return phraseNoSandbox
+	}
+	return ""
+}
+
+// sandboxWarning and sandboxNotice style the phrases on the status line, from
+// styles the TUI has: the red of a blocking mark and the accent.
+var (
+	sandboxWarning = draftBanner
+	sandboxNotice  = promptMark
+)
+
+// styleSandboxPhrase draws the phrase of the status line, already fitted, in
+// its style. The plain frame keeps the words and adds nothing.
+func styleSandboxPhrase(line, phrase string, plain bool) string {
+	if phrase == "" || plain {
+		return line
+	}
+	i := strings.LastIndex(line, phrase)
+	if i < 0 {
+		return line
+	}
+	st := sandboxNotice
+	if phrase == phraseNoSandbox {
+		st = sandboxWarning
+	}
+	return line[:i] + st.Render(phrase) + line[i+len(phrase):]
+}
+
+// sandboxView is the state as the status line draws the sandbox of the open
+// conversation from: the feature of the present connection and the snapshot.
+func (a *App) sandboxView() State {
+	st := a.state
+	st.sandboxFeature = a.sandboxFeature() && a.conversationID != ""
+	st.sandboxSnap = a.sandboxHeld()
+	return st
+}
+
+// noteSandboxSnapshot shows the notice of the present state when the
+// snapshot just taken gives the opt-out with a roster that no longer permits
+// it, once for a conversation while it stays open.
+func (a *App) noteSandboxSnapshot() {
+	snap := a.sandbox
+	if snap == nil || a.sandboxNoticed || !snap.OptOut || snap.NextTurn != "required" {
+		return
+	}
+	a.sandboxNoticed = true
+	a.say(noticeRosterWithdrew)
+}
+
+// noteOptOutNotApplied shows the notice of an admitted turn when the reply
+// that admitted it says the roster did not permit the opt-out.
+func (a *App) noteOptOutNotApplied(msg submitMsg) {
+	if msg.optOutNotApplied {
+		a.say(noticeNotApplied)
+	}
+}
+
+// noteSubmitSandbox keeps the sandbox members of an admitting reply on the
+// turn's record. An empty sandbox says nothing of a turn already known.
+func (a *App) noteSubmitSandbox(msg submitMsg) {
+	if msg.sandbox == "" && !msg.optOutNotApplied {
+		return
+	}
+	ti, ok := a.state.Turns[msg.turnID]
+	if !ok {
+		saved := a.state.CurrentTurn
+		a.state.CurrentTurn = msg.turnID
+		a.ensureTurnInfo()
+		a.state.CurrentTurn = saved
+		if ti, ok = a.state.Turns[msg.turnID]; !ok {
+			return
+		}
+	}
+	if msg.sandbox != "" {
+		ti.Sandbox = msg.sandbox
+	}
+	ti.OptOutNotApplied = ti.OptOutNotApplied || msg.optOutNotApplied
+	turns := copyMap(a.state.Turns)
+	turns[msg.turnID] = ti
+	a.state.Turns = turns
 }

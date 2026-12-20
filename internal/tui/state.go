@@ -94,38 +94,40 @@ type ProbeSubjectInfo struct {
 
 // TurnInfo holds information about the current turn.
 type TurnInfo struct {
-	ID              string
-	State           string
-	Preset          string
-	Phase           string // a deliberate turn's phase: propose, critique, integrate or review
-	QuickProfile    *string
-	ModeOverride    bool // true if /mode set the preset for this turn
-	SubmittedAt     time.Time
-	SubmitSeq       int64         // journal seq of turn_submitted; orders turns submitted within one second
-	TurnDeadline    *time.Time    // submit time plus DeadlineDur
-	DeadlineDur     time.Duration // the configured turn deadline
-	EstimatedTokens int64
-	LimitTokens     int64
-	Author          string
-	AuthorState     string
-	Reviewers       []string
-	ReviewerStates  map[string]string
-	TerminalReason  *string
-	CandidateHash   *string
-	PhaseAtCancel   *string
-	Round           int                     // revisions started so far: the larger of eventRounds and recordRound
-	MaxRounds       int                     // the round limit the turn runs with; 0 when not known or the turn has no loop
-	InputRef        string                  // content ref of what the user typed, once the record says
-	ContextFrom     string                  // first earlier turn the turn's history included, once the record says
-	ChangeSet       *wire.ChangeSetRecord   // the turn's frozen change set, once the record says
-	EffectsState    string                  // the turn's effect set's state, once the record says
-	Effects         []wire.EffectResult     // the turn's staged effects in order, once the record says
-	Budget          *wire.BudgetRecord      // the turn record's budget figures, once the record says
-	Attachments     []wire.AttachmentRecord // the attachments the engine admitted, once the record says
-	WebFileAllowed  bool                    // the record states web and file content were combined
-	RetryOf         string                  // the turn this one retries, from turn_submitted or the record
-	AuthorTools     *wire.AuthorTools       // the author's tool account for the latest round, from the event or the record, the later replacing the earlier
-	Selection       *wire.ModeSelection     // how a selected turn's preset was chosen, from mode_selected or the record; nil for any other turn
+	ID               string
+	State            string
+	Preset           string
+	Phase            string // a deliberate turn's phase: propose, critique, integrate or review
+	QuickProfile     *string
+	ModeOverride     bool // true if /mode set the preset for this turn
+	SubmittedAt      time.Time
+	SubmitSeq        int64         // journal seq of turn_submitted; orders turns submitted within one second
+	TurnDeadline     *time.Time    // submit time plus DeadlineDur
+	DeadlineDur      time.Duration // the configured turn deadline
+	EstimatedTokens  int64
+	LimitTokens      int64
+	Author           string
+	AuthorState      string
+	Reviewers        []string
+	ReviewerStates   map[string]string
+	TerminalReason   *string
+	CandidateHash    *string
+	PhaseAtCancel    *string
+	Round            int                     // revisions started so far: the larger of eventRounds and recordRound
+	MaxRounds        int                     // the round limit the turn runs with; 0 when not known or the turn has no loop
+	InputRef         string                  // content ref of what the user typed, once the record says
+	ContextFrom      string                  // first earlier turn the turn's history included, once the record says
+	ChangeSet        *wire.ChangeSetRecord   // the turn's frozen change set, once the record says
+	EffectsState     string                  // the turn's effect set's state, once the record says
+	Effects          []wire.EffectResult     // the turn's staged effects in order, once the record says
+	Budget           *wire.BudgetRecord      // the turn record's budget figures, once the record says
+	Attachments      []wire.AttachmentRecord // the attachments the engine admitted, once the record says
+	WebFileAllowed   bool                    // the record states web and file content were combined
+	RetryOf          string                  // the turn this one retries, from turn_submitted or the record
+	AuthorTools      *wire.AuthorTools       // the author's tool account for the latest round, from the event or the record, the later replacing the earlier
+	Selection        *wire.ModeSelection     // how a selected turn's preset was chosen, from mode_selected or the record; nil for any other turn
+	Sandbox          string                  // the turn's recorded sandbox state from the submit reply or the turn reply: "none", "unknown", or empty for required
+	OptOutNotApplied bool                    // the reply that admitted the turn said the roster did not permit the conversation's opt-out
 
 	// The two round sources each count from the turn's start, so Round takes
 	// the larger rather than adding them: a record fetched between replayed
@@ -237,6 +239,11 @@ type State struct {
 	QuickInvalid        string     // "quick: invalid <path>" when the project file cannot be used
 	ModeSubmissionID    string     // submission id of the last submit that carried a /mode preset
 	Auto                AutoChoice // whether this process asked for selection; the roster's default holds until it does
+
+	// sandboxFeature and sandboxSnap are what the status line draws the
+	// conversation's sandbox state from; the App sets them for each draw.
+	sandboxFeature bool
+	sandboxSnap    *sandboxSnapshot
 
 	// RoundLimit is the limit this process sends with a submit, when it set one.
 	RoundLimit *int
@@ -366,25 +373,30 @@ func apply(s State, f wire.Frame) State {
 			// and its selection record carry over to the turn it becomes.
 			submittedAt := frameTime
 			var selection *wire.ModeSelection
+			var sandbox string
+			var notApplied bool
 			if prior, ok := turns[body.TurnID]; ok {
 				selection = prior.Selection
+				sandbox, notApplied = prior.Sandbox, prior.OptOutNotApplied
 				if prior.State == wire.StateSelecting && !prior.SubmittedAt.IsZero() {
 					submittedAt = prior.SubmittedAt
 				}
 			}
 			turns[body.TurnID] = TurnInfo{
-				ID:              body.TurnID,
-				State:           "submitted",
-				Preset:          body.Preset,
-				QuickProfile:    body.QuickProfile,
-				ModeOverride:    s.ModeSubmissionID != "" && s.ModeSubmissionID == body.SubmissionID,
-				Selection:       selection,
-				SubmittedAt:     submittedAt,
-				SubmitSeq:       f.Seq,
-				RetryOf:         body.RetryOf,
-				EstimatedTokens: body.EstimatedTokens,
-				ReviewerStates:  make(map[string]string),
-				MaxRounds:       s.maxRounds(),
+				ID:               body.TurnID,
+				State:            "submitted",
+				Preset:           body.Preset,
+				QuickProfile:     body.QuickProfile,
+				ModeOverride:     s.ModeSubmissionID != "" && s.ModeSubmissionID == body.SubmissionID,
+				Selection:        selection,
+				Sandbox:          sandbox,
+				OptOutNotApplied: notApplied,
+				SubmittedAt:      submittedAt,
+				SubmitSeq:        f.Seq,
+				RetryOf:          body.RetryOf,
+				EstimatedTokens:  body.EstimatedTokens,
+				ReviewerStates:   make(map[string]string),
+				MaxRounds:        s.maxRounds(),
 			}
 			s.Turns = turns
 		}
@@ -1008,6 +1020,9 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	if turn.Phase != nil && (final || ti.Phase == "") {
 		ti.Phase = *turn.Phase
 	}
+	// The turn reply is the authority for a turn's recorded sandbox state; an
+	// empty member is a turn recorded required.
+	ti.Sandbox = turn.Sandbox
 	ti.recordRound = max(ti.recordRound, turn.Round)
 	ti.Round = max(ti.eventRounds, ti.recordRound)
 	switch {

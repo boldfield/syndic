@@ -12,6 +12,7 @@ import (
 // Meter and tokens are one item: the meter, one space, the counter.
 type statusItems struct {
 	preset  string
+	sandbox string // a phrase of the v26 delta, beside the preset; never dropped before the right part and the later items
 	auto    string // auto, beside the preset, while selection is on
 	next    string // next: <preset>, when /mode has set the next turn's preset
 	quick   string // quick:<name>
@@ -35,6 +36,7 @@ func (it statusItems) left() string {
 		}
 	}
 	add(it.preset)
+	add(it.sandbox)
 	add(it.auto)
 	add(it.next)
 	add(it.quick)
