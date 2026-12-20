@@ -42,7 +42,7 @@ func TestMCPListingCarriesTheTurnsRecordedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEnd(t, h, first.TurnID, engine.StateSoloComplete, "solo_ok")
+	endsAs(t, h, first.TurnID, engine.StateSoloComplete, "solo_ok")
 	conv := first.ConversationID
 	if _, err := h.Engine.ConversationSandbox(sandboxSet(conv, true)); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestMCPListingCarriesTheTurnsRecordedState(t *testing.T) {
 	if second.Sandbox != "none" {
 		t.Fatalf("second turn admitted as %q, want none", second.Sandbox)
 	}
-	wantEnd(t, h, second.TurnID, engine.StateSoloComplete, "solo_ok")
+	endsAs(t, h, second.TurnID, engine.StateSoloComplete, "solo_ok")
 
 	mu.Lock()
 	defer mu.Unlock()

@@ -305,7 +305,7 @@ func TestDaemonTurnSelfTestFailureWithholdsTheServerForTheTurn(t *testing.T) {
 		"author": {enginetest.Reply(callAuthorText)},
 	})
 	turn := submitPreset(t, h, "mcpsolo")
-	if row := waitTerminal(t, h, turn); row.TerminalState != engine.StateSoloComplete {
+	if row := awaitTerminal(t, h, turn); row.TerminalState != engine.StateSoloComplete {
 		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
 	}
 	if n := srv.Count("tools/call"); n != 0 {
