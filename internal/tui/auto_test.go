@@ -75,6 +75,9 @@ func submittedRequest(t *testing.T, d *driver, rec *engineRig, n int) wire.Submi
 	return rec.requests()[n-1]
 }
 
+// autoTurnsEnded waits until every turn has ended and the conversation's sandbox
+// read is answered: until then the line carries sandbox: checking, which at 80
+// columns drops auto first.
 func autoTurnsEnded(d *driver) {
 	d.t.Helper()
 	d.until("no open turn", func(string) bool {
@@ -82,6 +85,9 @@ func autoTurnsEnded(d *driver) {
 			if !isTerminalState(st) {
 				return false
 			}
+		}
+		if d.app.sandboxFeature() && d.app.conversationID != "" && d.app.sandboxHeld() == nil {
+			return false
 		}
 		return len(d.app.state.TurnState) > 0
 	})
