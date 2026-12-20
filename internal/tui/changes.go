@@ -48,6 +48,9 @@ type ToolCallInfo struct {
 	ByteLen   int64
 	ErrorCode string
 	Seq       int64
+	// CanaryPublic is set when the result's event says check 1 passed the call
+	// by the public set (v27 delta, section 6).
+	CanaryPublic bool
 
 	// The command of a bash call and how it ended (v7 delta, section 8). Exit
 	// is set once exec_result arrives; Abandoned names the cause of an
@@ -82,6 +85,8 @@ type toolResultBody struct {
 	Status    string `json:"status"`
 	ByteLen   int64  `json:"byte_len"`
 	ErrorCode string `json:"error_code"`
+
+	CanaryPublic bool `json:"canary_public"`
 }
 
 type execResultBody struct {
@@ -169,6 +174,7 @@ func applyEvidence(s State, turnID string, seq int64, kind string, body json.Raw
 		c := calls[b.CallID]
 		c.ID, c.Status, c.ResultID = b.CallID, b.Status, b.ResultID
 		c.ByteLen, c.ErrorCode = b.ByteLen, b.ErrorCode
+		c.CanaryPublic = b.CanaryPublic
 		if c.TurnID == "" {
 			c.TurnID = turnOf(c.AttemptID)
 		}
@@ -414,6 +420,9 @@ func toolText(s State, c ToolCallInfo, showAllow bool) string {
 	line := strings.Join(parts, " ")
 	if c.Referee == "deny" || (showAllow && c.Referee != "") || ((c.Class == "exec" || c.Class == "mcp") && c.Referee != "") {
 		line += " · referee: " + c.Referee
+	}
+	if c.CanaryPublic {
+		line += " · canary: public"
 	}
 	return line
 }

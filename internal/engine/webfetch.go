@@ -79,7 +79,7 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&a); err != nil || dec.More() || strings.TrimSpace(a.URL) == "" {
 			res = tools.Result{Content: []byte("invalid arguments: url must be a non-empty string"), ErrorCode: tools.ErrCodeBadArguments}
-			return e.journalWebResult(call.ID, lim, res, nil)
+			return e.journalWebResult(call.ID, lim, res, nil, nil)
 		}
 		ref := callReferee{e: e, c: refereeCall{turnID: t.id, caller: caller, callID: call.ID, name: tools.NameWebFetch}}
 		var resolver tools.Resolver = net.DefaultResolver
@@ -97,10 +97,10 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		defer cancel()
 		res, err = tools.NewWebFetchTools(rc).Fetch(ctx, lim, a.URL)
 		if rc.err != nil {
-			return tools.Result{}, rc.err
+			return tools.Result{}, abandonedWith(rc.err, pinned)
 		}
 		if rerr := recheck(); rerr != nil {
-			return tools.Result{}, rerr
+			return tools.Result{}, abandonedWith(rerr, pinned)
 		}
 		if err != nil {
 			return tools.Result{}, err
@@ -109,7 +109,7 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 		// string sent for the first request, and the result less what the
 		// call's own requests held, unless fetched pages are not public.
 		// The additions are made when the recording transaction commits.
-		res, err = e.journalWebResult(call.ID, lim, res, func(content []byte) {
+		res, err = e.journalWebResult(call.ID, lim, res, pinned, func(content []byte) {
 			t.screener.AddPublicSentURL(a.URL)
 			if e.roster.FetchedPagesPublic() {
 				t.screener.AddPublicResult(content, rc.urls...)
@@ -119,10 +119,26 @@ func (e *Engine) webFetchEffect(t *openTurn, caller, attemptID string, hook func
 	}
 }
 
+// publicAbandon is the abandonment of a web call whose check 1 passed some URL
+// or query by the public set: the record of the abandoned call carries
+// canary_public (v27 delta, section 6). It is the error it wraps.
+type publicAbandon struct{ error }
+
+func (p publicAbandon) Unwrap() error { return p.error }
+
+// abandonedWith returns err, marked as one that carries canary_public when the
+// call's transport reports it and err is the step's abandonment.
+func abandonedWith(err error, web any) error {
+	if r, ok := web.(tools.CanaryReporter); ok && r.CanaryPublic() && errors.Is(err, errToolAbandoned) {
+		return publicAbandon{err}
+	}
+	return err
+}
+
 // journalWebResult journals the outcome of the accepted call against it.
 // It returns the outcome fitted to the call's limit: the one result that is
 // recorded and delivered.
-func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.Result, onExecuted func(content []byte)) (tools.Result, error) {
+func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.Result, web any, onExecuted func(content []byte)) (tools.Result, error) {
 	status := journal.ToolCallExecuted
 	if res.ErrorCode != "" {
 		status = journal.ToolCallError
@@ -134,7 +150,7 @@ func (e *Engine) journalWebResult(callID string, lim tools.CallLimit, res tools.
 		content = []byte{}
 	}
 	if err := e.store.Tx(func(tx *journal.Tx) error {
-		if _, err := tx.RecordToolResultWith(callID, status, content, res.ErrorCode, lim.Members()); err != nil {
+		if _, err := tx.RecordToolResultWith(callID, status, content, res.ErrorCode, tools.WebMembers(lim, web)); err != nil {
 			return err
 		}
 		// After the commit, with the store lock still held: nothing is added
