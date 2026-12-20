@@ -261,6 +261,10 @@ type Engine struct {
 	// that cannot be marshalled) to make a transaction fail after its row
 	// writes. It is set before any request and never changed afterwards.
 	payloadHook func(kind string, payload any) any
+	// beforeTerminalEmit, when set by a test, runs in the terminal transaction
+	// after the turn's rows are written and before its state is emitted; an
+	// error it returns fails the transaction.
+	beforeTerminalEmit func(tx *journal.Tx, turnID, state string) error
 	// screenerHook, when set, is given each turn's screener as it is made.
 	screenerHook func(*tools.URLScreener)
 	// accountHook lets tests alter the offers the author's tool account is
