@@ -139,7 +139,8 @@ func TestV27CanaryPublicLedger(t *testing.T) {
 		return m
 	}
 
-	ref := regexp.MustCompile("`((?:cmd|internal)/[a-z/]+)\\.(Test[A-Za-z0-9_]+)`")
+	span := regexp.MustCompile("`[^`]*`")
+	ref := regexp.MustCompile(`^((?:cmd|internal)/[A-Za-z0-9_/]+)\.(Test[A-Za-z0-9_]+)$`)
 	rows := 0
 	for _, line := range strings.Split(string(raw), "\n") {
 		if !strings.HasPrefix(line, "| ") {
@@ -153,11 +154,16 @@ func TestV27CanaryPublicLedger(t *testing.T) {
 			t.Errorf("row %d does not quote section 9 line %d verbatim:\n got %q\nwant %q", rows+1, rows+1, cells[0], lines[rows])
 		}
 		rows++
-		found := ref.FindAllStringSubmatch(cells[1], -1)
-		if len(found) == 0 {
+		spans := span.FindAllString(cells[1], -1)
+		if len(spans) == 0 {
 			t.Errorf("row %d names no test", rows)
 		}
-		for _, m := range found {
+		for _, sp := range spans {
+			m := ref.FindStringSubmatch(strings.Trim(sp, "`"))
+			if m == nil {
+				t.Errorf("row %d: %s is not a package.TestName reference", rows, sp)
+				continue
+			}
 			if !funcs(m[1])[m[2]] {
 				t.Errorf("row %d: %s has no test %s", rows, m[1], m[2])
 			}
