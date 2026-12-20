@@ -220,6 +220,11 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		lines, rows = append(lines, fl...), append(rows, fr...)
 	}
 	slots, held := chatSlots(s, ids, in)
+	notices := noticesByTurn(in.engineNotices, slots)
+	if n := notices[""]; len(n) > 0 {
+		nl, nr := engineNoticeRows(n, in.width, in.plainNotices)
+		lines, rows = append(lines, nl...), append(rows, nr...)
+	}
 	for i, slot := range slots {
 		id := slot.id
 		first := i == 0 && !held
@@ -248,6 +253,10 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		}
 		lines = append(lines, tl...)
 		rows = append(rows, tr...)
+		if n := notices[id]; len(n) > 0 {
+			nl, nr := engineNoticeRows(n, in.width, in.plainNotices)
+			lines, rows = append(lines, nl...), append(rows, nr...)
+		}
 	}
 	if c != nil {
 		c.sized = [2]int{len(lines), len(rows)}
