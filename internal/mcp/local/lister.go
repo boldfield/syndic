@@ -145,6 +145,12 @@ type Lister struct {
 	shared  map[string]*slot // the run instance of each server, by name
 	tests   map[string]*turnTest
 	stopped bool
+
+	// beforeSlotWait, when set, is told which server's run slot a listing
+	// is about to wait for. It is nil in the daemon and exists for tests of
+	// what a listing meets once it has the slot: a gate that closed while
+	// it waited.
+	beforeSlotWait func(server string)
 }
 
 // NewLister returns the lister of a run.

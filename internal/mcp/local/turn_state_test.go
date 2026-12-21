@@ -619,6 +619,104 @@ func TestGateHoldsAnUnconfinedInstance(t *testing.T) {
 	}
 }
 
+// Deliverable 7, on the shared run instance: a listing meets the gate where
+// it uses the protocol, not only where it was admitted. The run instance is
+// running from an earlier listing, so nothing has to start and the gate of a
+// start is never asked. In one case the slot is held by a call another turn
+// has opened and the gate closes while the listing waits for it; in the
+// other the listing holds the slot and the gate closes while its turn's
+// self-test runs. Each listing is refused with the gate's refusal, nothing
+// more reaches the server, no self-test runs on the closed gate, nothing
+// starts, and the slot is released.
+func TestSharedRunInstanceListingMeetsTheGateAfterWaiting(t *testing.T) {
+	// running is a fixture whose run instance was started by a listing of
+	// the engine's at start, and what the server has been sent so far.
+	running := func(t *testing.T) (*stateFixture, int) {
+		t.Helper()
+		f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: map[string]config.MCPServer{"shared": runServer()}, srv: alphaFixture(mcptest.Current)})
+		if got, err := f.list("shared", ListRequest{}); err != nil || len(got.Listing.Tools) != 1 {
+			t.Fatalf("listing at start: %+v, %v", got, err)
+		}
+		return f, len(f.srv.Requests())
+	}
+	// refused checks what the closed gate left: the listing refused as the
+	// gate's, nothing more sent, the one process neither ended nor joined
+	// by another, and the slot free.
+	refused := func(t *testing.T, f *stateFixture, err error, sent int, selfTests int32) {
+		t.Helper()
+		if !errors.Is(err, sandbox.ErrGateClosed) || !errors.Is(err, mcp.ErrNotOffered) {
+			t.Fatalf("listing past a closed gate: %v", err)
+		}
+		if n := len(f.srv.Requests()); n != sent {
+			t.Fatalf("the server was sent %d messages past a closed gate", n-sent)
+		}
+		if n := f.turnTests.Load(); n != selfTests {
+			t.Fatalf("turn self-tests = %d, want %d", n, selfTests)
+		}
+		if starts := f.starts(); len(starts) != 1 {
+			t.Fatalf("starts = %+v, want the one run instance", starts)
+		}
+		if distinctTerminated(f.conf) != 0 {
+			t.Fatal("a refused listing ended the run instance")
+		}
+		s, err := f.l.runSlot("shared")
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case s.sem <- struct{}{}:
+			<-s.sem
+		default:
+			t.Fatal("the refused listing did not release the slot")
+		}
+	}
+	t.Run("waiting for the slot", func(t *testing.T) {
+		f, sent := running(t)
+		// A call of turn t1 holds the slot, as an opened call does until it
+		// is sent or released; its self-test is the one that has run.
+		opened, err := f.c.Open(t.Context(), CallRequest{
+			Server: "shared", Config: f.servers["shared"], Tool: "alpha", Args: json.RawMessage(`{}`),
+			Revision: mcp.CurrentRevision, TurnID: "t1", Participant: "alice", Owner: "turn:t1/alice", WorkspaceRoot: "/ws",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waiting := make(chan struct{})
+		f.l.beforeSlotWait = func(string) { close(waiting) }
+		errs := make(chan error, 1)
+		go func() {
+			_, err := f.list("shared", ListRequest{TurnID: "t2"})
+			errs <- err
+		}()
+		// The listing is admitted and about to wait for the slot the call
+		// holds when the gate closes; the call then releases the slot.
+		<-waiting
+		f.gate.Close("containment unverified")
+		opened.Release()
+		refused(t, f, <-errs, sent, 1)
+	})
+	t.Run("waiting for the self-test", func(t *testing.T) {
+		f, sent := running(t)
+		began, release := make(chan struct{}), make(chan struct{})
+		f.l.run.TurnSelfTest = func(context.Context) string {
+			close(began)
+			<-release
+			return ""
+		}
+		errs := make(chan error, 1)
+		go func() {
+			_, err := f.list("shared", ListRequest{TurnID: "t1"})
+			errs <- err
+		}()
+		// The listing holds the slot and its turn's self-test is running
+		// when the gate closes; the self-test then passes.
+		<-began
+		f.gate.Close("containment unverified")
+		close(release)
+		refused(t, f, <-errs, sent, 0)
+	})
+}
+
 // Deliverable 6: a listing that belongs to no turn, `syndic mcp inspect` and
 // `pin`, lists under the roster's sandbox through a listing instance that
 // ends with the listing, for an instance = "run" server as for any: the run

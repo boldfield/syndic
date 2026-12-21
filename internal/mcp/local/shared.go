@@ -192,9 +192,10 @@ func (l *Lister) start(ctx context.Context, req CallRequest) (*live, error) {
 }
 
 // listShared lists the server through its run instance, for the turn turnID
-// or for no turn. It takes the run slot, runs the turn's self-test when the
-// listing is a turn's, starts the run instance if it is not running, lists
-// on its stream and leaves it running. The listing is bounded by ctx and the
+// or for no turn. It takes the run slot, meets the gate, runs the turn's
+// self-test when the listing is a turn's, starts the run instance if it is
+// not running, meets the gate again, lists on its stream and leaves it
+// running. The listing is bounded by ctx and the
 // server's timeout_s through discovery as through tools/list (listBounded).
 // A listing that the process answered whole but that is refused keeps the
 // process; one that is cancelled, times out or leaves the stream's state
@@ -208,12 +209,24 @@ func (l *Lister) listShared(ctx context.Context, name string, cfg config.MCPServ
 	if err != nil {
 		return notOffered(err)
 	}
+	if l.beforeSlotWait != nil {
+		l.beforeSlotWait(name)
+	}
 	select {
 	case s.sem <- struct{}{}:
 	case <-ctx.Done():
 		return notOffered(ctx.Err())
 	}
 	defer func() { <-s.sem }()
+	// The gate is met where the listing uses it, not only where it was
+	// admitted: once it holds the slot, before any self-test runs for it,
+	// and again immediately before the stream is used. The gate may have
+	// closed while the listing waited for the slot or for a self-test, and
+	// a closed gate sends nothing to a running process as it starts none
+	// (as Instance.Call has it for a call).
+	if err := l.gate(); err != nil {
+		return notOffered(err)
+	}
 	if turnID != "" {
 		if reason := l.selfTest(ctx, turnID); reason != "" {
 			return client.Listed{}, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, name, reason)
@@ -221,6 +234,9 @@ func (l *Lister) listShared(ctx context.Context, name string, cfg config.MCPServ
 	}
 	lv, err := l.serve(ctx, s, CallRequest{Server: name, Config: cfg, Owner: RunOwner})
 	if err != nil {
+		return notOffered(err)
+	}
+	if err := l.gate(); err != nil {
 		return notOffered(err)
 	}
 	lctx, cancel := context.WithTimeout(ctx, timeout(cfg))
