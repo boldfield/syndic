@@ -855,3 +855,165 @@ func TestSandboxRetryNotAppliedShowsNotice(t *testing.T) {
 	r.wantPhrase("the retry's turn open, recorded required", phraseNotPermitted)
 	r.endTurn("t2")
 }
+
+// wantNoticesScrolledCounts is wantNoticesWhole with the count of each
+// notice: scrolling the actual View from Home to the bottom, every row the
+// chat draws a notice as is on some page, and the rows, joined, carry the
+// sentence of the present state present times and the sentence of an
+// admitted turn admitted times. The chat is left at the bottom.
+func (r *sandboxRig) wantNoticesScrolledCounts(what string, present, admitted int) {
+	r.t.Helper()
+	r.wantNoticeCounts(what, present, admitted)
+	r.wantNoticesWhole(what, present > 0, admitted > 0)
+	whole := flat(strings.Join(r.chatNoticeRows(), " "))
+	if got := strings.Count(whole, noticePresentState); got != present {
+		r.t.Errorf("%s: the sentence of the present state readable %d times, want %d", what, got, present)
+	}
+	if got := strings.Count(whole, noticeAdmittedTurn); got != admitted {
+		r.t.Errorf("%s: the sentence of an admitted turn readable %d times, want %d", what, got, admitted)
+	}
+}
+
+// admitNotApplied submits n turns of the open conversation over the wire,
+// each admitted with opt_out_not_applied and ended before the next, and
+// returns their ids, in order.
+func (r *sandboxRig) admitNotApplied(conv, prefix string, n int) []string {
+	r.t.Helper()
+	var ids []string
+	for i := 1; i <= n; i++ {
+		id := fmt.Sprintf("%s-%d", prefix, i)
+		r.eng.submit.Store(&wire.SubmitReply{TurnID: id, ConversationID: conv, OptOutNotApplied: true})
+		r.enter("question " + id)
+		r.endTurn(id)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// Deliverables 4 and 5, and the operator's rule of round 4: neither notice
+// of this delta is subject to the reload notices' cap (maxEngineNotices) or
+// to any eviction by count. In a conversation whose stored opt-out the
+// roster no longer permits every submit's reply carries opt_out_not_applied,
+// so the cap is reached in exactly the case this feature is for. With more
+// than maxEngineNotices such submits in one conversation and the snapshot
+// unchanged, and some in a second conversation, including a reply handled
+// late after a switch and followed by maxEngineNotices admissions elsewhere:
+// scrolling the actual View from Home to the bottom, the sentence of the
+// present state is readable exactly once in each open conversation, every
+// admitted-turn notice stands beside its turn when its conversation is open,
+// and nothing of one conversation shows in the other.
+func TestSandboxNoticesAreNotEvictedByCount(t *testing.T) {
+	eng := newSandboxEngine(t, sandboxFeature) // openFix for every conversation
+	r := newSandboxRig(t, eng)
+	r.resize(120, 30)
+	r.handle(r.one("the connection"))
+	r.wantNoticesScrolledCounts("conv-1 opened", 1, 0)
+	presentOne := r.app.presentNotice
+
+	// conv-1's first submit: the reply is held until after a switch to
+	// conv-2, where it is shown nowhere.
+	eng.submit.Store(&wire.SubmitReply{TurnID: "t1", ConversationID: sandboxConv, OptOutNotApplied: true})
+	late := r.sendEnter("hello")
+	r.update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: "conv-2"}})
+	r.handle(r.one("conv-2"))
+	r.wantNoticesScrolledCounts("conv-2 opened", 1, 0)
+	r.update(late)
+	r.wantNoticesScrolledCounts("conv-1's late reply handled in conv-2", 1, 0)
+	r.wantSentenceOnScreen("conv-1's late reply handled in conv-2", noticeAdmittedTurn, false)
+
+	// maxEngineNotices admissions in conv-2, the snapshot unchanged.
+	two := r.admitNotApplied("conv-2", "t2", maxEngineNotices)
+	r.wantHeld("conv-2 after its admissions", &openFix)
+	r.wantPhrase("conv-2 after its admissions", phraseNotPermitted)
+	r.wantNoticesScrolledCounts("conv-2 after its admissions", 1, maxEngineNotices)
+	for _, id := range two {
+		r.wantNoticeBesideTurn("conv-2 after its admissions", id, noticeAdmittedTurn)
+	}
+	body := chatBody(r.app)
+	if i, j := strings.Index(body, noticePresentState), strings.Index(body, "question t2-1"); i < 0 || j < 0 || j < i {
+		t.Errorf("conv-2's present-state notice does not stand where it was added, before its turns: %d, %d", i, j)
+	}
+
+	// Back to conv-1, which lists t1: its late notice was evicted by none of
+	// conv-2's admissions and stands beside t1; conv-2's are not here, and
+	// the present-state notice is shown once, on the read.
+	eng.answerTurn("t1", wire.TurnReply{State: "approved", Preset: "review"})
+	r.update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: sandboxConv, Turns: []wire.ConversationTurnSummary{{ID: "t1"}}}})
+	back := r.one("conv-1 opened again")
+	r.readRecords()
+	r.wantNoticesScrolledCounts("conv-1 opened again, its record read", 0, 1)
+	r.wantNoticeBesideTurn("conv-1 opened again", "t1", noticeAdmittedTurn)
+	r.handle(back)
+	r.wantNoticesScrolledCounts("conv-1's read", 1, 1)
+	r.wantNoticeBesideTurn("conv-1's read", "t1", noticeAdmittedTurn)
+	if r.app.presentNotice == presentOne {
+		t.Fatal("conv-1's second opening reuses the first opening's row")
+	}
+	presentOne = r.app.presentNotice
+
+	// More than maxEngineNotices admissions in conv-1, the snapshot
+	// unchanged: the present-state row is the one added at the read, in its
+	// place, and every admitted-turn notice stands beside its turn.
+	one := r.admitNotApplied(sandboxConv, "t1", maxEngineNotices+1)
+	r.wantHeld("conv-1 after its admissions", &openFix)
+	r.wantPhrase("conv-1 after its admissions", phraseNotPermitted)
+	if r.app.presentNotice != presentOne {
+		t.Errorf("the present-state row was replaced: id %d, want %d", r.app.presentNotice, presentOne)
+	}
+	r.wantNoticesScrolledCounts("conv-1 after its admissions", 1, maxEngineNotices+2)
+	r.wantNoticeBesideTurn("conv-1 after its admissions", "t1", noticeAdmittedTurn)
+	for _, id := range one {
+		r.wantNoticeBesideTurn("conv-1 after its admissions", id, noticeAdmittedTurn)
+	}
+	body = chatBody(r.app)
+	if i, j := strings.Index(body, noticePresentState), strings.Index(body, "question t1-1"); i < 0 || j < 0 || j < i {
+		t.Errorf("conv-1's present-state notice does not stand where it was added, before the turns submitted after it: %d, %d", i, j)
+	}
+	// A later read of the same state adds no second row.
+	later := at(openFix, 9)
+	eng.reply.Store(&later)
+	r.update(r.eventFrame(sandboxConv, 9, true))
+	r.wantNoticesScrolledCounts("the event's read outstanding", 0, maxEngineNotices+2)
+	r.handle(r.one("the event's read"))
+	r.wantHeld("the event's read answered", &later)
+	r.wantNoticesScrolledCounts("the event's read answered", 1, maxEngineNotices+2)
+
+	// Back to conv-2, listing its turns: all of its notices survive conv-1's
+	// admissions, each beside its turn, and none of conv-1's is here.
+	var listed []wire.ConversationTurnSummary
+	for _, id := range two {
+		eng.answerTurn(id, wire.TurnReply{State: "approved", Preset: "review"})
+		listed = append(listed, wire.ConversationTurnSummary{ID: id})
+	}
+	r.update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: "conv-2", Turns: listed}})
+	back = r.one("conv-2 opened again")
+	r.readRecords()
+	r.handle(back)
+	r.wantNoticesScrolledCounts("conv-2 opened again", 1, maxEngineNotices)
+	for _, id := range two {
+		r.wantNoticeBesideTurn("conv-2 opened again", id, noticeAdmittedTurn)
+	}
+	if strings.Contains(chatBody(r.app), "question t1-") {
+		t.Errorf("conv-1's turns are drawn in conv-2:\n%s", chatBody(r.app))
+	}
+
+	// The reload notices keep their cap, and evict no notice of this delta.
+	for i := range maxEngineNotices + 1 {
+		r.app.addEngineNotice(r.app.opening, nil, []string{fmt.Sprintf("refusal %d", i)})
+	}
+	capped := 0
+	for _, n := range r.app.notices {
+		if !n.anchored() {
+			capped++
+		}
+	}
+	if capped != maxEngineNotices {
+		t.Errorf("the reload's notices kept: %d, want %d", capped, maxEngineNotices)
+	}
+	r.resize(120, 30) // the rows kept from the last scroll are laid out again
+	r.wantNoticeCounts("after the reload's notices", 1, maxEngineNotices)
+	rows := strings.Join(r.chatNoticeRows(), "\n")
+	if !strings.Contains(rows, "refusal 1\n") || strings.Contains(rows, "refusal 0\n") {
+		t.Errorf("the reload's oldest notice did not go, or the next did:\n%s", rows)
+	}
+}

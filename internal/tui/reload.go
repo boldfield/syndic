@@ -38,8 +38,11 @@ const (
 	// connection attempt waits after an engine answered hello and refused
 	// status or subscribe.
 	reloadProbeInterval = time.Second
-	// maxEngineNotices is how many notices the chat keeps; the oldest whole
-	// notice goes first. A notice is never cut.
+	// maxEngineNotices is how many of the reload's notices the chat keeps;
+	// the oldest whole notice goes first. A notice is never cut. The cap is
+	// of the notices placed by what was drawn at receipt alone: an anchored
+	// notice (engineNotice.anchored) is neither counted nor dropped
+	// (chat_notice.go).
 	maxEngineNotices = 20
 )
 

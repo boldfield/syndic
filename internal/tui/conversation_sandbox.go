@@ -294,11 +294,11 @@ func styleSandboxPhrase(line, phrase string, plain bool) string {
 // later read of the same state; the first snapshot after a reconnect that
 // shows the state for the first time shows it then. Where it stands is
 // decided when it is added (showPresentStateNotice), so a snapshot of the
-// same state read again moves nothing.
+// same state read again moves nothing. Nothing else removes it: it is not
+// subject to the reload notices' cap, nor to any eviction by count
+// (chat_notice.go), so the row stands for as long as the snapshot says it
+// and is never drawn twice for one opening.
 func (a *App) syncPresentStateNotice() {
-	if a.presentNotice != 0 && !a.hasNotice(a.presentNotice) {
-		a.presentNotice = 0 // the chat let it go with the oldest notices
-	}
 	want := a.sandboxHeld().notPermitted()
 	switch {
 	case want && a.presentNotice == 0:
@@ -344,7 +344,11 @@ func (a *App) showPresentStateNotice() int {
 // conversation the reply names, whenever that conversation is shown, so a
 // reply handled after the operator switched conversations is shown in no
 // other conversation and is not lost, but is read beside its turn when its
-// conversation is opened again. The turn's record keeps the reply's members.
+// conversation is opened again. It is history and lives as long as its turn
+// is drawn: it is kept by its conversation and its turn, under no cap and
+// evicted by no count, neither by later admissions in its own conversation
+// nor by those in another (chat_notice.go). The turn's record keeps the
+// reply's members.
 func (a *App) noteSubmitReply(msg submitMsg) {
 	if msg.err != nil {
 		return
