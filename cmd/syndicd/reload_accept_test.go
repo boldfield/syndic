@@ -93,7 +93,7 @@ func TestReloadRefusalsLeaveTheRunUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = p.reload(false)
-	wantRefused(t, err, wire.ErrorCodeReloadUnavailable, wire.ReloadDetailNoExecutable)
+	_ = wantRefused(t, err, wire.ErrorCodeReloadUnavailable, wire.ReloadDetailNoExecutable)
 	unchanged("an executable removed")
 	if err := os.Link(self, e.exe); err != nil {
 		copyFile(t, self, e.exe)
