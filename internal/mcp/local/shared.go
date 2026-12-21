@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -57,8 +56,15 @@ type live struct {
 	// legacy is the process's one legacy session, opened by the first
 	// listing or call under that revision and kept for the process's life.
 	legacy *client.LegacyStdio
-	// ids numbers the current-revision requests sent to the process.
-	ids atomic.Int64
+	// ids numbers every request sent on the process's stream for the
+	// stream's whole life: the current-revision listings and calls, and
+	// the legacy session's requests too (client.OpenLegacyStdioOn). The
+	// process is kept across a cancelled call, whose reply may still
+	// arrive, and across a change of revision, and a reply is matched to
+	// its request by id alone: no id is given twice on the stream, whatever
+	// revision or session sends it. Discovery alone has an id of its own,
+	// 0, which this source never gives (client.DiscoverStdio).
+	ids wire.IDs
 
 	once sync.Once
 }
@@ -397,11 +403,11 @@ func (l *Lister) listOn(ctx context.Context, lv *live, cfg config.MCPServer, opt
 	switch lv.revision {
 	case mcp.CurrentRevision:
 		fetch = func(cursor string) (json.RawMessage, error) {
-			return result(client.SendCurrentStdioContext(ctx, w, s, lv.ids.Add(1), "tools/list", client.ListParams(cursor), l.info))
+			return result(client.SendCurrentStdioContext(ctx, w, s, lv.ids.Next(), "tools/list", client.ListParams(cursor), l.info))
 		}
 	case mcp.LegacyRevision:
 		if lv.legacy == nil {
-			sess, err := client.OpenLegacyStdioContext(ctx, w, s, l.info)
+			sess, err := client.OpenLegacyStdioOn(ctx, w, s, l.info, &lv.ids)
 			if err != nil {
 				return client.Listed{}, err
 			}
@@ -426,10 +432,10 @@ func (l *Lister) listOn(ctx context.Context, lv *live, cfg config.MCPServer, opt
 func (l *Lister) exchange(ctx context.Context, server, revision string, lv *live) (mcp.Exchange, error) {
 	switch revision {
 	case mcp.CurrentRevision:
-		return client.CurrentStdioCall(lv.inst.Stdin(), lv.stream, lv.ids.Add(1), l.info), nil
+		return client.CurrentStdioCall(lv.inst.Stdin(), lv.stream, lv.ids.Next(), l.info), nil
 	case mcp.LegacyRevision:
 		if lv.legacy == nil {
-			sess, err := client.OpenLegacyStdioContext(ctx, lv.inst.Stdin(), lv.stream, l.info)
+			sess, err := client.OpenLegacyStdioOn(ctx, lv.inst.Stdin(), lv.stream, l.info, &lv.ids)
 			if err != nil {
 				// The call was not sent; the session's state is unknown.
 				return mcp.Exchange{}, fmt.Errorf("mcp: initialize server %q: %w", server, err)

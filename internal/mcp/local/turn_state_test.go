@@ -7,9 +7,12 @@ package local
 // whether it was started confined.
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -50,9 +53,12 @@ type stateFixture struct {
 // its local servers, the fixture server they all reach, and whether the
 // start self-test and the turn self-test fail.
 type stateConfig struct {
-	setting              string
-	servers              map[string]config.MCPServer
-	srv                  *mcptest.Server
+	setting string
+	servers map[string]config.MCPServer
+	srv     *mcptest.Server
+	// peer, when set and srv is nil, serves each process's own ends in
+	// place of the fixture server (bridgeBackend.peer).
+	peer                 func(call int, in io.Reader, out io.WriteCloser)
 	startFails, turnFail bool
 }
 
@@ -96,8 +102,8 @@ func newStateFixture(t *testing.T, sc stateConfig) *stateFixture {
 	}
 	l, err := NewRun(t.Context(), RunOptions{
 		Roster:     roster,
-		Backend:    &bridgeBackend{Fake: f.conf, srv: sc.srv, t: t},
-		Unconfined: &bridgeBackend{Fake: f.unconf, srv: sc.srv, t: t},
+		Backend:    &bridgeBackend{Fake: f.conf, srv: sc.srv, peer: sc.peer, t: t},
+		Unconfined: &bridgeBackend{Fake: f.unconf, srv: sc.srv, peer: sc.peer, t: t},
 		RunSelfTest: func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
 			f.startTests.Add(1)
 			if sc.startFails {
@@ -819,5 +825,195 @@ func TestStandaloneListOfARunServerUsesAListingInstance(t *testing.T) {
 	f.l.mu.Unlock()
 	if shared != 0 {
 		t.Fatal("a standalone listing took the run instance's slot")
+	}
+}
+
+// idPeer is a stdio peer scripted for TestSharedRunInstanceNeverRepeatsAnID:
+// it speaks the current revision until the test turns it legacy-only, holds
+// the reply to the one current-revision call it receives, and answers the
+// one legacy call it receives with that held reply first, under the held
+// call's id, and its own reply second. It handles each message in order on
+// one goroutine, so the two replies are written in that order.
+type idPeer struct {
+	t *testing.T
+
+	legacyOnly atomic.Bool
+	// heldCall receives the id of the current-revision call once the peer
+	// has read it, so the test cancels the call only once it is in flight.
+	heldCall chan int64
+	// legacyCall receives the id of the legacy call once the peer has read
+	// it, before either reply to it is written: a write to the process's
+	// standard output waits for a read, and nothing reads once a reply has
+	// been taken, so a test that waited for the writes would hang instead
+	// of failing when the wrong reply is taken.
+	legacyCall chan int64
+}
+
+func newIDPeer(t *testing.T) *idPeer {
+	return &idPeer{t: t, heldCall: make(chan int64, 1), legacyCall: make(chan int64, 1)}
+}
+
+// serve serves one process's ends until its standard input ends.
+func (p *idPeer) serve(_ int, in io.Reader, out io.WriteCloser) {
+	defer func() { _ = out.Close() }()
+	write := func(v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			p.t.Error(err)
+			return
+		}
+		_, _ = out.Write(append(b, '\n'))
+	}
+	result := func(id json.RawMessage, res any) map[string]any {
+		return map[string]any{"jsonrpc": "2.0", "id": id, "result": res}
+	}
+	rpcError := func(id json.RawMessage, code int, msg string) map[string]any {
+		return map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}}
+	}
+	text := func(s string) map[string]any {
+		return map[string]any{"content": []any{map[string]any{"type": "text", "text": s}}}
+	}
+	var held json.RawMessage
+	initialized := false
+	br := bufio.NewReader(in)
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			var m struct {
+				Method string          `json:"method"`
+				ID     json.RawMessage `json:"id"`
+			}
+			if json.Unmarshal(line, &m) != nil || m.ID == nil {
+				// A notification: notifications/cancelled or
+				// notifications/initialized. Nothing is answered.
+				if err != nil {
+					return
+				}
+				continue
+			}
+			var id int64
+			_ = json.Unmarshal(m.ID, &id)
+			switch {
+			case m.Method == "server/discover" && !p.legacyOnly.Load():
+				write(result(m.ID, map[string]any{
+					"supportedVersions": []string{mcp.CurrentRevision},
+					"capabilities":      map[string]any{},
+					"resultType":        "complete",
+					"ttlMs":             0,
+					"cacheScope":        "none",
+				}))
+			case m.Method == "server/discover":
+				// A legacy server does not know the method.
+				write(rpcError(m.ID, mcptest.CodeMethodNotFound, "unknown method"))
+			case m.Method == "initialize":
+				initialized = true
+				write(result(m.ID, map[string]any{
+					"protocolVersion": mcp.LegacyRevision,
+					"capabilities":    map[string]any{},
+					"serverInfo":      map[string]any{"name": "peer", "version": "0"},
+				}))
+			case m.Method == "tools/list" && p.legacyOnly.Load() && !initialized:
+				// tools/list under the current revision, once the server
+				// speaks the legacy revision only: the complete reply
+				// that contradicts the decision.
+				write(rpcError(m.ID, mcptest.CodeUnsupportedVersion, "unsupported protocol version"))
+			case m.Method == "tools/list":
+				write(result(m.ID, map[string]any{"tools": []json.RawMessage{mcptest.NewTool("alpha", "searches")}}))
+			case m.Method == "tools/call" && !initialized:
+				// The current-revision call: its reply is held, to arrive
+				// late, after the call has been cancelled.
+				held = append(json.RawMessage(nil), m.ID...)
+				p.heldCall <- id
+			case m.Method == "tools/call":
+				// The legacy call: the held reply arrives first, then
+				// this call's own.
+				p.legacyCall <- id
+				if held != nil {
+					write(result(held, text("the cancelled call's late reply")))
+				}
+				write(result(m.ID, text("the legacy call's reply")))
+			default:
+				write(rpcError(m.ID, mcptest.CodeMethodNotFound, "unknown method "+m.Method))
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// Deliverable 3, and v9 delta sections 3 and 6 as v26 section 6 keeps them:
+// the run instance's one stream never carries a request id twice, across
+// revisions and across the sessions opened on it. A call cancelled on the
+// run instance leaves the process running (Opened.Call), so its reply may
+// still arrive; a reply is matched to its request by id alone
+// (wire.Stream.Await); and a contradicted revision keeps the process and
+// stream (listShared). The legacy session detection then opens on the stream
+// must therefore number its requests from the stream's one source, not from
+// 1 again, or the cancelled call's late reply is taken for a later legacy
+// request's, and a call's result goes to the wrong turn.
+//
+// Two listings under the current revision; a current call cancelled while
+// its reply is outstanding; the revision contradicted; legacy detected and
+// listed; a legacy call sent; the earlier reply arrives first and then the
+// new one: the caller gets the new call's result, and the two calls' ids
+// differ.
+func TestSharedRunInstanceNeverRepeatsAnID(t *testing.T) {
+	peer := newIDPeer(t)
+	f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: map[string]config.MCPServer{"shared": runServer()}, peer: peer.serve})
+	for _, turn := range []string{"t1", "t2"} {
+		if got, err := f.list("shared", ListRequest{TurnID: turn}); err != nil || got.Revision != mcp.CurrentRevision {
+			t.Fatalf("listing for %s = %+v, %v, want the current revision", turn, got, err)
+		}
+	}
+	// A current-revision call from t2, cancelled once the peer holds it.
+	ctx, cancel := context.WithCancel(t.Context())
+	req := CallRequest{
+		Server: "shared", Config: f.servers["shared"], Tool: "alpha", Args: json.RawMessage(`{"q":"a"}`),
+		Revision: mcp.CurrentRevision, TurnID: "t2", Participant: "alice", Owner: "turn:t2/alice", WorkspaceRoot: "/ws",
+	}
+	type outcome struct{ reply mcp.CallReply }
+	done := make(chan outcome, 1)
+	go func() { done <- outcome{f.c.Call(ctx, req)} }()
+	var heldID int64
+	select {
+	case heldID = <-peer.heldCall:
+	case o := <-done:
+		t.Fatalf("the call returned before the peer read it: %+v", o.reply)
+	}
+	cancel()
+	if o := <-done; o.reply.Kind != mcp.CallCancelled {
+		t.Fatalf("cancelled call = %+v, want cancelled", o.reply)
+	}
+	if starts := f.starts(); len(starts) != 1 || distinctTerminated(f.conf) != 0 {
+		t.Fatalf("starts = %+v, terminated = %d: the run instance is left running by a cancelled call", starts, distinctTerminated(f.conf))
+	}
+	// The server now speaks the legacy revision only. The next listing is
+	// refused with the error that contradicts the decision; the one after
+	// detects legacy on the same process and opens its one session there.
+	peer.legacyOnly.Store(true)
+	_, err := f.list("shared", ListRequest{TurnID: "t3"})
+	var rpc *wire.Error
+	if !errors.Is(err, mcp.ErrNotOffered) || !errors.As(err, &rpc) || rpc.Code != mcp.CodeUnsupportedVersion {
+		t.Fatalf("listing after the change err = %v, want not offered with the unsupported-version error", err)
+	}
+	if got, err := f.list("shared", ListRequest{TurnID: "t4"}); err != nil || got.Revision != mcp.LegacyRevision || len(got.Listing.Tools) != 1 {
+		t.Fatalf("listing for t4 = %+v, %v, want the legacy revision detected", got, err)
+	}
+	// A legacy call from t4. The peer answers it with the cancelled call's
+	// late reply first, under the cancelled call's id, then with its own.
+	reply := f.call("shared", "t4", false, mcp.LegacyRevision)
+	legacyID := <-peer.legacyCall
+	if reply.Kind != mcp.CallResult || reply.Rendered.Text != "the legacy call's reply" {
+		t.Fatalf("legacy call = %+v, want its own result, not the cancelled call's late reply", reply)
+	}
+	if legacyID == heldID {
+		t.Fatalf("the legacy call was sent under id %d, the cancelled call's: the stream gave an id twice", heldID)
+	}
+	if legacyID <= heldID {
+		t.Fatalf("legacy call id %d is not after the cancelled call's %d: the stream has one source of ids", legacyID, heldID)
+	}
+	if starts := f.starts(); len(starts) != 1 || !starts[0].Confined || distinctTerminated(f.conf) != 0 {
+		t.Fatalf("starts = %+v, terminated = %d: want the one confined run instance kept throughout", starts, distinctTerminated(f.conf))
 	}
 }
