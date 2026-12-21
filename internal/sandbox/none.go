@@ -19,6 +19,12 @@ const NoneNotice = "exec: sandbox none; filesystem and network confinement are u
 // containProcessGroup names the process-group container.
 const containProcessGroup = "process_group"
 
+// UnconfinedContainer is the container the unconfined backend's supervisor
+// records in its lock: a process group and no platform mechanism. Recovery
+// tells by it which backend started what an earlier engine left (v26 delta,
+// section 4, "Recovery reads the recorded state").
+const UnconfinedContainer = containProcessGroup
+
 func init() {
 	containers[containProcessGroup] = func(json.RawMessage) (Container, error) { return &processGroup{}, nil }
 }

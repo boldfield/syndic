@@ -106,11 +106,7 @@ func newNotifyHarness(t *testing.T, notify bool) *notifyHarness {
 func (h *notifyHarness) connect(liveFrom int64) {
 	h.t.Helper()
 	h.eng.liveFrom.Store(liveFrom)
-	msg := connectCmd(h.app.ctx, h.app.gen, h.eng.socket, connectFirst, 0)()
-	cm, ok := msg.(connectedMsg)
-	if !ok {
-		h.t.Fatalf("connect returned %T", msg)
-	}
+	cm := connectForTest(h.t, h.app, h.eng.socket, connectFirst, 0)
 	h.app.Update(cm)
 	// Frames are fed by hand: close the stream so the armed reads end at once.
 	_ = cm.cl.Close()
@@ -125,10 +121,7 @@ func (h *notifyHarness) lose(liveFrom int64) {
 		h.t.Fatal("no reconnect command")
 	}
 	h.eng.liveFrom.Store(liveFrom)
-	cm, ok := cmd().(connectedMsg)
-	if !ok {
-		h.t.Fatal("reconnect did not connect")
-	}
+	cm := finishConnect(h.t, h.app, cmd)
 	h.app.Update(cm)
 	_ = cm.cl.Close()
 }

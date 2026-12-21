@@ -284,22 +284,13 @@ func (r *sandboxRig) update(msg tea.Msg) {
 // the App.
 func (r *sandboxRig) connect(kind connectKind) {
 	r.t.Helper()
-	msg := connectCmd(r.app.ctx, r.app.gen, r.eng.socket, kind, 0)()
-	cm, ok := msg.(connectedMsg)
-	if !ok {
-		r.t.Fatalf("connect returned %T", msg)
-	}
-	r.update(cm)
+	r.update(connectForTest(r.t, r.app, r.eng.socket, kind, 0))
 }
 
 // reconnect ends the present connection and makes another.
 func (r *sandboxRig) reconnect() {
 	r.t.Helper()
-	cm, ok := r.app.reconnect()().(connectedMsg)
-	if !ok {
-		r.t.Fatal("reconnect did not connect")
-	}
-	r.update(cm)
+	r.update(finishConnect(r.t, r.app, r.app.reconnect()))
 }
 
 // one is the single reply of the reads the last message sent.

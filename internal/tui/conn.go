@@ -18,8 +18,9 @@ const (
 	maxBackoff = 2 * time.Second
 )
 
-// connectedMsg reports a finished connect, hello, status and subscribe. gen
-// says which connection attempt it belongs to; Update drops stale ones.
+// connectedMsg reports a finished connection: the dial's hello, then status
+// and subscribe. gen says which connection attempt it belongs to; Update drops
+// stale ones. It follows the dialedMsg that reported the same client.
 type connectedMsg struct {
 	gen         int
 	cl          *client.Client
@@ -71,15 +72,43 @@ type submitMsg struct {
 // tickMsg is sent every second for elapsed time updates.
 type tickMsg struct{}
 
-// connectCmd dials until it succeeds, then fetches status and subscribes after
-// the seq the kind of connection calls for: for connectResume, lastSeq. It
-// touches no shared state; everything it learns travels in the returned message.
-func connectCmd(ctx context.Context, gen int, socket string, kind connectKind, lastSeq int64) tea.Cmd {
+// dialedMsg reports a dial the engine answered hello to. The connection is
+// not yet in use: status and subscribe follow, by subscribeCmd. Update
+// records what the hello said at once, since a reload is confirmed or seen
+// probing by the hello alone (v12 delta, section 6), whatever the requests
+// after it do.
+type dialedMsg struct {
+	gen int
+	cl  *client.Client
+}
+
+// subscribeFailedMsg reports that status or subscribe failed on a dialed
+// connection. err is the engine's refusal, or the transport's error when the
+// connection itself is gone. The attempt is over; Update closes the
+// connection and starts the next attempt.
+type subscribeFailedMsg struct {
+	gen int
+	cl  *client.Client
+	err error
+}
+
+// dialCmd waits delay, then dials until an engine answers hello, and reports
+// the connection as dialedMsg. It touches no shared state; everything it
+// learns travels in the returned message.
+func dialCmd(ctx context.Context, gen int, socket string, delay time.Duration) tea.Cmd {
 	return func() tea.Msg {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(delay):
+			}
+		}
 		backoff := minBackoff
 		for {
-			if cl, status, liveFromSeq, sinceSeq, err := connectOnce(ctx, socket, kind, lastSeq); err == nil {
-				return connectedMsg{gen: gen, cl: cl, status: status, liveFromSeq: liveFromSeq, sinceSeq: sinceSeq}
+			cl, err := client.Dial(ctx, socket, "syndic-tui", "0")
+			if err == nil {
+				return dialedMsg{gen: gen, cl: cl}
 			}
 			select {
 			case <-ctx.Done():
@@ -91,25 +120,25 @@ func connectCmd(ctx context.Context, gen int, socket string, kind connectKind, l
 	}
 }
 
-func connectOnce(ctx context.Context, socket string, kind connectKind, lastSeq int64) (*client.Client, wire.StatusReply, int64, int64, error) {
-	cl, err := client.Dial(ctx, socket, "syndic-tui", "0")
-	if err != nil {
-		return nil, wire.StatusReply{}, 0, 0, err
+// subscribeCmd fetches status on a dialed connection and subscribes after the
+// seq the kind of connection calls for: for connectResume, lastSeq. It ends
+// with connectedMsg, or subscribeFailedMsg when either request failed.
+func subscribeCmd(ctx context.Context, gen int, cl *client.Client, kind connectKind, lastSeq int64) tea.Cmd {
+	return func() tea.Msg {
+		sinceSeq := lastSeq
+		if kind == connectFirst && firstSubscriptionAtCurrentRun {
+			sinceSeq = max(0, cl.Hello().RunFirstSeq-1)
+		}
+		status, err := cl.Status(ctx)
+		var liveFromSeq int64
+		if err == nil {
+			liveFromSeq, err = cl.Subscribe(ctx, sinceSeq)
+		}
+		if err != nil {
+			return subscribeFailedMsg{gen: gen, cl: cl, err: err}
+		}
+		return connectedMsg{gen: gen, cl: cl, status: status, liveFromSeq: liveFromSeq, sinceSeq: sinceSeq}
 	}
-	sinceSeq := lastSeq
-	if kind == connectFirst && firstSubscriptionAtCurrentRun {
-		sinceSeq = max(0, cl.Hello().RunFirstSeq-1)
-	}
-	status, err := cl.Status(ctx)
-	var liveFromSeq int64
-	if err == nil {
-		liveFromSeq, err = cl.Subscribe(ctx, sinceSeq)
-	}
-	if err != nil {
-		_ = cl.Close()
-		return nil, wire.StatusReply{}, 0, 0, err
-	}
-	return cl, status, liveFromSeq, sinceSeq, nil
 }
 
 // readCmd waits for the connection's next event.

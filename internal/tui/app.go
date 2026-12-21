@@ -182,6 +182,15 @@ type App struct {
 	missedTerminalEvents   map[string]string // turn ids -> outcome, for display on reconnect; keyed by turn id
 	missedTerminalEventsTm map[string]string // turn ids -> timestamp for missed terminal events
 	isFirstConnect         bool              // true until first successful connection
+	pending                *client.Client    // a dialed connection whose status and subscribe are in flight; nil when none
+	redial                 time.Duration     // the wait before the next dial after a dialed connection dropped; grows to maxBackoff
+	lastHello              *wire.HelloReply  // the latest hello an engine answered while it is held to be answering; nil when nothing answers
+	reloadSeq              int               // numbers the reload observation's deadlines; an older one is stale
+	probeSeq               int               // numbers the chains that read hello again while the engine answers probing
+	confirmedReloads       map[string]bool   // the reload ids some hello answered with state started
+	observedReloads        map[string]bool   // the reload ids whose observation began; each begins once
+	notices                []engineNotice    // the engine's lines shown in the chat, oldest first
+	noticeSeq              int               // numbers the notices
 	autoFlag               bool              // --auto was given and the roster has not yet been asked
 	emitBell               func()            // injectable bell emitter; if nil, bells are not emitted
 	reporter               *terminalReporter // the terminal's title; nil when none is written
@@ -353,6 +362,7 @@ func (a *App) chatIn() chatInput {
 		holding:              a.firstLoadInProgress(),
 		openedSettled:        a.firstLoad != nil && a.firstLoad.state == firstLoadEnded,
 		fork:                 a.forkRowIn(),
+		notices:              a.noticesOf(a.opening),
 	}
 	if a.reviewsDrawer.IsOpen() {
 		ci.selectedDrawerTurnID = a.reviewsDrawer.selectedTurnID()
@@ -687,7 +697,7 @@ func (a *App) scrollTranscriptRows(n int) {
 
 // Init starts the first connection, from the beginning of the journal.
 func (a *App) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, connectCmd(a.ctx, a.gen, a.socket, connectFirst, 0))
+	return tea.Batch(textarea.Blink, dialCmd(a.ctx, a.gen, a.socket, 0))
 }
 
 // Update handles one message, then starts any content fetch the answer tab
@@ -810,10 +820,23 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.updateKey(msg)
 	case tea.MouseMsg:
 		return a.updateMouse(msg)
+	case dialedMsg:
+		return a, a.onDialed(msg)
+	case subscribeFailedMsg:
+		return a, a.onSubscribeFailed(msg)
 	case connectedMsg:
 		return a.onConnected(msg)
 	case eventMsg:
 		return a.onFrame(msg)
+	case reloadReplyMsg:
+		return a, a.onReloadReply(msg)
+	case reloadDeadlineMsg:
+		a.onReloadDeadline(msg)
+		return a, nil
+	case reloadProbeTickMsg:
+		return a, a.onReloadProbeTick(msg)
+	case reloadProbeMsg:
+		return a, a.onReloadProbe(msg)
 	case submitMsg:
 		return a, a.onSubmit(msg)
 	case statusMsg:
@@ -1545,8 +1568,9 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		_ = msg.cl.Close()
 		return a, nil
 	}
-	a.cl = msg.cl
+	a.cl, a.pending, a.redial = msg.cl, nil, 0
 	a.state.Hello = msg.cl.Hello()
+	a.observeReloadHello(a.state.Hello, true)
 	a.state = MergeStatus(a.state, &msg.status)
 	a.updateQuickProfileState()
 	if a.autoFlag {
@@ -1568,7 +1592,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		a.state.LastSeq = max(a.state.LastSeq, msg.sinceSeq)
 		a.isFirstConnect = false
 	}
-	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID), a.readForkParentNameCmd()}
+	cmds := []tea.Cmd{readCmd(a.ctx, a.gen, a.cl), readNameCmd(a.ctx, a.cl, a.conversationID), a.readForkParentNameCmd(), a.reloadProbeChain()}
 	cmds = append(cmds, a.afterReconnectNames()...)
 	cmds = append(cmds, a.afterReconnectHidden()...)
 	cmds = append(cmds, a.sandboxAtConnect())
@@ -1626,19 +1650,31 @@ func withScrollInfo(text string, w int, info string) string {
 }
 
 // turnsAbove is how many turns lie wholly above line first, given the line
-// each turn starts at and the total number of lines.
-func turnsAbove(starts []int, total, first int) int {
+// each turn starts at, the line after each turn's last (turnEnd) and the total
+// number of lines. The rows of an engine notice between two turns, or after the
+// last, are no turn's: a turn whose rows all stand above the view is earlier
+// even when the view is in a notice that follows it.
+func turnsAbove(starts, ends []int, total, first int) int {
 	n := 0
 	for i := range starts {
-		end := total
-		if i+1 < len(starts) {
-			end = starts[i+1]
-		}
-		if end <= first {
+		if turnEnd(starts, ends, i, total) <= first {
 			n++
 		}
 	}
 	return n
+}
+
+// turnEnd is the line after the last of turn i. It is the turn's recorded end
+// when there is one; a layout without ends, as a test's stand-in rows, extends
+// each turn to the start of the next and the last to the end of the chat.
+func turnEnd(starts, ends []int, i, total int) int {
+	if i < len(ends) {
+		return ends[i]
+	}
+	if i+1 < len(starts) {
+		return starts[i+1]
+	}
+	return total
 }
 
 // shortID is the first eight characters of an id.
@@ -1752,7 +1788,13 @@ func (a *App) onFrame(msg eventMsg) (tea.Model, tea.Cmd) {
 		a.onEvent(msg.frame)
 	}
 	if msg.frame.Kind == wire.EventKindEngineStopping {
-		return a, a.reconnect()
+		// A stop that is the first half of a reload is observed as one, by
+		// this TUI and every other connected one; a replayed stop is history.
+		var begin tea.Cmd
+		if id, oldRun := reloadOfStopping(a.state, msg.frame); id != "" && msg.frame.Seq >= a.liveFromSeq {
+			begin = a.beginReload(id, oldRun)
+		}
+		return a, tea.Batch(begin, a.reconnect())
 	}
 
 	// The next read is always armed here, and only here, so there is exactly
@@ -1994,28 +2036,99 @@ func (a *App) reconnect() tea.Cmd {
 	a.hiddenSeqs = nil          // the numbers of another connection's journal say nothing of these
 	a.sandboxFloor = nil        // likewise
 	a.clearPresentStateNotice() // no snapshot is held without a connection
-	if a.cl != nil {
-		_ = a.cl.Close()
-		a.cl = nil
+	var lost tea.Cmd
+	if a.cl != nil || a.pending != nil {
+		// A connection was held, or an engine had answered hello on one being
+		// made, and it is gone. A /resume while already disconnected loses
+		// nothing and leaves the reload's deadline as it is.
+		a.closeConnections()
+		lost = a.onReloadConnectionLost()
 	}
 	a.state.ConnState = ConnStateReconnecting
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.tLoading, a.tReload = false, false
+	a.redial = 0
+	return tea.Batch(a.dialCmd(0), lost)
+}
+
+// nextRedial is how long the next attempt waits after a connection that an
+// engine answered hello on was dropped before status and subscribe were
+// answered: the backoff a dial that fails has, from 100 ms doubling to 2 s,
+// so an engine that answers hello and drops the connection is not dialed in
+// a tight loop. A connection made, or a /resume, starts it over.
+func (a *App) nextRedial() time.Duration {
+	if a.redial < minBackoff {
+		a.redial = minBackoff
+	}
+	delay := a.redial
+	a.redial = min(2*delay, maxBackoff)
+	return delay
+}
+
+// closeConnections closes the connection held and the one being made, if any.
+func (a *App) closeConnections() {
+	if a.cl != nil {
+		_ = a.cl.Close()
+		a.cl = nil
+	}
+	if a.pending != nil {
+		_ = a.pending.Close()
+		a.pending = nil
+	}
+}
+
+// dialCmd is the connection attempt of the current generation, after delay.
+func (a *App) dialCmd(delay time.Duration) tea.Cmd {
+	return dialCmd(a.ctx, a.gen, a.socket, delay)
+}
+
+// onDialed takes the hello an engine answered on a connection being made, and
+// goes on to status and subscribe. A connection of an ended generation is
+// closed; what its hello settles of a reload is still recorded.
+func (a *App) onDialed(msg dialedMsg) tea.Cmd {
+	if msg.gen != a.gen {
+		_ = msg.cl.Close()
+		a.observeReloadHello(msg.cl.Hello(), false)
+		return nil
+	}
+	a.pending = msg.cl
+	a.observeReloadHello(msg.cl.Hello(), true)
+	return a.subscribeCmd(msg.cl)
+}
+
+// subscribeCmd fetches status and subscribes on cl after the last seq seen,
+// or from the first subscription when nothing has been subscribed to yet.
+func (a *App) subscribeCmd(cl *client.Client) tea.Cmd {
 	kind := connectResume
 	if a.isFirstConnect {
 		kind = connectFirst // nothing has been subscribed to yet
 	}
-	return connectCmd(a.ctx, a.gen, a.socket, kind, a.state.LastSeq)
+	return subscribeCmd(a.ctx, a.gen, cl, kind, a.state.LastSeq)
+}
+
+// onSubscribeFailed ends a connection whose status or subscribe failed and
+// starts the next attempt. An engine that refused the request is answering:
+// its hello stands, and the next attempt waits a moment. A transport error
+// means the connection is gone, like a held one lost, and the next attempt
+// waits the backoff a failing dial would.
+func (a *App) onSubscribeFailed(msg subscribeFailedMsg) tea.Cmd {
+	_ = msg.cl.Close()
+	if msg.gen != a.gen {
+		return nil
+	}
+	a.pending = nil
+	var we *wire.Error
+	if errors.As(msg.err, &we) {
+		return tea.Batch(a.dialCmd(reloadProbeInterval), a.onReloadAnswered())
+	}
+	return tea.Batch(a.dialCmd(a.nextRedial()), a.onReloadConnectionLost())
 }
 
 // quit leaves the engine alone: closing the socket never cancels a turn.
 func (a *App) quit() tea.Cmd {
 	a.gen++
 	a.cancel()
-	if a.cl != nil {
-		_ = a.cl.Close()
-		a.cl = nil
-	}
+	a.closeConnections()
 	return tea.Quit
 }
 
@@ -2096,6 +2209,7 @@ type chatLayout struct {
 	lines  []string
 	rows   []FollowRow
 	starts []int
+	ends   []int
 	first  int
 	bottom bool
 	count  int
@@ -2106,6 +2220,7 @@ type chatKeptRows struct {
 	lines  []string
 	rows   []FollowRow
 	starts []int
+	ends   []int
 }
 
 // scrollsChatOnly reports whether msg is one of the messages that only scroll the chat.
@@ -2128,20 +2243,17 @@ func scrollsChatOnly(msg tea.Msg) bool {
 func (a *App) layoutChat() chatLayout {
 	var lines []string
 	var rows []FollowRow
-	var starts []int
+	var starts, ends []int
 	switch {
 	case a.chatRowsFn != nil:
-		lines, rows, starts = a.chatRowsFn()
+		lines, rows, starts = a.chatRowsFn() // the stand-in gives no ends: each turn runs to the next
 	case a.chatKeptValid && !a.noChatReuse:
-		lines, rows, starts = a.chatKept.lines, a.chatKept.rows, a.chatKept.starts
+		lines, rows, starts, ends = a.chatKept.lines, a.chatKept.rows, a.chatKept.starts, a.chatKept.ends
 	default:
 		a.chatRowsCalls++
-		if a.noChatReuse {
-			lines, rows, _, starts = chatRows(a.state, a.chatIn())
-		} else {
-			lines, rows, _, starts = a.chatTurnRows.rows(a.state, a.chatIn())
-		}
-		a.chatKept = chatKeptRows{lines, rows, starts}
+		b := a.chatBuild()
+		lines, rows, starts, ends = b.lines, b.rows, b.starts, b.ends
+		a.chatKept = chatKeptRows{lines, rows, starts, ends}
 	}
 	var first, count int
 	var bottom bool
@@ -2152,7 +2264,22 @@ func (a *App) layoutChat() chatLayout {
 		first, bottom, count = a.chatFollow.LayoutShared(rows, a.answerHeight())
 	}
 	a.chatLaidOut = true
-	return chatLayout{lines, rows, starts, first, bottom, count}
+	return chatLayout{lines, rows, starts, ends, first, bottom, count}
+}
+
+// chatBuild builds the chat's rows as the View draws them. An engine notice that
+// came to stand before an item the chat drew after it takes the chat's seen mark
+// with it when the mark is in that item (Follow.MarkOvertaken), so that the rows
+// of the notice count as new.
+func (a *App) chatBuild() chatBuilt {
+	var b chatBuilt
+	if a.noChatReuse {
+		b = (*chatTurnCache)(nil).build(a.state, a.chatIn())
+	} else {
+		b = a.chatTurnRows.build(a.state, a.chatIn())
+	}
+	a.chatFollow.MarkOvertaken(b.rows, b.overtaken)
+	return b
 }
 
 // moveChat moves the chat on its rows as they are now. The View after the last message
@@ -2460,7 +2587,7 @@ func (a *App) View() string {
 		}
 		// The first line of the chat names the open conversation, and at its
 		// right how many turns are above the view and where the view stands.
-		info := fmt.Sprintf("%d earlier · %d%%", turnsAbove(chat.starts, total, start), scrollPercent(total, answerHeight, start))
+		info := fmt.Sprintf("%d earlier · %d%%", turnsAbove(chat.starts, chat.ends, total, start), scrollPercent(total, answerHeight, start))
 		if !chat.bottom && chat.count > 0 {
 			info = fmt.Sprintf("↓ %d new lines · %s", chat.count, info)
 		}

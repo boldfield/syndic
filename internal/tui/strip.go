@@ -193,8 +193,26 @@ func formatDuration(d time.Duration) string {
 	return fmt.Sprintf("%ds", seconds)
 }
 
+// rosterChangedBanner says the roster file differs from the one the run was
+// started from, and how to apply it (v12 delta, R3).
+const rosterChangedBanner = "roster file changed since start; /reload to apply"
+
+// reloadBanner is the strip's line for a reload being observed (v12 delta,
+// section 6): reloading; reloading (probing) while the new engine answers
+// probing; restart not confirmed when no engine has answered for 15 seconds.
+func reloadBanner(r ReloadState) string {
+	switch {
+	case r.Unconfirmed:
+		return "engine: restart not confirmed"
+	case r.Probing:
+		return "engine: reloading (probing)"
+	}
+	return "engine: reloading"
+}
+
 // renderBanners returns the banners to display above the strip.
-// Order: deadlines: provisional, roster file changed, engine: reconnecting, quick: unapproved.
+// Order: deadlines: provisional, roster file changed, engine: reconnecting or
+// the reload's line, quick: unapproved.
 // If height constraint would leave the tab area with fewer than 5 lines (height - banners - strip - input),
 // only the first banner is shown with a "+N more" marker.
 func renderBanners(s State) []string {
@@ -211,11 +229,16 @@ func renderBanners(s State) []string {
 			banners = append(banners, "deadlines: provisional")
 		}
 		if s.Status.RosterFileChanged {
-			banners = append(banners, "roster file changed since start; restart the engine to apply")
+			banners = append(banners, rosterChangedBanner)
 		}
 	}
 
-	if s.ConnState == ConnStateReconnecting {
+	// A reload being observed stands in place of the reconnect notice, and
+	// stays while the TUI is connected to the engine that is restarting.
+	switch {
+	case s.Reload != nil:
+		banners = append(banners, reloadBanner(*s.Reload))
+	case s.ConnState == ConnStateReconnecting:
 		banners = append(banners, "engine: reconnecting")
 	}
 

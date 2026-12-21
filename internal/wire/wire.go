@@ -181,6 +181,9 @@ type Error struct {
 	// ManifestHash is the run's current manifest hash, on a
 	// configuration_changed refusal (v24 delta, section 4).
 	ManifestHash *string `json:"manifest_hash,omitempty"`
+	// Tip is the id of the conversation's tip on a tip_changed refusal (v28
+	// delta, section 2); absent when the conversation has none.
+	Tip *string `json:"tip,omitempty"`
 	// ConversationID names the conversation a creation_conflict refusal found
 	// stored for the creation_id (v24 delta, section 3).
 	ConversationID *string `json:"conversation_id,omitempty"`
@@ -642,6 +645,15 @@ type SubmitRequest struct {
 	// manifest_hash being equal to it (v24 delta, section 4); empty when the
 	// submit has no condition.
 	RequireManifestHash *string `json:"require_manifest_hash,omitempty"`
+	// RequireTip makes the submit conditional on the conversation's tip (v28
+	// delta, section 2). nil is "the member is absent"; a pointer to the empty
+	// string is the member with the empty string, "no tip". It is never read
+	// by decoding (the engine reads the member from the body's own bytes) and
+	// MarshalJSON writes it exactly when it is not nil.
+	RequireTip *string `json:"-"`
+	// RequireTipFault is set by the server when the member's form is wrong; it
+	// is never encoded or decoded.
+	RequireTipFault bool `json:"-"`
 	// Select asks the selector to choose the preset (v11 delta, section 3);
 	// omitted when false.
 	Select bool `json:"select,omitempty"`
@@ -651,13 +663,24 @@ type SubmitRequest struct {
 // client can send one; any other request encodes with its input as always.
 func (r SubmitRequest) MarshalJSON() ([]byte, error) {
 	type plain SubmitRequest
+	tip := tipMember{RequireTip: r.RequireTip}
 	if r.RetryOf != "" && r.Input == "" {
 		return json.Marshal(struct {
 			plain
 			Input *string `json:"input,omitempty"`
-		}{plain: plain(r)})
+			tipMember
+		}{plain: plain(r), tipMember: tip})
 	}
-	return json.Marshal(plain(r))
+	return json.Marshal(struct {
+		plain
+		tipMember
+	}{plain: plain(r), tipMember: tip})
+}
+
+// tipMember carries require_tip for encoding; a pointer to the empty string is
+// not omitted.
+type tipMember struct {
+	RequireTip *string `json:"require_tip,omitempty"`
 }
 
 type SubmitReply struct {
@@ -1222,6 +1245,9 @@ type ConversationSummary struct {
 	// SandboxOptOut is true for a conversation whose newest conversation_sandbox
 	// row sets the opt-out; omitted otherwise (v26 delta, section 3).
 	SandboxOptOut bool `json:"sandbox_opt_out,omitempty"`
+	// Tip is the id of the conversation's last turn; omitted when the
+	// conversation has no tip (v28 delta, section 3).
+	Tip string `json:"tip,omitempty"`
 }
 
 // ConversationParent is the fork point of a child conversation: the parent
@@ -1766,8 +1792,11 @@ const (
 	ErrorCodeNotRetryable        = "not_retryable"
 	ErrorCodeSubmissionClosed    = "submission_closed"
 	ErrorCodeConfigChanged       = "configuration_changed"
-	ErrorCodeCreationConflict    = "creation_conflict"
-	ErrorCodeNotForkable         = "not_forkable"
+	// ErrorCodeTipChanged refuses a submit whose require_tip is not the
+	// conversation's tip (v28 delta, section 2).
+	ErrorCodeTipChanged       = "tip_changed"
+	ErrorCodeCreationConflict = "creation_conflict"
+	ErrorCodeNotForkable      = "not_forkable"
 	// ErrorCodeSandboxOptOutNotPermitted refuses an opt-out the roster's
 	// tools.exec.conversation_opt_out does not permit (v26 delta, section 3).
 	ErrorCodeSandboxOptOutNotPermitted = "sandbox_opt_out_not_permitted"
@@ -2012,6 +2041,12 @@ const FeatureConversationSandbox = "conversation_sandbox"
 // web call's tool_result event that says check 1 passed the call by the public
 // set (v27 delta, section 6, "Discovery").
 const FeatureCanaryPublic = "canary_public"
+
+// FeatureTip is the hello feature of require_tip on submit, the tip_changed
+// refusal and the tip member of conversations (v28 delta, section 4). It is
+// sent only by an engine that has the whole of section 2 and the member; a
+// client must not send require_tip to an engine without it.
+const FeatureTip = "tip"
 
 // The outcomes of a submission reply (v24 delta, section 2).
 const (

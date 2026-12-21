@@ -110,9 +110,13 @@ func cancelParams(id int64, reason string) json.RawMessage {
 type LegacyStdio struct {
 	_ noCopy
 
-	w     io.Writer
-	s     *wire.Stream
-	ids   wire.IDs
+	w io.Writer
+	s *wire.Stream
+	// ids numbers the session's requests. A session opened on a stream of
+	// its own has a source of its own; one opened on a stream that already
+	// carried requests (OpenLegacyStdioOn) shares the stream's, so that no
+	// id the stream has carried is given again.
+	ids   *wire.IDs
 	ended bool
 }
 
@@ -121,7 +125,7 @@ type LegacyStdio struct {
 // only then notifications/initialized. A request the server sends while a
 // response is awaited is refused through s.Reply, which the owner sets.
 func OpenLegacyStdio(w io.Writer, s *wire.Stream, info ClientInfo) (*LegacyStdio, error) {
-	l := &LegacyStdio{w: w, s: s}
+	l := &LegacyStdio{w: w, s: s, ids: &wire.IDs{}}
 	params, err := InitializeParams(info)
 	if err != nil {
 		return nil, err
@@ -144,9 +148,23 @@ func OpenLegacyStdio(w io.Writer, s *wire.Stream, info ClientInfo) (*LegacyStdio
 
 // OpenLegacyStdioContext is OpenLegacyStdio that stops writing and reading
 // when ctx ends and returns ctx's error (SendContext). The session's writer
-// must keep concurrent writes whole (wire.WriteLineContext).
+// must keep concurrent writes whole (wire.WriteLineContext). The session
+// numbers its requests from 1, as a stream that carried none before it
+// allows.
 func OpenLegacyStdioContext(ctx context.Context, w io.Writer, s *wire.Stream, info ClientInfo) (*LegacyStdio, error) {
-	l := &LegacyStdio{w: w, s: s}
+	return OpenLegacyStdioOn(ctx, w, s, info, &wire.IDs{})
+}
+
+// OpenLegacyStdioOn is OpenLegacyStdioContext for a stream that may already
+// have carried requests, numbered by ids: the session takes every id it
+// sends, the initialize included, from ids, which the owner keeps for the
+// stream's whole life. A stream whose process is kept across a cancelled
+// request, whose reply may still arrive, and across a change of revision
+// (v9 delta, section 3) must never carry one id twice, since a response is
+// matched to its request by id alone (wire.Stream.Await). ids must not be
+// nil.
+func OpenLegacyStdioOn(ctx context.Context, w io.Writer, s *wire.Stream, info ClientInfo, ids *wire.IDs) (*LegacyStdio, error) {
+	l := &LegacyStdio{w: w, s: s, ids: ids}
 	params, err := InitializeParams(info)
 	if err != nil {
 		return nil, err

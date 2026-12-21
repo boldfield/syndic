@@ -131,11 +131,13 @@ func TestReloadChildrenOfTheNewRunDoNotHoldTheLock(t *testing.T) {
 
 	turn := submitExec(t, p, "s1", t.TempDir())
 	c := p.dial()
-	if got := waitTurnState(t, c, turn, "approved", "incomplete", "failed"); got.State != "approved" {
+	if got := waitProcTurnState(t, c, turn, "approved", "incomplete", "failed"); got.State != "approved" {
 		t.Fatalf("the turn ended %s: %v", got.State, *got.TerminalReason)
 	}
 	_ = c.Close()
-	// The check child of a second reload is started by the reloaded run.
+	// The check child of a second reload is started by the reloaded run. A
+	// reload refused while the turn's delivery ends is sent again, and each
+	// request runs a check of its own: every one is validated below.
 	reply2 := p.mustReload(false)
 
 	lock := e.paths().Lock
@@ -154,7 +156,7 @@ func TestReloadChildrenOfTheNewRunDoNotHoldTheLock(t *testing.T) {
 			t.Errorf("a %s of the reloaded run has the additions: %v", r.Role, r.Env)
 		}
 	}
-	if seen["command"] != 1 || seen["mcp"] == 0 || seen["check"] != 1 || seen["linger"] == 0 {
+	if seen["command"] != 1 || seen["mcp"] == 0 || seen["check"] == 0 || seen["linger"] == 0 {
 		t.Fatalf("children of the reloaded run: %v; want a command, a check, a server and its child", seen)
 	}
 	p.waitReloaded(reply2.ReloadID)
@@ -319,7 +321,7 @@ func commandsKeepTheOpenFileLimit(t *testing.T, soft, hard uint64, env []string)
 		turn := submitExec(t, p, id, t.TempDir())
 		c := p.dial()
 		defer func() { _ = c.Close() }()
-		if got := waitTurnState(t, c, turn, "approved", "incomplete", "failed"); got.State != "approved" {
+		if got := waitProcTurnState(t, c, turn, "approved", "incomplete", "failed"); got.State != "approved" {
 			t.Fatalf("the turn %s ended %s: %v", id, got.State, *got.TerminalReason)
 		}
 	}
@@ -389,7 +391,7 @@ func runInstance(t *testing.T, e *procEnv, p *procDaemon) (string, procRecord) {
 	t.Helper()
 	turn := submitTo(t, p, "m1", "mcp", t.TempDir())
 	c := p.dial()
-	got := waitTurnState(t, c, turn, "solo_complete", "incomplete", "failed")
+	got := waitProcTurnState(t, c, turn, "solo_complete", "incomplete", "failed")
 	_ = c.Close()
 	if got.State != "solo_complete" {
 		t.Fatalf("the turn ended %s: %v", got.State, *got.TerminalReason)

@@ -101,6 +101,28 @@ func (f *Follow) layout(rows []FollowRow, height int) (first int, bottom bool, c
 	return first, false, len(rows) - 1 - seen
 }
 
+// MarkOvertaken is told that rows were put before items of the content that the
+// view had drawn after them: overtaken maps each such item to the index, in rows,
+// of the first row now before it. A seen mark in one of those items was set while
+// the item stood before those rows, so they are after the mark and unseen: the mark
+// moves to the end of the row before them, or before the first row when there is
+// none. The anchor is not moved; it holds by content (v6 addendum 1, section 3).
+func (f *Follow) MarkOvertaken(rows []FollowRow, overtaken map[string]int) {
+	if !f.away || f.seenNone {
+		return
+	}
+	i, ok := overtaken[f.seen.item]
+	if !ok {
+		return
+	}
+	if i <= 0 || i > len(rows) {
+		f.seen, f.seenNone, f.seenLine = followPos{}, true, 0
+		return
+	}
+	r := rows[i-1]
+	f.seen, f.seenNone, f.seenLine = followPos{r.Item, r.End}, false, 0
+}
+
 // Scroll moves the view n rows down, or up when n is negative.
 func (f *Follow) Scroll(n int) { f.move(func(first int) int { return first + n }) }
 

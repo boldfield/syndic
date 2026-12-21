@@ -104,6 +104,21 @@ func readLockRecord(path string) (*lockRecord, error) {
 	return rec, nil
 }
 
+// LockRecordContainer returns the container named by the supervisor lock
+// record at path, as the engine wrote it before the supervisor started, and
+// "" when there is no record: no file, or one the supervisor emptied once
+// nothing it contained remained or once it knew nothing started. The name
+// says which backend started the containment, UnconfinedContainer for the
+// unconfined one, so that recovery can hand each leftover to the backend
+// whose Recover reads its record.
+func LockRecordContainer(path string) (string, error) {
+	rec, err := readLockRecord(path)
+	if err != nil || rec == nil {
+		return "", err
+	}
+	return rec.Container, nil
+}
+
 // errSupervisorEnded is the supervisor of a recovered call ending without
 // having confirmed its containment empty.
 var errSupervisorEnded = errors.New("sandbox: the supervisor ended without confirming its containment empty")

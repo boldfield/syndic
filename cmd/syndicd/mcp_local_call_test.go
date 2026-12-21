@@ -203,10 +203,15 @@ func TestDaemonLocalCallSendsOnceUnderEachRevision(t *testing.T) {
 	}
 }
 
+// Under instance = "turn" each participant's turn has an instance of its
+// own, ended with the turn. Under instance = "run" the run instance is the
+// one process for the engine's start listing, the turn's listing and both
+// participants' calls, started once and ended at stop (v9 delta, section 6;
+// v26 delta, section 6, "Which process serves").
 func TestDaemonLocalInstancesByOwner(t *testing.T) {
 	for _, tc := range []struct {
 		instance  string
-		processes int // beyond the listing instance
+		processes int // beyond the listing instances
 	}{{config.MCPInstanceTurn, 2}, {config.MCPInstanceRun, 1}} {
 		t.Run(tc.instance, func(t *testing.T) {
 			srv := localReadServer(mcptest.Current)
@@ -223,9 +228,6 @@ func TestDaemonLocalInstancesByOwner(t *testing.T) {
 			if n := srv.Count("tools/call"); n != 2 {
 				t.Fatalf("fixture received %d tools/call, want 2", n)
 			}
-			if n := len(b.Starts()) - listings; n != tc.processes {
-				t.Fatalf("%d call instances, want %d", n, tc.processes)
-			}
 			waitTerminations := func(want int) {
 				t.Helper()
 				deadline := time.Now().Add(5 * time.Second)
@@ -234,6 +236,9 @@ func TestDaemonLocalInstancesByOwner(t *testing.T) {
 				}
 			}
 			if tc.instance == config.MCPInstanceTurn {
+				if n := len(b.Starts()) - listings; n != tc.processes {
+					t.Fatalf("%d call instances, want %d", n, tc.processes)
+				}
 				// Both are ended when the turn ends, with no stop.
 				waitTerminations(listings + tc.processes)
 				if got := terminatedCalls(b); got != listings+tc.processes {
@@ -241,16 +246,21 @@ func TestDaemonLocalInstancesByOwner(t *testing.T) {
 				}
 				return
 			}
-			// The run instance outlives the turn and ends at stop.
+			// The run instance served the start listing, the turn's listing
+			// and both calls: one process, which outlives the turn and ends
+			// at stop.
+			if n := len(b.Starts()); n != tc.processes {
+				t.Fatalf("%d processes started, want the run instance alone", n)
+			}
 			time.Sleep(50 * time.Millisecond)
-			if got := terminatedCalls(b); got != listings {
-				t.Fatalf("%d instances ended before stop, want only the listings'", got)
+			if got := terminatedCalls(b); got != 0 {
+				t.Fatalf("%d instances ended before stop, want none", got)
 			}
 			if err := h.Engine.Stop(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if got := terminatedCalls(b); got != listings+1 {
-				t.Fatalf("%d instances ended after stop, want %d", got, listings+1)
+			if got := terminatedCalls(b); got != tc.processes {
+				t.Fatalf("%d instances ended after stop, want %d", got, tc.processes)
 			}
 		})
 	}
@@ -278,11 +288,64 @@ func (f *failingBackend) Start(ctx context.Context, spec sandbox.Spec) (sandbox.
 	return f.bridgeBackend.Start(ctx, spec)
 }
 
-func TestDaemonLocalCallRefusalsSendNothing(t *testing.T) {
+// A failed server self-test for the turn leaves the local server unoffered
+// for that turn (v9 delta, section 6, "Self-test"; v26 delta, section 6,
+// "After a failed self-test"): the test runs before the turn's first
+// confined instance, which is the turn's listing, so the server's tools are
+// withheld from the turn with the reason, nothing is started for the turn
+// and nothing is sent.
+func TestDaemonTurnSelfTestFailureWithholdsTheServerForTheTurn(t *testing.T) {
 	failing := func(context.Context, sandbox.Backend, sandbox.ServerSelfTestConfig) sandbox.SelfTestResult {
 		return sandbox.SelfTestResult{Checks: []sandbox.CheckResult{{Check: sandbox.CheckReadState, Ran: true, Detail: "x"}}}
 	}
-	for _, name := range []string{"self-test", "gate", "start"} {
+	srv := localReadServer(mcptest.Current)
+	deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
+	deps.TurnSelfTest = failing
+	h := startLocal(t, srv, deps, localCallRoster(5, ""), map[string][]fake.Step{
+		"author": {enginetest.Reply(callAuthorText)},
+	})
+	turn := submitPreset(t, h, "mcpsolo")
+	if row := awaitTerminal(t, h, turn); row.TerminalState != engine.StateSoloComplete {
+		t.Fatalf("turn ended %q %q", row.TerminalState, row.TerminalReason)
+	}
+	if n := srv.Count("tools/call"); n != 0 {
+		t.Fatalf("fixture received %d tools/call", n)
+	}
+	// The start listing was the one process; the turn's listing started none.
+	if len(b.Starts()) != 1 {
+		t.Fatalf("backend started %d processes, want the start listing's alone", len(b.Starts()))
+	}
+	calls := h.Adapters["author"].Calls()
+	if len(calls) != 1 {
+		t.Fatalf("author was called %d times", len(calls))
+	}
+	for _, tool := range calls[0].Request.Tools {
+		if strings.HasPrefix(tool.Function.Name, "mcp_") {
+			t.Fatalf("author was offered %s with the turn's self-test failed", tool.Function.Name)
+		}
+	}
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range st.Participants {
+		if p.ID != "author" {
+			continue
+		}
+		for _, o := range p.MCPOff {
+			if o.Server == "docs" && o.Tool == "alpha" && strings.Contains(o.Reason, local.OffSelfTest) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("participants reply does not say docs/alpha is off for the turn's self-test: %+v", st.Participants)
+	}
+}
+
+func TestDaemonLocalCallRefusalsSendNothing(t *testing.T) {
+	for _, name := range []string{"gate", "start"} {
 		t.Run(name, func(t *testing.T) {
 			srv := localReadServer(mcptest.Current)
 			deps, b := newLocalDeps(t, srv, sandbox.Required(false), passingSelfTest)
@@ -292,9 +355,6 @@ func TestDaemonLocalCallRefusalsSendNothing(t *testing.T) {
 			var h *enginetest.Harness
 			var before enginetest.Option
 			switch name {
-			case "self-test":
-				deps.TurnSelfTest = failing
-				reason = local.OffSelfTest
 			case "gate":
 				reason = "containment_unverified"
 				before = enginetest.WithBeforeToolEffect(func(string, string, string) { h.Engine.ExecGate().Close("test") })

@@ -33,8 +33,13 @@ type Process interface {
 
 // Config configures Instances.
 type Config struct {
-	// Backend starts server processes.
+	// Backend starts server processes under the roster's sandbox.
 	Backend sandbox.Backend
+	// Unconfined starts the instances whose request says they run
+	// unconfined (mcp.InstanceRequest.Unconfined): the run's unconfined
+	// backend, under a roster whose sandbox is "required" (v26 delta,
+	// section 6). Nil leaves such a request to Backend.
+	Unconfined sandbox.Backend
 	// Sequence is the termination sequence.
 	Sequence sandbox.Sequence
 	// Gate is the run's execution gate; nil is one that stays open.
@@ -59,13 +64,16 @@ type Config struct {
 	BeforeStart func(req mcp.InstanceRequest) error
 }
 
-// New returns the instances of a run. Under the backend sandbox.NoneName a
-// server runs unconfined and Notice receives v7's line naming it.
+// New returns the instances of a run. Under the backend sandbox.NoneName
+// every server runs unconfined; under another, an instance whose request
+// says so runs unconfined on Unconfined. Notice receives v7's line naming
+// each server that runs unconfined.
 func New(c Config) *mcp.Instances {
 	m := &mcp.Instances{
 		Journal:     journalAdapter{c.Journal},
 		Notice:      c.Notice,
 		BeforeStart: c.BeforeStart,
+		Unconfined:  sandbox.NoneNotice,
 		Start: func(ctx context.Context, req mcp.InstanceRequest) (mcp.ServerProcess, error) {
 			var l Launch
 			if c.Launch != nil {
@@ -78,7 +86,17 @@ func New(c Config) *mcp.Instances {
 			}
 			spec := l.Spec
 			spec.ServerPipes = true
-			p, err := c.Backend.Start(ctx, spec)
+			backend := c.Backend
+			if req.Unconfined && c.Unconfined != nil {
+				backend = c.Unconfined
+			}
+			if backend == nil {
+				if l.End != nil {
+					l.End()
+				}
+				return nil, errors.New("mcp: no sandbox backend to start the server")
+			}
+			p, err := backend.Start(ctx, spec)
 			if err != nil {
 				if l.End != nil {
 					l.End()
@@ -112,7 +130,7 @@ func New(c Config) *mcp.Instances {
 		m.Gate = c.Gate
 	}
 	if c.Backend != nil && c.Backend.Name() == sandbox.NoneName {
-		m.Unconfined = sandbox.NoneNotice
+		m.AllUnconfined = true
 	}
 	return m
 }
