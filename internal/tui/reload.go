@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/boldfield/syndic/internal/client"
@@ -85,7 +84,7 @@ type reloadProbeMsg struct {
 //     every item's rows are adjacent, so the contract of FollowRow holds.
 //   - A notice stands immediately before the first item, in the chat's
 //     order, that was not drawn when the notice was received or whose
-//     content has changed since then; every item after that point stands
+//     source has changed since then; every item after that point stands
 //     after the notice. An item drawn at receipt and unchanged since stands
 //     before it.
 //   - So content that arrives after a notice, whether a new turn, a held
@@ -97,18 +96,22 @@ type reloadProbeMsg struct {
 //     stays below it.
 //   - Two notices keep their order of receipt.
 //
-// An item's content is measured as the scroll model measures it (v6 addendum
-// 1, section 3): in the characters of the item's own text, which do not
-// depend on the width or the styles it is drawn with. drawn holds, by item,
-// the characters of every item the chat drew when the notice was received,
-// for as long as the item stands before the notice: placeNotices removes an
-// item from it when the item comes to stand after the notice, so it stays
-// there.
+// Whether an item has changed is read from its source, never from its
+// rendering: each item has a source key (chat_source.go), a key of the values
+// it is built from, the turn's record, the bytes of a body it shows, the
+// attempts and tool calls it reads, and of nothing it is drawn with. The
+// width, the height, plain mode, /raw, the colours and a table's padding do
+// not enter the key, so a resize or a change of mode moves no notice, and a
+// body replaced in place by one of the same length is a change all the same.
+// drawn holds, by item, the source key of every item the chat drew when the
+// notice was received, for as long as the item stands before the notice:
+// placeNotices removes an item from it when the item comes to stand after the
+// notice, so it stays there.
 type engineNotice struct {
-	id      int            // unique for the life of the process, so a row's anchor survives trimming
-	opening int            // the opening of the chat it arrived in
-	drawn   map[string]int // by item, the characters the chat drew of it at receipt, while it stands before the notice
-	lines   []string       // raw lines; drawn as safe text
+	id      int               // unique for the life of the process, so a row's anchor survives trimming
+	opening int               // the opening of the chat it arrived in
+	drawn   map[string]string // by item, its source key at receipt, while it stands before the notice
+	lines   []string          // raw lines; drawn as safe text
 }
 
 // noticeItemPrefix begins the item id of a notice's rows.
@@ -138,18 +141,14 @@ func cmdReload(a *App, args []string) tea.Cmd {
 }
 
 // chatDrawn is what the chat draws now, by item: for each item of every turn
-// it draws, the characters of it, as the scroll model counts them. The
-// notices and the fork row are not items of a turn and are left out. A turn
-// a first load holds back is not drawn, and a chat held entirely draws
-// nothing.
-func (a *App) chatDrawn() map[string]int {
-	drawn := map[string]int{}
-	for _, r := range a.chatBuild().rows {
-		if r.Item == forkItem || strings.HasPrefix(r.Item, noticeItemPrefix) {
-			continue
-		}
-		if r.End > drawn[r.Item] {
-			drawn[r.Item] = r.End
+// it draws, its source key (chat_source.go). The notices and the fork row are
+// not items of a turn and are left out. A turn a first load holds back is not
+// drawn, and a chat held entirely draws nothing.
+func (a *App) chatDrawn() map[string]string {
+	drawn := map[string]string{}
+	for _, turn := range a.chatBuild().sources {
+		for item, source := range turn {
+			drawn[item] = source
 		}
 	}
 	return drawn
@@ -213,7 +212,7 @@ func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 // addEngineNotice adds the lines to the chat after what it has drawn, in the
 // opening named. The oldest notice goes when there are more than the chat
 // keeps; a notice is never cut.
-func (a *App) addEngineNotice(opening int, drawn map[string]int, lines []string) {
+func (a *App) addEngineNotice(opening int, drawn map[string]string, lines []string) {
 	a.noticeSeq++
 	a.notices = append(a.notices, engineNotice{id: a.noticeSeq, opening: opening, drawn: drawn, lines: append([]string(nil), lines...)})
 	if n := len(a.notices) - maxEngineNotices; n > 0 {
@@ -247,16 +246,16 @@ func (p noticePlace) atOrBefore(i, r int) bool {
 }
 
 // placeNotices finds each notice's place among the rows of the turns the chat
-// draws, given in the chat's order, under the rule of engineNotice: before
-// the first item that is not in the notice's drawn set with the characters
-// recorded there, or after every turn when every item is. That item and
-// every item after it are then removed from the set, so that an item once
-// after the notice stays after it, and the place moves only upward: the
-// removed items are the place's overtook. A later notice never stands before
-// an earlier one: where its rule would put it earlier, the earlier one stands
-// with it, so both have moved up and neither down. The places are returned in
-// the notices' order, and are non-decreasing.
-func placeNotices(notices []engineNotice, turns [][]FollowRow) []noticePlace {
+// draws, given in the chat's order with each turn's items' source keys, under
+// the rule of engineNotice: before the first item that is not in the notice's
+// drawn set with the source key recorded there, or after every turn when
+// every item is. That item and every item after it are then removed from the
+// set, so that an item once after the notice stays after it, and the place
+// moves only upward: the removed items are the place's overtook. A later
+// notice never stands before an earlier one: where its rule would put it
+// earlier, the earlier one stands with it, so both have moved up and neither
+// down. The places are returned in the notices' order, and are non-decreasing.
+func placeNotices(notices []engineNotice, turns [][]FollowRow, sources []map[string]string) []noticePlace {
 	places := make([]noticePlace, len(notices))
 	for k, n := range notices {
 		p := noticePlace{slot: len(turns)}
@@ -269,7 +268,7 @@ func placeNotices(notices []engineNotice, turns [][]FollowRow) []noticePlace {
 					end++
 				}
 				if !found {
-					if chars, ok := n.drawn[item]; !ok || chars != rows[end-1].End {
+					if source, ok := n.drawn[item]; !ok || source != sources[i][item] {
 						found = true
 						p.slot, p.row = i, r
 					}

@@ -1472,10 +1472,13 @@ func wantWhole(t *testing.T, rows []FollowRow, item string) {
 }
 
 // The rule of engineNotice: a notice stands before the first item that was
-// not drawn when it was received or has changed since, between whole items;
-// its place moves only upward, an item once after it stays after it, and a
-// later notice never stands before an earlier one. The seen mark of a view
-// moves before a notice that came to stand before the mark's item.
+// not drawn when it was received or whose source has changed since, between
+// whole items; its place moves only upward, an item once after it stays after
+// it, and a later notice never stands before an earlier one. Whether an item
+// changed is read from its source key alone: rows that differ with the same
+// key are the same item drawn otherwise, and the same rows with another key
+// are a changed item. The seen mark of a view moves before a notice that came
+// to stand before the mark's item.
 func TestNoticePlacedBetweenWholeItems(t *testing.T) {
 	t1 := []FollowRow{
 		{Item: "t1/blank", Char: 0, End: 1},
@@ -1487,46 +1490,68 @@ func TestNoticePlacedBetweenWholeItems(t *testing.T) {
 		{Item: "t2/input", Char: 0, End: 8},
 		{Item: "t2/answer", Char: 0, End: 12},
 	}
-	drawn := func() map[string]int {
-		return map[string]int{"t1/blank": 1, "t1/input": 10, "t1/progress": 30}
+	// The source keys of the items, as turnRows gives them beside the rows.
+	s1 := map[string]string{"t1/blank": "blank", "t1/input": "first question", "t1/progress": "author running"}
+	s2 := map[string]string{"t2/blank": "blank", "t2/input": "second question", "t2/answer": "second answer"}
+	keysOf := func(ms ...map[string]string) map[string]string {
+		out := map[string]string{}
+		for _, m := range ms {
+			for k, v := range m {
+				out[k] = v
+			}
+		}
+		return out
 	}
 	// Every item drawn and unchanged: after every turn.
-	n := engineNotice{id: 1, drawn: drawn()}
-	if p := placeNotices([]engineNotice{n}, [][]FollowRow{t1}); p[0].slot != 1 || p[0].row != 0 || len(p[0].overtook) != 0 {
+	n := engineNotice{id: 1, drawn: keysOf(s1)}
+	if p := placeNotices([]engineNotice{n}, [][]FollowRow{t1}, []map[string]string{s1}); p[0].slot != 1 || p[0].row != 0 || len(p[0].overtook) != 0 {
 		t.Fatalf("unchanged turn: place %+v, want after it", p[0])
 	}
 	// A turn not drawn at receipt stands after the notice, whole.
-	if p := placeNotices([]engineNotice{n}, [][]FollowRow{t1, t2}); p[0].slot != 1 || p[0].row != 0 {
+	if p := placeNotices([]engineNotice{n}, [][]FollowRow{t1, t2}, []map[string]string{s1, s2}); p[0].slot != 1 || p[0].row != 0 {
 		t.Fatalf("a later turn: place %+v, want before it", p[0])
 	}
-	// The progress item grew by a tool line: the notice stands before the
-	// whole item, and the item is overtaken.
-	grown := []FollowRow{t1[0], t1[1], {Item: "t1/progress", Char: 0, End: 30}, {Item: "t1/progress", Char: 30, End: 50}}
-	p := placeNotices([]engineNotice{n}, [][]FollowRow{grown, t2})
-	if p[0].slot != 0 || p[0].row != 2 || len(p[0].overtook) != 1 || p[0].overtook[0] != "t1/progress" {
-		t.Fatalf("a grown item: place %+v, want before the progress item, overtaking it", p[0])
+	// The turn drawn at another width: the progress item's rows differ, its
+	// source does not. Nothing changed, so the notice stays after the turn.
+	narrow := []FollowRow{t1[0], t1[1], {Item: "t1/progress", Char: 0, End: 18}, {Item: "t1/progress", Char: 18, End: 30}}
+	if p := placeNotices([]engineNotice{n}, [][]FollowRow{narrow, t2}, []map[string]string{s1, s2}); p[0].slot != 1 || p[0].row != 0 || len(p[0].overtook) != 0 {
+		t.Fatalf("the same items at another width: place %+v, want after the first turn", p[0])
 	}
-	// The item's characters return to what was drawn at receipt: it stays
-	// after the notice, and is not overtaken again.
-	if p := placeNotices([]engineNotice{n}, [][]FollowRow{t1, t2}); p[0].slot != 0 || p[0].row != 2 || len(p[0].overtook) != 0 {
+	// The progress item gained a tool call: its source changed. The notice
+	// stands before the whole item, and the item is overtaken.
+	grown := []FollowRow{t1[0], t1[1], {Item: "t1/progress", Char: 0, End: 30}, {Item: "t1/progress", Char: 30, End: 50}}
+	grownKeys := keysOf(s1, map[string]string{"t1/progress": "author running, one tool call"})
+	p := placeNotices([]engineNotice{n}, [][]FollowRow{grown, t2}, []map[string]string{grownKeys, s2})
+	if p[0].slot != 0 || p[0].row != 2 || len(p[0].overtook) != 1 || p[0].overtook[0] != "t1/progress" {
+		t.Fatalf("a changed item: place %+v, want before the progress item, overtaking it", p[0])
+	}
+	// The item's source returns to what it was at receipt: it stays after
+	// the notice, and is not overtaken again.
+	if p := placeNotices([]engineNotice{n}, [][]FollowRow{t1, t2}, []map[string]string{s1, s2}); p[0].slot != 0 || p[0].row != 2 || len(p[0].overtook) != 0 {
 		t.Fatalf("an item once after the notice: place %+v, want still before the progress item", p[0])
 	}
 	// An item that replaced its placeholder in place, under the same id,
-	// stands whole after the notice: the answer "loading…" that loaded.
+	// stands whole after the notice: the answer "loading…" that loaded,
+	// whether to a longer text or to one of the same length.
 	loading := []FollowRow{t2[0], t2[1], {Item: "t2/answer", Char: 0, End: 8}}
-	n2 := engineNotice{id: 2, drawn: map[string]int{"t2/blank": 1, "t2/input": 8, "t2/answer": 8}}
+	loadingKeys := keysOf(s2, map[string]string{"t2/answer": "candidate not yet fetched"})
+	n2 := engineNotice{id: 2, drawn: keysOf(loadingKeys)}
 	loaded := []FollowRow{t2[0], t2[1], {Item: "t2/answer", Char: 0, End: 40}, {Item: "t2/answer", Char: 40, End: 80}}
-	if p := placeNotices([]engineNotice{n2}, [][]FollowRow{loading}); p[0].slot != 1 {
+	if p := placeNotices([]engineNotice{n2}, [][]FollowRow{loading}, []map[string]string{loadingKeys}); p[0].slot != 1 {
 		t.Fatalf("loading: place %+v, want after the turn", p[0])
 	}
-	if p := placeNotices([]engineNotice{n2}, [][]FollowRow{loaded}); p[0].slot != 0 || p[0].row != 2 {
+	if p := placeNotices([]engineNotice{n2}, [][]FollowRow{loaded}, []map[string]string{s2}); p[0].slot != 0 || p[0].row != 2 {
 		t.Fatalf("loaded: place %+v, want before the whole answer", p[0])
+	}
+	n3 := engineNotice{id: 5, drawn: keysOf(loadingKeys)}
+	if p := placeNotices([]engineNotice{n3}, [][]FollowRow{loading}, []map[string]string{s2}); p[0].slot != 0 || p[0].row != 2 {
+		t.Fatalf("loaded to the same length: place %+v, want before the whole answer", p[0])
 	}
 	// A later notice whose rule would put it before an earlier one stands
 	// with it: neither moves down.
-	early := engineNotice{id: 3, drawn: map[string]int{"t1/blank": 1, "t1/input": 10, "t1/progress": 30, "t2/blank": 1, "t2/input": 8, "t2/answer": 12}}
-	late := engineNotice{id: 4, drawn: map[string]int{"t1/blank": 1}}
-	ps := placeNotices([]engineNotice{early, late}, [][]FollowRow{t1, t2})
+	early := engineNotice{id: 3, drawn: keysOf(s1, s2)}
+	late := engineNotice{id: 4, drawn: keysOf(map[string]string{"t1/blank": "blank"})}
+	ps := placeNotices([]engineNotice{early, late}, [][]FollowRow{t1, t2}, []map[string]string{s1, s2})
 	if ps[0].slot != 0 || ps[0].row != 1 || ps[1].slot != 0 || ps[1].row != 1 {
 		t.Fatalf("places %+v, want both before t1/input", ps)
 	}

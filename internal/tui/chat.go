@@ -174,10 +174,11 @@ func chatSlots(s State, ids []string, in chatInput) (slots []chatSlot, held bool
 }
 
 // unreadRows is the one row of an opened turn whose record was not read.
-func unreadRows(id string) ([]string, []FollowRow) {
+func unreadRows(id string) ([]string, []FollowRow, map[string]string) {
 	l := "turn " + shortID(id) + ": record not read"
 	n := utf8.RuneCountInString(l)
-	return []string{l}, []FollowRow{{Item: id + "/unread", Char: 0, End: n}}
+	item := id + "/unread"
+	return []string{l}, []FollowRow{{Item: item, Char: 0, End: n}}, map[string]string{item: sourceKey("unread")}
 }
 
 // loadingRow is the row that stands for the opened turns while they load.
@@ -255,10 +256,11 @@ func chatRows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn
 	return (*chatTurnCache)(nil).rows(s, in)
 }
 
-// turnRows is the rows of one turn: its lines, and for each line the item it belongs to.
-// The characters of an item are counted from its own start, so the rows of a turn do not
-// depend on the turns above it. first is whether the turn is the first of the chat's scope.
-func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answerInput) (lines []string, rows []FollowRow) {
+// turnRows is the rows of one turn: its lines, for each line the item it belongs to, and
+// for each item its source key (chat_source.go). The characters of an item are counted
+// from its own start, so the rows of a turn do not depend on the turns above it. first is
+// whether the turn is the first of the chat's scope.
+func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answerInput) (lines []string, rows []FollowRow, sources map[string]string) {
 	isSelected := id == in.selectedDrawerTurnID
 	// A turn that is drawn dim keeps its dimming and its prompt is not bold.
 	styled := !ai.plainMode && !isSelected && !isTrimmed
@@ -268,10 +270,16 @@ func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answer
 	if !first && in.width > 0 {
 		sep = ruleRow(in.width, ai.plainMode, in.dumb)
 	}
-	turn := []chatItem{{id: "blank", lines: []string{sep}}}
+	// The separator has no source: whether it is a rule or a blank row is a matter of
+	// what is drawn above it, not of the turn.
+	turn := []chatItem{{id: "blank", lines: []string{sep}, source: sourceKey("blank")}}
 	text, ok := in.inputs[id]
-	if !ok && s.Turns[id].InputRef != "" && in.content != nil {
-		text, ok = bodyRaw(in.content, s.Turns[id].InputRef), true
+	inputSource := sourceKey("input", "not loaded")
+	if ok {
+		inputSource = sourceKey("input", "typed", text)
+	} else if ref := s.Turns[id].InputRef; ref != "" && in.content != nil {
+		text, ok = bodyRaw(in.content, ref), true
+		inputSource = sourceKey("input", bodySource(in.content, ref))
 	}
 	var input []string
 	var inputUndrawn []int
@@ -321,27 +329,28 @@ func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answer
 		}
 		input = append(input, l)
 	}
-	turn = append(turn, chatItem{id: "input", lines: input, undrawn: inputUndrawn})
+	turn = append(turn, chatItem{id: "input", lines: input, undrawn: inputUndrawn, source: inputSource})
 	if sel := s.Turns[id].Selection; sel != nil {
 		reason := ""
-		if ref := selectionReasonRef(sel); ref != "" && in.content != nil {
+		ref := selectionReasonRef(sel)
+		if ref != "" && in.content != nil {
 			reason = bodyRaw(in.content, ref)
 		}
-		turn = append(turn, chatItem{id: "mode", lines: modeLine(sel, reason, in.width)})
+		turn = append(turn, chatItem{id: "mode", lines: modeLine(sel, reason, in.width), source: sourceKey("mode", sel, bodySource(in.content, ref))})
 	}
 	if of := s.Turns[id].RetryOf; of != "" {
-		turn = append(turn, chatItem{id: "retry-of", lines: []string{contentPrefix + "retry of turn " + shortID(of)}})
+		turn = append(turn, chatItem{id: "retry-of", lines: []string{contentPrefix + "retry of turn " + shortID(of)}, source: sourceKey("retry-of", of)})
 	}
 	if att := attachmentLines(s.Turns[id], in.width); len(att) > 0 {
-		turn = append(turn, chatItem{id: "attachments", lines: att})
+		turn = append(turn, chatItem{id: "attachments", lines: att, source: sourceKey("attachments", s.Turns[id].Attachments, s.Turns[id].WebFileAllowed)})
 	}
 	if at := authorToolsLines(s.Turns[id], in.content, in.width, ai.plainMode); len(at) > 0 {
-		turn = append(turn, chatItem{id: "author-tools", lines: at})
+		turn = append(turn, chatItem{id: "author-tools", lines: at, source: sourceKey("author-tools", s.Turns[id].AuthorTools, bodySource(in.content, authorToolsRef(s.Turns[id])))})
 	}
 	answer := answerItems(s, id, ai)
 	if len(answer) == 0 {
 		// A turn with nothing to show still takes one blank line.
-		answer = []chatItem{{id: "answer", lines: []string{""}}}
+		answer = []chatItem{{id: "answer", lines: []string{""}, source: sourceKey("answer", "nothing to show")}}
 	}
 	turn = append(turn, answer...)
 	// Add reconnect notice if this turn has a missed terminal event
@@ -351,11 +360,11 @@ func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answer
 			if !ai.plainMode {
 				noticeLine = dimmed.Render(noticeLine)
 			}
-			turn = append(turn, chatItem{id: "reconnected", lines: []string{noticeLine}})
+			turn = append(turn, chatItem{id: "reconnected", lines: []string{noticeLine}, source: sourceKey("reconnected", outcome, at)})
 		}
 	}
 	if isTrimmed {
-		turn = append(turn, chatItem{id: "not-in-context", lines: []string{notInContext}})
+		turn = append(turn, chatItem{id: "not-in-context", lines: []string{notInContext}, source: sourceKey("not-in-context")})
 		if !ai.plainMode {
 			for _, it := range turn {
 				if it.id == "blank" {
@@ -368,12 +377,14 @@ func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answer
 		}
 	}
 	seen := map[string]int{}
+	sources = make(map[string]string, len(turn))
 	for _, it := range turn {
 		name := it.id
 		if seen[name]++; seen[name] > 1 {
 			name = fmt.Sprintf("%s#%d", name, seen[name])
 		}
 		id := id + "/" + name
+		sources[id] = it.source
 		char := 0
 		for r, l := range strings.Split(strings.Join(it.lines, "\n"), "\n") {
 			var fact rowFact
@@ -410,7 +421,7 @@ func turnRows(s State, in chatInput, id string, first, isTrimmed bool, ai answer
 			char += n
 		}
 	}
-	return lines, rows
+	return lines, rows, sources
 }
 
 // rowChars counts the runes of text a drawn row holds, without its indent or mark.
