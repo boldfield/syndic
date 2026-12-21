@@ -111,8 +111,13 @@ accept_unknown_truncation = true
 	d := attachDriver(t, paths, t.TempDir(), WithConversation("", nil))
 	d.until("connected", func(string) bool { return d.app.state.ConnState == ConnStateConnected && d.strip() != "" })
 	d.typeLine("what is the answer?")
-	d.until("the reduced review line", func(v string) bool {
-		return strings.Contains(v, "REDUCED REVIEW: 1 of 2 required reviewers; excused reviewer")
+	// The approver's name comes from the verdict and attempt records, which can
+	// reach the TUI after the turn's terminal state (a turn read can return the
+	// approved state with older record lists); the outcome line is redrawn when
+	// they arrive. Wait for the line with its name, then for the line under it.
+	d.until("the approval line with the approver's name, then the reduced review line", func(v string) bool {
+		i := strings.Index(v, "approved by reviewer2 against ")
+		return i >= 0 && strings.Contains(v[i:], "REDUCED REVIEW: 1 of 2 required reviewers; excused reviewer")
 	})
 	d.until("the reason in the strip", func(string) bool { return strings.Contains(d.strip(), "approved_reduced:reviewer") })
 	v := d.app.View()
