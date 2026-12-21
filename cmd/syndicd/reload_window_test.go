@@ -92,14 +92,15 @@ func (e *procEnv) counts() journalCounts {
 // forced reload's stop recorded holds for it; the old image is held at the
 // gate once its stop is complete.
 type failedStart struct {
-	e       *procEnv
-	p       *procDaemon
-	reply   wire.ReloadAcceptedReply
-	turn    string
-	effects []journal.Effect // as seeded
-	holds   int
-	counts  journalCounts
-	cli     func() (int, string) // the CLI's result, when it made the request
+	e        *procEnv
+	p        *procDaemon
+	reply    wire.ReloadAcceptedReply
+	turn     string
+	effects  []journal.Effect // as seeded
+	holds    int
+	holdKeys []string
+	counts   journalCounts
+	cli      func() (int, string) // the CLI's result, when it made the request
 }
 
 // seedEffects stages, on the turn, the effects of an apply that was cut
@@ -195,6 +196,7 @@ func startFailingVia(t *testing.T, syndic, roster string, env ...string) *failed
 	p.waitRole("gated", 1)
 	f.seedEffects(t)
 	f.holds = e.unreleasedHolds()
+	f.holdKeys = e.holdKeys()
 	f.counts = e.counts()
 	if f.holds == 0 || f.counts.ended != 1 || f.counts.dispatched != 2 {
 		t.Fatalf("the forced reload left %+v and %d holds; want some holds, one ended turn and the two seeded dispatches", f.counts, f.holds)
@@ -238,6 +240,9 @@ func (f *failedStart) wantManualStart(t *testing.T) *procDaemon {
 	}
 	if got := f.e.unreleasedHolds(); got != f.holds {
 		t.Fatalf("%d holds after the manual start, %d at the stop: a hold was lost", got, f.holds)
+	}
+	if got := f.e.holdKeys(); !slices.Equal(got, f.holdKeys) {
+		t.Fatalf("holds %v after the manual start, %v at the stop", got, f.holdKeys)
 	}
 	f.wantNoEffectRepeated(t)
 	return manual
@@ -518,7 +523,6 @@ func TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart(t *testing.T) {
 	if n := len(e.eventsOf("mcp_file_holding")) + len(e.eventsOf("mcp_state_file_holding")); n == 0 {
 		t.Fatal("the turn marked nothing")
 	}
-	before, held := e.counts(), e.unreleasedHolds()
 	e.touch("check-gate")
 	code, out := wait()
 	if code != reloadExitCode || !strings.Contains(out, "restart not confirmed") || strings.Contains(out, "file egress") {
@@ -539,16 +543,33 @@ func TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart(t *testing.T) {
 	if !e.lockFree() {
 		t.Fatal("the lock is held")
 	}
+	// The failed start left the journal as the old run's stop did. Stage
+	// what a manual start must keep: effects of an apply cut short on the
+	// turn, and an independent unreleased capacity hold.
+	f := &failedStart{e: e, p: p, turn: turn}
+	f.seedEffects(t)
+	begun := e.eventsOf(wire.EventKindAttemptBegun)
+	if len(begun) == 0 {
+		t.Fatal("no attempt was begun")
+	}
+	var body wire.EvAttemptBegun
+	if err := json.Unmarshal(begun[0], &body); err != nil || body.AttemptID == "" {
+		t.Fatalf("attempt_begun %s: %v", begun[0], err)
+	}
+	attempt := body.AttemptID
+	e.withStore(func(s *journal.Store) error {
+		return s.OpenHold(journal.Hold{
+			AttemptID: attempt, Pool: "mark-window-pool", EndpointName: "remote", Model: "refmodel",
+			Group: []journal.GroupMember{{EndpointName: "remote", Model: "refmodel"}}, HeldSince: time.Now(),
+		})
+	})
+	f.holds, f.holdKeys, f.counts = e.unreleasedHolds(), e.holdKeys(), e.counts()
+	if f.holds != 1 || f.counts.dispatched != 2 || len(f.effects) != 3 {
+		t.Fatalf("staged %d holds, counts %+v, %d effects", f.holds, f.counts, len(f.effects))
+	}
 	// The roster that suits the mark, and a manual start: nothing repeated,
 	// no hold lost.
 	e.writeRoster(markRoster(e, true))
-	manual := e.start(procOpts{})
-	manual.waitStarted()
-	if got := e.counts(); got != before {
-		t.Fatalf("journal counts %+v after the manual start, %+v before: an effect was repeated", got, before)
-	}
-	if got := e.unreleasedHolds(); got != held {
-		t.Fatalf("%d holds after the manual start, %d before: a hold was lost", got, held)
-	}
+	manual := f.wantManualStart(t)
 	manual.stop()
 }

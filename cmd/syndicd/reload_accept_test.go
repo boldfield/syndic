@@ -302,7 +302,9 @@ func TestReloadCLIAgainstTheWindow(t *testing.T) {
 			f := startFailingVia(t, syndic, procRoster(), procFailEnv+"="+step)
 			f.e.touch("gate")
 			code, out := f.cli()
-			if code != reloadExitCode || strings.Contains(out, "reloaded: run_id") {
+			if code != reloadExitCode || strings.Contains(out, "reloaded: run_id") ||
+				!strings.Contains(out, "restart not confirmed") || !strings.Contains(out, "no engine answering") ||
+				strings.Contains(out, "fails after") || strings.Contains(out, "the start fails") {
 				t.Fatalf("syndic reload exit %d after a start that fails in %s, want %d:\n%s", code, step, reloadExitCode, out)
 			}
 			if code := f.p.exitCode(); code == 0 {
@@ -316,3 +318,83 @@ func TestReloadCLIAgainstTheWindow(t *testing.T) {
 // reloadExitCode is the exit status of syndic reload when the restart is not
 // confirmed.
 const reloadExitCode = 3
+
+// TestReloadTwoRequestsAtOnceStopAndStartOnce: with a real daemon, a second
+// reload sent while the first is in its check is refused busy with reload;
+// the first is accepted, and exactly one engine_stopping and one new
+// engine_started follow, the new run confirmed by hello with the reload_id.
+func TestReloadTwoRequestsAtOnceStopAndStartOnce(t *testing.T) {
+	t.Parallel()
+	e := newProcEnv(t, procRoster())
+	p := e.start(procOpts{env: []string{procCheckEnv + "=gate"}})
+	first := p.waitStarted()
+	type result struct {
+		reply wire.ReloadAcceptedReply
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		reply, err := p.reload(false)
+		done <- result{reply, err}
+	}()
+	p.waitRole("check-waiting", 1)
+	_, err := p.reload(false)
+	_ = wantRefused(t, err, wire.ErrorCodeBusy, wire.BusyDetailReload)
+	e.touch("check-gate")
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("the first reload: %v", r.err)
+	}
+	second := p.waitReloaded(r.reply.ReloadID)
+	if second.RunID == first.RunID {
+		t.Fatalf("the new run is the old one %s", second.RunID)
+	}
+	if n := len(e.eventsOf(wire.EventKindEngineStopping)); n != 1 {
+		t.Fatalf("%d engine_stopping, want 1", n)
+	}
+	if n := len(e.eventsOf(wire.EventKindEngineStarted)); n != 2 {
+		t.Fatalf("%d engine_started, want 2", n)
+	}
+	p.stop()
+}
+
+// TestReloadExecutableChangedDuringTheCheckLeavesTheRunUnchanged: the
+// executable is replaced while the check child runs; the reload is refused
+// executable_changed by a real daemon, and the run, its manifest and the
+// journal are as they were.
+func TestReloadExecutableChangedDuringTheCheckLeavesTheRunUnchanged(t *testing.T) {
+	t.Parallel()
+	e := newProcEnv(t, procRoster())
+	p := e.start(procOpts{env: []string{procCheckEnv + "=gate"}})
+	first := p.waitStarted()
+	seq := e.maxSeq()
+	type result struct {
+		reply wire.ReloadAcceptedReply
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		reply, err := p.reload(false)
+		done <- result{reply, err}
+	}()
+	p.waitRole("check-waiting", 1)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(e.exe); err != nil {
+		t.Fatal(err)
+	}
+	copyFile(t, self, e.exe)
+	e.touch("check-gate")
+	r := <-done
+	_ = wantRefused(t, r.err, wire.ErrorCodeReloadUnavailable, wire.ReloadDetailExecutableChanged)
+	h, up := p.hello()
+	if !up || h.State != "started" || h.RunID != first.RunID || h.RosterHash != first.RosterHash || !sameManifest(h.ManifestHash, first.ManifestHash) || h.ReloadID != "" {
+		t.Fatalf("hello %+v (up %v), want the run %s unchanged", h, up, first.RunID)
+	}
+	if got := e.maxSeq(); got != seq {
+		t.Fatalf("the journal's last event is %d, was %d", got, seq)
+	}
+	p.stop()
+}
