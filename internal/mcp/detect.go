@@ -103,13 +103,16 @@ func Named(protocol string) (d Decision, ok bool, err error) {
 	return Decision{}, false, fmt.Errorf("mcp: unknown protocol %q", protocol)
 }
 
-// JSON-RPC error codes the current revision defines.
+// JSON-RPC error codes the current revision defines. CodeUnsupportedVersion
+// is exported: in reply to a request under a revision already decided for a
+// server, it contradicts the decision (v9 delta, section 3, "Choosing the
+// revision").
 const (
 	codeInvalidParams      = -32602
 	codeMethodNotFound     = -32601
 	codeHeaderMismatch     = -32020
 	codeMissingCapability  = -32021
-	codeUnsupportedVersion = -32022
+	CodeUnsupportedVersion = -32022
 )
 
 // Answer is what came back for server/discover.
@@ -165,7 +168,7 @@ func currentError(e *AnswerError) bool {
 		return false
 	}
 	switch e.Code {
-	case codeInvalidParams, codeMethodNotFound, codeHeaderMismatch, codeMissingCapability, codeUnsupportedVersion:
+	case codeInvalidParams, codeMethodNotFound, codeHeaderMismatch, codeMissingCapability, CodeUnsupportedVersion:
 		return true
 	}
 	return false

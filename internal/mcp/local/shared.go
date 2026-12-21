@@ -49,9 +49,10 @@ type live struct {
 	view   mcp.WorkspaceView
 	stream *wire.Stream
 	// revision is the revision decided for the process by its first
-	// listing, kept for the process's life (v9 delta, section 3, "Choosing
-	// the revision"); empty until then. A call is sent under the revision
-	// its turn was offered.
+	// listing, kept for the process's life unless a later listing fails in
+	// a way that contradicts it, when it is cleared and the next listing
+	// detects again (v9 delta, section 3, "Choosing the revision"); empty
+	// until then. A call is sent under the revision its turn was offered.
 	revision string
 	// legacy is the process's one legacy session, opened by the first
 	// listing or call under that revision and kept for the process's life.
@@ -198,9 +199,12 @@ func (l *Lister) start(ctx context.Context, req CallRequest) (*live, error) {
 // running. The listing is bounded by ctx and the
 // server's timeout_s through discovery as through tools/list (listBounded).
 // A listing that the process answered whole but that is refused keeps the
-// process; one that is cancelled, times out or leaves the stream's state
-// unknown ends it before the slot is released, and the next use starts
-// another.
+// process; if what it answered contradicts the revision decided for it, the
+// decision is dropped and the next listing detects again, on the same
+// process unless its one legacy session is open, when the process ends so
+// that no second session is opened beside the first. One that is cancelled,
+// times out or leaves the stream's state unknown ends the process before
+// the slot is released, and the next use starts another.
 func (l *Lister) listShared(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, turnID string) (client.Listed, error) {
 	notOffered := func(err error) (client.Listed, error) {
 		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
@@ -244,9 +248,18 @@ func (l *Lister) listShared(ctx context.Context, name string, cfg config.MCPServ
 	got, abandoned, err := l.listBounded(lctx, lv, cfg, opts)
 	if err != nil {
 		var endErr error
-		if !keepsStream(err) || lv.inst.Ended() {
-			// The stream's state is unknown: the instance ends and the next
-			// use starts another.
+		// An abandoned listing may still be deciding: only a listing that
+		// returned is read for what it decided.
+		contradicted := abandoned == nil && contradicts(lv.revision, err)
+		if contradicted {
+			// The server is not offered for this turn and is detected again
+			// before the next (v9 delta, section 3).
+			lv.revision = ""
+		}
+		if !keepsStream(err) || lv.inst.Ended() || (contradicted && lv.legacy != nil) {
+			// The stream's state is unknown, or the process's one legacy
+			// session is open and detection must not open another beside
+			// it: the instance ends and the next use starts another.
 			endErr = l.retire(lv)
 			s.unresolved = endErr
 			s.cur = nil
@@ -314,9 +327,32 @@ func keepsStream(err error) bool {
 	return errors.Is(err, mcp.ErrListing) || errors.As(err, &rpc)
 }
 
+// contradicts reports whether a listing's error, from a reply the process
+// answered whole, contradicts the revision decided for the process (v9
+// delta, section 3, "Choosing the revision"): the unsupported-version error
+// the current revision defines, in reply to tools/list under either
+// revision, or, under the legacy revision, an initialize the server refused
+// with a JSON-RPC error. An ordinary application error and a listing past
+// its bounds (mcp.ErrListing) contradict nothing: the server answered under
+// the revision and refused the request or said more than the client takes.
+func contradicts(revision string, err error) bool {
+	var rpc *wire.Error
+	if !errors.As(err, &rpc) {
+		return false
+	}
+	switch revision {
+	case mcp.CurrentRevision:
+		return rpc.Code == mcp.CodeUnsupportedVersion
+	case mcp.LegacyRevision:
+		return rpc.Code == mcp.CodeUnsupportedVersion || errors.Is(err, client.ErrLegacyInitialize)
+	}
+	return false
+}
+
 // listOn lists the server's tools on the live instance lv. The revision is
-// decided by the first listing on the process and kept for its life; a later
-// listing sends no discovery and, under the legacy revision, no initialize.
+// decided by the first listing on the process and kept for its life unless
+// contradicted (contradicts); a later listing sends no discovery and, under
+// the legacy revision, no initialize.
 func (l *Lister) listOn(ctx context.Context, lv *live, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
 	w, s := lv.inst.Stdin(), lv.stream
 	if lv.revision == "" {

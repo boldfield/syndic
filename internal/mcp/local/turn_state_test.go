@@ -22,6 +22,7 @@ import (
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/client"
 	"github.com/boldfield/syndic/internal/mcp/mcptest"
+	"github.com/boldfield/syndic/internal/mcp/wire"
 	"github.com/boldfield/syndic/internal/sandbox"
 )
 
@@ -328,6 +329,9 @@ func TestSharedRunInstanceKeptOnRefusedListing(t *testing.T) {
 		if starts := f.starts(); len(starts) != 1 {
 			t.Fatalf("%d processes started, want the one run instance kept", len(starts))
 		}
+		if n := srv.Count("server/discover"); n != 1 {
+			t.Fatalf("server/discover sent %d times, want once: a listing limit contradicts no revision", n)
+		}
 	})
 	t.Run("server error", func(t *testing.T) {
 		rpcErr := mcptest.ErrorReply(-32000, "no listing today")
@@ -344,8 +348,14 @@ func TestSharedRunInstanceKeptOnRefusedListing(t *testing.T) {
 		if r := f.call("shared", "t1", true, mcp.CurrentRevision); !r.Sent || r.Kind != mcp.CallResult {
 			t.Fatalf("call after the refused listing = %+v", r)
 		}
+		if _, err := f.list("shared", ListRequest{TurnID: "t2"}); !errors.Is(err, mcp.ErrNotOffered) {
+			t.Fatalf("second listing err = %v, want the server's error again", err)
+		}
 		if starts := f.starts(); len(starts) != 1 {
 			t.Fatalf("%d processes started, want the one run instance kept", len(starts))
+		}
+		if n := srv.Count("server/discover"); n != 1 {
+			t.Fatalf("server/discover sent %d times, want once: an application error contradicts no revision", n)
 		}
 	})
 	t.Run("timeout", func(t *testing.T) {
@@ -368,6 +378,73 @@ func TestSharedRunInstanceKeptOnRefusedListing(t *testing.T) {
 		}
 		if starts := f.starts(); len(starts) != 2 || !starts[1].Confined {
 			t.Fatalf("starts = %+v, want a second confined run instance", starts)
+		}
+	})
+}
+
+// v9 delta, section 3, "Choosing the revision", as v26 sections 1 and 6 keep
+// it: the decision is kept for the life of the process, but a listing that
+// fails in a way that contradicts it leaves the server unoffered for that
+// turn and detected again before the next. The shared run instance is kept
+// across the contradiction: one process, one server/discover per decision,
+// and the one legacy session opened only once the server is found legacy.
+func TestSharedRunInstanceRedetectsAContradictedRevision(t *testing.T) {
+	t.Run("unsupported version under current", func(t *testing.T) {
+		srv := alphaFixture(mcptest.Current)
+		f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: map[string]config.MCPServer{"shared": runServer()}, srv: srv})
+		if got, err := f.list("shared", ListRequest{TurnID: "t1"}); err != nil || got.Revision != mcp.CurrentRevision {
+			t.Fatalf("first listing = %+v, %v, want the current revision", got, err)
+		}
+		// The server now speaks the legacy revision only: tools/list under
+		// the current revision is answered with the unsupported-version
+		// error, a complete reply that contradicts the decision.
+		srv.SetRevisions(mcptest.Legacy)
+		_, err := f.list("shared", ListRequest{TurnID: "t2", Unconfined: true})
+		var rpc *wire.Error
+		if !errors.Is(err, mcp.ErrNotOffered) || !errors.As(err, &rpc) || rpc.Code != mcp.CodeUnsupportedVersion {
+			t.Fatalf("second listing err = %v, want not offered with the unsupported-version error", err)
+		}
+		if n := srv.Count("server/discover"); n != 1 {
+			t.Fatalf("server/discover sent %d times after the contradiction, want once: detection is before the next listing", n)
+		}
+		got, err := f.list("shared", ListRequest{TurnID: "t3"})
+		if err != nil || got.Revision != mcp.LegacyRevision || len(got.Listing.Tools) != 1 {
+			t.Fatalf("third listing = %+v, %v, want the legacy revision detected", got, err)
+		}
+		if n := srv.Count("server/discover"); n != 2 {
+			t.Fatalf("server/discover sent %d times, want twice: once per decision", n)
+		}
+		if n := srv.Count("initialize"); n != 1 {
+			t.Fatalf("initialize sent %d times, want the one legacy session", n)
+		}
+		if r := f.call("shared", "t3", false, mcp.LegacyRevision); !r.Sent || r.Kind != mcp.CallResult {
+			t.Fatalf("call under the detected revision = %+v", r)
+		}
+		if n := srv.Count("initialize"); n != 1 {
+			t.Fatalf("initialize sent %d times after the call, want the one legacy session still", n)
+		}
+		if starts := f.starts(); len(starts) != 1 || !starts[0].Confined {
+			t.Fatalf("starts = %+v, want the one confined run instance kept across the contradiction", starts)
+		}
+		if distinctTerminated(f.conf) != 0 {
+			t.Fatal("the run instance was ended on a contradiction the stream survived")
+		}
+	})
+	t.Run("initialize refused under legacy", func(t *testing.T) {
+		refused := mcptest.ErrorReply(mcptest.CodeMethodNotFound, "no initialize")
+		srv := mcptest.New(mcptest.Config{Revisions: []string{mcptest.Legacy}, Tools: []json.RawMessage{mcptest.NewTool("alpha", "d")}, Initialize: &refused})
+		f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: map[string]config.MCPServer{"shared": runServer()}, srv: srv})
+		for _, turn := range []string{"t1", "t2"} {
+			_, err := f.list("shared", ListRequest{TurnID: turn})
+			if !errors.Is(err, mcp.ErrNotOffered) || !errors.Is(err, client.ErrLegacyInitialize) {
+				t.Fatalf("listing for %s err = %v, want not offered with initialize refused", turn, err)
+			}
+		}
+		if n := srv.Count("server/discover"); n != 2 {
+			t.Fatalf("server/discover sent %d times, want twice: a refused initialize contradicts the legacy decision", n)
+		}
+		if starts := f.starts(); len(starts) != 1 {
+			t.Fatalf("%d processes started, want the one run instance kept", len(starts))
 		}
 	})
 }
