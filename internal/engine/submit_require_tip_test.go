@@ -1,13 +1,22 @@
 package engine_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/lockfile"
+	"github.com/boldfield/syndic/internal/server"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -71,5 +80,83 @@ func TestRequireTipFaultDuringProbingIsProbing(t *testing.T) {
 	var we *wire.Error
 	if !errors.As(submitErr, &we) || we.Code != wire.ErrorCodeProbing {
 		t.Fatalf("submit during probing = %v, want probing", submitErr)
+	}
+}
+
+// Line 10 on the wire: each wrong form, sent as raw bytes through the server
+// to an engine that is probing, is answered probing.
+func TestRequireTipFaultRawBodiesDuringProbingAreProbing(t *testing.T) {
+	env := newProbeEnv(t, probeRoster("flat"), goodCapability(), "")
+	eng := env.newEngine(nil)
+	dir, err := os.MkdirTemp("", "srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	paths := lockfile.Paths{Dir: dir, Socket: filepath.Join(dir, "engine.sock"), Lock: filepath.Join(dir, "engine.lock")}
+	srv := server.New(server.Options{Paths: paths, Engine: eng, Store: env.store, Hub: env.hub})
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(ctx); close(done) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = srv.Close()
+	})
+
+	const bs = `\`
+	long := strings.Repeat("a", 257)
+	members := []string{
+		`"require_tip":5`,
+		`"require_tip":null`,
+		`"require_tip":"` + long + `"`,
+		`"require_tip":"` + bs + `ud800"`,
+		`"require_tip":"a","require_tip":"a"`,
+		`"require_tip":"a","require` + bs + `u005ftip":"a"`,
+	}
+	var replies []string
+	once := sync.Once{}
+	env.spies["author"].onProbe = func(string) {
+		once.Do(func() {
+			c, err := net.Dial("unix", paths.Socket)
+			if err != nil {
+				replies = append(replies, "dial: "+err.Error())
+				return
+			}
+			defer func() { _ = c.Close() }()
+			rd := bufio.NewReader(c)
+			send := func(id, typ, body string) string {
+				line := fmt.Sprintf(`{"v":%d,"id":%q,"type":%q,"body":%s}`+"\n", wire.ProtocolVersion, id, typ, body)
+				if _, err := c.Write([]byte(line)); err != nil {
+					return "write: " + err.Error()
+				}
+				l, err := rd.ReadString('\n')
+				if err != nil {
+					return "read: " + err.Error()
+				}
+				return l
+			}
+			send("h", wire.RequestHello, fmt.Sprintf(`{"client":"raw","protocol":%d}`, wire.ProtocolVersion))
+			for i, m := range members {
+				replies = append(replies, send(fmt.Sprint(i), wire.RequestSubmit, `{"submission_id":"s1","input":"q",`+m+`}`))
+			}
+		})
+	}
+	if err := eng.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Stop(context.Background()) })
+	if len(replies) != len(members) {
+		t.Fatalf("replies = %q", replies)
+	}
+	for i, r := range replies {
+		var f wire.Frame
+		var e wire.Error
+		if json.Unmarshal([]byte(r), &f) != nil || f.Type != "error" || json.Unmarshal(f.Body, &e) != nil || e.Code != wire.ErrorCodeProbing {
+			t.Errorf("%s: answered %s, want probing", members[i], r)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -139,13 +140,22 @@ func errorOf(t *testing.T, f wire.Frame) wire.Error {
 	return e
 }
 
-func turnCount(t *testing.T, h *enginetest.Harness) int {
+// writeCounts is the journal's row counts and the adapters' call counts: what
+// a refusal must leave as it found it.
+func writeCounts(t *testing.T, h *enginetest.Harness) map[string]int {
 	t.Helper()
-	var n int
-	if err := h.DB.Conn().QueryRow(`SELECT COUNT(*) FROM turns`).Scan(&n); err != nil {
-		t.Fatal(err)
+	counts := map[string]int{}
+	for _, table := range []string{"conversations", "turns", "events", "observations", "tool_content"} {
+		var n int
+		if err := h.DB.Conn().QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		counts[table] = n
 	}
-	return n
+	for id, a := range h.Adapters {
+		counts["calls "+id] = len(a.Calls())
+	}
+	return counts
 }
 
 // Section 5 line 10 end to end: raw bytes to the real engine on the fake
@@ -157,11 +167,15 @@ func TestSubmitRequireTipFaultAnsweredOnTheWire(t *testing.T) {
 	s := serve(t, h.Engine, h.Store, h.Hub)
 	r := s.raw()
 	r.hello()
-	r.sendRaw(`"a"`, wire.RequestSubmit, `{"submission_id":"admitted","input":"x"}`)
-	if f := r.read(); f.Type == "error" {
-		t.Fatalf("admitting: %s", f.Body)
+	r.sendRaw(`"a"`, wire.RequestSubmit, `{"submission_id":"admitted","input":"x","preset":"solo"}`)
+	f := r.read()
+	var reply wire.SubmitReply
+	if f.Type == "error" || json.Unmarshal(f.Body, &reply) != nil {
+		t.Fatalf("admitting: %s %s", f.Type, f.Body)
 	}
-	before := turnCount(t, h)
+	// Let the admitted turn finish, so the baseline is quiescent.
+	waitTerminal(t, h, reply.TurnID)
+	before := writeCounts(t, h)
 	long := strings.Repeat("a", 257)
 	for _, c := range []struct{ name, id, member string }{
 		{"number", "fresh", `"require_tip":5`},
@@ -177,8 +191,8 @@ func TestSubmitRequireTipFaultAnsweredOnTheWire(t *testing.T) {
 		if e.Code != wire.ErrorCodeBadRequest || e.Detail == nil || *e.Detail != wire.DetailRequireTip {
 			t.Errorf("%s: answered %s %v", c.name, e.Code, e.Detail)
 		}
-	}
-	if got := turnCount(t, h); got != before {
-		t.Errorf("turns = %d, want %d: a refusal wrote", got, before)
+		if got := writeCounts(t, h); !reflect.DeepEqual(got, before) {
+			t.Errorf("%s: a refusal wrote: before %v, after %v", c.name, before, got)
+		}
 	}
 }
