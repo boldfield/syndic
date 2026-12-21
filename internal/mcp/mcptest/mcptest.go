@@ -200,8 +200,25 @@ func New(cfg Config) *Server {
 	return &Server{cfg: cfg, used: map[string]int{}, cancels: map[string]*context.CancelFunc{}}
 }
 
+// SetRevisions changes the revisions the server speaks, for a server whose
+// support changes under a running process. A later server/discover lists
+// them, and a later request under a revision no longer spoken is answered
+// with the unsupported-version error.
+func (s *Server) SetRevisions(revs ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.Revisions = append([]string(nil), revs...)
+}
+
+// revisions is the revisions spoken, read under the lock.
+func (s *Server) revisions() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.cfg.Revisions...)
+}
+
 func (s *Server) speaks(rev string) bool {
-	for _, r := range s.cfg.Revisions {
+	for _, r := range s.revisions() {
 		if r == rev {
 			return true
 		}
@@ -399,7 +416,7 @@ func (s *Server) script(req Request) (Reply, int) {
 			return ErrorReply(CodeMethodNotFound, "unknown method"), http.StatusNotFound
 		}
 		return Reply{Result: map[string]any{
-			"supportedVersions": s.cfg.Revisions,
+			"supportedVersions": s.revisions(),
 			"capabilities":      map[string]any{"tools": map[string]any{}},
 			"serverInfo":        map[string]any{"name": s.cfg.Name, "version": s.cfg.Version},
 			"resultType":        "complete",
@@ -449,7 +466,7 @@ func (s *Server) versionError(req Request) *Reply {
 	}
 	r := Reply{Error: &RPCError{
 		Code: CodeUnsupportedVersion, Message: "unsupported protocol version",
-		Data: map[string]any{"supported": s.cfg.Revisions, "requested": v},
+		Data: map[string]any{"supported": s.revisions(), "requested": v},
 	}}
 	return &r
 }

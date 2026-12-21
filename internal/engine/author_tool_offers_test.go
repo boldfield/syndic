@@ -380,7 +380,7 @@ func TestAuthorToolOffersGateClosedAtLocalListing(t *testing.T) {
 	f.e.mcp = MCPOptions{List: func(context.Context, string, config.MCPServer, mcp.ListOptions) (MCPListed, error) {
 		return MCPListed{}, errors.New("a closed gate must not reach a local server's listing")
 	}}
-	listed := f.e.listMCPServers(context.Background(), f.e.roster, []string{"local", "remote"})
+	listed := f.e.listMCPServers(context.Background(), f.e.roster, []string{"local", "remote"}, nil)
 	if err := listed["local"].err; err == nil || reasonCode(err.Error()) != "containment_unverified" {
 		t.Fatalf("local listing error = %v, want the closed gate", err)
 	}

@@ -22,12 +22,20 @@ import (
 )
 
 // bridgeBackend runs the fake backend and joins each server process's own
-// ends to a fixture server on an in-memory pipe pair.
+// ends to a fixture server on an in-memory pipe pair. With no fixture server
+// the process reads and answers nothing: a write to its standard input is
+// held until the instance ends.
 type bridgeBackend struct {
 	*sandbox.Fake
 	srv *mcptest.Server
-	t   *testing.T
-	n   int
+	// peer, when set and srv is nil, serves each process's own ends itself,
+	// in a goroutine of its own: a peer the test scripts message by message
+	// in place of the fixture server. It returns when in ends.
+	peer func(call int, in io.Reader, out io.WriteCloser)
+	t    *testing.T
+	n    int
+	// started, when set, is told of each process once it has started.
+	started func(call int)
 }
 
 func (b *bridgeBackend) Start(ctx context.Context, spec sandbox.Spec) (sandbox.Process, error) {
@@ -48,6 +56,12 @@ func (b *bridgeBackend) Start(ctx context.Context, spec sandbox.Spec) (sandbox.P
 		sp := b.Server(call)
 		go func() { _, _ = io.Copy(conn.W, sp.ServerIn()) }()
 		go func() { _, _ = io.Copy(sp.ServerOut(), conn.R) }()
+	} else if b.peer != nil {
+		sp := b.Server(call)
+		go b.peer(call, sp.ServerIn(), sp.ServerOut())
+	}
+	if b.started != nil {
+		b.started(call)
 	}
 	return p, nil
 }

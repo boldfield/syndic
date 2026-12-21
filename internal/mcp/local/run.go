@@ -62,8 +62,10 @@ func HasServers(roster *config.Roster) bool {
 type RunOptions struct {
 	// Roster is the run's roster.
 	Roster *config.Roster
-	// Unconfined, when set, is the backend used under sandbox = "none" in
-	// place of sandbox.NewNone(Supervisor).
+	// Unconfined, when set, is the run's unconfined backend, used in place
+	// of sandbox.NewNone(Supervisor): every instance's under sandbox =
+	// "none", and under "required" that of the instances a turn recorded
+	// none owns (v26 delta, section 6).
 	Unconfined sandbox.Backend
 	// Backend is the sandbox backend under tools.exec.sandbox = "required".
 	// Nil means NewBackend builds one, or none is available.
@@ -146,13 +148,14 @@ func NewRun(ctx context.Context, o RunOptions) (*Lister, error) {
 		}
 	}
 	none := ex.Sandbox == config.ExecSandboxNone
+	unconfined := o.Unconfined
+	if unconfined == nil {
+		unconfined = sandbox.NewNone(o.Supervisor)
+	}
 	var backend sandbox.Backend
 	switch {
 	case none:
-		backend = o.Unconfined
-		if backend == nil {
-			backend = sandbox.NewNone(o.Supervisor)
-		}
+		backend = unconfined
 	case o.Backend != nil:
 		backend = o.Backend
 	case o.NewBackend != nil:
@@ -239,6 +242,7 @@ func NewRun(ctx context.Context, o RunOptions) (*Lister, error) {
 	return NewLister(RunConfig{
 		Launcher:     launcher,
 		Backend:      backend,
+		Unconfined:   unconfined,
 		Sequence:     seq,
 		Gate:         o.Gate,
 		Journal:      o.Journal,

@@ -234,6 +234,119 @@ func TestStartResolvesUnresolvedInstances(t *testing.T) {
 	}
 }
 
+// Deliverable 7 of CS-11 (v26 delta, section 4, "Recovery reads the
+// recorded state"; section 6, "Which process serves"): under a roster with
+// sandbox = "required", an earlier run started the listing and turn
+// instances of a turn recorded none unconfined and a sandboxed turn's turn
+// instance confined. Recovery hands each to the backend that started it,
+// told by the container its supervisor lock records: the unconfined
+// leftovers are found and ended by the unconfined backend, the confined one
+// by the confined backend, and all three are journaled ended. An unconfined
+// leftover its backend cannot confirm gone is not journaled ended while its
+// fake reports it alive: it is journaled containment unverified and the gate
+// closes, as for any instance, while the others are still confirmed.
+func TestRecoveryUsesTheBackendThatStartedEachInstance(t *testing.T) {
+	for _, never := range []bool{false, true} {
+		name := "all_confirmed"
+		if never {
+			name = "unconfined_turn_instance_survives"
+		}
+		t.Run(name, func(t *testing.T) {
+			type leftover struct {
+				kind, owner string
+				confined    bool
+				never       bool
+				state, temp string
+				left        *sandbox.FakeLeftover
+			}
+			lefts := []*leftover{
+				{kind: journal.MCPInstanceListing, owner: "listing"},
+				{kind: journal.MCPInstanceTurn, owner: "t1/author", never: never},
+				{kind: journal.MCPInstanceTurn, owner: "t2/author", confined: true},
+			}
+			conf := sandbox.NewFake(allCaps, append(sandbox.FakeSelfTestScripts("", false), sandbox.FakeSelfTestScripts("", false)...)...)
+			unconf := sandbox.NewFakeUnconfined()
+			for i, l := range lefts {
+				l.temp = t.TempDir()
+				l.state = filepath.Join(t.TempDir(), "fresh", fmt.Sprintf("state-%d", i))
+				if err := os.MkdirAll(l.state, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				be := unconf
+				if l.confined {
+					be = conf
+				}
+				if err := be.WriteLockRecord(mcp.InstanceLock(l.temp)); err != nil {
+					t.Fatal(err)
+				}
+				l.left = be.AddLeftover(l.state, sandbox.FakeScript{NeverConfirm: l.never})
+			}
+			c := mcpCallHarness{roster: mcpGateRoster + "\n[tools.exec]\nkill_grace_s = 1\ncleanup_deadline_s = 1\n", pin: []string{"docs", "loc"},
+				opts: []enginetest.Option{enginetest.WithExecFakes(engine.ExecOptions{
+					Shells:   []string{fakeShell(t, "bash")},
+					SelfTest: sandbox.SelfTestConfig{Dir: t.TempDir()},
+					TempDir:  t.TempDir(),
+				}, conf, unconf)},
+				marks: func(tx *journal.Tx) error {
+					for _, l := range lefts {
+						if _, err := tx.RecordMCPInstanceStarted(journal.MCPInstanceInput{Server: "loc", Kind: l.kind, Owner: l.owner, StateDir: l.state, TempDir: l.temp}); err != nil {
+							return err
+						}
+					}
+					return nil
+				}}
+			h, _ := c.start(t)
+			var open []journal.MCPInstance
+			if err := h.Store.Tx(func(tx *journal.Tx) (err error) {
+				open, err = tx.UnresolvedMCPInstances("")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reason, closed := h.Engine.ExecGate().Closed()
+			for _, l := range lefts {
+				_, tempErr := os.Stat(l.temp)
+				_, stateErr := os.Stat(l.state)
+				if l.never {
+					if !l.left.Alive() || tempErr != nil || stateErr != nil {
+						t.Fatalf("%s %s: alive %v, temp err %v, state err %v: an unconfirmed instance was ended or its directories removed", l.kind, l.owner, l.left.Alive(), tempErr, stateErr)
+					}
+					continue
+				}
+				// A leftover handed to the other backend is never found, so
+				// it is never ended: a fake knows only what it started.
+				if l.left.Alive() {
+					t.Fatalf("%s %s (confined %v): still alive: not recovered by the backend that started it", l.kind, l.owner, l.confined)
+				}
+				if !os.IsNotExist(tempErr) || !os.IsNotExist(stateErr) {
+					t.Fatalf("%s %s: directories of a confirmed instance remain: temp err %v, state err %v", l.kind, l.owner, tempErr, stateErr)
+				}
+			}
+			ended := func(f *sandbox.Fake) int {
+				n := 0
+				for _, term := range f.Terminations() {
+					if term.Call < 0 {
+						n++
+					}
+				}
+				return n
+			}
+			if ended(conf) == 0 || ended(unconf) == 0 {
+				t.Fatalf("leftover terminations: confined %d, unconfined %d, want each backend to end its own", ended(conf), ended(unconf))
+			}
+			if !never {
+				if len(open) != 0 || closed {
+					t.Fatalf("open %v, gate %q: want none open and the gate open", open, reason)
+				}
+				return
+			}
+			if len(open) != 1 || open[0].Owner != "t1/author" || !open[0].ContainmentUnverified() || !closed || !strings.Contains(reason, "loc") {
+				t.Fatalf("open %v, gate closed %v %q: want the surviving unconfined turn instance alone, containment unverified, and the gate closed", open, closed, reason)
+			}
+		})
+	}
+}
+
 // A listing instance that cannot be confirmed gone closes the gate. The
 // start-time listing succeeds; the turn's listing is the one that fails, so
 // the gate is open when the turn is submitted and closed once it has ended.

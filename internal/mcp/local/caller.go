@@ -2,12 +2,15 @@ package local
 
 // The call of a tool of a local server (v9 delta, section 3, "One send", and
 // section 6, "Instances", "State directories", "The workspace copy",
-// "Cancelling a call" and "Termination"). A Caller owns the instances of
-// calls: with instance = "turn" each participant's turn has instances of its
-// own, ended when the turn is; with instance = "run" one instance serves
-// every owner and ends at engine stop. The instances are started through the
-// run's mcp.Instances, so the gate, the journal and the termination sequence
-// are the ones every instance has.
+// "Cancelling a call" and "Termination"; v26 delta, section 6, "Which
+// process serves"). A Caller owns the instances of calls: with
+// instance = "turn" each participant's turn has instances of its own, ended
+// when the turn is, which run in the turn's recorded state; with
+// instance = "run" one instance, the lister's, serves every owner and every
+// listing of the engine's under the roster's sandbox, and ends at engine
+// stop. The instances are started through the run's mcp.Instances, so the
+// gate, the journal and the termination sequence are the ones every instance
+// has.
 //
 // mcp.TurnWorkspace is not used for workspace = "scratch": it starts the
 // instance inside the send, so its start would follow the call's record,
@@ -18,21 +21,15 @@ package local
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/mcp"
-	"github.com/boldfield/syndic/internal/mcp/client"
-	"github.com/boldfield/syndic/internal/mcp/wire"
 )
 
 var (
@@ -60,6 +57,12 @@ type CallRequest struct {
 	// Owner is "run" under instance = "run", and otherwise names the turn
 	// and the participant; instances are never shared across owners.
 	Owner string
+	// Unconfined says the turn is recorded none (v26 delta, section 6): the
+	// turn's own instance of a server whose instance is "turn" runs
+	// unconfined, with no self-test, no proxy and no credential. A call to
+	// a server whose instance is "run" reaches the run instance, which runs
+	// under the roster's sandbox whatever the turn records.
+	Unconfined bool
 	// WorkspaceRoot is the conversation's workspace root.
 	WorkspaceRoot string
 	// Author is, for an apply (an Owner of ApplyOwner(turn)), the author
@@ -86,15 +89,9 @@ func ApplyOwner(turnID string) string { return applyOwnerPrefix + turnID }
 // Caller sends the calls of a run to its local servers.
 type Caller struct {
 	lister *Lister
-	info   client.ClientInfo
-	ids    atomic.Int64
-
-	base   context.Context
-	cancel context.CancelFunc
 
 	mu       sync.Mutex
 	slots    map[slotKey]*slot
-	tests    map[string]*turnTest
 	ended    map[string]bool // turns whose owners start nothing more
 	endedLog []string
 	stopped  bool
@@ -105,40 +102,9 @@ const maxEndedTurns = 4096
 
 type slotKey struct{ server, owner string }
 
-// turnTest is the self-test of one turn, run once however many ask.
-type turnTest struct {
-	done   chan struct{}
-	reason string
-}
-
-// slot is the instance of one owner with one server. Its semaphore holds the
-// owner's calls one at a time: one instance is never sent two requests at
-// once.
-type slot struct {
-	turn string
-	sem  chan struct{}
-
-	cur        *live
-	unresolved error
-}
-
-// live is one started instance and what it needs to be served and removed.
-type live struct {
-	inst   *mcp.Instance
-	state  *mcp.StateDir
-	tmp    string
-	wsDir  string
-	view   mcp.WorkspaceView
-	stream *wire.Stream
-	legacy *client.LegacyStdio
-
-	once sync.Once
-}
-
 // NewCaller returns the caller of a run's local servers, over its lister.
 func NewCaller(l *Lister) *Caller {
-	base, cancel := context.WithCancel(context.Background())
-	return &Caller{lister: l, info: client.DefaultClientInfo(), base: base, cancel: cancel}
+	return &Caller{lister: l}
 }
 
 func notSent(err error) mcp.CallReply { return mcp.CallReply{Kind: mcp.CallNotSent, Err: err} }
@@ -150,7 +116,7 @@ func (c *Caller) admit(ctx context.Context, req CallRequest) (*slot, *live, func
 	if req.Config.Transport != config.MCPTransportStdio {
 		return nil, nil, nil, fmt.Errorf("mcp: server %q is not a local server", req.Server)
 	}
-	if reason := c.lister.Off(); reason != "" {
+	if reason := c.lister.OffFor(req.Config, req.Unconfined); reason != "" {
 		return nil, nil, nil, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason)
 	}
 	s, err := c.slot(req)
@@ -167,7 +133,25 @@ func (c *Caller) admit(ctx context.Context, req CallRequest) (*slot, *live, func
 		release()
 		return nil, nil, nil, err
 	}
-	l, err := c.serve(ctx, req, s)
+	// The self-test runs before the turn's first confined instance, and
+	// never for a turn that has ended or a closed gate; the run instance is
+	// tested for each turn that reaches it, running or not.
+	if err := c.lister.gate(); err != nil {
+		release()
+		return nil, nil, nil, err
+	}
+	if reason := c.turnSelfTest(ctx, req); reason != "" {
+		release()
+		if err := c.live(s.turn); err != nil {
+			return nil, nil, nil, err
+		}
+		return nil, nil, nil, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason)
+	}
+	if err := c.live(s.turn); err != nil {
+		release()
+		return nil, nil, nil, err
+	}
+	l, err := c.lister.serve(ctx, s, req)
 	if err != nil {
 		release()
 		return nil, nil, nil, err
@@ -248,7 +232,7 @@ func (o *Opened) Call(ctx context.Context) mcp.CallReply {
 	}
 	initFailed := false
 	reply := l.inst.Call(ctx, func(ctx context.Context) mcp.CallReply {
-		ex, err := c.exchange(ctx, req, l)
+		ex, err := c.lister.exchange(ctx, req.Server, req.Revision, l)
 		if err != nil {
 			initFailed = true
 			return notSent(err)
@@ -265,11 +249,11 @@ func (o *Opened) Call(ctx context.Context) mcp.CallReply {
 	default:
 		// The stream's state is unknown: the instance ends and the next call
 		// starts another.
-		s.unresolved = c.retire(l)
+		s.unresolved = c.lister.retire(l)
 		s.cur = nil
 	}
 	if l.inst.Ended() && s.cur == l {
-		s.unresolved = c.retire(l)
+		s.unresolved = c.lister.retire(l)
 		s.cur = nil
 	}
 	return c.scrub(reply)
@@ -296,8 +280,16 @@ func (c *Caller) live(turn string) error {
 	return nil
 }
 
-// slot returns the owner's slot for the server.
+// slot returns the owner's slot for the server: the lister's run slot for
+// the run instance, which every owner and the engine's listings share, and
+// otherwise the owner's own.
 func (c *Caller) slot(req CallRequest) (*slot, error) {
+	if req.Owner == RunOwner {
+		if err := c.live(""); err != nil {
+			return nil, err
+		}
+		return c.lister.runSlot(req.Server)
+	}
 	key := slotKey{req.Server, req.Owner}
 	turn := TurnOf(req.Owner)
 	c.mu.Lock()
@@ -319,235 +311,40 @@ func (c *Caller) slot(req CallRequest) (*slot, error) {
 	return s, nil
 }
 
-// selfTest runs the server self-test before the first local instance of the
-// turn and returns why local servers are off for the turn, or empty.
-func (c *Caller) selfTest(ctx context.Context, turn string) string {
-	run := c.lister.run.TurnSelfTest
-	if run == nil {
-		return ""
-	}
-	c.mu.Lock()
-	if c.stopped || c.ended[turn] {
-		// An ended turn runs no self-test and leaves no entry behind.
-		c.mu.Unlock()
-		return "turn_ended"
-	}
-	t := c.tests[turn]
-	first := t == nil
-	if first {
-		t = &turnTest{done: make(chan struct{})}
-		if c.tests == nil {
-			c.tests = map[string]*turnTest{}
-		}
-		c.tests[turn] = t
-	}
-	c.mu.Unlock()
-	if first {
-		// The test is the turn's, not the call's: a call that times out does
-		// not fail it, and the engine's stop interrupts it.
-		sctx, cancel := context.WithTimeout(c.base, SelfTestTimeout)
-		t.reason = run(sctx)
-		cancel()
-		if t.reason == "" && c.base.Err() != nil {
-			t.reason = "turn_self_test_interrupted"
-		}
-		close(t.done)
-	} else {
-		select {
-		case <-t.done:
-		case <-ctx.Done():
-			return "turn_self_test_interrupted"
-		}
-	}
-	return t.reason
-}
-
-// turnSelfTest is selfTest for the turn of req, and nothing for an apply.
+// turnSelfTest runs the turn's server self-test for a call whose instance
+// is confined, and returns why local servers are off for the turn, or empty.
+// An apply belongs to no turn that is open and runs none; the one of engine
+// start covers it. A turn recorded none runs none for its own instances,
+// which are unconfined, and does for the run instance, whose one process is
+// confined (v26 delta, section 6). A turn that has ended runs none either,
+// and leaves no entry behind: its own instances are refused before this
+// (live), and a call of its that still reaches the run instance, which is
+// the run's and is left running when the turn ends, is served as an apply's
+// is, under the self-test of engine start.
 func (c *Caller) turnSelfTest(ctx context.Context, req CallRequest) string {
 	if req.Participant == applyParticipant || strings.HasPrefix(req.Owner, applyOwnerPrefix) {
 		return ""
 	}
-	return c.selfTest(ctx, req.TurnID)
-}
-
-// serve returns the owner's live instance, starting one when it has none or
-// when the workspace copy is out of date. Nothing starts on a closed gate.
-func (c *Caller) serve(ctx context.Context, req CallRequest, s *slot) (*live, error) {
-	if s.unresolved != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnresolved, s.unresolved)
+	if c.lister.unconfinedFor(req.Config, req.Unconfined) {
+		return ""
 	}
-	if l := s.cur; l != nil && !l.inst.Ended() {
-		if req.Workspace == nil {
-			return l, nil
+	c.mu.Lock()
+	ended := c.stopped || c.ended[req.TurnID]
+	c.mu.Unlock()
+	if ended {
+		if req.Owner == RunOwner {
+			return ""
 		}
-		present, err := req.Workspace.Overlay()
-		if err != nil {
-			return nil, fmt.Errorf("mcp: overlay of the workspace copy: %w", err)
-		}
-		if l.view.OverlaySHA256 == present {
-			return l, nil
-		}
+		return "turn_ended"
 	}
-	if s.cur != nil {
-		// Ended after a cancelled call, or the overlay moved: the old process
-		// must be confirmed gone before another reads its directories.
-		old := s.cur
-		if err := c.retire(old); err != nil {
-			s.unresolved = err
-			return nil, err
-		}
-		s.cur = nil
-	}
-	// The self-test runs here, before the first instance of the turn starts,
-	// and never for a turn that has ended or a closed gate.
-	if g := c.lister.run.Gate; g != nil {
-		if err := g.Enter(); err != nil {
-			return nil, err
-		}
-	}
-	// An apply belongs to no turn that is open, so it runs no turn self-test;
-	// the one of engine start covers it.
-	if reason := c.turnSelfTest(ctx, req); reason != "" {
-		if err := c.live(s.turn); err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %s: %s", mcp.ErrNotOffered, req.Server, reason)
-	}
-	if err := c.live(s.turn); err != nil {
-		return nil, err
-	}
-	l, err := c.start(ctx, req)
-	if err != nil {
-		if errors.Is(err, mcp.ErrContainmentUnverified) {
-			// What may still run keeps its directories: nothing more starts
-			// for this owner and server.
-			s.unresolved = err
-		}
-		return nil, err
-	}
-	s.cur = l
-	return l, nil
-}
-
-// start starts an instance for req with its own state directory, temporary
-// directory and, for workspace = "scratch", workspace copy.
-func (c *Caller) start(ctx context.Context, req CallRequest) (*live, error) {
-	// A closed gate starts nothing, and must not make a directory either.
-	if g := c.lister.run.Gate; g != nil {
-		if err := g.Enter(); err != nil {
-			return nil, err
-		}
-	}
-	kind, owner := mcp.TurnInstance, req.Participant
-	sr := mcp.StateRequest{Server: req.Server, Kind: kind, State: req.Config.State, Participant: req.Participant}
-	if req.Config.Instance == config.MCPInstanceRun {
-		kind, owner = mcp.RunInstance, ""
-		sr.Kind, sr.Participant = kind, ""
-	} else {
-		if strings.HasPrefix(req.Owner, applyOwnerPrefix) {
-			// An apply instance has no workspace; its state directory is
-			// keyed by the staging author.
-			kind, owner = mcp.ApplyInstance, req.Owner
-			sr.Kind, sr.Participant = kind, req.Author
-			req.Workspace = nil
-		}
-		sum := sha256.Sum256([]byte(req.WorkspaceRoot))
-		sr.WorkspaceHash = hex.EncodeToString(sum[:])
-	}
-	state, err := c.lister.dirs.Acquire(sr)
-	if err != nil {
-		return nil, fmt.Errorf("mcp: state directory of server %q: %w", req.Server, err)
-	}
-	l := &live{state: state}
-	fail := func(err error) (*live, error) {
-		c.remove(l)
-		return nil, err
-	}
-	if l.tmp, err = os.MkdirTemp(c.lister.run.TempRoot, "mcp-instance-"); err != nil {
-		return fail(fmt.Errorf("mcp: temporary directory of server %q: %w", req.Server, err))
-	}
-	l.tmp = filepath.Clean(l.tmp)
-	rec := mcp.InstanceRecord{Server: req.Server, Kind: kind, Owner: owner, TempDir: l.tmp}
-	if req.Workspace != nil {
-		if l.wsDir, err = os.MkdirTemp(c.lister.run.TempRoot, "mcp-workspace-"); err != nil {
-			return fail(fmt.Errorf("mcp: workspace directory of server %q: %w", req.Server, err))
-		}
-		l.wsDir = filepath.Clean(l.wsDir)
-		if l.view, err = req.Workspace.Build(l.wsDir); err != nil {
-			return fail(fmt.Errorf("mcp: build workspace copy of server %q: %w", req.Server, err))
-		}
-		rec.WorkspaceDir = l.wsDir
-	}
-	inst, err := c.lister.instances.Open(ctx, mcp.InstanceRequest{InstanceRecord: state.For(rec)})
-	if err != nil {
-		if errors.Is(err, mcp.ErrContainmentUnverified) {
-			// What may still run keeps its directories until it is confirmed
-			// gone.
-			return nil, fmt.Errorf("mcp: start server %q: %w", req.Server, err)
-		}
-		return fail(fmt.Errorf("mcp: start server %q: %w", req.Server, err))
-	}
-	l.inst = inst
-	l.stream = &wire.Stream{Messages: wire.NewLineReader(inst.Stdout(), wire.DefaultLimits())}
-	return l, nil
-}
-
-// exchange returns the exchange that carries the call over l's pipes under
-// the revision of req. Under the legacy revision the instance is initialized
-// once, on its first call.
-func (c *Caller) exchange(ctx context.Context, req CallRequest, l *live) (mcp.Exchange, error) {
-	switch req.Revision {
-	case mcp.CurrentRevision:
-		return client.CurrentStdioCall(l.inst.Stdin(), l.stream, c.ids.Add(1), c.info), nil
-	case mcp.LegacyRevision:
-		if l.legacy == nil {
-			sess, err := client.OpenLegacyStdioContext(ctx, l.inst.Stdin(), l.stream, c.info)
-			if err != nil {
-				// The call was not sent; the session's state is unknown.
-				return mcp.Exchange{}, fmt.Errorf("mcp: initialize server %q: %w", req.Server, err)
-			}
-			l.legacy = sess
-		}
-		return client.LegacyStdioCall(l.legacy), nil
-	}
-	return mcp.Exchange{}, fmt.Errorf("mcp: no call under revision %q", req.Revision)
-}
-
-// retire ends l's instance through the termination sequence and, once the
-// backend has confirmed that nothing of it remains, removes its directories.
-// An instance that cannot be confirmed gone keeps them, and the error says so.
-func (c *Caller) retire(l *live) error {
-	if l == nil || l.inst == nil {
-		return nil
-	}
-	err := l.inst.End()
-	if err != nil {
-		return err
-	}
-	l.once.Do(func() { c.remove(l) })
-	return nil
-}
-
-// remove releases the state directory and removes the temporary directory
-// and workspace copy of l, and the supervisor lock beside the former.
-func (c *Caller) remove(l *live) {
-	if l.state != nil {
-		_ = l.state.Release()
-	}
-	for _, d := range []string{l.wsDir, l.tmp} {
-		if d != "" {
-			_ = os.RemoveAll(d)
-		}
-	}
-	if l.tmp != "" {
-		_ = os.Remove(mcp.InstanceLock(l.tmp))
-	}
+	return c.lister.selfTest(ctx, req.TurnID)
 }
 
 // EndTurn ends the instances of the turn's participants, removes their
-// directories, and starts no other for the turn. A call in flight is bounded
-// by its own context, which ends with the turn; its instance ends when it
-// returns.
+// directories, forgets the turn's self-test and starts no other for the
+// turn. A call in flight is bounded by its own context, which ends with the
+// turn; its instance ends when it returns. The run instance is not the
+// turn's and is left running.
 func (c *Caller) EndTurn(turnID string) {
 	c.mu.Lock()
 	if c.ended == nil {
@@ -561,8 +358,8 @@ func (c *Caller) EndTurn(turnID string) {
 			c.endedLog = c.endedLog[1:]
 		}
 	}
-	delete(c.tests, turnID)
 	c.mu.Unlock()
+	c.lister.endTurn(turnID)
 	c.endSlots(func(_ slotKey, s *slot) bool { return s.turn == turnID })
 }
 
@@ -588,7 +385,7 @@ func (c *Caller) endSlots(match func(slotKey, *slot) bool) {
 	// Stop arriving meanwhile sees them and waits for the termination in
 	// progress rather than returning while a process is still alive.
 	for k, s := range mine {
-		c.endSlot(s)
+		c.lister.endSlot(s)
 		c.mu.Lock()
 		if c.slots[k] == s {
 			delete(c.slots, k)
@@ -597,9 +394,12 @@ func (c *Caller) endSlots(match func(slotKey, *slot) bool) {
 	}
 }
 
-// Stop ends every instance of the run: the turns' and the run instance. No
-// call starts one afterwards. A turn instance whose EndTurn is still running
-// is waited for: Stop returns only once its termination sequence has.
+// Stop ends every instance of the run: the turns', the applies' and the run
+// instances. No call starts one afterwards. A turn's server self-test in
+// progress is interrupted first: it holds the slot of the call that asked
+// for it, and Stop waits for the slots, so it would otherwise wait out the
+// self-test's bound. A turn instance whose EndTurn is still running is waited
+// for: Stop returns only once its termination sequence has.
 func (c *Caller) Stop() error {
 	c.mu.Lock()
 	c.stopped = true
@@ -608,24 +408,11 @@ func (c *Caller) Stop() error {
 		slots = append(slots, s)
 	}
 	c.mu.Unlock()
-	c.cancel()
+	c.lister.interrupt()
 	for _, s := range slots {
-		c.endSlot(s)
+		c.lister.endSlot(s)
 	}
-	return c.lister.instances.EndRun()
-}
-
-// endSlot ends the slot's instance once the call in flight, if any, has
-// returned: it waits for the slot's semaphore, and a call is bounded by its
-// own context.
-func (c *Caller) endSlot(s *slot) {
-	s.sem <- struct{}{}
-	defer func() { <-s.sem }()
-	if err := c.retire(s.cur); err != nil {
-		s.unresolved = err
-		return
-	}
-	s.cur = nil
+	return c.lister.Stop()
 }
 
 // TurnOf is the turn an owner named "turn:<id>/<participant>" belongs to, or
