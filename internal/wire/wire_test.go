@@ -2238,3 +2238,45 @@ func TestModeSelectedEventAndTurnReplySelection(t *testing.T) {
 		t.Fatalf("%s, %v", reply, err)
 	}
 }
+
+func TestSubmitRequestRequireTipEncoding(t *testing.T) {
+	empty, id := "", "turn-1"
+	cases := []struct {
+		name string
+		req  SubmitRequest
+		want string
+	}{
+		{"nil", SubmitRequest{SubmissionID: "s", Input: "x"}, ""},
+		{"empty", SubmitRequest{SubmissionID: "s", Input: "x", RequireTip: &empty}, `"require_tip":""`},
+		{"id", SubmitRequest{SubmissionID: "s", Input: "x", RequireTip: &id}, `"require_tip":"turn-1"`},
+		{"retry empty", SubmitRequest{SubmissionID: "s", RetryOf: "t", RequireTip: &empty}, `"require_tip":""`},
+		{"retry id", SubmitRequest{SubmissionID: "s", RetryOf: "t", RequireTip: &id}, `"require_tip":"turn-1"`},
+	}
+	for _, c := range cases {
+		b, err := json.Marshal(c.req)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := strings.Contains(string(b), "require_tip"); got != (c.want != "") {
+			t.Fatalf("%s: %s", c.name, b)
+		}
+		if c.want != "" && !strings.Contains(string(b), c.want) {
+			t.Fatalf("%s: %s lacks %s", c.name, b, c.want)
+		}
+	}
+}
+
+func TestSubmitRequestDecodeIgnoresRequireTip(t *testing.T) {
+	for _, name := range []string{"require_tip", "Require_Tip", "REQUIRE_TIP"} {
+		for _, v := range []string{`"abc"`, `7`, `null`} {
+			var r SubmitRequest
+			body := `{"submission_id":"s","input":"x","workspace":"w","` + name + `":` + v + `}`
+			if err := json.Unmarshal([]byte(body), &r); err != nil {
+				t.Fatalf("%s: %v", body, err)
+			}
+			if r.RequireTip != nil || r.RequireTipFault {
+				t.Fatalf("%s filled the fields", body)
+			}
+		}
+	}
+}
