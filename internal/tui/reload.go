@@ -187,15 +187,70 @@ func (a *App) noticesOf(opening int) []engineNotice {
 	return out
 }
 
-// noticeRows draws the notices that follow the turn named ("" for the head of
-// the chat): a headline, then each line as content, wrapped to the width.
-// Each notice is one item whose rows count its characters, so a view away
-// from the bottom keeps its place on it as rows arrive.
-func noticeRows(notices []engineNotice, after string, width int) (lines []string, rows []FollowRow) {
+// noticePlaces is where the chat draws its notices: at its head, after the
+// slot named, or after every slot. A notice stands after the turn it followed
+// when it arrived. While that turn is held back from the chat by a first load
+// (v6 addendum 8), the notice keeps its place among the turns that are drawn:
+// it follows the last drawn turn before its own, so a turn that arrived after
+// it is drawn after it (v6 addendum 1, section 3), and it takes its own turn's
+// place when that turn is drawn. A notice whose turn is no longer in the chat
+// at all follows everything that is.
+type noticePlaces struct {
+	head  []engineNotice
+	after map[string][]engineNotice
+	tail  []engineNotice
+}
+
+// placeNotices sorts the notices by place, given the turns of the chat in
+// order and the slots it draws.
+func placeNotices(notices []engineNotice, ids []string, slots []chatSlot) noticePlaces {
+	var p noticePlaces
+	if len(notices) == 0 {
+		return p
+	}
+	pos := make(map[string]int, len(ids))
+	for i, id := range ids {
+		pos[id] = i
+	}
+	drawn := make(map[string]bool, len(slots))
+	for _, sl := range slots {
+		drawn[sl.id] = true
+	}
+	p.after = map[string][]engineNotice{}
 	for _, n := range notices {
-		if n.after != after {
-			continue
+		k, inChat := pos[n.after]
+		switch {
+		case n.after == "":
+			p.head = append(p.head, n)
+		case drawn[n.after]:
+			p.after[n.after] = append(p.after[n.after], n)
+		case !inChat:
+			p.tail = append(p.tail, n)
+		default:
+			// The turn is held back: the notice follows the last drawn turn
+			// before it, or heads the chat when none is drawn before it.
+			before, at := "", -1
+			for _, sl := range slots {
+				if q, ok := pos[sl.id]; ok && q < k && q > at {
+					before, at = sl.id, q
+				}
+			}
+			if before == "" {
+				p.head = append(p.head, n)
+			} else {
+				p.after[before] = append(p.after[before], n)
+			}
 		}
+	}
+	return p
+}
+
+// noticeRows draws the notices, in order: a headline, then each line as
+// content, wrapped to the width. Each notice is one item whose rows count its
+// characters, so a view away from the bottom keeps its place on it as rows
+// arrive.
+func noticeRows(notices []engineNotice, width int) (lines []string, rows []FollowRow) {
+	for _, n := range notices {
 		item := fmt.Sprintf("notice/%d", n.id)
 		char := 0
 		add := func(l string) {
@@ -215,18 +270,23 @@ func noticeRows(notices []engineNotice, after string, width int) (lines []string
 }
 
 // beginReload starts observing the reload id, whose ending run is oldRun,
-// unless a hello already confirmed it or it is the one being observed. The
-// latest hello an engine answered and is held to be answering, whether on
-// the connection held, on one being made or by a probe, settles what can be
+// unless a hello already confirmed it or its observation already began. An
+// observation begins once, on the accepted reply or the stopping event,
+// whichever is handled first: a reply handled late, after the observation it
+// began ended with its confirmation or with some other start, reopens
+// nothing, and never replaces the observation of a newer reload. The latest
+// hello an engine answered and is held to be answering, whether on the
+// connection held, on one being made or by a probe, settles what can be
 // settled at once: the new engine may have answered probing before the
 // accepted reply was handled.
 func (a *App) beginReload(id, oldRun string) tea.Cmd {
-	if id == "" || a.confirmedReloads[id] {
+	if id == "" || a.confirmedReloads[id] || a.observedReloads[id] {
 		return nil
 	}
-	if r := a.state.Reload; r != nil && r.ID == id {
-		return nil
+	if a.observedReloads == nil {
+		a.observedReloads = map[string]bool{}
 	}
+	a.observedReloads[id] = true
 	a.state.Reload = &ReloadState{ID: id, OldRun: oldRun}
 	var cmds []tea.Cmd
 	if a.lastHello != nil {

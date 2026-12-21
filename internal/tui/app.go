@@ -186,6 +186,7 @@ type App struct {
 	reloadSeq              int               // numbers the reload observation's deadlines; an older one is stale
 	probeSeq               int               // numbers the chains that read hello again while the engine answers probing
 	confirmedReloads       map[string]bool   // the reload ids some hello answered with state started
+	observedReloads        map[string]bool   // the reload ids whose observation began; each begins once
 	notices                []engineNotice    // the engine's lines shown in the chat, oldest first
 	noticeSeq              int               // numbers the notices
 	autoFlag               bool              // --auto was given and the roster has not yet been asked

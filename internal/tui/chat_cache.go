@@ -222,12 +222,10 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 	slots, held := chatSlots(s, ids, in)
 	// The engine's notices stand where the chat ended when they arrived: at the head of the
 	// chat, or after the turn that was last then. Like the fork row they read no turn's values
-	// and are not kept. One whose turn is not drawn follows everything that is.
-	present := map[string]bool{}
-	for _, slot := range slots {
-		present[slot.id] = true
-	}
-	nl, nr := noticeRows(in.notices, "", in.width)
+	// and are not kept. One whose turn is held back keeps its place among the turns drawn;
+	// one whose turn left the chat follows everything that is (placeNotices).
+	notices := placeNotices(in.notices, ids, slots)
+	nl, nr := noticeRows(notices.head, in.width)
 	lines, rows = append(lines, nl...), append(rows, nr...)
 	for i, slot := range slots {
 		id := slot.id
@@ -257,15 +255,11 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		}
 		lines = append(lines, tl...)
 		rows = append(rows, tr...)
-		nl, nr := noticeRows(in.notices, id, in.width)
+		nl, nr := noticeRows(notices.after[id], in.width)
 		lines, rows = append(lines, nl...), append(rows, nr...)
 	}
-	for _, n := range in.notices {
-		if n.after != "" && !present[n.after] {
-			nl, nr := noticeRows([]engineNotice{n}, n.after, in.width)
-			lines, rows = append(lines, nl...), append(rows, nr...)
-		}
-	}
+	nl, nr = noticeRows(notices.tail, in.width)
+	lines, rows = append(lines, nl...), append(rows, nr...)
 	if c != nil {
 		c.sized = [2]int{len(lines), len(rows)}
 		c.turns = kept // the turns that left the scope are dropped with it

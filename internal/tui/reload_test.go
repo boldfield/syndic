@@ -502,7 +502,7 @@ func TestReloadNoticeRowsHaveStableItemsAcrossTrimming(t *testing.T) {
 	if len(a.notices) != maxEngineNotices || a.notices[0].lines[0] != "line 1" || a.notices[0].id != 2 {
 		t.Fatalf("notices after one too many: %d, first %+v", len(a.notices), a.notices[0])
 	}
-	_, rows := noticeRows(a.noticesOf(a.opening), "", 80)
+	_, rows := noticeRows(a.noticesOf(a.opening), 80)
 	if rows[0].Item != "notice/2" || rows[0].Char != 0 || rows[1].Item != "notice/2" || rows[1].Char == 0 {
 		t.Fatalf("rows %+v", rows[:3])
 	}
@@ -1213,4 +1213,117 @@ func TestRedialBacksOffAfterAConnectionDroppedAfterHello(t *testing.T) {
 	if r.app.redial != 0 {
 		t.Fatalf("after /resume: wait %s", r.app.redial)
 	}
+}
+
+// v6 addendum 1 section 3 and addendum 8 section 2: a notice that followed a
+// turn still held back by the first load keeps its place among the turns the
+// chat draws. A turn that arrives after it is drawn after it, so a chat at the
+// bottom follows that turn's answer, and the notice takes its own turn's place
+// when the held read lands.
+func TestReloadNoticeDuringFirstLoadDoesNotHideALaterTurn(t *testing.T) {
+	r := newReloadRig(t)
+	lines := refusalLines(64)
+	r.eng.set(func(e *reloadEngine) { e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: lines} })
+	r.connect()
+	// Both turns are known from before; the conversation is opened with every
+	// read held, and only the first record lands.
+	addTurn(r.app, "t1", 1, "approved", "first question", "first answer")
+	addTurn(r.app, "t2", 2, "approved", "second question", "second answer")
+	seq := openHeld(r.app, "convB", "t1", "t2")
+	landRead(r.app, "t1", seq["t1"], &wire.TurnReply{State: "approved", Mode: "review"})
+	if !r.app.firstLoadInProgress() {
+		t.Fatal("the first load is not holding the second turn")
+	}
+	if r.app.lastChatTurn() != "t2" {
+		t.Fatalf("the chat's last turn is %q, want the held t2", r.app.lastChatTurn())
+	}
+
+	r.dispatch("/reload")
+	if v := r.app.View(); !strings.Contains(v, "refusal 00:") {
+		t.Fatalf("the refusal is not shown during the first load:\n%s", v)
+	}
+
+	// A new turn of the conversation arrives while the second read is held.
+	var answer []string
+	for i := range 80 {
+		answer = append(answer, fmt.Sprintf("next answer %d", i))
+	}
+	r.app.state.Scope.add("t3")
+	addTurn(r.app, "t3", 3, "approved", "third question", strings.Join(answer, "\n"))
+	body := chatBody(r.app)
+	n, a3 := strings.Index(body, "refusal 63"), strings.Index(body, "next answer 79")
+	if n < 0 || a3 < 0 || a3 < n {
+		t.Fatalf("order during the load: notice %d, third answer %d:\n%s", n, a3, body)
+	}
+	if v := r.app.View(); !strings.Contains(v, "next answer 79") || strings.Contains(v, "refusal 00:") {
+		t.Fatalf("a chat at the bottom does not show the later turn's last rows during the load:\n%s", v)
+	}
+
+	// The held read lands: the notice takes its place after its own turn.
+	landRead(r.app, "t2", seq["t2"], &wire.TurnReply{State: "approved", Mode: "review"})
+	if r.app.firstLoadInProgress() {
+		t.Fatal("the first load did not end")
+	}
+	body = chatBody(r.app)
+	a1, a2, n, a3 := strings.Index(body, "first answer"), strings.Index(body, "second answer"), strings.Index(body, "refusal 63"), strings.Index(body, "next answer 79")
+	if a1 < 0 || a2 < a1 || n < a2 || a3 < n {
+		t.Fatalf("order after the reveal: first %d, second %d, notice %d, third %d:\n%s", a1, a2, n, a3, body)
+	}
+	if v := r.app.View(); !strings.Contains(v, "next answer 79") || strings.Contains(v, "refusal 00:") {
+		t.Fatalf("a chat at the bottom does not show the later turn's last rows after the reveal:\n%s", v)
+	}
+}
+
+// v12 sections 5 and 6: an accepted reply handled late, of a reload whose
+// start failed and whose observation some other start ended, does not replace
+// the observation of a newer reload; the newer engine's probing hello is what
+// the strip shows.
+func TestReloadLateAcceptedOfAFailedReloadDoesNotReplaceANewerObservation(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	cmd := dispatch(r.app, "/reload")
+	reply := cmd()
+	r.stopping(101, "run-1", "r1")
+	r.wantBanner("engine: reloading")
+	// r1's start failed; a start by hand ends its observation.
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "started"}
+	})
+	r.connect()
+	r.wantNoEngineBanner()
+	// run-3 reloads in turn.
+	r.stopping(102, "run-3", "r2")
+	r.wantBanner("engine: reloading")
+
+	// The accepted reply of r1 is handled only now.
+	r.app.Update(reply)
+	if rl := r.app.state.Reload; rl == nil || rl.ID != "r2" || rl.OldRun != "run-3" {
+		t.Fatalf("reload %+v after a late reply of an earlier reload", r.app.state.Reload)
+	}
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-4", ReloadID: "r2", State: "probing"}
+	})
+	r.connect()
+	r.wantBanner("engine: reloading (probing)")
+}
+
+// A late accepted reply of a reload whose observation ended reopens nothing,
+// with no newer reload observed either: the engine that is up is not
+// restarting.
+func TestReloadLateAcceptedOfAnEndedObservationReopensNothing(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	cmd := dispatch(r.app, "/reload")
+	reply := cmd()
+	r.stopping(101, "run-1", "r1")
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "started"}
+	})
+	r.connect()
+	r.wantNoEngineBanner()
+	r.app.Update(reply)
+	if r.app.state.Reload != nil {
+		t.Fatalf("reload %+v reopened by a late reply", r.app.state.Reload)
+	}
+	r.wantNoEngineBanner()
 }
