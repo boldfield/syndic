@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/boldfield/syndic/internal/client"
@@ -107,14 +108,39 @@ type reloadProbeMsg struct {
 // notice was received, for as long as the item stands before the notice:
 // placeNotices removes an item from it when the item comes to stand after the
 // notice, so it stays there.
+//
+// Two kinds of notice stand by another rule than the items drawn at receipt,
+// the notices of a conversation's sandbox state (conversation_sandbox.go):
+//
+//   - A notice with afterTurns stands before the first turn, in the chat's
+//     order, whose id is not in the set, and after every turn when all are.
+//     The turns in the set stand before it whatever their items do later: a
+//     record read again, an answer loaded in place of "loading…", or the
+//     opened turns of a first load drawn when it ends. Turns that arrive
+//     later stand after it.
+//   - A notice with turn stands immediately after that turn's rows, wherever
+//     the turn is drawn, and is not drawn while the turn is not: it is of
+//     that turn and goes with it.
+//
+// Neither kind drags another notice: the rule that a later notice never
+// stands before an earlier one is among the notices placed by what was drawn
+// at receipt. A notice with conv is of that conversation and is drawn in
+// every opening of it, not only the opening it arrived in.
 type engineNotice struct {
-	id       int               // unique for the life of the process, so a row's anchor survives trimming
-	opening  int               // the opening of the chat it arrived in
-	drawn    map[string]string // by item, its source key at receipt, while it stands before the notice
-	headline string            // the row that heads the notice, drawn as it is; "" for a notice of lines alone
-	lines    []string          // raw lines; drawn as safe text
-	atWords  bool              // the lines are the TUI's own words, wrapped at spaces rather than wherever the width falls
+	id         int               // unique for the life of the process, so a row's anchor survives trimming
+	opening    int               // the opening of the chat it arrived in
+	conv       string            // the conversation the notice is of, drawn in each opening of it; "" for one of its opening alone
+	turn       string            // the turn the notice stands immediately after, and is not drawn without; "" for none
+	afterTurns map[string]bool   // the turns the notice stands after, whatever their items do; nil for none
+	drawn      map[string]string // by item, its source key at receipt, while it stands before the notice
+	headline   string            // the row that heads the notice, drawn as it is; "" for a notice of lines alone
+	lines      []string          // raw lines; drawn as safe text
+	atWords    bool              // the lines are the TUI's own words, wrapped at spaces rather than wherever the width falls
 }
+
+// anchored says whether the notice stands by a turn or a set of turns rather
+// than by what was drawn at receipt.
+func (n engineNotice) anchored() bool { return n.turn != "" || n.afterTurns != nil }
 
 // noticeItemPrefix begins the item id of a notice's rows.
 const noticeItemPrefix = "notice/"
@@ -218,11 +244,13 @@ func (a *App) addEngineNotice(opening int, drawn map[string]string, lines []stri
 	a.addChatNotice(opening, drawn, reloadRefusedHeadline, lines, false)
 }
 
-// noticesOf is the notices of one chat opening, oldest first.
-func (a *App) noticesOf(opening int) []engineNotice {
+// chatNotices is the notices the chat draws now, oldest first: those of the
+// present opening, and those of the open conversation whatever opening they
+// arrived in.
+func (a *App) chatNotices() []engineNotice {
 	var out []engineNotice
 	for _, n := range a.notices {
-		if n.opening == opening {
+		if n.opening == a.opening || n.conv != "" && n.conv == a.conversationID {
 			out = append(out, n)
 		}
 	}
@@ -230,11 +258,13 @@ func (a *App) noticesOf(opening int) []engineNotice {
 }
 
 // noticePlace is where one notice stands: before row row of the turn in
-// slot slot, or after every turn when slot is the number of slots. overtook
-// lists the items that stood before the notice until this placement and
-// stand after it from now on.
+// slot slot, or after every turn when slot is the number of slots, or
+// nowhere, when skip is set: a notice of a turn the chat does not draw.
+// overtook lists the items that stood before the notice until this placement
+// and stand after it from now on.
 type noticePlace struct {
 	slot, row int
+	skip      bool
 	overtook  []string
 }
 
@@ -243,19 +273,31 @@ func (p noticePlace) atOrBefore(i, r int) bool {
 	return p.slot < i || p.slot == i && p.row <= r
 }
 
+// before reports whether the place is before q.
+func (p noticePlace) before(q noticePlace) bool {
+	return p.slot < q.slot || p.slot == q.slot && p.row < q.row
+}
+
 // placeNotices finds each notice's place among the rows of the turns the chat
-// draws, given in the chat's order with each turn's items' source keys, under
-// the rule of engineNotice: before the first item that is not in the notice's
-// drawn set with the source key recorded there, or after every turn when
-// every item is. That item and every item after it are then removed from the
-// set, so that an item once after the notice stays after it, and the place
-// moves only upward: the removed items are the place's overtook. A later
-// notice never stands before an earlier one: where its rule would put it
-// earlier, the earlier one stands with it, so both have moved up and neither
-// down. The places are returned in the notices' order, and are non-decreasing.
-func placeNotices(notices []engineNotice, turns [][]FollowRow, sources []map[string]string) []noticePlace {
+// draws, given in the chat's order by id, with each turn's rows and its
+// items' source keys, under the rule of engineNotice: before the first item
+// that is not in the notice's drawn set with the source key recorded there,
+// or after every turn when every item is. That item and every item after it
+// are then removed from the set, so that an item once after the notice stays
+// after it, and the place moves only upward: the removed items are the
+// place's overtook. A later notice never stands before an earlier one: where
+// its rule would put it earlier, the earlier one stands with it, so both have
+// moved up and neither down. An anchored notice (engineNotice.anchored) is
+// placed by its turn or its set of turns instead, overtakes nothing, and is
+// left out of that rule. The places are returned in the notices' order; among
+// the notices that are not anchored they are non-decreasing.
+func placeNotices(notices []engineNotice, ids []string, turns [][]FollowRow, sources []map[string]string) []noticePlace {
 	places := make([]noticePlace, len(notices))
 	for k, n := range notices {
+		if n.anchored() {
+			places[k] = placeAnchored(n, ids)
+			continue
+		}
 		p := noticePlace{slot: len(turns)}
 		found := false
 		for i, rows := range turns {
@@ -282,12 +324,52 @@ func placeNotices(notices []engineNotice, turns [][]FollowRow, sources []map[str
 		}
 		places[k] = p
 	}
-	for k := len(places) - 2; k >= 0; k-- {
-		if !places[k].atOrBefore(places[k+1].slot, places[k+1].row) {
-			places[k].slot, places[k].row = places[k+1].slot, places[k+1].row
+	next := -1 // the latest notice after k that is not anchored
+	for k := len(places) - 1; k >= 0; k-- {
+		if notices[k].anchored() {
+			continue
 		}
+		if next >= 0 && !places[k].atOrBefore(places[next].slot, places[next].row) {
+			places[k].slot, places[k].row = places[next].slot, places[next].row
+		}
+		next = k
 	}
 	return places
+}
+
+// placeAnchored is the place of a notice anchored to a turn or to a set of
+// turns, among the turns drawn in the chat's order: immediately after its
+// turn, or nowhere when that turn is not drawn; before the first turn not in
+// its set, or after every turn when all are.
+func placeAnchored(n engineNotice, ids []string) noticePlace {
+	if n.turn != "" {
+		for i, id := range ids {
+			if id == n.turn {
+				return noticePlace{slot: i + 1}
+			}
+		}
+		return noticePlace{slot: len(ids), skip: true}
+	}
+	for i, id := range ids {
+		if !n.afterTurns[id] {
+			return noticePlace{slot: i}
+		}
+	}
+	return noticePlace{slot: len(ids)}
+}
+
+// noticeOrder is the notices to draw, as indexes into notices, in the order
+// of their places: a notice placed nowhere is left out, and two at one place
+// keep their order of receipt.
+func noticeOrder(places []noticePlace) []int {
+	var order []int
+	for k, p := range places {
+		if !p.skip {
+			order = append(order, k)
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool { return places[order[i]].before(places[order[j]]) })
+	return order
 }
 
 // noticeRows draws the notices, in order: the headline, where the notice has

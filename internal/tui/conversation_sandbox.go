@@ -54,6 +54,7 @@ func (a *App) readSandboxNow() tea.Cmd {
 // read goes whatever other request is unanswered.
 func (a *App) dropSandboxAndRead() tea.Cmd {
 	a.sandbox = nil
+	a.syncPresentStateNotice()
 	return a.readSandboxNow()
 }
 
@@ -95,7 +96,7 @@ func (a *App) takeSandboxReply(cl *client.Client, reply wire.ConversationSandbox
 		return false
 	}
 	a.sandbox = &sandboxSnapshot{OptOut: reply.OptOut, Seq: reply.Seq, Permitted: reply.Permitted, RosterSandbox: reply.RosterSandbox, NextTurn: reply.NextTurn}
-	a.noteSandboxSnapshot()
+	a.syncPresentStateNotice()
 	return true
 }
 
@@ -145,12 +146,13 @@ const (
 
 // The two notices of section 7.
 const (
-	// noticePresentState is of the conversation's present state, shown on the
-	// read that gives it, once for a conversation while it stays open.
+	// noticePresentState is of the conversation's present state: it is in
+	// the chat exactly while the snapshot held says it, once, and leaves no
+	// row behind when the snapshot is dropped or says otherwise.
 	noticePresentState = "the roster no longer permits this conversation's sandbox opt-out; its turns run sandboxed"
 	// noticeAdmittedTurn is of an admitted turn and of nothing else, shown
 	// when the reply to a submit or a retry that carries opt_out_not_applied
-	// is handled.
+	// is handled, and kept with that turn as history.
 	noticeAdmittedTurn = "this turn runs sandboxed: the roster did not permit the conversation's sandbox opt-out when it was submitted"
 )
 
@@ -281,19 +283,55 @@ func styleSandboxPhrase(line, phrase string, plain bool) string {
 	return line[:at] + style.Render(phrase) + rest
 }
 
-// noteSandboxSnapshot shows the notice of the present state when the snapshot
-// just taken gives a stored opt-out the roster no longer permits, once for a
-// conversation while it stays open, a reconnect notwithstanding: the first
-// snapshot after a reconnect that shows the state for the first time shows
-// it then. A snapshot of another state shows nothing. The notice is of the
-// read it is shown on; a later snapshot does not unsay it, and it stays in
-// the chat as a row of what was known when.
-func (a *App) noteSandboxSnapshot() {
-	if !a.sandbox.notPermitted() || a.sandboxNoticed {
-		return
+// syncPresentStateNotice keeps the notice of the present state in step with
+// the snapshot held (v26 delta, section 7; deliverable 4). The notice states
+// the present and is not history: it is a row of the chat exactly while the
+// snapshot held gives a stored opt-out the roster no longer permits, and it
+// is taken out, leaving no row behind, when the TUI holds no snapshot (a
+// moment that dropped it, a reconnect, a connection without the feature, an
+// opening) or holds one of another state. It is added once when a snapshot
+// that says it is taken and none stands: not again at a submit, nor at a
+// later read of the same state; the first snapshot after a reconnect that
+// shows the state for the first time shows it then. Where it stands is
+// decided when it is added (showPresentStateNotice), so a snapshot of the
+// same state read again moves nothing.
+func (a *App) syncPresentStateNotice() {
+	if a.presentNotice != 0 && !a.hasNotice(a.presentNotice) {
+		a.presentNotice = 0 // the chat let it go with the oldest notices
 	}
-	a.sandboxNoticed = true
-	a.showSandboxNotice(a.opening, noticePresentState)
+	want := a.sandboxHeld().notPermitted()
+	switch {
+	case want && a.presentNotice == 0:
+		a.presentNotice = a.showPresentStateNotice()
+	case !want && a.presentNotice != 0:
+		a.removeNotice(a.presentNotice)
+		a.presentNotice = 0
+	}
+}
+
+// showPresentStateNotice puts the notice of the present state in the chat of
+// the open conversation, after the conversation's turns as they are now
+// (those the chat draws and the opened turns of its first load, drawn or
+// not yet) and before any turn that arrives later, and returns its id. The
+// place does not depend on the order the read and the turn records arrive
+// in at an opening: while a first load is in progress the opened turns are
+// not drawn, and the notice stands after them once they are, so a chat
+// following at the bottom shows it when the load ends; the same holds where
+// a record read after the notice changes what a turn draws. The notice is a
+// row of the chat, as a notice of the engine's is (engineNotice, reload.go):
+// wrapped at spaces to the width of each frame, read by scrolling the chat
+// at every size the TUI draws, dismissed by no key, and taking nothing from
+// the message line or the panel. It has no headline: its words are the whole
+// of it.
+func (a *App) showPresentStateNotice() int {
+	after := map[string]bool{}
+	for _, id := range chatTurns(a.state) {
+		after[id] = true
+	}
+	for _, id := range a.openTurns {
+		after[id] = true
+	}
+	return a.addNotice(engineNotice{opening: a.opening, afterTurns: after, lines: []string{noticePresentState}, atWords: true})
 }
 
 // noteSubmitReply handles what the reply to a submit or a retry says of the
@@ -301,41 +339,28 @@ func (a *App) noteSandboxSnapshot() {
 // carries opt_out_not_applied, once per reply, whether or not a snapshot is
 // held, a replayed reply included; it changes neither the status line nor
 // what the notice of the present state rests on, and no read answered later
-// shows it again. It goes in the chat of the opening the submit was sent in,
-// since it is of that conversation's turn: the opening the reply names when
-// it names one, else the one open now. The turn's record keeps the reply's
-// members.
+// shows it again. It is of its turn and its conversation, not of an opening:
+// it stands immediately after the turn's rows in the chat of the
+// conversation the reply names, whenever that conversation is shown, so a
+// reply handled after the operator switched conversations is shown in no
+// other conversation and is not lost, but is read beside its turn when its
+// conversation is opened again. The turn's record keeps the reply's members.
 func (a *App) noteSubmitReply(msg submitMsg) {
 	if msg.err != nil {
 		return
 	}
 	if msg.optOutNotApplied {
+		conv := msg.conversationID
+		if conv == "" && (!msg.sub.openingSet || msg.sub.opening == a.opening) {
+			conv = a.conversationID
+		}
 		opening := a.opening
 		if msg.sub.openingSet {
 			opening = msg.sub.opening
 		}
-		a.showSandboxNotice(opening, noticeAdmittedTurn)
+		a.addNotice(engineNotice{opening: opening, conv: conv, turn: msg.turnID, lines: []string{noticeAdmittedTurn}, atWords: true})
 	}
 	a.noteTurnSandbox(msg.turnID, msg.sandbox, msg.optOutNotApplied)
-}
-
-// showSandboxNotice shows a notice of this delta in the chat of the opening
-// named, as a notice of the engine's is shown (engineNotice, reload.go;
-// addChatNotice, chat_notice.go): a row of content, wrapped at spaces to
-// the width of each frame, that stands after
-// what the chat had drawn when it was received and before what arrives
-// later, so a chat following at the bottom shows it. It is read by scrolling
-// the chat like any row, at every size the TUI draws, and no key dismisses
-// it. It takes nothing from the message line or the panel, so the
-// conversation chooser, a question, a confirmation awaiting its reason, the
-// /apply form and /help are left as they are. The notice has no headline:
-// its words are the whole of it.
-func (a *App) showSandboxNotice(opening int, line string) {
-	var drawn map[string]string
-	if opening == a.opening {
-		drawn = a.chatDrawn()
-	}
-	a.addChatNotice(opening, drawn, "", []string{line}, true)
 }
 
 // turnSandbox is what a submit's reply said of a turn whose record does not

@@ -69,7 +69,7 @@ type App struct {
 	submitsOut     map[string]*outstandingSubmit // submits this TUI sent that have no outcome yet, by submission id
 	hideHolds      map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
 	sandbox        *sandboxSnapshot              // the snapshot of the open conversation's sandbox state, if one is held
-	sandboxNoticed bool                          // the notice of the present state was shown for the conversation now open
+	presentNotice  int                           // the id of the notice of the present state in the chat, or 0 while none is
 	sandboxPending map[string]turnSandbox        // what a submit's reply said of a turn whose record does not exist yet
 	sandboxFloor   map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
 	hiddenSeqs     map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
@@ -362,7 +362,7 @@ func (a *App) chatIn() chatInput {
 		holding:              a.firstLoadInProgress(),
 		openedSettled:        a.firstLoad != nil && a.firstLoad.state == firstLoadEnded,
 		fork:                 a.forkRowIn(),
-		notices:              a.noticesOf(a.opening),
+		notices:              a.chatNotices(),
 	}
 	if a.reviewsDrawer.IsOpen() {
 		ci.selectedDrawerTurnID = a.reviewsDrawer.selectedTurnID()
@@ -1538,7 +1538,6 @@ func (a *App) onSubmit(msg submitMsg) tea.Cmd {
 		if msg.conversationID != a.conversationID {
 			// The submit created the conversation it joined: an opening of section 7.
 			a.conversationID = msg.conversationID
-			a.sandboxNoticed = false
 			opened = a.dropSandboxAndRead()
 		}
 		if a.state.Scope != nil {
@@ -2043,6 +2042,7 @@ func (a *App) reconnect() tea.Cmd {
 		a.closeConnections()
 		lost = a.onReloadConnectionLost()
 	}
+	a.syncPresentStateNotice() // no connection holds no snapshot: the notice of the present state goes
 	a.state.ConnState = ConnStateReconnecting
 	a.statusRefreshPending, a.statusDirty = false, false
 	a.tLoading, a.tReload = false, false

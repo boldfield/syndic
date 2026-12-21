@@ -116,11 +116,13 @@ func (r *sandboxRig) wantOnScreen(what, text string) {
 // Deliverable 4: the notice of the present state is shown in the chat when a
 // snapshot arrives that gives a stored opt-out the roster no longer permits,
 // once for a conversation while it stays open: not again at a submit, not
-// again at a later read of the same state, not again after a reconnect for
-// the same opening, and once more for another conversation opened, whose
-// chat does not carry the first conversation's. Where the first snapshot
-// after a reconnect shows the state for the first time, it is shown then. A
-// chat following at the bottom shows it when it arrives.
+// again at a later read of the same state, and not while no snapshot is
+// held: it leaves the chat at a moment that drops the snapshot and at a
+// reconnect, and the read that shows the state again puts it back, one row.
+// Another conversation opened has its own, and its chat does not carry the
+// first conversation's. Where the first snapshot after a reconnect shows the
+// state for the first time, it is shown then. A chat following at the bottom
+// shows it when it arrives.
 func TestSandboxPresentStateNoticeOncePerOpening(t *testing.T) {
 	t.Run("shown at the opening", func(t *testing.T) {
 		eng := newSandboxEngine(t, sandboxFeature) // openFix
@@ -137,16 +139,20 @@ func TestSandboxPresentStateNoticeOncePerOpening(t *testing.T) {
 		r.wantNoticeCounts("a submit whose reply says nothing", 1, 1)
 		r.endTurn("t2")
 
-		// A later read of the same state, on an event, shows it no second time.
+		// An event drops the snapshot: while none is held the notice is not
+		// in the chat; the read of the same state puts it back, once.
 		o := at(openFix, 2)
 		eng.reply.Store(&o)
 		r.event(sandboxConv, 2, true)
-		r.wantNoticeCounts("the event, its read not answered", 1, 1)
+		r.wantPhrase("the event, its read not answered", phraseChecking)
+		r.wantNoticeCounts("the event, its read not answered", 0, 1)
 		r.handle(r.one("the event"))
 		r.wantNoticeCounts("the same state read again", 1, 1)
+		r.wantOnScreen("the same state read again", noticePresentState)
 
 		r.reconnect()
-		r.wantNoticeCounts("reconnected, the read not answered", 1, 1)
+		r.wantPhrase("reconnected, the read not answered", phraseChecking)
+		r.wantNoticeCounts("reconnected, the read not answered", 0, 1)
 		r.handle(r.one("the reconnect"))
 		r.wantPhrase("the reconnect's read", phraseNotPermitted)
 		r.wantNoticeCounts("the same opening after a reconnect", 1, 1)
@@ -182,6 +188,7 @@ func TestSandboxPresentStateNoticeOncePerOpening(t *testing.T) {
 		r.event(sandboxConv, 2, false)
 		r.handle(r.one("the clearing event"))
 		r.wantPhrase("no opt-out", "")
+		r.wantNoticeCounts("no opt-out: the notice states the present, and left", 0, 0)
 		o := at(openFix, 3)
 		eng.reply.Store(&o)
 		r.event(sandboxConv, 3, true)
@@ -191,11 +198,15 @@ func TestSandboxPresentStateNoticeOncePerOpening(t *testing.T) {
 	})
 }
 
-// Deliverable 4: a notice shown is a row of the chat, a record of what was
-// read when: it is not taken back when the snapshot is dropped or a snapshot
-// of another state is taken, the connection lost or made, and no key
-// dismisses it. Nothing is shown again for the same opening when the state
-// is read again after the connection is made.
+// Deliverables 4 and 5: both notices are rows of the chat, and no key
+// dismisses them: Esc, Enter and a cycle of Tab leave them, and they are
+// read whole by scrolling. The notice of the admitted turn is history and
+// stays: a clearing event, a snapshot of another state, a lost connection
+// and a reconnect leave it. The notice of the present state states the
+// present and leaves no row behind: it is gone while the snapshot is dropped
+// and while the snapshot says another state, gone while the connection is
+// lost, and back, once, when the read after the reconnect shows the state
+// again.
 func TestSandboxNoticesAreRowsOfTheChat(t *testing.T) {
 	eng := newSandboxEngine(t, sandboxFeature) // openFix
 	r := newSandboxRig(t, eng)
@@ -224,19 +235,31 @@ func TestSandboxNoticesAreRowsOfTheChat(t *testing.T) {
 	r.wantNoticeCounts("the turn ended", 1, 1)
 
 	// The clearing event drops the snapshot: the line says checking, the
-	// chat keeps both rows.
+	// chat keeps the admitted turn's row and the present state's is gone;
+	// the read gives another state, and it stays gone.
 	p := at(plainFix, 2)
 	eng.reply.Store(&p)
 	r.event(sandboxConv, 2, false)
 	r.wantPhrase("the event", phraseChecking)
-	r.wantNoticeCounts("the event dropped the snapshot", 1, 1)
+	r.wantNoticeCounts("the event dropped the snapshot", 0, 1)
+	r.wantSentenceOnScreen("the event dropped the snapshot", noticePresentState, false)
 	r.handle(r.one("the event"))
 	r.wantPhrase("the read answered", "")
-	r.wantNoticeCounts("a snapshot of another state", 1, 1)
+	r.wantNoticeCounts("a snapshot of another state", 0, 1)
+	r.wantSentenceOnScreen("a snapshot of another state", noticePresentState, false)
 
-	// The connection is lost, and made again: the chat keeps its rows, and
-	// the read after it shows the present state no second time.
-	eng.reply.Store(&openFix)
+	// The opt-out is stored again, and read: the notice is back, one row.
+	o := at(openFix, 3)
+	eng.reply.Store(&o)
+	r.event(sandboxConv, 3, true)
+	r.handle(r.one("the opt-out stored again"))
+	r.wantPhrase("the opt-out stored again", phraseNotPermitted)
+	r.wantNoticeCounts("the opt-out stored again", 1, 1)
+
+	// The connection is lost, and made again: the chat keeps the admitted
+	// turn's row through both; the present state's is gone while no
+	// connection holds a snapshot, and the read after the reconnect shows it
+	// once more.
 	_, connect := r.app.Update(eventMsg{gen: r.app.gen, err: errors.New("connection reset")})
 	if r.app.sandboxHeld() != nil {
 		t.Fatal("a snapshot held with no connection")
@@ -244,22 +267,40 @@ func TestSandboxNoticesAreRowsOfTheChat(t *testing.T) {
 	if v := r.app.View(); !strings.Contains(v, "engine: reconnecting") {
 		t.Fatalf("not reconnecting:\n%s", v)
 	}
-	r.wantNoticeCounts("the connection lost, none made yet", 1, 1)
+	r.wantNoticeCounts("the connection lost, none made yet", 0, 1)
+	r.wantSentenceOnScreen("the connection lost, none made yet", noticePresentState, false)
 	r.wantPhrase("the connection lost", "")
 	r.update(finishConnect(t, r.app, connect))
 	r.wantPhrase("connected, the read not answered", phraseChecking)
+	r.wantNoticeCounts("connected, the read not answered", 0, 1)
 	r.handle(r.one("the reconnect"))
 	r.wantPhrase("the read answered", phraseNotPermitted)
 	r.wantNoticeCounts("the same opening after the reconnect", 1, 1)
 	r.wantNoticesWhole("the same opening after the reconnect", true, true)
 }
 
-// Deliverable 5: the notice of an admitted turn goes in the chat of the
-// opening whose submit it answers. A reply handled after the conversation
-// was left is not shown in the conversation open now; a reply of the open
-// conversation is, whether or not a snapshot is held, and no read answered
-// after it shows it again.
-func TestSandboxAdmittedTurnNoticeIsOfItsOpening(t *testing.T) {
+// wantSentenceOnScreen checks whether the frame, as drawn now, carries the
+// sentence whole, and whether the chat's rows do.
+func (r *sandboxRig) wantSentenceOnScreen(what, sentence string, want bool) {
+	r.t.Helper()
+	if got := strings.Contains(r.screen(), sentence); got != want {
+		r.t.Errorf("%s: %q on the screen = %v, want %v:\n%s", what, sentence, got, want, r.app.View())
+	}
+	if got := strings.Contains(flat(chatBody(r.app)), sentence); got != want {
+		r.t.Errorf("%s: %q in the chat's rows = %v, want %v:\n%s", what, sentence, got, want, chatBody(r.app))
+	}
+}
+
+// Deliverable 5: the notice of an admitted turn is of its turn and its
+// conversation, not of an opening. A reply to a submit, carrying
+// opt_out_not_applied, that is handled after the operator switched to another
+// conversation is shown in that conversation's chat nowhere, and is not lost:
+// when the conversation it was submitted in is opened again and its turn's
+// record read, the notice stands immediately after that turn's rows, on
+// screen with the chat at the bottom, and a read answered then shows it no
+// second time. The reply of the open conversation is shown when handled,
+// whether or not a snapshot is held, beside its turn.
+func TestSandboxAdmittedTurnNoticeFollowsItsTurn(t *testing.T) {
 	eng := newSandboxEngine(t, sandboxFeature) // openFix
 	r := newSandboxRig(t, eng)
 	opening := r.one("the connection")
@@ -269,12 +310,14 @@ func TestSandboxAdmittedTurnNoticeIsOfItsOpening(t *testing.T) {
 	conv2 := r.one("conv-2")
 	r.update(late)
 	r.wantNoticeCounts("conv-1's reply handled in conv-2", 0, 0)
-	if n := r.app.notices; len(n) != 1 || n[0].opening == r.app.opening || n[0].lines[0] != noticeAdmittedTurn {
-		t.Fatalf("the notice is not of conv-1's opening: %+v", n)
+	r.wantSentenceOnScreen("conv-1's reply handled in conv-2", noticeAdmittedTurn, false)
+	if n := r.app.notices; len(n) != 1 || n[0].conv != sandboxConv || n[0].turn != "t1" || n[0].lines[0] != noticeAdmittedTurn {
+		t.Fatalf("the notice is not kept as conv-1's, of turn t1: %+v", n)
 	}
 	r.handle(opening)
 	r.wantNoticeCounts("conv-1's late read", 0, 0)
 
+	// conv-2's own reply is shown when handled, with no snapshot held.
 	eng.submit.Store(&wire.SubmitReply{TurnID: "t2", ConversationID: "conv-2", OptOutNotApplied: true})
 	r.enter("again")
 	r.wantNoticeCounts("conv-2's reply, no snapshot held", 0, 1)
@@ -283,6 +326,54 @@ func TestSandboxAdmittedTurnNoticeIsOfItsOpening(t *testing.T) {
 	r.handle(conv2)
 	r.wantNoticeCounts("conv-2's read: the present state's, not the admitted turn's again", 1, 1)
 	r.endTurn("t2")
+
+	// Back to conv-1, which lists t1: while its record loads the notice
+	// waits with it; read, the turn is drawn with the notice right after
+	// its rows, and conv-2's notice is not here.
+	eng.answerTurn("t1", wire.TurnReply{State: "approved", Preset: "review"})
+	r.update(switchMsg{gen: r.app.gen, conv: wire.ConversationReply{ID: sandboxConv, Turns: []wire.ConversationTurnSummary{{ID: "t1"}}}})
+	back := r.one("conv-1 opened again")
+	if !r.app.firstLoadInProgress() {
+		t.Fatal("conv-1's record is not loading")
+	}
+	r.readRecords()
+	if r.app.firstLoadInProgress() {
+		t.Fatal("conv-1's record did not load")
+	}
+	r.wantNoticeCounts("conv-1 opened again, its record read", 0, 1)
+	r.wantOnScreen("conv-1 opened again", noticeAdmittedTurn)
+	r.wantNoticeBesideTurn("conv-1 opened again", "t1", noticeAdmittedTurn)
+	r.handle(back)
+	r.wantNoticeCounts("conv-1's read: the present state's; the admitted turn's not again", 1, 1)
+	r.wantNoticeBesideTurn("conv-1's read", "t1", noticeAdmittedTurn)
+	r.wantNoticesWhole("conv-1's read", true, true)
+}
+
+// wantNoticeBesideTurn checks that the chat, as laid out now, draws the
+// turn's rows and then, immediately after them, the notice's rows.
+func (r *sandboxRig) wantNoticeBesideTurn(what, turn, notice string) {
+	r.t.Helper()
+	l := r.app.layoutChat()
+	end := -1
+	for i, row := range l.rows {
+		if strings.HasPrefix(row.Item, turn+"/") || row.Item == turn {
+			end = i + 1
+		}
+	}
+	if end < 0 {
+		r.t.Fatalf("%s: turn %s is not drawn:\n%s", what, turn, chatBody(r.app))
+	}
+	if end >= len(l.rows) || !strings.HasPrefix(l.rows[end].Item, noticeItemPrefix) {
+		r.t.Fatalf("%s: no notice follows turn %s's rows:\n%s", what, turn, chatBody(r.app))
+	}
+	item := l.rows[end].Item
+	var rows []string
+	for i := end; i < len(l.rows) && l.rows[i].Item == item; i++ {
+		rows = append(rows, l.lines[i])
+	}
+	if got := flat(strings.Join(rows, " ")); !strings.Contains(got, notice) {
+		r.t.Errorf("%s: the notice after turn %s is not %q: %q", what, turn, notice, got)
+	}
 }
 
 // Deliverables 4 and 5: Enter is pressed while the opening read is

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func (r *sandboxRig) screen() string { return flat(r.app.View()) }
 // of the open conversation: among the notices of its opening, each a notice
 // of one line and no headline.
 func (r *sandboxRig) noticeCounts() (present, admitted int) {
-	for _, n := range r.app.noticesOf(r.app.opening) {
+	for _, n := range r.app.chatNotices() {
 		if n.headline != "" || len(n.lines) != 1 {
 			continue
 		}
@@ -223,12 +224,11 @@ func TestSandboxStatusIdlePhrases(t *testing.T) {
 	r := newSandboxRig(t, eng)
 	r.wantPhrase("between the connection and the read's answer", phraseChecking)
 	r.wantNoticeCounts("while checking", 0, 0)
-	shown := 0 // how many times the notice of the present state has been shown in this opening
 	for _, c := range []struct {
 		name   string
 		f      wire.ConversationSandboxReply
 		want   string
-		notice bool // this read shows the notice of the present state
+		notice bool // this read shows the notice of the present state, in the chat while this snapshot is held
 	}{
 		{"opt-out in force", noneFix, phraseNoSandbox, false},
 		{"stored opt-out, key withdrawn", openFix, phraseNotPermitted, true},
@@ -240,13 +240,14 @@ func TestSandboxStatusIdlePhrases(t *testing.T) {
 		eng.reply.Store(&f)
 		r.event(sandboxConv, f.Seq, f.OptOut)
 		r.wantPhrase(c.name+": the event", phraseChecking)
-		r.wantNoticeCounts(c.name+": the event", shown, 0)
+		r.wantNoticeCounts(c.name+": the event", 0, 0)
 		r.handle(r.one(c.name))
 		r.wantPhrase(c.name, c.want)
+		present := 0
 		if c.notice {
-			shown++
+			present = 1
 		}
-		r.wantNoticeCounts(c.name, shown, 0)
+		r.wantNoticeCounts(c.name, present, 0)
 	}
 }
 
@@ -504,9 +505,12 @@ func TestSandboxNotPermittedWithTurnOpen(t *testing.T) {
 }
 
 // Line 25: after a turn admitted under section 4's last row has ended and
-// the engine is started again with the key restored, a replay of its submit
-// shows the notice of the admitted turn, the status line carries no sandbox,
-// and nothing shown says the conversation's turns run sandboxed.
+// the engine is started again with the key restored, nothing says the
+// conversation's turns run sandboxed while the TUI checks, nor after the
+// restored key is read: the notice of the present state left with the
+// snapshot. A replay of the turn's submit shows the notice of the admitted
+// turn once more, beside the first, the status line carries no sandbox, and
+// nothing shown says the conversation's turns run sandboxed.
 func TestSandboxReplayOfSameSubmissionAfterKeyRestored(t *testing.T) {
 	eng := newSandboxEngine(t, sandboxFeature) // openFix: the key false, an opt-out stored
 	r := newSandboxRig(t, eng)
@@ -521,13 +525,19 @@ func TestSandboxReplayOfSameSubmissionAfterKeyRestored(t *testing.T) {
 	r.endTurn("t9")
 
 	// The engine is started again with the key restored: the conversation's
-	// next turn is recorded none, and the read says so. The chat keeps what
-	// it showed; the read shows nothing.
+	// next turn is recorded none, and the read says so. The chat keeps the
+	// admitted turn's notice; the present state's is gone with the snapshot,
+	// while the TUI checks and after the read.
 	eng.reply.Store(&noneFix)
 	r.reconnect()
+	r.wantPhrase("reconnected, the read not answered", phraseChecking)
+	r.wantNoticeCounts("reconnected, the read not answered", 0, 1)
+	r.wantSentenceOnScreen("reconnected, the read not answered", noticePresentState, false)
+	r.wantSentenceOnScreen("reconnected, the read not answered", noticeAdmittedTurn, true)
 	r.handle(r.one("the reconnect"))
 	r.wantPhrase("the key restored", phraseNoSandbox)
-	r.wantNoticeCounts("the key restored", 1, 1)
+	r.wantNoticeCounts("the key restored", 0, 1)
+	r.wantSentenceOnScreen("the key restored", noticePresentState, false)
 
 	// The same submission is sent again: the engine replays the stored reply.
 	msg, ok := submitCmd(r.app.ctx, r.app.cl, first.sub, nil)().(submitMsg)
@@ -538,17 +548,138 @@ func TestSandboxReplayOfSameSubmissionAfterKeyRestored(t *testing.T) {
 		t.Fatalf("submits received: %+v", got)
 	}
 	r.update(msg)
-	// The replay shows the admitted turn's notice once more, of that turn; it
-	// shows the present state's no second time, and the line says what the
-	// next turn would be.
-	r.wantNoticeCounts("the replay", 1, 2)
+	// The replay shows the admitted turn's notice once more, of that turn,
+	// beside the first; the present state's is not shown, and the line says
+	// what the next turn would be.
+	r.wantNoticeCounts("the replay", 0, 2)
 	r.wantPhrase("the replay of an ended turn", phraseNoSandbox)
 	if s := r.screen(); strings.Contains(s, phraseNotPermitted) {
 		t.Errorf("the line says the conversation's turns run sandboxed:\n%s", r.app.View())
 	}
-	if v := r.app.View(); !strings.Contains(flat(v), noticeAdmittedTurn) {
-		t.Errorf("a chat at the bottom does not show the replay's notice:\n%s", v)
+	r.wantSentenceOnScreen("the replay", noticePresentState, false)
+	if v := flat(r.app.View()); strings.Count(v, noticeAdmittedTurn) != 2 {
+		t.Errorf("a chat at the bottom does not show both admitted turn notices:\n%s", r.app.View())
 	}
+	r.wantNoticeBesideTurn("the replay", "t9", noticeAdmittedTurn)
+}
+
+// Line 26: a TUI whose chat shows the notice of the present state,
+// reconnected to an engine without the feature, draws nothing from the
+// snapshot it held: not the phrase, not the notice. Reconnected again to one
+// with the feature, it checks, with the notice still absent, and the read
+// that shows the state puts it back.
+func TestSandboxPresentStateNoticeLeavesOnEngineWithoutFeature(t *testing.T) {
+	eng := newSandboxEngine(t, sandboxFeature) // openFix
+	r := newSandboxRig(t, eng)
+	r.handle(r.one("the connection"))
+	r.wantPhrase("the key withdrawn", phraseNotPermitted)
+	r.wantNoticeCounts("the key withdrawn", 1, 0)
+	r.wantSentenceOnScreen("the key withdrawn", noticePresentState, true)
+
+	eng.features.Store(&[]string{})
+	r.reconnect()
+	r.wantPhrase("on an engine without the feature", "")
+	r.wantNoticeCounts("on an engine without the feature", 0, 0)
+	r.wantSentenceOnScreen("on an engine without the feature", noticePresentState, false)
+	r.enter("hello")
+	r.wantSentenceOnScreen("a turn open on an engine without the feature", noticePresentState, false)
+	r.endTurn("t-wire")
+
+	eng.features.Store(&[]string{sandboxFeature})
+	r.reconnect()
+	r.wantPhrase("on an engine with the feature again", phraseChecking)
+	r.wantNoticeCounts("on an engine with the feature again, the read not answered", 0, 0)
+	r.handle(r.one("the reconnect"))
+	r.wantPhrase("the read answered", phraseNotPermitted)
+	r.wantNoticeCounts("the read answered", 1, 0)
+	r.wantSentenceOnScreen("the read answered", noticePresentState, true)
+}
+
+// Deliverable 4, section 7 ("When the TUI opens such a conversation it
+// shows the notice"): where the notice of the present state stands does not
+// depend on whether the sandbox read or the turn records arrive first. It
+// stands after the conversation's turns, the opened turns of a first load
+// included, and before a turn submitted after it; so with the read answered
+// during the first load of a conversation longer than the window, a chat
+// following at the bottom shows the notice when the load ends. With no first
+// load, where the read beats the record of the turn whose submit created the
+// conversation, the notice stays after that turn when its record arrives.
+func TestSandboxPresentStateNoticeAfterOpenedTurns(t *testing.T) {
+	t.Run("read answered during the first load", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature) // openFix
+		var ids []string
+		for i := 1; i <= 6; i++ {
+			ids = append(ids, fmt.Sprintf("old-%d", i))
+		}
+		r := newSandboxRigWith(t, eng, WithConversation(sandboxConv, ids))
+		r.resize(120, 30)
+		if !r.app.firstLoadInProgress() {
+			t.Fatal("no first load in progress at the opening")
+		}
+		r.handle(r.one("the connection"))
+		r.wantPhrase("the read answered during the load", phraseNotPermitted)
+		r.wantNoticeCounts("the read answered during the load", 1, 0)
+
+		// The six records arrive, each turn with an answer of several
+		// lines, and the load ends: the chat is longer than the window.
+		r.fillChat(6)
+		if r.app.firstLoadInProgress() {
+			t.Fatal("the first load did not end")
+		}
+		l := r.app.layoutChat()
+		if !l.bottom || len(l.lines) <= 30 {
+			t.Fatalf("the chat is not at the bottom of more rows than the window: bottom %v, %d rows", l.bottom, len(l.lines))
+		}
+		r.wantOnScreen("the load ended", noticePresentState)
+		r.wantOnScreen("the load ended", "answer 6 line 5")
+		body := flat(chatBody(r.app))
+		if i, j := strings.Index(body, "answer 6 line 5"), strings.Index(body, noticePresentState); i < 0 || j < i {
+			t.Errorf("the notice does not stand after the opened turns: %d, %d:\n%s", i, j, chatBody(r.app))
+		}
+		r.wantNoticesWhole("the load ended", true, false)
+
+		// A turn submitted after it stands after it.
+		r.submit("t1", "", false)
+		body = flat(chatBody(r.app))
+		if i, j := strings.Index(body, noticePresentState), strings.Index(body, "› hi"); i < 0 || j < i {
+			t.Errorf("the turn submitted after the notice does not stand after it: %d, %d:\n%s", i, j, chatBody(r.app))
+		}
+		r.wantOnScreen("a turn submitted", noticePresentState)
+		r.endTurn("t1")
+	})
+	t.Run("no first load, the read beats the turn record", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature) // openFix
+		r := newSandboxRigWith(t, eng)
+		r.resize(120, 30)
+		if r.app.firstLoadInProgress() {
+			t.Fatal("a first load with no conversation")
+		}
+		// The first submit creates the conversation; its reply sends the
+		// read, which is answered before the turn's record.
+		r.update(submitMsg{turnID: "t1", conversationID: sandboxConv, sub: submission{id: "sub-t1", input: "hello there"}})
+		r.handle(r.one("the first submit's read"))
+		r.wantPhrase("the read answered", phraseNotPermitted)
+		r.wantNoticeCounts("the read answered", 1, 0)
+		r.wantOnScreen("the read answered", noticePresentState)
+
+		// The turn's record arrives, changing what the turn draws, and the
+		// turn runs: the notice stays after the turn, and on screen.
+		r.turnSubmitted("t1", sandboxConv, 100)
+		hash := "abcdef1234567890t1"
+		r.update(turnMsg{gen: r.app.gen, id: "t1", turn: &wire.TurnReply{State: "author_dispatched", Preset: "review", CandidateHash: &hash}})
+		r.wantNoticeCounts("the record read", 1, 0)
+		r.wantOnScreen("the record read", noticePresentState)
+		body := flat(chatBody(r.app))
+		if i, j := strings.Index(body, "hello there"), strings.Index(body, noticePresentState); i < 0 || j < i {
+			t.Errorf("the notice does not stand after the turn whose record came after it: %d, %d:\n%s", i, j, chatBody(r.app))
+		}
+		r.endTurn("t1")
+		r.wantOnScreen("the turn ended", noticePresentState)
+		body = flat(chatBody(r.app))
+		if i, j := strings.Index(body, "hello there"), strings.Index(body, noticePresentState); i < 0 || j < i {
+			t.Errorf("the notice moved above the turn when it ended: %d, %d:\n%s", i, j, chatBody(r.app))
+		}
+	})
 }
 
 // Line 25: with a turn recorded required open and no snapshot held after a

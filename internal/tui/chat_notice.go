@@ -14,12 +14,42 @@ import (
 // addChatNotice adds a notice to the chat after what it has drawn, in the
 // opening named: the headline, if there is one, then the lines, as safe text
 // or, with atWords, wrapped at spaces. The oldest notice goes when there are
-// more than the chat keeps; a notice is never cut.
-func (a *App) addChatNotice(opening int, drawn map[string]string, headline string, lines []string, atWords bool) {
+// more than the chat keeps; a notice is never cut. It returns the notice's id.
+func (a *App) addChatNotice(opening int, drawn map[string]string, headline string, lines []string, atWords bool) int {
+	return a.addNotice(engineNotice{opening: opening, drawn: drawn, headline: headline, lines: lines, atWords: atWords})
+}
+
+// addNotice adds n to the chat's notices under a new id, which it returns,
+// and drops the oldest when there are more than the chat keeps.
+func (a *App) addNotice(n engineNotice) int {
 	a.noticeSeq++
-	a.notices = append(a.notices, engineNotice{id: a.noticeSeq, opening: opening, drawn: drawn, headline: headline, lines: append([]string(nil), lines...), atWords: atWords})
-	if n := len(a.notices) - maxEngineNotices; n > 0 {
-		a.notices = append([]engineNotice(nil), a.notices[n:]...)
+	n.id = a.noticeSeq
+	n.lines = append([]string(nil), n.lines...)
+	a.notices = append(a.notices, n)
+	if k := len(a.notices) - maxEngineNotices; k > 0 {
+		a.notices = append([]engineNotice(nil), a.notices[k:]...)
+	}
+	return n.id
+}
+
+// hasNotice says whether the notice with the id is among the chat's notices.
+func (a *App) hasNotice(id int) bool {
+	for _, n := range a.notices {
+		if n.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+// removeNotice takes the notice with the id out of the chat's notices, and
+// leaves no row behind. A notice not among them is nothing to remove.
+func (a *App) removeNotice(id int) {
+	for i, n := range a.notices {
+		if n.id == id {
+			a.notices = append(a.notices[:i:i], a.notices[i+1:]...)
+			return
+		}
 	}
 }
 
