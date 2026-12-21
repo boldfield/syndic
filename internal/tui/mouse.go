@@ -143,6 +143,12 @@ func (a *App) reviewCountAt(x, y int, hs heights) (string, bool) {
 	if turn < 0 || turn >= len(ids) || slots[turn].unread {
 		return "", false
 	}
+	// Only the row of the item that draws the count is the turn's button: a
+	// notice placed inside the turn's extent, or an answer whose text holds the
+	// same words, is not.
+	if idx >= len(chat.rows) || !drawsReviewCount(chat.rows[idx].Item, ids[turn]) {
+		return "", false
+	}
 	count := a.reviewCounts[ids[turn]]
 	if count == nil || *count < 0 {
 		return "", false
@@ -158,6 +164,17 @@ func (a *App) reviewCountAt(x, y int, hs heights) (string, bool) {
 		return "", false
 	}
 	return ids[turn], true
+}
+
+// drawsReviewCount reports whether item, a row's item id, is the outcome or the
+// draft line of the turn id: the items that end with the review count.
+func drawsReviewCount(item, id string) bool {
+	name, ok := strings.CutPrefix(item, id+"/")
+	if !ok {
+		return false
+	}
+	name, _, _ = strings.Cut(name, "#")
+	return name == "outcome" || name == "draft"
 }
 
 // setTab switches to tab t as Tab does: the panel and the drawer go, and the
