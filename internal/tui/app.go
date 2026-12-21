@@ -1643,19 +1643,31 @@ func withScrollInfo(text string, w int, info string) string {
 }
 
 // turnsAbove is how many turns lie wholly above line first, given the line
-// each turn starts at and the total number of lines.
-func turnsAbove(starts []int, total, first int) int {
+// each turn starts at, the line after each turn's last (turnEnd) and the total
+// number of lines. The rows of an engine notice between two turns, or after the
+// last, are no turn's: a turn whose rows all stand above the view is earlier
+// even when the view is in a notice that follows it.
+func turnsAbove(starts, ends []int, total, first int) int {
 	n := 0
 	for i := range starts {
-		end := total
-		if i+1 < len(starts) {
-			end = starts[i+1]
-		}
-		if end <= first {
+		if turnEnd(starts, ends, i, total) <= first {
 			n++
 		}
 	}
 	return n
+}
+
+// turnEnd is the line after the last of turn i. It is the turn's recorded end
+// when there is one; a layout without ends, as a test's stand-in rows, extends
+// each turn to the start of the next and the last to the end of the chat.
+func turnEnd(starts, ends []int, i, total int) int {
+	if i < len(ends) {
+		return ends[i]
+	}
+	if i+1 < len(starts) {
+		return starts[i+1]
+	}
+	return total
 }
 
 // shortID is the first eight characters of an id.
@@ -2187,6 +2199,7 @@ type chatLayout struct {
 	lines  []string
 	rows   []FollowRow
 	starts []int
+	ends   []int
 	first  int
 	bottom bool
 	count  int
@@ -2197,6 +2210,7 @@ type chatKeptRows struct {
 	lines  []string
 	rows   []FollowRow
 	starts []int
+	ends   []int
 }
 
 // scrollsChatOnly reports whether msg is one of the messages that only scroll the chat.
@@ -2219,17 +2233,17 @@ func scrollsChatOnly(msg tea.Msg) bool {
 func (a *App) layoutChat() chatLayout {
 	var lines []string
 	var rows []FollowRow
-	var starts []int
+	var starts, ends []int
 	switch {
 	case a.chatRowsFn != nil:
-		lines, rows, starts = a.chatRowsFn()
+		lines, rows, starts = a.chatRowsFn() // the stand-in gives no ends: each turn runs to the next
 	case a.chatKeptValid && !a.noChatReuse:
-		lines, rows, starts = a.chatKept.lines, a.chatKept.rows, a.chatKept.starts
+		lines, rows, starts, ends = a.chatKept.lines, a.chatKept.rows, a.chatKept.starts, a.chatKept.ends
 	default:
 		a.chatRowsCalls++
 		b := a.chatBuild()
-		lines, rows, starts = b.lines, b.rows, b.starts
-		a.chatKept = chatKeptRows{lines, rows, starts}
+		lines, rows, starts, ends = b.lines, b.rows, b.starts, b.ends
+		a.chatKept = chatKeptRows{lines, rows, starts, ends}
 	}
 	var first, count int
 	var bottom bool
@@ -2240,7 +2254,7 @@ func (a *App) layoutChat() chatLayout {
 		first, bottom, count = a.chatFollow.LayoutShared(rows, a.answerHeight())
 	}
 	a.chatLaidOut = true
-	return chatLayout{lines, rows, starts, first, bottom, count}
+	return chatLayout{lines, rows, starts, ends, first, bottom, count}
 }
 
 // chatBuild builds the chat's rows as the View draws them. An engine notice that
@@ -2561,7 +2575,7 @@ func (a *App) View() string {
 		}
 		// The first line of the chat names the open conversation, and at its
 		// right how many turns are above the view and where the view stands.
-		info := fmt.Sprintf("%d earlier · %d%%", turnsAbove(chat.starts, total, start), scrollPercent(total, answerHeight, start))
+		info := fmt.Sprintf("%d earlier · %d%%", turnsAbove(chat.starts, chat.ends, total, start), scrollPercent(total, answerHeight, start))
 		if !chat.bottom && chat.count > 0 {
 			info = fmt.Sprintf("↓ %d new lines · %s", chat.count, info)
 		}

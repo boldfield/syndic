@@ -199,14 +199,17 @@ func chatTurnKey(s State, in chatInput, rec turnRecords, id string, first, trimm
 
 // chatBuilt is the chat as built: its lines, for every line the item it belongs to
 // and the characters of it shown, the index of the newest turn's first line, each
-// turn's first line, for each turn drawn the source key of each of its items
-// (chat_source.go), and the items a notice came to stand before in this build,
-// each with the index of the row of that notice's headline (placeNotices).
+// turn's first line and the line after its last, for each turn drawn the source key
+// of each of its items (chat_source.go), and the items a notice came to stand before
+// in this build, each with the index of the row of that notice's headline
+// (placeNotices). A turn's rows run from its start to its end; the rows of a notice
+// drawn after it, between it and the next turn or after the last, are no turn's.
 type chatBuilt struct {
 	lines     []string
 	rows      []FollowRow
 	lastTurn  int
 	starts    []int
+	ends      []int
 	sources   []map[string]string
 	overtaken map[string]int
 }
@@ -309,6 +312,7 @@ func (c *chatTurnCache) build(s State, in chatInput) chatBuilt {
 			}
 			lines, rows = append(lines, slotLines[i][r]), append(rows, slotRows[i][r])
 		}
+		b.ends = append(b.ends, len(lines))
 	}
 	emit(len(slots), 0)
 	if c != nil {
