@@ -10,6 +10,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/lockfile"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/local"
 )
 
@@ -397,5 +398,37 @@ func TestClearProvenanceUnknownServer(t *testing.T) {
 	e := newClearEnv(t)
 	if code := cmdMCPClearProvenance([]string{"--roster", e.roster, "--journal", e.journal, "nope"}); code != 2 {
 		t.Fatalf("code = %d", code)
+	}
+}
+
+// TestClearProvenanceCoversBothKeysOfAServer: a mark on the directory under
+// v9's key and one on the directory under the unconfined key are both
+// cleared (v26 delta, section 6, "Persistent state directories").
+func TestClearProvenanceCoversBothKeysOfAServer(t *testing.T) {
+	e := newClearEnv(t)
+	req := mcp.StateRequest{Server: "a", Kind: mcp.TurnInstance, State: mcp.StatePersistent, Participant: "p", WorkspaceHash: "w"}
+	confinedKey, err := mcp.StateKey(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.UnconfinedUnderRequired = true
+	unconfinedKey, err := mcp.StateKey(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if confinedKey == unconfinedKey {
+		t.Fatal("the two keys are one")
+	}
+	d1, d2 := e.mark(confinedKey), e.mark(unconfinedKey)
+	if code := e.run(); code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	for _, d := range []string{d1, d2} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("%s not deleted: %v", d, err)
+		}
+	}
+	if m := e.marks(); len(m.Directories) != 0 {
+		t.Errorf("marks remain: %+v", m.Directories)
 	}
 }

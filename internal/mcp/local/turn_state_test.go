@@ -10,10 +10,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1015,5 +1020,80 @@ func TestSharedRunInstanceNeverRepeatsAnID(t *testing.T) {
 	}
 	if starts := f.starts(); len(starts) != 1 || !starts[0].Confined || distinctTerminated(f.conf) != 0 {
 		t.Fatalf("starts = %+v, terminated = %d: want the one confined run instance kept throughout", starts, distinctTerminated(f.conf))
+	}
+}
+
+// persistentKeys lists the directories kept under the fixture's persistent
+// root, without their lock files.
+func (f *stateFixture) persistentKeys() []string {
+	f.t.Helper()
+	ents, err := os.ReadDir(filepath.Join(f.l.dirs.Root, "persistent"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var keys []string
+	for _, e := range ents {
+		if e.IsDir() {
+			keys = append(keys, e.Name())
+		}
+	}
+	return keys
+}
+
+// v26 delta, section 6, "Persistent state directories" and section 10, line
+// 20: under "required" a turn recorded none gets the directory under the
+// unconfined key and a sandboxed turn the one under v9's; under "none" every
+// instance has v9's, and it is the one a confined instance has after the
+// roster is set to "required".
+func TestPersistentDirectoryOfAnUnconfinedInstanceUnderRequired(t *testing.T) {
+	sum := sha256.Sum256([]byte("/ws"))
+	req := mcp.StateRequest{Server: "docs", Kind: mcp.TurnInstance, State: mcp.StatePersistent, Participant: "alice", WorkspaceHash: hex.EncodeToString(sum[:])}
+	v9Key, err := mcp.StateKey(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.UnconfinedUnderRequired = true
+	unconfinedKey, err := mcp.StateKey(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := turnServer()
+	srvCfg.State = config.MCPStatePersistent
+	servers := map[string]config.MCPServer{"docs": srvCfg}
+
+	f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: servers, srv: alphaFixture(mcptest.Current)})
+	listed, err := f.list("docs", ListRequest{TurnID: "t1", Unconfined: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := f.call("docs", "t1", true, listed.Revision); !r.Sent {
+		t.Fatalf("none turn's call = %+v", r)
+	}
+	if got := f.persistentKeys(); len(got) != 1 || got[0] != unconfinedKey {
+		t.Fatalf("directories after the none turn = %v, want [%s]", got, unconfinedKey)
+	}
+	if r := f.call("docs", "t2", false, listed.Revision); !r.Sent {
+		t.Fatalf("sandboxed turn's call = %+v", r)
+	}
+	got := f.persistentKeys()
+	sort.Strings(got)
+	want := []string{v9Key, unconfinedKey}
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("directories after both turns = %v, want %v", got, want)
+	}
+
+	// Under "none" the unconfined instance has v9's key: the directory a
+	// confined instance gets once the roster is "required".
+	g := newStateFixture(t, stateConfig{setting: config.ExecSandboxNone, servers: map[string]config.MCPServer{"docs": func() config.MCPServer { c := srvCfg; c.NetworkAllow = nil; return c }()}, srv: alphaFixture(mcptest.Current)})
+	listed, err = g.list("docs", ListRequest{TurnID: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := g.call("docs", "t1", false, listed.Revision); !r.Sent {
+		t.Fatalf("call under none = %+v", r)
+	}
+	if got := g.persistentKeys(); len(got) != 1 || got[0] != v9Key {
+		t.Fatalf("directories under none = %v, want [%s]", got, v9Key)
 	}
 }

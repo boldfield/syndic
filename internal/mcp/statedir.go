@@ -48,14 +48,27 @@ type StateRequest struct {
 	// WorkspaceHash is the hash of the conversation's workspace root. Unused
 	// for the run instance.
 	WorkspaceHash string
+	// UnconfinedUnderRequired says the instance runs unconfined in a run
+	// whose roster has sandbox = "required" (v26 delta, section 6,
+	// "Persistent state directories"): a turn or an apply instance of a turn
+	// recorded none. It is false for a confined instance, for any instance
+	// under sandbox = "none", and for the run instance. Every caller of
+	// StateKey says which it is.
+	UnconfinedUnderRequired bool
 }
+
+// unconfinedKeyComponent is the extra key component of a turn or apply
+// instance that runs unconfined under a roster whose sandbox is "required".
+const unconfinedKeyComponent = "unconfined"
 
 // StateKey is the key a persistent directory is kept under: for a turn
 // instance the server, the participant and the workspace hash; for an apply
 // instance the server, the staging author and the workspace hash; for the run
 // instance the server alone. The kind is not part of the key: an apply
 // instance shares the directory of its author's turn instance (the lock keeps
-// them apart in time). Different keys never collide: each field is
+// them apart in time). An instance that runs unconfined under a roster whose
+// sandbox is "required" has one more component, the word "unconfined"
+// (v26 delta, section 6). Different keys never collide: each field is
 // length-prefixed, and the run key has fewer fields. A listing instance has no key.
 func StateKey(req StateRequest) (string, error) {
 	if req.Server == "" {
@@ -68,6 +81,9 @@ func StateKey(req StateRequest) (string, error) {
 			return "", fmt.Errorf("%w: a %s instance needs a participant and a workspace hash", ErrStateKey, req.Kind)
 		}
 		fields = []string{req.Server, req.Participant, req.WorkspaceHash}
+		if req.UnconfinedUnderRequired {
+			fields = append(fields, unconfinedKeyComponent)
+		}
 	case RunInstance:
 		fields = []string{req.Server}
 	case ListingInstance:

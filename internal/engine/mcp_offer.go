@@ -99,7 +99,8 @@ type MCPOptions struct {
 	// pre-send check.
 	Preflight func(ctx context.Context, req MCPCallRequest) error
 	// StateKey, when set, returns the key of the persistent state directory
-	// the instance serving req holds (mcp.StateKey), or "" when it holds
+	// the instance serving req holds (mcp.StateKey; req.SandboxState says
+	// whether it runs unconfined under "required"), or "" when it holds
 	// none. The engine marks that directory before the first call of a
 	// server that lets file content into arguments.
 	StateKey func(req MCPCallRequest) string
