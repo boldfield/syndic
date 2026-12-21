@@ -123,7 +123,7 @@ func TestReloadKeepsHealth(t *testing.T) {
 	p.waitRole("health-check", 1)
 	c := p.dial()
 	turn := submitSolo(t, c)
-	waitTurnState(t, c, turn, "author_dispatched")
+	waitProcTurnState(t, c, turn, "author_dispatched")
 	_ = c.Close()
 	if owner := e.healthRow("llama2").TrialOwner; owner == "" {
 		t.Fatal("the turn's attempt does not own the trial")

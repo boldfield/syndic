@@ -223,6 +223,26 @@ in full, and `hello` lists its three features. The protocol version is unchanged
 
 **Older engines and a migrated journal.** An engine built before v24 that opens a journal this engine has migrated does not refuse it: it applies the migrations numbered above the journal's highest version, finds none, and runs, with no check that the journal is newer than itself. It does not know `closed_submissions`, so it would admit an id that was closed. A close is therefore relied on only against engines whose `hello` lists `submissions`.
 
+## v27: canary_public
+
+- Feature `"canary_public"` (`wire.FeatureCanaryPublic`) is listed in
+  `hello.features` by an engine that has the whole of the v27 delta. No client
+  is required to know it; a client that does not ignores the member below.
+- The `tool_result` event of a `web_fetch` or `web_search` call gains
+  `canary_public`, the boolean `true`, omitted otherwise. It is set when check 1
+  (the canary) passed some URL or query of the call, whether the URL the model
+  gave, a redirect target the engine examined, or the query of a search, by
+  a window that is in the corpus and also in the public set of the call. It
+  belongs to the call and not to one hop: once set it stays set, whatever the
+  shape check, the referee or a later hop decided, a later hop's refusal by the
+  canary included. A call that held no corpus window carries nothing. The TUI
+  draws `canary: public` on the line of a call that carries it, as a notice.
+- The participant of a `status` reply, where the participant is exposed to web
+  with file content (`web_file` is true), gains `fetched_pages`:
+  `"fetched pages count as public"` or `"fetched pages do not count as public"`,
+  by `tools.web.fetched_pages_public` (true when absent). It is absent where
+  `web_file` is not true.
+
 ## Events
 
 Each event's members are listed; `?` marks an optional member, absent when it
