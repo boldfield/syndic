@@ -1200,6 +1200,9 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 		close(p.exited)
 	}()
 	e.t.Cleanup(func() {
+		// A check child runs in a group of its own, which the daemon's
+		// group kill does not reach: first the daemon is let end it.
+		p.endChecks()
 		// The group this test started, and nothing else: while its leader
 		// is not reaped.
 		_, _ = p.kill(syscall.SIGKILL, true)
@@ -1209,6 +1212,49 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 		}
 	})
 	return p
+}
+
+// checkEndLimit bounds how long the cleanup of a failed test waits for the
+// daemon to end the groups of its check children.
+const checkEndLimit = 15 * time.Second
+
+// endChecks ends the groups of the check children recorded in the test's
+// directory, when a test ends with one still running, as when it fails
+// while a check is held. It releases what holds a check (the gate, and the
+// deadline the daemon's timer waits for), so that the daemon ends the check
+// and its group as it does at a deadline; the daemon, not yet reaped, is the
+// one that signals them. A group the daemon has not ended within
+// checkEndLimit is killed, while the daemon, the check's parent, is not
+// reaped.
+func (p *procDaemon) endChecks() {
+	running := func() []int {
+		var groups []int
+		for _, r := range p.e.recorded("check") {
+			if r.PGID > 0 && r.PGID != p.cmd.Process.Pid && syscall.Kill(-r.PGID, 0) == nil {
+				groups = append(groups, r.PGID)
+			}
+		}
+		return groups
+	}
+	if len(running()) == 0 {
+		return
+	}
+	for _, name := range []string{"check-gate", "check-deadline"} {
+		_ = os.WriteFile(filepath.Join(p.e.records, name), nil, 0o600)
+	}
+	for deadline := time.Now().Add(checkEndLimit); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if len(running()) == 0 {
+			return
+		}
+	}
+	p.reap.Lock()
+	defer p.reap.Unlock()
+	if p.reaped {
+		return
+	}
+	for _, g := range running() {
+		_ = syscall.Kill(-g, syscall.SIGKILL)
+	}
 }
 
 // kill sends sig to the process, or with group to its group, unless the

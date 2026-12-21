@@ -9,14 +9,17 @@ row does not quote its line verbatim and in order, or if a named test does not e
 runs against the fake adapter, an `httptest` server, a journal in a temporary directory or a pure
 function; none contacts a real endpoint or needs a credential. The tests of `cmd/syndicd` that
 start the daemon run it as a real process (a test build of the binary) and bound it with a
-deadline; each kills the process group it started on failure and signals no other process.
+deadline; on failure each ends the process group it started, and first lets the daemon end the
+group of a check child still held (killing it only while the daemon is not reaped), and signals no
+other process.
 
 K-12 added, in `cmd/syndicd`, `TestReloadRefusalsLeaveTheRunUnchanged`,
 `TestReloadBusyWithAnOpenTurnLeavesTheRunUnchanged`, `TestReloadExecutableChangedDuringTheCheckLeavesTheRunUnchanged`,
 `TestReloadCheckChildFailuresLeaveTheRunUnchanged`, `TestReloadDuringStartTimeProbingIsRefusedProbingByARealDaemon`,
 `TestReloadBusyWithADeliveryLeavesTheRunUnchanged`, `TestReloadBusyWithAnApplyLeavesTheRunUnchanged`,
 `TestReloadTwoRequestsAtOnceStopAndStartOnce`, `TestReloadForcedHoldsAreListedByTheNewRun`,
-`TestNoReloadOnASignalAndNoFileWatcher` and `TestReloadCLIAgainstTheWindow`. They show every refusal
+`TestNoReloadOnASignalAndNoFileWatcher`, `TestReloadCLIAgainstTheWindow` and
+`TestReloadCheckProbeFailOnThePlatformBackend`. They show every refusal
 with a real daemon and the real check child, the run shown unchanged after each; the holds a forced
 reload leaves; the CLI against the window and a failed start; and the two lines of section 7 that a
 test can show. `TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart` was extended: it stages
@@ -28,9 +31,11 @@ Lines not covered, and lines that fail:
 
 - Not covered: no test shows that nothing reloads on a timer, which no test can; the other five lines
   of section 7 state what no request does and have no row. For a signal and for a file watcher the
-  first line of section 7 is shown by `TestNoReloadOnASignalAndNoFileWatcher`. In line 6 the backend is
-  the test's fake backend, whose support probe fails; the real platform backends are not exercised, as
-  their probe cannot be made to fail in a test.
+  first line of section 7 is shown by `TestNoReloadOnASignalAndNoFileWatcher`. Line 6 is shown on
+  the platform's own backend (`linux-namespaces` on Linux, `macos-sandbox-exec` on macOS), its
+  mechanism present and its support probe failing on a configured read-only location it cannot
+  place, by `TestReloadCheckProbeFailOnThePlatformBackend`, which the macOS CI job runs with the
+  other `TestReload` tests; `TestCheckProbeFail` shows the same with the fake backend.
 - Every refusal is shown against a real daemon, the run unchanged afterwards: `roster_invalid`,
   `no_executable`, `executable_changed`, `check_not_started`, `check_output`, `check_error`,
   `check_timeout`, `probing`, and `busy` with an open turn, a reload, a delivery and an apply. Busy
@@ -51,7 +56,7 @@ A roster that drops `workspace` from a marked server (line 5) is refused as one 
 | Sidecars: a journal closed cleanly in write-ahead-log mode with both sidecar files absent is read correctly, and the check creates at most those two files; marks committed and still in the write-ahead log with the shared-memory file absent are seen; with the journal's directory made unwritable so that a sidecar can be neither opened nor created, the check exits 2 and never reports no marks. In each, the journal's main file is byte for byte unchanged, the write-ahead log holds no frame the check wrote, and no checkpoint ran. | `internal/journal.TestReadMCPMarksReadOnlySidecars`; `cmd/syndicd.TestCheckFailuresThatAreNotRefusalsExitTwo` |
 | The check killed while the backend support probe's temporary files exist: after the engine has reaped it, none of them remains. | `internal/reload.TestKilledCheckLeavesNoTemporaryFile`; `cmd/syndicd.TestCheckKilledDuringTheSupportProbeLeavesOnlyFilesTheCallerCanRemove`; `cmd/syndicd.TestCheckDeadlineBoundsTheSupportProbe`; `internal/reload.TestCancelKillsTheGroupAndReaps` |
 | It exits 1 with the start's own lines, sorted, for: a TOML syntax error; an unknown key; a preset naming an unknown participant; a role-eligibility refusal; a `web` grant on an endpoint with no `referee_model`; a roster that drops `workspace` or `file_egress` from a server the journal marks (v9 section 8); a non-empty `network_allow` on a backend without the capability; a participant on a route this build does not serve; `bytes_per_token = inf` on a participant; `tokens_per_byte_max = inf` on an endpoint. For each, a start with the same roster and journal refuses with the same lines. | `cmd/syndicd.TestCheckAndAStartRefuseEachListedRosterWithTheSameLines`; `internal/engine.TestAcceptanceRefusalsAreReturnedByTheCheckAndAStart`; `internal/config.TestValidateRefusesInfiniteNumbers`; `internal/config.TestEveryRosterFloatIsRefusedWhenInfinite`; `internal/engine.TestStartRefusesNonFiniteRosterNumbers` |
-| On each supported platform, a backend whose mechanism exists but whose support probe fails, with a non-empty `network_allow` and without one: the check and a start give the same result in each case. | `cmd/syndicd.TestCheckProbeFail` |
+| On each supported platform, a backend whose mechanism exists but whose support probe fails, with a non-empty `network_allow` and without one: the check and a start give the same result in each case. | `cmd/syndicd.TestCheckProbeFail`; `cmd/syndicd.TestReloadCheckProbeFailOnThePlatformBackend` |
 | A referee identity whose adapter cannot be built: the check passes and a start succeeds, degraded as today. | `cmd/syndicd.TestCheckRefereeUnbuilt`; `internal/engine.TestAcceptanceRefereeAdapterThatCannotBeBuiltIsNotARefusal` |
 | More than 64 refusals: 63 lines and the `… <m> more` line; a refusal containing a control character and one longer than 512 bytes with a multi-byte character at the cut are printed as section 2 says. | `internal/engine.TestCheckRefusalLinesCapAtSixtyFour`; `internal/engine.TestCheckRefusalLinesSanitizeSortAndCut` |
 | Two runs on the same invalid roster print identical bytes. | `cmd/syndicd.TestCheckAndAStartRefuseEachListedRosterWithTheSameLines` |

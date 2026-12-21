@@ -1,14 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -36,6 +37,84 @@ func (p *procDaemon) reloadAsync(force bool) <-chan reloadResult {
 		done <- reloadResult{reply, err}
 	}()
 	return done
+}
+
+// rawReply is the reply frame to a reload sent on a connection of the
+// test's own, as the engine wrote it.
+type rawReply struct {
+	frame wire.Frame
+	err   error
+}
+
+// rawReloadAsync sends an unforced reload in the background on a connection
+// of its own and returns the frame that answers it, so that a test sees
+// every member of the reply's body and not only those wire.Error decodes.
+func (p *procDaemon) rawReloadAsync() <-chan rawReply {
+	done := make(chan rawReply, 1)
+	go func() {
+		frame, err := p.rawReload()
+		done <- rawReply{frame, err}
+	}()
+	return done
+}
+
+func (p *procDaemon) rawReload() (wire.Frame, error) {
+	conn, err := net.DialTimeout("unix", p.e.paths().Socket, 10*time.Second)
+	if err != nil {
+		return wire.Frame{}, err
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(procBudget)); err != nil {
+		return wire.Frame{}, err
+	}
+	w, r := wire.NewWriter(conn), wire.NewReader(conn)
+	hello, err := wire.NewRequest("h", wire.RequestHello, wire.HelloRequest{Client: "test", ClientVersion: "1", Protocol: wire.ProtocolVersion})
+	if err != nil {
+		return wire.Frame{}, err
+	}
+	req, err := wire.NewRequest("rl", wire.RequestReload, wire.ReloadRequest{})
+	if err != nil {
+		return wire.Frame{}, err
+	}
+	for _, f := range []wire.Frame{hello, req} {
+		if err := w.Write(f); err != nil {
+			return wire.Frame{}, err
+		}
+	}
+	for {
+		f, err := r.Read()
+		if err != nil || f.ID == "rl" {
+			return f, err
+		}
+	}
+}
+
+// wantOnlyCodeAndDetail asserts that the frame is an error whose body has
+// exactly the members code and detail, with these values, and carries
+// nothing of the check child's output.
+func wantOnlyCodeAndDetail(t *testing.T, r rawReply, code, detail string) {
+	t.Helper()
+	if r.err != nil {
+		t.Fatalf("the reload: %v", r.err)
+	}
+	if r.frame.Type != "error" {
+		t.Fatalf("the reload answered %s %s, want an error", r.frame.Type, r.frame.Body)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(r.frame.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(map[string]string{"code": code, "detail": detail})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) || bytes.Contains(r.frame.Body, []byte(checkOutputMarker)) {
+		t.Fatalf("the reply's body is %s, want exactly %s", r.frame.Body, want)
+	}
 }
 
 // wantRunUnchanged asserts that the run first is still the one running,
@@ -83,7 +162,7 @@ func TestReloadCheckChildFailuresLeaveTheRunUnchanged(t *testing.T) {
 			p := e.start(procOpts{env: []string{procCheckEnv + "=" + tc.mode}})
 			first := p.waitStarted()
 			seq := e.maxSeq()
-			done := p.reloadAsync(false)
+			done := p.rawReloadAsync()
 			var waiting []procRecord
 			if tc.mode == "hang" {
 				waiting = p.waitRole("check-waiting", 1)
@@ -93,16 +172,13 @@ func TestReloadCheckChildFailuresLeaveTheRunUnchanged(t *testing.T) {
 				}
 				e.touch("check-deadline")
 			}
-			var r reloadResult
+			var r rawReply
 			select {
 			case r = <-done:
 			case <-time.After(procBudget):
 				t.Fatal("no answer to the reload")
 			}
-			werr := wantRefused(t, r.err, wire.ErrorCodeReloadUnavailable, tc.detail)
-			if len(werr.Refusals) != 0 || strings.Contains(fmt.Sprintf("%+v %v", werr, werr), checkOutputMarker) {
-				t.Fatalf("the reply %+v carries the check's output", werr)
-			}
+			wantOnlyCodeAndDetail(t, r, wire.ErrorCodeReloadUnavailable, tc.detail)
 			checks := e.recorded("check")
 			if tc.mode == "not_started" {
 				if len(checks) != 0 {

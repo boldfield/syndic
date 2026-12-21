@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -233,7 +235,9 @@ func TestNoReloadOnASignalAndNoFileWatcher(t *testing.T) {
 }
 
 // runSyndic runs the CLI's reload against the daemon of e, in the
-// background; the result is read from the returned function.
+// background, within procBudget; the result is read from the returned
+// function. When the test ends first, as when it fails, the CLI's group is
+// killed and the CLI waited for.
 func (e *procEnv) runSyndic(syndic string, args ...string) func() (int, string) {
 	e.t.Helper()
 	var (
@@ -242,11 +246,16 @@ func (e *procEnv) runSyndic(syndic string, args ...string) func() (int, string) 
 		out  string
 	)
 	env := []string{"XDG_RUNTIME_DIR=" + e.runtimeDir, "HOME=" + e.dir, "PATH=" + os.Getenv("PATH")}
+	ctx, cancel := context.WithTimeout(context.Background(), procBudget)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		code, out = runBounded(syndic, append([]string{"reload"}, args...), env)
+		code, out = runUntil(ctx, syndic, append([]string{"reload"}, args...), env)
 	}()
+	e.t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+	})
 	return func() (int, string) {
 		wg.Wait()
 		return code, out
@@ -320,28 +329,31 @@ func TestReloadCLIAgainstTheWindow(t *testing.T) {
 const reloadExitCode = 3
 
 // TestReloadTwoRequestsAtOnceStopAndStartOnce: with a real daemon, a second
-// reload sent while the first is in its check is refused busy with reload;
-// the first is accepted, and exactly one engine_stopping and one new
-// engine_started follow, the new run confirmed by hello with the reload_id.
+// reload sent while the first is in its check is refused busy with reload,
+// and the run, its manifest and the journal are then as they were; the first
+// is accepted, and exactly one engine_stopping and one new engine_started
+// follow, both carrying its reload_id, the new run confirmed by hello with
+// it.
 func TestReloadTwoRequestsAtOnceStopAndStartOnce(t *testing.T) {
 	t.Parallel()
 	e := newProcEnv(t, procRoster())
 	p := e.start(procOpts{env: []string{procCheckEnv + "=gate"}})
 	first := p.waitStarted()
-	type result struct {
-		reply wire.ReloadAcceptedReply
-		err   error
-	}
-	done := make(chan result, 1)
-	go func() {
-		reply, err := p.reload(false)
-		done <- result{reply, err}
-	}()
+	seq := e.maxSeq()
+	done := p.reloadAsync(false)
 	p.waitRole("check-waiting", 1)
 	_, err := p.reload(false)
 	_ = wantRefused(t, err, wire.ErrorCodeBusy, wire.BusyDetailReload)
+	// The first request is still in its check: nothing of it, or of the
+	// refusal, has changed the run.
+	wantRunUnchanged(t, e, p, first, seq, "busy with reload")
 	e.touch("check-gate")
-	r := <-done
+	var r reloadResult
+	select {
+	case r = <-done:
+	case <-time.After(procBudget):
+		t.Fatal("no answer to the first reload")
+	}
 	if r.err != nil {
 		t.Fatalf("the first reload: %v", r.err)
 	}
@@ -349,11 +361,13 @@ func TestReloadTwoRequestsAtOnceStopAndStartOnce(t *testing.T) {
 	if second.RunID == first.RunID {
 		t.Fatalf("the new run is the old one %s", second.RunID)
 	}
-	if n := len(e.eventsOf(wire.EventKindEngineStopping)); n != 1 {
-		t.Fatalf("%d engine_stopping, want 1", n)
+	stopping := e.eventsOf(wire.EventKindEngineStopping)
+	if len(stopping) != 1 || reloadIDOf(t, stopping[0]) != r.reply.ReloadID {
+		t.Fatalf("engine_stopping events %s, want one with reload_id %s", stopping, r.reply.ReloadID)
 	}
-	if n := len(e.eventsOf(wire.EventKindEngineStarted)); n != 2 {
-		t.Fatalf("%d engine_started, want 2", n)
+	started := e.eventsOf(wire.EventKindEngineStarted)
+	if len(started) != 2 || reloadIDOf(t, started[0]) != "" || reloadIDOf(t, started[1]) != r.reply.ReloadID {
+		t.Fatalf("engine_started events %s, want the first run's and one with reload_id %s", started, r.reply.ReloadID)
 	}
 	p.stop()
 }
@@ -368,15 +382,7 @@ func TestReloadExecutableChangedDuringTheCheckLeavesTheRunUnchanged(t *testing.T
 	p := e.start(procOpts{env: []string{procCheckEnv + "=gate"}})
 	first := p.waitStarted()
 	seq := e.maxSeq()
-	type result struct {
-		reply wire.ReloadAcceptedReply
-		err   error
-	}
-	done := make(chan result, 1)
-	go func() {
-		reply, err := p.reload(false)
-		done <- result{reply, err}
-	}()
+	done := p.reloadAsync(false)
 	p.waitRole("check-waiting", 1)
 	self, err := os.Executable()
 	if err != nil {
