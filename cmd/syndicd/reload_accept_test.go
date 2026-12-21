@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,6 +41,10 @@ func wantRefused(t *testing.T, err error, code, detail string) *wire.Error {
 	return werr
 }
 
+func sameManifest(a, b *string) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
 // TestReloadRefusalsLeaveTheRunUnchanged: with a real daemon and the real
 // check child, a roster that fails the check and an executable that is gone
 // are each refused, and the run identifier, the manifest hash and the
@@ -54,7 +59,7 @@ func TestReloadRefusalsLeaveTheRunUnchanged(t *testing.T) {
 	unchanged := func(what string) {
 		t.Helper()
 		h, up := p.hello()
-		if !up || h.State != "started" || h.RunID != first.RunID || h.RosterHash != first.RosterHash || h.ReloadID != "" {
+		if !up || h.State != "started" || h.RunID != first.RunID || h.RosterHash != first.RosterHash || !sameManifest(h.ManifestHash, first.ManifestHash) || h.ReloadID != "" {
 			t.Fatalf("after %s: hello %+v (up %v), want the run %s unchanged", what, h, up, first.RunID)
 		}
 		if got := e.maxSeq(); got != seq {
@@ -73,9 +78,9 @@ func TestReloadRefusalsLeaveTheRunUnchanged(t *testing.T) {
 		t.Fatalf("roster_invalid carries %q, want the line naming the key", werr.Refusals)
 	}
 	unchanged("an invalid roster")
-	e.writeRoster(string(good))
 
-	// A submit afterwards runs, under the old roster.
+	// A submit afterwards runs, under the old roster, while the invalid file
+	// is still on disk.
 	c := p.dial()
 	turn := submitSolo(t, c)
 	got := waitProcTurnState(t, c, turn, "solo_complete", "incomplete", "failed")
@@ -83,6 +88,7 @@ func TestReloadRefusalsLeaveTheRunUnchanged(t *testing.T) {
 	if got.State != "solo_complete" {
 		t.Fatalf("the turn after a refused reload is %s", got.State)
 	}
+	e.writeRoster(string(good))
 	seq = e.maxSeq()
 
 	self, err := os.Executable()
@@ -119,8 +125,10 @@ func TestReloadBusyWithAnOpenTurnLeavesTheRunUnchanged(t *testing.T) {
 	if werr.TurnID == nil || *werr.TurnID != turn {
 		t.Fatalf("busy names turn %v, want %s", werr.TurnID, turn)
 	}
-	if h, up := p.hello(); !up || h.RunID != first.RunID || h.State != "started" || e.maxSeq() < seq {
-		t.Fatalf("hello %+v (up %v) after the refusal", h, up)
+	// The turn stays open, hung: the refusal added no event of any kind, and
+	// the run is the one that was running.
+	if h, up := p.hello(); !up || h.RunID != first.RunID || h.State != "started" || e.maxSeq() != seq {
+		t.Fatalf("hello %+v (up %v) after the refusal; last event %d, was %d", h, up, e.maxSeq(), seq)
 	}
 	for _, ev := range e.events() {
 		if ev.Kind == wire.EventKindEngineStopping {
@@ -144,18 +152,27 @@ func TestReloadForcedHoldsAreListedByTheNewRun(t *testing.T) {
 	_ = c.Close()
 	reply := p.mustReload(true)
 	p.waitRole("gated", 1)
-	held := e.unreleasedHolds()
-	if held == 0 {
+	held := e.holdKeys()
+	if len(held) == 0 {
 		t.Fatal("the forced reload recorded no hold")
 	}
 	e.touch("gate")
 	p.waitReloaded(reply.ReloadID)
-	if got := e.unreleasedHolds(); got != held {
-		t.Fatalf("%d holds unreleased after the reload, %d at the stop", got, held)
+	if got := e.holdKeys(); !slices.Equal(got, held) {
+		t.Fatalf("holds %v unreleased after the reload, %v at the stop", got, held)
 	}
 	started := startedBody(t, e, 1)
-	if started.ReloadID != reply.ReloadID || len(started.UncertainCapacity) == 0 || len(started.OrphanedHolds) != 0 {
-		t.Fatalf("the new run's engine_started lists uncertain capacity %v and orphaned holds %v (reload_id %q): want the pool of the %d holds", started.UncertainCapacity, started.OrphanedHolds, started.ReloadID, held)
+	var pools []string
+	for _, k := range held {
+		_, pool, _ := strings.Cut(k, "@")
+		if !slices.Contains(pools, pool) {
+			pools = append(pools, pool)
+		}
+	}
+	slices.Sort(pools)
+	uncertain := slices.Sorted(slices.Values(started.UncertainCapacity))
+	if started.ReloadID != reply.ReloadID || !slices.Equal(uncertain, pools) || len(started.OrphanedHolds) != 0 {
+		t.Fatalf("the new run's engine_started lists uncertain capacity %v and orphaned holds %v (reload_id %q): want exactly the pools %v of the holds %v", started.UncertainCapacity, started.OrphanedHolds, started.ReloadID, pools, held)
 	}
 	p.stop()
 }
@@ -178,7 +195,7 @@ func TestNoReloadOnASignalAndNoFileWatcher(t *testing.T) {
 			t.Fatal(err)
 		}
 		h, up := p.hello()
-		if !st.RosterFileChanged || !up || h.RunID != first.RunID || h.RosterHash != first.RosterHash || h.ReloadID != "" || e.maxSeq() != seq {
+		if !st.RosterFileChanged || !up || h.RunID != first.RunID || h.RosterHash != first.RosterHash || !sameManifest(h.ManifestHash, first.ManifestHash) || h.ReloadID != "" || e.maxSeq() != seq {
 			t.Fatalf("after the edit: file changed %v, hello %+v (up %v), last event %d was %d", st.RosterFileChanged, h, up, e.maxSeq(), seq)
 		}
 		p.stop()
@@ -262,45 +279,36 @@ func TestReloadCLIAgainstTheWindow(t *testing.T) {
 	})
 	t.Run("not confirmed", func(t *testing.T) {
 		t.Parallel()
-		e := newProcEnv(t, procRoster())
-		p := e.start(procOpts{env: []string{gateEnv(e)}})
-		p.waitStarted()
-		good, err := os.ReadFile(e.rosterPath)
+		f := startFailingVia(t, syndic, procRoster())
+		good, err := os.ReadFile(f.e.rosterPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wait := e.runSyndic(syndic, "-wait", "3s")
-		p.waitRole("gated", 1)
-		e.writeRoster("no_such_key = 1\n" + string(good))
-		e.touch("gate")
-		if code := p.exitCode(); code != 2 {
+		f.e.writeRoster("no_such_key = 1\n" + string(good))
+		f.e.touch("gate")
+		if code := f.p.exitCode(); code != 2 {
 			t.Fatalf("daemon exit %d, want 2", code)
 		}
-		code, out := wait()
+		code, out := f.cli()
 		if code != reloadExitCode || !strings.Contains(out, "restart not confirmed") || !strings.Contains(out, "no engine answering") || strings.Contains(out, "no_such_key") {
 			t.Fatalf("syndic reload exit %d:\n%s", code, out)
 		}
-		e.writeRoster(string(good))
-		manual := e.start(procOpts{})
-		manual.waitStarted()
-		manual.stop()
+		f.e.writeRoster(string(good))
+		f.wantManualStart(t).stop()
 	})
-	for _, step := range []string{"load_holds", "recover_applies"} {
+	for _, step := range []string{"run_opened", "load_holds", "recover_applies"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
-			e := newProcEnv(t, procRoster())
-			p := e.start(procOpts{env: []string{procFailEnv + "=" + step}})
-			p.waitStarted()
-			code, out := e.runSyndic(syndic, "-wait", "3s")()
+			f := startFailingVia(t, syndic, procRoster(), procFailEnv+"="+step)
+			f.e.touch("gate")
+			code, out := f.cli()
 			if code != reloadExitCode || strings.Contains(out, "reloaded: run_id") {
 				t.Fatalf("syndic reload exit %d after a start that fails in %s, want %d:\n%s", code, step, reloadExitCode, out)
 			}
-			if code := p.exitCode(); code == 0 {
+			if code := f.p.exitCode(); code == 0 {
 				t.Fatal("the daemon exited 0 after a failed start")
 			}
-			manual := e.start(procOpts{})
-			manual.waitStarted()
-			manual.stop()
+			f.wantManualStart(t).stop()
 		})
 	}
 }

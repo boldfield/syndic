@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,22 @@ func (e *procEnv) withStore(f func(*journal.Store) error) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// holdKeys names the unreleased holds, sorted: the attempt and the pool of each.
+func (e *procEnv) holdKeys() []string {
+	e.t.Helper()
+	var keys []string
+	e.withStore(func(s *journal.Store) error {
+		holds, err := s.UnreleasedHolds()
+		keys = nil
+		for _, h := range holds {
+			keys = append(keys, h.AttemptID+"@"+h.Pool)
+		}
+		return err
+	})
+	slices.Sort(keys)
+	return keys
 }
 
 // unreleasedHolds counts the capacity holds not released.
@@ -82,6 +99,7 @@ type failedStart struct {
 	effects []journal.Effect // as seeded
 	holds   int
 	counts  journalCounts
+	cli     func() (int, string) // the CLI's result, when it made the request
 }
 
 // seedEffects stages, on the turn, the effects of an apply that was cut
@@ -154,6 +172,13 @@ func (f *failedStart) wantNoEffectRepeated(t *testing.T) {
 // with the old image at the gate.
 func startFailing(t *testing.T, roster string, env ...string) *failedStart {
 	t.Helper()
+	return startFailingVia(t, "", roster, env...)
+}
+
+// startFailingVia is startFailing with the request made by the CLI at
+// syndic, when it is not empty; the CLI's result is then f.cli.
+func startFailingVia(t *testing.T, syndic, roster string, env ...string) *failedStart {
+	t.Helper()
 	e := newProcEnv(t, roster)
 	p := e.start(procOpts{env: append([]string{gateEnv(e), procScenarioEnv + "=hang"}, env...)})
 	p.waitStarted()
@@ -161,7 +186,12 @@ func startFailing(t *testing.T, roster string, env ...string) *failedStart {
 	turn := submitSolo(t, c)
 	waitProcTurnState(t, c, turn, "author_dispatched")
 	_ = c.Close()
-	f := &failedStart{e: e, p: p, reply: p.mustReload(true), turn: turn}
+	f := &failedStart{e: e, p: p, turn: turn}
+	if syndic != "" {
+		f.cli = e.runSyndic(syndic, "-force", "-wait", "3s")
+	} else {
+		f.reply = p.mustReload(true)
+	}
 	p.waitRole("gated", 1)
 	f.seedEffects(t)
 	f.holds = e.unreleasedHolds()
@@ -474,11 +504,7 @@ func TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart(t *testing.T) {
 	// The file on disk drops workspace from the server. Nothing is marked:
 	// the check accepts it.
 	e.writeRoster(markRoster(e, false))
-	accepted := make(chan error, 1)
-	go func() {
-		_, err := p.reload(false)
-		accepted <- err
-	}()
+	wait := e.runSyndic(buildSyndic(t), "-wait", "3s")
 	p.waitRole("check-waiting", 1)
 	// A turn gives the server a copy of the workspace, which marks it, and
 	// ends before admission.
@@ -492,14 +518,11 @@ func TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart(t *testing.T) {
 	if n := len(e.eventsOf("mcp_file_holding")) + len(e.eventsOf("mcp_state_file_holding")); n == 0 {
 		t.Fatal("the turn marked nothing")
 	}
+	before, held := e.counts(), e.unreleasedHolds()
 	e.touch("check-gate")
-	select {
-	case err := <-accepted:
-		if err != nil {
-			t.Fatalf("reload: %v", err)
-		}
-	case <-time.After(procBudget):
-		t.Fatal("no answer to the reload")
+	code, out := wait()
+	if code != reloadExitCode || !strings.Contains(out, "restart not confirmed") || strings.Contains(out, "file egress") {
+		t.Fatalf("syndic reload exit %d, want %d with only the restart not confirmed:\n%s", code, reloadExitCode, out)
 	}
 	if code := p.exitCode(); code != 2 {
 		t.Fatalf("exit %d, want 2: %s", code, p.errors())
@@ -516,4 +539,16 @@ func TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart(t *testing.T) {
 	if !e.lockFree() {
 		t.Fatal("the lock is held")
 	}
+	// The roster that suits the mark, and a manual start: nothing repeated,
+	// no hold lost.
+	e.writeRoster(markRoster(e, true))
+	manual := e.start(procOpts{})
+	manual.waitStarted()
+	if got := e.counts(); got != before {
+		t.Fatalf("journal counts %+v after the manual start, %+v before: an effect was repeated", got, before)
+	}
+	if got := e.unreleasedHolds(); got != held {
+		t.Fatalf("%d holds after the manual start, %d before: a hold was lost", got, held)
+	}
+	manual.stop()
 }

@@ -25,6 +25,10 @@ Lines not covered, and lines that fail:
   first line of section 7 is shown by `TestNoReloadOnASignalAndNoFileWatcher`. In line 6 the backend is
   the test's fake backend, whose support probe fails; the real platform backends are not exercised, as
   their probe cannot be made to fail in a test.
+- Not covered end to end (real process): of the refusals, `roster_invalid`, `no_executable` and `busy`
+  with an open turn are shown against a real daemon. `executable_changed`, `probing`, `busy` on a
+  delivery or an apply, and the check child's failure details are shown at engine and package level
+  only (`internal/engine`, `internal/reload`), where the check and the clock can be injected.
 - Failing: none.
 
 Notes on rows: line 38's marks are the `mcp_provenance` rows `file_holding` and
@@ -75,7 +79,7 @@ A roster that drops `workspace` from a marked server (line 5) is refused as one 
 | v9: marks, provenance and persistent server state are unchanged across a reload. | `cmd/syndicd.TestReloadKeepsMCPState` |
 | The roster edited during the stop to another valid roster: the new run is governed by it, and the CLI prints the line saying the file changed after the check. | `cmd/syndicd.TestReloadRosterEditedDuringTheStop`; `cmd/syndic.TestReloadPrintsChangedFileLine`; `cmd/syndicd.TestReloadCLIAgainstTheWindow` |
 | The roster edited during the stop to an invalid one: the process exits non-zero with the refusal, the CLI reports `restart not confirmed` with no engine answering, and a manual start after the file is fixed succeeds with no effect repeated and no hold lost. | `cmd/syndicd.TestReloadRosterEditedDuringTheStop`; `cmd/syndic.TestReloadNoEngineAnsweringExits3`; `cmd/syndicd.TestReloadCLIAgainstTheWindow` |
-| A start that fails after `run_opened` (a test hook): the same, and the next start abandons that run. | `cmd/syndicd.TestReloadStartFailingAfterRunOpenedIsAbandonedByTheNext` |
+| A start that fails after `run_opened` (a test hook): the same, and the next start abandons that run. | `cmd/syndicd.TestReloadStartFailingAfterRunOpenedIsAbandonedByTheNext`; `cmd/syndicd.TestReloadCLIAgainstTheWindow` |
 | A mark committed after the check's snapshot and before admission, the file unchanged: the new start refuses the roster, the process exits non-zero, nothing falls back, and clients report only that the restart is not confirmed. | `cmd/syndicd.TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart`; `cmd/syndic.TestReloadNoEngineAnsweringExits3`; `cmd/syndicd.TestReloadCLIAgainstTheWindow` |
 | A start made to fail in hold loading, and one in apply recovery, after `engine_started` is journaled, with a client polling `hello` throughout: no `hello` reports `started`, and the CLI does not exit 0. | `cmd/syndicd.TestReloadStartFailingAfterEngineStartedNeverReportsStarted`; `cmd/syndicd.TestReloadCLIAgainstTheWindow`; `cmd/syndic.TestReloadConfirmedAtStartedNotWhileProbing` |
 | The CLI does not report success while the new engine answers `probing`; it reports success at `started`; with probing held past the wait it exits 3 naming probing; an engine answering without the `reload_id` is not reported as the reload. | `cmd/syndic.TestReloadConfirmedAtStartedNotWhileProbing`; `cmd/syndic.TestReloadProbingHeldPastWaitExits3NamingProbing`; `cmd/syndic.TestReloadAnotherStartIsNotTheReload`; `internal/client.TestClassifyReloadHello` |
