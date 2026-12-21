@@ -128,11 +128,15 @@ type Instances struct {
 	// Stderr makes the bounded sink the server's standard error is copied
 	// to (mcp.max_stderr_bytes); nil discards it.
 	Stderr func(server string) io.Writer
-	// Unconfined is v7's displayed line when the run is under
-	// sandbox = "none", and empty otherwise. A server then runs unconfined
-	// and Notice receives that line naming the server, once for each
-	// server.
+	// Unconfined is v7's displayed line for a server that runs unconfined.
+	// An instance runs unconfined when the run does (AllUnconfined) or when
+	// its request says so (InstanceRequest.Unconfined; v26 delta, section
+	// 6): Notice then receives that line naming the server, once for each
+	// server. Empty shows nothing.
 	Unconfined string
+	// AllUnconfined says every instance of the run runs unconfined: the run
+	// is under sandbox = "none".
+	AllUnconfined bool
 	// Notice receives UnconfinedLine; nil drops it.
 	Notice func(line string)
 
@@ -157,6 +161,12 @@ type InstanceRequest struct {
 	// Args is passed through to Instances.Start unchanged, for the caller's
 	// spec: the argument vector, environment and system locations.
 	Args any
+	// Unconfined says the instance runs unconfined, whatever the run's
+	// setting: it belongs to a turn recorded none, or to that turn's listing
+	// (v26 delta, section 6, "Which process serves"). Start reads it to
+	// choose the backend, and a request that carries it is given no proxy
+	// listener and no credential. The run instance never carries it.
+	Unconfined bool
 }
 
 // UnconfinedLine is the line shown for a server that runs unconfined: v7's
@@ -292,7 +302,7 @@ func (m *Instances) open(ctx context.Context, req InstanceRequest) (*Instance, e
 		inst.stderr = io.Discard
 	}
 	go func(r io.Reader) { _, _ = io.Copy(inst.stderr, r) }(proc.Stderr())
-	if m.Unconfined != "" {
+	if m.AllUnconfined || req.Unconfined {
 		inst.unconfined = true
 		m.mu.Lock()
 		if m.noticed == nil {
@@ -301,7 +311,7 @@ func (m *Instances) open(ctx context.Context, req InstanceRequest) (*Instance, e
 		first := !m.noticed[req.Server]
 		m.noticed[req.Server] = true
 		m.mu.Unlock()
-		if first && m.Notice != nil {
+		if first && m.Notice != nil && m.Unconfined != "" {
 			m.Notice(UnconfinedLine(req.Server, m.Unconfined))
 		}
 	}
@@ -417,7 +427,8 @@ func (i *Instance) Server() string { return i.server }
 // Kind is TurnInstance, ApplyInstance, ListingInstance or RunInstance.
 func (i *Instance) Kind() string { return i.kind }
 
-// Unconfined reports whether the server runs under sandbox = "none".
+// Unconfined reports whether the instance runs unconfined: under
+// sandbox = "none", or for a turn recorded none (v26 delta, section 6).
 func (i *Instance) Unconfined() bool { return i.unconfined }
 
 // Stdin is the pipe the engine writes protocol messages to.

@@ -97,6 +97,12 @@ type MCPCallRequest struct {
 	// TurnID and Participant are the turn and the caller.
 	TurnID      string
 	Participant string
+	// SandboxState is the turn's recorded sandbox state (v26 delta, section
+	// 4): journal.TurnSandboxNone for a turn recorded none, whose own local
+	// instances run unconfined, journal.TurnSandboxRequired for a sandboxed
+	// one. Empty for a call at apply, whose instance's state is another
+	// task's.
+	SandboxState string
 	// Owner names who owns the session or instance the call runs in. Under
 	// the legacy revision a remote session belongs to one participant for
 	// one turn and is never shared with, or resumed for, another owner; a
@@ -336,7 +342,7 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 		req := MCPCallRequest{
 			Server: en.Server, Config: cfg, Tool: en.Tool, Args: canon,
 			Revision: offered.revision, Identity: offered.identity, Pin: offered.pin,
-			TurnID: t.id, Participant: caller,
+			TurnID: t.id, Participant: caller, SandboxState: t.sandboxState,
 			Owner:         mcpSessionOwner(cfg, t.id, caller),
 			WorkspaceRoot: t.workspace,
 		}

@@ -134,10 +134,31 @@ func (e *Engine) recoverMCPInstances(ctx context.Context, roster *config.Roster,
 
 // establishNoInstance terminates whatever remains of an earlier run's
 // instance and reports whether its containment is confirmed empty. The
-// backend finds the instance by its state directory and supervisor lock, and
-// v7's sequence, bounded by the cleanup deadline, ends what it finds.
+// backend that started the instance, told by the container its supervisor
+// lock records, finds the instance by its state directory and supervisor
+// lock, and v7's sequence, bounded by the cleanup deadline, ends what it
+// finds.
 func (e *Engine) establishNoInstance(ctx context.Context, roster *config.Roster, execSt *execState, in journal.MCPInstance) bool {
-	backend, seq := e.mcpRecoveryBackend(roster, execSt)
+	// An instance with a temporary directory has its lock from before it is
+	// journaled. One whose lock is missing was journaled before that was so:
+	// nothing shows what it started, so it is not confirmed. One with no
+	// temporary directory has no lock, and a backend that recovers by locks
+	// confirms none.
+	spec := sandbox.Spec{ScratchDir: in.StateDir, TempDir: in.TempDir}
+	var container string
+	if in.TempDir != "" {
+		spec.Lock = mcp.InstanceLock(in.TempDir)
+		if _, err := os.Lstat(spec.Lock); err != nil {
+			return false
+		}
+		c, err := sandbox.LockRecordContainer(spec.Lock)
+		if err != nil {
+			log.Printf("engine: mcp instance %s: lock record not read: %v", in.ID, err)
+			return false
+		}
+		container = c
+	}
+	backend, seq := e.mcpRecoveryBackend(roster, execSt, container)
 	if backend == nil {
 		return false
 	}
@@ -146,27 +167,30 @@ func (e *Engine) establishNoInstance(ctx context.Context, roster *config.Roster,
 		ctx, cancel = context.WithTimeout(ctx, seq.KillGrace+seq.CleanupDeadline)
 		defer cancel()
 	}
-	// An instance with a temporary directory has its lock from before it is
-	// journaled. One whose lock is missing was journaled before that was so:
-	// nothing shows what it started, so it is not confirmed. One with no
-	// temporary directory has no lock, and a backend that recovers by locks
-	// confirms none.
-	spec := sandbox.Spec{ScratchDir: in.StateDir, TempDir: in.TempDir}
-	if in.TempDir != "" {
-		spec.Lock = mcp.InstanceLock(in.TempDir)
-		if _, err := os.Lstat(spec.Lock); err != nil {
-			return false
-		}
-	}
 	_, ok := e.establishNoContainment(ctx, backend, seq, spec)
 	return ok
 }
 
-// mcpRecoveryBackend is the backend that started the earlier run's servers
-// and the termination sequence: exec's, when the run chose one, and otherwise
-// chosen as exec chooses it, since a run with servers and no exec still has
-// servers to recover. A nil backend is one that cannot be found.
-func (e *Engine) mcpRecoveryBackend(roster *config.Roster, execSt *execState) (sandbox.Backend, sandbox.Sequence) {
+// mcpRecoveryBackend is the backend that started an earlier run's instance,
+// and the termination sequence. Recovery reads the recorded state (v26
+// delta, section 4): under sandbox = "required" a turn recorded none starts
+// its listing and turn instances on the unconfined backend while the run
+// instance and a sandboxed turn's instances are confined, and the journal
+// does not say which an instance was. The record of the instance's
+// supervisor lock does: the engine writes the container's name there before
+// the supervisor starts, and each backend's recovery reads that record. So
+// container, the name the record gives, chooses. The unconfined backend's
+// container gives the unconfined backend. Any other gives the confined one:
+// the run's when the run is confined, and otherwise the one the exec options
+// supply or build, so that a roster loaded now with sandbox = "none" does
+// not give a confined leftover the unconfined backend. An empty container is
+// a lock with no record, which is a supervisor that started nothing or that
+// confirmed its containment empty before it ended: either backend finds
+// nothing, and the choice is as before this distinction, exec's when the run
+// chose one and otherwise as exec chooses it, since a run with servers and
+// no exec still has servers to recover. A nil backend is one that cannot be
+// found.
+func (e *Engine) mcpRecoveryBackend(roster *config.Roster, execSt *execState, container string) (sandbox.Backend, sandbox.Sequence) {
 	if roster == nil {
 		return nil, sandbox.Sequence{}
 	}
@@ -175,23 +199,38 @@ func (e *Engine) mcpRecoveryBackend(roster *config.Roster, execSt *execState) (s
 		KillGrace:       time.Duration(ex.KillGraceS) * time.Second,
 		CleanupDeadline: time.Duration(ex.CleanupDeadlineS) * time.Second,
 	}
-	if execSt != nil && execSt.backend != nil {
-		return execSt.backend, seq
-	}
 	switch {
+	case container == sandbox.UnconfinedContainer:
+		return e.unconfinedBackend(), seq
+	case container != "":
+		return e.mcpConfinedBackend(execSt, ex), seq
+	case execSt != nil && execSt.backend != nil:
+		return execSt.backend, seq
 	case ex.Sandbox == config.ExecSandboxNone:
 		return e.unconfinedBackend(), seq
+	}
+	return e.mcpConfinedBackend(execSt, ex), seq
+}
+
+// mcpConfinedBackend is the confined backend recovery uses for an instance
+// started confined: the run's when the run is confined, otherwise the one
+// the exec options supply or build for the roster's system locations. A nil
+// backend is one the platform cannot give.
+func (e *Engine) mcpConfinedBackend(execSt *execState, ex config.ExecSettings) sandbox.Backend {
+	switch {
+	case execSt != nil && execSt.backend != nil && !execSt.none:
+		return execSt.backend
 	case e.exec.Backend != nil:
-		return e.exec.Backend, seq
+		return e.exec.Backend
 	case e.exec.NewBackend != nil:
 		system := sandbox.SystemLocations{
 			Path:          filepath.SplitList(ex.Path),
 			ReadOnlyPaths: slices.Clone(ex.ReadOnlyPaths),
 			Devices:       slices.Clone(sandbox.DeviceNodes),
 		}
-		return e.exec.NewBackend(context.Background(), e.exec.Supervisor, system), seq
+		return e.exec.NewBackend(context.Background(), e.exec.Supervisor, system)
 	}
-	return nil, seq
+	return nil
 }
 
 // freshStateDir is dir when it is a fresh state directory, which is removed

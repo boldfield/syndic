@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -491,6 +492,28 @@ func (f *Fake) AddLeftover(scratchDir string, script FakeScript) *FakeLeftover {
 	}
 	f.leftovers[scratchDir] = l
 	return l
+}
+
+// fakeContainer is the container a confined fake's lock record names.
+const fakeContainer = "fake_container"
+
+// WriteLockRecord writes at path the supervisor lock record a start on this
+// fake would leave, as the engine writes one before a real supervisor
+// starts: it names UnconfinedContainer for a fake made by NewFakeUnconfined
+// and a container of the fake's own otherwise. A recovery test seeds with
+// it what an earlier engine would have left, so that recovery can tell
+// which fake started each instance.
+func (f *Fake) WriteLockRecord(path string) error {
+	lf, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lf.Close() }()
+	container := fakeContainer
+	if f.unconfined {
+		container = containProcessGroup
+	}
+	return writeLockRecord(lf, container, nil)
 }
 
 // Recover implements Recoverer.

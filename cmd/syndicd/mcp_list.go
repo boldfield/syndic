@@ -61,6 +61,9 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 	}
 	caller := &client.RemoteCaller{Lister: remote}
 	loc := &localLister{secrets: secrets, deps: deps, scrub: scrub}
+	list := func(ctx context.Context, req engine.MCPListRequest) (engine.MCPListed, error) {
+		return loc.listed(ctx, remote, ids, req)
+	}
 	return engine.MCPOptions{
 		Prepare: loc.prepare,
 		Scrub:   scrub,
@@ -83,35 +86,49 @@ func newMCPOptions(secrets config.SecretResolver, logins *client.LoginStore, dep
 		},
 		Stop: loc.stop,
 		List: func(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (engine.MCPListed, error) {
-			var got client.Listed
-			var id string
-			var err error
-			switch cfg.Transport {
-			case "http":
-				if got, err = remote.List(ctx, name, cfg, opts); err == nil {
-					id, err = ids.remote(cfg)
+			return list(ctx, engine.MCPListRequest{Server: name, Config: cfg, Options: opts})
+		},
+		ListFor: list,
+	}
+}
+
+// listed is a listing of the engine's: of the server req names, for the turn
+// req names in that turn's recorded state, or for no turn. A local server's
+// identity is that of the process that serves the turn: for a server whose
+// instance is "turn" the unconfined policy's hash for a turn recorded none
+// and the confined one for a sandboxed turn; for a server whose instance is
+// "run" the hash of the policy the roster gives the run instance, for turns
+// of either state (v26 delta, section 6, "Server identity").
+func (l *localLister) listed(ctx context.Context, remote *client.RemoteLister, ids *identities, req engine.MCPListRequest) (engine.MCPListed, error) {
+	name, cfg, opts := req.Server, req.Config, req.Options
+	var got client.Listed
+	var id string
+	var err error
+	switch cfg.Transport {
+	case "http":
+		if got, err = remote.List(ctx, name, cfg, opts); err == nil {
+			id, err = ids.remote(cfg)
+			err = identityErr(err)
+		}
+	case "stdio":
+		turnNone := req.SandboxState == journal.TurnSandboxNone
+		var lister *local.Lister
+		if got, err = l.list(ctx, name, cfg, opts, local.ListRequest{TurnID: req.TurnID, Unconfined: turnNone}); err == nil {
+			if lister, err = l.get(ctx); err == nil {
+				var hash string
+				if hash, err = lister.PolicyHashFor(cfg, turnNone); err == nil {
+					id, err = ids.local(cfg, hash)
 					err = identityErr(err)
 				}
-			case "stdio":
-				var lister *local.Lister
-				if got, err = loc.list(ctx, name, cfg, opts); err == nil {
-					if lister, err = loc.get(ctx); err == nil {
-						var hash string
-						if hash, err = lister.PolicyHash(cfg); err == nil {
-							id, err = ids.local(cfg, hash)
-							err = identityErr(err)
-						}
-					}
-				}
-			default:
-				return engine.MCPListed{}, engine.ErrMCPNoTransport
 			}
-			if err != nil {
-				return engine.MCPListed{}, err
-			}
-			return engine.MCPListed{Listing: got.Listing, Revision: got.Revision, Identity: id}, nil
-		},
+		}
+	default:
+		return engine.MCPListed{}, engine.ErrMCPNoTransport
 	}
+	if err != nil {
+		return engine.MCPListed{}, err
+	}
+	return engine.MCPListed{Listing: got.Listing, Revision: got.Revision, Identity: id}, nil
 }
 
 // localLister holds the run's local lister: built at engine start by
@@ -150,11 +167,13 @@ func (l *localLister) caller(ctx context.Context) (*local.Caller, error) {
 	return l.c, nil
 }
 
-// callRequest is req as the local caller takes it.
+// callRequest is req as the local caller takes it. A call of a turn recorded
+// none asks for the turn's own instances unconfined (v26 delta, section 6).
 func callRequest(req engine.MCPCallRequest) local.CallRequest {
 	return local.CallRequest{
 		Server: req.Server, Config: req.Config, Tool: req.Tool, Args: req.Args, Revision: req.Revision,
 		TurnID: req.TurnID, Participant: req.Participant, Owner: req.Owner,
+		Unconfined:    req.SandboxState == journal.TurnSandboxNone,
 		WorkspaceRoot: req.WorkspaceRoot, Author: req.Author, Workspace: req.Workspace,
 	}
 }
@@ -230,12 +249,14 @@ func (l *localLister) stop(context.Context) {
 	}
 }
 
-func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions) (client.Listed, error) {
+// list lists a local server for the engine, for the turn req names in its
+// recorded state or for no turn.
+func (l *localLister) list(ctx context.Context, name string, cfg config.MCPServer, opts mcp.ListOptions, req local.ListRequest) (client.Listed, error) {
 	lister, err := l.get(ctx)
 	if err != nil {
 		return client.Listed{}, fmt.Errorf("%w: %s: %w", mcp.ErrNotOffered, name, err)
 	}
-	return lister.List(ctx, name, cfg, opts)
+	return lister.ListFor(ctx, name, cfg, opts, req)
 }
 
 // prepare builds the run's lister from the run's roster at engine start,

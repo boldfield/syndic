@@ -48,7 +48,9 @@ type Launcher struct {
 // at the state directory and TMPDIR at the temporary directory, the proxy
 // variables under a network list, and the names in env, resolved here and
 // nowhere journaled. Nothing is returned for a server the roster does not
-// list as a local one.
+// list as a local one. An instance that runs unconfined (req.Unconfined) is
+// given no proxy: the server's network_allow is not applied to it, no
+// listener is opened and no credential is made (v26 delta, section 6).
 func (l *Launcher) Launch(req mcp.InstanceRequest) (Launch, error) {
 	cfg, ok := l.Servers[req.Server]
 	if !ok {
@@ -90,7 +92,7 @@ func (l *Launcher) Launch(req mcp.InstanceRequest) (Launch, error) {
 	}
 	var out Launch
 	var proxyURL string
-	if len(cfg.NetworkAllow) > 0 {
+	if len(cfg.NetworkAllow) > 0 && !req.Unconfined {
 		if l.Proxy == nil {
 			return Launch{}, fmt.Errorf("mcp: server %q: network_allow needs an instance proxy and there is none", req.Server)
 		}

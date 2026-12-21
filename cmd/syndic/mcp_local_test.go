@@ -193,3 +193,38 @@ func TestMCPDispatchesToInspectAndPin(t *testing.T) {
 		t.Errorf("no verb: code = %d", code)
 	}
 }
+
+// v26 delta, section 6: `syndic mcp inspect` and `pin` belong to no turn and
+// list under the roster's sandbox, as before the delta, for a server whose
+// instance is "run" as for any: the listing goes through a listing instance,
+// started confined under sandbox = "required", that ends with the listing;
+// no run instance is left running.
+func TestInspectOfARunServerListsUnderTheRostersSandboxAndEndsTheInstance(t *testing.T) {
+	srv := mcptest.New(mcptest.Config{Revisions: []string{mcptest.Legacy}, Tools: []json.RawMessage{mcptest.NewTool("search", "find")}})
+	tg, b := localTarget(t, srv)
+	tg.srv.Instance = config.MCPInstanceRun
+	tg.roster.MCP.Servers["stub"] = tg.srv
+	tg.roster.Tools = &config.ToolsConfig{Exec: &config.ExecConfig{Sandbox: config.ExecSandboxRequired}}
+
+	ls, err := listServer(context.Background(), tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ls.Tools) != 1 || ls.Tools[0].Name != "search" {
+		t.Fatalf("listing = %+v", ls)
+	}
+	starts := sandbox.StartsConfined(b.Fake)
+	if len(starts) != 1 || !starts[0].Confined || !starts[0].Spec.ServerPipes {
+		t.Fatalf("starts = %+v, want one confined listing instance", starts)
+	}
+	ended := map[int]bool{}
+	for _, tm := range b.Terminations() {
+		ended[tm.Call] = true
+	}
+	if !ended[0] {
+		t.Fatal("the listing instance of a run server was left running after the listing")
+	}
+	if srv.Called("tools/call") {
+		t.Fatal("the listing instance received a tool call")
+	}
+}
