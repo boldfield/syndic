@@ -78,22 +78,41 @@ type reloadProbeMsg struct {
 }
 
 // engineNotice is lines of the engine's shown in the chat as content: the
-// refusal lines of a reload, in the order received. Its place is one rule: a
-// notice stands after everything the chat had drawn when it was received,
-// and everything drawn later stands after it, whether that is a new turn, a
-// turn a first load held back, or later content of the turn that was open.
-// So a chat at the bottom shows it as it arrives (v6 addendum 1, section 3),
-// and what arrives after it is followed past it. The place is kept as the
-// turn the chat drew last at receipt and, by item of that turn, how many of
-// its characters were drawn: the content anchors of v6 addendum 1, which
-// hold across widths and across a progress line replaced in place.
+// refusal lines of a reload, in the order received. Where a notice stands is
+// one rule, built in placeNotices:
+//
+//   - A notice is placed between whole items. No item is ever split, and
+//     every item's rows are adjacent, so the contract of FollowRow holds.
+//   - A notice stands immediately before the first item, in the chat's
+//     order, that was not drawn when the notice was received or whose
+//     content has changed since then; every item after that point stands
+//     after the notice. An item drawn at receipt and unchanged since stands
+//     before it.
+//   - So content that arrives after a notice, whether a new turn, a held
+//     turn of the first load, a new item of the open turn, or more of an
+//     item that was already there (a loaded answer replacing "loading…", a
+//     growing draft, a new tool line in the progress item), is below the
+//     notice and is what a chat following at the bottom shows. A notice's
+//     place can move only upward over time, and an item once below a notice
+//     stays below it.
+//   - Two notices keep their order of receipt.
+//
+// An item's content is measured as the scroll model measures it (v6 addendum
+// 1, section 3): in the characters of the item's own text, which do not
+// depend on the width or the styles it is drawn with. drawn holds, by item,
+// the characters of every item the chat drew when the notice was received,
+// for as long as the item stands before the notice: placeNotices removes an
+// item from it when the item comes to stand after the notice, so it stays
+// there.
 type engineNotice struct {
 	id      int            // unique for the life of the process, so a row's anchor survives trimming
 	opening int            // the opening of the chat it arrived in
-	after   string         // the turn the chat drew last when it arrived; "" when it drew none
-	extent  map[string]int // by item of that turn, the characters of it the chat had drawn
+	drawn   map[string]int // by item, the characters the chat drew of it at receipt, while it stands before the notice
 	lines   []string       // raw lines; drawn as safe text
 }
+
+// noticeItemPrefix begins the item id of a notice's rows.
+const noticeItemPrefix = "notice/"
 
 // cmdReload sends reload, with force when the one argument is "force". There
 // is no confirmation prompt.
@@ -118,26 +137,22 @@ func cmdReload(a *App, args []string) tea.Cmd {
 	}
 }
 
-// chatEnd is where the chat ends now: the turn it draws last and, by item,
-// how many characters of that turn it draws, or "" and nil when it draws no
-// turn. A turn a first load holds back is not drawn, and a chat held entirely
-// ends at its head.
-func (a *App) chatEnd() (after string, extent map[string]int) {
-	in := a.chatIn()
-	slots, _ := chatSlots(a.state, chatTurns(a.state), in)
-	if len(slots) == 0 {
-		return "", nil
-	}
-	after = slots[len(slots)-1].id
-	_, rows, _, _ := chatRows(a.state, in)
-	extent = map[string]int{}
-	prefix := after + "/"
-	for _, r := range rows {
-		if strings.HasPrefix(r.Item, prefix) && r.End > extent[r.Item] {
-			extent[r.Item] = r.End
+// chatDrawn is what the chat draws now, by item: for each item of every turn
+// it draws, the characters of it, as the scroll model counts them. The
+// notices and the fork row are not items of a turn and are left out. A turn
+// a first load holds back is not drawn, and a chat held entirely draws
+// nothing.
+func (a *App) chatDrawn() map[string]int {
+	drawn := map[string]int{}
+	for _, r := range a.chatBuild().rows {
+		if r.Item == forkItem || strings.HasPrefix(r.Item, noticeItemPrefix) {
+			continue
+		}
+		if r.End > drawn[r.Item] {
+			drawn[r.Item] = r.End
 		}
 	}
-	return after, extent
+	return drawn
 }
 
 // onReloadReply shows a refusal or begins observing an accepted reload. An
@@ -149,10 +164,11 @@ func (a *App) chatEnd() (after string, extent map[string]int) {
 // refusal is shown whatever connection it arrived on: the engine answered it,
 // and a reconnect in between does not unsay it. A transport failure of a
 // connection since replaced is dropped like any stale message. Refusal lines
-// go where the chat ends as they arrive: the check runs beside other clients'
-// turns and before the open turn is tested (section 3), so a turn may have
-// arrived, or be open, when the lines come, and a chat following at the
-// bottom must show the lines and then what the turn draws after them.
+// stand after what the chat has drawn as they arrive (engineNotice): the
+// check runs beside other clients' turns and before the open turn is tested
+// (section 3), so a turn may have arrived, or be open, when the lines come,
+// and a chat following at the bottom must show the lines and then what the
+// turn draws after them.
 func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 	if msg.err == nil {
 		if r := a.state.Reload; r != nil && r.ID != msg.reply.ReloadID {
@@ -174,8 +190,7 @@ func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 			a.say(formatRefusal(msg.err))
 			return nil
 		}
-		after, extent := a.chatEnd()
-		a.addEngineNotice(a.opening, after, extent, we.Refusals)
+		a.addEngineNotice(a.opening, a.chatDrawn(), we.Refusals)
 	case wire.ErrorCodeBusy:
 		switch {
 		case we.TurnID != nil:
@@ -195,12 +210,12 @@ func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 	return nil
 }
 
-// addEngineNotice adds the lines to the chat after what it had drawn of the
-// turn named, in the opening named. The oldest notice goes when there are more
-// than the chat keeps; a notice is never cut.
-func (a *App) addEngineNotice(opening int, after string, extent map[string]int, lines []string) {
+// addEngineNotice adds the lines to the chat after what it has drawn, in the
+// opening named. The oldest notice goes when there are more than the chat
+// keeps; a notice is never cut.
+func (a *App) addEngineNotice(opening int, drawn map[string]int, lines []string) {
 	a.noticeSeq++
-	a.notices = append(a.notices, engineNotice{id: a.noticeSeq, opening: opening, after: after, extent: extent, lines: append([]string(nil), lines...)})
+	a.notices = append(a.notices, engineNotice{id: a.noticeSeq, opening: opening, drawn: drawn, lines: append([]string(nil), lines...)})
 	if n := len(a.notices) - maxEngineNotices; n > 0 {
 		a.notices = append([]engineNotice(nil), a.notices[n:]...)
 	}
@@ -217,87 +232,65 @@ func (a *App) noticesOf(opening int) []engineNotice {
 	return out
 }
 
-// noticePlaces is where the chat draws its notices: at its head, within or
-// after the turn named, or after every turn. The one rule is that a notice
-// stands after everything the chat had drawn when it was received, and
-// everything drawn later stands after it. A notice received when the chat
-// drew no turn heads it, and every turn drawn later, a first load's held
-// turns included, follows it. One received after a drawn turn stands in that
-// turn after the characters of it then drawn (spliceNotices), so the turn's
-// later content, an open turn's answer for one, follows it. One whose turn is
-// no longer drawn at all follows everything that is.
-type noticePlaces struct {
-	head  []engineNotice
-	after map[string][]engineNotice
-	tail  []engineNotice
+// noticePlace is where one notice stands: before row row of the turn in
+// slot slot, or after every turn when slot is the number of slots. overtook
+// lists the items that stood before the notice until this placement and
+// stand after it from now on.
+type noticePlace struct {
+	slot, row int
+	overtook  []string
 }
 
-// placeNotices sorts the notices by place, given the slots the chat draws.
-func placeNotices(notices []engineNotice, slots []chatSlot) noticePlaces {
-	var p noticePlaces
-	if len(notices) == 0 {
-		return p
-	}
-	drawn := make(map[string]bool, len(slots))
-	for _, sl := range slots {
-		drawn[sl.id] = true
-	}
-	p.after = map[string][]engineNotice{}
-	for _, n := range notices {
-		switch {
-		case n.after == "":
-			p.head = append(p.head, n)
-		case drawn[n.after]:
-			p.after[n.after] = append(p.after[n.after], n)
-		default:
-			p.tail = append(p.tail, n)
-		}
-	}
-	return p
+// atOrBefore reports whether the place is at or before row r of slot i.
+func (p noticePlace) atOrBefore(i, r int) bool {
+	return p.slot < i || p.slot == i && p.row <= r
 }
 
-// noticeSplit is the row of the turn before which the notice stands: the
-// first row that begins past what the chat had drawn of its item when the
-// notice was received, or that is of an item not then drawn; len(rows) when
-// every row was. A row that begins within what was drawn stands before the
-// notice however it has grown since, so a progress line replaced in place
-// stays where it was while the tool lines and the answer that come after it
-// follow the notice.
-func noticeSplit(n engineNotice, rows []FollowRow) int {
-	for i, r := range rows {
-		if e, ok := n.extent[r.Item]; !ok || r.Char >= e {
-			return i
+// placeNotices finds each notice's place among the rows of the turns the chat
+// draws, given in the chat's order, under the rule of engineNotice: before
+// the first item that is not in the notice's drawn set with the characters
+// recorded there, or after every turn when every item is. That item and
+// every item after it are then removed from the set, so that an item once
+// after the notice stays after it, and the place moves only upward: the
+// removed items are the place's overtook. A later notice never stands before
+// an earlier one: where its rule would put it earlier, the earlier one stands
+// with it, so both have moved up and neither down. The places are returned in
+// the notices' order, and are non-decreasing.
+func placeNotices(notices []engineNotice, turns [][]FollowRow) []noticePlace {
+	places := make([]noticePlace, len(notices))
+	for k, n := range notices {
+		p := noticePlace{slot: len(turns)}
+		found := false
+		for i, rows := range turns {
+			for r := 0; r < len(rows); {
+				item := rows[r].Item
+				end := r
+				for end < len(rows) && rows[end].Item == item {
+					end++
+				}
+				if !found {
+					if chars, ok := n.drawn[item]; !ok || chars != rows[end-1].End {
+						found = true
+						p.slot, p.row = i, r
+					}
+				}
+				if found {
+					if _, ok := n.drawn[item]; ok {
+						delete(n.drawn, item)
+						p.overtook = append(p.overtook, item)
+					}
+				}
+				r = end
+			}
+		}
+		places[k] = p
+	}
+	for k := len(places) - 2; k >= 0; k-- {
+		if !places[k].atOrBefore(places[k+1].slot, places[k+1].row) {
+			places[k].slot, places[k].row = places[k+1].slot, places[k+1].row
 		}
 	}
-	return len(rows)
-}
-
-// spliceNotices draws the notices that stand in one turn among its rows, each
-// before the row noticeSplit names, in the order received. A notice is never
-// drawn before an older one: a later notice whose place is earlier, because
-// the turn drew less when it was received, stands with the older.
-func spliceNotices(lines []string, rows []FollowRow, notices []engineNotice, width int) ([]string, []FollowRow) {
-	if len(notices) == 0 {
-		return lines, rows
-	}
-	at := make([]int, len(notices))
-	for i, n := range notices {
-		at[i] = noticeSplit(n, rows)
-	}
-	outLines := make([]string, 0, len(lines))
-	outRows := make([]FollowRow, 0, len(rows))
-	k := 0
-	for i := 0; i <= len(rows); i++ {
-		for k < len(notices) && at[k] <= i {
-			nl, nr := noticeRows(notices[k:k+1], width)
-			outLines, outRows = append(outLines, nl...), append(outRows, nr...)
-			k++
-		}
-		if i < len(rows) {
-			outLines, outRows = append(outLines, lines[i]), append(outRows, rows[i])
-		}
-	}
-	return outLines, outRows
+	return places
 }
 
 // noticeRows draws the notices, in order: a headline, then each line as
@@ -306,7 +299,7 @@ func spliceNotices(lines []string, rows []FollowRow, notices []engineNotice, wid
 // arrive.
 func noticeRows(notices []engineNotice, width int) (lines []string, rows []FollowRow) {
 	for _, n := range notices {
-		item := fmt.Sprintf("notice/%d", n.id)
+		item := fmt.Sprintf("%s%d", noticeItemPrefix, n.id)
 		char := 0
 		add := func(l string) {
 			c := max(rowChars(l), 1)

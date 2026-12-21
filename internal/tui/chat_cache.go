@@ -195,8 +195,26 @@ func chatTurnKey(s State, in chatInput, rec turnRecords, id string, first, trimm
 	return k, true
 }
 
+// chatBuilt is the chat as built: its lines, for every line the item it belongs to
+// and the characters of it shown, the index of the newest turn's first line, each
+// turn's first line, and the items a notice came to stand before in this build,
+// each with the index of the row of that notice's headline (placeNotices).
+type chatBuilt struct {
+	lines     []string
+	rows      []FollowRow
+	lastTurn  int
+	starts    []int
+	overtaken map[string]int
+}
+
 // rows is chatRows, reusing the rows of the turns whose values did not change.
 func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []FollowRow, lastTurn int, starts []int) {
+	b := c.build(s, in)
+	return b.lines, b.rows, b.lastTurn, b.starts
+}
+
+// build is rows with everything it worked out.
+func (c *chatTurnCache) build(s State, in chatInput) chatBuilt {
 	ids := chatTurns(s)
 	trimmed := trimmedTurns(s, ids)
 	var rec turnRecords
@@ -207,6 +225,8 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 	if c != nil {
 		kept = make(map[string]keptTurn, len(ids))
 	}
+	var lines []string
+	var rows []FollowRow
 	if c != nil && c.sized[0] > 0 {
 		lines, rows = make([]string, 0, c.sized[0]), make([]FollowRow, 0, c.sized[1])
 	}
@@ -220,19 +240,11 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		lines, rows = append(lines, fl...), append(rows, fr...)
 	}
 	slots, held := chatSlots(s, ids, in)
-	// The engine's notices stand after everything the chat had drawn when they arrived, and
-	// everything drawn later stands after them: at the head of the chat, or in the turn that
-	// was last then after the characters of it then drawn (spliceNotices). Like the fork row
-	// they read no turn's values and are not kept; the kept rows of a turn are spliced, not
-	// changed. One whose turn is no longer drawn follows everything that is (placeNotices).
-	notices := placeNotices(in.notices, slots)
-	nl, nr := noticeRows(notices.head, in.width)
-	lines, rows = append(lines, nl...), append(rows, nr...)
+	slotLines := make([][]string, len(slots))
+	slotRows := make([][]FollowRow, len(slots))
 	for i, slot := range slots {
 		id := slot.id
 		first := i == 0 && !held
-		lastTurn = len(lines)
-		starts = append(starts, lastTurn)
 		var tl []string
 		var tr []FollowRow
 		if slot.unread {
@@ -254,15 +266,48 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 				c.live = true
 			}
 		}
-		tl, tr = spliceNotices(tl, tr, notices.after[id], in.width)
-		lines = append(lines, tl...)
-		rows = append(rows, tr...)
+		slotLines[i], slotRows[i] = tl, tr
 	}
-	nl, nr = noticeRows(notices.tail, in.width)
-	lines, rows = append(lines, nl...), append(rows, nr...)
+	// The engine's notices stand between whole items: each before the first item
+	// that was not drawn when it was received or has changed since, and after every
+	// turn when none has (engineNotice). placeNotices finds the places from the turns'
+	// rows, in the chat's order; the notices' rows are put among them here. Like the
+	// fork row they read no turn's values and are not kept, and the kept rows of a
+	// turn are not changed.
+	places := placeNotices(in.notices, slotRows)
+	var b chatBuilt
+	k := 0
+	emit := func(i, r int) {
+		for k < len(places) && places[k].atOrBefore(i, r) {
+			for _, item := range places[k].overtook {
+				if _, ok := b.overtaken[item]; !ok {
+					if b.overtaken == nil {
+						b.overtaken = map[string]int{}
+					}
+					b.overtaken[item] = len(rows)
+				}
+			}
+			nl, nr := noticeRows(in.notices[k:k+1], in.width)
+			lines, rows = append(lines, nl...), append(rows, nr...)
+			k++
+		}
+	}
+	for i := range slots {
+		emit(i, 0)
+		b.lastTurn = len(lines)
+		b.starts = append(b.starts, b.lastTurn)
+		for r := range slotRows[i] {
+			if r > 0 {
+				emit(i, r)
+			}
+			lines, rows = append(lines, slotLines[i][r]), append(rows, slotRows[i][r])
+		}
+	}
+	emit(len(slots), 0)
 	if c != nil {
 		c.sized = [2]int{len(lines), len(rows)}
 		c.turns = kept // the turns that left the scope are dropped with it
 	}
-	return lines, rows, lastTurn, starts
+	b.lines, b.rows = lines, rows
+	return b
 }

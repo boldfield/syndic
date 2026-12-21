@@ -99,6 +99,9 @@ func (a *App) forkRowIn() *forkRow {
 	}
 }
 
+// forkItem is the item id of the fork row's rows.
+const forkItem = "fork"
+
 // forkRows is the fork row wrapped to width, one item of the chat.
 func forkRows(fr *forkRow, width int) ([]string, []FollowRow) {
 	lines := SafeTextWithPrefix(fr.text, width)
@@ -106,7 +109,7 @@ func forkRows(fr *forkRow, width int) ([]string, []FollowRow) {
 	char := 0
 	for i, l := range lines {
 		n := max(rowChars(l), 1)
-		rows = append(rows, FollowRow{Item: "fork", Char: char, End: char + n})
+		rows = append(rows, FollowRow{Item: forkItem, Char: char, End: char + n})
 		char += n
 		if !fr.plain {
 			lines[i] = dimmed.Render(l)

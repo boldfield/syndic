@@ -2227,11 +2227,8 @@ func (a *App) layoutChat() chatLayout {
 		lines, rows, starts = a.chatKept.lines, a.chatKept.rows, a.chatKept.starts
 	default:
 		a.chatRowsCalls++
-		if a.noChatReuse {
-			lines, rows, _, starts = chatRows(a.state, a.chatIn())
-		} else {
-			lines, rows, _, starts = a.chatTurnRows.rows(a.state, a.chatIn())
-		}
+		b := a.chatBuild()
+		lines, rows, starts = b.lines, b.rows, b.starts
 		a.chatKept = chatKeptRows{lines, rows, starts}
 	}
 	var first, count int
@@ -2244,6 +2241,21 @@ func (a *App) layoutChat() chatLayout {
 	}
 	a.chatLaidOut = true
 	return chatLayout{lines, rows, starts, first, bottom, count}
+}
+
+// chatBuild builds the chat's rows as the View draws them. An engine notice that
+// came to stand before an item the chat drew after it takes the chat's seen mark
+// with it when the mark is in that item (Follow.MarkOvertaken), so that the rows
+// of the notice count as new.
+func (a *App) chatBuild() chatBuilt {
+	var b chatBuilt
+	if a.noChatReuse {
+		b = (*chatTurnCache)(nil).build(a.state, a.chatIn())
+	} else {
+		b = a.chatTurnRows.build(a.state, a.chatIn())
+	}
+	a.chatFollow.MarkOvertaken(b.rows, b.overtaken)
+	return b
 }
 
 // moveChat moves the chat on its rows as they are now. The View after the last message

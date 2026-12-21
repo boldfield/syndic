@@ -497,7 +497,7 @@ func TestReloadRefusalStaysInTheOpeningItWasTypedIn(t *testing.T) {
 func TestReloadNoticeRowsHaveStableItemsAcrossTrimming(t *testing.T) {
 	a := chatApp(t)
 	for i := range maxEngineNotices + 1 {
-		a.addEngineNotice(a.opening, "", nil, []string{fmt.Sprintf("line %d", i)})
+		a.addEngineNotice(a.opening, nil, []string{fmt.Sprintf("line %d", i)})
 	}
 	if len(a.notices) != maxEngineNotices || a.notices[0].lines[0] != "line 1" || a.notices[0].id != 2 {
 		t.Fatalf("notices after one too many: %d, first %+v", len(a.notices), a.notices[0])
@@ -1234,8 +1234,8 @@ func TestReloadNoticeDuringFirstLoadDoesNotHideALaterTurn(t *testing.T) {
 	if !r.app.firstLoadInProgress() {
 		t.Fatal("the first load is not holding the second turn")
 	}
-	if after, _ := r.app.chatEnd(); after != "" {
-		t.Fatalf("the chat ends at %q, want its head while every turn is held", after)
+	if drawn := r.app.chatDrawn(); len(drawn) != 0 {
+		t.Fatalf("the chat draws %v, want nothing while every turn is held", drawn)
 	}
 
 	r.dispatch("/reload")
@@ -1418,41 +1418,311 @@ func TestReloadRefusalDuringAnOpenTurnDoesNotHideItsAnswer(t *testing.T) {
 	}
 }
 
-// noticeSplit places a notice in a turn's rows by what was drawn of each item
-// when it was received: a row that begins within that stands before it, even
-// when its item has grown since, as a progress line replaced in place does; a
-// row that begins past it, or of an item not then drawn, stands after it.
-func TestNoticeSplitByTheExtentDrawnAtReceipt(t *testing.T) {
-	n := engineNotice{after: "t1", extent: map[string]int{"t1/blank": 1, "t1/input": 10, "t1/progress": 30}}
-	rows := []FollowRow{
+// toolFrames delivers, through Update, a tool call of attempt at1 of turn t1
+// that was accepted and then executed: one new tool line of the progress
+// item.
+func (r *reloadRig) toolCall(seq int64, id, name string) {
+	r.t.Helper()
+	if _, ok := r.app.state.Attempts["at1"]; !ok {
+		r.app.state.Attempts["at1"] = AttemptInfo{ID: "at1", TurnID: "t1", Participant: "alice", Phase: "author"}
+	}
+	r.app.Update(eventMsg{gen: r.app.gen, frame: chatFrame(r.t, seq, wire.EventKindToolCallAccepted, map[string]any{
+		"call_id": id, "attempt_id": "at1", "participant": "alice", "name": name, "class": "none"})})
+	r.app.Update(eventMsg{gen: r.app.gen, frame: chatFrame(r.t, seq+1, wire.EventKindToolResult, map[string]any{
+		"call_id": id, "result_id": "r" + id, "status": "executed", "byte_len": 9})})
+}
+
+// wantBodyOrder fails unless each text is found in body after the one before it.
+func wantBodyOrder(t *testing.T, body string, texts ...string) {
+	t.Helper()
+	last := -1
+	for _, want := range texts {
+		at := strings.Index(body, want)
+		if at < 0 {
+			t.Fatalf("%q is not shown:\n%s", want, body)
+		}
+		if at < last {
+			t.Fatalf("%q is out of order:\n%s", want, body)
+		}
+		last = at
+	}
+}
+
+// wantWhole fails unless every row of the item is adjacent to the next: no
+// notice stands inside it.
+func wantWhole(t *testing.T, rows []FollowRow, item string) {
+	t.Helper()
+	first, last := -1, -1
+	for i, r := range rows {
+		if r.Item == item {
+			if first < 0 {
+				first = i
+			}
+			last = i
+		}
+	}
+	if first < 0 {
+		t.Fatalf("no row of %s", item)
+	}
+	for i := first; i <= last; i++ {
+		if rows[i].Item != item {
+			t.Fatalf("%s is cut at row %d by %s", item, i, rows[i].Item)
+		}
+	}
+}
+
+// The rule of engineNotice: a notice stands before the first item that was
+// not drawn when it was received or has changed since, between whole items;
+// its place moves only upward, an item once after it stays after it, and a
+// later notice never stands before an earlier one. The seen mark of a view
+// moves before a notice that came to stand before the mark's item.
+func TestNoticePlacedBetweenWholeItems(t *testing.T) {
+	t1 := []FollowRow{
 		{Item: "t1/blank", Char: 0, End: 1},
 		{Item: "t1/input", Char: 0, End: 10},
-		{Item: "t1/progress", Char: 0, End: 34},  // the line, replaced in place, grew
-		{Item: "t1/progress", Char: 34, End: 50}, // a tool line that came after
+		{Item: "t1/progress", Char: 0, End: 30},
 	}
-	if got := noticeSplit(n, rows); got != 3 {
-		t.Fatalf("split at %d, want 3: before the tool line", got)
+	t2 := []FollowRow{
+		{Item: "t2/blank", Char: 0, End: 1},
+		{Item: "t2/input", Char: 0, End: 8},
+		{Item: "t2/answer", Char: 0, End: 12},
 	}
-	rows = []FollowRow{
-		{Item: "t1/blank", Char: 0, End: 1},
-		{Item: "t1/input", Char: 0, End: 10},
-		{Item: "t1/outcome", Char: 0, End: 20},
-		{Item: "t1/answer", Char: 0, End: 40},
+	drawn := func() map[string]int {
+		return map[string]int{"t1/blank": 1, "t1/input": 10, "t1/progress": 30}
 	}
-	if got := noticeSplit(n, rows); got != 2 {
-		t.Fatalf("split at %d, want 2: before the outcome the turn drew later", got)
+	// Every item drawn and unchanged: after every turn.
+	n := engineNotice{id: 1, drawn: drawn()}
+	if p := placeNotices([]engineNotice{n}, [][]FollowRow{t1}); p[0].slot != 1 || p[0].row != 0 || len(p[0].overtook) != 0 {
+		t.Fatalf("unchanged turn: place %+v, want after it", p[0])
 	}
-	if got := noticeSplit(n, rows[:2]); got != 2 {
-		t.Fatalf("split at %d, want 2: after every row that was drawn", got)
+	// A turn not drawn at receipt stands after the notice, whole.
+	if p := placeNotices([]engineNotice{n}, [][]FollowRow{t1, t2}); p[0].slot != 1 || p[0].row != 0 {
+		t.Fatalf("a later turn: place %+v, want before it", p[0])
 	}
-	if got := noticeSplit(engineNotice{after: "t1"}, rows); got != 0 {
-		t.Fatalf("split at %d, want 0: nothing of the turn was drawn", got)
+	// The progress item grew by a tool line: the notice stands before the
+	// whole item, and the item is overtaken.
+	grown := []FollowRow{t1[0], t1[1], {Item: "t1/progress", Char: 0, End: 30}, {Item: "t1/progress", Char: 30, End: 50}}
+	p := placeNotices([]engineNotice{n}, [][]FollowRow{grown, t2})
+	if p[0].slot != 0 || p[0].row != 2 || len(p[0].overtook) != 1 || p[0].overtook[0] != "t1/progress" {
+		t.Fatalf("a grown item: place %+v, want before the progress item, overtaking it", p[0])
 	}
-	// Spliced, the notice's rows stand at the split, and the turn's rows keep their anchors.
-	lines := []string{"", "> q", "outcome", "answer"}
-	n.lines = []string{"one line"}
-	ol, or := spliceNotices(lines, rows, []engineNotice{n}, 80)
-	if len(ol) != 6 || len(or) != 6 || ol[2] != reloadRefusedHeadline || or[2].Item != "notice/0" || or[4] != rows[2] || or[5] != rows[3] {
-		t.Fatalf("spliced lines %q rows %+v", ol, or)
+	// The item's characters return to what was drawn at receipt: it stays
+	// after the notice, and is not overtaken again.
+	if p := placeNotices([]engineNotice{n}, [][]FollowRow{t1, t2}); p[0].slot != 0 || p[0].row != 2 || len(p[0].overtook) != 0 {
+		t.Fatalf("an item once after the notice: place %+v, want still before the progress item", p[0])
+	}
+	// An item that replaced its placeholder in place, under the same id,
+	// stands whole after the notice: the answer "loading…" that loaded.
+	loading := []FollowRow{t2[0], t2[1], {Item: "t2/answer", Char: 0, End: 8}}
+	n2 := engineNotice{id: 2, drawn: map[string]int{"t2/blank": 1, "t2/input": 8, "t2/answer": 8}}
+	loaded := []FollowRow{t2[0], t2[1], {Item: "t2/answer", Char: 0, End: 40}, {Item: "t2/answer", Char: 40, End: 80}}
+	if p := placeNotices([]engineNotice{n2}, [][]FollowRow{loading}); p[0].slot != 1 {
+		t.Fatalf("loading: place %+v, want after the turn", p[0])
+	}
+	if p := placeNotices([]engineNotice{n2}, [][]FollowRow{loaded}); p[0].slot != 0 || p[0].row != 2 {
+		t.Fatalf("loaded: place %+v, want before the whole answer", p[0])
+	}
+	// A later notice whose rule would put it before an earlier one stands
+	// with it: neither moves down.
+	early := engineNotice{id: 3, drawn: map[string]int{"t1/blank": 1, "t1/input": 10, "t1/progress": 30, "t2/blank": 1, "t2/input": 8, "t2/answer": 12}}
+	late := engineNotice{id: 4, drawn: map[string]int{"t1/blank": 1}}
+	ps := placeNotices([]engineNotice{early, late}, [][]FollowRow{t1, t2})
+	if ps[0].slot != 0 || ps[0].row != 1 || ps[1].slot != 0 || ps[1].row != 1 {
+		t.Fatalf("places %+v, want both before t1/input", ps)
+	}
+
+	// Drawn, through the chat's own builder: the notice's rows stand between
+	// whole items, and the seen mark follows the rule.
+	a := chatApp(t)
+	a.height = 16
+	addTurn(a, "t1", 1, "approved", "first question", numbered("first answer", 30))
+	addTurn(a, "t2", 2, "author_dispatched", "second question", "")
+	a.state.CurrentTurn = "t2"
+	a.state.Attempts["at1"] = AttemptInfo{ID: "at1", TurnID: "t2", Participant: "alice", Phase: "author"}
+	press(a, tea.KeyMsg{Type: tea.KeyHome})
+	if l := a.layoutChat(); l.bottom || l.count != 0 {
+		t.Fatalf("after Home: bottom %t, count %d", l.bottom, l.count)
+	}
+	a.addEngineNotice(a.opening, a.chatDrawn(), []string{"one line"})
+	a.chatLaidOut, a.chatKeptValid = false, false
+	l := a.layoutChat()
+	wantBodyOrder(t, strings.Join(l.lines, "\n"), "second question", "turn in progress", reloadRefusedHeadline, "one line")
+	if l.count != 2 {
+		t.Fatalf("count after the notice = %d, want its 2 rows", l.count)
+	}
+	// The progress item gains a tool line: it stands whole after the notice,
+	// and the mark, which was at the end of the progress line, moves before
+	// the notice, so the notice's rows and the item's count as new.
+	a.state = applyEvidence(a.state, "t2", 3, wire.EventKindToolCallAccepted, evBody(map[string]any{
+		"call_id": "c1", "attempt_id": "at1", "participant": "alice", "name": "search_docs", "class": "none"}))
+	a.chatLaidOut, a.chatKeptValid = false, false
+	l = a.layoutChat()
+	wantBodyOrder(t, strings.Join(l.lines, "\n"), "second question", reloadRefusedHeadline, "one line", "turn in progress", "search_docs")
+	wantWhole(t, l.rows, "t2/progress")
+	wantWhole(t, l.rows, "notice/1")
+	if l.count != 4 {
+		t.Fatalf("count after the tool line = %d, want 4: the notice's 2 rows, the progress line and the tool line", l.count)
+	}
+}
+
+// Opus, round 5: an approved turn whose answer had not loaded, drawn as
+// "loading…", is filled in under the same item after the refusal. The answer
+// stands whole after the notice, and a chat at the bottom follows it.
+func TestReloadNoticeStandsBeforeTheAnswerThatLoadsAfterIt(t *testing.T) {
+	r := newReloadRig(t)
+	lines := refusalLines(64)
+	r.eng.set(func(e *reloadEngine) { e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: lines} })
+	r.connect()
+	addTurn(r.app, "t1", 1, "approved", "the question", "placeholder")
+	delete(r.app.content.data, "candidate:cand-t1") // the candidate's content is still being fetched
+	r.app.chatLaidOut, r.app.chatKeptValid = false, false
+	if v := r.app.View(); !strings.Contains(v, "loading…") {
+		t.Fatalf("the answer is not loading:\n%s", v)
+	}
+	r.dispatch("/reload")
+	wantBodyOrder(t, chatBody(r.app), "the question", "approved by", "loading…", reloadRefusedHeadline, "refusal 63", "refusal 00")
+	if v := r.app.View(); !strings.Contains(v, "refusal 00:") {
+		t.Fatalf("the refusal is not shown:\n%s", v)
+	}
+
+	var answer []string
+	for i := range 80 {
+		answer = append(answer, fmt.Sprintf("completed answer %d", i))
+	}
+	r.app.Update(contentMsg{ref: "candidate:cand-t1", data: strings.Join(answer, "\n")})
+	body := chatBody(r.app)
+	wantBodyOrder(t, body, "the question", "approved by", reloadRefusedHeadline, "refusal 63", "refusal 00", "completed answer 0", "completed answer 1", "completed answer 79")
+	if strings.Contains(body, "loading…") {
+		t.Fatalf("the placeholder outlived the answer:\n%s", body)
+	}
+	l := r.app.layoutChat()
+	wantWhole(t, l.rows, "t1/answer")
+	if v := r.app.View(); !strings.Contains(v, "completed answer 79") || strings.Contains(v, "refusal 00:") {
+		t.Fatalf("a chat at the bottom does not show the loaded answer's last rows:\n%s", v)
+	}
+}
+
+// Opus, round 5: a turn whose input was not loaded, drawn as "(input not
+// loaded)", has it filled in under the same item after the refusal. The input
+// stands whole after the notice, and the turn's outcome and answer with it.
+func TestReloadNoticeStandsBeforeTheInputThatLoadsAfterIt(t *testing.T) {
+	r := newReloadRig(t)
+	r.eng.set(func(e *reloadEngine) {
+		e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: []string{"the refusal line"}}
+	})
+	r.connect()
+	addTurn(r.app, "t1", 1, "approved", "", "the answer")
+	if v := r.app.View(); !strings.Contains(v, "(input not loaded)") {
+		t.Fatalf("the input is not the placeholder:\n%s", v)
+	}
+	r.dispatch("/reload")
+	wantBodyOrder(t, chatBody(r.app), "(input not loaded)", "approved by", "the answer", "the refusal line")
+
+	ti := r.app.state.Turns["t1"]
+	ti.InputRef = "input:t1"
+	r.app.state.Turns["t1"] = ti
+	r.app.Update(contentMsg{ref: "input:t1", data: "the question that was asked"})
+	body := chatBody(r.app)
+	wantBodyOrder(t, body, "the refusal line", "the question that was asked", "approved by", "the answer")
+	if strings.Contains(body, "(input not loaded)") {
+		t.Fatalf("the placeholder outlived the input:\n%s", body)
+	}
+	l := r.app.layoutChat()
+	wantWhole(t, l.rows, "t1/input")
+	if v := r.app.View(); !strings.Contains(v, "the answer") {
+		t.Fatalf("a chat at the bottom does not show the turn:\n%s", v)
+	}
+}
+
+// Sol, round 5: a tool call arrives in the progress item after the refusal.
+// The item stands whole after the notice, the rows of each item are adjacent,
+// and the scroll model works across the notice: Home then Down twice lands on
+// the notice's first row, and Up reaches the question.
+func TestReloadNoticeBeforeTheProgressItemThatGrows(t *testing.T) {
+	r := newReloadRig(t)
+	lines := refusalLines(64)
+	r.eng.set(func(e *reloadEngine) { e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: lines} })
+	r.connect()
+	addTurn(r.app, "t1", 1, "author_dispatched", "the question", "")
+	r.app.state.CurrentTurn = "t1"
+	r.dispatch("/reload")
+	wantBodyOrder(t, chatBody(r.app), "the question", "turn in progress", reloadRefusedHeadline, "refusal 00")
+
+	r.toolCall(101, "c1", "search_docs")
+	l := r.app.layoutChat()
+	body := strings.Join(l.lines, "\n")
+	wantBodyOrder(t, body, "the question", reloadRefusedHeadline, "refusal 63", "refusal 00", "turn in progress", "search_docs")
+	wantWhole(t, l.rows, "t1/progress")
+	wantWhole(t, l.rows, "notice/1")
+	if n := len(l.rows); l.rows[n-2].Item != "t1/progress" || l.rows[n-1].Item != "t1/progress" || l.rows[n-1].Char != l.rows[n-2].End {
+		t.Fatalf("the progress item's last rows %+v", l.rows[n-2:])
+	}
+
+	press(r.app, tea.KeyMsg{Type: tea.KeyHome})
+	pressN(r.app, tea.KeyDown, 2)
+	l = r.app.layoutChat()
+	if l.first != 2 || l.rows[2].Item != "notice/1" || !strings.Contains(l.lines[2], reloadRefusedHeadline) {
+		t.Fatalf("after Home and Down twice the first row is %d (%s), want 2, the notice's headline", l.first, l.rows[l.first].Item)
+	}
+	if first := window(r.app)[0]; !strings.Contains(first, reloadRefusedHeadline) {
+		t.Fatalf("the window's first row is %q, want the headline", first)
+	}
+	press(r.app, tea.KeyMsg{Type: tea.KeyUp})
+	l = r.app.layoutChat()
+	if l.first != 1 || !strings.Contains(l.lines[1], "the question") {
+		t.Fatalf("after Up the first row is %d (%q), want the question", l.first, l.lines[l.first])
+	}
+	if first := window(r.app)[0]; !strings.Contains(first, "the question") {
+		t.Fatalf("the window's first row is %q, want the question", first)
+	}
+}
+
+// Sol, round 5: with the chat away from the bottom and its mark at the end
+// of the running turn's progress line, a refusal of 64 lines adds 65 rows,
+// and a tool call that then arrives puts the progress item after the notice.
+// The mark, set when the progress line stood before the notice, stands
+// before it still, so the conversation line counts every row after it: the
+// notice's 65, the progress line and the tool line.
+func TestReloadNoticeCountsEveryNewRowWhenTheProgressItemMovesAfterIt(t *testing.T) {
+	r := newReloadRig(t)
+	lines := refusalLines(64)
+	r.eng.set(func(e *reloadEngine) { e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: lines} })
+	r.connect()
+	r.app.workDir = "/ws" // so the conversation line has room for the count
+	addTurn(r.app, "t0", 1, "approved", "earlier question", numbered("earlier answer", 80))
+	addTurn(r.app, "t1", 2, "author_dispatched", "the question", "")
+	r.app.state.CurrentTurn = "t1"
+	if v := r.app.View(); !strings.Contains(v, "turn in progress") {
+		t.Fatalf("the running turn is not at the bottom:\n%s", v)
+	}
+	press(r.app, tea.KeyMsg{Type: tea.KeyHome})
+	if l := r.app.layoutChat(); l.bottom || l.count != 0 || strings.Contains(conversationLine(r.app), "new lines") {
+		t.Fatalf("after Home: bottom %t, count %d, line %q", l.bottom, l.count, conversationLine(r.app))
+	}
+
+	r.dispatch("/reload")
+	if l, line := r.app.layoutChat(), conversationLine(r.app); l.count != 65 || !strings.Contains(line, "↓ 65 new lines") {
+		t.Fatalf("after the refusal the count is %d and the conversation line reads %q, want 65 new lines", l.count, line)
+	}
+
+	r.toolCall(101, "c1", "search_docs")
+	l := r.app.layoutChat()
+	wantBodyOrder(t, strings.Join(l.lines, "\n"), "earlier answer 79", "the question", reloadRefusedHeadline, "refusal 00", "turn in progress", "search_docs")
+	wantWhole(t, l.rows, "t1/progress")
+	if line := conversationLine(r.app); l.count != 67 || !strings.Contains(line, "↓ 67 new lines") {
+		t.Fatalf("after the tool call the count is %d and the conversation line reads %q, want 67 new lines: the notice's 65, the progress line and the tool line", l.count, line)
+	}
+	if l.first != 0 {
+		t.Fatalf("the first row moved to %d", l.first)
+	}
+	// Another tool call grows the item that is already after the notice:
+	// one more row, and no row counted twice.
+	r.toolCall(103, "c2", "read_file")
+	if line := conversationLine(r.app); !strings.Contains(line, "↓ 68 new lines") {
+		t.Fatalf("after the second tool call the conversation line reads %q, want 68 new lines", line)
+	}
+	press(r.app, tea.KeyMsg{Type: tea.KeyEnd})
+	if l := r.app.layoutChat(); !l.bottom || l.count != 0 {
+		t.Fatalf("after End: bottom %t, count %d", l.bottom, l.count)
 	}
 }
