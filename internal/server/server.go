@@ -837,6 +837,7 @@ func (c *connection) handleRequest(frame wire.Frame) {
 		if !c.decode(frame, &req, required...) {
 			return
 		}
+		readRequireTip(frame.Body, &req)
 		reply, err := c.server.engine.Submit(req)
 		c.respond(frame.ID, "submit", reply, err)
 	case wire.RequestCancel:
@@ -1097,6 +1098,30 @@ func (c *connection) decode(frame wire.Frame, req any, required ...string) bool 
 		return false
 	}
 	return true
+}
+
+// readRequireTip reads require_tip from the body's own bytes (v28 delta,
+// section 2): a form that is wrong (given twice, not a string, not well
+// formed, over 256 bytes) sets RequireTipFault, which the engine answers; a
+// right one sets RequireTip, the empty string included; an absent member
+// leaves both. A body ReadMembers cannot read otherwise was accepted by the
+// decode, and is left as that decode read it.
+func readRequireTip(body []byte, req *wire.SubmitRequest) {
+	members, err := wire.ReadMembers(body, false, "require_tip")
+	if err != nil {
+		req.RequireTipFault = errors.Is(err, wire.ErrMemberRepeated)
+		return
+	}
+	m := members["require_tip"]
+	if !m.Present {
+		return
+	}
+	tip, err := wire.WellFormedString(m.Raw)
+	if err != nil || len(tip) > wire.MaxRequireTipBytes {
+		req.RequireTipFault = true
+		return
+	}
+	req.RequireTip = &tip
 }
 
 // hasRetryOf reports whether a submit body carries a non-empty retry_of, which

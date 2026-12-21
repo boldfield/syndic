@@ -630,6 +630,43 @@ func (tx *Tx) ConversationLine(conversationID string) ([]LineTurn, error) {
 	return turns, rows.Err()
 }
 
+// ErrNoSuchConversation is returned by ConversationTip for an id that names no
+// conversation, so a caller can tell it from a conversation that has no tip.
+var ErrNoSuchConversation = errors.New("no such conversation")
+
+// ConversationTip returns the id of the last turn of the conversation's line,
+// in whatever state that turn is (v28 delta, section 1, "Tip"); hasTip is
+// false when the line is empty. conversationID is a full id; one that names no
+// conversation is ErrNoSuchConversation.
+//
+// The line's order is depth descending, then turn rowid ascending
+// (ConversationLine), so its last turn is the conversation's own turn of the
+// greatest rowid, which is creation order and not a timestamp two turns can
+// share. A conversation with no turn of its own ends its line at its fork
+// point: an ancestor contributes its turns only up to and including the fork
+// point's rowid. One row is read, whatever the number of turns or forks.
+func (tx *Tx) ConversationTip(conversationID string) (turnID string, hasTip bool, err error) {
+	var own, fork sql.NullString
+	err = tx.tx.QueryRow(`
+		SELECT (SELECT t.id FROM turns t WHERE t.conversation_id = c.id ORDER BY t.rowid DESC LIMIT 1),
+			c.fork_turn_id
+		FROM conversations c WHERE c.id = ?
+	`, conversationID).Scan(&own, &fork)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, fmt.Errorf("conversation %q: %w", conversationID, ErrNoSuchConversation)
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("query conversation tip: %w", err)
+	}
+	switch {
+	case own.Valid:
+		return own.String, true, nil
+	case fork.Valid:
+		return fork.String, true, nil
+	}
+	return "", false, nil
+}
+
 // InheritedTurnCount is the number of inherited turns of the conversation:
 // none for a root.
 func (tx *Tx) InheritedTurnCount(conversationID string) (int, error) {

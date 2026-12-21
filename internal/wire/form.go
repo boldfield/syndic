@@ -12,6 +12,7 @@ import (
 const (
 	DetailRequestIDTooLong    = "request_id_too_long"
 	DetailSubmissionIDTooLong = "submission_id_too_long"
+	DetailRequireTip          = "require_tip"
 )
 
 // Bounds, in UTF-8 bytes of the decoded string (v24 delta, section 1,
@@ -20,6 +21,7 @@ const (
 	MaxRequestIDBytes    = 128
 	MaxCreationIDBytes   = 128
 	MaxSubmissionIDBytes = 256
+	MaxRequireTipBytes   = 256
 )
 
 // ErrMemberRepeated is the failure of a body that gives one of the request's

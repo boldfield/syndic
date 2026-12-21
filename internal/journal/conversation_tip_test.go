@@ -1,0 +1,122 @@
+package journal_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/journal"
+)
+
+// tip reads the conversation's tip and checks it against the last element of
+// its line.
+func (f *lineFixture) tip(t *testing.T, conv string) (string, bool) {
+	t.Helper()
+	var id string
+	var has bool
+	var line []journal.LineTurn
+	if err := f.store.Tx(func(tx *journal.Tx) (err error) {
+		if id, has, err = tx.ConversationTip(conv); err != nil {
+			return err
+		}
+		line, err = tx.ConversationLine(conv)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(line) == 0 {
+		if has || id != "" {
+			t.Errorf("tip = %q, %v for an empty line", id, has)
+		}
+		return id, has
+	}
+	if want := line[len(line)-1].ID; !has || id != want {
+		t.Errorf("tip = %q, %v, want last of line %q", id, has, want)
+	}
+	return id, has
+}
+
+func (f *lineFixture) wantTip(t *testing.T, conv, want string) {
+	t.Helper()
+	if id, has := f.tip(t, conv); !has || id != want {
+		t.Errorf("tip = %q, %v, want %q", id, has, want)
+	}
+}
+
+// Acceptance line 16, at the journal: none.
+func TestConversationTipOfARootWithNoTurnIsNone(t *testing.T) {
+	t.Parallel()
+	f := newLineFixture(t)
+	if _, has := f.tip(t, f.createConversation(t, nil)); has {
+		t.Error("a new conversation has a tip")
+	}
+}
+
+// Acceptance line 16, at the journal: the last own turn.
+func TestConversationTipIsTheLastTurnInAnyState(t *testing.T) {
+	t.Parallel()
+	f := newLineFixture(t)
+
+	one := f.createConversation(t, nil)
+	a := f.turn(t, one, "a")
+	f.wantTip(t, one, a)
+
+	open := f.createConversation(t, nil)
+	f.turn(t, open, "x")
+	o := f.createTurn(t, f.run, open)
+	f.wantTip(t, open, o)
+
+	selecting := f.createConversation(t, nil)
+	f.turn(t, selecting, "y")
+	s := f.createTurn(t, f.run, selecting)
+	if _, err := f.db.Conn().Exec(`UPDATE turns SET began_selecting = 1 WHERE id = ?`, s); err != nil {
+		t.Fatal(err)
+	}
+	f.wantTip(t, selecting, s)
+}
+
+// Acceptance line 5, at the journal: a child with no turn of its own has its
+// fork point as its tip, and a child's turns are not in its parent's line.
+func TestConversationTipOfForks(t *testing.T) {
+	t.Parallel()
+	f := newLineFixture(t)
+	parent := f.createConversation(t, nil)
+	f.turn(t, parent, "a")
+	b := f.turn(t, parent, "b")
+	c := f.turn(t, parent, "c")
+
+	// A fork point that is not the parent's last turn.
+	child := f.fork(t, b)
+	f.wantTip(t, child, b)
+	f.wantTip(t, parent, c)
+
+	own := f.turn(t, child, "d")
+	f.wantTip(t, child, own)
+	f.wantTip(t, parent, c)
+
+	f.turn(t, child, "e")
+	last := f.turn(t, child, "f")
+	f.wantTip(t, child, last)
+	f.wantTip(t, parent, c)
+
+	// A grandchild, with and without a turn of its own.
+	grand := f.fork(t, own)
+	f.wantTip(t, grand, own)
+	g := f.turn(t, grand, "g")
+	f.wantTip(t, grand, g)
+	f.wantTip(t, child, last)
+}
+
+func TestConversationTipOfAnUnknownConversationIsAnError(t *testing.T) {
+	t.Parallel()
+	f := newLineFixture(t)
+	err := f.store.Tx(func(tx *journal.Tx) error {
+		_, has, err := tx.ConversationTip("no-such-conversation")
+		if has {
+			t.Error("hasTip for an unknown conversation")
+		}
+		return err
+	})
+	if !errors.Is(err, journal.ErrNoSuchConversation) {
+		t.Errorf("err = %v, want ErrNoSuchConversation", err)
+	}
+}

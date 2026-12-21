@@ -197,6 +197,10 @@ func renderAnswer(s State, turnID string, in answerInput) string {
 type chatItem struct {
 	id    string
 	lines []string
+	// source is the key of the values the item is built from, and of nothing it is
+	// drawn with (chat_source.go). It is the same at every width and in every mode,
+	// and differs whenever the item's content does.
+	source string
 	// undrawn, when set, is for each row of the item's lines the spaces the word
 	// rule left undrawn at its end; they belong to that row's positions.
 	undrawn []int
@@ -212,23 +216,41 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		return nil
 	}
 	var items []chatItem
-	add := func(id string, lines ...string) {
-		items = append(items, chatItem{id: id, lines: lines})
+	// Each item's source key (chat_source.go) is of the values it is built from.
+	// add takes the key beside the id; the keys name every value the lines read,
+	// and none of the width, the mode or the clock they are drawn with.
+	add := func(id, source string, lines ...string) {
+		items = append(items, chatItem{id: id, lines: lines, source: source})
 		if id == "outcome" {
 			if line := integratedLine(s, ti); line != "" {
 				items[len(items)-1].lines = append(items[len(items)-1].lines, contentPrefix+safeLine(line))
 			}
 		}
 	}
-	addAnswer := func(raw string) {
-		out, undrawn, facts := shownAnswer(raw, in.width, in)
-		items = append(items, chatItem{id: "answer", lines: []string{out}, undrawn: undrawn, facts: facts})
+	// The outcome line reads the turn's end, its approvers, its rounds, the
+	// review count, the reason and the override's reason, and the integrated
+	// line under it reads the preset and the proposals received.
+	outcomeSource := func() string {
+		var preset any
+		if dp, ok := deliberatePresetOf(s, ti); ok {
+			preset = dp
+		}
+		return sourceKey("outcome", ti.State, ti.CandidateHash, ti.Round, approvers(s, turnID), in.reviewCount,
+			ti.TerminalReason, in.overrideReason, preset, proposalsReceived(s, turnID))
 	}
+	// addAnswer draws the body behind the ref; its source is the body as fetched.
+	addAnswer := func(ref string) {
+		out, undrawn, facts := shownAnswer(bodyRaw(in.content, ref), in.width, in)
+		items = append(items, chatItem{id: "answer", lines: []string{out}, undrawn: undrawn, facts: facts, source: sourceKey("answer", bodySource(in.content, ref))})
+	}
+	// The placeholder of an answer whose ref is not yet known stands for the
+	// candidate the turn names; its source is that it is not yet drawn.
+	loadingSource := sourceKey("answer", "loading", ti.CandidateHash)
 	candidate := func() {
 		if refs := answerRefs(s, turnID, in); len(refs) > 0 {
-			addAnswer(bodyRaw(in.content, refs[0]))
+			addAnswer(refs[0])
 		} else if ti.CandidateHash != nil {
-			add("answer", "loading…")
+			add("answer", loadingSource, "loading…")
 		}
 	}
 
@@ -244,36 +266,41 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 			case ti.Round > 1:
 				by += fmt.Sprintf(" after %d revisions", ti.Round)
 			}
-			add("outcome", outcomeLines(markApproved, fmt.Sprintf("approved by %s against %s", by, hash), in)...)
+			add("outcome", outcomeSource(), outcomeLines(markApproved, fmt.Sprintf("approved by %s against %s", by, hash), in)...)
 			if line := reducedReviewLine(ti); line != "" {
-				add("reduced", contentPrefix+safeLine(line))
+				add("reduced", sourceKey("reduced", ti.TerminalReason, ti.Reviewers), contentPrefix+safeLine(line))
 			}
 			if n := lookupCount(s, turnID); n > 0 {
-				add("lookups", fmt.Sprintf("%schecked with %d lookups", contentPrefix, n))
+				add("lookups", sourceKey("lookups", n), fmt.Sprintf("%schecked with %d lookups", contentPrefix, n))
 			}
 		}
 		candidate()
 
 	case "solo_complete":
-		add("outcome", outcomeLines(markSolo, "UNREVIEWED (solo)", in)...)
+		add("outcome", outcomeSource(), outcomeLines(markSolo, "UNREVIEWED (solo)", in)...)
 		if refs := answerRefs(s, turnID, in); len(refs) > 0 {
-			addAnswer(bodyRaw(in.content, refs[0]))
+			addAnswer(refs[0])
 		} else {
-			add("answer", "loading…")
+			add("answer", loadingSource, "loading…")
 		}
 
 	case "incomplete":
-		add("outcome", outcomeLines(markIncomplete, "INCOMPLETE, not approved", in)...)
+		add("outcome", outcomeSource(), outcomeLines(markIncomplete, "INCOMPLETE, not approved", in)...)
 		if ti.TerminalReason != nil {
-			add("reason", shownPlain(*ti.TerminalReason, in.width))
-			if text := budgetExplanation(turnID, *ti.TerminalReason, in.budgetNotice, ti.Budget, toolResultsOf(s, turnID)); text != "" {
-				add("budget", shownPlain(text, in.width))
+			add("reason", sourceKey("reason", *ti.TerminalReason), shownPlain(*ti.TerminalReason, in.width))
+			tools := toolResultsOf(s, turnID)
+			// The budget line's source is the explanation it states, before layout.
+			// The last budget notice is one value for every turn; budgetExplanation
+			// reads it only when it names this turn, and so does the key, through
+			// the text: a notice for another turn leaves this item's key as it was.
+			if text := budgetExplanation(turnID, *ti.TerminalReason, in.budgetNotice, ti.Budget, tools); text != "" {
+				add("budget", sourceKey("budget", text), shownPlain(text, in.width))
 			}
 		}
 		for _, b := range blockItems(in.openBlocks, in.width) {
-			add(b.id, b.lines...)
+			add(b.id, b.source, b.lines...)
 		}
-		add("no-answer", noApprovedAnswer(ti.State))
+		add("no-answer", sourceKey("no-answer", ti.State), noApprovedAnswer(ti.State))
 		if ti.CandidateHash != nil {
 			candidate()
 		}
@@ -283,22 +310,22 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		if reason == "" && ti.TerminalReason != nil && *ti.TerminalReason != "override" {
 			reason = *ti.TerminalReason
 		}
-		add("outcome", outcomeLines(markIncomplete, "HUMAN OVERRIDE: "+reason, in)...)
+		add("outcome", outcomeSource(), outcomeLines(markIncomplete, "HUMAN OVERRIDE: "+reason, in)...)
 		if note := effectsNotApprovedLine(ti); note != "" {
-			add("effects", shownPlain(note, in.width))
+			add("effects", sourceKey("effects", ti.Effects), shownPlain(note, in.width))
 		}
 		candidate()
 
 	case "cancelled":
 		if ti.CandidateHash == nil {
-			add("outcome", outcomeLines(markCancelled, "cancelled before candidate", in)...)
-			add("no-answer", noApprovedAnswer(ti.State))
+			add("outcome", outcomeSource(), outcomeLines(markCancelled, "cancelled before candidate", in)...)
+			add("no-answer", sourceKey("no-answer", ti.State), noApprovedAnswer(ti.State))
 			break
 		}
-		add("outcome", outcomeLines(markCancelled, "CANCELLED, not approved", in)...)
-		add("no-answer", noApprovedAnswer(ti.State))
+		add("outcome", outcomeSource(), outcomeLines(markCancelled, "CANCELLED, not approved", in)...)
+		add("no-answer", sourceKey("no-answer", ti.State), noApprovedAnswer(ti.State))
 		for _, b := range blockItems(in.openBlocks, in.width) {
-			add(b.id, b.lines...)
+			add(b.id, b.source, b.lines...)
 		}
 		candidate()
 
@@ -308,12 +335,21 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 			if in.plainMode {
 				draftText = "!! UNREVIEWED DRAFT !!"
 			}
-			add("draft", styledOutcomeLines(markSolo, draftText, in, draftBanner)...)
+			add("draft", sourceKey("draft", refs[0]), styledOutcomeLines(markSolo, draftText, in, draftBanner)...)
 			if !noSuchContent(in.content.Get(refs[0])) {
-				addAnswer(bodyRaw(in.content, refs[0]))
+				addAnswer(refs[0])
 			}
 		}
-		add("progress", append([]string{progressLine(s, turnID, in.now, in.plainMode)}, cappedToolProgressLines(s, turnID, in.width, in.plainMode)...)...)
+		// The progress item's source is the turn's live state: its record, with
+		// the phase, the round and each participant's state, its attempts and
+		// its tool calls, and the preset it runs under. The clock the elapsed
+		// time and the spinner read is not its source.
+		var preset any
+		if dp, ok := deliberatePresetOf(s, ti); ok {
+			preset = dp
+		}
+		progressSource := sourceKey("progress", ti, turnAttempts(s, turnID), sortedCalls(s, turnID), preset)
+		add("progress", progressSource, append([]string{progressLine(s, turnID, in.now, in.plainMode)}, cappedToolProgressLines(s, turnID, in.width, in.plainMode)...)...)
 	}
 	return items
 }
@@ -383,7 +419,7 @@ func blockItems(blocks []wire.OpenBlock, width int) []chatItem {
 		if b.State != "open" {
 			continue
 		}
-		items = append(items, chatItem{id: "block:" + b.ID, lines: blockLines([]wire.OpenBlock{b}, width)})
+		items = append(items, chatItem{id: "block:" + b.ID, lines: blockLines([]wire.OpenBlock{b}, width), source: sourceKey("block", b)})
 	}
 	return items
 }

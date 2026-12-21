@@ -335,7 +335,7 @@ func TestRenderBanners(t *testing.T) {
 	s.UnapprovedProfile = ptr("fast")
 	want := []string{
 		"deadlines: provisional",
-		"roster file changed since start; restart the engine to apply",
+		"roster file changed since start; /reload to apply",
 		"engine: reconnecting",
 		"quick: unapproved fast",
 	}
@@ -441,7 +441,7 @@ func TestProvisionalBanner(t *testing.T) {
 }
 
 func TestRosterChangedBanner(t *testing.T) {
-	const banner = "roster file changed since start; restart the engine to apply"
+	const banner = "roster file changed since start; /reload to apply"
 	h := newHarness(t)
 	d := startRig(t, h)
 	if strings.Contains(d.app.View(), banner) {
