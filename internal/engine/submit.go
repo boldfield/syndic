@@ -253,6 +253,11 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		bad.Detail = strPtr("submission_id_required")
 		return wire.SubmitReply{}, bad
 	}
+	if req.RequireTipFault {
+		bad := refusal(wire.ErrorCodeBadRequest)
+		bad.Detail = strPtr(wire.DetailRequireTip)
+		return wire.SubmitReply{}, bad
+	}
 	hash, err := submissionHash(req)
 	if err != nil {
 		return wire.SubmitReply{}, err
