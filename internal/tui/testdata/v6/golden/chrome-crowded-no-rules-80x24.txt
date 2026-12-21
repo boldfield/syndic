@@ -5,7 +5,7 @@ conversation: new (created at the first submit) · workspace /ws/alpha
   more 4
   more 5
 identity: unknown(name-matched): alpha
-roster file changed since start; restart the engine to apply
+roster file changed since start; /reload to apply
 
 
 

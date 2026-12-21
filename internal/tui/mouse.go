@@ -132,9 +132,11 @@ func (a *App) reviewCountAt(x, y int, hs heights) (string, bool) {
 	for i, sl := range slots {
 		ids[i] = sl.id
 	}
+	// The row is a turn's when it is between the turn's start and its end; the rows
+	// of an engine notice between turns, or after the last, are no turn's.
 	turn := -1
 	for i, s := range starts {
-		if s <= idx {
+		if s <= idx && idx < turnEnd(starts, chat.ends, i, len(lines)) {
 			turn = i
 		}
 	}

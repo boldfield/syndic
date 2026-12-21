@@ -191,6 +191,24 @@ type MessageInfo struct {
 	ByteLen int64
 }
 
+// ReloadState is the reload the TUI observes (v12 delta, section 6): from a
+// reload_accepted reply or an engine_stopping event carrying a reload_id until
+// an engine answers hello with that id and state started, or a started hello
+// of another run shows some other start.
+type ReloadState struct {
+	// ID is the reload_id being observed.
+	ID string
+	// OldRun is the run that is ending. A started hello without the id from
+	// another run is some other start; from this run it is the old engine
+	// still stopping.
+	OldRun string
+	// Probing is set while the latest hello carried the id and state probing.
+	Probing bool
+	// Unconfirmed is set when no engine has answered hello for 15 seconds
+	// since the connection was lost; the next answer clears it.
+	Unconfirmed bool
+}
+
 // BudgetNotice holds the last budget event.
 type BudgetNotice struct {
 	Kind        string
@@ -217,6 +235,7 @@ type State struct {
 	StreamTurn          string
 	LastSeq             int64
 	ConnState           ConnectionState
+	Reload              *ReloadState // the reload being observed, or nil
 	TurnState           map[string]string
 	Run                 RunInfo
 	Participants        map[string]ParticipantInfo
