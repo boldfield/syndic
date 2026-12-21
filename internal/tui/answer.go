@@ -289,8 +289,12 @@ func answerItems(s State, turnID string, in answerInput) []chatItem {
 		if ti.TerminalReason != nil {
 			add("reason", sourceKey("reason", *ti.TerminalReason), shownPlain(*ti.TerminalReason, in.width))
 			tools := toolResultsOf(s, turnID)
+			// The budget line's source is the explanation it states, before layout.
+			// The last budget notice is one value for every turn; budgetExplanation
+			// reads it only when it names this turn, and so does the key, through
+			// the text: a notice for another turn leaves this item's key as it was.
 			if text := budgetExplanation(turnID, *ti.TerminalReason, in.budgetNotice, ti.Budget, tools); text != "" {
-				add("budget", sourceKey("budget", *ti.TerminalReason, in.budgetNotice, ti.Budget, tools), shownPlain(text, in.width))
+				add("budget", sourceKey("budget", text), shownPlain(text, in.width))
 			}
 		}
 		for _, b := range blockItems(in.openBlocks, in.width) {
