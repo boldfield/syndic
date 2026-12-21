@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/boldfield/syndic/internal/client"
@@ -77,15 +78,21 @@ type reloadProbeMsg struct {
 }
 
 // engineNotice is lines of the engine's shown in the chat as content: the
-// refusal lines of a reload, in the order received. It stands where the chat
-// ended when it arrived: after the turn the chat then showed last, in the
-// opening then open. So a chat at the bottom shows it as it arrives (v6
-// addendum 1, section 3), and turns that arrive after it follow it.
+// refusal lines of a reload, in the order received. Its place is one rule: a
+// notice stands after everything the chat had drawn when it was received,
+// and everything drawn later stands after it, whether that is a new turn, a
+// turn a first load held back, or later content of the turn that was open.
+// So a chat at the bottom shows it as it arrives (v6 addendum 1, section 3),
+// and what arrives after it is followed past it. The place is kept as the
+// turn the chat drew last at receipt and, by item of that turn, how many of
+// its characters were drawn: the content anchors of v6 addendum 1, which
+// hold across widths and across a progress line replaced in place.
 type engineNotice struct {
-	id      int      // unique for the life of the process, so a row's anchor survives trimming
-	opening int      // the opening of the chat it arrived in
-	after   string   // the turn it follows; "" for the head of the chat
-	lines   []string // raw lines; drawn as safe text
+	id      int            // unique for the life of the process, so a row's anchor survives trimming
+	opening int            // the opening of the chat it arrived in
+	after   string         // the turn the chat drew last when it arrived; "" when it drew none
+	extent  map[string]int // by item of that turn, the characters of it the chat had drawn
+	lines   []string       // raw lines; drawn as safe text
 }
 
 // cmdReload sends reload, with force when the one argument is "force". There
@@ -111,24 +118,46 @@ func cmdReload(a *App, args []string) tea.Cmd {
 	}
 }
 
-// lastChatTurn is the turn the chat shows last, or "" when it shows none.
-func (a *App) lastChatTurn() string {
-	ids := chatTurns(a.state)
-	if len(ids) == 0 {
-		return ""
+// chatEnd is where the chat ends now: the turn it draws last and, by item,
+// how many characters of that turn it draws, or "" and nil when it draws no
+// turn. A turn a first load holds back is not drawn, and a chat held entirely
+// ends at its head.
+func (a *App) chatEnd() (after string, extent map[string]int) {
+	in := a.chatIn()
+	slots, _ := chatSlots(a.state, chatTurns(a.state), in)
+	if len(slots) == 0 {
+		return "", nil
 	}
-	return ids[len(ids)-1]
+	after = slots[len(slots)-1].id
+	_, rows, _, _ := chatRows(a.state, in)
+	extent = map[string]int{}
+	prefix := after + "/"
+	for _, r := range rows {
+		if strings.HasPrefix(r.Item, prefix) && r.End > extent[r.Item] {
+			extent[r.Item] = r.End
+		}
+	}
+	return after, extent
 }
 
 // onReloadReply shows a refusal or begins observing an accepted reload. An
-// engine's refusal is shown whatever connection it arrived on: the engine
-// answered it, and a reconnect in between does not unsay it. A transport
-// failure of a connection since replaced is dropped like any stale message.
-// Refusal lines go where the chat ends as they arrive: the check runs beside
-// other clients' turns, so a turn may have arrived since the command was
-// typed, and a chat following at the bottom must show the lines.
+// accepted reply never replaces an observation in progress for a different
+// reload id: the reply is of a reload whose stopping event was missed and
+// whose start the newer reload's run has since outlived, and it changes
+// nothing. With no other observation in progress it begins the reload's own,
+// as when the connection was lost before the stopping event. An engine's
+// refusal is shown whatever connection it arrived on: the engine answered it,
+// and a reconnect in between does not unsay it. A transport failure of a
+// connection since replaced is dropped like any stale message. Refusal lines
+// go where the chat ends as they arrive: the check runs beside other clients'
+// turns and before the open turn is tested (section 3), so a turn may have
+// arrived, or be open, when the lines come, and a chat following at the
+// bottom must show the lines and then what the turn draws after them.
 func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 	if msg.err == nil {
+		if r := a.state.Reload; r != nil && r.ID != msg.reply.ReloadID {
+			return nil
+		}
 		return a.beginReload(msg.reply.ReloadID, msg.reply.RunID)
 	}
 	var we *wire.Error
@@ -145,7 +174,8 @@ func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 			a.say(formatRefusal(msg.err))
 			return nil
 		}
-		a.addEngineNotice(a.opening, a.lastChatTurn(), we.Refusals)
+		after, extent := a.chatEnd()
+		a.addEngineNotice(a.opening, after, extent, we.Refusals)
 	case wire.ErrorCodeBusy:
 		switch {
 		case we.TurnID != nil:
@@ -165,12 +195,12 @@ func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 	return nil
 }
 
-// addEngineNotice adds the lines to the chat after the turn named, in the
-// opening named. The oldest notice goes when there are more than the chat
-// keeps; a notice is never cut.
-func (a *App) addEngineNotice(opening int, after string, lines []string) {
+// addEngineNotice adds the lines to the chat after what it had drawn of the
+// turn named, in the opening named. The oldest notice goes when there are more
+// than the chat keeps; a notice is never cut.
+func (a *App) addEngineNotice(opening int, after string, extent map[string]int, lines []string) {
 	a.noticeSeq++
-	a.notices = append(a.notices, engineNotice{id: a.noticeSeq, opening: opening, after: after, lines: append([]string(nil), lines...)})
+	a.notices = append(a.notices, engineNotice{id: a.noticeSeq, opening: opening, after: after, extent: extent, lines: append([]string(nil), lines...)})
 	if n := len(a.notices) - maxEngineNotices; n > 0 {
 		a.notices = append([]engineNotice(nil), a.notices[n:]...)
 	}
@@ -187,30 +217,26 @@ func (a *App) noticesOf(opening int) []engineNotice {
 	return out
 }
 
-// noticePlaces is where the chat draws its notices: at its head, after the
-// slot named, or after every slot. A notice stands after the turn it followed
-// when it arrived. While that turn is held back from the chat by a first load
-// (v6 addendum 8), the notice keeps its place among the turns that are drawn:
-// it follows the last drawn turn before its own, so a turn that arrived after
-// it is drawn after it (v6 addendum 1, section 3), and it takes its own turn's
-// place when that turn is drawn. A notice whose turn is no longer in the chat
-// at all follows everything that is.
+// noticePlaces is where the chat draws its notices: at its head, within or
+// after the turn named, or after every turn. The one rule is that a notice
+// stands after everything the chat had drawn when it was received, and
+// everything drawn later stands after it. A notice received when the chat
+// drew no turn heads it, and every turn drawn later, a first load's held
+// turns included, follows it. One received after a drawn turn stands in that
+// turn after the characters of it then drawn (spliceNotices), so the turn's
+// later content, an open turn's answer for one, follows it. One whose turn is
+// no longer drawn at all follows everything that is.
 type noticePlaces struct {
 	head  []engineNotice
 	after map[string][]engineNotice
 	tail  []engineNotice
 }
 
-// placeNotices sorts the notices by place, given the turns of the chat in
-// order and the slots it draws.
-func placeNotices(notices []engineNotice, ids []string, slots []chatSlot) noticePlaces {
+// placeNotices sorts the notices by place, given the slots the chat draws.
+func placeNotices(notices []engineNotice, slots []chatSlot) noticePlaces {
 	var p noticePlaces
 	if len(notices) == 0 {
 		return p
-	}
-	pos := make(map[string]int, len(ids))
-	for i, id := range ids {
-		pos[id] = i
 	}
 	drawn := make(map[string]bool, len(slots))
 	for _, sl := range slots {
@@ -218,31 +244,60 @@ func placeNotices(notices []engineNotice, ids []string, slots []chatSlot) notice
 	}
 	p.after = map[string][]engineNotice{}
 	for _, n := range notices {
-		k, inChat := pos[n.after]
 		switch {
 		case n.after == "":
 			p.head = append(p.head, n)
 		case drawn[n.after]:
 			p.after[n.after] = append(p.after[n.after], n)
-		case !inChat:
-			p.tail = append(p.tail, n)
 		default:
-			// The turn is held back: the notice follows the last drawn turn
-			// before it, or heads the chat when none is drawn before it.
-			before, at := "", -1
-			for _, sl := range slots {
-				if q, ok := pos[sl.id]; ok && q < k && q > at {
-					before, at = sl.id, q
-				}
-			}
-			if before == "" {
-				p.head = append(p.head, n)
-			} else {
-				p.after[before] = append(p.after[before], n)
-			}
+			p.tail = append(p.tail, n)
 		}
 	}
 	return p
+}
+
+// noticeSplit is the row of the turn before which the notice stands: the
+// first row that begins past what the chat had drawn of its item when the
+// notice was received, or that is of an item not then drawn; len(rows) when
+// every row was. A row that begins within what was drawn stands before the
+// notice however it has grown since, so a progress line replaced in place
+// stays where it was while the tool lines and the answer that come after it
+// follow the notice.
+func noticeSplit(n engineNotice, rows []FollowRow) int {
+	for i, r := range rows {
+		if e, ok := n.extent[r.Item]; !ok || r.Char >= e {
+			return i
+		}
+	}
+	return len(rows)
+}
+
+// spliceNotices draws the notices that stand in one turn among its rows, each
+// before the row noticeSplit names, in the order received. A notice is never
+// drawn before an older one: a later notice whose place is earlier, because
+// the turn drew less when it was received, stands with the older.
+func spliceNotices(lines []string, rows []FollowRow, notices []engineNotice, width int) ([]string, []FollowRow) {
+	if len(notices) == 0 {
+		return lines, rows
+	}
+	at := make([]int, len(notices))
+	for i, n := range notices {
+		at[i] = noticeSplit(n, rows)
+	}
+	outLines := make([]string, 0, len(lines))
+	outRows := make([]FollowRow, 0, len(rows))
+	k := 0
+	for i := 0; i <= len(rows); i++ {
+		for k < len(notices) && at[k] <= i {
+			nl, nr := noticeRows(notices[k:k+1], width)
+			outLines, outRows = append(outLines, nl...), append(outRows, nr...)
+			k++
+		}
+		if i < len(rows) {
+			outLines, outRows = append(outLines, lines[i]), append(outRows, rows[i])
+		}
+	}
+	return outLines, outRows
 }
 
 // noticeRows draws the notices, in order: a headline, then each line as
@@ -272,9 +327,11 @@ func noticeRows(notices []engineNotice, width int) (lines []string, rows []Follo
 // beginReload starts observing the reload id, whose ending run is oldRun,
 // unless a hello already confirmed it or its observation already began. An
 // observation begins once, on the accepted reply or the stopping event,
-// whichever is handled first: a reply handled late, after the observation it
-// began ended with its confirmation or with some other start, reopens
-// nothing, and never replaces the observation of a newer reload. The latest
+// whichever is handled first: a reply or event handled late, after the
+// observation it began ended with its confirmation or with some other start,
+// reopens nothing. A live stopping event of another reload replaces an
+// observation in progress, since the engine that stops is the one that was
+// up; an accepted reply does not, which onReloadReply sees to. The latest
 // hello an engine answered and is held to be answering, whether on the
 // connection held, on one being made or by a probe, settles what can be
 // settled at once: the new engine may have answered probing before the

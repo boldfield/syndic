@@ -220,11 +220,12 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 		lines, rows = append(lines, fl...), append(rows, fr...)
 	}
 	slots, held := chatSlots(s, ids, in)
-	// The engine's notices stand where the chat ended when they arrived: at the head of the
-	// chat, or after the turn that was last then. Like the fork row they read no turn's values
-	// and are not kept. One whose turn is held back keeps its place among the turns drawn;
-	// one whose turn left the chat follows everything that is (placeNotices).
-	notices := placeNotices(in.notices, ids, slots)
+	// The engine's notices stand after everything the chat had drawn when they arrived, and
+	// everything drawn later stands after them: at the head of the chat, or in the turn that
+	// was last then after the characters of it then drawn (spliceNotices). Like the fork row
+	// they read no turn's values and are not kept; the kept rows of a turn are spliced, not
+	// changed. One whose turn is no longer drawn follows everything that is (placeNotices).
+	notices := placeNotices(in.notices, slots)
 	nl, nr := noticeRows(notices.head, in.width)
 	lines, rows = append(lines, nl...), append(rows, nr...)
 	for i, slot := range slots {
@@ -253,10 +254,9 @@ func (c *chatTurnCache) rows(s State, in chatInput) (lines []string, rows []Foll
 				c.live = true
 			}
 		}
+		tl, tr = spliceNotices(tl, tr, notices.after[id], in.width)
 		lines = append(lines, tl...)
 		rows = append(rows, tr...)
-		nl, nr := noticeRows(notices.after[id], in.width)
-		lines, rows = append(lines, nl...), append(rows, nr...)
 	}
 	nl, nr = noticeRows(notices.tail, in.width)
 	lines, rows = append(lines, nl...), append(rows, nr...)

@@ -497,7 +497,7 @@ func TestReloadRefusalStaysInTheOpeningItWasTypedIn(t *testing.T) {
 func TestReloadNoticeRowsHaveStableItemsAcrossTrimming(t *testing.T) {
 	a := chatApp(t)
 	for i := range maxEngineNotices + 1 {
-		a.addEngineNotice(a.opening, "", []string{fmt.Sprintf("line %d", i)})
+		a.addEngineNotice(a.opening, "", nil, []string{fmt.Sprintf("line %d", i)})
 	}
 	if len(a.notices) != maxEngineNotices || a.notices[0].lines[0] != "line 1" || a.notices[0].id != 2 {
 		t.Fatalf("notices after one too many: %d, first %+v", len(a.notices), a.notices[0])
@@ -1234,8 +1234,8 @@ func TestReloadNoticeDuringFirstLoadDoesNotHideALaterTurn(t *testing.T) {
 	if !r.app.firstLoadInProgress() {
 		t.Fatal("the first load is not holding the second turn")
 	}
-	if r.app.lastChatTurn() != "t2" {
-		t.Fatalf("the chat's last turn is %q, want the held t2", r.app.lastChatTurn())
+	if after, _ := r.app.chatEnd(); after != "" {
+		t.Fatalf("the chat ends at %q, want its head while every turn is held", after)
 	}
 
 	r.dispatch("/reload")
@@ -1259,15 +1259,16 @@ func TestReloadNoticeDuringFirstLoadDoesNotHideALaterTurn(t *testing.T) {
 		t.Fatalf("a chat at the bottom does not show the later turn's last rows during the load:\n%s", v)
 	}
 
-	// The held read lands: the notice takes its place after its own turn.
+	// The held read lands and the held turns are drawn: drawn after the
+	// notice was received, they stand after it, as the new turn does.
 	landRead(r.app, "t2", seq["t2"], &wire.TurnReply{State: "approved", Mode: "review"})
 	if r.app.firstLoadInProgress() {
 		t.Fatal("the first load did not end")
 	}
 	body = chatBody(r.app)
-	a1, a2, n, a3 := strings.Index(body, "first answer"), strings.Index(body, "second answer"), strings.Index(body, "refusal 63"), strings.Index(body, "next answer 79")
-	if a1 < 0 || a2 < a1 || n < a2 || a3 < n {
-		t.Fatalf("order after the reveal: first %d, second %d, notice %d, third %d:\n%s", a1, a2, n, a3, body)
+	n, a1, a2, a3 := strings.Index(body, "refusal 63"), strings.Index(body, "first answer"), strings.Index(body, "second answer"), strings.Index(body, "next answer 79")
+	if n < 0 || a1 < n || a2 < a1 || a3 < a2 {
+		t.Fatalf("order after the reveal: notice %d, first %d, second %d, third %d:\n%s", n, a1, a2, a3, body)
 	}
 	if v := r.app.View(); !strings.Contains(v, "next answer 79") || strings.Contains(v, "refusal 00:") {
 		t.Fatalf("a chat at the bottom does not show the later turn's last rows after the reveal:\n%s", v)
@@ -1326,4 +1327,132 @@ func TestReloadLateAcceptedOfAnEndedObservationReopensNothing(t *testing.T) {
 		t.Fatalf("reload %+v reopened by a late reply", r.app.state.Reload)
 	}
 	r.wantNoEngineBanner()
+}
+
+// v12 sections 5 and 6: an accepted reply handled late, of a reload whose
+// stopping event was never handled because the connection was lost first,
+// does not replace the observation of a newer reload either. The stopping
+// event of the newer reload is live and begins its observation; the older
+// reply then changes nothing, and the newer engine's probing hello is what
+// the strip shows.
+func TestReloadLateAcceptedAfterAMissedStoppingDoesNotReplaceANewerObservation(t *testing.T) {
+	r := newReloadRig(t)
+	r.connect()
+	cmd := dispatch(r.app, "/reload")
+	reply := cmd()
+	// The connection goes before stopping(r1) is read; r1's start fails and
+	// a start by hand follows.
+	r.lose()
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "started"}
+	})
+	r.connect()
+	r.wantNoEngineBanner()
+	// run-3 reloads in turn.
+	r.stopping(102, "run-3", "r2")
+	r.wantBanner("engine: reloading")
+
+	// The accepted reply of r1 is handled only now.
+	r.app.Update(reply)
+	if rl := r.app.state.Reload; rl == nil || rl.ID != "r2" || rl.OldRun != "run-3" {
+		t.Fatalf("reload %+v after a late reply of a reload never observed", r.app.state.Reload)
+	}
+	r.eng.set(func(e *reloadEngine) {
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-4", ReloadID: "r2", State: "probing"}
+	})
+	r.connect()
+	r.wantBanner("engine: reloading (probing)")
+}
+
+// v12 section 3 tests the roster before the open turn, so a refusal can come
+// while a turn is open. The notice stands after what the chat had drawn of
+// that turn, its input and progress line, and the answer the turn draws later
+// stands after the notice: a chat at the bottom shows the answer's last rows
+// (v6 addendum 1, sections 3 and 4), with the notice in the scrollback above.
+func TestReloadRefusalDuringAnOpenTurnDoesNotHideItsAnswer(t *testing.T) {
+	r := newReloadRig(t)
+	lines := refusalLines(64)
+	r.eng.set(func(e *reloadEngine) { e.reloadErr = &wire.Error{Code: wire.ErrorCodeRosterInvalid, Refusals: lines} })
+	r.connect()
+	addTurn(r.app, "t1", 1, "reviewers_dispatched", "running question", "")
+	if v := r.app.View(); !strings.Contains(v, "turn in progress") {
+		t.Fatalf("the open turn is not shown:\n%s", v)
+	}
+	r.dispatch("/reload")
+	v := r.app.View()
+	if !strings.Contains(v, "refusal 00:") {
+		t.Fatalf("the refusal is not shown while the turn is open:\n%s", v)
+	}
+	body := chatBody(r.app)
+	q, p, n := strings.Index(body, "running question"), strings.Index(body, "turn in progress"), strings.Index(body, "refusal 63")
+	if q < 0 || p < q || n < p {
+		t.Fatalf("order while open: question %d, progress %d, notice %d:\n%s", q, p, n, body)
+	}
+
+	// The same turn completes with an answer taller than the window.
+	var answer []string
+	for i := range 80 {
+		answer = append(answer, fmt.Sprintf("completed answer %d", i))
+	}
+	addTurn(r.app, "t1", 1, "approved", "running question", strings.Join(answer, "\n"))
+	body = chatBody(r.app)
+	q, n, a0, a79 := strings.Index(body, "running question"), strings.Index(body, "refusal 63"), strings.Index(body, "completed answer 0"), strings.Index(body, "completed answer 79")
+	if q < 0 || n < q || a0 < n || a79 < a0 {
+		t.Fatalf("order once complete: question %d, notice %d, answer %d..%d:\n%s", q, n, a0, a79, body)
+	}
+	if strings.Contains(body, "turn in progress") {
+		t.Fatalf("the progress line outlived the turn:\n%s", body)
+	}
+	if v := r.app.View(); !strings.Contains(v, "completed answer 79") || strings.Contains(v, "refusal 00:") {
+		t.Fatalf("a chat at the bottom does not show the open turn's answer:\n%s", v)
+	}
+	// A turn that arrives after the notice follows the completed one.
+	addTurn(r.app, "t2", 2, "approved", "second question", "second answer")
+	body = chatBody(r.app)
+	n, a79, a2 := strings.Index(body, "refusal 63"), strings.Index(body, "completed answer 79"), strings.Index(body, "second answer")
+	if n < 0 || a79 < n || a2 < a79 {
+		t.Fatalf("order with a later turn: notice %d, answer %d, second %d:\n%s", n, a79, a2, body)
+	}
+	if v := r.app.View(); !strings.Contains(v, "second answer") {
+		t.Fatalf("the chat stopped following at the notice:\n%s", v)
+	}
+}
+
+// noticeSplit places a notice in a turn's rows by what was drawn of each item
+// when it was received: a row that begins within that stands before it, even
+// when its item has grown since, as a progress line replaced in place does; a
+// row that begins past it, or of an item not then drawn, stands after it.
+func TestNoticeSplitByTheExtentDrawnAtReceipt(t *testing.T) {
+	n := engineNotice{after: "t1", extent: map[string]int{"t1/blank": 1, "t1/input": 10, "t1/progress": 30}}
+	rows := []FollowRow{
+		{Item: "t1/blank", Char: 0, End: 1},
+		{Item: "t1/input", Char: 0, End: 10},
+		{Item: "t1/progress", Char: 0, End: 34},  // the line, replaced in place, grew
+		{Item: "t1/progress", Char: 34, End: 50}, // a tool line that came after
+	}
+	if got := noticeSplit(n, rows); got != 3 {
+		t.Fatalf("split at %d, want 3: before the tool line", got)
+	}
+	rows = []FollowRow{
+		{Item: "t1/blank", Char: 0, End: 1},
+		{Item: "t1/input", Char: 0, End: 10},
+		{Item: "t1/outcome", Char: 0, End: 20},
+		{Item: "t1/answer", Char: 0, End: 40},
+	}
+	if got := noticeSplit(n, rows); got != 2 {
+		t.Fatalf("split at %d, want 2: before the outcome the turn drew later", got)
+	}
+	if got := noticeSplit(n, rows[:2]); got != 2 {
+		t.Fatalf("split at %d, want 2: after every row that was drawn", got)
+	}
+	if got := noticeSplit(engineNotice{after: "t1"}, rows); got != 0 {
+		t.Fatalf("split at %d, want 0: nothing of the turn was drawn", got)
+	}
+	// Spliced, the notice's rows stand at the split, and the turn's rows keep their anchors.
+	lines := []string{"", "> q", "outcome", "answer"}
+	n.lines = []string{"one line"}
+	ol, or := spliceNotices(lines, rows, []engineNotice{n}, 80)
+	if len(ol) != 6 || len(or) != 6 || ol[2] != reloadRefusedHeadline || or[2].Item != "notice/0" || or[4] != rows[2] || or[5] != rows[3] {
+		t.Fatalf("spliced lines %q rows %+v", ol, or)
+	}
 }
