@@ -1325,10 +1325,6 @@ type applyForm struct {
 	order     []string            // the choices in the form's order
 	notice    string              // what the last refused choice said, kept on the form
 	own       []bool              // which panel lines are the TUI's own rows, drawn as they are
-	// sandboxNotices are the notices of the v26 delta shown while the form is
-	// open, drawn whole above it; the form's refresh would otherwise replace
-	// the panel they would be shown as.
-	sandboxNotices []string
 }
 
 // changeSetID is the id of the turn's change set, or "" when it has none.
@@ -1627,17 +1623,10 @@ func (a *App) refreshApplyForm() {
 	}
 	in := changesInput{content: a.content, check: a.baseChecks[f.turn], width: a.width, colour: !a.plainMode(), unsettled: a.changeSetWord(f.turn)}
 	a.panel, f.own = applyFormWithOwn(a.state, f.turn, a.candidateIDByTurn[f.turn], a.workspaceDir(), in, f.huhForm != nil)
-	var above []string
-	for _, n := range f.sandboxNotices {
-		// Wrapped at words, as the panel shows a notice.
-		above = append(above, strings.Split(renderPanel([]string{n}, nil, a.width), "\n")...)
-	}
 	if f.notice != "" {
-		above = append(above, wrapSafeRow(f.notice, a.width)...)
-	}
-	if len(above) > 0 {
-		a.panel = append(above, a.panel...)
-		f.own = append(make([]bool, len(above)), f.own...)
+		notice := wrapSafeRow(f.notice, a.width)
+		a.panel = append(notice, a.panel...)
+		f.own = append(make([]bool, len(notice)), f.own...)
 	}
 }
 

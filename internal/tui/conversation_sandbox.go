@@ -2,7 +2,6 @@ package tui
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -52,11 +51,9 @@ func (a *App) readSandboxNow() tea.Cmd {
 }
 
 // dropSandboxAndRead forgets the snapshot, then reads: a moment of section 7. The
-// read goes whatever other request is unanswered. The notice of the present
-// state rests on the snapshot, so it leaves the screen with it.
+// read goes whatever other request is unanswered.
 func (a *App) dropSandboxAndRead() tea.Cmd {
 	a.sandbox = nil
-	a.clearPresentStateNotice()
 	return a.readSandboxNow()
 }
 
@@ -286,34 +283,59 @@ func styleSandboxPhrase(line, phrase string, plain bool) string {
 
 // noteSandboxSnapshot shows the notice of the present state when the snapshot
 // just taken gives a stored opt-out the roster no longer permits, once for a
-// conversation while it stays open, a reconnect notwithstanding. A snapshot
-// that gives another state takes the notice off the screen, since it no
-// longer describes what is held.
+// conversation while it stays open, a reconnect notwithstanding: the first
+// snapshot after a reconnect that shows the state for the first time shows
+// it then. A snapshot of another state shows nothing. The notice is of the
+// read it is shown on; a later snapshot does not unsay it, and it stays in
+// the chat as a row of what was known when.
 func (a *App) noteSandboxSnapshot() {
-	if !a.sandbox.notPermitted() {
-		a.clearPresentStateNotice()
-		return
-	}
-	if a.sandboxNoticed {
+	if !a.sandbox.notPermitted() || a.sandboxNoticed {
 		return
 	}
 	a.sandboxNoticed = true
-	a.showSandboxNotice(noticePresentState)
+	a.showSandboxNotice(a.opening, noticePresentState)
 }
 
 // noteSubmitReply handles what the reply to a submit or a retry says of the
 // admitted turn. The notice of the admitted turn is shown when the reply
 // carries opt_out_not_applied, once per reply, whether or not a snapshot is
-// held; it changes neither the status line nor what the notice of the present
-// state rests on. The turn's record keeps the reply's members.
+// held, a replayed reply included; it changes neither the status line nor
+// what the notice of the present state rests on, and no read answered later
+// shows it again. It goes in the chat of the opening the submit was sent in,
+// since it is of that conversation's turn: the opening the reply names when
+// it names one, else the one open now. The turn's record keeps the reply's
+// members.
 func (a *App) noteSubmitReply(msg submitMsg) {
 	if msg.err != nil {
 		return
 	}
 	if msg.optOutNotApplied {
-		a.showSandboxNotice(noticeAdmittedTurn)
+		opening := a.opening
+		if msg.sub.openingSet {
+			opening = msg.sub.opening
+		}
+		a.showSandboxNotice(opening, noticeAdmittedTurn)
 	}
 	a.noteTurnSandbox(msg.turnID, msg.sandbox, msg.optOutNotApplied)
+}
+
+// showSandboxNotice shows a notice of this delta in the chat of the opening
+// named, as a notice of the engine's is shown (engineNotice, reload.go;
+// addChatNotice, chat_notice.go): a row of content, wrapped at spaces to
+// the width of each frame, that stands after
+// what the chat had drawn when it was received and before what arrives
+// later, so a chat following at the bottom shows it. It is read by scrolling
+// the chat like any row, at every size the TUI draws, and no key dismisses
+// it. It takes nothing from the message line or the panel, so the
+// conversation chooser, a question, a confirmation awaiting its reason, the
+// /apply form and /help are left as they are. The notice has no headline:
+// its words are the whole of it.
+func (a *App) showSandboxNotice(opening int, line string) {
+	var drawn map[string]string
+	if opening == a.opening {
+		drawn = a.chatDrawn()
+	}
+	a.addChatNotice(opening, drawn, "", []string{line}, true)
 }
 
 // turnSandbox is what a submit's reply said of a turn whose record does not
@@ -361,59 +383,5 @@ func (a *App) settleTurnSandbox() {
 	}
 	if turns != nil {
 		a.state.Turns = turns
-	}
-}
-
-// showSandboxNotice shows a notice of this delta whole, as a line of the
-// panel. View wraps the panel to the width the terminal has at each frame, so
-// a resize never clips the notice, and PgUp and PgDn scroll it where the body
-// is short. The panel keeps what it holds, and the notice goes under it: the
-// other notice of this delta, a yes/no question's lines, the context and
-// warning of a confirmation awaiting its reason, a /help, a wide outcome. So
-// neither notice replaces the other, and neither replaces what the operator
-// was looking at. While the /apply form owns the panel, which its refresh
-// redraws at each message, the notice is kept on the form and drawn above it.
-// The message line under the body is left as it is. Esc and Enter dismiss a
-// notice as they do any panel.
-func (a *App) showSandboxNotice(line string) {
-	if f := a.applyForm; f != nil {
-		if !slices.Contains(f.sandboxNotices, line) {
-			f.sandboxNotices = append(f.sandboxNotices, line)
-		}
-		return
-	}
-	if slices.Contains(a.panel, line) {
-		return
-	}
-	a.panel = append(slices.Clone(a.panel), line)
-}
-
-// sandboxNoticesShown is the notices of this delta the panel holds now, in
-// their order, for a prompt that takes the panel over to keep them in view.
-func (a *App) sandboxNoticesShown() []string {
-	var shown []string
-	for _, l := range a.panel {
-		if l == noticePresentState || l == noticeAdmittedTurn {
-			shown = append(shown, l)
-		}
-	}
-	return shown
-}
-
-// clearPresentStateNotice takes the notice of the present state off the
-// screen where it is still shown: when the snapshot it rested on is dropped,
-// or a snapshot of another state is taken, or the connection is lost. It
-// removes that line alone and leaves every other message, panel line and
-// notice as it is, the notice of an admitted turn included.
-func (a *App) clearPresentStateNotice() {
-	const line = noticePresentState
-	if i := slices.Index(a.panel, line); i >= 0 {
-		a.panel = slices.Delete(slices.Clone(a.panel), i, i+1)
-		if len(a.panel) == 0 {
-			a.panel, a.panelRow = nil, 0
-		}
-	}
-	if f := a.applyForm; f != nil {
-		f.sandboxNotices = slices.DeleteFunc(slices.Clone(f.sandboxNotices), func(n string) bool { return n == line })
 	}
 }

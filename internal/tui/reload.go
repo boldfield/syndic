@@ -108,10 +108,12 @@ type reloadProbeMsg struct {
 // placeNotices removes an item from it when the item comes to stand after the
 // notice, so it stays there.
 type engineNotice struct {
-	id      int               // unique for the life of the process, so a row's anchor survives trimming
-	opening int               // the opening of the chat it arrived in
-	drawn   map[string]string // by item, its source key at receipt, while it stands before the notice
-	lines   []string          // raw lines; drawn as safe text
+	id       int               // unique for the life of the process, so a row's anchor survives trimming
+	opening  int               // the opening of the chat it arrived in
+	drawn    map[string]string // by item, its source key at receipt, while it stands before the notice
+	headline string            // the row that heads the notice, drawn as it is; "" for a notice of lines alone
+	lines    []string          // raw lines; drawn as safe text
+	atWords  bool              // the lines are the TUI's own words, wrapped at spaces rather than wherever the width falls
 }
 
 // noticeItemPrefix begins the item id of a notice's rows.
@@ -209,15 +211,11 @@ func (a *App) onReloadReply(msg reloadReplyMsg) tea.Cmd {
 	return nil
 }
 
-// addEngineNotice adds the lines to the chat after what it has drawn, in the
-// opening named. The oldest notice goes when there are more than the chat
-// keeps; a notice is never cut.
+// addEngineNotice adds the refusal lines of a reload to the chat after what
+// it has drawn, in the opening named, under the reload's headline
+// (addChatNotice, chat_notice.go).
 func (a *App) addEngineNotice(opening int, drawn map[string]string, lines []string) {
-	a.noticeSeq++
-	a.notices = append(a.notices, engineNotice{id: a.noticeSeq, opening: opening, drawn: drawn, lines: append([]string(nil), lines...)})
-	if n := len(a.notices) - maxEngineNotices; n > 0 {
-		a.notices = append([]engineNotice(nil), a.notices[n:]...)
-	}
+	a.addChatNotice(opening, drawn, reloadRefusedHeadline, lines, false)
 }
 
 // noticesOf is the notices of one chat opening, oldest first.
@@ -292,10 +290,11 @@ func placeNotices(notices []engineNotice, turns [][]FollowRow, sources []map[str
 	return places
 }
 
-// noticeRows draws the notices, in order: a headline, then each line as
-// content, wrapped to the width. Each notice is one item whose rows count its
-// characters, so a view away from the bottom keeps its place on it as rows
-// arrive.
+// noticeRows draws the notices, in order: the headline, where the notice has
+// one, then each line as content, wrapped to the width: safe text wrapped
+// where the width falls, or the TUI's own words wrapped at spaces. Each
+// notice is one item whose rows count its characters, so a view away from
+// the bottom keeps its place on it as rows arrive.
 func noticeRows(notices []engineNotice, width int) (lines []string, rows []FollowRow) {
 	for _, n := range notices {
 		item := fmt.Sprintf("%s%d", noticeItemPrefix, n.id)
@@ -306,9 +305,17 @@ func noticeRows(notices []engineNotice, width int) (lines []string, rows []Follo
 			rows = append(rows, FollowRow{Item: item, Char: char, End: char + c})
 			char += c
 		}
-		add(reloadRefusedHeadline)
+		if n.headline != "" {
+			add(n.headline)
+		}
 		for _, raw := range n.lines {
-			for _, l := range SafeTextWithPrefix(raw, width) {
+			var rows []string
+			if n.atWords {
+				rows = wordsWithPrefix(raw, width)
+			} else {
+				rows = SafeTextWithPrefix(raw, width)
+			}
+			for _, l := range rows {
 				add(l)
 			}
 		}

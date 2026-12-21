@@ -805,9 +805,7 @@ func (a *App) ask(q *question) {
 	}
 	a.cancelSearch()
 	a.question = q
-	// A notice of the conversation's sandbox state shown as the panel stays
-	// in view under the question's lines.
-	a.panel, a.panelRow = append(slices.Clone(q.lines), a.sandboxNoticesShown()...), 0
+	a.panel, a.panelRow = q.lines, 0
 	a.setPrompt(yesNoPrompt)
 	a.refusal = ""
 }

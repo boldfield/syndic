@@ -48,18 +48,62 @@ func (r *sandboxRig) footer() string {
 }
 
 // screen is the frame with its rows joined by single spaces, so a notice the
-// panel wrapped is found whole.
+// chat wrapped is found whole.
 func (r *sandboxRig) screen() string { return flat(r.app.View()) }
 
-// wantNotice checks whether each notice is on the screen.
+// noticeCounts is how many times each notice of this delta is in the chat
+// of the open conversation: among the notices of its opening, each a notice
+// of one line and no headline.
+func (r *sandboxRig) noticeCounts() (present, admitted int) {
+	for _, n := range r.app.noticesOf(r.app.opening) {
+		if n.headline != "" || len(n.lines) != 1 {
+			continue
+		}
+		switch n.lines[0] {
+		case noticePresentState:
+			present++
+		case noticeAdmittedTurn:
+			admitted++
+		}
+	}
+	return present, admitted
+}
+
+// wantNotice checks whether each notice is in the chat of the open
+// conversation: among its notices, and whole in the chat's rows.
 func (r *sandboxRig) wantNotice(what string, present, admitted bool) {
 	r.t.Helper()
-	s := r.screen()
-	if got := strings.Contains(s, noticePresentState); got != present {
-		r.t.Errorf("%s: the notice of the present state on screen = %v, want %v:\n%s", what, got, present, r.app.View())
+	p, ad := r.noticeCounts()
+	if (p > 0) != present {
+		r.t.Errorf("%s: the notice of the present state in the chat %d times, want shown %v", what, p, present)
 	}
-	if got := strings.Contains(s, noticeAdmittedTurn); got != admitted {
-		r.t.Errorf("%s: the notice of the admitted turn on screen = %v, want %v:\n%s", what, got, admitted, r.app.View())
+	if (ad > 0) != admitted {
+		r.t.Errorf("%s: the notice of the admitted turn in the chat %d times, want shown %v", what, ad, admitted)
+	}
+	r.wantNoticeRows(what, present, admitted)
+}
+
+// wantNoticeCounts checks how many times each notice is in the chat of the
+// open conversation, and that the chat's rows carry each one that is.
+func (r *sandboxRig) wantNoticeCounts(what string, present, admitted int) {
+	r.t.Helper()
+	p, ad := r.noticeCounts()
+	if p != present || ad != admitted {
+		r.t.Errorf("%s: the notices in the chat: present state %d, admitted turn %d; want %d and %d", what, p, ad, present, admitted)
+	}
+	r.wantNoticeRows(what, present > 0, admitted > 0)
+}
+
+// wantNoticeRows checks the rows of the chat as laid out now, joined, for
+// each notice whole.
+func (r *sandboxRig) wantNoticeRows(what string, present, admitted bool) {
+	r.t.Helper()
+	body := flat(chatBody(r.app))
+	if got := strings.Contains(body, noticePresentState); got != present {
+		r.t.Errorf("%s: the notice of the present state in the chat's rows = %v, want %v:\n%s", what, got, present, chatBody(r.app))
+	}
+	if got := strings.Contains(body, noticeAdmittedTurn); got != admitted {
+		r.t.Errorf("%s: the notice of the admitted turn in the chat's rows = %v, want %v:\n%s", what, got, admitted, chatBody(r.app))
 	}
 }
 
@@ -178,12 +222,13 @@ func TestSandboxStatusIdlePhrases(t *testing.T) {
 	eng := newSandboxEngine(t, sandboxFeature)
 	r := newSandboxRig(t, eng)
 	r.wantPhrase("between the connection and the read's answer", phraseChecking)
-	r.wantNotice("while checking", false, false)
+	r.wantNoticeCounts("while checking", 0, 0)
+	shown := 0 // how many times the notice of the present state has been shown in this opening
 	for _, c := range []struct {
 		name   string
 		f      wire.ConversationSandboxReply
 		want   string
-		notice bool
+		notice bool // this read shows the notice of the present state
 	}{
 		{"opt-out in force", noneFix, phraseNoSandbox, false},
 		{"stored opt-out, key withdrawn", openFix, phraseNotPermitted, true},
@@ -195,9 +240,13 @@ func TestSandboxStatusIdlePhrases(t *testing.T) {
 		eng.reply.Store(&f)
 		r.event(sandboxConv, f.Seq, f.OptOut)
 		r.wantPhrase(c.name+": the event", phraseChecking)
+		r.wantNoticeCounts(c.name+": the event", shown, 0)
 		r.handle(r.one(c.name))
 		r.wantPhrase(c.name, c.want)
-		r.wantNotice(c.name, c.notice, false)
+		if c.notice {
+			shown++
+		}
+		r.wantNoticeCounts(c.name, shown, 0)
 	}
 }
 
@@ -408,16 +457,15 @@ func TestSandboxNotAppliedWhileChecking(t *testing.T) {
 	r.wantPhrase("checking", phraseChecking)
 	eng.submit.Store(&wire.SubmitReply{TurnID: "t1", ConversationID: sandboxConv, OptOutNotApplied: true})
 	r.enter("hello")
-	r.wantNotice("the reply handled while checking", false, true)
+	r.wantNoticeCounts("the reply handled while checking", 0, 1)
 	r.wantPhrase("a turn recorded required open, no snapshot held", "")
-	r.update(tea.KeyMsg{Type: tea.KeyEsc}) // the operator dismisses the notice
-	r.wantNotice("dismissed", false, false)
 	r.handle(opening)
 	r.wantPhrase("the read answered, the turn open", phraseNotPermitted)
-	r.wantNotice("the read answered", true, false)
+	// The read shows the present state's notice and not the admitted turn's again.
+	r.wantNoticeCounts("the read answered", 1, 1)
 	r.endTurn("t1")
 	r.wantPhrase("the turn ended", phraseNotPermitted)
-	r.wantNotice("the turn ended", true, false)
+	r.wantNoticeCounts("the turn ended", 1, 1)
 }
 
 // Line 25: under a roster with sandbox required and the key false, a
@@ -435,8 +483,8 @@ func TestSandboxNotPermittedWithTurnOpen(t *testing.T) {
 
 	r.submit("t1", "", true)
 	r.wantPhrase("a turn admitted required open", phraseNotPermitted)
-	// The admitted turn's notice is shown beside the present state's, which stays.
-	r.wantNotice("the first submit", true, true)
+	// The admitted turn's notice is shown after the present state's, which stays.
+	r.wantNoticeCounts("the first submit", 1, 1)
 	if ti := r.app.state.Turns["t1"]; !ti.OptOutNotApplied || ti.Sandbox != "" {
 		t.Errorf("the record of t1: %+v", ti)
 	}
@@ -448,11 +496,9 @@ func TestSandboxNotPermittedWithTurnOpen(t *testing.T) {
 	r.endTurn("t1")
 	r.wantPhrase("the turn ended", phraseNotPermitted)
 
-	r.update(tea.KeyMsg{Type: tea.KeyEsc})
-	r.wantNotice("dismissed", false, false)
 	r.submit("t2", "", true)
 	r.wantPhrase("a second turn", phraseNotPermitted)
-	r.wantNotice("the second submit: the admitted turn's notice, not the present state's again", false, true)
+	r.wantNoticeCounts("the second submit: the admitted turn's notice again, not the present state's", 1, 2)
 	r.endTurn("t2")
 	r.wantPhrase("idle again", phraseNotPermitted)
 }
@@ -470,20 +516,18 @@ func TestSandboxReplayOfSameSubmissionAfterKeyRestored(t *testing.T) {
 
 	eng.submit.Store(&wire.SubmitReply{TurnID: "t9", ConversationID: sandboxConv, OptOutNotApplied: true})
 	first := r.enter("hello")
-	// Enter dismissed the present state's notice, as it dismisses any panel.
-	r.wantNotice("the turn admitted", false, true)
+	r.wantNoticeCounts("the turn admitted", 1, 1)
 	r.wantPhrase("the turn admitted", phraseNotPermitted)
 	r.endTurn("t9")
-	r.update(tea.KeyMsg{Type: tea.KeyEsc}) // the operator dismisses the notice
-	r.wantNotice("dismissed", false, false)
 
 	// The engine is started again with the key restored: the conversation's
-	// next turn is recorded none, and the read says so.
+	// next turn is recorded none, and the read says so. The chat keeps what
+	// it showed; the read shows nothing.
 	eng.reply.Store(&noneFix)
 	r.reconnect()
 	r.handle(r.one("the reconnect"))
 	r.wantPhrase("the key restored", phraseNoSandbox)
-	r.wantNotice("the key restored", false, false)
+	r.wantNoticeCounts("the key restored", 1, 1)
 
 	// The same submission is sent again: the engine replays the stored reply.
 	msg, ok := submitCmd(r.app.ctx, r.app.cl, first.sub, nil)().(submitMsg)
@@ -494,10 +538,16 @@ func TestSandboxReplayOfSameSubmissionAfterKeyRestored(t *testing.T) {
 		t.Fatalf("submits received: %+v", got)
 	}
 	r.update(msg)
-	r.wantNotice("the replay", false, true)
+	// The replay shows the admitted turn's notice once more, of that turn; it
+	// shows the present state's no second time, and the line says what the
+	// next turn would be.
+	r.wantNoticeCounts("the replay", 1, 2)
 	r.wantPhrase("the replay of an ended turn", phraseNoSandbox)
-	if s := r.screen(); strings.Contains(s, "its turns run sandboxed") || strings.Contains(s, phraseNotPermitted) {
-		t.Errorf("something shown says the conversation's turns run sandboxed:\n%s", r.app.View())
+	if s := r.screen(); strings.Contains(s, phraseNotPermitted) {
+		t.Errorf("the line says the conversation's turns run sandboxed:\n%s", r.app.View())
+	}
+	if v := r.app.View(); !strings.Contains(flat(v), noticeAdmittedTurn) {
+		t.Errorf("a chat at the bottom does not show the replay's notice:\n%s", v)
 	}
 }
 
