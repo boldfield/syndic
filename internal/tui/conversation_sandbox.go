@@ -415,3 +415,14 @@ func (a *App) settleTurnSandbox() {
 		a.state.Turns = turns
 	}
 }
+
+// stateWithSandboxTurn is the state with UnsandboxedTurn set from the open
+// conversation's open turn: its id when the turn's sandbox is "none".
+func (a *App) stateWithSandboxTurn() State {
+	s := a.state
+	s.UnsandboxedTurn = ""
+	if ti, ok := a.openTurnOfConversation(); ok && ti.Sandbox == "none" {
+		s.UnsandboxedTurn = ti.ID
+	}
+	return s
+}

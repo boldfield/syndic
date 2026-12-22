@@ -2557,7 +2557,7 @@ func (a *App) View() string {
 			full := strings.Split(a.participantsFull(w), "\n")
 			tabView = strings.Join(full[min(a.pScroll, max(len(full)-bodyHeight, 0)):], "\n")
 		} else {
-			tabView = renderParticipants(a.state, w, bodyHeight, a.selectedParticipantID(), a.now())
+			tabView = renderParticipants(a.stateWithSandboxTurn(), w, bodyHeight, a.selectedParticipantID(), a.now())
 		}
 	}
 	lines := strings.Split(tabView, "\n")
@@ -2727,7 +2727,7 @@ func (a *App) selectedParticipantID() string {
 
 // participantsFull is the participants tab at full length, not fitted to the body.
 func (a *App) participantsFull(w int) string {
-	return renderParticipants(a.state, w, 0, a.selectedParticipantID(), a.now())
+	return renderParticipants(a.stateWithSandboxTurn(), w, 0, a.selectedParticipantID(), a.now())
 }
 
 // participantsMaxScroll is the last first-line that still fills the body.

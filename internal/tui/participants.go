@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"github.com/boldfield/syndic/internal/sandbox"
 	"slices"
 	"sort"
 	"strings"
@@ -91,7 +92,7 @@ func execLines(s State, width int) []string {
 		return nil
 	}
 	ex := s.Status.Exec
-	if len(ex.Participants) == 0 && ex.OptOut == "" {
+	if len(ex.Participants) == 0 && ex.OptOut == "" && ex.OptOutLine == "" {
 		return nil // no roster participant holds exec: nothing to report
 	}
 	var out []string
@@ -105,6 +106,9 @@ func execLines(s State, width int) []string {
 	}
 	if ex.OptOut != "" {
 		out = append(out, wrapText(ex.OptOut, width)...) // the engine's own line, as sent
+	}
+	if ex.OptOutLine != "" {
+		out = append(out, wrapText(plain(ex.OptOutLine), width)...) // the roster's line (v26 delta, section 7)
 	}
 	for _, id := range ex.Participants {
 		if r, ok := ex.Unoffered[id]; ok {
@@ -346,12 +350,41 @@ func execDetail(s State, id string, width int) []string {
 		line = "  exec: not offered: " + plain(orDash(ex.OffReason))
 	}
 	out := []string{line}
-	if ex.OptOut != "" {
-		for _, l := range wrapText(ex.OptOut, max(width-2, 1)) {
+	if line := unsandboxedExecLine(s); line != "" {
+		for _, l := range wrapText(line, max(width-2, 1)) {
 			out = append(out, "  "+l)
 		}
 	}
 	return out
+}
+
+// unsandboxedTurnEntry is the participants reply's entry for the open turn of
+// the open conversation when that turn is recorded none under a roster whose
+// own setting is required; ok is false otherwise.
+func unsandboxedTurnEntry(s State) (wire.UnsandboxedTurn, bool) {
+	if s.UnsandboxedTurn == "" || s.Status == nil || s.Status.Exec == nil {
+		return wire.UnsandboxedTurn{}, false
+	}
+	for _, u := range s.Status.Exec.Unsandboxed {
+		if u.TurnID == s.UnsandboxedTurn {
+			return u, true
+		}
+	}
+	return wire.UnsandboxedTurn{TurnID: s.UnsandboxedTurn, Line: sandbox.NoneNotice}, true
+}
+
+// unsandboxedExecLine is v7's line shown beside a participant that holds exec:
+// the roster's under sandbox = "none", else the open turn's when it is
+// recorded none (v26 delta, section 7). Empty when neither applies.
+func unsandboxedExecLine(s State) string {
+	ex := s.Status.Exec
+	if ex.OptOut != "" {
+		return ex.OptOut
+	}
+	if u, ok := unsandboxedTurnEntry(s); ok {
+		return u.Line
+	}
+	return ""
 }
 
 // markedSameFamily reports whether p is a reviewer of the current turn whose
@@ -859,9 +892,35 @@ func mcpServerLines(s State) []string {
 				lines = append(lines, "    "+plain(l))
 			}
 		}
+		if m.Instance == "turn" && m.UnconfinedLine == "" {
+			for _, l := range turnUnconfinedLines(s, m.Name) {
+				lines = append(lines, "    "+plain(l))
+			}
+		}
 		if len(m.Exposed) > 0 {
 			lines = append(lines, "    exposed (file_egress, no canary or shape checks): "+list(m.Exposed))
 		}
 	}
 	return lines
+}
+
+// turnUnconfinedLines is v9's line for a local server whose instance is
+// "turn" when the open turn is recorded none: the engine's line naming the
+// server, else the line built from v7's.
+func turnUnconfinedLines(s State, server string) []string {
+	u, ok := unsandboxedTurnEntry(s)
+	if !ok {
+		return nil
+	}
+	prefix := fmt.Sprintf("mcp server %q:", server)
+	var out []string
+	for _, l := range u.MCPLines {
+		if strings.HasPrefix(l, prefix) {
+			out = append(out, l)
+		}
+	}
+	if len(out) == 0 && len(u.MCPLines) == 0 {
+		out = append(out, prefix+" "+u.Line)
+	}
+	return out
 }

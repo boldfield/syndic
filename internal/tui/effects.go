@@ -459,8 +459,80 @@ func effectsFormLines(s State, ti TurnInfo, in changesInput) []string {
 	for i, e := range ti.Effects {
 		lines = append(lines, "", safeLine(effectLabel(i)+" "+e.Server+"."+e.Tool+": "+e.State))
 		lines = append(lines, effectBlockLines(s, e, in, false)...)
+		if w := effectWhereLine(s, ti, e); w != "" {
+			lines = append(lines, "  "+safeLine(w))
+		}
 	}
 	return lines
+}
+
+// The rules the engine records when the present run cannot serve an effect of
+// a local server in the state its turn had (v26 delta, section 6, "At apply:
+// one more check"; internal/engine/mcp_apply.go). The TUI derives them from
+// the turn reply's sandbox and the participants reply; TestEffectRulesMatchEngine
+// holds this table to the engine's check.
+const (
+	ruleOptOutNotPermitted = "sandbox_opt_out_not_permitted"
+	ruleSandboxNotAvail    = "sandbox_not_available"
+	ruleSandboxUnknown     = "sandbox_state_unknown"
+)
+
+// effectCheckRule is the rule section 6's added check would fail with for an
+// effect of the local server m under the present roster, or "". state is the
+// turn's recorded sandbox: "none", "unknown", or "" for required. The check on
+// a server whose instance is "run" depends on whether the turn predates the
+// state's recording, which the TUI is not told: it names only the unknown
+// state there, and the conditional wording leaves the rest to the engine.
+func effectCheckRule(state string, m wire.MCPServerStatus, ex *wire.ExecStatus) string {
+	if state == "unknown" {
+		return ruleSandboxUnknown
+	}
+	if m.Instance != "turn" {
+		return ""
+	}
+	rosterNone := ex != nil && ex.OptOut != ""
+	switch {
+	case state == "none" && !rosterNone && (ex == nil || !ex.ConversationOptOut):
+		return ruleOptOutNotPermitted
+	case state != "none" && rosterNone:
+		return ruleSandboxNotAvail
+	}
+	return ""
+}
+
+// effectWhereLine is what the apply question says of an effect of a local
+// server: that the call will not be made, with the rule, or where it goes if
+// it is made and whether that process is confined. It never says the call will
+// be made: the file phase, an earlier effect and v9's checks of identity, pin,
+// listing and gate can each stop the set first. It is empty for an effect that
+// is not pending and for a server that is not a local one.
+func effectWhereLine(s State, ti TurnInfo, e wire.EffectResult) string {
+	if s.Status == nil || (e.State != "" && e.State != "pending") {
+		return ""
+	}
+	var m *wire.MCPServerStatus
+	for i := range s.Status.MCPServers {
+		if s.Status.MCPServers[i].Name == e.Server {
+			m = &s.Status.MCPServers[i]
+		}
+	}
+	if m == nil || m.Instance == "" {
+		return "" // a remote server, or one the reply does not describe, as it was
+	}
+	ex := s.Status.Exec
+	if rule := effectCheckRule(ti.Sandbox, *m, ex); rule != "" {
+		return "the call will not be made: " + rule
+	}
+	rosterNone := ex != nil && ex.OptOut != ""
+	switch {
+	case m.Instance == "turn" && ti.Sandbox == "none":
+		return "if the call is made, it goes to a process started for this apply, unconfined (the turn is recorded none)"
+	case m.Instance == "turn":
+		return "if the call is made, it goes to a process started for this apply, confined (the turn is recorded required)"
+	case rosterNone:
+		return "if the call is made, it goes to the shared run instance, unconfined (the roster has sandbox = \"none\")"
+	}
+	return "if the call is made, it goes to the shared run instance, confined (the roster has sandbox = \"required\")"
 }
 
 // effectsResultText is the effect set's state and each effect's state after an
