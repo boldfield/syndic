@@ -100,8 +100,7 @@ type MCPCallRequest struct {
 	// SandboxState is the turn's recorded sandbox state (v26 delta, section
 	// 4): journal.TurnSandboxNone for a turn recorded none, whose own local
 	// instances run unconfined, journal.TurnSandboxRequired for a sandboxed
-	// one. Empty for a call at apply, whose instance's state is another
-	// task's.
+	// one. At apply it is the turn's state, which the apply instance runs in.
 	SandboxState string
 	// Owner names who owns the session or instance the call runs in. Under
 	// the legacy revision a remote session belongs to one participant for

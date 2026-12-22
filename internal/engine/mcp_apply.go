@@ -31,6 +31,16 @@ const (
 	effectRuleNoTransport = "no_transport"
 )
 
+// Rules recorded when the present run cannot serve an effect of a local
+// server in the state its turn had (v26 delta, section 6, "At apply: one more
+// check").
+const (
+	effectRuleOptOutNotPermitted = "sandbox_opt_out_not_permitted"
+	effectRuleSandboxUnavailable = "sandbox_not_available"
+	effectRuleSandboxUnknown     = "sandbox_state_unknown"
+	effectRuleSandboxChanged     = "sandbox_policy_changed"
+)
+
 // Crash points of the effect phase, for tests (SetEffectCrashHook).
 const (
 	// EffectCrashAfterDispatch: effect_dispatch is journaled, nothing sent.
@@ -107,7 +117,7 @@ func parseCanarySet(stored []byte) (tools.CanarySet, error) {
 // arguments must pass the pre-send checks against the canary set stored with
 // the set. A local server's execution gate and a remote server's login are
 // checked by the listing, which a closed gate or a missing token fails.
-func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) (string, string) {
+func (e *Engine) effectApplyChecks(ap effectApply, set journal.EffectSet, eff journal.Effect) (string, string) {
 	e.mu.Lock()
 	roster := e.roster
 	var cfg config.MCPServer
@@ -121,6 +131,12 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) (s
 	}
 	if e.mcp.List == nil {
 		return effectRuleNoTransport, ""
+	}
+	// Where the present run cannot give the turn its state, nothing is
+	// started for the effect (v26 delta, section 6). Without the server's
+	// table above there is no instance to read, so those two rules stay first.
+	if rule := e.applySandboxCheck(ap, roster, cfg); rule != "" {
+		return rule, ""
 	}
 	// A local server's effect meets the run's gate in its turn.
 	if _, closed := e.mcpLocalGate(cfg); closed {
@@ -142,7 +158,16 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) (s
 	ctx, cancel := e.mcpContext()
 	defer cancel()
 	lctx, lcancel := context.WithTimeout(ctx, timeout)
-	listed, err := e.mcp.List(lctx, eff.Server, cfg, mcpListOptions(roster))
+	var listed MCPListed
+	if e.mcp.ListFor != nil && cfg.Transport == config.MCPTransportStdio {
+		// A local server is listed in the state the apply instance will run in.
+		listed, err = e.mcp.ListFor(lctx, MCPListRequest{
+			Server: eff.Server, Config: cfg, Options: mcpListOptions(roster),
+			TurnID: eff.TurnID, SandboxState: ap.state,
+		})
+	} else {
+		listed, err = e.mcp.List(lctx, eff.Server, cfg, mcpListOptions(roster))
+	}
 	lcancel()
 	if err != nil || listed.Listing == nil {
 		// A listing instance that was not confirmed gone closes the run's
@@ -196,6 +221,44 @@ func (e *Engine) effectApplyChecks(set journal.EffectSet, eff journal.Effect) (s
 		}
 	}
 	return "", listed.Revision
+}
+
+// applySandboxCheck is the check added at apply for an effect of a local
+// server (v26 delta, section 6, "At apply: one more check"): that the present
+// run can serve the effect in the state its turn had. It returns the rule that
+// failed or "". The conversation's present opt-out is never read; roster is
+// the present one.
+func (e *Engine) applySandboxCheck(ap effectApply, roster *config.Roster, cfg config.MCPServer) string {
+	if cfg.Transport != config.MCPTransportStdio {
+		return ""
+	}
+	ex := roster.ExecSettings()
+	if cfg.Instance == config.MCPInstanceRun {
+		// A turn with a recorded state adds no test: v9's identity check decides.
+		if !ap.derived {
+			return ""
+		}
+		switch {
+		case ap.state == TurnSandboxUnknown:
+			return effectRuleSandboxUnknown
+		case (ap.state == journal.TurnSandboxNone) != (ex.Sandbox == config.ExecSandboxNone):
+			return effectRuleSandboxChanged
+		}
+		return ""
+	}
+	switch ap.state {
+	case journal.TurnSandboxNone:
+		if ex.Sandbox != config.ExecSandboxNone && !ex.ConversationOptOut {
+			return effectRuleOptOutNotPermitted
+		}
+	case journal.TurnSandboxRequired:
+		if ex.Sandbox == config.ExecSandboxNone {
+			return effectRuleSandboxUnavailable
+		}
+	default:
+		return effectRuleSandboxUnknown
+	}
+	return ""
 }
 
 // EffectRecords is the wire form of a set's effects: each effect's state, the
@@ -312,7 +375,11 @@ func (e *Engine) applyEffects(row *journal.TurnRow, workspace, continueAfter str
 	if end := e.mcp.EndApply; end != nil {
 		defer end(turnID)
 	}
-	ap := effectApply{workspace: workspace}
+	ap := effectApply{
+		workspace: workspace,
+		state:     SandboxStateOfTurn(e.store, row),
+		derived:   row.SandboxState == "",
+	}
 	// The staging author is resolved against the run the turn belongs to, not
 	// the roster this engine started with; a deliberate preset's author is its
 	// integrator.
@@ -377,13 +444,17 @@ func (e *Engine) applyEffects(row *journal.TurnRow, workspace, continueAfter str
 // which key an apply instance's state directory.
 type effectApply struct {
 	workspace, author string
+	// state is the turn's sandbox state, recorded or derived; derived says it
+	// is derived because the turn is from before the migration.
+	state   string
+	derived bool
 }
 
 // applyOneEffect checks, dispatches and sends the eligible effect and
 // journals its outcome. It reports whether the run stops: true for a skipped
 // effect and for any outcome but done.
 func (e *Engine) applyOneEffect(ap effectApply, set journal.EffectSet, eff journal.Effect) (bool, error) {
-	rule, revision := e.effectApplyChecks(set, eff)
+	rule, revision := e.effectApplyChecks(ap, set, eff)
 	if rule != "" {
 		return true, e.skipEffect(eff.ID, rule)
 	}
@@ -431,12 +502,18 @@ func (e *Engine) applyOneEffect(ap effectApply, set journal.EffectSet, eff journ
 	base, stop := e.mcpContext()
 	defer stop()
 	ctx, cancel := context.WithTimeout(base, timeout)
+	// The apply instance of a local server runs in the turn's state, which the
+	// check passed for; a remote server's call carries none.
+	state := ap.state
+	if cfg.Transport != config.MCPTransportStdio {
+		state = ""
+	}
 	// The revision is the one the apply-time listing gives; none is made here.
 	reply := e.mcp.Call(ctx, MCPCallRequest{
 		Server: eff.Server, Config: cfg, Tool: eff.Tool, Args: args, Revision: revision,
 		Identity: eff.ServerIdentity, Pin: eff.PinSHA256,
 		TurnID: eff.TurnID, Participant: "apply", Owner: "apply:" + eff.TurnID,
-		WorkspaceRoot: ap.workspace, Author: ap.author,
+		WorkspaceRoot: ap.workspace, Author: ap.author, SandboxState: state,
 	})
 	cancel()
 	e.noteMCPContainment(eff.Server, reply)
