@@ -21,8 +21,17 @@ table lists it as no child of the daemon's; such a check is ended through the ho
 it: every check child connects to the test's registry socket as its first act, before any record,
 and kills its own group when the connection ends, and the test ends it by closing the connection,
 so no identifier that might since have been reused is signalled. A check that finds no registry,
-its test being over, exits at once. `TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind`
-shows the end on a check whose daemon was killed and reaped while the check waited, and
+its test being over, exits at once. The registry owns every connection from the moment it is
+accepted, before the check's hello is read, so a check still registering is ended too; after the
+registry closes no connection is listed, one accepted as it closed is closed instead; the end
+delists an entry as it closes the connection, so it never returns with the entry listed; and the
+close waits, within the test's bound, for every accepted connection's hold to finish and every
+identified group to be gone. `TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind`
+shows the end on a check whose daemon was killed and reaped while the check waited,
+`TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck` the end on a check whose daemon
+was killed and reaped while the check's registration was held between its acceptance and the
+reading of its hello, `TestReloadACheckAcceptedAsTheRegistryClosesIsEnded` the end of a
+connection accepted just before the close whose hello arrives after it, and
 `TestReloadACheckWithNoTestToHoldItExitsAtOnce` the exit of a check with no test to hold it.
 
 K-12 added, in `cmd/syndicd`, `TestReloadRefusalsLeaveTheRunUnchanged`,
@@ -33,7 +42,9 @@ K-12 added, in `cmd/syndicd`, `TestReloadRefusalsLeaveTheRunUnchanged`,
 `TestNoReloadOnASignalAndNoFileWatcher`, `TestReloadCLIAgainstTheWindow`,
 `TestReloadCheckProbeFailOnThePlatformBackend`,
 `TestReloadEndingTheDaemonEndsTheGroupOfACheckThatRecordedNothing`,
-`TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind` and
+`TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind`,
+`TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck`,
+`TestReloadACheckAcceptedAsTheRegistryClosesIsEnded` and
 `TestReloadACheckWithNoTestToHoldItExitsAtOnce`. They show every refusal
 with a real daemon and the real check child, the run shown unchanged after each; the holds a forced
 reload leaves; the CLI against the window and a failed start; and the two lines of section 7 that a

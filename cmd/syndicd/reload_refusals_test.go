@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -517,5 +518,136 @@ func TestReloadACheckWithNoTestToHoldItExitsAtOnce(t *testing.T) {
 	}
 	if recs := e.recorded("check", "check-waiting"); len(recs) != 0 {
 		t.Fatalf("the check recorded %+v", recs)
+	}
+}
+
+// TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck: a daemon
+// that exits unexpectedly, and is reaped, while its check child is still
+// registering with the test's registry, accepted but its hello not yet read,
+// leaves a check that no record of the daemon's children lists and no
+// identifier of the registry's names. The registry owns the connection from
+// its acceptance all the same: the end of the test, as cleanup performs it,
+// ends the check through it, and after end and close no group the check led
+// is live. The registration is held at the registry's seam, which is
+// released only by the end.
+func TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck(t *testing.T) {
+	t.Parallel()
+	e := newProcEnv(t, procRoster())
+	registering := make(chan *checkEntry, 1)
+	e.checks.setRegistering(func(c *checkEntry) {
+		registering <- c
+		<-c.ended
+	})
+	p := e.start(procOpts{env: []string{procCheckEnv + "=gate"}})
+	p.waitStarted()
+	done := p.rawReloadAsync()
+	check := p.waitRole("check-waiting", 1)[0]
+	var c *checkEntry
+	select {
+	case c = <-registering:
+	case <-time.After(procBudget):
+		t.Fatal("no check registered")
+	}
+	// Listed, unidentified: the hello is unread while the seam holds.
+	if held := e.checks.held(); len(held) != 1 || held[0] != (checkEntry{}) {
+		t.Fatalf("the registry holds %+v, want one unidentified entry", held)
+	}
+	entry, ok := tableEntry(check.PID)
+	if !ok || entry.ppid != p.pid() || entry.pgid != check.PID {
+		t.Fatalf("the check %+v (listed %v) is not a child of the daemon %d leading a group of its own", entry, ok, p.pid())
+	}
+	// The daemon dies as a crash dies, its check registering, and is reaped.
+	if sent, err := p.kill(syscall.SIGKILL, true); err != nil || !sent {
+		t.Fatalf("kill: sent %v, %v", sent, err)
+	}
+	if st := p.waitExit(); st.Success() {
+		t.Fatal("the daemon exited 0")
+	}
+	waitFor(t, func() bool {
+		entry, ok = tableEntry(check.PID)
+		return ok && entry.ppid != p.pid()
+	})
+	if entry.zombie || entry.pgid != check.PID {
+		t.Fatalf("the check %+v is not alive in its own group", entry)
+	}
+	if got := childGroupLeaders(p.pid()); len(got) != 0 {
+		t.Fatalf("the table lists %v as children of the daemon that exited", got)
+	}
+	// The end delists the entry as it closes the connection, and releases
+	// the seam by that; the check, losing its hold, kills its own group.
+	p.end()
+	select {
+	case <-c.ended:
+	default:
+		t.Fatal("the end did not end the registering entry")
+	}
+	if held := e.checks.held(); len(held) != 0 {
+		t.Fatalf("the registry still holds %+v", held)
+	}
+	e.checks.close()
+	waitFor(t, func() bool { return groupGone(check.PID) })
+	if got, ok := tableEntry(check.PID); ok && !got.zombie {
+		t.Fatalf("the check %+v is still listed", got)
+	}
+	if _, err := os.Stat(filepath.Join(e.records, "check-gate")); err == nil {
+		t.Fatal("the gate was released")
+	}
+	select {
+	case r := <-done:
+		if r.err == nil {
+			t.Fatalf("the reload was answered %s %s by a daemon that died", r.frame.Type, r.frame.Body)
+		}
+	case <-time.After(procBudget):
+		t.Fatal("the reload's connection did not end")
+	}
+	if !e.lockFree() {
+		t.Fatal("the lock is held")
+	}
+}
+
+// TestReloadACheckAcceptedAsTheRegistryClosesIsEnded: a connection the
+// registry accepted just before it closed, whose hello arrives only after
+// the close, is ended by the close and not left listed: the close owns it
+// from its acceptance, and a hello after the close registers nothing. The
+// test stands in for the check, so no process is started, and the end of
+// the connection is what a check's own group-killing wait would see.
+func TestReloadACheckAcceptedAsTheRegistryClosesIsEnded(t *testing.T) {
+	t.Parallel()
+	e := newProcEnv(t, procRoster())
+	conn, err := net.DialTimeout("unix", e.checks.path, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	// Accepted and listed before any hello.
+	waitFor(t, func() bool {
+		held := e.checks.held()
+		return len(held) == 1 && held[0] == checkEntry{}
+	})
+	e.checks.close()
+	if held := e.checks.held(); len(held) != 0 {
+		t.Fatalf("the registry still holds %+v after the close", held)
+	}
+	// The hello arrives after the close; whether the write is taken or
+	// refused, nothing lists it.
+	pgid, _ := syscall.Getpgid(0)
+	b, _ := json.Marshal(checkHello{PID: os.Getpid(), PGID: pgid, PPID: os.Getppid()})
+	_, _ = conn.Write(append(b, '\n'))
+	if held := e.checks.held(); len(held) != 0 {
+		t.Fatalf("the registry listed %+v on a hello after the close", held)
+	}
+	// The connection is ended: the read a check holds returns, within the
+	// test's bound, as the check's does before it kills its group.
+	_ = conn.SetReadDeadline(time.Now().Add(procBudget))
+	if _, err := io.Copy(io.Discard, conn); err != nil && !errors.Is(err, io.EOF) {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatal("the connection accepted before the close was not ended by it")
+		}
+	}
+	// A check connecting from now on finds no test.
+	if c2, err := net.DialTimeout("unix", e.checks.path, time.Second); err == nil {
+		_ = c2.Close()
+		t.Fatal("the registry still accepts after the close")
 	}
 }

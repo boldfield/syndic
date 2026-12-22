@@ -1365,17 +1365,34 @@ type checkHello struct {
 }
 
 // checkRegistry is the test's hold on the check children of its daemons.
+// Every connection it accepts is owned from the moment Accept returns: it is
+// listed before its hello is read, so a check still registering is covered
+// by end and close. After close no connection is listed: one accepted as the
+// listener closed is closed instead. end delists an entry itself, under the
+// mutex, as it closes the connection, so it never returns with the entry
+// listed; close waits, within procBudget, for the accept loop and every
+// hold to finish and for every identified group to be gone.
 type checkRegistry struct {
-	path string
-	ln   net.Listener
-	mu   sync.Mutex
-	live map[*checkEntry]struct{}
+	path   string
+	ln     net.Listener
+	mu     sync.Mutex
+	closed bool
+	live   map[*checkEntry]struct{}
+	// holds counts the accept loop and the hold of every accepted connection.
+	holds sync.WaitGroup
+	// registering, when set, is called by hold before it reads the hello, a
+	// seam for the tests of the registry itself: it may hold the
+	// registration, and must return once the entry is ended.
+	registering func(*checkEntry)
 }
 
-// checkEntry is one check child holding its connection to the registry.
+// checkEntry is one accepted connection: identified once its hello is read,
+// until then with zero identifiers.
 type checkEntry struct {
 	pid, pgid, ppid int
 	conn            net.Conn
+	// ended is closed by end when it ends the entry.
+	ended chan struct{}
 }
 
 func newCheckRegistry(t *testing.T, path string) *checkRegistry {
@@ -1385,63 +1402,104 @@ func newCheckRegistry(t *testing.T, path string) *checkRegistry {
 		t.Fatal(err)
 	}
 	r := &checkRegistry{path: path, ln: ln, live: map[*checkEntry]struct{}{}}
+	r.holds.Add(1)
 	go func() {
+		defer r.holds.Done()
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go r.hold(conn)
+			entry := &checkEntry{conn: conn, ended: make(chan struct{})}
+			r.mu.Lock()
+			if r.closed {
+				r.mu.Unlock()
+				_ = conn.Close()
+				continue
+			}
+			r.live[entry] = struct{}{}
+			r.holds.Add(1)
+			r.mu.Unlock()
+			go r.hold(entry)
 		}
 	}()
 	return r
 }
 
-// hold keeps one check's connection: it reads the check's identifiers, lists
-// the check as live, and delists it when the connection ends.
-func (r *checkRegistry) hold(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
-	br := bufio.NewReader(conn)
+// setRegistering installs the seam hold calls before reading a hello.
+func (r *checkRegistry) setRegistering(f func(*checkEntry)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.registering = f
+}
+
+// hold keeps one accepted connection: it reads the check's identifiers into
+// the entry, already listed, and when the connection ends delists it, if
+// end has not.
+func (r *checkRegistry) hold(c *checkEntry) {
+	defer r.holds.Done()
+	defer r.release(c)
+	r.mu.Lock()
+	seam := r.registering
+	r.mu.Unlock()
+	if seam != nil {
+		seam(c)
+	}
+	br := bufio.NewReader(c.conn)
 	line, err := br.ReadBytes('\n')
 	var h checkHello
 	if err != nil || json.Unmarshal(line, &h) != nil {
 		return
 	}
-	entry := &checkEntry{pid: h.PID, pgid: h.PGID, ppid: h.PPID, conn: conn}
 	r.mu.Lock()
-	r.live[entry] = struct{}{}
+	if _, listed := r.live[c]; listed {
+		c.pid, c.pgid, c.ppid = h.PID, h.PGID, h.PPID
+	}
 	r.mu.Unlock()
 	_, _ = io.Copy(io.Discard, br)
-	r.mu.Lock()
-	delete(r.live, entry)
-	r.mu.Unlock()
 }
 
-// held lists the checks the registry holds now.
+// release delists c, if it is listed, and closes its connection.
+func (r *checkRegistry) release(c *checkEntry) {
+	r.mu.Lock()
+	delete(r.live, c)
+	r.mu.Unlock()
+	_ = c.conn.Close()
+}
+
+// held lists the connections the registry holds now, an entry whose hello
+// is not yet read with zero identifiers.
 func (r *checkRegistry) held() []checkEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []checkEntry
 	for c := range r.live {
-		out = append(out, *c)
+		out = append(out, checkEntry{pid: c.pid, pgid: c.pgid, ppid: c.ppid})
 	}
 	return out
 }
 
-// end ends the checks the registry holds that pass owned: each has its
-// connection closed, on which it kills its own group, and each group is then
-// waited for, within endStopLimit.
+// end ends the entries the registry holds that pass owned, a connection not
+// yet identified among them: each is delisted and has its connection closed,
+// on which the check kills its own group, and each identified group is then
+// waited for, within endStopLimit. When end returns no ended entry is
+// listed.
 func (r *checkRegistry) end(owned func(*checkEntry) bool) {
 	var ended []*checkEntry
 	r.mu.Lock()
 	for c := range r.live {
 		if owned(c) {
+			delete(r.live, c)
+			close(c.ended)
 			_ = c.conn.Close()
 			ended = append(ended, c)
 		}
 	}
 	r.mu.Unlock()
 	for _, c := range ended {
+		if c.pgid == 0 {
+			continue // not identified: the check kills its group on the close; which group, it never said
+		}
 		for deadline := time.Now().Add(endStopLimit); time.Now().Before(deadline) && !groupGone(c.pgid); {
 			time.Sleep(20 * time.Millisecond)
 		}
@@ -1449,10 +1507,24 @@ func (r *checkRegistry) end(owned func(*checkEntry) bool) {
 }
 
 // close ends the registry, when the test ends: a check connecting from now
-// on finds no test and exits, and every check still held is ended.
+// on finds no test and exits, no connection is listed from now on, every
+// connection held is ended, and the accept loop and every hold are waited
+// for, within procBudget. It may be called more than once.
 func (r *checkRegistry) close() {
 	_ = r.ln.Close()
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
 	r.end(func(*checkEntry) bool { return true })
+	done := make(chan struct{})
+	go func() {
+		r.holds.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(procBudget):
+	}
 }
 
 // registerCheck is the check child's first act: it connects to the test's
