@@ -8,6 +8,7 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/wire"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // The effect set's states and an effect's states, as the engine reports them
@@ -494,6 +495,32 @@ func (a *App) effectWhereOf(turn string) effectWhere {
 		return whereRefreshing
 	}
 	return whereShown
+}
+
+// whereStale reports whether the apply question of the turn says only that
+// where a call goes is being refreshed: it has a pending effect of a local
+// server and its record was not read on the present connection, as when the
+// turn left the scope before a reconnect, which reads only the scope's turns.
+func (a *App) whereStale(turn string) bool {
+	if a.effectWhereOf(turn) != whereRefreshing {
+		return false
+	}
+	ti := a.state.Turns[turn]
+	for _, e := range ti.Effects {
+		if effectWhereLine(a.state, ti, e, whereRefreshing) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// touchWhere begins a read of the turn's record on the present connection,
+// unless one is already out.
+func (a *App) touchWhere(turn string) tea.Cmd {
+	if a.recSync[turn].status == readPending {
+		return nil
+	}
+	return a.beginRead(turn)
 }
 
 // effectWhereLine is what the apply question says of an effect of a local

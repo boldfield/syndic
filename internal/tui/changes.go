@@ -1596,7 +1596,11 @@ func (a *App) openApplyForm() tea.Cmd {
 		start = a.applyForm.newHuhForm(stopped)
 	}
 	a.refreshApplyForm()
-	return tea.Batch(start, a.fetchEvidenceContent(), a.checkBase(turn))
+	var where tea.Cmd
+	if a.whereStale(turn) {
+		where = a.touchWhere(turn)
+	}
+	return tea.Batch(start, a.fetchEvidenceContent(), a.checkBase(turn), where)
 }
 
 // workspaceDir is the workspace the engine applies in.

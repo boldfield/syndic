@@ -446,6 +446,96 @@ func TestApplyQuestionAfterAReconnectToAnotherRoster(t *testing.T) {
 	}
 }
 
+// The question of a turn that left the scope before a reconnect (deliverable
+// 4): /apply is opened on an approved effect-only turn while a /switch to
+// another conversation is outstanding, the switch lands, and the engine is
+// started again under a roster with sandbox = "none". The reconnect reads only
+// the new scope's turns, so the form's turn keeps a record of the old
+// connection: the question says only that where the call goes is being
+// refreshed, an Apply choice sends nothing and begins the read, and once that
+// read lands the question names the rule of the new roster.
+func TestApplyQuestionAfterADelayedSwitchAndAReconnect(t *testing.T) {
+	r := startWhereRig(t, whereCase{instance: "turn", staging: whereRequired, stage: "recorded", applying: whereRequired}, false)
+	dir := r.d.app.workDir
+	other, err := r.h.Engine.CreateConversation(engine.ConversationCreation{CreationID: "c2", Workspace: &dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.d.until("the turn's record read on this connection", func(string) bool {
+		return r.d.app.effectWhereOf(r.turn) == whereShown && len(r.d.app.state.Turns[r.turn].Effects) == 2
+	})
+	// The switch is sent; its reply is held until the form is open.
+	switchCmd := r.d.app.switchTo(other.ConversationID, false)
+	if switchCmd == nil {
+		t.Fatalf("/switch sent nothing: %s", r.d.app.refusal)
+	}
+	confined := "if the call is made, it goes to a process started for this apply, confined (the turn is recorded required)"
+	if out := r.openForm(); !strings.Contains(out, confined) {
+		t.Fatalf("question lacks %q:\n%s", confined, out)
+	}
+	r.d.send(switchCmd())
+	r.d.until("the switch landed", func(string) bool { return r.d.app.conversationID == other.ConversationID })
+	if r.d.app.applyForm == nil || r.d.app.applyForm.turn != r.turn {
+		t.Fatalf("the form is not the turn's: %+v", r.d.app.applyForm)
+	}
+	gen := r.d.app.gen
+	r.restart("turn", whereNone)
+	r.d.until("connected again and the new scope read", func(string) bool {
+		a := r.d.app
+		if a.gen == gen || a.cl == nil || a.state.ConnState != ConnStateConnected || a.state.Status == nil {
+			return false
+		}
+		for _, id := range a.scopeTurns() {
+			if a.recSync[id].status == readPending {
+				return false
+			}
+		}
+		return true
+	})
+	a := r.d.app
+	if rs := a.recSync[r.turn]; rs.status != readOK || rs.began >= a.readFloor {
+		t.Fatalf("the form's turn was read on the new connection (%+v, floor %d): the case is not the one tested", rs, a.readFloor)
+	}
+	out := flat(ansi.Strip(a.View()))
+	if strings.Contains(out, confined) || strings.Contains(out, "will not be made") {
+		t.Fatalf("question says what the old connection gave:\n%s", out)
+	}
+	if !strings.Contains(out, "where the call goes: "+stateRefreshing) {
+		t.Fatalf("question lacks the refreshing line:\n%s", out)
+	}
+	// A choice made now rests on no record of this connection: nothing is
+	// sent, and the record's read is begun.
+	cmd := a.applyChoice(applyChoiceApply)
+	if len(a.commandsOut) != 0 {
+		t.Fatalf("an apply was sent before the record was read: %v", a.commandsOut)
+	}
+	if f := a.applyForm; f == nil || f.notice != effectsNotSettledLine(r.turn) {
+		t.Fatalf("form after the choice: %+v", f)
+	}
+	if a.recSync[r.turn].status != readPending || cmd == nil {
+		t.Fatalf("the choice began no read of the record: %+v", a.recSync[r.turn])
+	}
+	if again := a.applyChoice(applyChoiceApply); again != nil || len(a.commandsOut) != 0 {
+		t.Fatal("a second choice while the read is out sent something")
+	}
+	r.d.run(cmd)
+	r.d.until("the question under the new roster", func(v string) bool {
+		return r.d.app.effectWhereOf(r.turn) == whereShown && strings.Contains(flat(ansi.Strip(v)), "the call will not be made: sandbox_not_available")
+	})
+	var set journal.EffectSet
+	if err := r.h.Store.Tx(func(tx *journal.Tx) (err error) {
+		set, err = tx.EffectSet(r.turn)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range set.Effects {
+		if e.State != journal.EffectPending {
+			t.Errorf("effect %s is %s: an apply was made", e.ID, e.State)
+		}
+	}
+}
+
 // An engine without the feature conversation_sandbox: the question is drawn as
 // before v26, with no rule and no destination (section 7, "Discovery").
 func TestApplyQuestionOnAnEngineWithoutTheFeature(t *testing.T) {

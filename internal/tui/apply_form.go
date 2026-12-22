@@ -242,6 +242,15 @@ func (a *App) applyChoice(choice string) tea.Cmd {
 		}
 		return a.touchRecord(f.turn)
 	}
+	if !discard && a.whereStale(f.turn) {
+		// The question says where a call goes only from a record of the present
+		// connection: nothing is sent until that record is read.
+		f.notice = effectsNotSettledLine(f.turn)
+		if cs != nil {
+			f.notice = notSettledLine(cs.ID)
+		}
+		return a.touchWhere(f.turn)
+	}
 	f.notice = ""
 	continueAfter := ""
 	stopIdx, stopping, stopped := stoppingEffect(ti)
