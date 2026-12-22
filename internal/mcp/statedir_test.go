@@ -183,3 +183,113 @@ func TestStateOtherKeyLeavesDirectoryAlone(t *testing.T) {
 		t.Fatalf("first key's directory not kept: %q %v", got, err)
 	}
 }
+
+// Fixture of the keys that exist before v26 section 6: derived by hand from
+// v9's rule (length-prefixed server, participant, workspace hash; the run's
+// is the server alone), so a change to any of them fails here.
+const (
+	pinnedTurnKey      = "08de42e3f085ea568cbb3660b7f1953950963d4a7b9316aca312be8dd5b9afac"
+	pinnedRunKey       = "5cdb4a38438cecd2bd30f7dc699391eab6d9016fb309fc48e63ba21ce7218ae6"
+	pinnedUnconfinedTK = "70e254e5e15ab21bb4a2008e6fe41d5bfe2c5dcb2a34782e697b8bda9c31eb93"
+)
+
+// TestStateKeyUnconfinedUnderRequiredAddsOneComponent: v26 delta section 10,
+// line 20 and section 6, "Persistent state directories".
+func TestStateKeyUnconfinedUnderRequiredAddsOneComponent(t *testing.T) {
+	key := func(r StateRequest) string {
+		t.Helper()
+		k, err := StateKey(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	confined := turnReq("s", "author", "w1") // also an instance under sandbox = "none"
+	if got := key(confined); got != pinnedTurnKey {
+		t.Fatalf("confined turn key = %s, want %s", got, pinnedTurnKey)
+	}
+	apply := StateRequest{Server: "s", Kind: ApplyInstance, State: StatePersistent, Participant: "author", WorkspaceHash: "w1"}
+	if got := key(apply); got != pinnedTurnKey {
+		t.Fatalf("confined apply key = %s, want %s", got, pinnedTurnKey)
+	}
+	run := StateRequest{Server: "s", Kind: RunInstance, State: StatePersistent}
+	if got := key(run); got != pinnedRunKey {
+		t.Fatalf("run key = %s, want %s", got, pinnedRunKey)
+	}
+	// The run instance is never unconfined under "required": the flag does
+	// not move its key.
+	run.UnconfinedUnderRequired = true
+	if got := key(run); got != pinnedRunKey {
+		t.Fatalf("run key with the flag = %s, want %s", got, pinnedRunKey)
+	}
+	confined.UnconfinedUnderRequired = true
+	apply.UnconfinedUnderRequired = true
+	if got := key(confined); got != pinnedUnconfinedTK {
+		t.Fatalf("unconfined turn key = %s, want %s", got, pinnedUnconfinedTK)
+	}
+	if got := key(apply); got != pinnedUnconfinedTK {
+		t.Fatalf("unconfined apply key = %s, want %s", got, pinnedUnconfinedTK)
+	}
+}
+
+// TestStateUnconfinedAndConfinedDirectoriesAreTwo: each has its own lock and
+// holding one does not refuse the other.
+func TestStateUnconfinedAndConfinedDirectoriesAreTwo(t *testing.T) {
+	root := t.TempDir()
+	d := &StateDirs{Root: root}
+	un := turnReq("s", "p", "w")
+	un.UnconfinedUnderRequired = true
+	a, err := d.Acquire(turnReq("s", "p", "w"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := d.Acquire(un)
+	if err != nil {
+		t.Fatalf("holding the confined directory refused the unconfined one: %v", err)
+	}
+	if a.Path == b.Path || a.Key == b.Key {
+		t.Fatal("one directory for both")
+	}
+	// Each still excludes its own key, in this process and in another.
+	if _, err := d.Acquire(un); !errors.Is(err, ErrStateLocked) {
+		t.Fatalf("unconfined lock: %v", err)
+	}
+	if _, err := (&StateDirs{Root: root}).Acquire(un); !errors.Is(err, ErrStateLocked) {
+		t.Fatalf("unconfined flock: %v", err)
+	}
+	if _, err := d.Acquire(turnReq("s", "p", "w")); !errors.Is(err, ErrStateLocked) {
+		t.Fatalf("confined lock: %v", err)
+	}
+	_ = a.Release()
+	_ = b.Release()
+}
+
+// TestStateDirectoryFollowsRosterSandboxChange: nothing keeps a directory to
+// one state across a change of the roster's sandbox. An instance unconfined
+// under "none" is asked for with the flag unset, as is a confined one under
+// "required", so the second finds the first's directory (v26 delta, section
+// 6, last paragraph of "Persistent state directories").
+func TestStateDirectoryFollowsRosterSandboxChange(t *testing.T) {
+	d := &StateDirs{Root: t.TempDir()}
+	underNone, err := d.Acquire(turnReq("s", "p", "w"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(underNone.Path, "x"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := underNone.Release(); err != nil {
+		t.Fatal(err)
+	}
+	underRequired, err := d.Acquire(turnReq("s", "p", "w"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = underRequired.Release() }()
+	if underRequired.Path != underNone.Path {
+		t.Fatal("the confined instance did not get the directory the unconfined one used")
+	}
+	if _, err := os.Stat(filepath.Join(underRequired.Path, "x")); err != nil {
+		t.Fatalf("state lost: %v", err)
+	}
+}
