@@ -1,0 +1,430 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/boldfield/syndic/internal/client"
+	"github.com/boldfield/syndic/internal/wire"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// /sandbox, /sandbox off and /sandbox on (v26 delta, section 7, "/sandbox in
+// the TUI" and "Before a conversation exists"). /sandbox alone reads the open
+// conversation's state and shows it; /sandbox off asks first, then sets the
+// opt-out, making the conversation first where none exists; /sandbox on
+// removes it with no question. A reply to any of the three is a snapshot by
+// the rule of seq (conversation_sandbox.go, takeSandboxReply), and what the
+// notice says of the state is withdrawn with the snapshot it describes.
+
+const (
+	sandboxUsage       = "usage: /sandbox [on|off]"
+	sandboxUnsupported = "the engine does not support a conversation's sandbox opt-out (no conversation_sandbox feature); nothing sent"
+	// sandboxOffWord and sandboxOnWord name the request in a notice; the
+	// bare word is the read's.
+	sandboxWord    = "/sandbox"
+	sandboxOffWord = "/sandbox off"
+	sandboxOnWord  = "/sandbox on"
+)
+
+// The words of the question /sandbox off asks (section 7, with section 3,
+// "No model sets it; any client can", and v7's consequences in v7's words).
+const (
+	// sandboxOffConsequences is v7's line for a turn recorded none: the two
+	// consequences, filesystem and network confinement, in v7's words.
+	sandboxOffConsequences = "Its next turns run with sandbox none: filesystem and network confinement are unenforced."
+	// sandboxOffOthers is section 3's consequence for other conversations.
+	sandboxOffOthers = "Any program of this user that can open the engine's socket, a command or a local server of an unsandboxed turn included, can then send the same request for any other conversation that has no open turn."
+	sandboxOffKeys   = "y sends opt_out: true; any other key sends nothing."
+)
+
+// sandboxCmdMsg carries the reply to a conversation_sandbox request a command
+// sent, a read's or a set's, or the refusal. It names the client that sent
+// it: a reply is handled against the connection present when it is handled.
+type sandboxCmdMsg struct {
+	cl      *client.Client
+	word    string // the command as typed: /sandbox, /sandbox on or /sandbox off
+	conv    string
+	set     *bool // nil for a read
+	created bool  // the set followed the conversation_create of conv in this command
+	reply   wire.ConversationSandboxReply
+	err     error
+}
+
+// sandboxCreatedMsg carries the reply to the conversation_create /sandbox off
+// sends when no conversation is open, or the failure.
+type sandboxCreatedMsg struct {
+	cl    *client.Client
+	reply wire.ConversationCreateReply
+	err   error
+}
+
+// sandboxSaid is the notice a command showed of a snapshot it took: the
+// notice states the conversation's state and leaves with that snapshot.
+type sandboxSaid struct {
+	conv string
+	snap sandboxSnapshot
+	line string
+}
+
+// sandboxRequestCmd sends one conversation_sandbox request for conv on cl: a
+// read with set nil, else the set, and carries the reply back as the
+// command's.
+func sandboxRequestCmd(ctx context.Context, cl *client.Client, word, conv string, set *bool, created bool) tea.Cmd {
+	return func() tea.Msg {
+		var (
+			reply wire.ConversationSandboxReply
+			err   error
+		)
+		if set == nil {
+			reply, err = cl.ConversationSandbox(ctx, conv)
+		} else {
+			reply, err = cl.SetConversationSandbox(ctx, conv, *set)
+		}
+		return sandboxCmdMsg{cl: cl, word: word, conv: conv, set: set, created: created, reply: reply, err: err}
+	}
+}
+
+// sandboxCreateCmd makes a conversation in workspace, the one the next submit
+// would carry, under a creation id of this request alone.
+func sandboxCreateCmd(ctx context.Context, cl *client.Client, workspace string) tea.Cmd {
+	return func() tea.Msg {
+		ws := workspace
+		reply, err := cl.CreateConversation(ctx, wire.ConversationCreateRequest{CreationID: uuid.NewString(), Workspace: &ws})
+		return sandboxCreatedMsg{cl: cl, reply: reply, err: err}
+	}
+}
+
+// cmdSandbox is /sandbox with its words. The hello of the present connection
+// decides whether the engine has the request; without it, every form shows
+// the notice and sends nothing. Anything but no word, on or off is refused
+// and sends nothing.
+func cmdSandbox(a *App, args []string) tea.Cmd {
+	if a.cl == nil {
+		a.refusal = "engine: not connected"
+		return nil
+	}
+	if !a.sandboxFeature() {
+		a.say(sandboxWord + ": " + sandboxUnsupported)
+		return nil
+	}
+	switch {
+	case len(args) == 0:
+		return a.sandboxRead()
+	case len(args) == 1 && args[0] == "on":
+		return a.sandboxOn()
+	case len(args) == 1 && args[0] == "off":
+		return a.sandboxOff()
+	}
+	a.refusal = sandboxUsage
+	return nil
+}
+
+// sandboxNoConversation says there is no conversation to read or set, and
+// what makes one on this connection: /sandbox off where the engine has
+// forks, else the first submit.
+func (a *App) sandboxNoConversation(word string) {
+	how := "the first submit creates one"
+	if a.cl.HelloHasFeature(wire.FeatureForks) {
+		how = "/sandbox off makes one, or the first submit does"
+	}
+	a.say(word + ": there is no conversation yet; " + how + "; nothing sent")
+}
+
+// sandboxRead is /sandbox alone: one read of the open conversation, sent at
+// once and dropping nothing; its reply is shown.
+func (a *App) sandboxRead() tea.Cmd {
+	if a.conversationID == "" {
+		a.sandboxNoConversation(sandboxWord)
+		return nil
+	}
+	return sandboxRequestCmd(a.ctx, a.cl, sandboxWord, a.conversationID, nil, false)
+}
+
+// sandboxOn is /sandbox on: opt_out false, sent at once with no question.
+func (a *App) sandboxOn() tea.Cmd {
+	if a.conversationID == "" {
+		a.sandboxNoConversation(sandboxOnWord)
+		return nil
+	}
+	off := false
+	return sandboxRequestCmd(a.ctx, a.cl, sandboxOnWord, a.conversationID, &off, false)
+}
+
+// sandboxOff is /sandbox off: the question first, and nothing sent before y.
+// With no conversation open the question is asked only where the engine can
+// make one (forks); without that the TUI says a conversation must have a turn
+// first and sends nothing.
+func (a *App) sandboxOff() tea.Cmd {
+	conv := a.conversationID
+	if conv == "" && !a.cl.HelloHasFeature(wire.FeatureForks) {
+		a.say(sandboxOffWord + ": a conversation must have a turn first; the first submit creates one; nothing sent")
+		return nil
+	}
+	a.ask(&question{
+		lines: a.sandboxOffQuestion(conv),
+		yes:   func(a *App) tea.Cmd { return a.sandboxOffConfirmed(conv) },
+		no:    func(a *App) tea.Cmd { a.say(sandboxOffWord + ": nothing sent"); return nil },
+	})
+	return nil
+}
+
+// sandboxOffQuestion is the question's lines for conv, or for the
+// conversation to be made when conv is "". What it says of the roster's
+// servers is from the status reply of the present connection and not from a
+// snapshot, so it is the same while the status line says sandbox: checking.
+func (a *App) sandboxOffQuestion(conv string) []string {
+	head := fmt.Sprintf("Take conversation %s out of the sandbox?", shortID(conv))
+	if conv == "" {
+		head = "Make a conversation and take it out of the sandbox? It is created first, with workspace " + safeLine(a.workDir) + ", and opened with no turn."
+	}
+	lines := []string{head, sandboxOffConsequences, sandboxOffOthers}
+	lines = append(lines, a.runInstanceLines()...)
+	return append(lines, sandboxOffKeys)
+}
+
+// runInstanceLines says, for each local server of the roster whose instance
+// is "run", that the opt-out does not change it, and what it runs as: the
+// one confined process under a roster with sandbox = "required", unconfined
+// already under one with "none" (section 7). The roster's setting is read
+// from the status reply of the present connection: v9's unconfined line on
+// the server, which the engine carries under sandbox = "none" whatever any
+// preset grants, or v7's line in the account of exec.
+func (a *App) runInstanceLines() []string {
+	st := a.state.Status
+	if st == nil {
+		return nil
+	}
+	rosterNone := st.Exec != nil && st.Exec.OptOut != ""
+	var lines []string
+	for _, s := range st.MCPServers {
+		if s.Instance != "run" {
+			continue
+		}
+		if rosterNone || s.UnconfinedLine != "" {
+			lines = append(lines, fmt.Sprintf("mcp server %q (instance = \"run\") is not changed by the opt-out: the roster has sandbox = \"none\", so it is unconfined already.", s.Name))
+		} else {
+			lines = append(lines, fmt.Sprintf("mcp server %q (instance = \"run\") is not changed by the opt-out: the roster has sandbox = \"required\", so it runs confined, for this conversation's turns as for every other's.", s.Name))
+		}
+	}
+	return lines
+}
+
+// sandboxOffConfirmed is y to the question asked for conv: the set, sent on
+// the connection present now; or, for a conversation to be made, the create
+// first. The question is of the conversation it was asked for: a y after the
+// operator moved to another conversation sends nothing.
+func (a *App) sandboxOffConfirmed(conv string) tea.Cmd {
+	switch {
+	case a.cl == nil:
+		a.say(sandboxOffWord + ": not connected; nothing sent")
+		return nil
+	case !a.sandboxFeature():
+		a.say(sandboxOffWord + ": " + sandboxUnsupported)
+		return nil
+	case a.conversationID != conv:
+		a.say(sandboxOffWord + ": the conversation changed while the question was open; nothing sent")
+		return nil
+	case conv == "":
+		if !a.cl.HelloHasFeature(wire.FeatureForks) {
+			a.say(sandboxOffWord + ": a conversation must have a turn first; the first submit creates one; nothing sent")
+			return nil
+		}
+		return sandboxCreateCmd(a.ctx, a.cl, a.workDir)
+	}
+	on := true
+	return sandboxRequestCmd(a.ctx, a.cl, sandboxOffWord, conv, &on, false)
+}
+
+// onSandboxCreated handles the reply to the conversation_create /sandbox off
+// sent. The conversation is opened in the TUI with no turn, which sends the
+// opening's read, and then the set is sent on the same connection. A
+// conversation made while the connection ended, or while the operator opened
+// another, is left as it is: it exists, and the notice says what is known.
+func (a *App) onSandboxCreated(msg sandboxCreatedMsg) tea.Cmd {
+	if msg.err != nil {
+		if errors.Is(msg.err, client.ErrNoReply) {
+			a.say(sandboxOffWord + ": the connection ended with no reply to conversation_create, so whether a conversation was made is not known; no opt-out was set; /conversations lists the conversations")
+		} else {
+			a.say(sandboxOffWord + ": the conversation was not created: " + formatRefusal(msg.err) + "; no opt-out was set")
+		}
+		return nil
+	}
+	id := msg.reply.ConversationID
+	who := "conversation " + shortID(id)
+	if a.conversationID != "" {
+		a.say(sandboxOffWord + ": " + who + " was created, but another conversation was opened meanwhile; it is not opened and its opt-out is not set; /switch " + id + " opens it")
+		return nil
+	}
+	a.openConversation(id, nil)
+	if msg.cl == nil || msg.cl != a.cl {
+		a.say(sandboxOffWord + ": " + who + " was created on a connection that has ended, and its opt-out is not set; enter /sandbox off again to set it")
+		return a.readSandboxNow()
+	}
+	a.say(sandboxOffWord + ": " + who + " created; setting its opt-out")
+	on := true
+	return tea.Batch(a.readSandboxNow(), sandboxRequestCmd(a.ctx, a.cl, sandboxOffWord, id, &on, true))
+}
+
+// onSandboxCmd handles the reply to a command's request. A reply of the
+// present connection is taken or ignored as a snapshot by the rule of seq,
+// and the notice says which: the state, when the reply became the snapshot;
+// that it was superseded, when a newer change was handled first; that the
+// conversation is not open now, when the operator left it. A reply of a
+// connection that has ended is no snapshot, whatever it says. A refusal is
+// shown with its reason, and a request the connection ended before answering
+// as not known.
+func (a *App) onSandboxCmd(msg sandboxCmdMsg) tea.Cmd {
+	prefix := msg.word + ": conversation " + shortID(msg.conv) + ": "
+	if msg.err != nil {
+		return a.onSandboxCmdFailed(msg, prefix)
+	}
+	reply := msg.reply
+	result := describeSandboxReply(msg.set, reply)
+	if msg.cl == nil || msg.cl != a.cl || !a.sandboxFeature() {
+		a.say(prefix + result + "; answered on a connection that has ended, so it is not the state the TUI holds" + a.sandboxPresentHint())
+		return nil
+	}
+	floor, seen := a.sandboxFloor[reply.ConversationID]
+	superseded := seen && reply.Seq < floor
+	took := a.takeSandboxReply(msg.cl, reply)
+	switch {
+	case took:
+		line := prefix + result
+		a.say(line)
+		a.sandboxSaid = &sandboxSaid{conv: reply.ConversationID, snap: *a.sandbox, line: line}
+	case superseded:
+		a.say(prefix + fmt.Sprintf("the reply (seq %d) was superseded by a newer change handled before it", reply.Seq) + a.sandboxPresentHint())
+	case reply.ConversationID != a.conversationID:
+		a.say(prefix + result + "; the conversation is not open now")
+	default:
+		a.say(prefix + result + "; not taken as the state the TUI holds")
+	}
+	return nil
+}
+
+// onSandboxCmdFailed shows why a command's request has no reply it can use.
+// After the set of a conversation this command made is refused, one more
+// read is sent, and the status line shows what its answer gives (section 7,
+// "Before a conversation exists"); no other refusal sends a read.
+func (a *App) onSandboxCmdFailed(msg sandboxCmdMsg, prefix string) tea.Cmd {
+	var we *wire.Error
+	switch {
+	case errors.Is(msg.err, client.ErrNoReply):
+		switch {
+		case msg.set == nil:
+			a.say(prefix + "the connection ended with no reply to the read")
+		case msg.created:
+			a.say(prefix + "the conversation was created, and the connection ended with no reply to the set, so whether this request set the opt-out is not known; the state is read when a connection is made")
+		default:
+			a.say(prefix + "the connection ended with no reply, so whether the opt-out was changed is not known; the state is read when a connection is made")
+		}
+		return nil
+	case errors.As(msg.err, &we):
+		reason := sandboxRefusalReason(we)
+		switch {
+		case msg.set == nil:
+			a.say(prefix + "the read was refused: " + reason)
+			return nil
+		case msg.created:
+			a.say(prefix + "the conversation was created, and this request did not set the opt-out: " + reason)
+			if msg.cl != nil && msg.cl == a.cl && msg.conv == a.conversationID {
+				return a.readSandboxNow()
+			}
+			return nil
+		}
+		a.say(prefix + "refused, and nothing was changed: " + reason)
+		return nil
+	}
+	a.say(prefix + formatRefusal(msg.err))
+	return nil
+}
+
+// sandboxRefusalReason is the refusal's reason in words, with its code.
+func sandboxRefusalReason(we *wire.Error) string {
+	code := formatRefusal(we)
+	switch we.Code {
+	case wire.ErrorCodeSandboxOptOutNotPermitted:
+		return "the roster does not permit a conversation's sandbox opt-out (tools.exec.conversation_opt_out is not true) [" + code + "]"
+	case wire.ErrorCodeBusy:
+		turn := ""
+		if we.TurnID != nil && *we.TurnID != "" {
+			turn = " " + shortID(*we.TurnID)
+		}
+		return "a turn" + turn + " is open in the conversation; the opt-out changes only between turns [" + code + "]"
+	case wire.ErrorCodeStopping:
+		return "the engine is stopping [" + code + "]"
+	case wire.ErrorCodeNotFound:
+		return "the conversation was not found [" + code + "]"
+	}
+	return code
+}
+
+// describeSandboxReply is what a reply says: the stored state after the
+// request, named as the set's outcome when it is one, and what the next turn
+// would be recorded as under the roster of the engine that answered.
+func describeSandboxReply(set *bool, reply wire.ConversationSandboxReply) string {
+	var state string
+	switch {
+	case set != nil && *set && reply.OptOut:
+		state = "the opt-out is set"
+	case set != nil && !*set && !reply.OptOut:
+		state = "the opt-out is removed"
+	case !reply.OptOut:
+		state = "no opt-out is stored"
+	default:
+		state = "the opt-out is stored"
+	}
+	switch {
+	case reply.OptOut && reply.NextTurn == "required":
+		state += ", and the roster does not permit it"
+	case reply.OptOut && reply.NextTurn == "none":
+		state += " and in force"
+	}
+	return fmt.Sprintf("%s; the next turn would be recorded %s (roster sandbox = %q, seq %d)", state, reply.NextTurn, reply.RosterSandbox, reply.Seq)
+}
+
+// sandboxPresentHint says, after a notice that is not of the present state,
+// where the present state is: the status line when a snapshot is held and no
+// turn is open; the open turn while one is; nowhere yet while none is held.
+func (a *App) sandboxPresentHint() string {
+	switch {
+	case a.conversationID == "":
+		return "; no conversation is open now"
+	case a.sandboxHeld() == nil:
+		return "; the TUI holds no state of the present connection yet"
+	}
+	if _, open := a.openTurnOfConversation(); open {
+		return "; the status line follows the open turn"
+	}
+	return "; the status line shows the present state"
+}
+
+// syncSandboxSaid withdraws the notice a command showed of a snapshot once
+// that snapshot is no longer the one held: dropped at a moment, replaced by
+// a reply of another seq or of other values, or of a conversation no longer
+// open. The notice is of the state and is not history; the message line and
+// the panel keep it only while the snapshot says it, so the screen never
+// shows a state notice beside a status line that rests on another snapshot.
+// A notice the operator has already replaced or dismissed is left alone.
+func (a *App) syncSandboxSaid() {
+	s := a.sandboxSaid
+	if s == nil {
+		return
+	}
+	if held := a.sandboxHeld(); held != nil && *held == s.snap && a.conversationID == s.conv {
+		return
+	}
+	a.sandboxSaid = nil
+	inPanel := len(a.panel) == 1 && a.panel[0] == s.line
+	if inPanel {
+		a.panel, a.panelRow = nil, 0
+	}
+	if a.refusal == s.line || inPanel && a.refusal == strings.TrimSuffix(strings.Fields(s.line)[0], ":") {
+		a.refusal = ""
+	}
+}

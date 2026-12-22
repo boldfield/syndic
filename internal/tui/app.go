@@ -72,6 +72,7 @@ type App struct {
 	presentNotice  int                           // the id of the notice of the present state in the chat, or 0 while none is
 	sandboxPending map[string]turnSandbox        // what a submit's reply said of a turn whose record does not exist yet
 	sandboxFloor   map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
+	sandboxSaid    *sandboxSaid                  // the notice a /sandbox command showed of the snapshot held, withdrawn with that snapshot
 	hiddenSeqs     map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
 	hidesPending   map[string]int                // /hide requests of a conversation not yet decided
 	hideConflicts  map[string]int                // what was seen that conflicts with leaving, per conversation with a /hide pending
@@ -869,6 +870,10 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onConversationName(msg)
 	case sandboxReplyMsg:
 		return a.onSandboxReply(msg)
+	case sandboxCmdMsg:
+		return a, a.onSandboxCmd(msg)
+	case sandboxCreatedMsg:
+		return a, a.onSandboxCreated(msg)
 	case forkParentNameMsg:
 		return a.onForkParentName(msg)
 	case switchMsg:
