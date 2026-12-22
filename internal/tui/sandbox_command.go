@@ -21,6 +21,15 @@ import (
 // removes it with no question. A reply to any of the three is a snapshot by
 // the rule of seq (conversation_sandbox.go, takeSandboxReply), and what the
 // notice says of the state is withdrawn with the snapshot it describes.
+//
+// Every reply this file handles, the read's, the set's, the create's of a
+// create-then-set, and any error of them, is checked against the present
+// connection before anything else: a reply of a connection that has ended is
+// dropped whole (section 7, "What the TUI's state rests on"). It draws no
+// panel, no notice and no message-line text, changes nothing held and sends
+// no request of its own; the screen is the same before and after it is
+// handled. The withdrawal notice of the reconnect already tells the operator
+// that the connection changed.
 
 const (
 	sandboxUsage       = "usage: /sandbox [on|off]"
@@ -45,7 +54,8 @@ const (
 
 // sandboxCmdMsg carries the reply to a conversation_sandbox request a command
 // sent, a read's or a set's, or the refusal. It names the client that sent
-// it: a reply is handled against the connection present when it is handled.
+// it: a reply is handled only when that client is the connection present
+// when it is handled, and is dropped whole otherwise.
 type sandboxCmdMsg struct {
 	cl      *client.Client
 	word    string // the command as typed: /sandbox, /sandbox on or /sandbox off
@@ -57,7 +67,8 @@ type sandboxCmdMsg struct {
 }
 
 // sandboxCreatedMsg carries the reply to the conversation_create /sandbox off
-// sends when no conversation is open, or the failure.
+// sends when no conversation is open, or the failure. It names the client
+// that sent it, as sandboxCmdMsg does, and is handled under the same rule.
 type sandboxCreatedMsg struct {
 	cl    *client.Client
 	reply wire.ConversationCreateReply
@@ -285,10 +296,15 @@ func (a *App) sandboxOffConfirmed(cl *client.Client, conv string) tea.Cmd {
 
 // onSandboxCreated handles the reply to the conversation_create /sandbox off
 // sent. The conversation is opened in the TUI with no turn, which sends the
-// opening's read, and then the set is sent on the same connection. A
-// conversation made while the connection ended, or while the operator opened
-// another, is left as it is: it exists, and the notice says what is known.
+// opening's read, and then the set is sent on the same connection. A reply
+// of a connection that has ended is dropped whole, its conversation not
+// opened and no set sent; /conversations lists it. A conversation made while
+// the operator opened another is left as it is: it exists, and the notice
+// says so.
 func (a *App) onSandboxCreated(msg sandboxCreatedMsg) tea.Cmd {
+	if msg.cl == nil || msg.cl != a.cl {
+		return nil // of a connection that has ended: dropped whole
+	}
 	if msg.err != nil {
 		if errors.Is(msg.err, client.ErrNoReply) {
 			a.say(sandboxOffWord + ": the connection ended with no reply to conversation_create, so whether a conversation was made is not known; no opt-out was set; /conversations lists the conversations")
@@ -304,34 +320,30 @@ func (a *App) onSandboxCreated(msg sandboxCreatedMsg) tea.Cmd {
 		return nil
 	}
 	a.openConversation(id, nil)
-	if msg.cl == nil || msg.cl != a.cl {
-		a.say(sandboxOffWord + ": " + who + " was created on a connection that has ended, and its opt-out is not set; enter /sandbox off again to set it")
-		return a.readSandboxNow()
-	}
 	a.say(sandboxOffWord + ": " + who + " created; setting its opt-out")
 	on := true
 	return tea.Batch(a.readSandboxNow(), sandboxRequestCmd(a.ctx, a.cl, sandboxOffWord, id, &on, true))
 }
 
-// onSandboxCmd handles the reply to a command's request. A reply of the
-// present connection is taken or ignored as a snapshot by the rule of seq,
-// and the notice says which: the state, when the reply became the snapshot;
-// that it was superseded, when a newer change was handled first; that the
-// conversation is not open now, when the operator left it. A reply of a
-// connection that has ended is no snapshot, whatever it says. A refusal is
-// shown with its reason, and a request the connection ended before answering
-// as not known.
+// onSandboxCmd handles the reply to a command's request. A reply of a
+// connection that has ended, a success or an error, is dropped whole,
+// whatever it says. A reply of the present connection is taken or ignored as
+// a snapshot by the rule of seq, and the notice says which: the state, when
+// the reply became the snapshot; that it was superseded, when a newer change
+// was handled first; that the conversation is not open now, when the
+// operator left it. A refusal is shown with its reason, and a request the
+// connection ended before answering, handled while that connection is still
+// the present one, as not known.
 func (a *App) onSandboxCmd(msg sandboxCmdMsg) tea.Cmd {
+	if msg.cl == nil || msg.cl != a.cl {
+		return nil // of a connection that has ended: dropped whole
+	}
 	prefix := msg.word + ": conversation " + shortID(msg.conv) + ": "
 	if msg.err != nil {
 		return a.onSandboxCmdFailed(msg, prefix)
 	}
 	reply := msg.reply
 	result := describeSandboxReply(msg.set, reply)
-	if msg.cl == nil || msg.cl != a.cl || !a.sandboxFeature() {
-		a.say(prefix + result + "; answered on a connection that has ended, so it is not the state the TUI holds" + a.sandboxPresentHint())
-		return nil
-	}
 	floor, seen := a.sandboxFloor[reply.ConversationID]
 	superseded := seen && reply.Seq < floor
 	took := a.takeSandboxReply(msg.cl, reply)
@@ -356,6 +368,7 @@ func (a *App) onSandboxCmd(msg sandboxCmdMsg) tea.Cmd {
 }
 
 // onSandboxCmdFailed shows why a command's request has no reply it can use.
+// It is reached only for an error of the present connection (onSandboxCmd).
 // After the set of a conversation this command made is refused, one more
 // read is sent, and the status line shows what its answer gives (section 7,
 // "Before a conversation exists"); no other refusal sends a read.
@@ -380,7 +393,7 @@ func (a *App) onSandboxCmdFailed(msg sandboxCmdMsg, prefix string) tea.Cmd {
 			return nil
 		case msg.created:
 			a.say(prefix + "the conversation was created, and this request did not set the opt-out: " + reason)
-			if msg.cl != nil && msg.cl == a.cl && msg.conv == a.conversationID {
+			if msg.conv == a.conversationID {
 				return a.readSandboxNow()
 			}
 			return nil

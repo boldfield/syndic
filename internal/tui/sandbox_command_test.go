@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/wire"
@@ -835,21 +836,158 @@ func TestSandboxLostReplyIsNotKnown(t *testing.T) {
 	r.wantReads("no read of the command's own", sandboxConv)
 }
 
-// A reply of a connection that has ended is no snapshot: the notice says so
-// and what it said, and the present connection's state stands.
-func TestSandboxReplyOfAnEarlierConnectionIsNoSnapshot(t *testing.T) {
-	eng := newSandboxEngine(t, sandboxFeature)
-	r := newSandboxRig(t, eng)
-	r.handle(r.one("the connection"))
-	eng.reply.Store(&setFix)
-	late := r.cmdReply("/sandbox on", r.command("/sandbox on"))
-	eng.reply.Store(&inForceFix)
-	r.reconnect()
-	r.handle(r.one("the reconnect"))
-	r.wantPhrase("the reconnect", phraseNoSandbox)
-	r.update(late)
-	r.wantHeld("the late reply changes nothing", &inForceFix)
-	r.wantScreen("the late reply", "/sandbox on: conversation conv-1: the opt-out is removed", "answered on a connection that has ended, so it is not the state the TUI holds; the status line shows the present state")
+// Section 7: a reply of a connection that has ended, a success or an error,
+// is dropped whole when it is handled after that connection ended: it is no
+// snapshot, it changes nothing held and nothing drawn, and it sends nothing.
+// Each case holds a reply unhandled, ends the connection it was answered on,
+// and compares View before and after the late reply, byte for byte. The
+// clock is pinned so that two frames differ in nothing but state.
+func TestSandboxReplyOfAnEndedConnectionIsDroppedWhole(t *testing.T) {
+	pin := func(r *sandboxRig) {
+		fixed := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		r.app.now = func() time.Time { return fixed }
+	}
+	// wantSame checks that the frame is the one drawn before the late reply.
+	wantSame := func(t *testing.T, r *sandboxRig, before string) {
+		t.Helper()
+		if after := r.app.View(); after != before {
+			t.Errorf("the late reply changed the screen\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+	}
+
+	t.Run("a read reply after a reconnect to an engine without the feature", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature)
+		r := newSandboxRig(t, eng)
+		pin(r)
+		r.handle(r.one("the connection"))
+		eng.reply.Store(&setFix)
+		late := r.cmdReply("/sandbox", r.command("/sandbox"))
+		r.wantScreen("the read's reply is held, not handled", "conversation conv-1")
+
+		eng.features.Store(&[]string{})
+		r.reconnect()
+		r.wantHeld("on an engine without the feature", nil)
+		r.wantPhrase("on an engine without the feature", "")
+		r.wantReads("no read on an engine without the feature", reads(2)...)
+		before := r.app.View()
+		r.update(late)
+		wantSame(t, r, before)
+		r.wantHeld("after the late reply", nil)
+		r.wantNotOnScreen("after the late reply", "/sandbox: conversation", "the next turn would be recorded", "answered on a connection")
+		r.wantReads("the late reply sends nothing", reads(2)...)
+	})
+
+	t.Run("a read reply after a reconnect to an engine with the feature", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature)
+		r := newSandboxRig(t, eng)
+		pin(r)
+		r.handle(r.one("the connection"))
+		eng.reply.Store(&setFix)
+		late := r.cmdReply("/sandbox", r.command("/sandbox"))
+
+		eng.reply.Store(&inForceFix)
+		r.reconnect()
+		r.handle(r.one("the reconnect"))
+		r.wantHeld("the reconnect's read", &inForceFix)
+		r.wantPhrase("the reconnect's read", phraseNoSandbox)
+		before := r.app.View()
+		r.update(late)
+		wantSame(t, r, before)
+		r.wantHeld("after the late reply", &inForceFix)
+		r.wantPhrase("after the late reply", phraseNoSandbox)
+		r.wantReads("the late reply sends nothing", reads(3)...)
+	})
+
+	t.Run("a set reply", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature)
+		r := newSandboxRig(t, eng)
+		pin(r)
+		r.handle(r.one("the connection"))
+		eng.reply.Store(&setFix)
+		late := r.cmdReply("/sandbox on", r.command("/sandbox on"))
+		r.wantSets("the set", setOf(sandboxConv, false))
+
+		eng.reply.Store(&inForceFix)
+		r.reconnect()
+		r.handle(r.one("the reconnect"))
+		r.wantPhrase("the reconnect's read", phraseNoSandbox)
+		before := r.app.View()
+		r.update(late)
+		wantSame(t, r, before)
+		r.wantHeld("after the late reply", &inForceFix)
+		r.wantNotOnScreen("after the late reply", "the opt-out is removed", "answered on a connection")
+		r.wantReads("the late reply sends nothing", reads(2)...)
+		r.wantSets("the late reply sends nothing", setOf(sandboxConv, false))
+	})
+
+	t.Run("an error reply", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature, wire.FeatureForks)
+		r := newSandboxRig(t, eng)
+		pin(r)
+		r.handle(r.one("the connection"))
+		eng.refuseSet.Store(&wire.Error{Code: wire.ErrorCodeBusy})
+		refused := r.cmdReply("/sandbox on", r.command("/sandbox on"))
+		if refused.err == nil {
+			t.Fatal("the set was not refused")
+		}
+		eng.refuseSet.Store(nil)
+		old := r.app.cl
+
+		eng.reply.Store(&inForceFix)
+		r.reconnect()
+		r.handle(r.one("the reconnect"))
+		r.wantPhrase("the reconnect's read", phraseNoSandbox)
+		before := r.app.View()
+		on := true
+		for _, c := range []struct {
+			name string
+			msg  tea.Msg
+		}{
+			{"a refused set", refused},
+			{"a set the connection ended before answering", sandboxCmdMsg{cl: old, word: sandboxOffWord, conv: sandboxConv, set: &on, err: client.ErrNoReply}},
+			{"a refused set after a create", sandboxCmdMsg{cl: old, word: sandboxOffWord, conv: sandboxConv, set: &on, created: true, err: &wire.Error{Code: wire.ErrorCodeSandboxOptOutNotPermitted}}},
+			{"a refused read", sandboxCmdMsg{cl: old, word: sandboxWord, conv: sandboxConv, err: &wire.Error{Code: wire.ErrorCodeNotFound}}},
+			{"a create that failed", sandboxCreatedMsg{cl: old, err: &wire.Error{Code: wire.ErrorCodeStopping}}},
+			{"a create the connection ended before answering", sandboxCreatedMsg{cl: old, err: client.ErrNoReply}},
+		} {
+			r.update(c.msg)
+			if after := r.app.View(); after != before {
+				t.Errorf("%s: the late reply changed the screen\nbefore:\n%s\nafter:\n%s", c.name, before, after)
+			}
+		}
+		r.wantHeld("after the late replies", &inForceFix)
+		r.wantNotOnScreen("after the late replies", "refused", "not known", "did not set", "was not created", "busy")
+		r.wantReads("no late reply sends a read, the refused set after a create included", reads(2)...)
+		r.wantSets("no late reply sends a set", setOf(sandboxConv, false))
+		r.wantCreates("no late reply sends a create", 0)
+	})
+
+	t.Run("the create's reply of a create-then-set", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature, wire.FeatureForks)
+		r := newSandboxRigWith(t, eng)
+		pin(r)
+		r.command("/sandbox off")
+		created := r.createdReply("y", r.press("y"))
+		r.wantCreates("y", 1)
+		r.wantSets("before the create is answered")
+		r.wantReads("before the create is answered")
+
+		r.reconnect()
+		if r.app.conversationID != "" {
+			t.Fatalf("a conversation is open after the reconnect: %q", r.app.conversationID)
+		}
+		before := r.app.View()
+		r.update(created)
+		wantSame(t, r, before)
+		if r.app.conversationID != "" {
+			t.Errorf("the late create's reply opened %q", r.app.conversationID)
+		}
+		r.wantHeld("after the late reply", nil)
+		r.wantNotOnScreen("after the late reply", "conv-new", "setting its opt-out", "was created")
+		r.wantCreates("the late reply sends nothing", 1)
+		r.wantSets("the late reply sends no set")
+		r.wantReads("the late reply sends no read")
+	})
 }
 
 // A notice a command showed of the state leaves with the snapshot it
