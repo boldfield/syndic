@@ -136,6 +136,13 @@ type turnStateHarness struct {
 
 func startTurnState(t *testing.T, scripts map[string][]fake.Step) *turnStateHarness {
 	t.Helper()
+	return startTurnStateUnder(t, turnStateRoster(), scripts)
+}
+
+// startTurnStateUnder is startTurnState under roster, with the harness's
+// options extended by opts (enginetest.OnJournalOf for a later run).
+func startTurnStateUnder(t *testing.T, roster string, scripts map[string][]fake.Step, opts ...enginetest.Option) *turnStateHarness {
+	t.Helper()
 	hold := sandbox.FakeScript{Runtime: time.Hour}
 	var holds []sandbox.FakeScript
 	for range 16 {
@@ -150,12 +157,12 @@ func startTurnState(t *testing.T, scripts map[string][]fake.Step) *turnStateHarn
 		SelfTest:     passingSelfTest,
 		TurnSelfTest: passingSelfTest,
 	}
-	opts := newMCPOptions(noSecrets{}, nil, deps)
-	h := enginetest.New(t, turnStateRoster(), scripts,
+	mcpOpts := newMCPOptions(noSecrets{}, nil, deps)
+	h := enginetest.New(t, roster, scripts, append([]enginetest.Option{
 		enginetest.WithToolCalls("author", transport.TriYes),
 		enginetest.WithToolCalls("reviewer", transport.TriYes),
 		enginetest.WithModelToolCalls("local", "refmodel", transport.TriYes),
-		enginetest.WithMCP(opts), enginetest.NoStart())
+		enginetest.WithMCP(mcpOpts), enginetest.NoStart()}, opts...)...)
 	deps.Store = h.Store
 	deps.Gate = h.Engine.ExecGate()
 	deps.BeforeStart = func(req mcp.InstanceRequest) error {
