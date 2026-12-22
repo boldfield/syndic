@@ -536,6 +536,97 @@ func TestApplyQuestionAfterADelayedSwitchAndAReconnect(t *testing.T) {
 	}
 }
 
+// A read of the form's turn begun on one connection and still out when the
+// next connection ends never counts: a choice on the connection after it begins
+// a read of its own, sends nothing while that read is out, and the question
+// then says what the present roster gives.
+func TestApplyQuestionAfterASecondReconnectWithTheReadOut(t *testing.T) {
+	r := startWhereRig(t, whereCase{instance: "turn", staging: whereRequired, stage: "recorded", applying: whereRequired}, false)
+	dir := r.d.app.workDir
+	other, err := r.h.Engine.CreateConversation(engine.ConversationCreation{CreationID: "c2", Workspace: &dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.d.until("the turn's record read on this connection", func(string) bool {
+		return r.d.app.effectWhereOf(r.turn) == whereShown && len(r.d.app.state.Turns[r.turn].Effects) == 2
+	})
+	switchCmd := r.d.app.switchTo(other.ConversationID, false)
+	if switchCmd == nil {
+		t.Fatalf("/switch sent nothing: %s", r.d.app.refusal)
+	}
+	r.openForm()
+	r.d.send(switchCmd())
+	r.d.until("the switch landed", func(string) bool { return r.d.app.conversationID == other.ConversationID })
+	reconnect := func(extra string) {
+		t.Helper()
+		gen := r.d.app.gen
+		r.restart("turn", extra)
+		r.d.until("connected again and the new scope read", func(string) bool {
+			a := r.d.app
+			if a.gen == gen || a.cl == nil || a.state.ConnState != ConnStateConnected || a.state.Status == nil {
+				return false
+			}
+			for _, id := range a.scopeTurns() {
+				if a.recSync[id].status == readPending {
+					return false
+				}
+			}
+			return true
+		})
+	}
+	reconnect(whereNone)
+	a := r.d.app
+	// The choice on the first reconnect begins the read; its reply is held.
+	held := a.applyChoice(applyChoiceApply)
+	if held == nil || a.recSync[r.turn].status != readPending {
+		t.Fatalf("the choice began no read of the record: %+v", a.recSync[r.turn])
+	}
+	heldMsg := held()
+	reconnect(whereRequired)
+	a = r.d.app
+	r.d.send(heldMsg)
+	if rs := a.recSync[r.turn]; rs.status != readPending || rs.began >= a.readFloor {
+		t.Fatalf("the form's turn is not the case tested (%+v, floor %d)", rs, a.readFloor)
+	}
+	out := flat(ansi.Strip(a.View()))
+	if strings.Contains(out, "will not be made") || strings.Contains(out, "if the call is made") {
+		t.Fatalf("question says what an earlier connection gave:\n%s", out)
+	}
+	if !strings.Contains(out, "where the call goes: "+stateRefreshing) {
+		t.Fatalf("question lacks the refreshing line:\n%s", out)
+	}
+	cmd := a.applyChoice(applyChoiceApply)
+	if len(a.commandsOut) != 0 {
+		t.Fatalf("an apply was sent before the record was read: %v", a.commandsOut)
+	}
+	if f := a.applyForm; f == nil || f.notice != effectsNotSettledLine(r.turn) {
+		t.Fatalf("form after the choice: %+v", f)
+	}
+	if rs := a.recSync[r.turn]; cmd == nil || rs.status != readPending || rs.began < a.readFloor {
+		t.Fatalf("the choice began no read on the present connection: %+v, floor %d", rs, a.readFloor)
+	}
+	if again := a.applyChoice(applyChoiceApply); again != nil || len(a.commandsOut) != 0 {
+		t.Fatal("a second choice while the read is out sent something")
+	}
+	r.d.run(cmd)
+	confined := "if the call is made, it goes to a process started for this apply, confined (the turn is recorded required)"
+	r.d.until("the question under the present roster", func(v string) bool {
+		return r.d.app.effectWhereOf(r.turn) == whereShown && strings.Contains(flat(ansi.Strip(v)), confined)
+	})
+	var set journal.EffectSet
+	if err := r.h.Store.Tx(func(tx *journal.Tx) (err error) {
+		set, err = tx.EffectSet(r.turn)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range set.Effects {
+		if e.State != journal.EffectPending {
+			t.Errorf("effect %s is %s: an apply was made", e.ID, e.State)
+		}
+	}
+}
+
 // An engine without the feature conversation_sandbox: the question is drawn as
 // before v26, with no rule and no destination (section 7, "Discovery").
 func TestApplyQuestionOnAnEngineWithoutTheFeature(t *testing.T) {

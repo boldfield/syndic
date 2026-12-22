@@ -140,13 +140,23 @@ func (a *App) changeSetWord(turn string) string {
 	return ""
 }
 
-// touchRecord begins a read again when the last one failed: an entry selected,
-// expanded or named by a command is read again.
+// touchRecord begins a read again when the last one failed or was begun on an
+// earlier connection, whose reply never counts: an entry selected, expanded or
+// named by a command is read again.
 func (a *App) touchRecord(turn string) tea.Cmd {
-	if a.recSync[turn].status == readFailed {
+	switch rs := a.recSync[turn]; {
+	case rs.status == readFailed, rs.status == readPending && !a.readOut(turn):
 		return a.beginRead(turn)
 	}
 	return nil
+}
+
+// readOut reports whether a read of the turn's record begun on the present
+// connection is out. A read begun on an earlier one is fenced off: its reply
+// is dropped, so it stays pending until another read is begun.
+func (a *App) readOut(turn string) bool {
+	rs := a.recSync[turn]
+	return rs.status == readPending && rs.began >= a.readFloor
 }
 
 // notSettledLine is what a command says when it names a change set that is not settled.

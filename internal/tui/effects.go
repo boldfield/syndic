@@ -515,9 +515,9 @@ func (a *App) whereStale(turn string) bool {
 }
 
 // touchWhere begins a read of the turn's record on the present connection,
-// unless one is already out.
+// unless one begun on it is already out.
 func (a *App) touchWhere(turn string) tea.Cmd {
-	if a.recSync[turn].status == readPending {
+	if a.readOut(turn) {
 		return nil
 	}
 	return a.beginRead(turn)
