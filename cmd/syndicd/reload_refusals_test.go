@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"testing"
@@ -427,5 +428,88 @@ func TestReloadEndingTheDaemonEndsTheGroupOfACheckThatRecordedNothing(t *testing
 	}
 	if !e.lockFree() {
 		t.Fatal("the lock is held")
+	}
+}
+
+// TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind: a daemon that
+// exits unexpectedly while its check child waits, as a crash exits, is
+// reaped, and leaves the check running in a group of its own, reparented
+// away from it: the process table lists the check as no child of the
+// daemon's. The end of the test, as cleanup performs it, ends that check all
+// the same, through the hold the test has on it, the connection the check
+// keeps to the test's registry and kills its own group on losing; the gate
+// the check waits for is never released. Nothing is signalled but the
+// check's group, and only by the check.
+func TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind(t *testing.T) {
+	t.Parallel()
+	e := newProcEnv(t, procRoster())
+	p := e.start(procOpts{env: []string{procCheckEnv + "=gate"}})
+	p.waitStarted()
+	done := p.rawReloadAsync()
+	check := p.waitRole("check-waiting", 1)[0]
+	entry, ok := tableEntry(check.PID)
+	if !ok || entry.ppid != p.pid() || entry.pgid != check.PID {
+		t.Fatalf("the check %+v (listed %v) is not a child of the daemon %d leading a group of its own", entry, ok, p.pid())
+	}
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(e.checks.held(), func(c checkEntry) bool { return c.pid == check.PID && c.pgid == check.PID && c.ppid == p.pid() })
+	})
+	// The daemon dies as a crash dies, its check waiting, and is reaped.
+	if sent, err := p.kill(syscall.SIGKILL, true); err != nil || !sent {
+		t.Fatalf("kill: sent %v, %v", sent, err)
+	}
+	if st := p.waitExit(); st.Success() {
+		t.Fatal("the daemon exited 0")
+	}
+	// The check lives on, the daemon no longer its parent, and the table
+	// lists no child of the daemon's.
+	waitFor(t, func() bool {
+		entry, ok = tableEntry(check.PID)
+		return ok && entry.ppid != p.pid()
+	})
+	if entry.zombie || entry.pgid != check.PID {
+		t.Fatalf("the check %+v is not alive in its own group", entry)
+	}
+	if got := childGroupLeaders(p.pid()); len(got) != 0 {
+		t.Fatalf("the table lists %v as children of the daemon that exited", got)
+	}
+	p.end()
+	waitFor(t, func() bool { return groupGone(check.PID) })
+	if got, ok := tableEntry(check.PID); ok && !got.zombie {
+		t.Fatalf("the check %+v is still listed", got)
+	}
+	if _, err := os.Stat(filepath.Join(e.records, "check-gate")); err == nil {
+		t.Fatal("the gate was released")
+	}
+	if held := e.checks.held(); len(held) != 0 {
+		t.Fatalf("the registry still holds %+v", held)
+	}
+	select {
+	case r := <-done:
+		if r.err == nil {
+			t.Fatalf("the reload was answered %s %s by a daemon that died", r.frame.Type, r.frame.Body)
+		}
+	case <-time.After(procBudget):
+		t.Fatal("the reload's connection did not end")
+	}
+	if !e.lockFree() {
+		t.Fatal("the lock is held")
+	}
+}
+
+// TestReloadACheckWithNoTestToHoldItExitsAtOnce: a check child whose
+// registry no test listens on, the test that started its daemon being over,
+// exits at once with checkUnheldExit, before it records anything: no check
+// a test started outlives the test.
+func TestReloadACheckWithNoTestToHoldItExitsAtOnce(t *testing.T) {
+	t.Parallel()
+	e := newProcEnv(t, procRoster())
+	gone := filepath.Join(e.dir, "gone.sock")
+	code, out := runBounded(e.exe, append([]string{"-check"}, e.args()...), e.env(procCheckEnv+"=gate", procRegistryEnv+"="+gone))
+	if code != checkUnheldExit {
+		t.Fatalf("exit %d, want %d; output %q", code, checkUnheldExit, out)
+	}
+	if recs := e.recorded("check", "check-waiting"); len(recs) != 0 {
+		t.Fatalf("the check recorded %+v", recs)
 	}
 }

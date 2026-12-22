@@ -128,11 +128,21 @@ func (e *reloadEngine) serve(conn net.Conn) {
 }
 
 // reloadRig is an App against a reloadEngine. The App's commands are run by
-// the test, in the foreground, so nothing waits on a clock.
+// the test, in the foreground, so nothing waits on a clock: what the App
+// asks the clock for, the observation deadline, the rig records (ticks) and
+// fires on request (deadline).
 type reloadRig struct {
-	t   *testing.T
-	app *App
-	eng *reloadEngine
+	t     *testing.T
+	app   *App
+	eng   *reloadEngine
+	ticks []armedTick // every tick the App scheduled, in order
+}
+
+// armedTick is one message the App scheduled: after what duration, and the
+// command that produces it when the clock would.
+type armedTick struct {
+	after time.Duration
+	cmd   tea.Cmd
 }
 
 func newReloadRig(t *testing.T) *reloadRig {
@@ -143,8 +153,14 @@ func newReloadRig(t *testing.T) *reloadRig {
 	t.Cleanup(cancel)
 	a := NewApp(ctx, eng.socket, WithWorkDir(t.TempDir()))
 	a.now = func() time.Time { return chatNow }
+	r := &reloadRig{t: t, app: a, eng: eng}
+	a.tick = func(d time.Duration, fn func(time.Time) tea.Msg) tea.Cmd {
+		cmd := func() tea.Msg { return fn(chatNow.Add(d)) }
+		r.ticks = append(r.ticks, armedTick{after: d, cmd: cmd})
+		return cmd
+	}
 	a.Update(resizeMsg(100, 40))
-	return &reloadRig{t: t, app: a, eng: eng}
+	return r
 }
 
 // connectForTest makes a connection as the App's own commands do, the dial
@@ -234,8 +250,36 @@ func (r *reloadRig) lose() tea.Cmd {
 	return cmd
 }
 
-// deadline fires the current observation deadline.
+// deadline fires the observation deadline the App armed last, as the clock
+// would when it is due: the App asked for it 15 seconds after it was armed,
+// the 15 seconds of section 8, and the message it produces is the current
+// deadline's, not a stale one.
 func (r *reloadRig) deadline() {
+	r.t.Helper()
+	if len(r.ticks) == 0 {
+		r.t.Fatal("no deadline was armed")
+	}
+	last := r.ticks[len(r.ticks)-1]
+	if last.after != 15*time.Second {
+		r.t.Fatalf("the deadline was armed for %v, want 15s", last.after)
+	}
+	msg, ok := last.cmd().(reloadDeadlineMsg)
+	if !ok || msg.seq != r.app.reloadSeq {
+		r.t.Fatalf("the tick armed last produces %#v, want the deadline %d", msg, r.app.reloadSeq)
+	}
+	r.app.Update(msg)
+}
+
+// strayDeadline hands the App a deadline message for the current sequence
+// number when the App has armed none, or the observation has ended: a
+// deadline that is nobody's, which must change nothing.
+func (r *reloadRig) strayDeadline() {
+	r.t.Helper()
+	if len(r.ticks) > 0 {
+		if msg, ok := r.ticks[len(r.ticks)-1].cmd().(reloadDeadlineMsg); ok && msg.seq == r.app.reloadSeq && r.app.state.Reload != nil {
+			r.t.Fatal("a deadline is armed and the observation is open: use deadline")
+		}
+	}
 	r.app.Update(reloadDeadlineMsg{seq: r.app.reloadSeq})
 }
 
@@ -549,8 +593,9 @@ func TestReloadAcceptedStripStates(t *testing.T) {
 		t.Fatalf("message line = %q", r.app.refusal)
 	}
 	r.wantBanner("engine: reloading")
-	// The old engine still answers while it stops; a deadline here says nothing.
-	r.deadline()
+	// The old engine still answers while it stops, and no deadline is armed
+	// until it is lost; a deadline message here says nothing.
+	r.strayDeadline()
 	r.wantBanner("engine: reloading")
 	if !strings.Contains(r.app.View(), rosterChangedBanner) {
 		t.Fatal("the roster banner is gone before the new manifest was read")
@@ -778,7 +823,7 @@ func TestReloadLateAcceptedAfterAConfirmingHello(t *testing.T) {
 			if r.app.state.Reload != nil {
 				t.Fatalf("the late reply reopened the reload: %+v", r.app.state.Reload)
 			}
-			r.deadline()
+			r.strayDeadline()
 			if strings.Contains(r.app.View(), "restart not confirmed") || strings.Contains(r.app.View(), "engine: reloading") {
 				t.Fatalf("the strip reports a confirmed reload:\n%s", r.app.View())
 			}

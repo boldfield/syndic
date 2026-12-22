@@ -82,9 +82,10 @@ func waitStoppedOrExited(pid int) error {
 	}
 }
 
-// processTable lists every process, from /proc: the fourth and fifth fields
-// of its stat file, after the command's name in parentheses, are its parent
-// and its group.
+// processTable lists every process, from /proc: the third field of its stat
+// file, after the command's name in parentheses, is its state, Z once it has
+// exited and awaits its reaping, and the fourth and fifth are its parent and
+// its group.
 func processTable() []processEntry {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -113,7 +114,7 @@ func processTable() []processEntry {
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		table = append(table, processEntry{pid: pid, ppid: ppid, pgid: pgid})
+		table = append(table, processEntry{pid: pid, ppid: ppid, pgid: pgid, zombie: f[0] == "Z"})
 	}
 	return table
 }

@@ -93,6 +93,7 @@ type App struct {
 	statusRefreshPending bool
 	statusDirty          bool // a trigger arrived while a refresh was in flight
 	now                  func() time.Time
+	tick                 func(time.Duration, func(time.Time) tea.Msg) tea.Cmd // schedules a message after a duration; tea.Tick, or a test's clock
 	tickRunning          bool
 	onEvent              func(wire.Frame)
 	onSubmitRequest      func(wire.SubmitRequest)
@@ -264,6 +265,7 @@ func NewApp(ctx context.Context, socketPath string, opts ...Option) *App {
 		height:                 24,
 		state:                  NewState(),
 		now:                    time.Now,
+		tick:                   tea.Tick,
 		content:                NewContentCache(),
 		candidateIDByTurn:      make(map[string]string),
 		inputs:                 make(map[string]string),

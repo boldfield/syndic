@@ -94,16 +94,17 @@ func waitStoppedOrExited(pid int) error {
 }
 
 // processTable lists every process, as ps reports it: its identifier, its
-// parent's and its group's.
+// parent's, its group's and its state, whose first letter is Z once it has
+// exited and awaits its reaping.
 func processTable() []processEntry {
-	out, err := exec.Command("ps", "-axo", "pid=,ppid=,pgid=").Output()
+	out, err := exec.Command("ps", "-axo", "pid=,ppid=,pgid=,stat=").Output()
 	if err != nil {
 		return nil
 	}
 	var table []processEntry
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
-		if len(f) != 3 {
+		if len(f) != 4 {
 			continue
 		}
 		pid, err1 := strconv.Atoi(f[0])
@@ -112,7 +113,7 @@ func processTable() []processEntry {
 		if err1 != nil || err2 != nil || err3 != nil {
 			continue
 		}
-		table = append(table, processEntry{pid: pid, ppid: ppid, pgid: pgid})
+		table = append(table, processEntry{pid: pid, ppid: ppid, pgid: pgid, zombie: strings.HasPrefix(f[3], "Z")})
 	}
 	return table
 }

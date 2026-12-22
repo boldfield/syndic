@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -68,6 +69,7 @@ const (
 	procExecSelfEnv = "SYNDICD_TEST_EXEC_SELF" // "INT" or "TERM": immediately before the replacement, the handoff's thread sends itself the signal and goes straight on
 	procExecHoldEnv = "SYNDICD_TEST_EXEC_HOLD" // the replacement itself (execImage) waits for this file first
 	procCheckEnv    = "SYNDICD_TEST_CHECK"     // how the check child behaves
+	procRegistryEnv = "SYNDICD_TEST_REGISTRY"  // the test's registry socket, which a check child connects to as its first act and dies with
 	procApplyEnv    = "SYNDICD_TEST_APPLY"     // "gate": an apply waits for apply-gate before writing its first file
 	procReplyEnv    = "SYNDICD_TEST_REPLY"     // "after_gone": a reload's reply is held until its client has gone
 	procCommandEnv  = "SYNDICD_TEST_COMMAND"   // the command of the exec scenario
@@ -418,7 +420,8 @@ func mcpStub(args []string) int {
 const checkOutputMarker = "check-output-marker"
 
 // checkProcess is the test binary run as the check child of a reload. It
-// records itself, and per procCheckEnv: "hold" holds its backend's support
+// connects to the test's registry (registerCheck), records itself, and per
+// procCheckEnv: "hold" holds its backend's support
 // probe forever, as the probe of a check the engine must kill; "gate", once
 // the marks have been read, records so and waits until the file check-gate
 // exists in the record directory; "output" exits 0 with output that is not
@@ -427,6 +430,7 @@ const checkOutputMarker = "check-output-marker"
 // records both as check-waiting, and never returns; "silent" is "hang" with
 // no record of the check: the grandchild records itself, the check nothing.
 func checkProcess() int {
+	registerCheck()
 	dir := os.Getenv(procDirEnv)
 	mode := os.Getenv(procCheckEnv)
 	if mode != "silent" {
@@ -908,6 +912,11 @@ type procEnv struct {
 	secretsDir  string
 	records     string
 	exe         string
+	checks      *checkRegistry
+
+	// daemons are the daemon processes the test started, in order.
+	daemonsMu sync.Mutex
+	daemons   []*procDaemon
 }
 
 // unreachableURL is the base URL of the rosters of the process tests. The
@@ -949,6 +958,10 @@ func newProcEnvFor(t *testing.T, roster func(*procEnv) string) *procEnv {
 			t.Fatal(err)
 		}
 	}
+	// The registry outlives every daemon of the test: its cleanup, registered
+	// before any daemon's, runs after them all.
+	e.checks = newCheckRegistry(t, filepath.Join(dir, "checks.sock"))
+	t.Cleanup(e.checks.close)
 	if err := os.WriteFile(filepath.Join(e.secretsDir, "openai.key"), []byte(sentinelSecret), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1030,6 +1043,7 @@ func (e *procEnv) env(extra ...string) []string {
 			procDirEnv + "=" + e.records,
 			procSocketEnv + "=" + paths.Socket,
 			procLockEnv + "=" + paths.Lock,
+			procRegistryEnv + "=" + e.checks.path,
 			"XDG_RUNTIME_DIR=" + e.runtimeDir,
 			"XDG_DATA_HOME=" + e.dir,
 			"XDG_CONFIG_HOME=" + e.dir,
@@ -1194,6 +1208,9 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 	}
 	_ = out.Close()
 	_ = errf.Close()
+	e.daemonsMu.Lock()
+	e.daemons = append(e.daemons, p)
+	e.daemonsMu.Unlock()
 	go func() {
 		// The exit is waited for without reaping, so the signals below
 		// cannot reach a process that took the identifier over.
@@ -1206,8 +1223,9 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 		close(p.exited)
 	}()
 	e.t.Cleanup(func() {
-		// What this test started, and nothing else: the daemon's group and
-		// the groups of the children it has at this instant.
+		// What this test started, and nothing else: the daemon's group, the
+		// groups of the children it has at this instant, and the checks it
+		// left behind.
 		p.end()
 		select {
 		case <-p.exited:
@@ -1222,8 +1240,9 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 const endStopLimit = 10 * time.Second
 
 // end ends the daemon and every child of it still running, when a test ends
-// with the daemon alive, as when it fails. A check child runs in a group of
-// its own, which a kill of the daemon's group does not reach, and until it
+// with the daemon alive, as when it fails, and the check children it left
+// behind if it exited unexpectedly. A check child runs in a group of its
+// own, which a kill of the daemon's group does not reach, and until it
 // records itself no record knows it; a group's identifier once recorded may
 // since have been given to another process. So no record is consulted. The
 // daemon's group is stopped, and once the kernel reports the daemon stopped
@@ -1231,8 +1250,23 @@ const endStopLimit = 10 * time.Second
 // table lists as its own: while the daemon is not reaped, a process whose
 // parent it is was started by it and is no recycled identifier. Each child
 // that leads a group of its own has that group killed, grandchildren
-// included; then the daemon's group is killed. Nothing else is signalled.
+// included; then the daemon's group is killed. A daemon that exited by
+// itself, reaped or not, is past that: a check it left behind was reparented
+// when it exited and the table lists it as nobody's. Such a check is ended
+// through the test's hold on it, the connection the check keeps to the
+// test's registry and kills its own group on losing (registerCheck): the
+// checks the registry holds that named this daemon as their parent, or named
+// no daemon of the test. Nothing else is signalled, and no identifier the
+// test did not see alive is.
 func (p *procDaemon) end() {
+	p.endProcess()
+	pid := p.cmd.Process.Pid
+	p.e.checks.end(func(c *checkEntry) bool { return c.ppid == pid || !p.e.startedDaemon(c.ppid) })
+}
+
+// endProcess ends the daemon process and its children, as end describes,
+// unless it has been reaped.
+func (p *procDaemon) endProcess() {
 	p.reap.Lock()
 	defer p.reap.Unlock()
 	if p.reaped {
@@ -1268,9 +1302,187 @@ func childGroupLeaders(pid int) []int {
 }
 
 // processEntry is one process of the table: its identifier, its parent's and
-// its group's.
+// its group's, and whether it has exited and awaits its reaping.
 type processEntry struct {
 	pid, ppid, pgid int
+	zombie          bool
+}
+
+// tableEntry is the process table's entry for pid, if it has one.
+func tableEntry(pid int) (processEntry, bool) {
+	for _, e := range processTable() {
+		if e.pid == pid {
+			return e, true
+		}
+	}
+	return processEntry{}, false
+}
+
+// groupGone reports whether the process table lists no live process in the
+// group pgid: it ended, whether or not its exited members have been reaped.
+func groupGone(pgid int) bool {
+	for _, e := range processTable() {
+		if e.pgid == pgid && !e.zombie {
+			return false
+		}
+	}
+	return true
+}
+
+// startedDaemon reports whether pid is a daemon process the test started.
+func (e *procEnv) startedDaemon(pid int) bool {
+	e.daemonsMu.Lock()
+	defer e.daemonsMu.Unlock()
+	for _, p := range e.daemons {
+		if p.cmd.Process.Pid == pid {
+			return true
+		}
+	}
+	return false
+}
+
+// A check child of a daemon of the test runs in a group of its own, which
+// the daemon's exit does not end, and when the daemon exits unexpectedly the
+// child is reparented, out of the process table's view of the daemon's
+// children. So the test holds every check child by a connection of the
+// child's own. As its first act, before any record, a check connects to the
+// test's registry socket, names its identifiers and keeps the connection
+// open; when the connection ends it kills its own group, which it leads,
+// grandchildren included; when it cannot connect, the test is over and
+// nothing holds it, and it exits at once. The test ends a check by closing
+// the connection: it signals no identifier, which might since have been
+// reused, for the check signals its own group.
+
+// checkUnheldExit is the status a check exits with when the test's hold on it
+// is gone, or never was.
+const checkUnheldExit = 75
+
+// checkHello is what a check child tells the registry on connecting.
+type checkHello struct {
+	PID  int `json:"pid"`
+	PGID int `json:"pgid"`
+	PPID int `json:"ppid"`
+}
+
+// checkRegistry is the test's hold on the check children of its daemons.
+type checkRegistry struct {
+	path string
+	ln   net.Listener
+	mu   sync.Mutex
+	live map[*checkEntry]struct{}
+}
+
+// checkEntry is one check child holding its connection to the registry.
+type checkEntry struct {
+	pid, pgid, ppid int
+	conn            net.Conn
+}
+
+func newCheckRegistry(t *testing.T, path string) *checkRegistry {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &checkRegistry{path: path, ln: ln, live: map[*checkEntry]struct{}{}}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go r.hold(conn)
+		}
+	}()
+	return r
+}
+
+// hold keeps one check's connection: it reads the check's identifiers, lists
+// the check as live, and delists it when the connection ends.
+func (r *checkRegistry) hold(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	br := bufio.NewReader(conn)
+	line, err := br.ReadBytes('\n')
+	var h checkHello
+	if err != nil || json.Unmarshal(line, &h) != nil {
+		return
+	}
+	entry := &checkEntry{pid: h.PID, pgid: h.PGID, ppid: h.PPID, conn: conn}
+	r.mu.Lock()
+	r.live[entry] = struct{}{}
+	r.mu.Unlock()
+	_, _ = io.Copy(io.Discard, br)
+	r.mu.Lock()
+	delete(r.live, entry)
+	r.mu.Unlock()
+}
+
+// held lists the checks the registry holds now.
+func (r *checkRegistry) held() []checkEntry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []checkEntry
+	for c := range r.live {
+		out = append(out, *c)
+	}
+	return out
+}
+
+// end ends the checks the registry holds that pass owned: each has its
+// connection closed, on which it kills its own group, and each group is then
+// waited for, within endStopLimit.
+func (r *checkRegistry) end(owned func(*checkEntry) bool) {
+	var ended []*checkEntry
+	r.mu.Lock()
+	for c := range r.live {
+		if owned(c) {
+			_ = c.conn.Close()
+			ended = append(ended, c)
+		}
+	}
+	r.mu.Unlock()
+	for _, c := range ended {
+		for deadline := time.Now().Add(endStopLimit); time.Now().Before(deadline) && !groupGone(c.pgid); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// close ends the registry, when the test ends: a check connecting from now
+// on finds no test and exits, and every check still held is ended.
+func (r *checkRegistry) close() {
+	_ = r.ln.Close()
+	r.end(func(*checkEntry) bool { return true })
+}
+
+// registerCheck is the check child's first act: it connects to the test's
+// registry, names itself, and holds the connection for its lifetime. When
+// the connection ends, the test is ending the check: it kills the group it
+// leads, itself included. When it cannot connect, the test is over and
+// nothing holds the check: it exits at once. A check not leading its group,
+// which no daemon starts, ends only itself.
+func registerCheck() {
+	path := os.Getenv(procRegistryEnv)
+	if path == "" {
+		return
+	}
+	conn, err := net.DialTimeout("unix", path, 5*time.Second)
+	if err != nil {
+		os.Exit(checkUnheldExit)
+	}
+	pid := os.Getpid()
+	pgid, _ := syscall.Getpgid(0)
+	b, _ := json.Marshal(checkHello{PID: pid, PGID: pgid, PPID: os.Getppid()})
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		os.Exit(checkUnheldExit)
+	}
+	go func() {
+		_, _ = io.Copy(io.Discard, conn)
+		if pgid == pid {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+		os.Exit(checkUnheldExit)
+	}()
 }
 
 // kill sends sig to the process, or with group to its group, unless the
