@@ -36,10 +36,11 @@ import (
 //     request sent. The screen is the same before and after it is handled.
 //  2. A conversation_create reply of an ended connection is not under the
 //     rule. The conversation exists: it is opened with no turn, the notice
-//     says that it was created and that its opt-out was not set, no set is
-//     sent for it on the present connection, and no sandbox state is drawn
-//     from the old connection; what the status line shows of it comes from
-//     the opening's read on the present connection. A refusal of the create
+//     says that it was created and that this request did not set its
+//     opt-out, no set is sent for it on the present connection, and no
+//     sandbox state is drawn from the old connection; what the status line
+//     shows of it comes from the opening's read on the present connection.
+//     A refusal of the create
 //     is shown as it would have been, with its reason.
 //  3. client.ErrNoReply is no reply of an earlier connection: none came. For a
 //     set, and for a create, the notice says the outcome is not known, named
@@ -318,29 +319,34 @@ func (a *App) sandboxOffConfirmed(cl *client.Client, conv string) tea.Cmd {
 // when the connection the create was sent on has ended, the conversation
 // still exists and is opened as well, with the opening's read on the present
 // connection where there is one, else at the connection made; no set is sent
-// for it, and the notice says that it was created and that its opt-out was
-// not set. A conversation made while the operator opened another is left as
-// it is: it exists, and the notice says so. A create the connection ended
-// before answering is shown as not known (case 3), on whichever connection.
+// for it, and the notice says that it was created and that this request did
+// not set its opt-out. A conversation made while the operator opened another
+// is left as it is: it exists, and the notice says so. Each notice of this
+// function says the outcome of this request and nothing of the stored state:
+// the create's reply does not establish the stored opt-out, since another
+// client can have set it since, and the stored state is said by the status
+// line alone, from the present connection's snapshot. A create the
+// connection ended before answering is shown as not known (case 3), on
+// whichever connection.
 func (a *App) onSandboxCreated(msg sandboxCreatedMsg) tea.Cmd {
 	ended := msg.cl == nil || msg.cl != a.cl
 	if msg.err != nil {
 		if errors.Is(msg.err, client.ErrNoReply) {
-			a.say(sandboxOffWord + ": the connection ended with no reply to conversation_create, so whether a conversation was made is not known; no opt-out was set; /conversations lists the conversations")
+			a.say(sandboxOffWord + ": the connection ended with no reply to conversation_create, so whether a conversation was made is not known; this request set no opt-out; /conversations lists the conversations")
 		} else {
-			a.say(sandboxOffWord + ": the conversation was not created: " + formatRefusal(msg.err) + "; no opt-out was set")
+			a.say(sandboxOffWord + ": the conversation was not created: " + formatRefusal(msg.err) + "; this request set no opt-out")
 		}
 		return nil
 	}
 	id := msg.reply.ConversationID
 	who := "conversation " + shortID(id)
 	if a.conversationID != "" {
-		a.say(sandboxOffWord + ": " + who + " was created, but another conversation was opened meanwhile; it is not opened and its opt-out is not set; /switch " + id + " opens it")
+		a.say(sandboxOffWord + ": " + who + " was created, but another conversation was opened meanwhile; it is not opened, and this request did not set its opt-out; /switch " + id + " opens it")
 		return nil
 	}
 	a.openConversation(id, nil)
 	if ended {
-		a.say(sandboxOffWord + ": " + who + " was created, but the connection it was made on ended before its opt-out was set; it is opened with no turn, and its opt-out is not set; enter /sandbox off again to set it")
+		a.say(sandboxOffWord + ": " + who + " was created, but the connection it was made on ended before the set was sent; it is opened with no turn, and this request did not set its opt-out; enter /sandbox off again to set it")
 		return a.readSandboxNow() // the opening's read, on the present connection; none while none is held, and the connection made sends it
 	}
 	a.say(sandboxOffWord + ": " + who + " created; setting its opt-out")

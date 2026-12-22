@@ -966,17 +966,26 @@ func TestSandboxReplyOfAnEndedConnectionIsDroppedWhole(t *testing.T) {
 // Section 7's discard rule "is of that request and that event and of no
 // other": the reply to conversation_create is not under it. A conversation
 // made on a connection that has ended exists: it is opened with no turn, the
-// notice says that it was created and that its opt-out was not set, no set
-// is sent for it, and nothing of the old connection's state is drawn; what
-// the status line shows of it is what the opening's read on the present
-// connection gives, sent at the opening where a connection is held and at
-// the connection made where none is. A refusal of the create is shown with
-// its reason. Each case asserts through View.
+// notice says that it was created and that this request did not set its
+// opt-out, no set is sent for it, and nothing of the old connection's state
+// is drawn; what the status line shows of it is what the opening's read on
+// the present connection gives, sent at the opening where a connection is
+// held and at the connection made where none is. The notice says the
+// outcome of this request and nothing of the stored state, which the
+// create's reply does not establish: with the notice still on screen, the
+// opening's read is handled, its snapshot says the opt-out is set, and the
+// screen carries the notice beside the status line's `no sandbox` with no
+// sentence that says the opt-out is not set. A refusal of the create is
+// shown with its reason. Each case asserts through View.
 func TestSandboxCreateReplyOfAnEndedConnectionIsShown(t *testing.T) {
 	const (
-		created    = "/sandbox off: conversation conv-new was created, but the connection it was made on ended before its opt-out was set; it is opened with no turn, and its opt-out is not set; enter /sandbox off again to set it"
+		created    = "/sandbox off: conversation conv-new was created, but the connection it was made on ended before the set was sent; it is opened with no turn, and this request did not set its opt-out; enter /sandbox off again to set it"
 		headerLine = "conversation conv-new, 0 turns"
 	)
+	// storedState are the words that would state the stored opt-out from
+	// anything but the present connection's snapshot; none is on screen at
+	// any point, the notice beside the read's answer included.
+	storedState := []string{"opt-out is not set", "no opt-out was set", "no opt-out is stored", "the opt-out is set", "the opt-out is removed", "has no opt-out", "sandboxed"}
 	// ask runs /sandbox off and y on an App with no conversation open, and
 	// returns the create's reply unhandled; nothing else was sent.
 	ask := func(t *testing.T, r *sandboxRig) sandboxCreatedMsg {
@@ -989,20 +998,34 @@ func TestSandboxCreateReplyOfAnEndedConnectionIsShown(t *testing.T) {
 		return msg
 	}
 	// wantOpenedNotSet checks the conversation opened with no turn, the
-	// notice, the header once the notice's panel is dismissed, and that no
-	// set and no second create were sent.
+	// notice with no word of the stored state, and that no set and no
+	// second create were sent. The notice is left on screen.
 	wantOpenedNotSet := func(t *testing.T, r *sandboxRig) {
 		t.Helper()
 		if r.app.conversationID != "conv-new" || r.app.convTurns != 0 {
 			t.Errorf("conversation %q with %d turns, want conv-new with none", r.app.conversationID, r.app.convTurns)
 		}
 		r.wantScreen("the late create's reply", created)
-		r.wantNotOnScreen("the late create's reply", "setting its opt-out", "created at the first submit", "the opt-out is set", "no opt-out is stored")
-		r.esc() // the notice stands in for the tab until dismissed
-		r.wantScreen("the header after the notice is dismissed", headerLine)
-		r.wantNotOnScreen("the header after the notice is dismissed", "created at the first submit")
+		r.wantNotOnScreen("the late create's reply", "setting its opt-out", "created at the first submit")
+		r.wantNotOnScreen("the late create's reply", storedState...)
 		r.wantCreates("the late create's reply", 1)
 		r.wantSets("the late create's reply sends no set")
+	}
+	// wantNoticeBesideNoSandbox checks, after the opening's read whose
+	// snapshot says the opt-out is set is handled with the notice still on
+	// screen, that the notice's words stand beside the status line's `no
+	// sandbox` and that no sentence on screen says the opt-out is not set;
+	// then dismisses the notice and checks the header it stood in for.
+	wantNoticeBesideNoSandbox := func(t *testing.T, r *sandboxRig, what string) {
+		t.Helper()
+		r.wantHeld(what, &inForceFix)
+		r.wantPhrase(what, phraseNoSandbox)
+		r.wantScreen(what+": the notice beside the read's answer", created, "this request did not set its opt-out")
+		r.wantNotOnScreen(what+": the notice beside the read's answer", storedState...)
+		r.esc() // the notice stands in for the tab until dismissed
+		r.wantScreen(what+": the header after the notice is dismissed", headerLine)
+		r.wantNotOnScreen(what+": the header after the notice is dismissed", "created at the first submit", "did not set")
+		r.wantPhrase(what+": after the notice is dismissed", phraseNoSandbox)
 	}
 
 	t.Run("the conversation made, handled after the connection is remade", func(t *testing.T) {
@@ -1019,10 +1042,8 @@ func TestSandboxCreateReplyOfAnEndedConnectionIsShown(t *testing.T) {
 		wantOpenedNotSet(t, r)
 		r.wantReads("the opening's read, on the present connection", "conv-new")
 		r.wantPhrase("before the opening's read is handled", phraseChecking)
-		r.handle(opening)
-		r.wantHeld("the opening's read", &inForceFix)
-		r.wantPhrase("the opening's read", phraseNoSandbox)
-		r.wantScreen("the header with the read's answer", headerLine)
+		r.handle(opening) // with the notice still on screen
+		wantNoticeBesideNoSandbox(t, r, "the opening's read")
 		r.wantReads("the end: the opening's read and no other", "conv-new")
 		r.wantSets("the end: no set")
 
@@ -1050,10 +1071,9 @@ func TestSandboxCreateReplyOfAnEndedConnectionIsShown(t *testing.T) {
 		r.wantReads("no connection: the opening sends no read")
 		r.update(finishConnect(t, r.app, dial))
 		r.wantReads("the connection made reads the open conversation", "conv-new")
-		r.handle(r.one("the connection made"))
-		r.wantHeld("the connection's read", &inForceFix)
-		r.wantPhrase("the connection's read", phraseNoSandbox)
-		r.wantScreen("after the connection", headerLine)
+		r.wantScreen("the connection made, before its read is answered", created)
+		r.handle(r.one("the connection made")) // with the notice still on screen
+		wantNoticeBesideNoSandbox(t, r, "the connection's read")
 		r.wantSets("the end: no set")
 		r.wantCreates("the end", 1)
 	})
@@ -1072,7 +1092,8 @@ func TestSandboxCreateReplyOfAnEndedConnectionIsShown(t *testing.T) {
 		if r.app.conversationID != sandboxConv {
 			t.Errorf("the late create's reply opened %q", r.app.conversationID)
 		}
-		r.wantScreen("the late create's reply", "conversation conv-new was created, but another conversation was opened meanwhile; it is not opened and its opt-out is not set; /switch conv-new opens it")
+		r.wantScreen("the late create's reply", "conversation conv-new was created, but another conversation was opened meanwhile; it is not opened, and this request did not set its opt-out; /switch conv-new opens it")
+		r.wantNotOnScreen("the late create's reply", "opt-out is not set", "no opt-out was set")
 		r.wantHeld("the late create's reply changes nothing held", &openFix)
 		if held := r.app.sandboxHeld(); held == nil || before == nil || *held != *before {
 			t.Errorf("the snapshot changed: %+v, was %+v", held, before)
@@ -1090,7 +1111,8 @@ func TestSandboxCreateReplyOfAnEndedConnectionIsShown(t *testing.T) {
 		if r.app.conversationID != "" {
 			t.Errorf("a refused create opened %q", r.app.conversationID)
 		}
-		r.wantScreen("the refusal", "/sandbox off: the conversation was not created: ", "stopping", "; no opt-out was set")
+		r.wantScreen("the refusal", "/sandbox off: the conversation was not created: ", "stopping", "; this request set no opt-out")
+		r.wantNotOnScreen("the refusal", "opt-out is not set", "no opt-out was set")
 		r.wantReads("the refusal sends no read")
 		r.wantSets("the refusal sends no set")
 		r.wantCreates("the refusal sends no create", 0)
@@ -1108,7 +1130,7 @@ func TestSandboxNoReplyIsNotKnownInEitherOrder(t *testing.T) {
 	const (
 		setLost     = "/sandbox off: conversation conv-1: the connection ended with no reply, so whether the opt-out was changed is not known"
 		createdLost = "/sandbox off: conversation conv-1: the conversation was created, and the connection ended with no reply to the set, so whether this request set the opt-out is not known"
-		createLost  = "/sandbox off: the connection ended with no reply to conversation_create, so whether a conversation was made is not known; no opt-out was set"
+		createLost  = "/sandbox off: the connection ended with no reply to conversation_create, so whether a conversation was made is not known; this request set no opt-out"
 	)
 	cases := []struct {
 		name   string
