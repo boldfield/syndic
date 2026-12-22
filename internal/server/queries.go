@@ -115,6 +115,7 @@ func buildTurnRecord(store *journal.Store, openState func(turnID string) (string
 	if sb := engine.SandboxStateOfTurn(store, turn); sb != journal.TurnSandboxRequired {
 		reply.Sandbox = sb
 	}
+	reply.SandboxDerived = turn.SandboxState == ""
 	reply.RetryOf = turn.RetryOf
 	reply.TurnID = turnID
 	reply.ConversationID = turn.ConversationID

@@ -475,23 +475,32 @@ const (
 	ruleOptOutNotPermitted = "sandbox_opt_out_not_permitted"
 	ruleSandboxNotAvail    = "sandbox_not_available"
 	ruleSandboxUnknown     = "sandbox_state_unknown"
+	ruleSandboxChanged     = "sandbox_policy_changed"
 )
 
 // effectCheckRule is the rule section 6's added check would fail with for an
 // effect of the local server m under the present roster, or "". state is the
-// turn's recorded sandbox: "none", "unknown", or "" for required. The check on
-// a server whose instance is "run" depends on whether the turn predates the
-// state's recording, which the TUI is not told: it names only the unknown
-// state there, and the conditional wording leaves the rest to the engine.
-func effectCheckRule(state string, m wire.MCPServerStatus, ex *wire.ExecStatus) string {
-	if state == "unknown" {
-		return ruleSandboxUnknown
-	}
+// turn's recorded sandbox: "none", "unknown", or "" for required; derived is
+// true for a turn from before the migration. The roster's setting is the one
+// the server's own account carries: its unconfined line is set under
+// sandbox = "none" whether or not a preset grants exec.
+func effectCheckRule(state string, derived bool, m wire.MCPServerStatus, ex *wire.ExecStatus) string {
+	rosterNone := m.UnconfinedLine != ""
 	if m.Instance != "turn" {
+		if !derived {
+			return ""
+		}
+		switch {
+		case state == "unknown":
+			return ruleSandboxUnknown
+		case (state == "none") != rosterNone:
+			return ruleSandboxChanged
+		}
 		return ""
 	}
-	rosterNone := ex != nil && ex.OptOut != ""
 	switch {
+	case state == "unknown":
+		return ruleSandboxUnknown
 	case state == "none" && !rosterNone && (ex == nil || !ex.ConversationOptOut):
 		return ruleOptOutNotPermitted
 	case state != "none" && rosterNone:
@@ -520,10 +529,10 @@ func effectWhereLine(s State, ti TurnInfo, e wire.EffectResult) string {
 		return "" // a remote server, or one the reply does not describe, as it was
 	}
 	ex := s.Status.Exec
-	if rule := effectCheckRule(ti.Sandbox, *m, ex); rule != "" {
+	if rule := effectCheckRule(ti.Sandbox, ti.SandboxDerived, *m, ex); rule != "" {
 		return "the call will not be made: " + rule
 	}
-	rosterNone := ex != nil && ex.OptOut != ""
+	rosterNone := m.UnconfinedLine != ""
 	switch {
 	case m.Instance == "turn" && ti.Sandbox == "none":
 		return "if the call is made, it goes to a process started for this apply, unconfined (the turn is recorded none)"

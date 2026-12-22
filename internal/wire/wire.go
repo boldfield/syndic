@@ -1087,14 +1087,19 @@ type BudgetRecord struct {
 type TurnReply struct {
 	// Sandbox is the turn's sandbox state, "none" or "unknown"; absent for a
 	// turn whose state is "required" (v26 delta, section 4).
-	Sandbox       string        `json:"sandbox,omitempty"`
-	State         string        `json:"state"`
-	Mode          string        `json:"mode"`
-	Preset        string        `json:"preset"`
-	QuickProfile  *string       `json:"quick_profile,omitempty"`
-	Deadlines     TurnDeadlines `json:"deadlines"`
-	CandidateHash *string       `json:"candidate_hash,omitempty"`
-	CandidateID   *string       `json:"candidate_id,omitempty"`
+	Sandbox string `json:"sandbox,omitempty"`
+	// SandboxDerived is true when the turn's state is derived from its run's
+	// manifest because the turn is from before the migration; the check at
+	// apply tests a server whose instance is "run" only then (v26 delta,
+	// section 6).
+	SandboxDerived bool          `json:"sandbox_derived,omitempty"`
+	State          string        `json:"state"`
+	Mode           string        `json:"mode"`
+	Preset         string        `json:"preset"`
+	QuickProfile   *string       `json:"quick_profile,omitempty"`
+	Deadlines      TurnDeadlines `json:"deadlines"`
+	CandidateHash  *string       `json:"candidate_hash,omitempty"`
+	CandidateID    *string       `json:"candidate_id,omitempty"`
 	// DeliberationHash is the newest candidate's deliberation hash; absent
 	// outside deliberate mode.
 	DeliberationHash *string `json:"deliberation_hash,omitempty"`

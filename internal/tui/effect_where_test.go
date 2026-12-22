@@ -19,9 +19,13 @@ func statusFor(rosterNone, key bool) *wire.StatusReply {
 		ex.OptOut = sandbox.NoneNotice
 		ex.ConversationOptOut = false
 	}
+	line := ""
+	if rosterNone {
+		line = "unconfined"
+	}
 	return &wire.StatusReply{Exec: ex, MCPServers: []wire.MCPServerStatus{
-		{Name: "tsrv", Transport: "stdio", Command: "t", Instance: "turn"},
-		{Name: "rsrv", Transport: "stdio", Command: "r", Instance: "run"},
+		{Name: "tsrv", Transport: "stdio", Command: "t", Instance: "turn", UnconfinedLine: line},
+		{Name: "rsrv", Transport: "stdio", Command: "r", Instance: "run", UnconfinedLine: line},
 		{Name: "web", Transport: "http", URL: "https://x.test/mcp"},
 	}}
 }
@@ -30,7 +34,8 @@ func whereOf(t *testing.T, st *wire.StatusReply, sandboxState, server string) st
 	t.Helper()
 	s := NewState()
 	s.Status = st
-	ti := TurnInfo{ID: "t1", Sandbox: sandboxState, EffectsState: "appliable",
+	// An unknown state is only ever derived: the engine records none.
+	ti := TurnInfo{ID: "t1", Sandbox: sandboxState, SandboxDerived: sandboxState == "unknown", EffectsState: "appliable",
 		Effects: []wire.EffectResult{{EffectID: "e1", Server: server, Tool: "do", State: "pending"}}}
 	return effectWhereLine(s, ti, ti.Effects[0])
 }
@@ -51,7 +56,7 @@ func TestEffectWhereFourCasesAndRules(t *testing.T) {
 		{"opt-out not permitted", false, false, "none", "tsrv", "will not be made: sandbox_opt_out_not_permitted"},
 		{"sandbox not available", true, false, "", "tsrv", "will not be made: sandbox_not_available"},
 		{"state unknown", false, true, "unknown", "tsrv", "will not be made: sandbox_state_unknown"},
-		{"state unknown run", false, true, "unknown", "rsrv", "will not be made: sandbox_state_unknown"},
+		{"state unknown run", false, true, "unknown", "rsrv", "will not be made: sandbox_state_unknown"}, // the TUI only sees unknown on a derived turn
 		{"none, roster none", true, false, "none", "tsrv", "started for this apply, unconfined"},
 	}
 	for _, c := range cases {
@@ -126,17 +131,49 @@ func TestEffectRulesMatchEngine(t *testing.T) {
 				if state == "" {
 					engState = "required"
 				}
-				stateMatchesRoster := (state == "none") == rosterNone
-				for _, m := range st.MCPServers[:2] {
-					if m.Instance == "run" && state != "unknown" && !stateMatchesRoster {
-						continue // a turn from before the migration: the TUI cannot tell
-					}
-					want := engine.ApplySandboxRule(engState, true, m.Instance, ex)
-					if got := effectCheckRule(state, m, st.Exec); got != want {
-						t.Errorf("rosterNone=%v key=%v state=%q instance=%s: tui %q, engine %q", rosterNone, key, state, m.Instance, got, want)
+				for _, derived := range []bool{false, true} {
+					for _, m := range st.MCPServers[:2] {
+						want := engine.ApplySandboxRule(engState, derived, m.Instance, ex)
+						if got := effectCheckRule(state, derived, m, st.Exec); got != want {
+							t.Errorf("rosterNone=%v key=%v state=%q derived=%v instance=%s: tui %q, engine %q", rosterNone, key, state, derived, m.Instance, got, want)
+						}
 					}
 				}
 			}
+		}
+	}
+}
+
+// An MCP-only roster (no preset grants exec) under sandbox = "none" has no
+// exec opt-out line; the server's own unconfined line carries the setting.
+func TestEffectWhereMCPOnlyRosterNone(t *testing.T) {
+	st := &wire.StatusReply{Exec: &wire.ExecStatus{}, MCPServers: []wire.MCPServerStatus{
+		{Name: "tsrv", Transport: "stdio", Instance: "turn", UnconfinedLine: "u"},
+		{Name: "rsrv", Transport: "stdio", Instance: "run", UnconfinedLine: "u"},
+	}}
+	if got := whereOf(t, st, "none", "rsrv"); !strings.Contains(got, "shared run instance, unconfined") {
+		t.Errorf("run, none: %q", got)
+	}
+	if got := whereOf(t, st, "none", "tsrv"); !strings.Contains(got, "started for this apply, unconfined") {
+		t.Errorf("turn, none: %q", got)
+	}
+	if got := whereOf(t, st, "", "tsrv"); !strings.Contains(got, "sandbox_not_available") {
+		t.Errorf("turn, required: %q", got)
+	}
+}
+
+// A turn from before the migration whose manifest disagrees with the roster.
+func TestEffectWherePolicyChanged(t *testing.T) {
+	for _, c := range []struct {
+		rosterNone bool
+		state      string
+	}{{false, "none"}, {true, ""}} {
+		s := NewState()
+		s.Status = statusFor(c.rosterNone, false)
+		ti := TurnInfo{ID: "t1", Sandbox: c.state, SandboxDerived: true, EffectsState: "appliable",
+			Effects: []wire.EffectResult{{EffectID: "e1", Server: "rsrv", Tool: "do", State: "pending"}}}
+		if got := effectWhereLine(s, ti, ti.Effects[0]); !strings.Contains(got, "sandbox_policy_changed") || !strings.Contains(got, "will not be made") {
+			t.Errorf("%+v: %q", c, got)
 		}
 	}
 }

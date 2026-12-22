@@ -130,6 +130,9 @@ type TurnInfo struct {
 	// the turn reply: "none", "unknown", or empty for a turn recorded required
 	// and for one the TUI has not seen a reply for (v26 delta, section 4).
 	Sandbox string
+	// SandboxDerived says the turn reply derived that state from the run's
+	// manifest: the turn is from before the migration.
+	SandboxDerived bool
 	// OptOutNotApplied says the reply that admitted the turn carried
 	// opt_out_not_applied: the roster did not permit the conversation's stored
 	// opt-out at that admission. It is a fact of the admission and of nothing later.
@@ -1049,6 +1052,7 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	// The turn reply is the authority for a turn's sandbox state at any time
 	// (v26 delta, section 4): "none", "unknown", or omitted for required.
 	ti.Sandbox = turn.Sandbox
+	ti.SandboxDerived = turn.SandboxDerived
 	ti.recordRound = max(ti.recordRound, turn.Round)
 	ti.Round = max(ti.eventRounds, ti.recordRound)
 	switch {
