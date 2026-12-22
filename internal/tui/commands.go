@@ -46,6 +46,7 @@ var commands = map[string]commandHandler{
 	"name":            cmdNameUnrecognised,
 	"hide":            cmdHide,
 	"unhide":          cmdUnhide,
+	"sandbox":         cmdSandbox,
 	"reload":          cmdReload,
 }
 
@@ -54,6 +55,7 @@ var commandHelp = []string{
 	"/name [<text>|--clear]    show, set or remove this conversation's name",
 	"/hide                     hide this conversation and leave it for a new one",
 	"/unhide                   show this conversation again; it stays open",
+	"/sandbox [on|off]         show, set (off) or remove (on) the sandbox opt-out",
 	"/new                      start a new conversation; a running turn continues",
 	"/conversations            list conversations; other directories dimmed",
 	"/workspaces               list workspaces, latest activity first; read-only",

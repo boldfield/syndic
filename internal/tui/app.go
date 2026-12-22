@@ -869,6 +869,10 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onConversationName(msg)
 	case sandboxReplyMsg:
 		return a.onSandboxReply(msg)
+	case sandboxCmdMsg:
+		return a.onSandboxCmd(msg)
+	case sandboxCreatedMsg:
+		return a.onSandboxCreated(msg)
 	case forkParentNameMsg:
 		return a.onForkParentName(msg)
 	case switchMsg:

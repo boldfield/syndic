@@ -1,0 +1,264 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/boldfield/syndic/internal/client"
+	"github.com/boldfield/syndic/internal/wire"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// The notices and questions of /sandbox (v26 delta, section 7).
+const (
+	sandboxUsage          = "usage: /sandbox [on|off]"
+	sandboxUnsupported    = "/sandbox: the engine does not support it"
+	sandboxNoConversation = "/sandbox: there is no conversation; /sandbox off makes one, and a submit does too"
+	sandboxNeedsTurn      = "/sandbox: a conversation must have a turn first; nothing sent"
+	// sandboxNoneConsequences is v7's line, in v7's words (section 3, "The
+	// opt-out"): the two consequences of a turn that runs without the sandbox.
+	sandboxNoneConsequences   = "exec: sandbox none; filesystem and network confinement are unenforced"
+	sandboxOtherConversations = "any program of yours that can open the control socket can now do the same for other conversations, and a command of an unsandboxed turn is such a program"
+)
+
+// sandboxKind is what a /sandbox request does.
+type sandboxKind int
+
+const (
+	sandboxRead sandboxKind = iota
+	sandboxSet
+)
+
+// sandboxCmdMsg carries the reply to a request /sandbox sent: a read, or a
+// set. It names the connection that sent the request, the conversation it
+// was of and the opening of the chat that sent it, since the reply is judged
+// against the present connection when it is handled.
+type sandboxCmdMsg struct {
+	kind        sandboxKind
+	cl          *client.Client
+	conv        string
+	optOut      bool // of a set: what it asked for
+	afterCreate bool // the set follows a conversation_create of this command
+	reply       wire.ConversationSandboxReply
+	err         error
+}
+
+// sandboxCreatedMsg carries the reply to the conversation_create that
+// /sandbox off sends where no conversation is open.
+type sandboxCreatedMsg struct {
+	cl      *client.Client
+	opening int // the opening of the chat that asked
+	reply   wire.ConversationCreateReply
+	err     error
+}
+
+// cmdSandbox is /sandbox, /sandbox on and /sandbox off.
+func cmdSandbox(a *App, args []string) tea.Cmd {
+	switch {
+	case a.cl == nil:
+		a.refusal = "engine: not connected"
+		return nil
+	case !a.sandboxFeature():
+		a.say(sandboxUnsupported)
+		return nil
+	case len(args) > 1 || len(args) == 1 && args[0] != "on" && args[0] != "off":
+		a.say(sandboxUsage + "; nothing sent")
+		return nil
+	}
+	if len(args) == 1 && args[0] == "off" {
+		return a.sandboxOff()
+	}
+	if a.conversationID == "" {
+		a.say(sandboxNoConversation + "; nothing sent")
+		return nil
+	}
+	if len(args) == 0 {
+		return sandboxReadForCommand(a.ctx, a.cl, a.conversationID)
+	}
+	return sandboxSetCmd(a.ctx, a.cl, a.conversationID, false, false)
+}
+
+// sandboxReadForCommand reads the open conversation's state for /sandbox.
+func sandboxReadForCommand(ctx context.Context, cl *client.Client, conv string) tea.Cmd {
+	return func() tea.Msg {
+		reply, err := cl.ConversationSandbox(ctx, conv)
+		return sandboxCmdMsg{kind: sandboxRead, cl: cl, conv: conv, reply: reply, err: err}
+	}
+}
+
+// sandboxSetCmd sets, or removes, the opt-out of conv.
+func sandboxSetCmd(ctx context.Context, cl *client.Client, conv string, optOut, afterCreate bool) tea.Cmd {
+	return func() tea.Msg {
+		reply, err := cl.SetConversationSandbox(ctx, conv, optOut)
+		return sandboxCmdMsg{kind: sandboxSet, cl: cl, conv: conv, optOut: optOut, afterCreate: afterCreate, reply: reply, err: err}
+	}
+}
+
+// sandboxOff asks before it sends anything. With no conversation open it
+// makes one on y, if the engine can, and then sets the opt-out.
+func (a *App) sandboxOff() tea.Cmd {
+	conv := a.conversationID
+	if conv == "" && !a.cl.HelloHasFeature(wire.FeatureForks) {
+		a.say(sandboxNeedsTurn)
+		return nil
+	}
+	cl, opening := a.cl, a.opening
+	a.ask(&question{
+		lines: a.sandboxOffQuestion(conv == ""),
+		yes: func(a *App) tea.Cmd {
+			if a.cl != cl || a.opening != opening || a.conversationID != conv || !a.sandboxFeature() {
+				a.say("/sandbox off: the conversation or the connection changed since the question; nothing sent")
+				return nil
+			}
+			if conv != "" {
+				return sandboxSetCmd(a.ctx, cl, conv, true, false)
+			}
+			return a.sandboxCreateCmd()
+		},
+		no: func(a *App) tea.Cmd {
+			a.say("/sandbox off: nothing sent")
+			return nil
+		},
+	})
+	return nil
+}
+
+// sandboxOffQuestion is the question of /sandbox off. What it says of the
+// roster it takes from the status reply of the present connection and from no
+// snapshot, so it is the same while the status line carries sandbox: checking.
+func (a *App) sandboxOffQuestion(creating bool) []string {
+	lines := []string{"Take this conversation out of the sandbox?"}
+	if creating {
+		lines = append(lines, "There is no conversation yet: one is made first, then given the opt-out.")
+	}
+	lines = append(lines,
+		"Its next turn runs unconfined: "+sandboxNoneConsequences,
+		"Also: "+sandboxOtherConversations+".",
+	)
+	if line := a.runInstanceLine(); line != "" {
+		lines = append(lines, line)
+	}
+	return append(lines, "y: set the opt-out · n or Esc: send nothing")
+}
+
+// runInstanceLine says what a server whose instance is "run" runs as, which
+// the opt-out does not change, or is empty where the roster has none.
+func (a *App) runInstanceLine() string {
+	st := a.state.Status
+	if st == nil {
+		return ""
+	}
+	var names []string
+	for _, srv := range st.MCPServers {
+		if srv.Instance == "run" {
+			names = append(names, srv.Name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	list := strings.Join(names, ", ")
+	if st.Exec != nil && st.Exec.OptOut != "" {
+		return fmt.Sprintf("The opt-out does not change the shared server %s: the roster has sandbox = \"none\", so it is unconfined already.", list)
+	}
+	return fmt.Sprintf("The opt-out does not change the shared server %s: the roster has sandbox = \"required\", so it runs confined.", list)
+}
+
+// sandboxCreateCmd sends the conversation_create of /sandbox off, with the
+// workspace the next submit would carry.
+func (a *App) sandboxCreateCmd() tea.Cmd {
+	cl, ctx, opening, ws := a.cl, a.ctx, a.opening, a.workDir
+	return func() tea.Msg {
+		req := wire.ConversationCreateRequest{CreationID: uuid.NewString(), Workspace: &ws}
+		reply, err := cl.CreateConversation(ctx, req)
+		return sandboxCreatedMsg{cl: cl, opening: opening, reply: reply, err: err}
+	}
+}
+
+// onSandboxCreated opens the conversation /sandbox off made, with no turn,
+// and sets the opt-out. The opening sends its ordinary read.
+func (a *App) onSandboxCreated(msg sandboxCreatedMsg) (tea.Model, tea.Cmd) {
+	if msg.cl != a.cl {
+		return a, nil
+	}
+	if msg.err != nil {
+		a.say("/sandbox off: no conversation made: " + formatRefusal(msg.err) + "; nothing set")
+		return a, nil
+	}
+	conv := msg.reply.ConversationID
+	if a.opening != msg.opening || a.conversationID != "" {
+		a.say(fmt.Sprintf("/sandbox off: conversation %s was made, but another is open now; the opt-out is not set; /switch %s opens it", shortID(conv), conv))
+		return a, nil
+	}
+	a.openConversation(conv, nil)
+	cmds := []tea.Cmd{a.beginScopeReadsCmd(), readNameCmd(a.ctx, a.cl, conv), a.readSandboxNow(), sandboxSetCmd(a.ctx, a.cl, conv, true, true)}
+	return a, tea.Batch(cmds...)
+}
+
+// beginScopeReadsCmd reads the records of the open conversation's scope.
+func (a *App) beginScopeReadsCmd() tea.Cmd {
+	return tea.Batch(a.beginScopeReads()...)
+}
+
+// onSandboxCmd shows what a /sandbox request came to. The reply of a request
+// is taken as a snapshot by the rule of seq, and what is shown is what that
+// reply says. A refusal gives no snapshot and changes nothing held; where the
+// set followed the opening of a conversation this command made, one more read
+// is sent.
+func (a *App) onSandboxCmd(msg sandboxCmdMsg) (tea.Model, tea.Cmd) {
+	if msg.cl != a.cl {
+		return a, nil
+	}
+	if msg.err != nil {
+		reason := formatRefusal(msg.err)
+		if msg.kind == sandboxRead {
+			a.say("/sandbox: " + reason)
+			return a, nil
+		}
+		verb := "off"
+		if !msg.optOut {
+			verb = "on"
+		}
+		if !msg.afterCreate {
+			a.say(fmt.Sprintf("/sandbox %s: %s; the opt-out is as it was", verb, reason))
+			return a, nil
+		}
+		a.say(fmt.Sprintf("conversation %s was made; this request did not set the opt-out: %s", shortID(msg.conv), reason))
+		if msg.conv == a.conversationID {
+			return a, a.readSandboxNow()
+		}
+		return a, nil
+	}
+	a.takeSandboxReply(msg.cl, msg.reply)
+	a.say(describeSandbox(msg.kind, msg.optOut, msg.reply))
+	return a, nil
+}
+
+// describeSandbox is the notice of a reply: the stored opt-out, what the next
+// turn would be recorded as, and what the roster permits.
+func describeSandbox(kind sandboxKind, asked bool, r wire.ConversationSandboxReply) string {
+	head := "/sandbox"
+	if kind == sandboxSet {
+		head += " off"
+		if !asked {
+			head = "/sandbox on"
+		}
+	}
+	state := "no opt-out stored"
+	if r.OptOut {
+		state = "opt-out stored"
+	}
+	line := fmt.Sprintf("%s: conversation %s: %s; the next turn would be recorded %s", head, shortID(r.ConversationID), state, r.NextTurn)
+	switch {
+	case r.OptOut && r.NextTurn == "required":
+		line += "; the roster does not permit the opt-out, so its turns run sandboxed"
+	case r.Permitted:
+		line += "; the roster permits opt-outs"
+	default:
+		line += "; the roster does not permit opt-outs"
+	}
+	return line
+}
