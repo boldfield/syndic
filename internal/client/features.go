@@ -31,9 +31,12 @@ func (e *engineOlderError) Is(target error) bool {
 // without presets, and a submit that carries require_manifest_hash without
 // presets, which an older engine would ignore and admit. The member is looked
 // for in the encoded body, whatever the Go value it came from, by its decoded
-// name and as the engine's decoder matches names, whatever its value.
+// name and as the engine's decoder matches names, whatever its value. A submit
+// that carries require_tip needs tip, matched byte for byte (v28 delta,
+// section 4); one that carries both members needs both features.
 func (c *Client) requireFeatures(typ string, body json.RawMessage) error {
 	var feature string
+	var lacking []string
 	switch typ {
 	case wire.RequestSubmission:
 		feature = wire.FeatureSubmissions
@@ -44,20 +47,37 @@ func (c *Client) requireFeatures(typ string, body json.RawMessage) error {
 	case wire.RequestConversationSandbox:
 		feature = wire.FeatureConversationSandbox
 	case wire.RequestSubmit:
-		if hasMemberFold(body, "require_manifest_hash") {
-			feature = wire.FeaturePresets
+		if hasMemberFold(body, "require_manifest_hash") && !c.HelloHasFeature(wire.FeaturePresets) {
+			lacking = append(lacking, wire.FeaturePresets)
+		}
+		if hasMemberExact(body, "require_tip") && !c.HelloHasFeature(wire.FeatureTip) {
+			lacking = append(lacking, wire.FeatureTip)
 		}
 	}
-	if feature == "" || c.HelloHasFeature(feature) {
+	if feature != "" && !c.HelloHasFeature(feature) {
+		lacking = append(lacking, feature)
+	}
+	if len(lacking) == 0 {
 		return nil
 	}
-	return &engineOlderError{feature: feature}
+	return &engineOlderError{feature: strings.Join(lacking, ", ")}
 }
 
 // hasMemberFold reports whether body is an object with a member whose decoded
 // name equals name under case folding, as encoding/json matches a struct
 // field. A body that is not an object has no member.
 func hasMemberFold(body json.RawMessage, name string) bool {
+	return hasMember(body, func(key string) bool { return strings.EqualFold(key, name) })
+}
+
+// hasMemberExact reports whether body is an object with a member whose decoded
+// name equals name byte for byte, as the engine identifies require_tip: no case
+// folding, so Require_Tip is not the member.
+func hasMemberExact(body json.RawMessage, name string) bool {
+	return hasMember(body, func(key string) bool { return key == name })
+}
+
+func hasMember(body json.RawMessage, match func(string) bool) bool {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return false
@@ -67,7 +87,7 @@ func hasMemberFold(body json.RawMessage, name string) bool {
 		if err != nil {
 			return false
 		}
-		if key, ok := tok.(string); ok && strings.EqualFold(key, name) {
+		if key, ok := tok.(string); ok && match(key) {
 			return true
 		}
 		var skip json.RawMessage
