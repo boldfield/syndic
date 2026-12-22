@@ -12,6 +12,7 @@ import (
 // Meter and tokens are one item: the meter, one space, the counter.
 type statusItems struct {
 	preset  string
+	sandbox string // a phrase of the v26 delta, after the preset: no sandbox, sandboxed: opt-out not permitted, or sandbox: checking
 	auto    string // auto, beside the preset, while selection is on
 	next    string // next: <preset>, when /mode has set the next turn's preset
 	quick   string // quick:<name>
@@ -35,6 +36,7 @@ func (it statusItems) left() string {
 		}
 	}
 	add(it.preset)
+	add(it.sandbox)
 	add(it.auto)
 	add(it.next)
 	add(it.quick)
@@ -76,16 +78,22 @@ func cutCells(s string, n int) string {
 
 // fitStatusLine lays out the status line by v6 addendum 1 section 1, width
 // cells at most. It is a pure function of the items and the width.
+//
+// The sandbox phrase of the v26 delta stands after the preset. Its two
+// notices, sandboxed: opt-out not permitted and sandbox: checking, give way
+// after the elapsed time and before the turn state is removed; the warning no
+// sandbox is dropped by no step, so only the final cut from the right, which
+// reaches the preset last, can shorten it.
 func fitStatusLine(it statusItems, width int) string {
 	if width <= 0 {
 		return ""
 	}
 	auto, next, meter, reviews, round := it.auto, it.next, it.meter, it.chatTab, it.round
-	state, elapsed, reason := it.state, it.elapsed, it.reason
+	state, elapsed, reason, sandbox := it.state, it.elapsed, it.reason, it.sandbox
 
 	build := func(withState, withRight bool) (string, string) {
 		cur := it
-		cur.auto, cur.next, cur.meter, cur.round, cur.state, cur.elapsed, cur.reason = auto, next, meter, round, state, elapsed, reason
+		cur.auto, cur.next, cur.meter, cur.round, cur.state, cur.elapsed, cur.reason, cur.sandbox = auto, next, meter, round, state, elapsed, reason, sandbox
 		if !withState {
 			cur.state, cur.elapsed, cur.round, cur.reason = "", "", "", ""
 		}
@@ -120,6 +128,11 @@ func fitStatusLine(it statusItems, width int) string {
 			}
 		},
 		func() { elapsed = "" },
+		func() {
+			if sandbox != phraseNoSandbox {
+				sandbox = ""
+			}
+		},
 	}
 	if line, ok := try(true); ok {
 		return line

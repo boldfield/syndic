@@ -279,17 +279,23 @@ func (c *chatTurnCache) build(s State, in chatInput) chatBuilt {
 	}
 	// The engine's notices stand between whole items: each before the first item
 	// that was not drawn when it was received or whose source has changed since, and
-	// after every turn when none has (engineNotice). placeNotices finds the places
-	// from the turns' rows and their items' source keys, in the chat's order; the
-	// notices' rows are put among them here. Like the fork row they read no turn's
+	// after every turn when none has (engineNotice); an anchored notice stands by
+	// its turn or its turns. placeNotices finds the places from the turns' ids and
+	// rows and their items' source keys, in the chat's order; the notices' rows are
+	// put among them here, in the order of their places. Like the fork row they read no turn's
 	// values and are not kept, and the kept rows of a turn are not changed.
-	places := placeNotices(in.notices, slotRows, slotSources)
+	slotIDs := make([]string, len(slots))
+	for i, slot := range slots {
+		slotIDs[i] = slot.id
+	}
+	places := placeNotices(in.notices, slotIDs, slotRows, slotSources)
+	order := noticeOrder(places)
 	var b chatBuilt
 	b.sources = slotSources
 	k := 0
 	emit := func(i, r int) {
-		for k < len(places) && places[k].atOrBefore(i, r) {
-			for _, item := range places[k].overtook {
+		for k < len(order) && places[order[k]].atOrBefore(i, r) {
+			for _, item := range places[order[k]].overtook {
 				if _, ok := b.overtaken[item]; !ok {
 					if b.overtaken == nil {
 						b.overtaken = map[string]int{}
@@ -297,7 +303,7 @@ func (c *chatTurnCache) build(s State, in chatInput) chatBuilt {
 					b.overtaken[item] = len(rows)
 				}
 			}
-			nl, nr := noticeRows(in.notices[k:k+1], in.width)
+			nl, nr := noticeRows(in.notices[order[k]:order[k]+1], in.width)
 			lines, rows = append(lines, nl...), append(rows, nr...)
 			k++
 		}
