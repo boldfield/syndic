@@ -1211,3 +1211,35 @@ func TestStateDirectoryKeptAcrossARosterChangeFromNoneToRequired(t *testing.T) {
 		t.Fatalf("retained state = %q, %v", got, err)
 	}
 }
+
+// An apply's listing names no turn: it runs no turn self-test, though one
+// would fail for a turn, and its listing of a turn server is confined and of
+// a run server reaches the one run instance, started once, confined.
+func TestApplyListingNamesNoTurnAndRunsNoTurnSelfTest(t *testing.T) {
+	f := newStateFixture(t, stateConfig{
+		setting: config.ExecSandboxRequired, srv: alphaFixture(mcptest.Current),
+		servers:  map[string]config.MCPServer{"docs": turnServer(), "shared": runServer()},
+		turnFail: true,
+	})
+	for range 2 {
+		for _, server := range []string{"docs", "shared"} {
+			if _, err := f.list(server, ListRequest{}); err != nil {
+				t.Fatalf("apply listing of %s: %v", server, err)
+			}
+		}
+	}
+	if n := f.turnTests.Load(); n != 0 {
+		t.Fatalf("turn self-tests = %d, want none", n)
+	}
+	var shared int
+	for _, st := range f.starts() {
+		if !st.Confined {
+			t.Fatalf("an apply listing started an unconfined process: %+v", st)
+		}
+		shared++
+	}
+	// Two turn-server listings, one run instance shared by both run listings.
+	if shared != 3 {
+		t.Fatalf("%d processes started, want 3", shared)
+	}
+}

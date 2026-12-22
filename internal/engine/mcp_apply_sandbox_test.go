@@ -151,8 +151,9 @@ func (a applied) wantSent(t *testing.T, state, instance string) {
 		}
 	}
 	for _, l := range a.seam.listings[a.before:] {
-		if l.SandboxState != state || l.TurnID != a.turn {
-			t.Fatalf("apply listing of turn %q in state %q, want %q and %q", l.TurnID, l.SandboxState, a.turn, state)
+		// The listing names no turn: it runs no turn self-test of its own.
+		if l.SandboxState != state || l.TurnID != "" {
+			t.Fatalf("apply listing of turn %q in state %q, want no turn and %q", l.TurnID, l.SandboxState, state)
 		}
 	}
 }

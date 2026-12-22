@@ -216,6 +216,11 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	}
 	opts := engine.MCPOptions{
 		List: func(ctx context.Context, s string, cfg config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
+			if cfg.Transport == config.MCPTransportStdio {
+				seam.mu.Lock()
+				seam.listings = append(seam.listings, engine.MCPListRequest{Server: s, Config: cfg, Options: o})
+				seam.mu.Unlock()
+			}
 			return list(ctx, s, cfg, o, "")
 		},
 		ListFor: func(ctx context.Context, req engine.MCPListRequest) (engine.MCPListed, error) {

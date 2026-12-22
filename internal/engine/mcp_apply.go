@@ -160,10 +160,12 @@ func (e *Engine) effectApplyChecks(ap effectApply, set journal.EffectSet, eff jo
 	lctx, lcancel := context.WithTimeout(ctx, timeout)
 	var listed MCPListed
 	if e.mcp.ListFor != nil && cfg.Transport == config.MCPTransportStdio {
-		// A local server is listed in the state the apply instance will run in.
+		// A local server is listed in the state the apply instance will run
+		// in. The listing belongs to no turn that is open, so it names none
+		// and runs no turn self-test; the one of engine start covers it.
 		listed, err = e.mcp.ListFor(lctx, MCPListRequest{
 			Server: eff.Server, Config: cfg, Options: mcpListOptions(roster),
-			TurnID: eff.TurnID, SandboxState: ap.state,
+			SandboxState: ap.state,
 		})
 	} else {
 		listed, err = e.mcp.List(lctx, eff.Server, cfg, mcpListOptions(roster))
