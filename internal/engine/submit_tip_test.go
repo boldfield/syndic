@@ -182,10 +182,29 @@ func TestSubmitTipOrder(t *testing.T) {
 	bad.Attachments = []string{"../escape"}
 	_, err = h.Engine.Submit(bad)
 	wantTipChanged(t, err, first.TurnID)
-	other := tipReq("w1", "q", &conv, strRef("stale"))
-	other.Workspace = "/somewhere/else"
-	_, err = h.Engine.Submit(other)
+}
+
+// Deliverable 3: a conversation bound to another workspace takes the tip test
+// first and workspace_mismatch after.
+func TestSubmitTipBeforeWorkspaceMismatch(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1", "a2"))
+	bound := soloIn("s1", "q1", nil)
+	bound.Workspace = "/bound"
+	first := submitSolo(t, h, bound)
+	conv := first.ConversationID
+
+	stale := tipReq("w1", "q", &conv, strRef("stale"))
+	stale.Workspace = "/somewhere/else"
+	counts := tableCounts(t, h)
+	_, err := h.Engine.Submit(stale)
 	wantTipChanged(t, err, first.TurnID)
+	wantUnchanged(t, h, counts)
+
+	match := tipReq("w2", "q", &conv, strRef(first.TurnID))
+	match.Workspace = "/somewhere/else"
+	_, err = h.Engine.Submit(match)
+	_ = wantRefusal(t, err, wire.ErrorCodeWorkspaceMismatch)
+	wantUnchanged(t, h, counts)
 }
 
 // Line 9 and the request identity: the member is in the hash; a request

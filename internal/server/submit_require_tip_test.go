@@ -196,3 +196,75 @@ func TestSubmitRequireTipFaultAnsweredOnTheWire(t *testing.T) {
 		}
 	}
 }
+
+// Line 1 (v28 delta), through the server and the fake adapter: a submit that
+// names the tip is admitted and its turn follows the named one in the
+// conversation reply.
+func TestSubmitRequireTipTurnFollowsTheNamedOneInTheConversationReply(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+
+	first, err := c.Submit(ctx, soloReq("tip-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, h, first.TurnID)
+
+	req := soloReq("tip-2")
+	req.ConversationID = &first.ConversationID
+	req.RequireTip = &first.TurnID
+	second, err := c.Submit(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, h, second.TurnID)
+
+	conv, err := c.Conversation(ctx, first.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, turn := range conv.Turns {
+		got = append(got, turn.ID)
+	}
+	if want := []string{first.TurnID, second.TurnID}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("turns = %v, want %v", got, want)
+	}
+}
+
+// Line 15 (v28 delta), end to end: a body whose member is spelled
+// "Require_Tip" is no require_tip, so a stale value there is admitted, and a
+// replay with that member removed is the same request with the same reply.
+func TestSubmitMiscasedRequireTipIsAdmittedAndReplaysWithoutIt(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	ctx := ctxT(t)
+
+	first, err := s.dial().Submit(ctx, soloReq("miscase-0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, h, first.TurnID)
+
+	r := s.raw()
+	r.hello()
+	base := `{"submission_id":"miscase-1","input":"x","preset":"solo","conversation_id":"` + first.ConversationID + `"`
+	r.sendRaw(`"a"`, wire.RequestSubmit, base+`,"Require_Tip":"stale"}`)
+	admitted := r.read()
+	if admitted.Type == "error" {
+		t.Fatalf("a mis-cased member was refused: %s", admitted.Body)
+	}
+	var reply wire.SubmitReply
+	if err := json.Unmarshal(admitted.Body, &reply); err != nil || reply.TurnID == "" {
+		t.Fatalf("reply = %s, %v", admitted.Body, err)
+	}
+	waitTerminal(t, h, reply.TurnID)
+
+	r.sendRaw(`"b"`, wire.RequestSubmit, base+`}`)
+	replay := r.read()
+	if replay.Type != admitted.Type || string(replay.Body) != string(admitted.Body) {
+		t.Fatalf("replay = %s %s, want %s %s", replay.Type, replay.Body, admitted.Type, admitted.Body)
+	}
+}
