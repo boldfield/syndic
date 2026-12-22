@@ -224,7 +224,19 @@ func TestSubmitTipIdentityAndReplay(t *testing.T) {
 	if h2, _ := engine.SubmissionHash(withEmpty); h2 == got {
 		t.Fatal("the empty member does not change the hash")
 	}
-	if ok, err := engine.ReplaysLegacy(withEmpty, got); err != nil || ok {
+	legacyHash, err := engine.LegacySubmissionHash(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyHash == got {
+		t.Fatal("the legacy hash equals the full hash; the test below would prove nothing")
+	}
+	if ok, err := engine.ReplaysLegacy(plain, legacyHash); err != nil || !ok {
+		t.Fatalf("replaysLegacy without the member = %v, %v; want true", ok, err)
+	}
+	// With the member the request is not the legacy one, even when the stored
+	// hash is exactly the legacy hash of its other four members.
+	if ok, err := engine.ReplaysLegacy(withEmpty, legacyHash); err != nil || ok {
 		t.Fatalf("replaysLegacy with the member = %v, %v", ok, err)
 	}
 
@@ -241,6 +253,12 @@ func TestSubmitTipIdentityAndReplay(t *testing.T) {
 	again, err := h.Engine.Submit(req)
 	if err != nil || !reflect.DeepEqual(again, first) {
 		t.Fatalf("replay = %+v, %v; want %+v", again, err, first)
+	}
+	// t2 replayed with its original conversation and its now-stale named tip.
+	secondReq := tipReq("t2", "q2", &conv, strRef(first.TurnID))
+	againLater, err := h.Engine.Submit(secondReq)
+	if err != nil || !reflect.DeepEqual(againLater, later) {
+		t.Fatalf("replay of t2 = %+v, %v; want %+v", againLater, err, later)
 	}
 	changed, removed := req, req
 	changed.RequireTip = strRef("x")
@@ -323,5 +341,33 @@ func TestSubmitTipDoesNotCoverAnOverride(t *testing.T) {
 	doc, err := h.Store.HistoryDocument(reply.ContextHash)
 	if err != nil || !strings.Contains(string(doc), authorText) {
 		t.Fatalf("history lacks the candidate %q: %v\n%s", authorText, err, doc)
+	}
+}
+
+// Line 9 against a row stored under the four-member legacy hash: a replay
+// without the member is the same request; adding the member, the empty string
+// included, is submission_conflict and not a legacy match.
+func TestSubmitTipAgainstLegacyHashedRows(t *testing.T) {
+	h := enginetest.New(t, enginetest.RosterTOML, soloScriptN("a1"))
+	req := soloIn("l1", "q", nil)
+	first := submitSolo(t, h, req)
+	legacy, err := engine.LegacySubmissionHash(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DB.Conn().Exec(`UPDATE turns SET submission_hash = ? WHERE id = ?`, legacy, first.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	again, err := h.Engine.Submit(req)
+	if err != nil || again.TurnID != first.TurnID {
+		t.Fatalf("legacy replay without the member = %+v, %v", again, err)
+	}
+	for name, tip := range map[string]string{"empty": "", "stale": "x"} {
+		with := req
+		with.RequireTip = strRef(tip)
+		_, err := h.Engine.Submit(with)
+		if we := wantRefusal(t, err, wire.ErrorCodeSubmissionConflict); we.TurnID == nil || *we.TurnID != first.TurnID {
+			t.Fatalf("%s: conflict = %+v", name, we)
+		}
 	}
 }
