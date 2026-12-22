@@ -604,7 +604,7 @@ func buildManifestJSON(in Input, participants map[string]Participant, probeManif
 	// defers an MCP server (v13 delta, section 6); otherwise the manifest is
 	// as it was.
 	for _, preset := range in.Roster.Presets {
-		if len(preset.MCPDeferred) > 0 {
+		if preset.MCPDeferred != nil {
 			manifest["mcp_deferred_tool_definitions_hash"] = tools.DeferredDefinitionsHash()
 			break
 		}
