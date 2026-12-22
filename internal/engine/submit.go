@@ -829,32 +829,55 @@ func (e *Engine) presetChecks(eff config.Effective, requested *int, created time
 	return maxRounds, ceiling, nil
 }
 
-// tipRefusal makes the tip test of a submit that is not a retry and carries
-// require_tip (v28 delta, section 2), before the conversation is adopted. A
-// submit with no conversation_id would create a conversation, which has no
-// tip; one naming an unknown conversation is not tested and goes on to the
-// not_found it gets today. A retry is tested by TP-05, not here.
+// tipRefusal makes the tip test of a submit that carries require_tip (v28
+// delta, section 2), before the conversation is adopted. A submit with no
+// conversation_id would create a conversation, which has no tip; one naming an
+// unknown conversation is not tested and goes on to the not_found it gets
+// today. A retry is tested on its source turn's own conversation, whatever
+// conversation_id it carries; retry_of is resolved exactly as the retry's own
+// tests resolve it (a full turn id, by GetTurn), and one naming no turn is not
+// tested and goes on to v23's refusals.
 func (e *Engine) tipRefusal(req wire.SubmitRequest) (*wire.Error, error) {
-	if req.RetryOf != "" || req.RequireTip == nil {
+	if req.RequireTip == nil {
 		return nil, nil
 	}
-	if req.ConversationID == nil {
+	if req.RetryOf == "" && req.ConversationID == nil {
 		return tipVerdict(*req.RequireTip, "", false), nil
 	}
 	var refused *wire.Error
 	err := e.store.Tx(func(tx *journal.Tx) error {
-		var err error
-		refused, err = tipRefusalIn(tx, *req.ConversationID, req)
+		conv, ok, err := tipConversation(tx, req)
+		if err != nil || !ok {
+			return err
+		}
+		refused, err = tipRefusalIn(tx, conv, req)
 		return err
 	})
 	return refused, err
+}
+
+// tipConversation names the conversation the tip test is made on: the source
+// turn's for a retry, else the one the request names. ok is false when there
+// is nothing to test.
+func tipConversation(tx *journal.Tx, req wire.SubmitRequest) (conv string, ok bool, err error) {
+	if req.RetryOf == "" {
+		return *req.ConversationID, true, nil
+	}
+	row, err := tx.GetTurn(req.RetryOf)
+	switch {
+	case errors.Is(err, journal.ErrTurnNotFound):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("engine: tip test of a retry: %w", err)
+	}
+	return row.ConversationID, true, nil
 }
 
 // tipRefusalIn tests req.RequireTip against the tip of conversationID in tx.
 // It is the same comparison at both places it is made. An unknown
 // conversation is not refused here.
 func tipRefusalIn(tx *journal.Tx, conversationID string, req wire.SubmitRequest) (*wire.Error, error) {
-	if req.RetryOf != "" || req.RequireTip == nil {
+	if req.RequireTip == nil {
 		return nil, nil
 	}
 	tip, has, err := tx.ConversationTip(conversationID)

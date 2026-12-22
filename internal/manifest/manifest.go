@@ -62,9 +62,14 @@ type MCPServer struct {
 // section 3, "The opt-out").
 const SandboxNoneNotice = sandbox.NoneNotice
 
+// ConversationOptOutRosterLine is the line the participants reply carries with
+// tools.exec.conversation_opt_out = true under sandbox = "required", whether or
+// not any turn is open (v26 delta, section 7).
+const ConversationOptOutRosterLine = "standing instructions and syndic's state are not protected from an unsandboxed conversation"
+
 // ConversationOptOutNotice is the line the run manifest and the engine's start
 // log carry with tools.exec.conversation_opt_out = true under
-// tools.exec.sandbox = "required" (v26 delta, section 7).
+// sandbox = "required".
 const ConversationOptOutNotice = "exec: conversations may opt out of the sandbox; a conversation that has runs unconfined"
 
 // Sandbox is how commands are confined, as the run manifest records it
