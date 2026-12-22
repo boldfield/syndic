@@ -60,11 +60,13 @@ type eventMsg struct {
 // submitMsg is the outcome of a submit: the accepted turn, or the refusal.
 // It carries the submission so a provisional refusal can be resent as it was.
 type submitMsg struct {
-	sub            submission
-	turnID         string
-	conversationID string
-	state          string // wire.StateSelecting for the reply to a selected submit
-	err            error
+	sub              submission
+	turnID           string
+	conversationID   string
+	state            string // wire.StateSelecting for the reply to a selected submit
+	sandbox          string // the admitted turn's sandbox from the reply: "none", or empty for a turn recorded required (v26 delta, section 4)
+	optOutNotApplied bool   // the reply says the roster did not permit the conversation's stored opt-out at this admission
+	err              error
 }
 
 // tickMsg is sent every second for elapsed time updates.
@@ -201,7 +203,7 @@ func submitCmd(ctx context.Context, cl *client.Client, sub submission, observe f
 		if err != nil {
 			return submitMsg{sub: sub, err: err}
 		}
-		return submitMsg{sub: sub, turnID: reply.TurnID, conversationID: reply.ConversationID, state: reply.State}
+		return submitMsg{sub: sub, turnID: reply.TurnID, conversationID: reply.ConversationID, state: reply.State, sandbox: reply.Sandbox, optOutNotApplied: reply.OptOutNotApplied}
 	}
 }
 
