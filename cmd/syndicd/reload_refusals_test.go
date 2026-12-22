@@ -454,7 +454,7 @@ func TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind(t *testing.T) {
 		t.Fatalf("the check %+v (listed %v) is not a child of the daemon %d leading a group of its own", entry, ok, p.pid())
 	}
 	waitFor(t, func() bool {
-		return slices.ContainsFunc(e.checks.held(), func(c checkEntry) bool { return c.pid == check.PID && c.pgid == check.PID && c.ppid == p.pid() })
+		return slices.ContainsFunc(e.children.held(), func(c childEntry) bool { return c.pid == check.PID && c.pgid == check.PID && c.ppid == p.pid() })
 	})
 	// The daemon dies as a crash dies, its check waiting, and is reaped.
 	if sent, err := p.kill(syscall.SIGKILL, true); err != nil || !sent {
@@ -488,7 +488,7 @@ func TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.records, "check-gate")); err == nil {
 		t.Fatal("the gate was released")
 	}
-	if held := e.checks.held(); len(held) != 0 {
+	if held := e.children.held(); len(held) != 0 {
 		t.Fatalf("the registry still holds %+v", held)
 	}
 	select {
@@ -504,20 +504,23 @@ func TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind(t *testing.T) {
 	}
 }
 
-// TestReloadACheckWithNoTestToHoldItExitsAtOnce: a check child whose
-// registry no test listens on, the test that started its daemon being over,
-// exits at once with checkUnheldExit, before it records anything: no check
+// TestReloadACheckWithNoTestToHoldItExitsAtOnce: a check child whose record
+// directory holds no registry, the test that started its daemon being over,
+// exits at once with childUnheldExit, before it records anything: no check
 // a test started outlives the test.
 func TestReloadACheckWithNoTestToHoldItExitsAtOnce(t *testing.T) {
 	t.Parallel()
 	e := newProcEnv(t, procRoster())
-	gone := filepath.Join(e.dir, "gone.sock")
-	code, out := runBounded(e.exe, append([]string{"-check"}, e.args()...), e.env(procCheckEnv+"=gate", procRegistryEnv+"="+gone))
-	if code != checkUnheldExit {
-		t.Fatalf("exit %d, want %d; output %q", code, checkUnheldExit, out)
+	gone := filepath.Join(e.dir, "rec-gone")
+	if err := os.MkdirAll(gone, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if recs := e.recorded("check", "check-waiting"); len(recs) != 0 {
-		t.Fatalf("the check recorded %+v", recs)
+	code, out := runBounded(e.exe, append([]string{"-check"}, e.args()...), e.env(procCheckEnv+"=gate", procDirEnv+"="+gone))
+	if code != childUnheldExit {
+		t.Fatalf("exit %d, want %d; output %q", code, childUnheldExit, out)
+	}
+	if _, err := os.Stat(filepath.Join(gone, "records.jsonl")); err == nil {
+		t.Fatal("the check recorded itself")
 	}
 }
 
@@ -533,8 +536,8 @@ func TestReloadACheckWithNoTestToHoldItExitsAtOnce(t *testing.T) {
 func TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck(t *testing.T) {
 	t.Parallel()
 	e := newProcEnv(t, procRoster())
-	registering := make(chan *checkEntry, 1)
-	e.checks.setRegistering(func(c *checkEntry) {
+	registering := make(chan *childEntry, 1)
+	e.children.setRegistering(func(c *childEntry) {
 		registering <- c
 		<-c.ended
 	})
@@ -542,14 +545,14 @@ func TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck(t *testing.T)
 	p.waitStarted()
 	done := p.rawReloadAsync()
 	check := p.waitRole("check-waiting", 1)[0]
-	var c *checkEntry
+	var c *childEntry
 	select {
 	case c = <-registering:
 	case <-time.After(procBudget):
 		t.Fatal("no check registered")
 	}
 	// Listed, unidentified: the hello is unread while the seam holds.
-	if held := e.checks.held(); len(held) != 1 || held[0] != (checkEntry{}) {
+	if held := e.children.held(); len(held) != 1 || held[0] != (childEntry{}) {
 		t.Fatalf("the registry holds %+v, want one unidentified entry", held)
 	}
 	entry, ok := tableEntry(check.PID)
@@ -581,10 +584,10 @@ func TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck(t *testing.T)
 	default:
 		t.Fatal("the end did not end the registering entry")
 	}
-	if held := e.checks.held(); len(held) != 0 {
+	if held := e.children.held(); len(held) != 0 {
 		t.Fatalf("the registry still holds %+v", held)
 	}
-	e.checks.close()
+	e.children.close()
 	waitFor(t, func() bool { return groupGone(check.PID) })
 	if got, ok := tableEntry(check.PID); ok && !got.zombie {
 		t.Fatalf("the check %+v is still listed", got)
@@ -614,26 +617,26 @@ func TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck(t *testing.T)
 func TestReloadACheckAcceptedAsTheRegistryClosesIsEnded(t *testing.T) {
 	t.Parallel()
 	e := newProcEnv(t, procRoster())
-	conn, err := net.DialTimeout("unix", e.checks.path, 5*time.Second)
+	conn, err := net.DialTimeout("unix", e.children.path, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
 	// Accepted and listed before any hello.
 	waitFor(t, func() bool {
-		held := e.checks.held()
-		return len(held) == 1 && held[0] == checkEntry{}
+		held := e.children.held()
+		return len(held) == 1 && held[0] == childEntry{}
 	})
-	e.checks.close()
-	if held := e.checks.held(); len(held) != 0 {
+	e.children.close()
+	if held := e.children.held(); len(held) != 0 {
 		t.Fatalf("the registry still holds %+v after the close", held)
 	}
 	// The hello arrives after the close; whether the write is taken or
 	// refused, nothing lists it.
 	pgid, _ := syscall.Getpgid(0)
-	b, _ := json.Marshal(checkHello{PID: os.Getpid(), PGID: pgid, PPID: os.Getppid()})
+	b, _ := json.Marshal(childHello{Role: "check", PID: os.Getpid(), PGID: pgid, PPID: os.Getppid()})
 	_, _ = conn.Write(append(b, '\n'))
-	if held := e.checks.held(); len(held) != 0 {
+	if held := e.children.held(); len(held) != 0 {
 		t.Fatalf("the registry listed %+v on a hello after the close", held)
 	}
 	// The connection is ended: the read a check holds returns, within the
@@ -646,7 +649,7 @@ func TestReloadACheckAcceptedAsTheRegistryClosesIsEnded(t *testing.T) {
 		}
 	}
 	// A check connecting from now on finds no test.
-	if c2, err := net.DialTimeout("unix", e.checks.path, time.Second); err == nil {
+	if c2, err := net.DialTimeout("unix", e.children.path, time.Second); err == nil {
 		_ = c2.Close()
 		t.Fatal("the registry still accepts after the close")
 	}

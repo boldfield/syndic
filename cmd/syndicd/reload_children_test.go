@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -82,14 +83,24 @@ func newChildrenEnvFor(t *testing.T, roster func(*procEnv) string) *procEnv {
 	return e
 }
 
-// recordCommand is the command of the exec scenario: the test binary records
-// itself, then runs rest, if any.
+// recordCommand is the command of the exec scenario: the test binary
+// registers with the test, starts its holder, records itself, then runs
+// rest, if any, in its place.
 func recordCommand(e *procEnv, rest string) string {
 	cmd := fmt.Sprintf("'%s' %s '%s'", e.exe, recordArg, e.records)
 	if rest != "" {
 		cmd += " " + rest
 	}
 	return cmd
+}
+
+// lingerCommand is a command that runs until the test releases it: the test
+// binary as the linger fixture, which records itself in the record directory
+// and exits once the file release exists there, or after procBudget. It
+// stands where a long sleep would for a running command, and the test owns
+// it: it is held by the command's holder and by its own registration.
+func lingerCommand(e *procEnv) string {
+	return fmt.Sprintf("'%s' %s '%s'", e.exe, lingerArg, e.records)
 }
 
 // submitExec submits a turn of the exec preset in workspace.
@@ -226,7 +237,7 @@ func handOver(t *testing.T, e *procEnv, p *procDaemon, n int) int64 {
 func TestReloadForcedJournalsARunningCommandFirst(t *testing.T) {
 	t.Parallel()
 	e := newChildrenEnv(t)
-	p := e.start(procOpts{env: []string{gateEnv(e), procScenarioEnv + "=exec", procCommandEnv + "=" + recordCommand(e, "/bin/sleep 600")}})
+	p := e.start(procOpts{env: []string{gateEnv(e), procScenarioEnv + "=exec", procCommandEnv + "=" + recordCommand(e, lingerCommand(e))}})
 	p.waitStarted()
 	submitExec(t, p, "s1", t.TempDir())
 	cmds := p.waitRole("command", 1)
@@ -487,7 +498,7 @@ func TestReloadWithAnMCPRunInstanceLeavesNoProcess(t *testing.T) {
 func TestReloadUnverifiedContainmentIsRecoveredByTheNewStart(t *testing.T) {
 	t.Parallel()
 	e := newChildrenEnv(t)
-	p := e.start(procOpts{env: []string{gateEnv(e), procContainEnv + "=unverifiable", procScenarioEnv + "=mcp-exec", procCommandEnv + "=" + recordCommand(e, "/bin/sleep 600")}})
+	p := e.start(procOpts{env: []string{gateEnv(e), procContainEnv + "=unverifiable", procScenarioEnv + "=mcp-exec", procCommandEnv + "=" + recordCommand(e, lingerCommand(e))}})
 	p.waitStarted()
 	id, _ := runInstance(t, e, p)
 	submitExec(t, p, "s1", t.TempDir())
@@ -543,4 +554,197 @@ func instanceIDOf(t *testing.T, ev journal.Event) string {
 		t.Fatal(err)
 	}
 	return body.InstanceID
+}
+
+// runningCommand is a command of a daemon of the test that is running: the
+// linger fixture, as recordAndRun became it, in a group of its own that it
+// leads, started by a supervisor in the daemon's group.
+type runningCommand struct {
+	pid        int // the command's identifier, and its group's
+	supervisor int // the supervisor's identifier, a member of the daemon's group
+}
+
+// startRunningCommand starts a daemon of the children roster whose exec
+// scenario runs lingerCommand, submits a turn of it, and waits until the
+// command is running in a group of its own, the registry holding it as a
+// command of this daemon. The command is never released: it runs until the
+// test ends it.
+func startRunningCommand(t *testing.T) (*procEnv, *procDaemon, runningCommand) {
+	t.Helper()
+	e := newChildrenEnv(t)
+	p := e.start(procOpts{env: []string{procScenarioEnv + "=exec", procCommandEnv + "=" + recordCommand(e, lingerCommand(e))}})
+	p.waitStarted()
+	submitExec(t, p, "s1", t.TempDir())
+	cmd := p.waitRole("command", 1)[0]
+	// The command became the linger fixture, the same process.
+	if lingers := p.waitRole("linger", 1); lingers[0].PID != cmd.PID {
+		t.Fatalf("the linger %+v is not the command %+v", lingers[0], cmd)
+	}
+	entry, ok := tableEntry(cmd.PID)
+	if !ok || entry.pgid != cmd.PID || entry.ppid == p.pid() {
+		t.Fatalf("the command %+v (listed %v) is not a grandchild of the daemon %d leading a group of its own", entry, ok, p.pid())
+	}
+	sup, ok := tableEntry(entry.ppid)
+	if !ok || sup.ppid != p.pid() || sup.pgid != p.pid() {
+		t.Fatalf("the command's parent %+v (listed %v) is not a supervisor in the group of the daemon %d", sup, ok, p.pid())
+	}
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(e.children.held(), func(c childEntry) bool {
+			return c.role == "command" && c.pid == cmd.PID && c.pgid == cmd.PID && c.daemon == p.pid()
+		})
+	})
+	return e, p, runningCommand{pid: cmd.PID, supervisor: sup.pid}
+}
+
+// TestReloadEndingTheDaemonEndsTheGroupOfACommandItIsRunning: the end of a
+// test whose daemon is still running, as cleanup performs it, ends the group
+// of a command the daemon has running, though the command is no child of the
+// daemon's but of a supervisor's in its group, and then the daemon's group.
+// Nothing of either is left, and the command was never released.
+func TestReloadEndingTheDaemonEndsTheGroupOfACommandItIsRunning(t *testing.T) {
+	t.Parallel()
+	e, p, cmd := startRunningCommand(t)
+	if got := groupChildLeaders(p.pid()); !slices.Contains(got, cmd.pid) {
+		t.Fatalf("the groups %v led by children of the daemon's group do not include the command's %d", got, cmd.pid)
+	}
+	p.end()
+	if !groupGone(cmd.pid) {
+		t.Fatalf("the command's group %d outlived the end", cmd.pid)
+	}
+	if st := p.waitExit(); st.Success() {
+		t.Fatal("the daemon exited 0")
+	}
+	if got, ok := tableEntry(cmd.supervisor); ok && !got.zombie {
+		t.Fatalf("the supervisor %+v is still listed", got)
+	}
+	if _, err := os.Stat(filepath.Join(e.records, "release")); err == nil {
+		t.Fatal("the command was released")
+	}
+	if !e.lockFree() {
+		t.Fatal("the lock is held")
+	}
+}
+
+// TestReloadEndingADaemonAlreadyGoneEndsTheCommandItLeftBehind: a daemon
+// whose group is killed with a command running, as a crash that takes the
+// supervisor with it, is reaped and leaves the command running in a group of
+// its own, reparented: no supervisor runs the termination sequence, and the
+// process table lists the command as no descendant of the daemon's. The end
+// of the test, as cleanup performs it, ends the command's group all the
+// same, through the hold the test has on it: the command registered as its
+// first act, before it recorded itself or became its program, and its holder,
+// in its group, kills the group when the end closes the connection. The
+// command is never released. Nothing is signalled by identifier but the
+// group, by the holder.
+func TestReloadEndingADaemonAlreadyGoneEndsTheCommandItLeftBehind(t *testing.T) {
+	t.Parallel()
+	e, p, cmd := startRunningCommand(t)
+	// The daemon's group dies as a crash dies, the command running, and the
+	// daemon is reaped.
+	if sent, err := p.kill(syscall.SIGKILL, true); err != nil || !sent {
+		t.Fatalf("kill: sent %v, %v", sent, err)
+	}
+	if st := p.waitExit(); st.Success() {
+		t.Fatal("the daemon exited 0")
+	}
+	// The command lives on in its own group, its supervisor gone and no
+	// longer its parent, and the table lists no child of the daemon's group.
+	var entry processEntry
+	var ok bool
+	waitFor(t, func() bool {
+		entry, ok = tableEntry(cmd.pid)
+		return ok && entry.ppid != cmd.supervisor
+	})
+	if entry.zombie || entry.pgid != cmd.pid {
+		t.Fatalf("the command %+v is not alive in its own group", entry)
+	}
+	if got, ok := tableEntry(cmd.supervisor); ok && !got.zombie {
+		t.Fatalf("the supervisor %+v is still listed", got)
+	}
+	if got := groupChildLeaders(p.pid()); len(got) != 0 {
+		t.Fatalf("the table lists %v as groups led by children of the daemon's group", got)
+	}
+	// The end waits for the command's group itself, within endStopLimit,
+	// well before the fixture's own wait runs out: when it returns, the
+	// group is gone.
+	p.end()
+	if !groupGone(cmd.pid) {
+		t.Fatalf("the command's group %d outlived the end", cmd.pid)
+	}
+	if got, ok := tableEntry(cmd.pid); ok && !got.zombie {
+		t.Fatalf("the command %+v is still listed", got)
+	}
+	if held := e.children.held(); slices.ContainsFunc(held, func(c childEntry) bool { return c.pgid == cmd.pid }) {
+		t.Fatalf("the registry still holds the command's group: %+v", held)
+	}
+	if _, err := os.Stat(filepath.Join(e.records, "release")); err == nil {
+		t.Fatal("the command was released")
+	}
+	e.children.close()
+	if !e.lockFree() {
+		t.Fatal("the lock is held")
+	}
+}
+
+// TestReloadEndingADaemonAlreadyGoneEndsTheServersChildItLeftBehind: a daemon
+// whose group is killed while a local server's run instance is alive with a
+// child of its own in a session of its own, as a crash that takes the
+// supervisor with it, is reaped and leaves that child running: it is in no
+// group of the daemon's or the server's, and the table lists it as no
+// descendant of the daemon's. The end of the test, as cleanup performs it,
+// ends the child's group, and the server's, through the hold the test has on
+// each: both registered as their first act. The child is never released.
+func TestReloadEndingADaemonAlreadyGoneEndsTheServersChildItLeftBehind(t *testing.T) {
+	t.Parallel()
+	e := newChildrenEnv(t)
+	e.touch("detach")
+	p := e.start(procOpts{env: []string{procScenarioEnv + "=mcp"}})
+	p.waitStarted()
+	_, server := runInstance(t, e, p)
+	child := p.waitRole("linger", 1)[0]
+	entry, ok := tableEntry(child.PID)
+	if !ok || entry.pgid != child.PID || entry.ppid != server.PID {
+		t.Fatalf("the server's child %+v (listed %v) is not a child of the server %d leading a group of its own", entry, ok, server.PID)
+	}
+	waitFor(t, func() bool {
+		held := e.children.held()
+		return slices.ContainsFunc(held, func(c childEntry) bool { return c.role == "mcp" && c.pid == server.PID && c.daemon == p.pid() }) &&
+			slices.ContainsFunc(held, func(c childEntry) bool { return c.role == "linger" && c.pid == child.PID && c.daemon == p.pid() })
+	})
+	// The daemon's group dies as a crash dies, the instance alive, and the
+	// daemon is reaped.
+	if sent, err := p.kill(syscall.SIGKILL, true); err != nil || !sent {
+		t.Fatalf("kill: sent %v, %v", sent, err)
+	}
+	if st := p.waitExit(); st.Success() {
+		t.Fatal("the daemon exited 0")
+	}
+	// The child lives on in its own group; the table lists no child of the
+	// daemon's group.
+	waitFor(t, func() bool {
+		entry, ok = tableEntry(child.PID)
+		return ok && entry.ppid != server.PID
+	})
+	if entry.zombie || entry.pgid != child.PID {
+		t.Fatalf("the server's child %+v is not alive in its own group", entry)
+	}
+	if got := groupChildLeaders(p.pid()); len(got) != 0 {
+		t.Fatalf("the table lists %v as groups led by children of the daemon's group", got)
+	}
+	p.end()
+	for _, g := range []int{child.PGID, server.PGID} {
+		if !groupGone(g) {
+			t.Fatalf("the group %d outlived the end", g)
+		}
+	}
+	if held := e.children.held(); slices.ContainsFunc(held, func(c childEntry) bool { return c.pgid == child.PGID || c.pgid == server.PGID }) {
+		t.Fatalf("the registry still holds the server or its child: %+v", held)
+	}
+	if _, err := os.Stat(filepath.Join(e.records, "release")); err == nil {
+		t.Fatal("the server's child was released")
+	}
+	e.children.close()
+	if !e.lockFree() {
+		t.Fatal("the lock is held")
+	}
 }

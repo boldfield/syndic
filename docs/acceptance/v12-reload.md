@@ -9,30 +9,48 @@ row does not quote its line verbatim and in order, or if a named test does not e
 runs against the fake adapter, an `httptest` server, a journal in a temporary directory or a pure
 function; none contacts a real endpoint or needs a credential. The tests of `cmd/syndicd` that
 start the daemon run it as a real process (a test build of the binary) and bound it with a
-deadline; on failure each ends what it started and nothing else: the daemon's group is stopped,
-and once the kernel reports the daemon stopped, so that it can start no further child, the
-children the process table lists as the daemon's own (while it is not reaped, no recycled
-identifier) that lead a group of their own, a check child among them, have that group killed, and
-then the daemon's group is. No record a child writes is consulted, so a check that has not yet
-recorded itself is ended too; `TestReloadEndingTheDaemonEndsTheGroupOfACheckThatRecordedNothing`
-shows this end on a check that records nothing, with a grandchild holding its pipes. A daemon that
-exited unexpectedly, reaped or not, has left any check child of its reparented, where the process
-table lists it as no child of the daemon's; such a check is ended through the hold the test has on
-it: every check child connects to the test's registry socket as its first act, before any record,
-and kills its own group when the connection ends, and the test ends it by closing the connection,
-so no identifier that might since have been reused is signalled. A check that finds no registry,
-its test being over, exits at once. The registry owns every connection from the moment it is
-accepted, before the check's hello is read, so a check still registering is ended too; after the
-registry closes no connection is listed, one accepted as it closed is closed instead; the end
-delists an entry as it closes the connection, so it never returns with the entry listed; and the
-close waits, within the test's bound, for every accepted connection's hold to finish and every
-identified group to be gone. `TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind`
-shows the end on a check whose daemon was killed and reaped while the check waited,
-`TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck` the end on a check whose daemon
-was killed and reaped while the check's registration was held between its acceptance and the
-reading of its hello, `TestReloadACheckAcceptedAsTheRegistryClosesIsEnded` the end of a
+deadline; on failure each ends what it started and nothing else. Every process group such a test
+causes to exist is owned by the test from the moment it starts, and the test's cleanup ends it
+within the test's bound whether or not the daemon is still alive: the daemon's group, with the
+supervisors of its commands and servers in it; the check child's group; each command's and each
+server's group, which a supervisor starts and is no child of the daemon's; and the group or
+session of any child of theirs. With the daemon alive, cleanup stops the daemon's group and, once
+the kernel reports the daemon stopped, so that no member of the group can start or reap a child,
+kills every group led by a child the process table lists as a member's own (while the member is
+stopped, no recycled identifier), a check child's and a command's or server's among them, then
+the daemon's group, and waits for each, failing the test with the identifiers of any still live
+at the bound. No record a child writes is consulted, so a check that has not yet recorded itself
+is ended too; `TestReloadEndingTheDaemonEndsTheGroupOfACheckThatRecordedNothing` shows this end
+on a check that records nothing, with a grandchild holding its pipes, and
+`TestReloadEndingTheDaemonEndsTheGroupOfACommandItIsRunning` on a command, a grandchild of the
+daemon through its supervisor. A daemon that exited unexpectedly, reaped or not, has left any
+child of its reparented, where the process table lists it as no descendant of the daemon's, and a
+group kill of the daemon has taken the supervisor that would have ended its command with it; such
+a child is ended through the hold the test has on it: every child a daemon starts for a test
+connects to the test's registry socket in the record directory as its first act, before any
+record, names its role and identifiers, and kills its own group when the connection ends (a child
+that does not lead its group ends only itself); a command, which becomes another program, starts
+a holder in its group that holds the connection for it and exits when the command's image has
+exited; and the test ends a child by closing the connection, so no identifier that might since
+have been reused is signalled. A child that finds no registry, its test being over, exits at
+once. The registry owns every connection from the moment it is accepted, before the child's hello
+is read, so a child still registering is ended too; after the registry closes no connection is
+listed, one accepted as it closed is closed instead; the end delists an entry as it closes the
+connection, so it never returns with the entry listed, and fails the test with the identifiers of
+a group still live at the bound; and the close waits, within the test's bound, for every accepted
+connection's hold to finish. `TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind` shows
+the end on a check whose daemon was killed and reaped while the check waited,
+`TestReloadEndingADaemonAlreadyGoneEndsTheCommandItLeftBehind` on a command running when the
+daemon's group, its supervisor in it, was killed and reaped,
+`TestReloadEndingADaemonAlreadyGoneEndsTheServersChildItLeftBehind` on a local server's run
+instance and the child it started in a session of its own when the daemon's group was killed and
+reaped, `TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck` the end on a check whose
+daemon was killed and reaped while the check's registration was held between its acceptance and
+the reading of its hello, `TestReloadACheckAcceptedAsTheRegistryClosesIsEnded` the end of a
 connection accepted just before the close whose hello arrives after it, and
-`TestReloadACheckWithNoTestToHoldItExitsAtOnce` the exit of a check with no test to hold it.
+`TestReloadACheckWithNoTestToHoldItExitsAtOnce` the exit of a check with no test to hold it. No
+test stands a long sleep in for a running command: the command the tests run is the linger
+fixture, which the test owns and never releases.
 
 K-12 added, in `cmd/syndicd`, `TestReloadRefusalsLeaveTheRunUnchanged`,
 `TestReloadBusyWithAnOpenTurnLeavesTheRunUnchanged`, `TestReloadExecutableChangedDuringTheCheckLeavesTheRunUnchanged`,
@@ -42,7 +60,10 @@ K-12 added, in `cmd/syndicd`, `TestReloadRefusalsLeaveTheRunUnchanged`,
 `TestNoReloadOnASignalAndNoFileWatcher`, `TestReloadCLIAgainstTheWindow`,
 `TestReloadCheckProbeFailOnThePlatformBackend`,
 `TestReloadEndingTheDaemonEndsTheGroupOfACheckThatRecordedNothing`,
+`TestReloadEndingTheDaemonEndsTheGroupOfACommandItIsRunning`,
 `TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind`,
+`TestReloadEndingADaemonAlreadyGoneEndsTheCommandItLeftBehind`,
+`TestReloadEndingADaemonAlreadyGoneEndsTheServersChildItLeftBehind`,
 `TestReloadEndingADaemonGoneWhileItsCheckRegistersEndsTheCheck`,
 `TestReloadACheckAcceptedAsTheRegistryClosesIsEnded` and
 `TestReloadACheckWithNoTestToHoldItExitsAtOnce`. They show every refusal
