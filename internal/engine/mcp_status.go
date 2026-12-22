@@ -23,7 +23,12 @@ func (e *Engine) mcpServerStatuses() []wire.MCPServerStatus {
 			exposed[server] = append(exposed[server], p.ID)
 		}
 	}
-	unconfined := e.execState != nil && e.execState.none
+	// A local server runs unconfined under a roster with sandbox = "none"
+	// whether or not any preset grants exec (v9 delta, section 5; v26
+	// delta, section 7, "Participants reply"): the local backend is chosen
+	// by the roster's setting alone, so the line follows that setting and
+	// not the exec group's state, which is unset when no preset grants exec.
+	unconfined := e.roster.ExecSettings().Sandbox == config.ExecSandboxNone
 	out := make([]wire.MCPServerStatus, 0, len(names))
 	for _, name := range names {
 		cfg := e.roster.MCP.Servers[name]

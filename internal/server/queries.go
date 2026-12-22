@@ -588,7 +588,8 @@ func replyFits(id string, body any) bool {
 
 // reduceToFitAlone returns item in the first form that, alone on its page
 // with cursor, fits a frame: with name only, then hidden only, then neither.
-// A member the item does not carry is not a form of its own. ok is false when
+// A member the item does not carry is not a form of its own. The tip is never
+// left off: every form keeps it (v28 delta, section 3). ok is false when
 // no form fits.
 func reduceToFitAlone(id string, item wire.ConversationSummary, cursor string) (wire.ConversationSummary, bool) {
 	alone := &wire.ConversationsReply{Items: []wire.ConversationSummary{item}}
@@ -680,6 +681,7 @@ func listConversations(store *journal.Store, id string, workspace *string, curso
 			Running:         c.Running,
 			Preview:         c.Preview,
 			SandboxOptOut:   c.SandboxOptOut,
+			Tip:             c.Tip,
 		}
 		if c.ParentID != nil && c.ForkTurnID != nil {
 			items[i].Parent = &wire.ConversationParent{ConversationID: *c.ParentID, TurnID: *c.ForkTurnID}

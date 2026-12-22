@@ -206,3 +206,14 @@ func TestHelloCarriesCanaryPublic(t *testing.T) {
 	}
 	t.Fatal("hello lacks the canary_public feature")
 }
+
+// The hello lists tip (v28 delta, section 5, line 18).
+func TestHelloListsTip(t *testing.T) {
+	sh := newFetchHarness(t, searchRoster(""), nil, okPage)
+	for _, f := range sh.Engine.Hello().Features {
+		if f == "tip" {
+			return
+		}
+	}
+	t.Fatal("hello lacks the tip feature")
+}
