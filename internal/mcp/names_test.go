@@ -40,7 +40,7 @@ func TestOrderIndependent(t *testing.T) {
 	if !reflect.DeepEqual(a, b) {
 		t.Fatalf("%v != %v", a, b)
 	}
-	want := []Entry{{"mcp_0_B", "a", "B"}, {"mcp_1_z", "a", "z"}, {"mcp_2_t", "b", "t"}}
+	want := []Entry{{Name: "mcp_0_B", Server: "a", Tool: "B"}, {Name: "mcp_1_z", Server: "a", Tool: "z"}, {Name: "mcp_2_t", Server: "b", Tool: "t"}}
 	if !reflect.DeepEqual(a.Entries, want) {
 		t.Fatalf("got %v", a.Entries)
 	}
