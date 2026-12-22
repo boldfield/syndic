@@ -263,7 +263,8 @@ The TUI and `syndic run` do not send the member.
 - **Which member it is.** The member is the one whose name, as the JSON string
   decodes, is `require_tip` compared byte for byte. Case is not folded:
   `Require_Tip` is ignored as any member `submit` does not know is, and is no
-  part of any hash; `"require_tip"` is the member. This says nothing of
+  part of any hash; `"require\u005ftip"` is the member, and a body that gives the member
+  twice in any spelling that decodes to that name is `bad_request`. This says nothing of
   how `submit`'s other members are identified.
 - **The tip and the test.** A conversation's tip is the last turn of its line
   (a child's inherited turns, then its own), in whatever state that turn is; a
@@ -275,17 +276,23 @@ The TUI and `syndic run` do not send the member.
   empty string passes when there is no tip; otherwise the submit is refused
   `error{code: "tip_changed", tip?}`, where `tip` is the id of the conversation's
   tip and is absent when it has none. The test compares identity only and does
-  not read the tip's state: a submit naming an open tip passes it and is then
-  refused `busy` with detail `turn`, as it would be without the member. A
+  not read the tip's state: a submit naming an open tip passes it, and the
+  tests that follow run in their order as without the member; it is refused
+  `busy` with detail `turn` only if no earlier test refuses it. A
   submit that passes is admitted or refused by the rest exactly as without it.
   It is read in the same transaction, under the same lock, as the admission.
 - **Its place in the order.** After the engine's state (`probing`),
   `submission_id` present, deduplication, `submission_closed` and
   `configuration_changed`, and before every other test, `stopping` and `busy`
   included. A retry (v23) takes it in the same place, on the source's
-  conversation, and v23's five refusals come after it. Where `conversation_id`
-  (or, for a retry, `retry_of`) names nothing, the test is not made and the
-  refusal is the one given without the member (`not_found`). The test does not
+  conversation, and v23's five refusals come after it. For a submit that is not
+  a retry, where `conversation_id` names no conversation the test is not made
+  and the submit goes on to the test that refuses it today (`not_found`), after
+  the general `stopping` and `busy` tests that precede that lookup. For a retry,
+  where `retry_of` names no turn the test is not made and the submit goes on to
+  v23's refusals in their order: `bad_request` with detail `retry_member:input`
+  or `retry_member:attachments` first, and `not_found` with detail
+  `retry_turn_unknown` third. The test does not
   look at the workspace: `tip_changed` comes before `workspace_mismatch`. A
   refusal by an earlier test carries no `tip`.
 - **Replay and identity.** A replay of an admitted submit is answered by
