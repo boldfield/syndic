@@ -201,7 +201,10 @@ func submissionHash(req wire.SubmitRequest) (string, error) {
 		// Select is omitted when false, for the same reason: a submit without
 		// it hashes as before, and one with it never matches such a hash.
 		Select bool `json:"select,omitempty"`
-	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments, req.RetryOf, req.RequireManifestHash, req.Select})
+		// RequireTip is omitted when absent (nil), for the same reason; an
+		// explicit empty string is present and is hashed (v28 delta, section 1).
+		RequireTip *string `json:"require_tip,omitempty"`
+	}{req.AllowProvisional, req.ContextFromTurn, req.ConversationID, req.Input, req.MaxRounds, req.Preset, req.QuickProfile, req.Workspace, req.Attachments, req.RetryOf, req.RequireManifestHash, req.Select, req.RequireTip})
 	if err != nil {
 		return "", err
 	}
@@ -328,6 +331,14 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		changed := refusal(wire.ErrorCodeConfigChanged)
 		changed.ManifestHash = strPtr(e.manifestHash)
 		return wire.SubmitReply{}, changed
+	}
+
+	// The tip test (v28 delta, section 1) follows configuration_changed and
+	// precedes every other test. It reads the line and nothing else.
+	if refused, err := e.tipRefusal(req); err != nil {
+		return wire.SubmitReply{}, err
+	} else if refused != nil {
+		return wire.SubmitReply{}, refused
 	}
 
 	// A retry submit sends no attachments, so their paths are not validated.
@@ -543,6 +554,18 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		// (v26 delta, section 4).
 		if we := e.unsandboxedSoloRefusal(eff, sandboxState); we != nil {
 			return we
+		}
+		// The tip is read again immediately before the insert (v28 delta,
+		// section 2, "One transaction"). Under e.mu no turn can have been
+		// added since tipRefusal, so this refuses nothing today; it keeps the
+		// delta's sentence true when the lock is narrowed.
+		if e.tipBeforeInsertHook != nil {
+			e.tipBeforeInsertHook(tx)
+		}
+		if refused, err := tipRefusalIn(tx, convID, req); err != nil {
+			return err
+		} else if refused != nil {
+			return refused
 		}
 		var ctxHash *string
 		if hash, bytes := frozenHistory(doc); bytes != nil {
@@ -804,6 +827,57 @@ func (e *Engine) presetChecks(eff config.Effective, requested *int, created time
 		maxRounds = *requested
 	}
 	return maxRounds, ceiling, nil
+}
+
+// tipRefusal makes the tip test of a submit that is not a retry and carries
+// require_tip (v28 delta, section 2), before the conversation is adopted. A
+// submit with no conversation_id would create a conversation, which has no
+// tip; one naming an unknown conversation is not tested and goes on to the
+// not_found it gets today. A retry is tested by TP-05, not here.
+func (e *Engine) tipRefusal(req wire.SubmitRequest) (*wire.Error, error) {
+	if req.RetryOf != "" || req.RequireTip == nil {
+		return nil, nil
+	}
+	if req.ConversationID == nil {
+		return tipVerdict(*req.RequireTip, "", false), nil
+	}
+	var refused *wire.Error
+	err := e.store.Tx(func(tx *journal.Tx) error {
+		var err error
+		refused, err = tipRefusalIn(tx, *req.ConversationID, req)
+		return err
+	})
+	return refused, err
+}
+
+// tipRefusalIn tests req.RequireTip against the tip of conversationID in tx.
+// It is the same comparison at both places it is made. An unknown
+// conversation is not refused here.
+func tipRefusalIn(tx *journal.Tx, conversationID string, req wire.SubmitRequest) (*wire.Error, error) {
+	if req.RetryOf != "" || req.RequireTip == nil {
+		return nil, nil
+	}
+	tip, has, err := tx.ConversationTip(conversationID)
+	if errors.Is(err, journal.ErrNoSuchConversation) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tipVerdict(*req.RequireTip, tip, has), nil
+}
+
+// tipVerdict compares the member with the tip: a turn id equals the tip, the
+// empty string means there is none. Nothing else is read.
+func tipVerdict(member, tip string, hasTip bool) *wire.Error {
+	if (hasTip && member == tip) || (!hasTip && member == "") {
+		return nil
+	}
+	changed := refusal(wire.ErrorCodeTipChanged)
+	if hasTip {
+		changed.Tip = strPtr(tip)
+	}
+	return changed
 }
 
 // adoptSubmitConversation adopts or creates the conversation a submit names,

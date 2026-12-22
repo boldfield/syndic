@@ -282,6 +282,9 @@ type Engine struct {
 	// retryTurnBeforeTxHook lets tests act between a retry submit's first
 	// read of its source and the submit transaction.
 	retryTurnBeforeTxHook func()
+	// tipBeforeInsertHook lets tests act in a submit's transaction between
+	// its admission tests and the second read of the tip; nil in production.
+	tipBeforeInsertHook func(tx *journal.Tx)
 	// beforeRunTurnHook lets tests act after a submit has opened its turn and
 	// before the turn's first dispatch is scheduled. It runs without e.mu.
 	beforeRunTurnHook func()

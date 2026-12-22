@@ -514,3 +514,14 @@ func (e *Engine) SetScreenerHook(f func(*tools.URLScreener)) { e.screenerHook = 
 func (e *Engine) SetBeforeTerminalEmit(f func(tx *journal.Tx, turnID, state string) error) {
 	e.beforeTerminalEmit = f
 }
+
+// SetTipBeforeInsertHook installs a hook that runs in a submit's transaction
+// after its admission tests and before the second read of the tip.
+func (e *Engine) SetTipBeforeInsertHook(f func(tx *journal.Tx)) {
+	e.tipBeforeInsertHook = f
+}
+
+// ReplaysLegacy exposes replaysLegacy to the tests.
+func ReplaysLegacy(req wire.SubmitRequest, priorHash string) (bool, error) {
+	return replaysLegacy(req, priorHash)
+}
