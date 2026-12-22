@@ -142,6 +142,13 @@ func runBounded(exe string, args, env []string) (int, string) {
 func runBoundedFor(limit time.Duration, exe string, args, env []string) (int, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
+	return runUntil(ctx, exe, args, env)
+}
+
+// runUntil runs exe with args and env in a process group of its own until
+// it exits or ctx ends, when the group is killed, and returns its exit
+// status and combined output.
+func runUntil(ctx context.Context, exe string, args, env []string) (int, string) {
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

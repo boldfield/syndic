@@ -1,7 +1,10 @@
 package main
 
 import (
+	"os/exec"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -70,4 +73,46 @@ func waitUnreaped(pid int) error {
 			return nil
 		}
 	}
+}
+
+// wStopped is waitid's option WSTOPPED of <sys/wait.h> on macOS.
+const wStopped = 0x8
+
+// waitStoppedOrExited waits for the child pid to be stopped by a signal or
+// to exit, and leaves it as it is.
+func waitStoppedOrExited(pid int) error {
+	var info [128]byte // a siginfo_t, unread
+	for {
+		_, _, errno := unix.Syscall6(unix.SYS_WAITID, idPID, uintptr(pid), uintptr(unsafe.Pointer(&info)), wExited|wStopped|unix.WNOWAIT, 0, 0)
+		if errno != unix.EINTR {
+			if errno != 0 {
+				return errno
+			}
+			return nil
+		}
+	}
+}
+
+// processTable lists every process, as ps reports it: its identifier, its
+// parent's and its group's.
+func processTable() []processEntry {
+	out, err := exec.Command("ps", "-axo", "pid=,ppid=,pgid=").Output()
+	if err != nil {
+		return nil
+	}
+	var table []processEntry
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			continue
+		}
+		pid, err1 := strconv.Atoi(f[0])
+		ppid, err2 := strconv.Atoi(f[1])
+		pgid, err3 := strconv.Atoi(f[2])
+		if err1 != nil || err2 != nil || err3 != nil {
+			continue
+		}
+		table = append(table, processEntry{pid: pid, ppid: ppid, pgid: pgid})
+	}
+	return table
 }

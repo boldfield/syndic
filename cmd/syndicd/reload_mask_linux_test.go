@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -67,4 +68,52 @@ func waitUnreaped(pid int) error {
 			return err
 		}
 	}
+}
+
+// waitStoppedOrExited waits for the child pid to be stopped by a signal or
+// to exit, and leaves it as it is.
+func waitStoppedOrExited(pid int) error {
+	for {
+		var info unix.Siginfo
+		err := unix.Waitid(unix.P_PID, pid, &info, unix.WEXITED|unix.WSTOPPED|unix.WNOWAIT, nil)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
+// processTable lists every process, from /proc: the fourth and fifth fields
+// of its stat file, after the command's name in parentheses, are its parent
+// and its group.
+func processTable() []processEntry {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var table []processEntry
+	for _, d := range entries {
+		pid, err := strconv.Atoi(d.Name())
+		if err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", d.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		rest := string(stat)
+		if i := strings.LastIndexByte(rest, ')'); i >= 0 {
+			rest = rest[i+1:]
+		}
+		f := strings.Fields(rest) // state, ppid, pgrp, ...
+		if len(f) < 3 {
+			continue
+		}
+		ppid, err1 := strconv.Atoi(f[1])
+		pgid, err2 := strconv.Atoi(f[2])
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		table = append(table, processEntry{pid: pid, ppid: ppid, pgid: pgid})
+	}
+	return table
 }

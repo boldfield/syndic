@@ -68,6 +68,7 @@ const (
 	procExecSelfEnv = "SYNDICD_TEST_EXEC_SELF" // "INT" or "TERM": immediately before the replacement, the handoff's thread sends itself the signal and goes straight on
 	procExecHoldEnv = "SYNDICD_TEST_EXEC_HOLD" // the replacement itself (execImage) waits for this file first
 	procCheckEnv    = "SYNDICD_TEST_CHECK"     // how the check child behaves
+	procApplyEnv    = "SYNDICD_TEST_APPLY"     // "gate": an apply waits for apply-gate before writing its first file
 	procReplyEnv    = "SYNDICD_TEST_REPLY"     // "after_gone": a reload's reply is held until its client has gone
 	procCommandEnv  = "SYNDICD_TEST_COMMAND"   // the command of the exec scenario
 	procContainEnv  = "SYNDICD_TEST_CONTAIN"   // "unverifiable": the first image cannot confirm containment
@@ -412,15 +413,46 @@ func mcpStub(args []string) int {
 	}
 }
 
+// checkOutputMarker is what a check that fails writes, which no reply may
+// carry.
+const checkOutputMarker = "check-output-marker"
+
 // checkProcess is the test binary run as the check child of a reload. It
 // records itself, and per procCheckEnv: "hold" holds its backend's support
 // probe forever, as the probe of a check the engine must kill; "gate", once
 // the marks have been read, records so and waits until the file check-gate
-// exists in the record directory.
+// exists in the record directory; "output" exits 0 with output that is not
+// a check's; "error" writes to standard error and exits 2; "hang" starts a
+// grandchild in its group that holds its standard output and error open,
+// records both as check-waiting, and never returns; "silent" is "hang" with
+// no record of the check: the grandchild records itself, the check nothing.
 func checkProcess() int {
 	dir := os.Getenv(procDirEnv)
-	recordSelf(dir, "check")
-	switch os.Getenv(procCheckEnv) {
+	mode := os.Getenv(procCheckEnv)
+	if mode != "silent" {
+		recordSelf(dir, "check")
+	}
+	switch mode {
+	case "output":
+		_, _ = fmt.Fprintf(os.Stdout, "%s\nsha256 is not here\n", checkOutputMarker)
+		return 0
+	case "error":
+		_, _ = fmt.Fprintf(os.Stdout, "ok %s\n", checkOutputMarker)
+		_, _ = fmt.Fprintln(os.Stderr, checkOutputMarker)
+		return 2
+	case "hang", "silent":
+		exe, _ := os.Executable()
+		child := exec.Command(exe, lingerArg, dir)
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		rec := procRecord{Role: "check-waiting", PID: os.Getpid()}
+		if err := child.Start(); err == nil {
+			rec.Args = []string{strconv.Itoa(child.Process.Pid)}
+		}
+		if mode == "hang" {
+			appendRecord(dir, rec)
+		}
+		time.Sleep(procBudget)
+		return 0
 	case "hold":
 		backendConstructor = holdingBackend
 	case "gate":
@@ -569,6 +601,29 @@ func daemonProcess() int {
 				return err
 			}
 		}
+		if mode := os.Getenv(procCheckEnv); mode == "hang" || mode == "silent" {
+			// The check's deadline is reached when the file check-deadline
+			// exists, not when the clock says so.
+			o.ReloadCheckAfter = func(d time.Duration) (<-chan time.Time, func()) {
+				appendRecord(dir, procRecord{Role: "check-deadline-armed", PID: os.Getpid(), Args: []string{d.String()}})
+				fired, stop := make(chan time.Time, 1), make(chan struct{})
+				go func() {
+					for {
+						if _, err := os.Stat(filepath.Join(dir, "check-deadline")); err == nil {
+							fired <- time.Now()
+							return
+						}
+						select {
+						case <-stop:
+							return
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+				}()
+				var once sync.Once
+				return fired, func() { once.Do(func() { close(stop) }) }
+			}
+		}
 		switch fail {
 		case "run_opened":
 			opened := o.OnRunOpened
@@ -592,6 +647,20 @@ func daemonProcess() int {
 			appendRecord(dir, procRecord{Role: "start-failed", PID: os.Getpid()})
 			waitFile(filepath.Join(dir, "exit-gate"))
 		}
+	}
+	if os.Getenv(procApplyEnv) == "gate" {
+		// The first file of an apply is held, apply_started durable, until
+		// the file apply-gate exists.
+		var once sync.Once
+		journal.SetApplyHook(func(stage, _ string) error {
+			if stage == "write" {
+				once.Do(func() {
+					appendRecord(dir, procRecord{Role: "applying", PID: os.Getpid()})
+					waitFile(filepath.Join(dir, "apply-gate"))
+				})
+			}
+			return nil
+		})
 	}
 	if os.Getenv(procReplyEnv) == "after_gone" {
 		serverEngineHook = func(e server.Engine) server.Engine { return replyAfterGone{e} }
@@ -721,6 +790,15 @@ func (s scenario) adapter(participant string) transport.Adapter {
 				}
 				steps = append(steps, callStep(call), enginetest.Reply("allow the call reads files"), enginetest.Reply("done"))
 			}
+		case "deliver":
+			// The turn's answer, then its terminal delivery, which is
+			// outstanding until it is cancelled.
+			steps = []fake.Step{enginetest.Reply("hello"), {Kind: fake.StepKindHang}}
+		case "apply":
+			// A file written, which the turn stages, the answer, then the
+			// terminal deliveries.
+			args, _ := json.Marshal(map[string]string{"path": "n1.txt", "content": "one\n"})
+			steps = []fake.Step{callStep(toolCall("w1", tools.NameWriteFile, string(args))), enginetest.Reply("done"), enginetest.Reply("ack"), enginetest.Reply("ack")}
 		case "health":
 			steps = []fake.Step{{Kind: fake.StepKindHang}}
 		case "stuck":
@@ -749,6 +827,12 @@ func (s scenario) adapter(participant string) transport.Adapter {
 		return checkRecorder{Adapter: fake.New(steps, opts), dir: s.dir}
 	}
 	a := fake.New(steps, opts)
+	switch {
+	case s.name == "deliver" && participant == "author":
+		return completeRecorder{Adapter: a, dir: s.dir}
+	case s.name == "probe":
+		return heldProbe{Adapter: a, dir: s.dir}
+	}
 	if opts.BlockingCancel {
 		go func() {
 			waitFile(filepath.Join(s.dir, "release"))
@@ -773,6 +857,31 @@ func (a checkRecorder) CheckModels(ctx context.Context) (transport.ModelsCheck, 
 		appendRecord(a.dir, procRecord{Role: "health-check-ended", PID: os.Getpid(), Args: []string{err.Error()}})
 	}
 	return res, err
+}
+
+// completeRecorder records each request it is sent, as complete, before
+// sending it.
+type completeRecorder struct {
+	*fake.Adapter
+	dir string
+}
+
+func (a completeRecorder) Complete(ctx context.Context, req transport.CompleteRequest) (transport.CompleteResult, error) {
+	appendRecord(a.dir, procRecord{Role: "complete", PID: os.Getpid()})
+	return a.Adapter.Complete(ctx, req)
+}
+
+// heldProbe records each start-time probe, as probing, and holds it until
+// the file probe-gate exists.
+type heldProbe struct {
+	*fake.Adapter
+	dir string
+}
+
+func (a heldProbe) Probe(ctx context.Context, endpoint, model string, opts transport.ProbeOptions) (transport.CapabilityRecord, error) {
+	appendRecord(a.dir, procRecord{Role: "probing", PID: os.Getpid()})
+	waitFile(filepath.Join(a.dir, "probe-gate"))
+	return a.Adapter.Probe(ctx, endpoint, model, opts)
 }
 
 // heldCancel records each cancellation it is asked for before holding it.
@@ -1097,15 +1206,71 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 		close(p.exited)
 	}()
 	e.t.Cleanup(func() {
-		// The group this test started, and nothing else: while its leader
-		// is not reaped.
-		_, _ = p.kill(syscall.SIGKILL, true)
+		// What this test started, and nothing else: the daemon's group and
+		// the groups of the children it has at this instant.
+		p.end()
 		select {
 		case <-p.exited:
 		case <-time.After(10 * time.Second):
 		}
 	})
 	return p
+}
+
+// endStopLimit bounds how long end waits for the kernel to report the
+// daemon stopped before it kills what it can see.
+const endStopLimit = 10 * time.Second
+
+// end ends the daemon and every child of it still running, when a test ends
+// with the daemon alive, as when it fails. A check child runs in a group of
+// its own, which a kill of the daemon's group does not reach, and until it
+// records itself no record knows it; a group's identifier once recorded may
+// since have been given to another process. So no record is consulted. The
+// daemon's group is stopped, and once the kernel reports the daemon stopped
+// it can start no child and the children it has are those the process
+// table lists as its own: while the daemon is not reaped, a process whose
+// parent it is was started by it and is no recycled identifier. Each child
+// that leads a group of its own has that group killed, grandchildren
+// included; then the daemon's group is killed. Nothing else is signalled.
+func (p *procDaemon) end() {
+	p.reap.Lock()
+	defer p.reap.Unlock()
+	if p.reaped {
+		return
+	}
+	pid := p.cmd.Process.Pid
+	_ = syscall.Kill(-pid, syscall.SIGSTOP)
+	stopped := make(chan struct{})
+	go func() {
+		_ = waitStoppedOrExited(pid) // a failure to wait is a kill of what can be seen
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(endStopLimit):
+	}
+	for _, g := range childGroupLeaders(pid) {
+		_ = syscall.Kill(-g, syscall.SIGKILL)
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+}
+
+// childGroupLeaders lists the children of pid that lead a process group of
+// their own, from the process table: a check child, a command, a server.
+func childGroupLeaders(pid int) []int {
+	var groups []int
+	for _, e := range processTable() {
+		if e.ppid == pid && e.pgid == e.pid {
+			groups = append(groups, e.pgid)
+		}
+	}
+	return groups
+}
+
+// processEntry is one process of the table: its identifier, its parent's and
+// its group's.
+type processEntry struct {
+	pid, ppid, pgid int
 }
 
 // kill sends sig to the process, or with group to its group, unless the

@@ -827,16 +827,21 @@ func TestReloadAnotherStartEndsTheObservation(t *testing.T) {
 }
 
 // Section 8, Clients: against an engine without the request the TUI shows
-// the line of section 6, through the real client.
+// the line of section 6, through the real client, on the view, for /reload
+// and for /reload force alike; the engine's own words are not shown.
 func TestReloadAgainstAnEngineWithoutTheRequest(t *testing.T) {
 	r := newReloadRig(t)
 	r.eng.set(func(e *reloadEngine) {
 		e.reloadErr = &wire.Error{Code: wire.ErrorCodeBadRequest, Detail: ptr("unknown request: reload")}
 	})
 	r.connect()
-	r.dispatch("/reload")
-	if r.app.refusal != reloadNotUnderstood {
-		t.Fatalf("refusal = %q", r.app.refusal)
+	for _, line := range []string{"/reload", "/reload force"} {
+		r.app.refusal = ""
+		r.dispatch(line)
+		v := r.app.View()
+		if !strings.Contains(v, "this engine cannot reload; restart it by hand") || strings.Contains(v, "unknown request") {
+			t.Fatalf("after %s the view lacks the line of section 6 (refusal %q):\n%s", line, r.app.refusal, v)
+		}
 	}
 }
 
