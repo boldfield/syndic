@@ -302,7 +302,8 @@ The TUI and `syndic run` do not send the member.
   `submission_conflict`. A request without the member hashes as before.
 - **`conversations` and `conversation`.** Each item of the `conversations`
   reply gains `tip`: the id of the conversation's tip, absent when it has none.
-  It is never left off to make an item fit a frame: an item that fits only
+  The `tip` is read in the same transaction as the rest of that
+  item, so an item is one snapshot. It is never left off to make an item fit a frame: an item that fits only
   without its `tip` is not sent, the items before it are returned as a shorter
   page, and `frame` is the answer when the walk reaches it. A successful
   `conversation` reply gives the same turn: the last item of `turns`, else
@@ -324,15 +325,15 @@ string it is the first turn of its line. The history its participants receive is
 made of terminal turns of the line up to and including T, and of no turn after
 T. `context_from_turn` is unchanged and may leave out turns before T.
 
-**From a refusal.** A `tip_changed` refusal is *final* (no copy of the refused
-submit, read later, can be admitted) in four cases and no other: the member
+**From a refusal.** A `tip_changed` refusal establishes that it is *final* (no copy of
+the refused submit, read later, can be admitted) in four cases: the member
 named a turn that is in the conversation's line and is not its tip; the member
 was the empty string and the conversation has a tip; the member named a turn
 that exists and is not in the conversation's line; or the submit carried neither
 `conversation_id` nor `retry_of` (every copy creates a conversation of its own)
-and the member was not the empty string. In every other case, a submit to an
-existing conversation whose member named an id that is no turn at all, the
-refusal by itself establishes nothing either way, and the refusal does not say
+and the member was not the empty string. This document makes no claim about any other case. In the one that remains, a
+submit to an existing conversation whose member named an id that is no turn at
+all, the refusal by itself establishes nothing either way, and the refusal does not say
 which case it was. A client that names only tips it has read from the engine
 for that conversation, or the empty string, is in one of the first two cases
 whenever it is refused. It reads the conversation again and decides again.
