@@ -504,6 +504,16 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 		if err != nil {
 			return err
 		}
+		// The tip is read again immediately before the insert (v28 delta,
+		// section 2, "One transaction"); see Submit.
+		if e.tipBeforeInsertHook != nil {
+			e.tipBeforeInsertHook(tx)
+		}
+		if refused, err := tipRefusalIn(tx, convID, req); err != nil {
+			return err
+		} else if refused != nil {
+			return refused
+		}
 		var ctxHash *string
 		if h, b := frozenHistory(doc); b != nil {
 			if err := tx.StoreHistoryDocument(h, b); err != nil {
