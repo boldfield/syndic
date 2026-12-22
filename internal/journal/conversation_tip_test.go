@@ -120,3 +120,84 @@ func TestConversationTipOfAnUnknownConversationIsAnError(t *testing.T) {
 		t.Errorf("err = %v, want ErrNoSuchConversation", err)
 	}
 }
+
+// Acceptance line 16, at the journal: the tip a page carries with a row is the
+// one ConversationTip gives, for every case above, in both kinds of listing:
+// each of a child and a grandchild before and after it has a turn of its own,
+// and a fork at a turn that is not the parent's last.
+func TestListConversationsPageCarriesTheTipOfConversationTip(t *testing.T) {
+	t.Parallel()
+	f := newLineFixture(t)
+	none := f.createConversation(t, nil)
+	one := f.createConversation(t, nil)
+	f.turn(t, one, "a")
+	open := f.createConversation(t, nil)
+	f.turn(t, open, "x")
+	f.createTurn(t, f.run, open)
+	selecting := f.createConversation(t, nil)
+	f.turn(t, selecting, "y")
+	s := f.createTurn(t, f.run, selecting)
+	if _, err := f.db.Conn().Exec(`UPDATE turns SET began_selecting = 1 WHERE id = ?`, s); err != nil {
+		t.Fatal(err)
+	}
+	parent := f.createConversation(t, nil)
+	a := f.turn(t, parent, "a")
+	b := f.turn(t, parent, "b")
+	f.turn(t, parent, "c")
+	all := []string{none, one, open, selecting, parent}
+
+	compare := func(stage string, wantTips map[string]string) {
+		t.Helper()
+		for _, include := range []bool{false, true} {
+			var rows []journal.ConversationRow
+			want := map[string]string{}
+			if err := f.store.Tx(func(tx *journal.Tx) error {
+				page, err := tx.ListConversationsPage(nil, "", 200, include)
+				if err != nil {
+					return err
+				}
+				rows = page.Rows
+				for _, id := range all {
+					tip, _, err := tx.ConversationTip(id)
+					if err != nil {
+						return err
+					}
+					want[id] = tip
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != len(all) {
+				t.Fatalf("%s include_hidden=%v: %d rows, want %d", stage, include, len(rows), len(all))
+			}
+			for _, r := range rows {
+				if r.Tip != want[r.ID] {
+					t.Errorf("%s include_hidden=%v: row %s tip = %q, ConversationTip = %q", stage, include, r.ID, r.Tip, want[r.ID])
+				}
+			}
+			for id, tip := range wantTips {
+				if want[id] != tip {
+					t.Errorf("%s: ConversationTip(%s) = %q, want %q", stage, id, want[id], tip)
+				}
+			}
+		}
+	}
+
+	// Children with no turn of their own: the fork point is the tip.
+	child := f.fork(t, b)
+	early := f.fork(t, a)
+	grand := f.fork(t, f.turn(t, child, "e"))
+	f.turn(t, child, "f")
+	all = append(all, child, early, grand)
+	grandFork, _ := f.tip(t, grand)
+	compare("no own turn", map[string]string{none: "", early: a, grand: grandFork})
+
+	// The same conversations once each has a turn of its own.
+	earlyOwn := f.turn(t, early, "d")
+	grandOwn := f.turn(t, grand, "g")
+	compare("own turns", map[string]string{early: earlyOwn, grand: grandOwn})
+	if earlyOwn == a || grandOwn == grandFork {
+		t.Fatal("fixture: tips did not move")
+	}
+}
