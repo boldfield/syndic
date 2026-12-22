@@ -84,6 +84,20 @@ func skipWithoutPlatformBackend(t *testing.T) {
 	}
 }
 
+// shortRuntimeDir moves the daemon's runtime directory out of the test's
+// temporary directory, whose path holds the test's name: the socket's path is
+// bounded, and on macOS this one would pass the bound.
+func shortRuntimeDir(t *testing.T, d *daemon) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "syp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	d.runtimeDir = dir
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+}
+
 // TestReloadCheckProbeFailOnThePlatformBackend: on the platform's own
 // backend, its mechanism present and its support probe failing, the check
 // and a start give the same result: without a network_allow list both accept
@@ -96,6 +110,7 @@ func TestReloadCheckProbeFailOnThePlatformBackend(t *testing.T) {
 		cs := newChatServer(t, nil)
 		roster := execRosterOver(cs.URL, "") + unprobeableExec
 		d := newDaemonDirs(t, roster)
+		shortRuntimeDir(t, d)
 		code, stdout, stderr := checkOf(t, d)
 		if code != 0 || stdout != "syndic-check/1\nok "+sha256Hex(roster)+"\n" {
 			t.Fatalf("check: exit %d stdout %q stderr %q", code, stdout, stderr)
