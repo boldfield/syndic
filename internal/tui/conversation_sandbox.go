@@ -299,6 +299,7 @@ func styleSandboxPhrase(line, phrase string, plain bool) string {
 // (chat_notice.go), so the row stands for as long as the snapshot says it
 // and is never drawn twice for one opening.
 func (a *App) syncPresentStateNotice() {
+	a.syncSandboxSaid() // a /sandbox notice of the state leaves with its snapshot (sandbox_command.go)
 	want := a.sandboxHeld().notPermitted()
 	switch {
 	case want && a.presentNotice == 0:

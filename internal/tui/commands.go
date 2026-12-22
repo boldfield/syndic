@@ -47,6 +47,7 @@ var commands = map[string]commandHandler{
 	"hide":            cmdHide,
 	"unhide":          cmdUnhide,
 	"reload":          cmdReload,
+	"sandbox":         cmdSandbox,
 }
 
 // commandHelp is one line per command, in the order /help lists them.
@@ -54,6 +55,7 @@ var commandHelp = []string{
 	"/name [<text>|--clear]    show, set or remove this conversation's name",
 	"/hide                     hide this conversation and leave it for a new one",
 	"/unhide                   show this conversation again; it stays open",
+	"/sandbox [on|off]         sandbox opt-out: show; off asks, then sets; on removes",
 	"/new                      start a new conversation; a running turn continues",
 	"/conversations            list conversations; other directories dimmed",
 	"/workspaces               list workspaces, latest activity first; read-only",
@@ -795,6 +797,7 @@ type question struct {
 	yes, no  func(*App) tea.Cmd // esc answers no
 	approval *approvalPrompt    // set when the question is a quick profile approval
 	refused  *submission        // set when it asks whether to resend a submit refused as provisional
+	conn     *client.Client     // set when the question is of the connection it was asked on: it is withdrawn when that connection ends (sandbox_command.go)
 }
 
 // ask opens the question, or queues it behind the one the user is answering.

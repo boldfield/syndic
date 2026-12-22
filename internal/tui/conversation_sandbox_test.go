@@ -32,19 +32,22 @@ type sandboxAsk struct {
 // App's commands make ends: the rig runs each command to its end before it
 // looks at what was sent.
 type sandboxEngine struct {
-	socket   string
-	features atomic.Pointer[[]string]
-	reply    atomic.Pointer[wire.ConversationSandboxReply] // the values of every reply but its conversation id
-	refuse   atomic.Bool
-	submit   atomic.Pointer[wire.SubmitReply] // the reply to a submit; nil admits a turn "t-wire" of the conversation named
-	status   atomic.Pointer[wire.StatusReply] // the reply to status; nil is the empty reply
+	socket    string
+	features  atomic.Pointer[[]string]
+	reply     atomic.Pointer[wire.ConversationSandboxReply] // the values of every reply but its conversation id
+	refuse    atomic.Bool
+	refuseSet atomic.Pointer[wire.Error]       // when set, the refusal of every set, reads being answered
+	createID  atomic.Pointer[string]           // the id of the conversation the next conversation_create makes; nil is "conv-new"
+	submit    atomic.Pointer[wire.SubmitReply] // the reply to a submit; nil admits a turn "t-wire" of the conversation named
+	status    atomic.Pointer[wire.StatusReply] // the reply to status; nil is the empty reply
 
 	mu      sync.Mutex
 	asks    []sandboxAsk
-	submits []wire.SubmitRequest      // every submit received, a retry included
-	turns   map[string]wire.TurnReply // the reply to a turn request, by turn id; an unknown turn is answered empty
-	conns   []net.Conn                // every connection accepted, closed at the test's end
-	ended   bool                      // the test has ended: a connection accepted now is closed
+	creates []wire.ConversationCreateRequest // every conversation_create received
+	submits []wire.SubmitRequest             // every submit received, a retry included
+	turns   map[string]wire.TurnReply        // the reply to a turn request, by turn id; an unknown turn is answered empty
+	conns   []net.Conn                       // every connection accepted, closed at the test's end
+	ended   bool                             // the test has ended: a connection accepted now is closed
 
 	serving sync.WaitGroup // the accept loop and every connection's server
 }
@@ -62,6 +65,26 @@ func (e *sandboxEngine) reads() []string {
 		}
 	}
 	return out
+}
+
+// sets is each set received, in order: the conversation and the value.
+func (e *sandboxEngine) sets() []sandboxAsk {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []sandboxAsk
+	for _, a := range e.asks {
+		if a.set != nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// created is every conversation_create received.
+func (e *sandboxEngine) created() []wire.ConversationCreateRequest {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.creates)
 }
 
 func newSandboxEngine(t *testing.T, features ...string) *sandboxEngine {
@@ -160,9 +183,25 @@ func (e *sandboxEngine) serve(c net.Conn) {
 				_ = w.Write(refusal)
 				continue
 			}
+			if we := e.refuseSet.Load(); we != nil && req.OptOut != nil {
+				refusal, _ := wire.NewError(f.ID, we)
+				_ = w.Write(refusal)
+				continue
+			}
 			rep := *e.reply.Load()
 			rep.ConversationID = req.ID
 			body = rep
+		case wire.RequestConversationCreate:
+			var req wire.ConversationCreateRequest
+			_ = json.Unmarshal(f.Body, &req)
+			e.mu.Lock()
+			e.creates = append(e.creates, req)
+			e.mu.Unlock()
+			id := "conv-new"
+			if p := e.createID.Load(); p != nil {
+				id = *p
+			}
+			body = wire.ConversationCreateReply{ConversationID: id, Created: true}
 		default:
 			// Any other request the App's commands make is answered empty.
 			body = struct{}{}
