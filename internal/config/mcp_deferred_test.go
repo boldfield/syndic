@@ -112,7 +112,7 @@ func TestToolDefinitionBound(t *testing.T) {
 		wantErr(t, boundRoster(2, []string{"mcp:docs/post"}, nil), "")
 	})
 	t.Run("a tool granted twice counts once", func(t *testing.T) {
-		wantErr(t, boundRoster(2, []string{"mcp:net/get", "mcp:net", "mcp:net/get"}, nil), "")
+		wantErr(t, boundRoster(1, []string{"mcp:net/get", "mcp:net", "mcp:net/get"}, nil), "")
 	})
 	t.Run("web_search only with a provider", func(t *testing.T) {
 		wantErr(t, boundRoster(1, []string{"web"}, nil), "")
@@ -146,21 +146,79 @@ func TestToolDefinitionBound(t *testing.T) {
 }
 
 func TestToolDefinitionBoundDeliberatePerPhase(t *testing.T) {
-	r := makeBaseRoster()
-	r.Endpoints[0].RefereeModel = "ref"
-	r.MCP = &MCPConfig{Servers: map[string]MCPServer{
-		"docs": {Transport: MCPTransportStdio, Command: "x", Tools: map[string]string{"search": "read", "post": "effect"}},
-	}}
-	r.Endpoints[0].MaxToolDefinitions = intPtr(4)
-	// The integrator's tools set is 3 + 2 + unstage_effect = 6; its
-	// reviewer_tools set is one tool.
-	r.Presets["d"] = Preset{Mode: ModeDeliberate, Author: "author", Proposers: []string{"author", "reviewer"}, Integrator: "author",
-		Tools: []string{"read", "mcp:docs"}, ReviewerTools: []string{"mcp:docs/search"}}
-	err := r.Validate()
-	if err == nil || !strings.Contains(err.Error(), "tools (integration) for participant \"author\" would carry 6") {
-		t.Fatalf("got %v", err)
+	// Three participants on three endpoints: the integrator, a proposer
+	// that is not a required reviewer, and a required reviewer.
+	build := func(integratorBound, proposerBound, reviewerBound int) *Roster {
+		r := makeBaseRoster()
+		r.Participants = []Participant{
+			{ID: "integrator", Model: "m", Route: "api", Endpoint: "ep-int", EligibleRoles: []Role{RoleAuthor, RoleReviewer}, Pool: "default"},
+			{ID: "proposer", Model: "m", Route: "api", Endpoint: "ep-prop", EligibleRoles: []Role{RoleAuthor, RoleReviewer}, Pool: "default"},
+			{ID: "checker", Model: "m", Route: "api", Endpoint: "ep-rev", EligibleRoles: []Role{RoleReviewer}, Pool: "default"},
+		}
+		mk := func(name string, bound int) EndpointProfile {
+			e := r.Endpoints[0]
+			e.Name = name
+			e.RefereeModel = "ref"
+			e.MaxToolDefinitions = intPtr(bound)
+			return e
+		}
+		r.Endpoints = []EndpointProfile{mk("ep-int", integratorBound), mk("ep-prop", proposerBound), mk("ep-rev", reviewerBound)}
+		r.MCP = &MCPConfig{Servers: map[string]MCPServer{
+			"docs": {Transport: MCPTransportStdio, Command: "x", Tools: map[string]string{"search": "read", "post": "effect"}},
+		}}
+		// tools (integration): 3 + 2 + unstage_effect = 6; reviewer_tools: 3 + search = 4.
+		r.Presets = map[string]Preset{"d": {
+			Mode: ModeDeliberate, Proposers: []string{"integrator", "proposer"}, Integrator: "integrator",
+			RequiredReviewers: []string{"checker"},
+			Tools:             []string{"read", "mcp:docs"}, ReviewerTools: []string{"read", "mcp:docs/search"},
+		}}
+		r.Presets["review"] = Preset{Mode: "review", Author: "proposer", RequiredReviewers: []string{"checker"}}
+		return r
 	}
-	if strings.Contains(err.Error(), "reviewer_tools (proposal") {
-		t.Fatalf("reviewer set refused: %v", err)
+	t.Run("at the bound loads", func(t *testing.T) { wantErr(t, build(6, 4, 4), "") })
+	t.Run("integration set over the bound", func(t *testing.T) {
+		err := build(5, 4, 4).Validate()
+		if err == nil {
+			t.Fatal("want refusal")
+		}
+		for _, s := range []string{`preset "d"`, "tools (integration)", `participant "integrator"`, "6 tool definitions", "max_tool_definitions = 5"} {
+			if !strings.Contains(err.Error(), s) {
+				t.Fatalf("error %v lacks %q", err, s)
+			}
+		}
+		if strings.Contains(err.Error(), "reviewer_tools") {
+			t.Fatalf("reviewer set refused: %v", err)
+		}
+	})
+	for _, c := range []struct {
+		name, id, bound string
+		r               *Roster
+	}{
+		{"integrator while proposing and critiquing", "integrator", "3", build(3, 4, 4)},
+		{"proposer that is not a required reviewer", "proposer", "3", build(6, 3, 4)},
+		{"required reviewer", "checker", "3", build(6, 4, 3)},
+	} {
+		t.Run("reviewer_tools over the bound: "+c.name, func(t *testing.T) {
+			if c.id == "integrator" { // keep its tools set within its bound
+				p := c.r.Presets["d"]
+				p.Tools = []string{"read"}
+				c.r.Presets["d"] = p
+			}
+			err := c.r.Validate()
+			if err == nil {
+				t.Fatal("want refusal")
+			}
+			var found bool
+			for _, e := range err.(interface{ Unwrap() []error }).Unwrap() {
+				m := e.Error()
+				if strings.Contains(m, "reviewer_tools (proposal and critique)") && strings.Contains(m, `participant "`+c.id+`"`) &&
+					strings.Contains(m, "would carry 4 tool definitions") && strings.Contains(m, "max_tool_definitions = "+c.bound) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("no refusal of %s: %v", c.id, err)
+			}
+		})
 	}
 }
