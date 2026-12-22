@@ -126,6 +126,14 @@ type TurnInfo struct {
 	RetryOf         string                  // the turn this one retries, from turn_submitted or the record
 	AuthorTools     *wire.AuthorTools       // the author's tool account for the latest round, from the event or the record, the later replacing the earlier
 	Selection       *wire.ModeSelection     // how a selected turn's preset was chosen, from mode_selected or the record; nil for any other turn
+	// Sandbox is the turn's recorded sandbox state from the submit's reply or
+	// the turn reply: "none", "unknown", or empty for a turn recorded required
+	// and for one the TUI has not seen a reply for (v26 delta, section 4).
+	Sandbox string
+	// OptOutNotApplied says the reply that admitted the turn carried
+	// opt_out_not_applied: the roster did not permit the conversation's stored
+	// opt-out at that admission. It is a fact of the admission and of nothing later.
+	OptOutNotApplied bool
 
 	// The two round sources each count from the turn's start, so Round takes
 	// the larger rather than adding them: a record fetched between replayed
@@ -385,25 +393,32 @@ func apply(s State, f wire.Frame) State {
 			// and its selection record carry over to the turn it becomes.
 			submittedAt := frameTime
 			var selection *wire.ModeSelection
+			// The submit's reply can be handled before this event: what it
+			// said of the turn's sandbox stays on the record it replaces.
+			var sandbox string
+			var optOutNotApplied bool
 			if prior, ok := turns[body.TurnID]; ok {
 				selection = prior.Selection
+				sandbox, optOutNotApplied = prior.Sandbox, prior.OptOutNotApplied
 				if prior.State == wire.StateSelecting && !prior.SubmittedAt.IsZero() {
 					submittedAt = prior.SubmittedAt
 				}
 			}
 			turns[body.TurnID] = TurnInfo{
-				ID:              body.TurnID,
-				State:           "submitted",
-				Preset:          body.Preset,
-				QuickProfile:    body.QuickProfile,
-				ModeOverride:    s.ModeSubmissionID != "" && s.ModeSubmissionID == body.SubmissionID,
-				Selection:       selection,
-				SubmittedAt:     submittedAt,
-				SubmitSeq:       f.Seq,
-				RetryOf:         body.RetryOf,
-				EstimatedTokens: body.EstimatedTokens,
-				ReviewerStates:  make(map[string]string),
-				MaxRounds:       s.maxRounds(),
+				ID:               body.TurnID,
+				State:            "submitted",
+				Preset:           body.Preset,
+				QuickProfile:     body.QuickProfile,
+				ModeOverride:     s.ModeSubmissionID != "" && s.ModeSubmissionID == body.SubmissionID,
+				Selection:        selection,
+				Sandbox:          sandbox,
+				OptOutNotApplied: optOutNotApplied,
+				SubmittedAt:      submittedAt,
+				SubmitSeq:        f.Seq,
+				RetryOf:          body.RetryOf,
+				EstimatedTokens:  body.EstimatedTokens,
+				ReviewerStates:   make(map[string]string),
+				MaxRounds:        s.maxRounds(),
 			}
 			s.Turns = turns
 		}
@@ -1027,6 +1042,9 @@ func MergeTurn(s State, turnID string, turn *wire.TurnReply, now time.Time) Stat
 	if turn.Phase != nil && (final || ti.Phase == "") {
 		ti.Phase = *turn.Phase
 	}
+	// The turn reply is the authority for a turn's sandbox state at any time
+	// (v26 delta, section 4): "none", "unknown", or omitted for required.
+	ti.Sandbox = turn.Sandbox
 	ti.recordRound = max(ti.recordRound, turn.Round)
 	ti.Round = max(ti.eventRounds, ti.recordRound)
 	switch {

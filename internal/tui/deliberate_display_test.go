@@ -167,17 +167,17 @@ func TestDeliberateIntegratedLineNeedsCandidate(t *testing.T) {
 
 func TestDeliberateStatusLine(t *testing.T) {
 	one := deliberateState("running", []string{"a", "b"}, []string{"b"})
-	if got := statusItemsOf(one, stripT0, false, false).preset; got != "deliberate, "+oneNonAuthorReviewer {
+	if got := statusItemsOf(one, stripT0, false, false, "").preset; got != "deliberate, "+oneNonAuthorReviewer {
 		t.Errorf("one reviewer: %q", got)
 	}
 	idle := deliberateState("running", []string{"a", "b"}, []string{"b"})
 	idle.CurrentTurn = ""
 	idle.Status.DefaultPreset = "deliberate"
-	if got := statusItemsOf(idle, stripT0, false, false).preset; got != "deliberate, "+oneNonAuthorReviewer {
+	if got := statusItemsOf(idle, stripT0, false, false, "").preset; got != "deliberate, "+oneNonAuthorReviewer {
 		t.Errorf("idle: %q", got)
 	}
 	two := deliberateState("running", []string{"a", "b"}, []string{"x", "y"})
-	if got := statusItemsOf(two, stripT0, false, false).preset; got != "deliberate" {
+	if got := statusItemsOf(two, stripT0, false, false, "").preset; got != "deliberate" {
 		t.Errorf("two reviewers: %q", got)
 	}
 }
@@ -229,7 +229,7 @@ func TestDeliberatePresetEveryDisplay(t *testing.T) {
 
 		a := app()
 		cmdMode(a, []string{"deliberate"})
-		check("next item", statusItemsOf(a.state, chatNow, false, true).next)
+		check("next item", statusItemsOf(a.state, chatNow, false, true, "").next)
 		check("palette /mode", a.commandValue("mode"))
 		a.refusal = ""
 		check("view", a.View())
