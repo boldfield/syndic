@@ -212,6 +212,11 @@ type Options struct {
 	// these (v12 delta, section 3, step 4). The daemon sets them; tests
 	// stand the check in and leave them empty.
 	ReloadArgs []string
+	// ReloadCheckAfter, when set, makes the timer of the check child's
+	// deadline in place of the real clock (reload.Config.After). It exists
+	// for tests that reach the deadline without waiting for it; the daemon
+	// never sets it.
+	ReloadCheckAfter func(d time.Duration) (<-chan time.Time, func())
 
 	// ReloadID is the identifier of the reload that started this process
 	// image, from its environment; empty for an ordinary start. The start's
@@ -374,10 +379,12 @@ type Engine struct {
 	// ran, which the replacement executes; set and cleared with reloadID.
 	reloadExe string
 
-	// reloadArgs and reloadCheckFn are the check child's arguments and, in
-	// tests, the function that stands in for running it. Set before any
-	// request and never changed afterwards.
-	reloadArgs []string
+	// reloadArgs, reloadCheckAfter and reloadCheckFn are the check child's
+	// arguments, the timer of its deadline and, in tests, the function that
+	// stands in for running it. Set before any request and never changed
+	// afterwards.
+	reloadArgs       []string
+	reloadCheckAfter func(d time.Duration) (<-chan time.Time, func())
 	// startedByReload is Options.ReloadID: the reload this run follows.
 	startedByReload string
 	reloadCheckFn   func(ctx context.Context) reload.Outcome
@@ -456,6 +463,7 @@ func New(o Options) (*Engine, error) {
 		stoppedCh:          make(chan struct{}),
 		healthWake:         make(chan struct{}, 1),
 		reloadArgs:         o.ReloadArgs,
+		reloadCheckAfter:   o.ReloadCheckAfter,
 		startedByReload:    o.ReloadID,
 	}
 	e.cancelersOut = sync.NewCond(&e.mu)

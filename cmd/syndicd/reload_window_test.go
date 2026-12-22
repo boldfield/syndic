@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,22 @@ func (e *procEnv) withStore(f func(*journal.Store) error) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// holdKeys names the unreleased holds, sorted: the attempt and the pool of each.
+func (e *procEnv) holdKeys() []string {
+	e.t.Helper()
+	var keys []string
+	e.withStore(func(s *journal.Store) error {
+		holds, err := s.UnreleasedHolds()
+		keys = nil
+		for _, h := range holds {
+			keys = append(keys, h.AttemptID+"@"+h.Pool)
+		}
+		return err
+	})
+	slices.Sort(keys)
+	return keys
 }
 
 // unreleasedHolds counts the capacity holds not released.
@@ -75,13 +92,15 @@ func (e *procEnv) counts() journalCounts {
 // forced reload's stop recorded holds for it; the old image is held at the
 // gate once its stop is complete.
 type failedStart struct {
-	e       *procEnv
-	p       *procDaemon
-	reply   wire.ReloadAcceptedReply
-	turn    string
-	effects []journal.Effect // as seeded
-	holds   int
-	counts  journalCounts
+	e        *procEnv
+	p        *procDaemon
+	reply    wire.ReloadAcceptedReply
+	turn     string
+	effects  []journal.Effect // as seeded
+	holds    int
+	holdKeys []string
+	counts   journalCounts
+	cli      func() (int, string) // the CLI's result, when it made the request
 }
 
 // seedEffects stages, on the turn, the effects of an apply that was cut
@@ -154,6 +173,13 @@ func (f *failedStart) wantNoEffectRepeated(t *testing.T) {
 // with the old image at the gate.
 func startFailing(t *testing.T, roster string, env ...string) *failedStart {
 	t.Helper()
+	return startFailingVia(t, "", roster, env...)
+}
+
+// startFailingVia is startFailing with the request made by the CLI at
+// syndic, when it is not empty; the CLI's result is then f.cli.
+func startFailingVia(t *testing.T, syndic, roster string, env ...string) *failedStart {
+	t.Helper()
 	e := newProcEnv(t, roster)
 	p := e.start(procOpts{env: append([]string{gateEnv(e), procScenarioEnv + "=hang"}, env...)})
 	p.waitStarted()
@@ -161,10 +187,16 @@ func startFailing(t *testing.T, roster string, env ...string) *failedStart {
 	turn := submitSolo(t, c)
 	waitProcTurnState(t, c, turn, "author_dispatched")
 	_ = c.Close()
-	f := &failedStart{e: e, p: p, reply: p.mustReload(true), turn: turn}
+	f := &failedStart{e: e, p: p, turn: turn}
+	if syndic != "" {
+		f.cli = e.runSyndic(syndic, "-force", "-wait", "3s")
+	} else {
+		f.reply = p.mustReload(true)
+	}
 	p.waitRole("gated", 1)
 	f.seedEffects(t)
 	f.holds = e.unreleasedHolds()
+	f.holdKeys = e.holdKeys()
 	f.counts = e.counts()
 	if f.holds == 0 || f.counts.ended != 1 || f.counts.dispatched != 2 {
 		t.Fatalf("the forced reload left %+v and %d holds; want some holds, one ended turn and the two seeded dispatches", f.counts, f.holds)
@@ -208,6 +240,9 @@ func (f *failedStart) wantManualStart(t *testing.T) *procDaemon {
 	}
 	if got := f.e.unreleasedHolds(); got != f.holds {
 		t.Fatalf("%d holds after the manual start, %d at the stop: a hold was lost", got, f.holds)
+	}
+	if got := f.e.holdKeys(); !slices.Equal(got, f.holdKeys) {
+		t.Fatalf("holds %v after the manual start, %v at the stop", got, f.holdKeys)
 	}
 	f.wantNoEffectRepeated(t)
 	return manual
@@ -465,20 +500,20 @@ reviewer_tools = ["mcp:stub"]
 // after the check read the marks and before admission, by a turn that ran
 // during the check, and the file is unchanged since the check. The new start
 // validates against the marks then committed and refuses the roster; the
-// process exits non-zero and nothing falls back.
+// process exits non-zero, nothing falls back, and the CLI reports only that
+// the restart is not confirmed. Effects of an apply cut short and an
+// unreleased capacity hold, staged once the old run's stop is complete and
+// before the new image starts, survive the failed start, and a manual start
+// after the roster is fixed repeats no effect and loses no hold.
 func TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart(t *testing.T) {
 	t.Parallel()
 	e := newChildrenEnvFor(t, func(e *procEnv) string { return markRoster(e, true) })
-	p := e.start(procOpts{env: []string{procCheckEnv + "=gate", procScenarioEnv + "=mcp"}})
+	p := e.start(procOpts{env: []string{gateEnv(e), procCheckEnv + "=gate", procScenarioEnv + "=mcp"}})
 	p.waitStarted()
 	// The file on disk drops workspace from the server. Nothing is marked:
 	// the check accepts it.
 	e.writeRoster(markRoster(e, false))
-	accepted := make(chan error, 1)
-	go func() {
-		_, err := p.reload(false)
-		accepted <- err
-	}()
+	wait := e.runSyndic(buildSyndic(t), "-wait", "3s")
 	p.waitRole("check-waiting", 1)
 	// A turn gives the server a copy of the workspace, which marks it, and
 	// ends before admission.
@@ -493,13 +528,35 @@ func TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart(t *testing.T) {
 		t.Fatal("the turn marked nothing")
 	}
 	e.touch("check-gate")
-	select {
-	case err := <-accepted:
-		if err != nil {
-			t.Fatalf("reload: %v", err)
-		}
-	case <-time.After(procBudget):
-		t.Fatal("no answer to the reload")
+	// The old run's stop is complete and the new image not yet started:
+	// stage what the failed start and a manual start after it must keep,
+	// effects of an apply cut short on the turn and an unreleased capacity
+	// hold.
+	p.waitRole("gated", 1)
+	f := &failedStart{e: e, p: p, turn: turn}
+	f.seedEffects(t)
+	begun := e.eventsOf(wire.EventKindAttemptBegun)
+	if len(begun) == 0 {
+		t.Fatal("no attempt was begun")
+	}
+	var body wire.EvAttemptBegun
+	if err := json.Unmarshal(begun[0], &body); err != nil || body.AttemptID == "" {
+		t.Fatalf("attempt_begun %s: %v", begun[0], err)
+	}
+	e.withStore(func(s *journal.Store) error {
+		return s.OpenHold(journal.Hold{
+			AttemptID: body.AttemptID, Pool: "mark-window-pool", EndpointName: "remote", Model: "refmodel",
+			Group: []journal.GroupMember{{EndpointName: "remote", Model: "refmodel"}}, HeldSince: time.Now(),
+		})
+	})
+	f.holds, f.holdKeys, f.counts = e.unreleasedHolds(), e.holdKeys(), e.counts()
+	if f.holds != 1 || f.counts.dispatched != 2 || len(f.effects) != 3 {
+		t.Fatalf("staged %d holds, counts %+v, %d effects", f.holds, f.counts, len(f.effects))
+	}
+	e.touch("gate")
+	code, out := wait()
+	if code != reloadExitCode || !strings.Contains(out, "restart not confirmed") || strings.Contains(out, "file egress") {
+		t.Fatalf("syndic reload exit %d, want %d with only the restart not confirmed:\n%s", code, reloadExitCode, out)
 	}
 	if code := p.exitCode(); code != 2 {
 		t.Fatalf("exit %d, want 2: %s", code, p.errors())
@@ -516,4 +573,18 @@ func TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart(t *testing.T) {
 	if !e.lockFree() {
 		t.Fatal("the lock is held")
 	}
+	// The failed start's recovery, which runs before its roster is read,
+	// recovered the effects and repeated none of them, and lost no hold.
+	if got := e.counts(); got != f.counts {
+		t.Fatalf("journal counts %+v after the failed start, %+v staged", got, f.counts)
+	}
+	if got := e.holdKeys(); !slices.Equal(got, f.holdKeys) {
+		t.Fatalf("holds %v after the failed start, %v staged", got, f.holdKeys)
+	}
+	f.wantNoEffectRepeated(t)
+	// The roster that suits the mark, and a manual start: nothing repeated,
+	// no hold lost.
+	e.writeRoster(markRoster(e, true))
+	manual := f.wantManualStart(t)
+	manual.stop()
 }

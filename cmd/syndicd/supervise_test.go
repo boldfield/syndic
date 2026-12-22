@@ -21,7 +21,13 @@ func TestMain(m *testing.M) {
 		os.Exit(sandbox.SelfTestHelper(os.Args[2:], os.Stdout))
 	}
 	if isCheckTrampoline(os.Args[1:]) {
-		os.Exit(checkTrampoline(os.Args[2:], os.Stderr))
+		args := os.Args[2:]
+		if os.Getenv(procCheckEnv) == "not_started" && len(args) > 0 {
+			// The file the trampoline is to replace itself with is not
+			// there: the replacement fails, as it fails in the field.
+			args = append([]string{args[0] + ".absent"}, args[1:]...)
+		}
+		os.Exit(checkTrampoline(args, os.Stderr))
 	}
 	if code, ok := testRole(); ok {
 		os.Exit(code)
