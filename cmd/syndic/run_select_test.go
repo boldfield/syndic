@@ -397,3 +397,28 @@ func unplacedConv(t *testing.T, h *enginetest.Harness, name string) string {
 	}
 	return id
 }
+
+// syndic run never sends require_tip (v28 delta, section 6 is out of scope):
+// the submit's own bytes carry no such member.
+func TestRunSubmitCarriesNoRequireTip(t *testing.T) {
+	_, sock, log := runSelectHarness(t, true)
+	t.Chdir(realDir(t))
+	m := log.Mark()
+	r := runWith(t, sock, runOptions{preset: "readsolo", args: []string{"p"}}, "")
+	if r.code != 0 {
+		t.Fatalf("status %d; stderr:\n%s", r.code, r.stderr)
+	}
+	var submits int
+	for _, q := range log.Since(m) {
+		if q.Type != wire.RequestSubmit {
+			continue
+		}
+		submits++
+		if strings.Contains(strings.ToLower(string(q.Line)), "require_tip") {
+			t.Fatalf("the submit carries require_tip: %s", q.Line)
+		}
+	}
+	if submits != 1 {
+		t.Fatalf("%d submits, want 1", submits)
+	}
+}
