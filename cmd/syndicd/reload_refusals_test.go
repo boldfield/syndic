@@ -473,8 +473,13 @@ func TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind(t *testing.T) {
 	if got := childGroupLeaders(p.pid()); len(got) != 0 {
 		t.Fatalf("the table lists %v as children of the daemon that exited", got)
 	}
+	// The end waits for the check's group itself, within endStopLimit, well
+	// before the check's own wait for the gate runs out: when it returns, the
+	// group is gone.
 	p.end()
-	waitFor(t, func() bool { return groupGone(check.PID) })
+	if !groupGone(check.PID) {
+		t.Fatalf("the check's group %d outlived the end", check.PID)
+	}
 	if got, ok := tableEntry(check.PID); ok && !got.zombie {
 		t.Fatalf("the check %+v is still listed", got)
 	}
