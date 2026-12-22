@@ -1243,3 +1243,69 @@ func TestApplyListingNamesNoTurnAndRunsNoTurnSelfTest(t *testing.T) {
 		t.Fatalf("%d processes started, want 3", shared)
 	}
 }
+
+// Line 21 and deliverable 6, at the caller: under "required", the apply of a
+// turn recorded none lists and starts its apply instance unconfined, under
+// the key with the unconfined component, and runs no turn self-test, which
+// would fail here; the apply of a sandboxed turn of the same server starts
+// its apply instance confined under v9's key, again with no turn self-test.
+func TestApplyInstanceOfATurnRecordedNoneIsUnconfinedUnderItsOwnKey(t *testing.T) {
+	sum := sha256.Sum256([]byte("/ws"))
+	req := mcp.StateRequest{Server: "docs", Kind: mcp.ApplyInstance, State: mcp.StatePersistent, Participant: "alice", WorkspaceHash: hex.EncodeToString(sum[:])}
+	v9Key, err := mcp.StateKey(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.UnconfinedUnderRequired = true
+	unconfinedKey, err := mcp.StateKey(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := turnServer()
+	srvCfg.State = config.MCPStatePersistent
+	f := newStateFixture(t, stateConfig{
+		setting: config.ExecSandboxRequired, servers: map[string]config.MCPServer{"docs": srvCfg},
+		srv: alphaFixture(mcptest.Current), turnFail: true,
+	})
+	apply := func(turn string, none bool) sandbox.FakeStart {
+		t.Helper()
+		before := len(f.starts())
+		listed, err := f.list("docs", ListRequest{Unconfined: none})
+		if err != nil {
+			t.Fatalf("apply listing of %s: %v", turn, err)
+		}
+		r := f.c.Call(t.Context(), CallRequest{
+			Server: "docs", Config: srvCfg, Tool: "alpha", Args: json.RawMessage(`{"q":"a"}`),
+			Revision: listed.Revision, TurnID: turn, Participant: "apply", Owner: ApplyOwner(turn),
+			Unconfined: none, WorkspaceRoot: "/ws", Author: "alice",
+		})
+		if !r.Sent {
+			t.Fatalf("apply call of %s = %+v", turn, r)
+		}
+		starts := f.starts()[before:]
+		if len(starts) != 2 {
+			t.Fatalf("apply of %s started %d processes, want a listing instance and an apply instance", turn, len(starts))
+		}
+		for _, s := range starts {
+			if s.Confined == none {
+				t.Fatalf("apply of %s (recorded none: %v) started %+v", turn, none, s)
+			}
+		}
+		return starts[1]
+	}
+	apply("t1", true)
+	if got := f.persistentKeys(); len(got) != 1 || got[0] != unconfinedKey {
+		t.Fatalf("directories after the apply of the turn recorded none = %v, want [%s]", got, unconfinedKey)
+	}
+	apply("t2", false)
+	got := f.persistentKeys()
+	sort.Strings(got)
+	want := []string{v9Key, unconfinedKey}
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("directories after both applies = %v, want %v", got, want)
+	}
+	if n := f.turnTests.Load(); n != 0 {
+		t.Fatalf("turn self-tests = %d, want none", n)
+	}
+}
