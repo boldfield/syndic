@@ -232,7 +232,12 @@ func (a *App) onSandboxCmd(msg sandboxCmdMsg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	}
-	a.takeSandboxReply(msg.cl, msg.reply)
+	if !a.takeSandboxReply(msg.cl, msg.reply) {
+		// By the rule of seq the reply is not the state now; what is shown
+		// must not contradict the status line.
+		a.say(fmt.Sprintf("/sandbox: the reply for conversation %s was superseded by a newer state; the status line shows the present one", shortID(msg.reply.ConversationID)))
+		return a, nil
+	}
 	a.say(describeSandbox(msg.kind, msg.optOut, msg.reply))
 	return a, nil
 }

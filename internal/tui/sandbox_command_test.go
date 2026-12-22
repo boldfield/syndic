@@ -491,20 +491,44 @@ func TestSandboxOffCreateThenSetRefused(t *testing.T) {
 // conversation has no opt-out, and the status line carries no sandbox.
 func TestSandboxOffCreateThenSetRefusedBusyAfterAnotherClient(t *testing.T) {
 	eng := newSandboxEngine(t, sandboxFeature, wire.FeatureForks)
+	eng.reply.Store(&plainFix)
+	r := newNoConversationRig(t, eng)
+	r.command("/sandbox off")
+	r.update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	var made tea.Msg
+	for _, m := range r.others {
+		if _, ok := m.(sandboxCreatedMsg); ok {
+			made = m
+		}
+	}
+	if made == nil {
+		t.Fatal("no conversation was made")
+	}
+	if n := len(eng.created()); n != 1 || len(eng.sets()) != 0 {
+		t.Fatalf("after the create: %d creates, sets %v", n, eng.sets())
+	}
+	// Between the two requests another client sets the opt-out and submits a
+	// turn: the engine now answers a set busy and a read with the opt-out in
+	// force.
 	turn := "t-other"
 	eng.setError.Store(&wire.Error{Code: wire.ErrorCodeBusy, Detail: ptr("turn"), TurnID: &turn})
 	eng.reply.Store(&inForceFix)
 	eng.answerTurn(turn, wire.TurnReply{State: "author_dispatched", Preset: "review", Sandbox: "none"})
-	r := newNoConversationRig(t, eng)
-	r.command("/sandbox off")
-	r.press("y")
-	said := r.said()
-	if !strings.Contains(said, "busy") || !strings.Contains(said, "t-other") || !strings.Contains(said, "did not set the opt-out") {
-		t.Errorf("the notice: %q", said)
+	r.update(made)
+	r.drain()
+	if got := eng.reads(); !slices.Equal(got, []string{"conv-new", "conv-new"}) {
+		t.Errorf("reads: %v", got)
+	}
+	if got := eng.sets(); !slices.Equal(got, []bool{true}) {
+		t.Errorf("sets: %v", got)
+	}
+	screen := r.screen()
+	if !strings.Contains(screen, "busy") || !strings.Contains(screen, "t-other") || !strings.Contains(screen, "did not set the opt-out") {
+		t.Errorf("the screen: %q", screen)
 	}
 	for _, deny := range []string{"no opt-out", "has none", "sandboxed"} {
-		if strings.Contains(said, deny) {
-			t.Errorf("the notice %q says %q", said, deny)
+		if strings.Contains(r.said(), deny) {
+			t.Errorf("the notice %q says %q", r.said(), deny)
 		}
 	}
 	// The other client's turn is open in the conversation.
@@ -571,5 +595,105 @@ func TestSandboxInHelpAndReadme(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "| `/sandbox [on\\|off]` |") {
 		t.Error("the README's table does not list /sandbox")
+	}
+}
+
+// Line 25: a read that is refused leaves sandbox: checking, and a set of the
+// operator's whose reply is a snapshot ends it, through /sandbox on and
+// through /sandbox off with its y.
+func TestSandboxSetEndsCheckingAfterRefusedRead(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		line  string
+		y     bool
+		reply wire.ConversationSandboxReply
+		want  string
+	}{
+		{"on", "/sandbox on", false, setFix, ""},
+		{"off", "/sandbox off", true, inForceFix, phraseNoSandbox},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eng := newSandboxEngine(t, sandboxFeature)
+			eng.refuse.Store(true)
+			r := newSandboxRig(t, eng)
+			r.drain()
+			r.wantHeld("the read was refused", nil)
+			r.wantPhrase("refused", phraseChecking)
+			eng.refuse.Store(false)
+			eng.reply.Store(&c.reply)
+			r.command(c.line)
+			if c.y {
+				r.press("y")
+			}
+			r.wantHeld("the set's reply", &c.reply)
+			r.wantPhrase("the set's reply", c.want)
+		})
+	}
+}
+
+// What is shown on the screen: the confirmation's prompt and warnings, and
+// the notice of a set, as View draws them.
+func TestSandboxOffShowsTheQuestionAndNoticeOnScreen(t *testing.T) {
+	eng := newSandboxEngine(t, sandboxFeature)
+	eng.status.Store(sandboxStatus([]wire.MCPServerStatus{{Name: "shared-db", Transport: "local", Instance: "run"}}, true))
+	r := newSandboxRig(t, eng)
+	r.drain()
+	r.command("/sandbox off")
+	screen := r.screen()
+	for _, want := range []string{
+		"filesystem and network confinement are unenforced",
+		"any program of yours",
+		"shared-db",
+		"unconfined already",
+	} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("the screen lacks %q: %q", want, screen)
+		}
+	}
+	forced := at(inForceFix, 10)
+	eng.reply.Store(&forced)
+	r.press("y")
+	screen = r.screen()
+	if !strings.Contains(screen, "opt-out stored") || !strings.Contains(screen, "recorded none") {
+		t.Errorf("the screen lacks the notice: %q", screen)
+	}
+}
+
+// v26 section 7: a command's reply that the rule of seq does not take is not
+// described as the state; the screen shows no state at odds with the status
+// line.
+func TestSandboxStaleCommandReplyIsNotShownAsTheState(t *testing.T) {
+	eng := newSandboxEngine(t, sandboxFeature)
+	r := newSandboxRig(t, eng)
+	r.drain()
+	// /sandbox on is sent, and its reply is held back.
+	eng.reply.Store(&setFix)
+	r.app.input.SetValue("/sandbox on")
+	r.update(tea.KeyMsg{Type: tea.KeyEnter})
+	var stale tea.Msg
+	for _, m := range r.others {
+		if _, ok := m.(sandboxCmdMsg); ok {
+			stale = m
+		}
+	}
+	if stale == nil {
+		t.Fatal("no set was sent")
+	}
+	// A newer event is handled first; its read answers the newer state.
+	newer := at(inForceFix, 5)
+	eng.reply.Store(&newer)
+	r.event(sandboxConv, 5, true)
+	r.drain()
+	r.wantHeld("the newer state", &newer)
+	r.update(stale)
+	r.drain()
+	r.wantHeld("after the stale reply", &newer)
+	r.wantPhrase("after the stale reply", phraseNoSandbox)
+	screen := r.screen()
+	if !strings.Contains(screen, "superseded") {
+		t.Errorf("the screen does not say the reply was superseded: %q", screen)
+	}
+	if strings.Contains(screen, "no opt-out stored") {
+		t.Errorf("the screen describes the stale reply as the state: %q", screen)
 	}
 }
