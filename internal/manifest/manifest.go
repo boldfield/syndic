@@ -600,6 +600,15 @@ func buildManifestJSON(in Input, participants map[string]Participant, probeManif
 		// changes the manifest.
 		"tool_definitions_hash": tools.DefinitionsHash(),
 	}
+	// The hash of mcp_describe and mcp_call is recorded only when some preset
+	// defers an MCP server (v13 delta, section 6); otherwise the manifest is
+	// as it was.
+	for _, preset := range in.Roster.Presets {
+		if len(preset.MCPDeferred) > 0 {
+			manifest["mcp_deferred_tool_definitions_hash"] = tools.DeferredDefinitionsHash()
+			break
+		}
+	}
 	if len(refereeProbeRecords) > 0 {
 		manifest["referee_probe_records"] = refereeProbeRecords
 	}
@@ -757,6 +766,9 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		if e.RefereeReasoningEffort != "" {
 			eMap["referee_reasoning_effort"] = e.RefereeReasoningEffort
 		}
+		if e.MaxToolDefinitions != nil {
+			eMap["max_tool_definitions"] = *e.MaxToolDefinitions
+		}
 		endpoints[i] = eMap
 	}
 	roMap["endpoints"] = endpoints
@@ -781,6 +793,9 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 		}
 		if len(preset.ReviewerTools) > 0 {
 			pMap["reviewer_tools"] = preset.ReviewerTools
+		}
+		if preset.MCPDeferred != nil {
+			pMap["mcp_deferred"] = preset.MCPDeferred
 		}
 		if preset.Deadlines != nil {
 			dMap := make(map[string]interface{})
