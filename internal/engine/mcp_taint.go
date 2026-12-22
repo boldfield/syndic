@@ -101,14 +101,14 @@ func (e *Engine) mcpMarkBeforeCall(t *openTurn, server string, req MCPCallReques
 	if e.mcp.StateKey != nil {
 		key = e.mcp.StateKey(req)
 	} else {
-		key = mcpStateKeyOf(t, req)
+		key = e.mcpStateKeyOf(t, req)
 	}
 	return e.mcpMarkExposure(server, req.Config, key, true)
 }
 
 // mcpStateKeyOf is the key of the persistent directory the instance serving
 // req holds (mcp.StateKey), or "" when the server holds none.
-func mcpStateKeyOf(t *openTurn, req MCPCallRequest) string {
+func (e *Engine) mcpStateKeyOf(t *openTurn, req MCPCallRequest) string {
 	if req.Config.Transport != config.MCPTransportStdio || req.Config.State != config.MCPStatePersistent {
 		return ""
 	}
@@ -121,6 +121,9 @@ func mcpStateKeyOf(t *openTurn, req MCPCallRequest) string {
 		}
 		sum := sha256.Sum256([]byte(t.workspace))
 		sr.WorkspaceHash = hex.EncodeToString(sum[:])
+		// A turn recorded none runs its own instances unconfined; under a
+		// roster whose sandbox is "required" that is a key of its own.
+		sr.UnconfinedUnderRequired = req.SandboxState == journal.TurnSandboxNone && e.rosterRequiresSandbox()
 	}
 	key, err := mcp.StateKey(sr)
 	if err != nil {
@@ -146,4 +149,9 @@ func (e *Engine) mcpExposeResult(t *openTurn, server string, reply mcp.CallReply
 		t.screener.AddBytes(tools.RouteMCPResult, b)
 	}
 	t.screener.AddBytes(tools.RouteMCPResult, []byte(reply.Rendered.Text))
+}
+
+// rosterRequiresSandbox reports whether the roster's sandbox is "required".
+func (e *Engine) rosterRequiresSandbox() bool {
+	return e.roster != nil && e.roster.ExecSettings().Sandbox != config.ExecSandboxNone
 }

@@ -10,10 +10,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,6 +65,9 @@ type stateConfig struct {
 	// place of the fixture server (bridgeBackend.peer).
 	peer                 func(call int, in io.Reader, out io.WriteCloser)
 	startFails, turnFail bool
+	// stateDir, when set, is the engine's state directory, so that two
+	// fixtures share their persistent directories.
+	stateDir string
 }
 
 func alphaFixture(rev string) *mcptest.Server {
@@ -87,6 +95,9 @@ func newStateFixture(t *testing.T, sc stateConfig) *stateFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if sc.stateDir == "" {
+		sc.stateDir = t.TempDir()
+	}
 	f := &stateFixture{t: t, srv: sc.srv, store: journal.NewStore(db), gate: &sandbox.Gate{}, servers: sc.servers}
 	hold := sandbox.FakeScript{Runtime: time.Hour}
 	var scripts []sandbox.FakeScript
@@ -120,7 +131,7 @@ func newStateFixture(t *testing.T, sc stateConfig) *stateFixture {
 		},
 		Gate:     f.gate,
 		Journal:  f.store,
-		StateDir: t.TempDir(),
+		StateDir: sc.stateDir,
 		TempRoot: t.TempDir(),
 		Notice: func(line string) {
 			f.mu.Lock()
@@ -1015,5 +1026,188 @@ func TestSharedRunInstanceNeverRepeatsAnID(t *testing.T) {
 	}
 	if starts := f.starts(); len(starts) != 1 || !starts[0].Confined || distinctTerminated(f.conf) != 0 {
 		t.Fatalf("starts = %+v, terminated = %d: want the one confined run instance kept throughout", starts, distinctTerminated(f.conf))
+	}
+}
+
+// persistentKeys lists the directories kept under the fixture's persistent
+// root, without their lock files.
+func (f *stateFixture) persistentKeys() []string {
+	f.t.Helper()
+	ents, err := os.ReadDir(filepath.Join(f.l.dirs.Root, "persistent"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var keys []string
+	for _, e := range ents {
+		if e.IsDir() {
+			keys = append(keys, e.Name())
+		}
+	}
+	return keys
+}
+
+// v26 delta, section 6, "Persistent state directories" and section 10, line
+// 20: under "required" a turn recorded none gets the directory under the
+// unconfined key and a sandboxed turn the one under v9's; under "none" every
+// instance has v9's, and it is the one a confined instance has after the
+// roster is set to "required".
+func TestPersistentDirectoryOfAnUnconfinedInstanceUnderRequired(t *testing.T) {
+	sum := sha256.Sum256([]byte("/ws"))
+	req := mcp.StateRequest{Server: "docs", Kind: mcp.TurnInstance, State: mcp.StatePersistent, Participant: "alice", WorkspaceHash: hex.EncodeToString(sum[:])}
+	v9Key, err := mcp.StateKey(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.UnconfinedUnderRequired = true
+	unconfinedKey, err := mcp.StateKey(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := turnServer()
+	srvCfg.State = config.MCPStatePersistent
+	servers := map[string]config.MCPServer{"docs": srvCfg}
+
+	f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: servers, srv: alphaFixture(mcptest.Current)})
+	listed, err := f.list("docs", ListRequest{TurnID: "t1", Unconfined: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := f.call("docs", "t1", true, listed.Revision); !r.Sent {
+		t.Fatalf("none turn's call = %+v", r)
+	}
+	if got := f.persistentKeys(); len(got) != 1 || got[0] != unconfinedKey {
+		t.Fatalf("directories after the none turn = %v, want [%s]", got, unconfinedKey)
+	}
+	if r := f.call("docs", "t2", false, listed.Revision); !r.Sent {
+		t.Fatalf("sandboxed turn's call = %+v", r)
+	}
+	got := f.persistentKeys()
+	sort.Strings(got)
+	want := []string{v9Key, unconfinedKey}
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("directories after both turns = %v, want %v", got, want)
+	}
+
+	// Under "none" the unconfined instance has v9's key: the directory a
+	// confined instance gets once the roster is "required".
+	g := newStateFixture(t, stateConfig{setting: config.ExecSandboxNone, servers: map[string]config.MCPServer{"docs": func() config.MCPServer { c := srvCfg; c.NetworkAllow = nil; return c }()}, srv: alphaFixture(mcptest.Current)})
+	listed, err = g.list("docs", ListRequest{TurnID: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := g.call("docs", "t1", false, listed.Revision); !r.Sent {
+		t.Fatalf("call under none = %+v", r)
+	}
+	if got := g.persistentKeys(); len(got) != 1 || got[0] != v9Key {
+		t.Fatalf("directories under none = %v, want [%s]", got, v9Key)
+	}
+}
+
+// scratchOfLastStart is the state directory the latest start was given.
+func (f *stateFixture) scratchOfLastStart() string {
+	f.t.Helper()
+	starts := f.starts()
+	if len(starts) == 0 {
+		f.t.Fatal("no instance was started")
+	}
+	return starts[len(starts)-1].Spec.ScratchDir
+}
+
+// v26 delta, section 6 and section 10, line 20: each of the two directories
+// is reused by a later turn of its own state, and holds what the earlier
+// turn left in it.
+func TestPersistentDirectoriesAreReusedByALaterTurnOfTheSameState(t *testing.T) {
+	srvCfg := turnServer()
+	srvCfg.State = config.MCPStatePersistent
+	servers := map[string]config.MCPServer{"docs": srvCfg}
+	f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: servers, srv: alphaFixture(mcptest.Current)})
+	listed, err := f.list("docs", ListRequest{TurnID: "t1", Unconfined: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := map[bool]string{}
+	for _, none := range []bool{true, false} {
+		turn := "first-confined"
+		if none {
+			turn = "first-none"
+		}
+		if r := f.call("docs", turn, none, listed.Revision); !r.Sent {
+			t.Fatalf("call of %s = %+v", turn, r)
+		}
+		dir := f.scratchOfLastStart()
+		if err := os.WriteFile(filepath.Join(dir, "kept"), []byte(turn), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		served[none] = dir
+		f.c.EndTurn(turn)
+	}
+	if served[true] == served[false] {
+		t.Fatalf("both states were served from %s", served[true])
+	}
+	for _, none := range []bool{true, false} {
+		turn, want := "later-confined", "first-confined"
+		if none {
+			turn, want = "later-none", "first-none"
+		}
+		if r := f.call("docs", turn, none, listed.Revision); !r.Sent {
+			t.Fatalf("call of %s = %+v", turn, r)
+		}
+		if dir := f.scratchOfLastStart(); dir != served[none] {
+			t.Fatalf("%s served from %s, want the earlier turn's %s", turn, dir, served[none])
+		}
+		got, err := os.ReadFile(filepath.Join(served[none], "kept"))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s: retained state = %q, %v, want %q", turn, got, err, want)
+		}
+		f.c.EndTurn(turn)
+	}
+}
+
+// Deliverable 6: the directory a server used unconfined under sandbox =
+// "none" is the one a confined instance gets in a later run whose roster is
+// "required", with what it held; a directory made before this delta is that
+// directory.
+func TestStateDirectoryKeptAcrossARosterChangeFromNoneToRequired(t *testing.T) {
+	srvCfg := turnServer()
+	srvCfg.State = config.MCPStatePersistent
+	srvCfg.NetworkAllow = nil
+	servers := map[string]config.MCPServer{"docs": srvCfg}
+	root := t.TempDir()
+
+	g := newStateFixture(t, stateConfig{setting: config.ExecSandboxNone, servers: servers, srv: alphaFixture(mcptest.Current), stateDir: root})
+	listed, err := g.list("docs", ListRequest{TurnID: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := g.call("docs", "t1", false, listed.Revision); !r.Sent {
+		t.Fatalf("call under none = %+v", r)
+	}
+	before := g.scratchOfLastStart()
+	if err := os.WriteFile(filepath.Join(before, "kept"), []byte("from none"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.c.EndTurn("t1")
+	if err := g.c.Stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newStateFixture(t, stateConfig{setting: config.ExecSandboxRequired, servers: servers, srv: alphaFixture(mcptest.Current), stateDir: root})
+	listed, err = f.list("docs", ListRequest{TurnID: "t2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := f.call("docs", "t2", false, listed.Revision); !r.Sent {
+		t.Fatalf("confined call under required = %+v", r)
+	}
+	if starts := f.starts(); len(starts) == 0 || !starts[len(starts)-1].Confined {
+		t.Fatalf("starts = %+v, want the last confined", starts)
+	}
+	if after := f.scratchOfLastStart(); after != before {
+		t.Fatalf("confined instance served from %s, want the directory %s used under none", after, before)
+	}
+	got, err := os.ReadFile(filepath.Join(before, "kept"))
+	if err != nil || string(got) != "from none" {
+		t.Fatalf("retained state = %q, %v", got, err)
 	}
 }

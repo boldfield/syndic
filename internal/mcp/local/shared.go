@@ -158,6 +158,9 @@ func (l *Lister) start(ctx context.Context, req CallRequest) (*live, error) {
 		}
 		sum := sha256.Sum256([]byte(req.WorkspaceRoot))
 		sr.WorkspaceHash = hex.EncodeToString(sum[:])
+		// Only a roster whose sandbox is "required" gives the unconfined
+		// instance a key of its own.
+		sr.UnconfinedUnderRequired = !l.none() && l.unconfinedFor(req.Config, req.Unconfined)
 	}
 	state, err := l.dirs.Acquire(sr)
 	if err != nil {
