@@ -248,6 +248,9 @@ func (a *App) conversationRow(c wire.ConversationSummary) string {
 	if c.Hidden != nil && *c.Hidden {
 		line += "  [hidden]"
 	}
+	if c.SandboxOptOut {
+		line += "  [sandbox opt-out]"
+	}
 	if c.Hidden == nil && a.conv != nil && a.conv.inclusive {
 		line += "  [hidden: not known]"
 	}

@@ -231,3 +231,21 @@ func TestEvidenceMCPOutcomeNamesServerToolDecisionAndState(t *testing.T) {
 		t.Fatal("no mcp_result in the evidence")
 	}
 }
+
+// A server's unconfined line follows the roster's tools.exec.sandbox, not
+// whether a preset grants exec: an MCP-only roster under "none" carries it.
+func TestParticipantsReplyUnconfinedLineFollowsTheRosterSandbox(t *testing.T) {
+	for _, c := range []struct {
+		name, sandbox string
+		want          bool
+	}{{"none", "none", true}, {"required", "required", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			roster := strings.Replace(mcpGateRoster, "max_result_bytes = 1000\n", "max_result_bytes = 1000\n[tools.exec]\nsandbox = \""+c.sandbox+"\"\n", 1)
+			roster = strings.Replace(roster, "[mcp.loc.tools]", "instance = \"run\"\n[mcp.loc.tools]", 1)
+			h, _ := mcpCallHarness{roster: roster}.start(t)
+			if got := mcpStatusServer(t, h, "loc").UnconfinedLine != ""; got != c.want {
+				t.Fatalf("unconfined line present = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
