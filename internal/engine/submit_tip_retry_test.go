@@ -9,6 +9,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -60,6 +61,33 @@ func TestSubmitTipOfARetry(t *testing.T) {
 	_, err = h.Engine.Submit(member)
 	_ = wantRefusalDetail(t, err, wire.ErrorCodeBadRequest, "retry_member:conversation_id")
 
+	// A retry that names no turn goes on to v23's refusals in their order,
+	// with the member present.
+	unknown := retryTipReq("v1", "no-such-turn", strRef("stale"))
+	unknown.Input = "words"
+	_, err = h.Engine.Submit(unknown)
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeBadRequest, "retry_member:input")
+	unknown = retryTipReq("v2", "no-such-turn", strRef(""))
+	unknown.Attachments = []string{"/abs/../bad"}
+	_, err = h.Engine.Submit(unknown)
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeBadRequest, "retry_member:attachments")
+	unknown = retryTipReq("v3", "no-such-turn", strRef("stale"))
+	unknown.ConversationID = &elsewhere
+	_, err = h.Engine.Submit(unknown)
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeNotFound, "retry_turn_unknown")
+
+	// A passing member on a known source: attachments before the rest, and
+	// not_retryable before a foreign conversation_id is looked at.
+	member = retryTipReq("p3", src.TurnID, strRef(src.TurnID))
+	member.Attachments = []string{"/abs/../bad"}
+	_, err = h.Engine.Submit(member)
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeBadRequest, "retry_member:attachments")
+	solo := submitSolo(t, h, wire.SubmitRequest{SubmissionID: "solo1", Input: "x", Preset: strRef("solo")})
+	member = retryTipReq("p4", solo.TurnID, strRef(solo.TurnID))
+	member.ConversationID = &elsewhere
+	_, err = h.Engine.Submit(member)
+	_ = wantRefusalDetail(t, err, wire.ErrorCodeNotRetryable, "state:solo_complete")
+
 	// A retry that names no turn is not tested.
 	_, err = h.Engine.Submit(retryTipReq("u1", "no-such-turn", strRef("stale")))
 	_ = wantRefusalDetail(t, err, wire.ErrorCodeNotFound, "retry_turn_unknown")
@@ -82,6 +110,15 @@ func TestSubmitTipOfARetry(t *testing.T) {
 	}
 	// The same source retried again with the old tip is now stale.
 	refused(retryTipReq("r5", src.TurnID, strRef(src.TurnID)), ok.TurnID)
+	// A source older than the tip may be retried naming the actual tip.
+	again, err := h.Engine.Submit(retryTipReq("again", src.TurnID, strRef(ok.TurnID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitEnded(t, h, again.TurnID)
+	if id, _ := tipOfConversation(t, h, conv); id != again.TurnID {
+		t.Fatalf("tip = %s, want the second retry %s", id, again.TurnID)
+	}
 }
 
 // Line 6, all of it: an open tip named is busy with detail turn; the turn
@@ -130,16 +167,30 @@ func TestSubmitTipOpenTipIsBusyAndTestsBeforeBusyWin(t *testing.T) {
 	waitEnded(t, h, open.TurnID)
 }
 
-// Line 6, for a tip that is selecting.
+// Line 6, for a tip that is selecting: the turn before it named is
+// tip_changed naming the selecting turn; the selecting turn named is busy.
 func TestSubmitTipSelectingTip(t *testing.T) {
-	h := enginetest.New(t, selectorRoster("", ""), reviewedScripts())
-	release := holdSelection(h)
-	defer release()
-	reply, err := h.Engine.Submit(selectReq("s1", "what is the answer?"))
+	scripts := reviewedScripts()
+	scripts["author"] = append([]fake.Step{enginetest.Reply("earlier")}, scripts["author"]...)
+	h := enginetest.New(t, selectorRoster("", ""), scripts)
+	earlier, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s0", Input: "first", Preset: sp("solo")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := reply.ConversationID
+	waitEnded(t, h, earlier.TurnID)
+	conv := earlier.ConversationID
+
+	release := holdSelection(h)
+	defer release()
+	next := selectReq("s1", "what is the answer?")
+	next.ConversationID = &conv
+	reply, err := h.Engine.Submit(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.ConversationID != conv {
+		t.Fatalf("conversation = %s, want %s", reply.ConversationID, conv)
+	}
 
 	named := selectReq("b1", "q")
 	named.ConversationID, named.RequireTip = &conv, strRef(reply.TurnID)
@@ -148,7 +199,7 @@ func TestSubmitTipSelectingTip(t *testing.T) {
 		t.Fatalf("busy detail = %v", we.Detail)
 	}
 	before := selectReq("b2", "q")
-	before.ConversationID, before.RequireTip = &conv, strRef("before")
+	before.ConversationID, before.RequireTip = &conv, strRef(earlier.TurnID)
 	_, err = h.Engine.Submit(before)
 	wantTipChanged(t, err, reply.TurnID)
 	release()
