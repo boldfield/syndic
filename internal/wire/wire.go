@@ -617,6 +617,28 @@ type ExecStatus struct {
 	// Exposed names each participant offered exec under a non-empty network
 	// list, with the list.
 	Exposed []ExecExposure `json:"exposed,omitempty"`
+	// ConversationOptOut is true under sandbox = "required" with
+	// tools.exec.conversation_opt_out = true (v26 delta, section 7); absent
+	// otherwise.
+	ConversationOptOut bool `json:"conversation_opt_out,omitempty"`
+	// OptOutLine is the roster's line carried with ConversationOptOut: it is
+	// true of every conversation of the engine, sandboxed ones included.
+	OptOutLine string `json:"conversation_opt_out_line,omitempty"`
+	// Unsandboxed has one entry for each open turn recorded none, under
+	// ConversationOptOut; absent while no such turn is open.
+	Unsandboxed []UnsandboxedTurn `json:"unsandboxed,omitempty"`
+}
+
+// UnsandboxedTurn is an open turn recorded none, with the lines true of it
+// (v26 delta, section 7).
+type UnsandboxedTurn struct {
+	ConversationID string `json:"conversation_id"`
+	TurnID         string `json:"turn_id"`
+	// Line is v7's line for a command that runs unconfined.
+	Line string `json:"line"`
+	// MCPLines is v9's line for each local server whose instance is "turn",
+	// in the order of the server names.
+	MCPLines []string `json:"mcp_lines,omitempty"`
 }
 
 // ExecExposure is one participant that holds exec under a network list.
