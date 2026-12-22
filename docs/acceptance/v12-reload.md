@@ -15,7 +15,15 @@ children the process table lists as the daemon's own (while it is not reaped, no
 identifier) that lead a group of their own, a check child among them, have that group killed, and
 then the daemon's group is. No record a child writes is consulted, so a check that has not yet
 recorded itself is ended too; `TestReloadEndingTheDaemonEndsTheGroupOfACheckThatRecordedNothing`
-shows this end on a check that records nothing, with a grandchild holding its pipes.
+shows this end on a check that records nothing, with a grandchild holding its pipes. A daemon that
+exited unexpectedly, reaped or not, has left any check child of its reparented, where the process
+table lists it as no child of the daemon's; such a check is ended through the hold the test has on
+it: every check child connects to the test's registry socket as its first act, before any record,
+and kills its own group when the connection ends, and the test ends it by closing the connection,
+so no identifier that might since have been reused is signalled. A check that finds no registry,
+its test being over, exits at once. `TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind`
+shows the end on a check whose daemon was killed and reaped while the check waited, and
+`TestReloadACheckWithNoTestToHoldItExitsAtOnce` the exit of a check with no test to hold it.
 
 K-12 added, in `cmd/syndicd`, `TestReloadRefusalsLeaveTheRunUnchanged`,
 `TestReloadBusyWithAnOpenTurnLeavesTheRunUnchanged`, `TestReloadExecutableChangedDuringTheCheckLeavesTheRunUnchanged`,
@@ -23,16 +31,23 @@ K-12 added, in `cmd/syndicd`, `TestReloadRefusalsLeaveTheRunUnchanged`,
 `TestReloadBusyWithADeliveryLeavesTheRunUnchanged`, `TestReloadBusyWithAnApplyLeavesTheRunUnchanged`,
 `TestReloadTwoRequestsAtOnceStopAndStartOnce`, `TestReloadForcedHoldsAreListedByTheNewRun`,
 `TestNoReloadOnASignalAndNoFileWatcher`, `TestReloadCLIAgainstTheWindow`,
-`TestReloadCheckProbeFailOnThePlatformBackend` and
-`TestReloadEndingTheDaemonEndsTheGroupOfACheckThatRecordedNothing`. They show every refusal
+`TestReloadCheckProbeFailOnThePlatformBackend`,
+`TestReloadEndingTheDaemonEndsTheGroupOfACheckThatRecordedNothing`,
+`TestReloadEndingADaemonAlreadyGoneEndsTheCheckItLeftBehind` and
+`TestReloadACheckWithNoTestToHoldItExitsAtOnce`. They show every refusal
 with a real daemon and the real check child, the run shown unchanged after each; the holds a forced
 reload leaves; the CLI against the window and a failed start; and the two lines of section 7 that a
 test can show. `TestReloadMarkCommittedAfterTheCheckRefusesTheNewStart` was extended: it stages
 effects and a hold at the stop gate, before the new image starts, and ends with a manual start.
 `internal/tui.TestReloadAgainstAnEngineWithoutTheRequest` was extended: it asserts that the view
 shows the line of section 6, `this engine cannot reload; restart it by hand`, for `/reload` and
-`/reload force`, and nothing of the engine's own error. The check's deadline is reached through `engine.Options.ReloadCheckAfter`, a timer the daemon never
-sets, so no test waits 10 seconds. K-12 changed no behaviour.
+`/reload force`, and nothing of the engine's own error. The `internal/tui` tests of the strip fire
+the observation deadline through the tick the App armed, which the test's rig records in place of
+the clock (`App.tick`), and assert that it was armed for 15 seconds, the 15 seconds of the Clients
+line, and that its message is the current deadline's; `TestReloadSecondTUIOnTheStoppingEvent` and
+`TestReloadProbingThenGoneReachesNotConfirmed` so show the 15 seconds. The check's deadline is
+reached through `engine.Options.ReloadCheckAfter`, a timer the daemon never sets, so no test waits
+10 seconds. K-12 changed no behaviour.
 
 Lines not covered, and lines that fail:
 

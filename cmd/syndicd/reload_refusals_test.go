@@ -395,8 +395,9 @@ func TestReloadEndingTheDaemonEndsTheGroupOfACheckThatRecordedNothing(t *testing
 	p := e.start(procOpts{env: []string{procCheckEnv + "=silent"}})
 	p.waitStarted()
 	done := p.rawReloadAsync()
-	// The check is known only to the process table: a child of the daemon
-	// leading a group of its own.
+	// No record knows the check: the process table lists it, a child of the
+	// daemon leading a group of its own, and the end consults that, not the
+	// hold the registry has on it.
 	var groups []int
 	waitFor(t, func() bool {
 		groups = childGroupLeaders(p.pid())
