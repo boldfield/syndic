@@ -58,6 +58,7 @@ type Engine interface {
 	CreateConversation(engine.ConversationCreation) (wire.ConversationCreateReply, error)
 	DescribePreset(name string) (wire.PresetReply, error)
 	ConversationSandbox(engine.ConversationSandboxChange) (wire.ConversationSandboxReply, error)
+	EffectCheckRules(turnID string, effects []wire.EffectResult)
 	Reload(ctx context.Context, force bool) (wire.ReloadAcceptedReply, error)
 }
 
@@ -893,6 +894,9 @@ func (c *connection) handleRequest(frame wire.Frame) {
 			return
 		}
 		reply, err := buildTurnRecord(c.server.store, c.server.openTurnState, req.TurnID)
+		if err == nil && reply != nil {
+			c.server.engine.EffectCheckRules(req.TurnID, reply.Effects)
+		}
 		c.respond(frame.ID, "turn", reply, err)
 	case wire.RequestTranscript:
 		var req wire.TranscriptRequest

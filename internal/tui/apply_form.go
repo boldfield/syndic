@@ -234,9 +234,12 @@ func (a *App) applyChoice(choice string) tea.Cmd {
 		a.closeApplyForm("engine: not connected")
 		return nil
 	}
-	if cs != nil && !a.settled(f.turn) {
+	if !a.settled(f.turn) {
 		// Not settled: nothing is sent, the form stays, and a failed read is begun again.
-		f.notice = notSettledLine(cs.ID)
+		f.notice = effectsNotSettledLine(f.turn)
+		if cs != nil {
+			f.notice = notSettledLine(cs.ID)
+		}
 		return a.touchRecord(f.turn)
 	}
 	f.notice = ""

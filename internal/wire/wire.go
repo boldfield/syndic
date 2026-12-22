@@ -912,17 +912,20 @@ func NewBoundedContent(sha256 string, body []byte) BoundedContent {
 // reply. A failed effect's Result is what the server reported, which does
 // not show that nothing happened.
 type EffectResult struct {
-	EffectID       string          `json:"effect_id"`
-	Server         string          `json:"server"`
-	ServerIdentity string          `json:"server_identity,omitempty"`
-	Tool           string          `json:"tool"`
-	Pin            string          `json:"pin,omitempty"`
-	State          string          `json:"state"`
-	Rule           string          `json:"rule,omitempty"`
-	Acknowledged   string          `json:"acknowledged,omitempty"`
-	Arguments      *BoundedContent `json:"arguments,omitempty"`
-	Definition     *BoundedContent `json:"definition,omitempty"`
-	Result         *BoundedContent `json:"result,omitempty"`
+	EffectID       string `json:"effect_id"`
+	Server         string `json:"server"`
+	ServerIdentity string `json:"server_identity,omitempty"`
+	Tool           string `json:"tool"`
+	Pin            string `json:"pin,omitempty"`
+	State          string `json:"state"`
+	Rule           string `json:"rule,omitempty"`
+	// CheckRule is, for a pending effect of a local server, the rule section 6's
+	// check at apply would fail with now; absent when it would pass.
+	CheckRule    string          `json:"check_rule,omitempty"`
+	Acknowledged string          `json:"acknowledged,omitempty"`
+	Arguments    *BoundedContent `json:"arguments,omitempty"`
+	Definition   *BoundedContent `json:"definition,omitempty"`
+	Result       *BoundedContent `json:"result,omitempty"`
 }
 
 // DiscardRequest asks to discard a turn's change set.

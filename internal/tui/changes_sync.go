@@ -154,6 +154,11 @@ func notSettledLine(changeSet string) string {
 	return "change set " + changeSet + " is being refreshed; nothing sent"
 }
 
+// effectsNotSettledLine is notSettledLine for a turn with effects and no change set.
+func effectsNotSettledLine(turn string) string {
+	return "the effects of turn " + turn + " are being refreshed; nothing sent"
+}
+
 // commandStarted counts an apply or discard sent for the change set.
 func (a *App) commandStarted(turn, changeSet string) {
 	if a.commandsOut == nil {
