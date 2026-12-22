@@ -272,6 +272,34 @@ func ApplySandboxRule(state string, derived bool, instance string, ex config.Exe
 	return ""
 }
 
+// EffectCheckRules sets CheckRule on each pending effect of a local server in
+// effects, a turn's records: the rule section 6's check at apply would fail
+// with now, by the same table as the check. An effect the check passes, one
+// that is not pending and one of a remote server are left as they are.
+func (e *Engine) EffectCheckRules(turnID string, effects []wire.EffectResult) {
+	if len(effects) == 0 {
+		return
+	}
+	row, err := e.store.GetTurn(turnID)
+	if err != nil {
+		return
+	}
+	ap := effectApply{state: SandboxStateOfTurn(e.store, row), derived: row.SandboxState == ""}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.roster == nil || e.roster.MCP == nil {
+		return
+	}
+	for i := range effects {
+		if effects[i].State != journal.EffectPending {
+			continue
+		}
+		if cfg, ok := e.roster.MCP.Servers[effects[i].Server]; ok {
+			effects[i].CheckRule = e.applySandboxCheck(ap, e.roster, cfg)
+		}
+	}
+}
+
 // EffectRecords is the wire form of a set's effects: each effect's state, the
 // failed rule of a skipped one, any acknowledgement, and its arguments, its
 // pinned definition and its stored reply as bounded content, a content

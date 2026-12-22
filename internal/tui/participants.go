@@ -2,13 +2,13 @@ package tui
 
 import (
 	"fmt"
-	"github.com/boldfield/syndic/internal/sandbox"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/wire"
 	"github.com/mattn/go-runewidth"
 )
@@ -446,7 +446,7 @@ func renderParticipants(s State, width, height int, selectedID string, now time.
 	}
 	// Probe subjects are listed in full below the pools, since they are not
 	// participants and so cannot be selected; the same cut applies to both.
-	pools = append(mcpServerLines(s), poolLines(s, now)...)
+	pools = append(mcpServerLines(s, width), poolLines(s, now)...)
 	pools = append(pools, probeSubjectLines(s, now)...)
 
 	// Fit the height: the table scrolls around the selection first, and the
@@ -823,7 +823,7 @@ func deliberateLines(s State) []string {
 // and network list, and the engine's own workspace, shared, network, exposure
 // and unconfined lines where they apply. Every value comes from configuration
 // or a server, so each goes through safe text.
-func mcpServerLines(s State) []string {
+func mcpServerLines(s State, width int) []string {
 	if s.Status == nil || len(s.Status.MCPServers) == 0 {
 		return nil
 	}
@@ -894,7 +894,9 @@ func mcpServerLines(s State) []string {
 		}
 		if m.Instance == "turn" && m.UnconfinedLine == "" {
 			for _, l := range turnUnconfinedLines(s, m.Name) {
-				lines = append(lines, "    "+plain(l))
+				for _, w := range wrapText(plain(l), max(width-4, 1)) {
+					lines = append(lines, "    "+w)
+				}
 			}
 		}
 		if len(m.Exposed) > 0 {

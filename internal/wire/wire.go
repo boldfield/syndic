@@ -912,17 +912,20 @@ func NewBoundedContent(sha256 string, body []byte) BoundedContent {
 // reply. A failed effect's Result is what the server reported, which does
 // not show that nothing happened.
 type EffectResult struct {
-	EffectID       string          `json:"effect_id"`
-	Server         string          `json:"server"`
-	ServerIdentity string          `json:"server_identity,omitempty"`
-	Tool           string          `json:"tool"`
-	Pin            string          `json:"pin,omitempty"`
-	State          string          `json:"state"`
-	Rule           string          `json:"rule,omitempty"`
-	Acknowledged   string          `json:"acknowledged,omitempty"`
-	Arguments      *BoundedContent `json:"arguments,omitempty"`
-	Definition     *BoundedContent `json:"definition,omitempty"`
-	Result         *BoundedContent `json:"result,omitempty"`
+	EffectID       string `json:"effect_id"`
+	Server         string `json:"server"`
+	ServerIdentity string `json:"server_identity,omitempty"`
+	Tool           string `json:"tool"`
+	Pin            string `json:"pin,omitempty"`
+	State          string `json:"state"`
+	Rule           string `json:"rule,omitempty"`
+	// CheckRule is, for a pending effect of a local server, the rule section 6's
+	// check at apply would fail with now; absent when it would pass.
+	CheckRule    string          `json:"check_rule,omitempty"`
+	Acknowledged string          `json:"acknowledged,omitempty"`
+	Arguments    *BoundedContent `json:"arguments,omitempty"`
+	Definition   *BoundedContent `json:"definition,omitempty"`
+	Result       *BoundedContent `json:"result,omitempty"`
 }
 
 // DiscardRequest asks to discard a turn's change set.
@@ -1087,19 +1090,14 @@ type BudgetRecord struct {
 type TurnReply struct {
 	// Sandbox is the turn's sandbox state, "none" or "unknown"; absent for a
 	// turn whose state is "required" (v26 delta, section 4).
-	Sandbox string `json:"sandbox,omitempty"`
-	// SandboxDerived is true when the turn's state is derived from its run's
-	// manifest because the turn is from before the migration; the check at
-	// apply tests a server whose instance is "run" only then (v26 delta,
-	// section 6).
-	SandboxDerived bool          `json:"sandbox_derived,omitempty"`
-	State          string        `json:"state"`
-	Mode           string        `json:"mode"`
-	Preset         string        `json:"preset"`
-	QuickProfile   *string       `json:"quick_profile,omitempty"`
-	Deadlines      TurnDeadlines `json:"deadlines"`
-	CandidateHash  *string       `json:"candidate_hash,omitempty"`
-	CandidateID    *string       `json:"candidate_id,omitempty"`
+	Sandbox       string        `json:"sandbox,omitempty"`
+	State         string        `json:"state"`
+	Mode          string        `json:"mode"`
+	Preset        string        `json:"preset"`
+	QuickProfile  *string       `json:"quick_profile,omitempty"`
+	Deadlines     TurnDeadlines `json:"deadlines"`
+	CandidateHash *string       `json:"candidate_hash,omitempty"`
+	CandidateID   *string       `json:"candidate_id,omitempty"`
 	// DeliberationHash is the newest candidate's deliberation hash; absent
 	// outside deliberate mode.
 	DeliberationHash *string `json:"deliberation_hash,omitempty"`

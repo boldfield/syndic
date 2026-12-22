@@ -466,49 +466,6 @@ func effectsFormLines(s State, ti TurnInfo, in changesInput) []string {
 	return lines
 }
 
-// The rules the engine records when the present run cannot serve an effect of
-// a local server in the state its turn had (v26 delta, section 6, "At apply:
-// one more check"; internal/engine/mcp_apply.go). The TUI derives them from
-// the turn reply's sandbox and the participants reply; TestEffectRulesMatchEngine
-// holds this table to the engine's check.
-const (
-	ruleOptOutNotPermitted = "sandbox_opt_out_not_permitted"
-	ruleSandboxNotAvail    = "sandbox_not_available"
-	ruleSandboxUnknown     = "sandbox_state_unknown"
-	ruleSandboxChanged     = "sandbox_policy_changed"
-)
-
-// effectCheckRule is the rule section 6's added check would fail with for an
-// effect of the local server m under the present roster, or "". state is the
-// turn's recorded sandbox: "none", "unknown", or "" for required; derived is
-// true for a turn from before the migration. The roster's setting is the one
-// the server's own account carries: its unconfined line is set under
-// sandbox = "none" whether or not a preset grants exec.
-func effectCheckRule(state string, derived bool, m wire.MCPServerStatus, ex *wire.ExecStatus) string {
-	rosterNone := m.UnconfinedLine != ""
-	if m.Instance != "turn" {
-		if !derived {
-			return ""
-		}
-		switch {
-		case state == "unknown":
-			return ruleSandboxUnknown
-		case (state == "none") != rosterNone:
-			return ruleSandboxChanged
-		}
-		return ""
-	}
-	switch {
-	case state == "unknown":
-		return ruleSandboxUnknown
-	case state == "none" && !rosterNone && (ex == nil || !ex.ConversationOptOut):
-		return ruleOptOutNotPermitted
-	case state != "none" && rosterNone:
-		return ruleSandboxNotAvail
-	}
-	return ""
-}
-
 // effectWhereLine is what the apply question says of an effect of a local
 // server: that the call will not be made, with the rule, or where it goes if
 // it is made and whether that process is confined. It never says the call will
@@ -528,9 +485,10 @@ func effectWhereLine(s State, ti TurnInfo, e wire.EffectResult) string {
 	if m == nil || m.Instance == "" {
 		return "" // a remote server, or one the reply does not describe, as it was
 	}
-	ex := s.Status.Exec
-	if rule := effectCheckRule(ti.Sandbox, ti.SandboxDerived, *m, ex); rule != "" {
-		return "the call will not be made: " + rule
+	// The rule is the engine's, by the table of its own check at apply; the
+	// turn reply carries it with the effect.
+	if e.CheckRule != "" {
+		return "the call will not be made: " + safeLine(e.CheckRule)
 	}
 	rosterNone := m.UnconfinedLine != ""
 	switch {
