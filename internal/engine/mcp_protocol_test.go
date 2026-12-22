@@ -73,6 +73,36 @@ func TestParticipantsReplyListsALocalServer(t *testing.T) {
 	}
 }
 
+// Under a roster with sandbox = "none" a local server's reply carries v9's
+// unconfined line whether or not any preset grants exec (v26 delta, section
+// 7, "Participants reply"): the local backend follows the roster's setting
+// alone, and the TUI's /sandbox off question says what a run instance runs as
+// from this line. Under "required" the line is absent.
+func TestParticipantsReplyLocalServerUnconfinedLineFollowsTheRosterSandbox(t *testing.T) {
+	none := strings.Replace(mcpGateRoster, "[tools]\n", "[tools.exec]\nsandbox = \"none\"\n\n[tools]\n", 1)
+	none = strings.Replace(none, "[mcp.loc.tools]", "instance = \"run\"\n[mcp.loc.tools]", 1)
+	h, _ := mcpCallHarness{roster: none}.start(t)
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Exec == nil || st.Exec.Offered || st.Exec.OptOut != "" {
+		t.Fatalf("exec is not granted by any preset, so its account carries no opt-out line: %+v", st.Exec)
+	}
+	s := mcpStatusServer(t, h, "loc")
+	if s.Instance != "run" || !strings.Contains(s.UnconfinedLine, `"loc"`) || !strings.Contains(s.UnconfinedLine, "filesystem and network confinement are unenforced") {
+		t.Fatalf("under sandbox = none: %+v", s)
+	}
+	if r := mcpStatusServer(t, h, "docs"); r.UnconfinedLine != "" {
+		t.Fatalf("a remote server carries no unconfined line: %+v", r)
+	}
+
+	h, _ = mcpCallHarness{roster: mcpGateRoster}.start(t)
+	if s := mcpStatusServer(t, h, "loc"); s.UnconfinedLine != "" {
+		t.Fatalf("under sandbox = required: %+v", s)
+	}
+}
+
 // Pin states and the identity are those of the last listing: a pin made
 // while the engine runs, and a changed identity, show after the next turn.
 func TestParticipantsReplyServerFollowsTheLastListing(t *testing.T) {

@@ -225,6 +225,10 @@ func (a *App) enterConversationSelection() tea.Cmd {
 	return cmdSwitch(a, []string{id})
 }
 
+// sandboxOptOutMark marks a row of the conversation list whose conversation
+// has a stored sandbox opt-out, from sandbox_opt_out (v26 delta, section 7).
+const sandboxOptOutMark = "[sandbox opt-out]"
+
 // conversationRow is one conversation on one line: id prefix, last activity,
 // turn count, name or else preview, and for another directory's the workspace.
 func (a *App) conversationRow(c wire.ConversationSummary) string {
@@ -247,6 +251,11 @@ func (a *App) conversationRow(c wire.ConversationSummary) string {
 	line := fmt.Sprintf("%s %-8s  %s  %d turns%s  %s", mark, shortID(c.ID), activity(last), c.TurnCount, running, safeLine(label))
 	if c.Hidden != nil && *c.Hidden {
 		line += "  [hidden]"
+	}
+	if c.SandboxOptOut {
+		// The mark is of the stored opt-out and does not say whether it is
+		// in force (v26 delta, section 7).
+		line += "  " + sandboxOptOutMark
 	}
 	if c.Hidden == nil && a.conv != nil && a.conv.inclusive {
 		line += "  [hidden: not known]"

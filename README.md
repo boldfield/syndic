@@ -260,6 +260,7 @@ Detaching never cancels a turn; only `/cancel` does. The daemon keeps working, a
 | `/name [<text>\|--clear]` | Show this conversation's name (`/name` alone), set it (`/name <text>`) or remove it (`/name --clear`). |
 | `/hide` | Hide this conversation and leave it for an empty one the next submit creates; the notice names the id, and `/switch <id>` opens it again. A running turn or apply continues. |
 | `/unhide` | Show this conversation again; it stays open. |
+| `/sandbox [on\|off]` | `/sandbox` alone shows this conversation's sandbox opt-out and what its next turn would be recorded as. `/sandbox off` asks first, then takes the conversation out of the sandbox; with no conversation open it creates one, with no turn, and sets it. `/sandbox on` puts it back, with no question. Needs an engine that supports `conversation_sandbox`. |
 | `/switch <id or name>` | Open the conversation with this id, a unique prefix of it, or this name. |
 | `/workspaces` | List the workspaces that have a conversation, latest activity first. Read-only. |
 | `/trim <turn>` | Leave the turns before this one out of later history, after a confirmation. |

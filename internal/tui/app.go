@@ -72,6 +72,7 @@ type App struct {
 	presentNotice  int                           // the id of the notice of the present state in the chat, or 0 while none is
 	sandboxPending map[string]turnSandbox        // what a submit's reply said of a turn whose record does not exist yet
 	sandboxFloor   map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
+	sandboxSaid    *sandboxSaid                  // the notice a /sandbox command showed of the snapshot held, withdrawn with that snapshot
 	hiddenSeqs     map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
 	hidesPending   map[string]int                // /hide requests of a conversation not yet decided
 	hideConflicts  map[string]int                // what was seen that conflicts with leaving, per conversation with a /hide pending
@@ -871,6 +872,10 @@ func (a *App) updateApp(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.onConversationName(msg)
 	case sandboxReplyMsg:
 		return a.onSandboxReply(msg)
+	case sandboxCmdMsg:
+		return a, a.onSandboxCmd(msg)
+	case sandboxCreatedMsg:
+		return a, a.onSandboxCreated(msg)
 	case forkParentNameMsg:
 		return a.onForkParentName(msg)
 	case switchMsg:
@@ -2034,8 +2039,9 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 // hello shows a new run; status is fetched on every connect.
 func (a *App) reconnect() tea.Cmd {
 	a.gen++
-	a.hiddenSeqs = nil   // the numbers of another connection's journal say nothing of these
-	a.sandboxFloor = nil // likewise
+	a.hiddenSeqs = nil              // the numbers of another connection's journal say nothing of these
+	a.sandboxFloor = nil            // likewise
+	a.withdrawConnectionQuestions() // a /sandbox off question is of the connection it was asked on (sandbox_command.go)
 	var lost tea.Cmd
 	if a.cl != nil || a.pending != nil {
 		// A connection was held, or an engine had answered hello on one being
