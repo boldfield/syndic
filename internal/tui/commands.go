@@ -797,6 +797,7 @@ type question struct {
 	yes, no  func(*App) tea.Cmd // esc answers no
 	approval *approvalPrompt    // set when the question is a quick profile approval
 	refused  *submission        // set when it asks whether to resend a submit refused as provisional
+	conn     *client.Client     // set when the question is of the connection it was asked on: it is withdrawn when that connection ends (sandbox_command.go)
 }
 
 // ask opens the question, or queues it behind the one the user is answering.

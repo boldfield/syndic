@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -165,12 +166,48 @@ func (a *App) sandboxOff() tea.Cmd {
 		a.say(sandboxOffWord + ": a conversation must have a turn first; the first submit creates one; nothing sent")
 		return nil
 	}
+	// The question is of the connection it is asked on: its words of the
+	// roster are from that connection's status reply, and a y answers for
+	// that engine. When the connection ends the question is withdrawn
+	// (withdrawConnectionQuestions), and the operator asks again for a
+	// question of the present connection.
+	cl := a.cl
 	a.ask(&question{
+		conn:  cl,
 		lines: a.sandboxOffQuestion(conv),
-		yes:   func(a *App) tea.Cmd { return a.sandboxOffConfirmed(conv) },
+		yes:   func(a *App) tea.Cmd { return a.sandboxOffConfirmed(cl, conv) },
 		no:    func(a *App) tea.Cmd { a.say(sandboxOffWord + ": nothing sent"); return nil },
 	})
 	return nil
+}
+
+// sandboxQuestionWithdrawn is the notice shown when a /sandbox off question
+// is withdrawn because the connection it was asked on ended.
+const sandboxQuestionWithdrawn = sandboxOffWord + ": the question was withdrawn: the connection it was asked on ended; nothing sent; enter /sandbox off again for a question of the present connection"
+
+// withdrawConnectionQuestions closes every question that is of a connection,
+// open or waiting, when the connection ends: the words it shows of the roster
+// are those of the connection it was asked on, and they are not carried to
+// another connection or rebuilt from the new status reply. Nothing is sent,
+// and a confirming key pressed after this answers no question. One notice
+// says so when any question was withdrawn.
+func (a *App) withdrawConnectionQuestions() {
+	withdrawn := false
+	a.questions = slices.DeleteFunc(a.questions, func(q *question) bool {
+		if q.conn == nil {
+			return false
+		}
+		withdrawn = true
+		return true
+	})
+	if a.question != nil && a.question.conn != nil {
+		withdrawn = true
+		a.closeQuestion("")
+		a.nextQuestion()
+	}
+	if withdrawn {
+		a.say(sandboxQuestionWithdrawn)
+	}
 }
 
 // sandboxOffQuestion is the question's lines for conv, or for the
@@ -214,14 +251,20 @@ func (a *App) runInstanceLines() []string {
 	return lines
 }
 
-// sandboxOffConfirmed is y to the question asked for conv: the set, sent on
-// the connection present now; or, for a conversation to be made, the create
-// first. The question is of the conversation it was asked for: a y after the
-// operator moved to another conversation sends nothing.
-func (a *App) sandboxOffConfirmed(conv string) tea.Cmd {
+// sandboxOffConfirmed is y to the question asked for conv on cl: the set,
+// sent on that connection; or, for a conversation to be made, the create
+// first. The question is of the conversation it was asked for and of the
+// connection it was asked on: a y after the operator moved to another
+// conversation sends nothing, and so does one after the connection changed,
+// though the question is withdrawn when its connection ends and a y then
+// answers no question.
+func (a *App) sandboxOffConfirmed(cl *client.Client, conv string) tea.Cmd {
 	switch {
 	case a.cl == nil:
 		a.say(sandboxOffWord + ": not connected; nothing sent")
+		return nil
+	case a.cl != cl:
+		a.say(sandboxQuestionWithdrawn)
 		return nil
 	case !a.sandboxFeature():
 		a.say(sandboxOffWord + ": " + sandboxUnsupported)

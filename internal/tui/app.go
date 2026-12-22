@@ -2037,8 +2037,9 @@ func (a *App) onContent(msg contentMsg) (tea.Model, tea.Cmd) {
 // hello shows a new run; status is fetched on every connect.
 func (a *App) reconnect() tea.Cmd {
 	a.gen++
-	a.hiddenSeqs = nil   // the numbers of another connection's journal say nothing of these
-	a.sandboxFloor = nil // likewise
+	a.hiddenSeqs = nil              // the numbers of another connection's journal say nothing of these
+	a.sandboxFloor = nil            // likewise
+	a.withdrawConnectionQuestions() // a /sandbox off question is of the connection it was asked on (sandbox_command.go)
 	var lost tea.Cmd
 	if a.cl != nil || a.pending != nil {
 		// A connection was held, or an engine had answered hello on one being

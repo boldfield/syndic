@@ -518,6 +518,98 @@ func TestSandboxOffQuestionSaysWhatARunInstanceServerRunsAs(t *testing.T) {
 	})
 }
 
+// Carried from review: a /sandbox off question is of the connection it was
+// asked on. Its words of the roster are from that connection's status reply,
+// so when the connection ends the question is withdrawn: it is not carried
+// to the new connection and not rebuilt from the new status reply. After the
+// reconnect the screen shows no line of the old question and a confirming
+// key sends nothing; the question asked again shows the roster of the
+// present connection. The sandbox read is refused on both connections, so
+// the status line says checking throughout and nothing here is from a
+// snapshot.
+func TestSandboxOffQuestionIsWithdrawnWhenItsConnectionEnds(t *testing.T) {
+	run := func(unconfined string) wire.MCPServerStatus {
+		return wire.MCPServerStatus{Name: "loc", Transport: "stdio", Instance: "run", SharedLine: `mcp server "loc" is shared by every participant`, UnconfinedLine: unconfined}
+	}
+	const (
+		confined   = `the roster has sandbox = "required", so it runs confined`
+		unconfined = `the roster has sandbox = "none", so it is unconfined already`
+	)
+	// Every line of the question, by a part that fits one screen row.
+	questionParts := []string{"Take conversation", "filesystem and network confinement are unenforced", "Any program of this user", `instance = "run"`, "y sends opt_out: true"}
+	required := wire.StatusReply{MCPServers: []wire.MCPServerStatus{run("")}}
+	none := wire.StatusReply{MCPServers: []wire.MCPServerStatus{run(`mcp server "loc": exec: sandbox none; filesystem and network confinement are unenforced`)}}
+
+	eng := newSandboxEngine(t, sandboxFeature)
+	eng.status.Store(&required)
+	eng.refuse.Store(true) // no snapshot on either connection
+	r := newSandboxRig(t, eng)
+	r.handle(r.one("the connection"))
+	r.wantPhrase("while checking", phraseChecking)
+	r.command("/sandbox off")
+	r.wantScreen("the question", confined)
+	r.wantScreen("the question", questionParts...)
+
+	// The engine behind the socket now has a roster with sandbox = "none".
+	eng.status.Store(&none)
+	r.reconnect()
+	r.handle(r.one("the reconnect"))
+	r.wantPhrase("after the reconnect", phraseChecking)
+	r.wantNoQuestion("after the reconnect")
+	r.wantNotOnScreen("after the reconnect", confined, unconfined)
+	r.wantNotOnScreen("after the reconnect", questionParts...)
+	r.wantScreen("after the reconnect", "/sandbox off: the question was withdrawn")
+	r.press("y")
+	r.wantSets("y after the reconnect")
+	r.wantCreates("y after the reconnect", 0)
+	r.wantReads("y after the reconnect", reads(2)...)
+	if got := r.app.input.Value(); got != "y" {
+		t.Errorf("the y after the reconnect went to %q, want the input line", got)
+	}
+	r.app.input.SetValue("")
+
+	// Asked again, the question is of the present connection.
+	r.command("/sandbox off")
+	r.wantScreen("asked again", unconfined)
+	r.wantScreen("asked again", questionParts...)
+	r.wantNotOnScreen("asked again", confined)
+	r.press("n")
+	r.wantSets("n")
+	r.wantNoQuestion("n")
+
+	// Confirmed on the present connection, the set goes.
+	r.command("/sandbox off")
+	eng.refuseSet.Store(nil)
+	eng.refuse.Store(false)
+	r.press("y")
+	r.wantSets("y on the present connection", setOf(sandboxConv, true))
+}
+
+// A /sandbox off question waiting behind another question is withdrawn with
+// the connection too, and the other question stays.
+func TestSandboxOffQuestionWaitingIsWithdrawnWhenItsConnectionEnds(t *testing.T) {
+	eng := newSandboxEngine(t, sandboxFeature)
+	r := newSandboxRig(t, eng)
+	r.handle(r.one("the connection"))
+	other := &question{lines: []string{"Another question?"}, yes: func(*App) tea.Cmd { return nil }, no: func(*App) tea.Cmd { return nil }}
+	r.app.ask(other)
+	// The other question owns the keyboard, so /sandbox off is asked as
+	// the command asks it, and waits.
+	r.run(r.app.sandboxOff())
+	if len(r.app.questions) != 1 || r.app.question != other {
+		t.Fatalf("the /sandbox off question did not wait behind the other: open %v, waiting %d", r.app.question, len(r.app.questions))
+	}
+	r.reconnect()
+	r.handle(r.one("the reconnect"))
+	if r.app.question != other || len(r.app.questions) != 0 {
+		t.Errorf("after the reconnect: open %v, waiting %d; want the other question open and none waiting", r.app.question, len(r.app.questions))
+	}
+	r.wantScreen("after the reconnect", "Another question?", "the question was withdrawn")
+	r.press("y")
+	r.wantNoQuestion("y answered the other question")
+	r.wantSets("y after the reconnect")
+}
+
 // Line 26: an engine without the feature: the TUI answers /sandbox, in every
 // form, with the notice and sends nothing.
 func TestSandboxWithoutTheFeatureSaysSoAndSendsNothing(t *testing.T) {
