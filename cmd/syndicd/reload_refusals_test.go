@@ -294,9 +294,9 @@ func TestReloadBusyWithADeliveryLeavesTheRunUnchanged(t *testing.T) {
 	p.stop()
 }
 
-// applyRoster is procRoster with a review preset whose author may write
+// reloadApplyRoster is procRoster with a review preset whose author may write
 // files.
-func applyRoster() string {
+func reloadApplyRoster() string {
 	return procRoster() + `
 [presets.writereview]
 mode = "review"
@@ -315,7 +315,7 @@ max_calls_per_turn = 5
 // apply then completes, and a reload afterwards is accepted.
 func TestReloadBusyWithAnApplyLeavesTheRunUnchanged(t *testing.T) {
 	t.Parallel()
-	e := newProcEnv(t, applyRoster())
+	e := newProcEnv(t, reloadApplyRoster())
 	p := e.start(procOpts{env: []string{procScenarioEnv + "=apply", procApplyEnv + "=gate"}})
 	first := p.waitStarted()
 	workspace := t.TempDir()
