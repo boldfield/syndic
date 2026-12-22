@@ -151,6 +151,9 @@ type EndpointProfile struct {
 	RefereeModel      string               `toml:"referee_model"`    // model for web tool referee
 	RefereeEndpoint   string               `toml:"referee_endpoint"` // optional local endpoint for referee
 	BadGateway        string               `toml:"bad_gateway"`      // "uncertain" (default) or "server_fault"
+	// MaxToolDefinitions is the most tool definitions one request to the
+	// endpoint may carry (v13 delta, section 7); absent, nothing is checked.
+	MaxToolDefinitions *int `toml:"max_tool_definitions"`
 
 	RateLimitScope    *string `toml:"rate_limit_scope"`     // non-empty name when set; see ScopeKey
 	RateLimitPerModel bool    `toml:"rate_limit_per_model"` // default false
@@ -348,6 +351,9 @@ type Preset struct {
 	// Description is written by the operator for the selector's candidate
 	// list (v11 delta, section 2); at most 200 bytes.
 	Description string `toml:"description"`
+	// MCPDeferred names the MCP servers whose tools the preset offers by
+	// index rather than as provider tools (v13 delta, section 2).
+	MCPDeferred []string `toml:"mcp_deferred"`
 }
 
 // EffectiveMinReviewers is min_reviewers, or, when absent, the number of

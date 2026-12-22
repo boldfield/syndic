@@ -1,0 +1,134 @@
+# Example configuration with deferred MCP tools and a bound on tool definitions
+
+default_preset = "review-deferred"
+
+[deadlines]
+attempt     = "300s"
+turn        = "900s"
+delivery    = "60s"
+
+[budgets]
+calibration_safety          = 0.75
+message_overhead_tokens     = 8
+request_overhead_tokens     = 16
+context_margin              = 0.10
+author_max_output_tokens    = 4096
+reviewer_max_output_tokens  = 2048
+delivery_max_tokens         = 64
+turn_max_estimated_tokens   = 2000000
+
+[engine]
+stop_grace = "5s"
+
+[pools.default]
+concurrency             = 1
+uncertain_release_after = "0s"
+
+# Tool configuration
+[tools]
+allow_web_with_read         = true
+max_fetches_per_turn        = 20
+max_calls_per_turn          = 20
+max_reviewer_calls          = 10
+max_result_bytes            = 65536
+protected_paths             = [".git/", ".syndic/", ".env*"]
+file_egress_destinations    = ["local", "trusted"]
+
+[tools.web]
+allowed_hosts = ["*.anthropic.com", "*.github.com"]
+
+# The web_search provider. web_search is offered only with this table set, a
+# provider implementation of that name built into the engine, and a host that
+# passes the pre-send checks and the allowlist above. The query is sent to
+# this host whatever else is set. The credential named by auth goes to this
+# host only and is never journaled.
+[tools.web.search]
+provider = "example-search"
+host = "search.anthropic.com"
+auth = { source = "env", name = "SEARCH_API_KEY" }
+
+[tools.referee]
+max_output_tokens = 64
+
+[[participants]]
+id = "author"
+model = "claude-opus"
+route = "api"
+endpoint = "local"
+eligible_roles = ["author"]
+pool = "default"
+context_tokens = 200000
+bytes_per_token = 3.5
+
+[[participants]]
+id = "reviewer1"
+model = "claude-sonnet"
+route = "api"
+endpoint = "local"
+eligible_roles = ["reviewer"]
+pool = "default"
+context_tokens = 200000
+bytes_per_token = 3.5
+
+[[participants]]
+id = "reviewer2"
+model = "gpt-4"
+route = "api"
+endpoint = "trusted"
+eligible_roles = ["reviewer"]
+pool = "default"
+context_tokens = 128000
+bytes_per_token = 4.0
+
+[[endpoints]]
+name = "local"
+base_url = "http://localhost:11434/v1"
+declared_location = "local"
+declared_execution = "local"
+declared_billing = "none"
+network_dependency = "none"
+dialect = "chat_completions_v1"
+models = ["claude-opus", "claude-sonnet"]
+tokens_per_byte_max = 1.0
+referee_model = "claude-haiku"
+max_tool_definitions = 12
+
+[[endpoints]]
+name = "trusted"
+base_url = "https://api.openai.com/v1"
+declared_location = "cloud"
+declared_execution = "remote"
+declared_billing = "metered"
+spending_control = "external"
+network_dependency = "none"
+dialect = "chat_completions_v1"
+models = ["gpt-4", "gpt-3.5-turbo"]
+tokens_per_byte_max = 1.0
+referee_model = "gpt-3.5-turbo"
+
+[mcp.docs]
+transport = "stdio"
+command = "docs-server"
+[mcp.docs.tools]
+search = "read"
+fetch = "read"
+publish = "effect"
+
+[mcp.tickets]
+transport = "stdio"
+command = "tickets-server"
+[mcp.tickets.tools]
+lookup = "read"
+
+# docs is offered by index; tickets is offered as provider tools.
+[presets.review-deferred]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer1", "reviewer2"]
+tools = ["read", "mcp:docs", "mcp:tickets/lookup"]
+reviewer_tools = ["read", "mcp:docs/search"]
+mcp_deferred = ["docs"]
+
+[policy]
+local_only = false
+allowed_destinations = ["local", "trusted"]
