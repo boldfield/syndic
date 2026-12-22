@@ -152,16 +152,18 @@ func (a *App) runInstanceLine() string {
 		return ""
 	}
 	var names []string
+	none := false
 	for _, srv := range st.MCPServers {
 		if srv.Instance == "run" {
 			names = append(names, srv.Name)
+			none = none || srv.UnconfinedLine != ""
 		}
 	}
 	if len(names) == 0 {
 		return ""
 	}
 	list := strings.Join(names, ", ")
-	if st.Exec != nil && st.Exec.OptOut != "" {
+	if none {
 		return fmt.Sprintf("The opt-out does not change the shared server %s: the roster has sandbox = \"none\", so it is unconfined already.", list)
 	}
 	return fmt.Sprintf("The opt-out does not change the shared server %s: the roster has sandbox = \"required\", so it runs confined.", list)

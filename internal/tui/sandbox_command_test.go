@@ -94,11 +94,13 @@ func newNoConversationRig(t *testing.T, eng *sandboxEngine) *sandboxRig {
 }
 
 func sandboxStatus(servers []wire.MCPServerStatus, rosterNone bool) *wire.StatusReply {
-	st := &wire.StatusReply{MCPServers: servers}
+	// No preset grants exec in either case: the setting is read from the
+	// servers' own lines, as the engine's status carries it.
+	st := &wire.StatusReply{MCPServers: slices.Clone(servers), Exec: &wire.ExecStatus{OffReason: "not_granted"}}
 	if rosterNone {
-		st.Exec = &wire.ExecStatus{Offered: true, OptOut: sandboxNoneConsequences}
-	} else {
-		st.Exec = &wire.ExecStatus{Offered: true}
+		for i := range st.MCPServers {
+			st.MCPServers[i].UnconfinedLine = "unconfined"
+		}
 	}
 	return st
 }

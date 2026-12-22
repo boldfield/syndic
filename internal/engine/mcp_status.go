@@ -23,7 +23,7 @@ func (e *Engine) mcpServerStatuses() []wire.MCPServerStatus {
 			exposed[server] = append(exposed[server], p.ID)
 		}
 	}
-	unconfined := e.execState != nil && e.execState.none
+	unconfined := e.roster.ExecSettings().Sandbox == config.ExecSandboxNone
 	out := make([]wire.MCPServerStatus, 0, len(names))
 	for _, name := range names {
 		cfg := e.roster.MCP.Servers[name]
