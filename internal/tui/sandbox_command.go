@@ -294,6 +294,11 @@ func (a *App) onSandboxCmd(msg sandboxCmdMsg) tea.Cmd {
 	took := a.takeSandboxReply(msg.cl, reply)
 	switch {
 	case took:
+		// The notice of the earlier accepted reply goes before this one is
+		// shown, whatever its snapshot: the two may give the same values
+		// and still stand in different places (the panel and the message
+		// line), and only the one tracked is withdrawn with the snapshot.
+		a.withdrawSandboxSaid()
 		line := prefix + result
 		a.say(line)
 		a.sandboxSaid = &sandboxSaid{conv: reply.ConversationID, snap: *a.sandbox, line: line}
@@ -417,6 +422,20 @@ func (a *App) syncSandboxSaid() {
 		return
 	}
 	if held := a.sandboxHeld(); held != nil && *held == s.snap && a.conversationID == s.conv {
+		return
+	}
+	a.withdrawSandboxSaid()
+}
+
+// withdrawSandboxSaid takes the notice a command showed of a snapshot off
+// the screen, whatever the snapshot held now: from the panel when the panel
+// holds that line alone, and from the message line when it carries the line
+// or the first word the panel left there. Another accepted reply withdraws
+// the notice before it is shown, so two notices of the state never stand
+// together, one in each place, with only the later one tracked.
+func (a *App) withdrawSandboxSaid() {
+	s := a.sandboxSaid
+	if s == nil {
 		return
 	}
 	a.sandboxSaid = nil

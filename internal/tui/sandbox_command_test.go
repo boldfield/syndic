@@ -810,6 +810,52 @@ func TestSandboxStateNoticeLeavesWithItsSnapshot(t *testing.T) {
 		r.wantNotOnScreen("the second reply", "does not permit it")
 		r.wantScreen("the second reply", "the opt-out is removed")
 	})
+	// Two accepted replies whose snapshots are identical: an idempotent
+	// /sandbox on of a conversation with no opt-out, then /sandbox alone,
+	// both answered with the same five values, at a width that puts the
+	// first notice in the panel and the second on the message line. The
+	// first notice goes when the second is shown, and a newer event's read
+	// then leaves no notice of either beside the status line it changes.
+	t.Run("two accepted replies of the same snapshot", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature)
+		eng.reply.Store(&noneStoredFix)
+		r := newSandboxRig(t, eng)
+		r.handle(r.one("the connection"))
+		r.wantHeld("the opening", &noneStoredFix)
+		off := false
+		first := r.cmdReply("/sandbox on", r.command("/sandbox on")) // seq 0, a no-op
+		second := r.cmdReply("/sandbox", r.command("/sandbox"))      // seq 0, the same values
+		long := "/sandbox on: conversation conv-1: " + describeSandboxReply(&off, noneStoredFix)
+		short := "/sandbox: conversation conv-1: " + describeSandboxReply(nil, noneStoredFix)
+		if len(short) >= len(long) {
+			t.Fatalf("the fixtures do not differ in length: %d and %d", len(short), len(long))
+		}
+		width := (len(short) + len(long)) / 2
+		r.app.Update(tea.WindowSizeMsg{Width: width, Height: 30})
+		r.update(first)
+		r.wantHeld("the first reply", &noneStoredFix)
+		if len(r.app.panel) != 1 || r.app.panel[0] != long || r.app.refusal != "/sandbox" {
+			t.Fatalf("the first reply: panel %v, message %q; want the panel to hold the line", r.app.panel, r.app.refusal)
+		}
+		r.wantScreen("the first reply", "the opt-out is removed")
+		r.update(second)
+		r.wantHeld("the second reply", &noneStoredFix)
+		if len(r.app.panel) != 0 || r.app.refusal != short {
+			t.Errorf("the second reply: panel %v, message %q; want no panel and the message line", r.app.panel, r.app.refusal)
+		}
+		r.wantNotOnScreen("the second reply", "the opt-out is removed")
+		r.wantScreen("the second reply", "no opt-out is stored")
+		// Another client sets the opt-out: the event drops the snapshot and
+		// its read gives one of other values. Neither notice stays.
+		eng.reply.Store(&inForceFix)
+		r.event(sandboxConv, 3, true)
+		r.wantPhrase("the event", phraseChecking)
+		r.wantNotOnScreen("the event dropped the snapshot", "the opt-out is removed", "no opt-out is stored")
+		r.handle(r.one("the event"))
+		r.wantHeld("the event's read", &inForceFix)
+		r.wantPhrase("the event's read", phraseNoSandbox)
+		r.wantNotOnScreen("the event's read", "the opt-out is removed", "no opt-out is stored", "seq 0")
+	})
 	t.Run("the operator left the conversation", func(t *testing.T) {
 		eng := newSandboxEngine(t, sandboxFeature, wire.FeatureForks)
 		r := newSandboxRig(t, eng)
