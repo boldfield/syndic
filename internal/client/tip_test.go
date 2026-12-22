@@ -86,10 +86,13 @@ func TestRequireTipNeedsTipAndPresets(t *testing.T) {
 			if sent.Load() != 0 {
 				t.Fatalf("%d requests were sent, want none", sent.Load())
 			}
-			// SubmitToConversation is guarded the same way (its prefix lookup may be sent).
+			// SubmitToConversation is refused the same way, before its prefix lookup.
 			_, err = c.SubmitToConversation(context.Background(), "conv", tc.req)
-			if !errors.Is(err, ErrEngineOlder) {
-				t.Fatalf("SubmitToConversation: err = %v, want the refusal", err)
+			if !errors.Is(err, ErrEngineOlder) || !errors.Is(err, ErrNeverSent) {
+				t.Fatalf("SubmitToConversation: err = %v, want the refusal, never sent", err)
+			}
+			if sent.Load() != 0 {
+				t.Fatalf("SubmitToConversation sent %d requests, want none", sent.Load())
 			}
 		})
 	}
@@ -117,8 +120,12 @@ func TestRequireTipMemberIsExactName(t *testing.T) {
 		}
 	}
 	// An escaped spelling decodes to the member.
-	if err := c.requireFeatures(wire.RequestSubmit, json.RawMessage(`{"require_tip":"x"}`)); !errors.Is(err, ErrEngineOlder) {
+	escaped := json.RawMessage(`{"require\u005ftip":"x"}`)
+	if err := c.requireFeatures(wire.RequestSubmit, escaped); !errors.Is(err, ErrEngineOlder) {
 		t.Errorf("escaped member: err = %v, want refused", err)
+	}
+	if _, err := c.Prepare(wire.RequestSubmit, escaped); !errors.Is(err, ErrEngineOlder) {
+		t.Errorf("Prepare of the escaped member: err = %v, want refused", err)
 	}
 }
 

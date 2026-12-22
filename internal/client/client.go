@@ -607,6 +607,15 @@ func (c *Client) Deliberation(ctx context.Context, turnID string, cursor *string
 // workspace that differs from the conversation's is refused by the engine as
 // workspace_mismatch, which journals nothing.
 func (c *Client) SubmitToConversation(ctx context.Context, prefix string, req wire.SubmitRequest) (wire.SubmitReply, error) {
+	// The engine's features are checked before the lookup, so a submit the
+	// engine cannot honour sends nothing, not even the lookup.
+	encoded, err := json.Marshal(req)
+	if err != nil {
+		return wire.SubmitReply{}, fmt.Errorf("create request: %w", err)
+	}
+	if err := c.requireFeatures(wire.RequestSubmit, encoded); err != nil {
+		return wire.SubmitReply{}, err
+	}
 	conv, err := c.Conversation(ctx, prefix)
 	if err != nil {
 		return wire.SubmitReply{}, err
