@@ -283,6 +283,7 @@ func TestSubmitTipWhileProbingIsProbing(t *testing.T) {
 	if err := eng.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = eng.Stop(context.Background()) })
 	if len(errs) != 2 {
 		t.Fatal("the probe hook never ran")
 	}
