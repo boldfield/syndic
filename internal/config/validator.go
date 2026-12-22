@@ -547,6 +547,12 @@ func (r *Roster) Validate() error {
 		}
 	}
 
+	for _, ep := range r.Endpoints {
+		if ep.MaxToolDefinitions != nil && *ep.MaxToolDefinitions < 1 {
+			errs = append(errs, fmt.Errorf("endpoint %q max_tool_definitions must be a positive integer", ep.Name))
+		}
+	}
+
 	// Validate participant context_tokens and bytes_per_token
 	for _, p := range r.Participants {
 		if p.ContextTokens != nil && *p.ContextTokens < 1 {
@@ -691,6 +697,8 @@ func (r *Roster) Validate() error {
 		}
 
 		errs = append(errs, r.validatePresetMCP(name, preset)...)
+		errs = append(errs, r.validatePresetMCPDeferred(name, preset)...)
+		errs = append(errs, r.validatePresetToolDefinitions(name, preset)...)
 
 		// Every participant file-derived content could reach must be on an
 		// endpoint it may go to; the error names the participant and the route.
