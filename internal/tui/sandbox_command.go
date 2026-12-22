@@ -261,13 +261,11 @@ func (a *App) onSandboxCmd(msg sandboxCmdMsg) (tea.Model, tea.Cmd) {
 	floor, seen := a.sandboxFloor[conv]
 	stale := seen && msg.reply.Seq < floor
 	if a.takeSandboxReply(msg.cl, msg.reply) {
-		a.say(describeSandbox(msg.kind, msg.optOut, msg.reply))
+		a.saySandboxState(describeSandbox(msg.kind, msg.optOut, msg.reply))
 		return a, nil
 	}
 	if stale {
-		// By the rule of seq the reply is not the state now; what is shown
-		// must not contradict the status line.
-		a.say(fmt.Sprintf("/sandbox: the reply for conversation %s was superseded by a newer state; the status line shows the present one", shortID(conv)))
+		a.saySuperseded(conv)
 		return a, nil
 	}
 	// The reply is the newest seen of its conversation, which is not open
@@ -275,6 +273,69 @@ func (a *App) onSandboxCmd(msg sandboxCmdMsg) (tea.Model, tea.Cmd) {
 	// the open one, is not its.
 	a.say(describeSandbox(msg.kind, msg.optOut, msg.reply) + "; that conversation is not open now")
 	return a, nil
+}
+
+// saySuperseded is the notice of a reply that the rule of seq does not take,
+// a newer state of conv having been handled. The reply is not shown as the
+// state. What the notice says of the newer state is only what the TUI knows
+// of it now: that conv is not open, that its state has not been read since,
+// or the snapshot held, which it then describes.
+func (a *App) saySuperseded(conv string) {
+	head := fmt.Sprintf("/sandbox: the reply for conversation %s was superseded by a newer state and is not shown", shortID(conv))
+	held := a.sandboxHeld()
+	switch {
+	case conv != a.conversationID:
+		a.say(head + "; that conversation is not open now")
+	case held == nil:
+		a.say(head + "; the newer state has not been read yet")
+	default:
+		a.saySandboxState(head + "; the state held now: " + describeState(conv, held.OptOut, held.NextTurn, held.Permitted))
+	}
+}
+
+// sandboxStateNotice is a /sandbox notice that describes the snapshot held
+// when it was shown: its words, and that snapshot.
+type sandboxStateNotice struct {
+	line string
+	conv string
+	snap sandboxSnapshot
+}
+
+// saySandboxState shows line, which describes the snapshot held now, and
+// keeps it as the notice that rests on that snapshot.
+func (a *App) saySandboxState(line string) {
+	a.say(line)
+	a.sandboxShown = nil
+	if held := a.sandboxHeld(); held != nil {
+		a.sandboxShown = &sandboxStateNotice{line: line, conv: a.conversationID, snap: *held}
+	}
+}
+
+// withdrawStaleSandboxNotice takes a /sandbox notice of the state off the
+// screen once the snapshot it describes is no longer the one held (v26 delta,
+// section 7: what the TUI draws of the state rests on the snapshot held). A
+// snapshot dropped at a moment, one of other values, another conversation
+// opened and a connection lost all withdraw it, so the screen never shows a
+// command's account of a state beside a status line of another. A notice
+// already replaced by another message is only forgotten.
+func (a *App) withdrawStaleSandboxNotice() {
+	n := a.sandboxShown
+	if n == nil {
+		return
+	}
+	if held := a.sandboxHeld(); held != nil && a.conversationID == n.conv && *held == n.snap {
+		return
+	}
+	a.sandboxShown = nil
+	switch {
+	case a.refusal == n.line:
+		a.refusal = ""
+	case len(a.panel) == 1 && a.panel[0] == n.line:
+		a.panel, a.panelRow = nil, 0
+		if strings.HasPrefix(n.line, a.refusal) {
+			a.refusal = ""
+		}
+	}
 }
 
 // sandboxVerb is the word after /sandbox of a set that asked for optOut.
@@ -308,15 +369,21 @@ func describeSandbox(kind sandboxKind, asked bool, r wire.ConversationSandboxRep
 	if kind == sandboxSet {
 		head += " " + sandboxVerb(asked)
 	}
+	return head + ": " + describeState(r.ConversationID, r.OptOut, r.NextTurn, r.Permitted)
+}
+
+// describeState says a conversation's stored opt-out, what its next turn
+// would be recorded as, and what the roster permits.
+func describeState(conv string, optOut bool, nextTurn string, permitted bool) string {
 	state := "no opt-out stored"
-	if r.OptOut {
+	if optOut {
 		state = "opt-out stored"
 	}
-	line := fmt.Sprintf("%s: conversation %s: %s; the next turn would be recorded %s", head, shortID(r.ConversationID), state, r.NextTurn)
+	line := fmt.Sprintf("conversation %s: %s; the next turn would be recorded %s", shortID(conv), state, nextTurn)
 	switch {
-	case r.OptOut && r.NextTurn == "required":
+	case optOut && nextTurn == "required":
 		line += "; the roster does not permit the opt-out, so its turns run sandboxed"
-	case r.Permitted:
+	case permitted:
 		line += "; the roster permits opt-outs"
 	default:
 		line += "; the roster does not permit opt-outs"

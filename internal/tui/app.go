@@ -70,6 +70,7 @@ type App struct {
 	hideHolds      map[int]int                   // /hide requests awaiting their decision, by the opening that sent them: the prompt is held meanwhile
 	sandbox        *sandboxSnapshot              // the snapshot of the open conversation's sandbox state, if one is held
 	presentNotice  int                           // the id of the notice of the present state in the chat, or 0 while none is
+	sandboxShown   *sandboxStateNotice           // the /sandbox notice on screen that describes the snapshot held, or nil
 	sandboxPending map[string]turnSandbox        // what a submit's reply said of a turn whose record does not exist yet
 	sandboxFloor   map[string]int64              // the greatest seq handled in a conversation_sandbox reply or event, per conversation, on this connection
 	hiddenSeqs     map[string]int64              // the highest seq seen in a conversation_hidden reply, per conversation, on this connection
@@ -706,6 +707,7 @@ func (a *App) Init() tea.Cmd {
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	a.noteInput(msg)
 	_, cmd := a.update(msg)
+	a.withdrawStaleSandboxNotice()
 	a.syncTitle()
 	a.syncStatus()
 	a.refreshApplyForm()

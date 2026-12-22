@@ -928,3 +928,139 @@ func TestSandboxNoConversationNoticeFollowsTheFeatures(t *testing.T) {
 		}
 	}
 }
+
+// holdCommand types line and Enter and returns the reply of the /sandbox
+// request it sent, not yet handled.
+func (r *sandboxRig) holdCommand(line string) tea.Msg {
+	r.t.Helper()
+	r.app.input.SetValue(line)
+	r.update(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, m := range r.others {
+		if _, ok := m.(sandboxCmdMsg); ok {
+			return m
+		}
+	}
+	r.t.Fatalf("%s sent no request", line)
+	return nil
+}
+
+// A superseded reply's notice says only what the TUI knows of the newer state,
+// on the screen: with the conversation no longer open, and with the newer
+// state not read (its read refused, the status line at sandbox: checking), it
+// does not say the status line shows the present state.
+func TestSandboxSupersededNoticeFollowsWhatIsKnown(t *testing.T) {
+	t.Run("not open", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature, wire.FeatureForks)
+		r := newSandboxRig(t, eng)
+		r.drain()
+		eng.reply.Store(&setFix)
+		stale := r.holdCommand("/sandbox on")
+		newer := at(inForceFix, 5)
+		eng.reply.Store(&newer)
+		r.event(sandboxConv, 5, true)
+		r.drain()
+		r.command("/new")
+		r.update(stale)
+		r.drain()
+		screen := r.screen()
+		if !strings.Contains(screen, "superseded") || !strings.Contains(screen, "that conversation is not open now") {
+			t.Errorf("the screen does not say the reply was superseded of a conversation not open: %q", screen)
+		}
+		if strings.Contains(screen, "status line") || strings.Contains(screen, "no opt-out stored") {
+			t.Errorf("the screen describes a state it does not show: %q", screen)
+		}
+		r.wantPhrase("no conversation open", "")
+	})
+	t.Run("not read", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature)
+		r := newSandboxRig(t, eng)
+		r.drain()
+		eng.reply.Store(&setFix)
+		stale := r.holdCommand("/sandbox on")
+		eng.refuse.Store(true)
+		r.event(sandboxConv, 5, true)
+		r.drain()
+		r.wantHeld("the newer state's read was refused", nil)
+		r.update(stale)
+		r.drain()
+		r.wantHeld("after the stale reply", nil)
+		r.wantPhrase("after the stale reply", phraseChecking)
+		screen := r.screen()
+		if !strings.Contains(screen, "superseded") || !strings.Contains(screen, "the newer state has not been read yet") {
+			t.Errorf("the screen does not say the newer state is not read: %q", screen)
+		}
+		if strings.Contains(screen, "status line") || strings.Contains(screen, "no opt-out stored") {
+			t.Errorf("the screen describes a state it does not show: %q", screen)
+		}
+	})
+	t.Run("held", func(t *testing.T) {
+		eng := newSandboxEngine(t, sandboxFeature)
+		r := newSandboxRig(t, eng)
+		r.drain()
+		eng.reply.Store(&setFix)
+		stale := r.holdCommand("/sandbox on")
+		newer := at(inForceFix, 5)
+		eng.reply.Store(&newer)
+		r.event(sandboxConv, 5, true)
+		r.drain()
+		r.update(stale)
+		r.drain()
+		r.wantHeld("after the stale reply", &newer)
+		r.wantPhrase("after the stale reply", phraseNoSandbox)
+		screen := r.screen()
+		if !strings.Contains(screen, "superseded") || !strings.Contains(screen, "the state held now: conversation conv-1: opt-out stored; the next turn would be recorded none") {
+			t.Errorf("the screen does not describe the state held: %q", screen)
+		}
+	})
+}
+
+// v26 section 7: what is drawn of the state rests on the snapshot held. A
+// /sandbox notice of the state stands while the snapshot it describes is
+// held, and leaves the screen once it is not: a newer state read, a newer
+// state whose read is refused, and another conversation opened.
+func TestSandboxStateNoticeLeavesWithItsSnapshot(t *testing.T) {
+	const old = "conversation conv-1: no opt-out stored; the next turn would be recorded required"
+	for _, c := range []struct {
+		name   string
+		then   func(r *sandboxRig, eng *sandboxEngine)
+		phrase string
+	}{
+		{"newer state read", func(r *sandboxRig, eng *sandboxEngine) {
+			newer := at(inForceFix, 5)
+			eng.reply.Store(&newer)
+			r.event(sandboxConv, 5, true)
+			r.drain()
+		}, phraseNoSandbox},
+		{"newer state not read", func(r *sandboxRig, eng *sandboxEngine) {
+			eng.refuse.Store(true)
+			r.event(sandboxConv, 5, true)
+			r.drain()
+		}, phraseChecking},
+		{"another conversation", func(r *sandboxRig, _ *sandboxEngine) {
+			r.command("/new")
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eng := newSandboxEngine(t, sandboxFeature, wire.FeatureForks)
+			first := at(plainFix, 1)
+			eng.reply.Store(&first)
+			r := newSandboxRig(t, eng)
+			r.drain()
+			r.command("/sandbox")
+			if screen := r.screen(); !strings.Contains(screen, old) {
+				t.Fatalf("the screen lacks the reply's notice: %q", screen)
+			}
+			// An event no newer than the snapshot is no moment: the notice stays.
+			r.event(sandboxConv, 1, false)
+			r.drain()
+			if screen := r.screen(); !strings.Contains(screen, old) {
+				t.Fatalf("an event of the same state took the notice away: %q", screen)
+			}
+			c.then(r, eng)
+			r.wantPhrase(c.name, c.phrase)
+			if screen := r.screen(); strings.Contains(screen, old) {
+				t.Errorf("the notice of the old snapshot is still on the screen: %q", screen)
+			}
+		})
+	}
+}
