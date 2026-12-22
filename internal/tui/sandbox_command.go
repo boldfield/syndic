@@ -16,7 +16,7 @@ import (
 const (
 	sandboxUsage          = "usage: /sandbox [on|off]"
 	sandboxUnsupported    = "/sandbox: the engine does not support it"
-	sandboxNoConversation = "/sandbox: there is no conversation; /sandbox off makes one, and a submit does too"
+	sandboxNoConversation = "/sandbox: there is no conversation"
 	sandboxNeedsTurn      = "/sandbox: a conversation must have a turn first; nothing sent"
 	// sandboxNoneConsequences is v7's line, in v7's words (section 3, "The
 	// opt-out"): the two consequences of a turn that runs without the sandbox.
@@ -72,13 +72,23 @@ func cmdSandbox(a *App, args []string) tea.Cmd {
 		return a.sandboxOff()
 	}
 	if a.conversationID == "" {
-		a.say(sandboxNoConversation + "; nothing sent")
+		a.say(a.sandboxNoConversationNotice())
 		return nil
 	}
 	if len(args) == 0 {
 		return sandboxReadForCommand(a.ctx, a.cl, a.conversationID)
 	}
 	return sandboxSetCmd(a.ctx, a.cl, a.conversationID, false, false)
+}
+
+// sandboxNoConversationNotice is the notice of /sandbox and /sandbox on with
+// no conversation open. It names /sandbox off as a way to make one only where
+// the engine has the feature forks, without which /sandbox off makes none.
+func (a *App) sandboxNoConversationNotice() string {
+	if a.cl.HelloHasFeature(wire.FeatureForks) {
+		return sandboxNoConversation + "; /sandbox off makes one, and a submit does too; nothing sent"
+	}
+	return sandboxNoConversation + "; a submit makes one; nothing sent"
 }
 
 // sandboxReadForCommand reads the open conversation's state for /sandbox.
@@ -247,13 +257,23 @@ func (a *App) onSandboxCmd(msg sandboxCmdMsg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	}
-	if !a.takeSandboxReply(msg.cl, msg.reply) {
-		// By the rule of seq the reply is not the state now; what is shown
-		// must not contradict the status line.
-		a.say(fmt.Sprintf("/sandbox: the reply for conversation %s was superseded by a newer state; the status line shows the present one", shortID(msg.reply.ConversationID)))
+	conv := msg.reply.ConversationID
+	floor, seen := a.sandboxFloor[conv]
+	stale := seen && msg.reply.Seq < floor
+	if a.takeSandboxReply(msg.cl, msg.reply) {
+		a.say(describeSandbox(msg.kind, msg.optOut, msg.reply))
 		return a, nil
 	}
-	a.say(describeSandbox(msg.kind, msg.optOut, msg.reply))
+	if stale {
+		// By the rule of seq the reply is not the state now; what is shown
+		// must not contradict the status line.
+		a.say(fmt.Sprintf("/sandbox: the reply for conversation %s was superseded by a newer state; the status line shows the present one", shortID(conv)))
+		return a, nil
+	}
+	// The reply is the newest seen of its conversation, which is not open
+	// now: it is said of that conversation, and the status line, which is of
+	// the open one, is not its.
+	a.say(describeSandbox(msg.kind, msg.optOut, msg.reply) + "; that conversation is not open now")
 	return a, nil
 }
 

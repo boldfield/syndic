@@ -848,3 +848,83 @@ func TestSandboxSetNeverSent(t *testing.T) {
 		t.Errorf("the notice: %q", got)
 	}
 }
+
+// v26 section 7: a command's reply that the rule of seq takes but whose
+// conversation is no longer open is not called superseded. The notice says
+// what the request came to, of that conversation, and that it is not open;
+// the screen of the conversation open now shows no state of it.
+func TestSandboxReplyAfterSwitchingAwayIsNotSuperseded(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		want string
+	}{
+		{"/sandbox on", "/sandbox on: conversation conv-1: no opt-out stored"},
+		{"/sandbox", "/sandbox: conversation conv-1: no opt-out stored"},
+	} {
+		t.Run(c.line, func(t *testing.T) {
+			eng := newSandboxEngine(t, sandboxFeature, wire.FeatureForks)
+			r := newSandboxRig(t, eng)
+			r.drain()
+			// The request is sent, and its reply is held back.
+			eng.reply.Store(&setFix)
+			r.app.input.SetValue(c.line)
+			r.update(tea.KeyMsg{Type: tea.KeyEnter})
+			var held tea.Msg
+			for _, m := range r.others {
+				if _, ok := m.(sandboxCmdMsg); ok {
+					held = m
+				}
+			}
+			if held == nil {
+				t.Fatal("no request was sent")
+			}
+			r.command("/new")
+			if r.app.conversationID != "" {
+				t.Fatalf("/new left %q open", r.app.conversationID)
+			}
+			r.update(held)
+			r.drain()
+			screen := r.screen()
+			if strings.Contains(screen, "superseded") {
+				t.Errorf("the screen says the reply was superseded: %q", screen)
+			}
+			if !strings.Contains(screen, c.want) || !strings.Contains(screen, "that conversation is not open now") {
+				t.Errorf("the screen does not say what the request came to: %q", screen)
+			}
+			if r.app.sandbox != nil {
+				t.Errorf("a snapshot is held with no conversation open: %+v", r.app.sandbox)
+			}
+			r.wantPhrase("no conversation open", "")
+		})
+	}
+}
+
+// Deliverable 6: the notice of /sandbox and /sandbox on with no conversation
+// open names /sandbox off as a way to make one only where the engine has the
+// feature forks; on the screen, for both combinations of features.
+func TestSandboxNoConversationNoticeFollowsTheFeatures(t *testing.T) {
+	for _, forks := range []bool{false, true} {
+		features := []string{sandboxFeature}
+		if forks {
+			features = append(features, wire.FeatureForks)
+		}
+		for _, line := range []string{"/sandbox", "/sandbox on"} {
+			eng := newSandboxEngine(t, features...)
+			r := newNoConversationRig(t, eng)
+			r.command(line)
+			screen := r.screen()
+			if !strings.Contains(screen, "there is no conversation") || !strings.Contains(screen, "nothing sent") {
+				t.Errorf("forks=%v %s: the screen lacks the notice: %q", forks, line, screen)
+			}
+			if got := strings.Contains(screen, "/sandbox off makes one"); got != forks {
+				t.Errorf("forks=%v %s: the screen offers /sandbox off: %v: %q", forks, line, got, screen)
+			}
+			if !strings.Contains(screen, "a submit") {
+				t.Errorf("forks=%v %s: the screen does not say a submit makes one: %q", forks, line, screen)
+			}
+			if len(eng.asks) != 0 || len(eng.created()) != 0 {
+				t.Errorf("forks=%v %s: sent %v %v", forks, line, eng.asks, eng.created())
+			}
+		}
+	}
+}
