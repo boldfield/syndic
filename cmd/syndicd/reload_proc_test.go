@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -50,7 +51,11 @@ import (
 // Each image, check child, command and MCP server records what it sees in
 // the test's record directory. Every process a test starts is in its own
 // process group; only that group is signalled, every wait has a deadline, and
-// the group is killed when the test ends.
+// the group is killed when the test ends. Every child a daemon starts for a
+// test, its check, a command, a server and any child of theirs, is owned by
+// the test from its first act, through the registry in the record directory
+// (childRegistry, registerChild), and the test's cleanup ends it whether or
+// not the daemon is still alive.
 
 // The environment of a daemon process. It is the environment of the original
 // start, so every image of the process has it.
@@ -68,6 +73,7 @@ const (
 	procExecSelfEnv = "SYNDICD_TEST_EXEC_SELF" // "INT" or "TERM": immediately before the replacement, the handoff's thread sends itself the signal and goes straight on
 	procExecHoldEnv = "SYNDICD_TEST_EXEC_HOLD" // the replacement itself (execImage) waits for this file first
 	procCheckEnv    = "SYNDICD_TEST_CHECK"     // how the check child behaves
+	procApplyEnv    = "SYNDICD_TEST_APPLY"     // "gate": an apply waits for apply-gate before writing its first file
 	procReplyEnv    = "SYNDICD_TEST_REPLY"     // "after_gone": a reload's reply is held until its client has gone
 	procCommandEnv  = "SYNDICD_TEST_COMMAND"   // the command of the exec scenario
 	procContainEnv  = "SYNDICD_TEST_CONTAIN"   // "unverifiable": the first image cannot confirm containment
@@ -84,6 +90,7 @@ const (
 	recordArg     = "-syndicd-test-record"      // a command: record, then run what follows
 	mcpStubArg    = "-syndicd-test-mcp"         // a local MCP server
 	lingerArg     = "-syndicd-test-linger"      // a child that outlives the engine
+	holdArg       = "-syndicd-test-hold"        // a command's holder: a child in the command's group that ends the group when the test's hold on the command ends
 )
 
 // procBudget bounds every wait of a process test.
@@ -239,6 +246,8 @@ func testRole() (int, bool) {
 			return mcpStub(os.Args[2:]), true
 		case lingerArg:
 			return linger(os.Args[2:]), true
+		case holdArg:
+			return holdCommand(), true
 		}
 	}
 	if os.Getenv(procDaemonEnv) == "" {
@@ -328,27 +337,126 @@ func fillDescriptors() (int, error) {
 	}
 }
 
-// recordAndRun is a command: it records itself under args[0], then runs
-// args[1:], if any, in its place.
+// recordAndRun is a command: it registers with the test's registry in
+// args[0] (registerChild), starts its holder, records itself under args[0],
+// then runs args[1:], if any, in its place. The holder (holdCommand) is a
+// child in the command's group that is given the registration's connection
+// and the read end of a pipe whose write end the command keeps across the
+// replacement of its image: it kills the group when the test ends the
+// connection, and exits when the pipe reports the command gone. So the test
+// holds the command from before it records anything, through whatever
+// program it becomes, until it exits.
 func recordAndRun(args []string) int {
 	if len(args) == 0 {
 		return 2
+	}
+	conn := registerChild("command", args[0])
+	life, err := startHolder(conn)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 70
 	}
 	recordSelf(args[0], "command")
 	if len(args) == 1 {
 		return 0
 	}
-	err := syscall.Exec(args[1], args[1:], os.Environ())
+	// The pipe's write end goes to the new image, which closes it by
+	// exiting; every other descriptor of the command's own closes here.
+	if _, err := unix.FcntlInt(life.Fd(), unix.F_SETFD, 0); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 70
+	}
+	err = syscall.Exec(args[1], args[1:], os.Environ())
 	_, _ = fmt.Fprintln(os.Stderr, err)
 	return 70
 }
 
-// linger is a child that outlives the engine: it records itself under
-// args[0] and exits once args[0]/release exists, or after procBudget.
+// startHolder starts a command's holder (holdCommand) in the command's
+// group, with the registration's connection conn on its descriptor 3 and the
+// read end of the life pipe on its descriptor 4, standard input, output and
+// error on the null device, and returns the pipe's write end. The holder is
+// released, not waited for: the command becomes another program, and the
+// holder outlives it by the instant the pipe takes to report it gone.
+func startHolder(conn *net.UnixConn) (*os.File, error) {
+	if conn == nil {
+		return nil, errors.New("a command's holder needs the test's registry")
+	}
+	cf, err := conn.File()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cf.Close() }()
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	exe, err := os.Executable()
+	if err != nil {
+		_ = w.Close()
+		return nil, err
+	}
+	holder := exec.Command(exe, holdArg)
+	holder.ExtraFiles = []*os.File{cf, r}
+	if err := holder.Start(); err != nil {
+		_ = w.Close()
+		return nil, err
+	}
+	_ = holder.Process.Release()
+	return w, nil
+}
+
+// holdCommand is a command's holder, a child in the command's group: it
+// waits on the test's connection, its descriptor 3, and on the life pipe,
+// its descriptor 4. When the test ends the connection it is ending the
+// command: the holder kills the group its parent leads, itself included.
+// When the pipe reports the command gone, every holder of the write end
+// having exited, it exits. A holder whose parent does not lead its group,
+// which no command of a supervisor's is, ends only itself when the
+// connection ends, as a child in a check's group does.
+func holdCommand() int {
+	hold, err := net.FileConn(os.NewFile(3, "hold"))
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	life := os.NewFile(4, "life")
+	if life == nil {
+		return 2
+	}
+	pgid, _ := syscall.Getpgid(0)
+	leads := pgid == os.Getppid()
+	gone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, life)
+		close(gone)
+	}()
+	ended := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, hold)
+		close(ended)
+	}()
+	select {
+	case <-gone:
+		return 0
+	case <-ended:
+		if leads {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+		return childUnheldExit
+	}
+}
+
+// linger is a child that outlives the engine: it registers with the test's
+// registry in args[0] (registerChild), records itself under args[0], and
+// exits once args[0]/release exists, or after procBudget. It stands for a
+// running command, as the program a command becomes, and for a child of a
+// server or of a check.
 func linger(args []string) int {
 	if len(args) == 0 {
 		return 2
 	}
+	holdOwnGroup(registerChild("linger", args[0]))
 	recordSelf(args[0], "linger")
 	for deadline := time.Now().Add(procBudget); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if _, err := os.Stat(filepath.Join(args[0], "release")); err == nil {
@@ -361,15 +469,17 @@ func linger(args []string) int {
 // stubTool is the one tool of the stub server.
 var stubTool = mcptest.NewTool("alpha", "stub tool alpha")
 
-// mcpStub is a local MCP server with one tool, alpha. It records itself
-// under args[0], and when args[0]/detach exists it starts a lingering child
-// in a session of its own, which outlives the engine. It serves its standard
-// input until it ends, and ends by itself after procBudget.
+// mcpStub is a local MCP server with one tool, alpha. It registers with the
+// test's registry in args[0] (registerChild), records itself under args[0],
+// and when args[0]/detach exists it starts a lingering child in a session of
+// its own, which outlives the engine. It serves its standard input until it
+// ends, and ends by itself after procBudget.
 func mcpStub(args []string) int {
 	if len(args) == 0 {
 		return 2
 	}
 	dir := args[0]
+	holdOwnGroup(registerChild("mcp", dir))
 	time.AfterFunc(procBudget, func() { os.Exit(3) })
 	recordSelf(dir, "mcp")
 	if _, err := os.Stat(filepath.Join(dir, "detach")); err == nil {
@@ -412,15 +522,48 @@ func mcpStub(args []string) int {
 	}
 }
 
+// checkOutputMarker is what a check that fails writes, which no reply may
+// carry.
+const checkOutputMarker = "check-output-marker"
+
 // checkProcess is the test binary run as the check child of a reload. It
-// records itself, and per procCheckEnv: "hold" holds its backend's support
+// connects to the test's registry (registerChild), records itself, and per
+// procCheckEnv: "hold" holds its backend's support
 // probe forever, as the probe of a check the engine must kill; "gate", once
 // the marks have been read, records so and waits until the file check-gate
-// exists in the record directory.
+// exists in the record directory; "output" exits 0 with output that is not
+// a check's; "error" writes to standard error and exits 2; "hang" starts a
+// grandchild in its group that holds its standard output and error open,
+// records both as check-waiting, and never returns; "silent" is "hang" with
+// no record of the check: the grandchild records itself, the check nothing.
 func checkProcess() int {
 	dir := os.Getenv(procDirEnv)
-	recordSelf(dir, "check")
-	switch os.Getenv(procCheckEnv) {
+	holdOwnGroup(registerChild("check", dir))
+	mode := os.Getenv(procCheckEnv)
+	if mode != "silent" {
+		recordSelf(dir, "check")
+	}
+	switch mode {
+	case "output":
+		_, _ = fmt.Fprintf(os.Stdout, "%s\nsha256 is not here\n", checkOutputMarker)
+		return 0
+	case "error":
+		_, _ = fmt.Fprintf(os.Stdout, "ok %s\n", checkOutputMarker)
+		_, _ = fmt.Fprintln(os.Stderr, checkOutputMarker)
+		return 2
+	case "hang", "silent":
+		exe, _ := os.Executable()
+		child := exec.Command(exe, lingerArg, dir)
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		rec := procRecord{Role: "check-waiting", PID: os.Getpid()}
+		if err := child.Start(); err == nil {
+			rec.Args = []string{strconv.Itoa(child.Process.Pid)}
+		}
+		if mode == "hang" {
+			appendRecord(dir, rec)
+		}
+		time.Sleep(procBudget)
+		return 0
 	case "hold":
 		backendConstructor = holdingBackend
 	case "gate":
@@ -569,6 +712,29 @@ func daemonProcess() int {
 				return err
 			}
 		}
+		if mode := os.Getenv(procCheckEnv); mode == "hang" || mode == "silent" {
+			// The check's deadline is reached when the file check-deadline
+			// exists, not when the clock says so.
+			o.ReloadCheckAfter = func(d time.Duration) (<-chan time.Time, func()) {
+				appendRecord(dir, procRecord{Role: "check-deadline-armed", PID: os.Getpid(), Args: []string{d.String()}})
+				fired, stop := make(chan time.Time, 1), make(chan struct{})
+				go func() {
+					for {
+						if _, err := os.Stat(filepath.Join(dir, "check-deadline")); err == nil {
+							fired <- time.Now()
+							return
+						}
+						select {
+						case <-stop:
+							return
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+				}()
+				var once sync.Once
+				return fired, func() { once.Do(func() { close(stop) }) }
+			}
+		}
 		switch fail {
 		case "run_opened":
 			opened := o.OnRunOpened
@@ -592,6 +758,20 @@ func daemonProcess() int {
 			appendRecord(dir, procRecord{Role: "start-failed", PID: os.Getpid()})
 			waitFile(filepath.Join(dir, "exit-gate"))
 		}
+	}
+	if os.Getenv(procApplyEnv) == "gate" {
+		// The first file of an apply is held, apply_started durable, until
+		// the file apply-gate exists.
+		var once sync.Once
+		journal.SetApplyHook(func(stage, _ string) error {
+			if stage == "write" {
+				once.Do(func() {
+					appendRecord(dir, procRecord{Role: "applying", PID: os.Getpid()})
+					waitFile(filepath.Join(dir, "apply-gate"))
+				})
+			}
+			return nil
+		})
 	}
 	if os.Getenv(procReplyEnv) == "after_gone" {
 		serverEngineHook = func(e server.Engine) server.Engine { return replyAfterGone{e} }
@@ -721,6 +901,15 @@ func (s scenario) adapter(participant string) transport.Adapter {
 				}
 				steps = append(steps, callStep(call), enginetest.Reply("allow the call reads files"), enginetest.Reply("done"))
 			}
+		case "deliver":
+			// The turn's answer, then its terminal delivery, which is
+			// outstanding until it is cancelled.
+			steps = []fake.Step{enginetest.Reply("hello"), {Kind: fake.StepKindHang}}
+		case "apply":
+			// A file written, which the turn stages, the answer, then the
+			// terminal deliveries.
+			args, _ := json.Marshal(map[string]string{"path": "n1.txt", "content": "one\n"})
+			steps = []fake.Step{callStep(toolCall("w1", tools.NameWriteFile, string(args))), enginetest.Reply("done"), enginetest.Reply("ack"), enginetest.Reply("ack")}
 		case "health":
 			steps = []fake.Step{{Kind: fake.StepKindHang}}
 		case "stuck":
@@ -749,6 +938,12 @@ func (s scenario) adapter(participant string) transport.Adapter {
 		return checkRecorder{Adapter: fake.New(steps, opts), dir: s.dir}
 	}
 	a := fake.New(steps, opts)
+	switch {
+	case s.name == "deliver" && participant == "author":
+		return completeRecorder{Adapter: a, dir: s.dir}
+	case s.name == "probe":
+		return heldProbe{Adapter: a, dir: s.dir}
+	}
 	if opts.BlockingCancel {
 		go func() {
 			waitFile(filepath.Join(s.dir, "release"))
@@ -775,6 +970,31 @@ func (a checkRecorder) CheckModels(ctx context.Context) (transport.ModelsCheck, 
 	return res, err
 }
 
+// completeRecorder records each request it is sent, as complete, before
+// sending it.
+type completeRecorder struct {
+	*fake.Adapter
+	dir string
+}
+
+func (a completeRecorder) Complete(ctx context.Context, req transport.CompleteRequest) (transport.CompleteResult, error) {
+	appendRecord(a.dir, procRecord{Role: "complete", PID: os.Getpid()})
+	return a.Adapter.Complete(ctx, req)
+}
+
+// heldProbe records each start-time probe, as probing, and holds it until
+// the file probe-gate exists.
+type heldProbe struct {
+	*fake.Adapter
+	dir string
+}
+
+func (a heldProbe) Probe(ctx context.Context, endpoint, model string, opts transport.ProbeOptions) (transport.CapabilityRecord, error) {
+	appendRecord(a.dir, procRecord{Role: "probing", PID: os.Getpid()})
+	waitFile(filepath.Join(a.dir, "probe-gate"))
+	return a.Adapter.Probe(ctx, endpoint, model, opts)
+}
+
 // heldCancel records each cancellation it is asked for before holding it.
 type heldCancel struct {
 	*fake.Adapter
@@ -799,6 +1019,11 @@ type procEnv struct {
 	secretsDir  string
 	records     string
 	exe         string
+	children    *childRegistry
+
+	// daemons are the daemon processes the test started, in order.
+	daemonsMu sync.Mutex
+	daemons   []*procDaemon
 }
 
 // unreachableURL is the base URL of the rosters of the process tests. The
@@ -840,6 +1065,10 @@ func newProcEnvFor(t *testing.T, roster func(*procEnv) string) *procEnv {
 			t.Fatal(err)
 		}
 	}
+	// The registry outlives every daemon of the test: its cleanup, registered
+	// before any daemon's, runs after them all.
+	e.children = newChildRegistry(t, registryPath(e.records), e.startedDaemon)
+	t.Cleanup(e.children.close)
 	if err := os.WriteFile(filepath.Join(e.secretsDir, "openai.key"), []byte(sentinelSecret), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1085,6 +1314,9 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 	}
 	_ = out.Close()
 	_ = errf.Close()
+	e.daemonsMu.Lock()
+	e.daemons = append(e.daemons, p)
+	e.daemonsMu.Unlock()
 	go func() {
 		// The exit is waited for without reaping, so the signals below
 		// cannot reach a process that took the identifier over.
@@ -1097,15 +1329,442 @@ func (e *procEnv) start(o procOpts) *procDaemon {
 		close(p.exited)
 	}()
 	e.t.Cleanup(func() {
-		// The group this test started, and nothing else: while its leader
-		// is not reaped.
-		_, _ = p.kill(syscall.SIGKILL, true)
+		// What this test started, and nothing else: the daemon's group, the
+		// groups its members' children lead at this instant, and the
+		// children it left behind.
+		p.end()
 		select {
 		case <-p.exited:
 		case <-time.After(10 * time.Second):
 		}
 	})
 	return p
+}
+
+// endStopLimit bounds how long end waits for the kernel to report the
+// daemon stopped before it kills what it can see, and how long it waits for
+// a group it has ended to be gone before it reports it.
+const endStopLimit = 10 * time.Second
+
+// end ends the daemon and every child of it still running, when a test ends
+// with the daemon alive, as when it fails, and the children it left behind
+// if it exited unexpectedly. A check child, a command and a server each run
+// in a group of their own, which a kill of the daemon's group does not reach;
+// a command and a server are not even the daemon's children but its
+// supervisor's, a member of the daemon's group; and until a child records
+// itself no record knows it, while a group's identifier once recorded may
+// since have been given to another process. So no record is consulted. The
+// daemon's group is stopped, and once the kernel reports the daemon stopped
+// no member of the group can start or reap a child, and the children the
+// process table lists as a member's are those it started, no recycled
+// identifier. Each such child that leads a group of its own has that group
+// killed, grandchildren included; then the daemon's group is killed; and
+// each killed group is waited for, within endStopLimit, and reported if
+// still live. A daemon that exited by itself, reaped or not, is past that: a
+// child it left behind was reparented when its parent exited, and the table
+// lists it as nobody's. Such a child is ended through the test's hold on it,
+// the connection it keeps to the test's registry from its first act and
+// kills its own group on losing (registerChild): the children the registry
+// holds that belong to this daemon, or to no daemon of the test it could
+// name. Nothing else is signalled, and no identifier the test did not see
+// alive is.
+func (p *procDaemon) end() {
+	p.endProcess()
+	pid := p.cmd.Process.Pid
+	p.e.children.end(func(c *childEntry) bool { return c.daemon == pid || c.daemon == 0 })
+}
+
+// endProcess ends the daemon process and its descendants, as end describes,
+// unless it has been reaped.
+func (p *procDaemon) endProcess() {
+	p.reap.Lock()
+	defer p.reap.Unlock()
+	if p.reaped {
+		return
+	}
+	pid := p.cmd.Process.Pid
+	_ = syscall.Kill(-pid, syscall.SIGSTOP)
+	stopped := make(chan struct{})
+	go func() {
+		_ = waitStoppedOrExited(pid) // a failure to wait is a kill of what can be seen
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(endStopLimit):
+	}
+	groups := groupChildLeaders(pid)
+	for _, g := range groups {
+		_ = syscall.Kill(-g, syscall.SIGKILL)
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	if live := groupsLive(groups, endStopLimit); len(live) != 0 {
+		p.t.Errorf("the groups %v led by children of the daemon %d's group are still live %v after their end", live, pid, endStopLimit)
+	}
+}
+
+// groupsLive waits, within limit, for each of the groups to be gone, and
+// returns those still live at the limit.
+func groupsLive(groups []int, limit time.Duration) []int {
+	var live []int
+	deadline := time.Now().Add(limit)
+	for _, g := range groups {
+		for !groupGone(g) {
+			if !time.Now().Before(deadline) {
+				live = append(live, g)
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	return live
+}
+
+// childGroupLeaders lists the children of pid that lead a process group of
+// their own, from the process table: a check child.
+func childGroupLeaders(pid int) []int {
+	var groups []int
+	for _, e := range processTable() {
+		if e.ppid == pid && e.pgid == e.pid {
+			groups = append(groups, e.pgid)
+		}
+	}
+	return groups
+}
+
+// groupChildLeaders lists the processes whose parent is a member of the
+// group pgid and that lead a group of their own, from the process table: the
+// daemon's check child, and the commands and servers started by its
+// supervisors, members of the daemon's group. It is read with the group
+// stopped, when no member can start a child or reap one.
+func groupChildLeaders(pgid int) []int {
+	table := processTable()
+	members := map[int]bool{}
+	for _, e := range table {
+		if e.pgid == pgid {
+			members[e.pid] = true
+		}
+	}
+	var groups []int
+	for _, e := range table {
+		if members[e.ppid] && !members[e.pid] && e.pgid == e.pid {
+			groups = append(groups, e.pgid)
+		}
+	}
+	return groups
+}
+
+// processEntry is one process of the table: its identifier, its parent's and
+// its group's, and whether it has exited and awaits its reaping.
+type processEntry struct {
+	pid, ppid, pgid int
+	zombie          bool
+}
+
+// tableEntry is the process table's entry for pid, if it has one.
+func tableEntry(pid int) (processEntry, bool) {
+	for _, e := range processTable() {
+		if e.pid == pid {
+			return e, true
+		}
+	}
+	return processEntry{}, false
+}
+
+// groupGone reports whether the process table lists no live process in the
+// group pgid: it ended, whether or not its exited members have been reaped.
+func groupGone(pgid int) bool {
+	for _, e := range processTable() {
+		if e.pgid == pgid && !e.zombie {
+			return false
+		}
+	}
+	return true
+}
+
+// startedDaemon reports whether pid is a daemon process the test started.
+func (e *procEnv) startedDaemon(pid int) bool {
+	e.daemonsMu.Lock()
+	defer e.daemonsMu.Unlock()
+	for _, p := range e.daemons {
+		if p.cmd.Process.Pid == pid {
+			return true
+		}
+	}
+	return false
+}
+
+// Every child a daemon of the test starts for it runs in a group of its own,
+// or in the group of such a child, which the daemon's exit does not end, and
+// when the daemon exits unexpectedly the child is reparented, out of the
+// process table's view of the daemon's descendants. So the test holds every
+// such child by a connection of the child's own. As its first act, before
+// any record, a check child, a command, a server and the linger fixture
+// connect to the test's registry socket in the record directory, name their
+// role and identifiers and keep the connection open; when the connection
+// ends, a child that leads its group kills the group, grandchildren
+// included, and one that does not ends only itself; when it cannot connect,
+// the test is over and nothing holds it, and it exits at once. A command
+// becomes another program, which cannot hold the connection, so it starts a
+// holder in its group that holds it for it (startHolder, holdCommand). The
+// test ends a child by closing the connection: it signals no identifier,
+// which might since have been reused, for the child signals its own group.
+
+// childUnheldExit is the status a child exits with when the test's hold on it
+// is gone, or never was.
+const childUnheldExit = 75
+
+// holdSocket is the registry socket's name in a test's record directory,
+// which every child of the test is told.
+const holdSocket = "hold.sock"
+
+// registryPath is the registry socket's path for the record directory dir.
+func registryPath(dir string) string { return filepath.Join(dir, holdSocket) }
+
+// childHello is what a child tells the registry on connecting.
+type childHello struct {
+	Role string `json:"role"`
+	PID  int    `json:"pid"`
+	PGID int    `json:"pgid"`
+	PPID int    `json:"ppid"`
+}
+
+// childRegistry is the test's hold on the children of its daemons. Every
+// connection it accepts is owned from the moment Accept returns: it is listed
+// before its hello is read, so a child still registering is covered by end
+// and close. After close no connection is listed: one accepted as the
+// listener closed is closed instead. end delists an entry itself, under the
+// mutex, as it closes the connection, so it never returns with the entry
+// listed; close waits, within procBudget, for the accept loop and every hold
+// to finish and for every identified group to be gone.
+type childRegistry struct {
+	t      *testing.T
+	path   string
+	ln     net.Listener
+	mu     sync.Mutex
+	closed bool
+	live   map[*childEntry]struct{}
+	// started reports whether a process identifier is a daemon the test
+	// started: the daemon a child belongs to is found by it.
+	started func(pid int) bool
+	// holds counts the accept loop and the hold of every accepted connection.
+	holds sync.WaitGroup
+	// registering, when set, is called by hold before it reads the hello, a
+	// seam for the tests of the registry itself: it may hold the
+	// registration, and must return once the entry is ended.
+	registering func(*childEntry)
+}
+
+// childEntry is one accepted connection: identified once its hello is read,
+// until then with an empty role and zero identifiers.
+type childEntry struct {
+	role            string
+	pid, pgid, ppid int
+	// daemon is the daemon of the test the child belongs to, 0 when the
+	// registry could not find one: such a child is ended by the end of any
+	// daemon of the test.
+	daemon int
+	conn   net.Conn
+	// ended is closed by end when it ends the entry.
+	ended chan struct{}
+}
+
+func newChildRegistry(t *testing.T, path string, started func(pid int) bool) *childRegistry {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &childRegistry{t: t, path: path, ln: ln, live: map[*childEntry]struct{}{}, started: started}
+	r.holds.Add(1)
+	go func() {
+		defer r.holds.Done()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			entry := &childEntry{conn: conn, ended: make(chan struct{})}
+			r.mu.Lock()
+			if r.closed {
+				r.mu.Unlock()
+				_ = conn.Close()
+				continue
+			}
+			r.live[entry] = struct{}{}
+			r.holds.Add(1)
+			r.mu.Unlock()
+			go r.hold(entry)
+		}
+	}()
+	return r
+}
+
+// setRegistering installs the seam hold calls before reading a hello.
+func (r *childRegistry) setRegistering(f func(*childEntry)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.registering = f
+}
+
+// hold keeps one accepted connection: it reads the child's role and
+// identifiers into the entry, already listed, with the daemon the child
+// belongs to, and when the connection ends delists it, if end has not.
+func (r *childRegistry) hold(c *childEntry) {
+	defer r.holds.Done()
+	defer r.release(c)
+	r.mu.Lock()
+	seam := r.registering
+	r.mu.Unlock()
+	if seam != nil {
+		seam(c)
+	}
+	br := bufio.NewReader(c.conn)
+	line, err := br.ReadBytes('\n')
+	var h childHello
+	if err != nil || json.Unmarshal(line, &h) != nil {
+		return
+	}
+	daemon := r.daemonOf(h.PPID)
+	r.mu.Lock()
+	if _, listed := r.live[c]; listed {
+		c.role, c.pid, c.pgid, c.ppid, c.daemon = h.Role, h.PID, h.PGID, h.PPID, daemon
+	}
+	r.mu.Unlock()
+	_, _ = io.Copy(io.Discard, br)
+}
+
+// daemonOf is the daemon of the test that a child whose parent is ppid
+// belongs to: the parent itself, as a check's is, or the nearest ancestor
+// that is a daemon the test started, found through the process table while
+// the chain stands (a command's or a server's parent is a supervisor in the
+// daemon's group; a server's child's is the server). It is 0 when no daemon
+// is found within four generations, as when the chain was broken by an exit
+// before the hello was read.
+func (r *childRegistry) daemonOf(ppid int) int {
+	pid := ppid
+	for depth := 0; depth < 4 && pid > 1; depth++ {
+		if r.started(pid) {
+			return pid
+		}
+		entry, ok := tableEntry(pid)
+		if !ok {
+			break
+		}
+		pid = entry.ppid
+	}
+	return 0
+}
+
+// release delists c, if it is listed, and closes its connection.
+func (r *childRegistry) release(c *childEntry) {
+	r.mu.Lock()
+	delete(r.live, c)
+	r.mu.Unlock()
+	_ = c.conn.Close()
+}
+
+// held lists the connections the registry holds now, an entry whose hello
+// is not yet read with an empty role and zero identifiers.
+func (r *childRegistry) held() []childEntry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []childEntry
+	for c := range r.live {
+		out = append(out, childEntry{role: c.role, pid: c.pid, pgid: c.pgid, ppid: c.ppid, daemon: c.daemon})
+	}
+	return out
+}
+
+// end ends the entries the registry holds that pass owned, a connection not
+// yet identified among them: each is delisted and has its connection closed,
+// on which the child kills its own group, and each identified group is then
+// waited for, within endStopLimit, and reported as a failure of the test if
+// still live. When end returns no ended entry is listed.
+func (r *childRegistry) end(owned func(*childEntry) bool) {
+	var ended []*childEntry
+	r.mu.Lock()
+	for c := range r.live {
+		if owned(c) {
+			delete(r.live, c)
+			close(c.ended)
+			_ = c.conn.Close()
+			ended = append(ended, c)
+		}
+	}
+	r.mu.Unlock()
+	for _, c := range ended {
+		if c.pgid == 0 {
+			continue // not identified: the child ends itself on the close; which group, it never said
+		}
+		if live := groupsLive([]int{c.pgid}, endStopLimit); len(live) != 0 {
+			r.t.Errorf("the group %d of the %s %d (of daemon %d) is still live %v after its end", c.pgid, c.role, c.pid, c.daemon, endStopLimit)
+		}
+	}
+}
+
+// close ends the registry, when the test ends: a child connecting from now
+// on finds no test and exits, no connection is listed from now on, every
+// connection held is ended, and the accept loop and every hold are waited
+// for, within procBudget. It may be called more than once.
+func (r *childRegistry) close() {
+	_ = r.ln.Close()
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	r.end(func(*childEntry) bool { return true })
+	done := make(chan struct{})
+	go func() {
+		r.holds.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(procBudget):
+	}
+}
+
+// registerChild is the first act of every child a daemon starts for a test:
+// it connects to the test's registry in the record directory dir, names its
+// role and identifiers, and returns the connection, which the child holds
+// for its lifetime (holdOwnGroup), or hands to its holder (startHolder).
+// When it cannot connect, the test is over and nothing holds the child: it
+// exits at once with childUnheldExit, before it does anything. With no
+// record directory the process is not a test's child, and nothing is done.
+func registerChild(role, dir string) *net.UnixConn {
+	if dir == "" {
+		return nil
+	}
+	c, err := net.DialTimeout("unix", registryPath(dir), 5*time.Second)
+	if err != nil {
+		os.Exit(childUnheldExit)
+	}
+	conn := c.(*net.UnixConn)
+	pgid, _ := syscall.Getpgid(0)
+	b, _ := json.Marshal(childHello{Role: role, PID: os.Getpid(), PGID: pgid, PPID: os.Getppid()})
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		os.Exit(childUnheldExit)
+	}
+	return conn
+}
+
+// holdOwnGroup holds the registration conn for the process's lifetime. When
+// the connection ends, the test is ending the child: one that leads its
+// group kills the group, itself included; one that does not, as a child in
+// a check's group, ends only itself.
+func holdOwnGroup(conn *net.UnixConn) {
+	if conn == nil {
+		return
+	}
+	pid := os.Getpid()
+	pgid, _ := syscall.Getpgid(0)
+	go func() {
+		_, _ = io.Copy(io.Discard, conn)
+		if pgid == pid {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+		os.Exit(childUnheldExit)
+	}()
 }
 
 // kill sends sig to the process, or with group to its group, unless the

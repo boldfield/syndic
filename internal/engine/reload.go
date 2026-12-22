@@ -98,7 +98,7 @@ func (e *Engine) runReloadCheck(ctx context.Context) reload.Outcome {
 	if e.reloadCheckFn != nil {
 		return e.reloadCheckFn(ctx)
 	}
-	return reload.Run(ctx, reload.Config{Args: e.reloadArgs})
+	return reload.Run(ctx, reload.Config{Args: e.reloadArgs, After: e.reloadCheckAfter})
 }
 
 // decideReload reads the check's result and, when it is ok, is step 5, in

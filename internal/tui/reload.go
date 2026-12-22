@@ -524,7 +524,7 @@ func (a *App) onReloadAnswered() tea.Cmd {
 func (a *App) armReloadDeadline() tea.Cmd {
 	a.reloadSeq++
 	seq := a.reloadSeq
-	return tea.Tick(reloadObservationDeadline, func(time.Time) tea.Msg { return reloadDeadlineMsg{seq: seq} })
+	return a.tick(reloadObservationDeadline, func(time.Time) tea.Msg { return reloadDeadlineMsg{seq: seq} })
 }
 
 // onReloadDeadline marks the restart not confirmed when the deadline is the
