@@ -120,3 +120,64 @@ func TestConversationTipOfAnUnknownConversationIsAnError(t *testing.T) {
 		t.Errorf("err = %v, want ErrNoSuchConversation", err)
 	}
 }
+
+// Acceptance line 16, at the journal: the tip a page carries with a row is the
+// one ConversationTip gives, for every case above, in both kinds of listing.
+func TestListConversationsPageCarriesTheTipOfConversationTip(t *testing.T) {
+	t.Parallel()
+	f := newLineFixture(t)
+	none := f.createConversation(t, nil)
+	one := f.createConversation(t, nil)
+	f.turn(t, one, "a")
+	open := f.createConversation(t, nil)
+	f.turn(t, open, "x")
+	f.createTurn(t, f.run, open)
+	selecting := f.createConversation(t, nil)
+	f.turn(t, selecting, "y")
+	s := f.createTurn(t, f.run, selecting)
+	if _, err := f.db.Conn().Exec(`UPDATE turns SET began_selecting = 1 WHERE id = ?`, s); err != nil {
+		t.Fatal(err)
+	}
+	parent := f.createConversation(t, nil)
+	a := f.turn(t, parent, "a")
+	b := f.turn(t, parent, "b")
+	f.turn(t, parent, "c")
+	child := f.fork(t, b)
+	forkedWithTurn := f.fork(t, a)
+	f.turn(t, forkedWithTurn, "d")
+	grand := f.fork(t, f.turn(t, child, "e"))
+	all := []string{none, one, open, selecting, parent, child, forkedWithTurn, grand}
+
+	for _, include := range []bool{false, true} {
+		var rows []journal.ConversationRow
+		want := map[string]string{}
+		if err := f.store.Tx(func(tx *journal.Tx) error {
+			page, err := tx.ListConversationsPage(nil, "", 200, include)
+			if err != nil {
+				return err
+			}
+			rows = page.Rows
+			for _, id := range all {
+				tip, _, err := tx.ConversationTip(id)
+				if err != nil {
+					return err
+				}
+				want[id] = tip
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != len(all) {
+			t.Fatalf("include_hidden=%v: %d rows, want %d", include, len(rows), len(all))
+		}
+		for _, r := range rows {
+			if r.Tip != want[r.ID] {
+				t.Errorf("include_hidden=%v: row %s tip = %q, ConversationTip = %q", include, r.ID, r.Tip, want[r.ID])
+			}
+		}
+		if want[none] != "" || want[grand] == "" || want[child] == b {
+			t.Fatalf("fixture: tips none=%q grand=%q child=%q", want[none], want[grand], want[child])
+		}
+	}
+}

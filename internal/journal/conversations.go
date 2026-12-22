@@ -34,6 +34,10 @@ type ConversationRow struct {
 	// SandboxOptOut is whether the conversation has the sandbox opt-out: its
 	// newest conversation_sandbox row by seq says so.
 	SandboxOptOut bool
+	// Tip is the id of the conversation's tip as Tx.ConversationTip gives it;
+	// empty when the conversation has none. It is set only by
+	// ListConversationsPage, in the transaction that reads the rest of the row.
+	Tip string
 }
 
 // TurnInConversation represents a turn in a conversation with its state.
@@ -270,7 +274,10 @@ func (tx *Tx) ListConversationsPage(workspace *string, cursor string, limit int,
 		args = append(args, sql.Named("ckey", cursorKey), sql.Named("cid", cursorID))
 	}
 
-	rows, err := tx.tx.Query(`SELECT `+convColumns+`, `+key+`, `+hiddenNow+` FROM conversations c WHERE `+where+
+	// tip: the conversation's last own turn, else its fork point (see ConversationTip).
+	const tip = `COALESCE((SELECT t.id FROM turns t WHERE t.conversation_id = c.id ORDER BY t.rowid DESC LIMIT 1), c.fork_turn_id, '')`
+
+	rows, err := tx.tx.Query(`SELECT `+convColumns+`, `+key+`, `+hiddenNow+`, `+tip+` FROM conversations c WHERE `+where+
 		` ORDER BY `+key+` DESC, c.id ASC LIMIT @limit`, args...)
 	if err != nil {
 		return ConversationPage{}, fmt.Errorf("query conversations: %w", err)
@@ -282,11 +289,13 @@ func (tx *Tx) ListConversationsPage(workspace *string, cursor string, limit int,
 	for rows.Next() {
 		var k int64
 		var hidden bool
-		c, err := scanConvRow(rows.Scan, &k, &hidden)
+		var tipID string
+		c, err := scanConvRow(rows.Scan, &k, &hidden, &tipID)
 		if err != nil {
 			return ConversationPage{}, fmt.Errorf("scan conversation: %w", err)
 		}
 		c.Hidden = includeHidden && hidden
+		c.Tip = tipID
 		conversations = append(conversations, *c)
 		keys = append(keys, k)
 	}

@@ -493,7 +493,9 @@ func TestConversationsInclusiveNoMemberDroppedFromAnItemThatSharesAPage(t *testi
 	// fit one frame together: only the rule keeps them apart.
 	reduced := wire.MaxFrameBytes + over - len(`,"name":`+jsonString(longName))
 	alone := len(`{"items":[]}`)
-	if together := int(s.maxFrame()) + reduced - alone + len(","); together > wire.MaxFrameBytes {
+	// The combined page would end with the large item, so it carries no cursor of the small one.
+	cursorBytes := len(`,"next_cursor":` + jsonString(cursor))
+	if together := int(s.maxFrame()) - cursorBytes + reduced - alone + len(","); together > wire.MaxFrameBytes {
 		t.Fatalf("the two items would weigh %d bytes together; the scenario does not test the rule", together)
 	}
 	second, next := r.listBody(`{"include_hidden":true,"cursor":` + jsonString(cursor) + `}`)
