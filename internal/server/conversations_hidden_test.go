@@ -333,13 +333,18 @@ func TestConversationsDefaultShownBySubmitBetweenPagesKeepsItsPlace(t *testing.T
 // asks for that page through the control socket. The padding is measured on a
 // throwaway server that does the same steps, so the cursor and every other
 // member weigh the same on both.
-func inclusiveAloneFrame(t *testing.T, n int, name *string, over, limit int) (*serving, *rawConn) {
+func inclusiveAloneFrame(t *testing.T, n int, name *string, over, limit int) (*serving, *rawConn, map[string]string) {
 	t.Helper()
 	const smallPad = 100
-	build := func(pad int) (*serving, *rawConn) {
+	build := func(pad int) (*serving, *rawConn, map[string]string) {
 		h := newHarness(t)
 		s := serve(t, h.Engine, h.Store, h.Hub)
 		ids := seedConversations(t, h.Store, n, pad)
+		// Every conversation has a turn, so every item carries its tip.
+		tips := map[string]string{}
+		for _, id := range ids {
+			tips[id] = addTurns(t, h.Store, id, 1)
+		}
 		if name != nil {
 			c := s.dial()
 			for _, id := range ids {
@@ -350,21 +355,21 @@ func inclusiveAloneFrame(t *testing.T, n int, name *string, over, limit int) (*s
 		}
 		r := s.raw()
 		r.hello()
-		return s, r
+		return s, r, tips
 	}
 	body := fmt.Sprintf(`{"include_hidden":true,"limit":%d}`, limit)
 	if limit == 0 {
 		body = `{"include_hidden":true}`
 	}
-	ps, pr := build(smallPad)
+	ps, pr, _ := build(smallPad)
 	ps.resetFrames()
 	pr.listBody(body)
 	whole := int(ps.maxFrame())
 
-	s, r := build(smallPad + wire.MaxFrameBytes + over - whole)
+	s, r, tips := build(smallPad + wire.MaxFrameBytes + over - whole)
 	s.resetFrames()
 	r.sendRaw(`"n"`, wire.RequestConversations, body)
-	return s, r
+	return s, r, tips
 }
 
 // v22 section 6, "The lists": an inclusive item alone on its page, through the
@@ -399,7 +404,7 @@ func TestConversationsInclusiveItemAloneFormsThroughTheSocket(t *testing.T) {
 				if withCursor {
 					n, limit = 2, 1
 				}
-				s, r := inclusiveAloneFrame(t, n, tc.name, tc.over, limit)
+				s, r, tips := inclusiveAloneFrame(t, n, tc.name, tc.over, limit)
 				if tc.wantFrame {
 					r.wantError(wire.ErrorCodeFrame)
 					return
@@ -417,6 +422,12 @@ func TestConversationsInclusiveItemAloneFormsThroughTheSocket(t *testing.T) {
 				}
 				if len(reply.Items) != 1 || (reply.NextCursor != "") != withCursor {
 					t.Fatalf("%d items, cursor %q; want one item, cursor %v", len(reply.Items), reply.NextCursor, withCursor)
+				}
+				// v28 section 3: the tip is kept in every reduced form.
+				if id, _ := rawString(t, reply.Items[0], "id"); id == "" || tips[id] == "" {
+					t.Fatalf("item %q is none of the seeded conversations", id)
+				} else if tip, ok := rawString(t, reply.Items[0], "tip"); !ok || tip != tips[id] {
+					t.Fatalf("tip = %q, %v; want %q", tip, ok, tips[id])
 				}
 				_, gotName := reply.Items[0]["name"]
 				_, gotHidden := reply.Items[0]["hidden"]

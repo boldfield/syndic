@@ -1,12 +1,6 @@
 package server
 
-import (
-	"errors"
-	"strings"
-	"testing"
-
-	"github.com/boldfield/syndic/internal/wire"
-)
+import "testing"
 
 // Acceptance line 16: each item carries the tip, in the default and the
 // inclusive listing, with and without names; none for a conversation without
@@ -56,62 +50,5 @@ func TestConversationReplyGivesTheTipOfTheListing(t *testing.T) {
 	c, err := getConversation(store, openState, "r", child)
 	if err != nil || len(c.Turns) != 0 || c.Parent == nil || c.Parent.TurnID != tips[child] {
 		t.Fatalf("child reply = %+v, %v; want parent.turn_id %q", c, err, tips[child])
-	}
-}
-
-// Acceptance line 16: an item that fits a frame only without its tip does not
-// fit. The items before it are a shorter page, the walk is answered frame at
-// it, and a later item whose own item fits is not reached.
-func TestFitConversationsPageNeverLeavesTipOffToFit(t *testing.T) {
-	const id = "req-1"
-	tip := strings.Repeat("t", 40)
-	item := func(label string, pad int, withTip bool) wire.ConversationSummary {
-		ws := strings.Repeat("w", pad)
-		it := wire.ConversationSummary{ID: label, Workspace: &ws}
-		if withTip {
-			it.Tip = tip
-		}
-		return it
-	}
-	alone := func(it wire.ConversationSummary) bool {
-		return replyFits(id, &wire.ConversationsReply{Items: []wire.ConversationSummary{it}})
-	}
-	// The largest padding at which the item fits alone without its tip.
-	lo, hi := 0, wire.MaxFrameBytes
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if alone(item("b", mid, false)) {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	big := item("b", lo, true)
-	if !alone(item("b", lo, false)) || alone(big) {
-		t.Fatal("fixture: the item must fit alone only without its tip")
-	}
-	items := []wire.ConversationSummary{item("a", 10, true), big, item("c", 10, true)}
-	cursors := []string{"after-a", "after-b", "after-c"}
-
-	page, err := fitConversationsPage(id, items, cursors, "")
-	if err != nil || len(page.Items) != 1 || page.Items[0].ID != "a" || page.NextCursor == nil || *page.NextCursor != "after-a" {
-		t.Fatalf("page = %+v, %v; want the item before it, resuming after it", page, err)
-	}
-	if page.Items[0].Tip != tip {
-		t.Fatal("tip left off a kept item")
-	}
-	// The walk reaches the item: frame, and the item after it is not reached.
-	if _, err := fitConversationsPage(id, items[1:], cursors[1:], ""); !errors.Is(err, errReplyTooLarge) {
-		t.Fatalf("walk at the item = %v, want errReplyTooLarge", err)
-	}
-	// Alone with every member it may go without, it still keeps its tip.
-	hidden := false
-	big.Hidden, big.Name = &hidden, wire.ListedName{Listed: true}
-	if _, err := fitConversationsPage(id, []wire.ConversationSummary{big}, []string{"x"}, ""); !errors.Is(err, errReplyTooLarge) {
-		t.Fatalf("alone = %v, want errReplyTooLarge", err)
-	}
-	// An item that fits whole is sent with its tip.
-	if got, ok := reduceToFitAlone(id, item("a", 10, true), ""); !ok || got.Tip != tip {
-		t.Fatalf("reduceToFitAlone = %+v, %v; want tip kept", got, ok)
 	}
 }
