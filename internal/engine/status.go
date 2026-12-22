@@ -13,6 +13,7 @@ import (
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/manifest"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -406,6 +407,14 @@ func (e *Engine) execStatus() *wire.ExecStatus {
 			st.OptOut = manifest.SandboxNoneNotice
 		}
 	}
+	ex := e.roster.ExecSettings()
+	optOut := ex.Sandbox == config.ExecSandboxRequired && ex.ConversationOptOut
+	var onlyUnsandboxed bool
+	if optOut {
+		st.ConversationOptOut = true
+		st.OptOutLine = manifest.ConversationOptOutRosterLine
+		st.Unsandboxed, onlyUnsandboxed = e.unsandboxedTurns()
+	}
 	holders := map[string]bool{}
 	lists := map[string][]string{}
 	for _, preset := range e.roster.Presets {
@@ -432,11 +441,49 @@ func (e *Engine) execStatus() *wire.ExecStatus {
 				continue
 			}
 		}
-		if off == "" && len(lists[id]) > 0 {
+		// A turn recorded none has v7's line in place of the exposure.
+		if off == "" && len(lists[id]) > 0 && !onlyUnsandboxed {
 			st.Exposed = append(st.Exposed, wire.ExecExposure{Participant: id, NetworkAllow: lists[id]})
 		}
 	}
 	return st
+}
+
+// unsandboxedTurns lists the open turns recorded none, each with v7's line and
+// v9's line for each local server whose instance is "turn" (v26 delta, section
+// 7). The second result is whether every open turn is one of them. e.mu is
+// held.
+func (e *Engine) unsandboxedTurns() ([]wire.UnsandboxedTurn, bool) {
+	var out []wire.UnsandboxedTurn
+	open := 0
+	for _, t := range e.openTurns() {
+		open++
+		if t.sandboxState != journal.TurnSandboxNone {
+			continue
+		}
+		row, err := e.store.GetTurn(t.id)
+		if err != nil || row == nil {
+			continue
+		}
+		u := wire.UnsandboxedTurn{ConversationID: row.ConversationID, TurnID: t.id, Line: manifest.SandboxNoneNotice}
+		for _, name := range mcpServerNames(e.roster) {
+			cfg := e.roster.MCP.Servers[name]
+			if cfg.Transport == config.MCPTransportHTTP || cfg.Instance != config.MCPInstanceTurn {
+				continue
+			}
+			u.MCPLines = append(u.MCPLines, mcp.UnconfinedLine(name, manifest.SandboxNoneNotice))
+		}
+		out = append(out, u)
+	}
+	return out, len(out) > 0 && len(out) == open
+}
+
+// openTurns is the turns open now. e.mu is held.
+func (e *Engine) openTurns() []*openTurn {
+	if e.open == nil {
+		return nil
+	}
+	return []*openTurn{e.open}
 }
 
 // deliberateStatus describes each deliberate preset for the participants
