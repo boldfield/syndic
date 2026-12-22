@@ -35,9 +35,18 @@ func effectApprovedTurn(t *testing.T, c mcpCallHarness, args ...string) (*engine
 	for _, a := range args {
 		tcs = append(tcs, "mcp_0_alpha|"+a)
 	}
-	c.roster = strings.Replace(mcpEffectRoster, "max_calls = 4", "max_calls = 20\nmax_effects = 8", 1)
+	if c.roster == "" {
+		c.roster = strings.Replace(mcpEffectRoster, "max_calls = 4", "max_calls = 20\nmax_effects = 8", 1)
+	}
 	c.scripts = mcpAuthorCalls(nil, tcs...)
 	c.scripts["reviewer"] = []fake.Step{approveStep()}
+	return stageApproved(t, c)
+}
+
+// stageApproved starts c, submits the review turn its scripts stage effects
+// in and waits for its approval.
+func stageApproved(t *testing.T, c mcpCallHarness) (*enginetest.Harness, *mcpSeam, string) {
+	t.Helper()
 	h, seam := c.start(t)
 	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
 	if err != nil {

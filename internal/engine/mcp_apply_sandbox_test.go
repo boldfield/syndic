@@ -7,6 +7,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/transport/fake"
 )
 
 // The check added at apply for an effect of a local server (v26 delta,
@@ -54,16 +55,38 @@ func setTurnState(t *testing.T, h *enginetest.Harness, turn, state string) {
 	}
 }
 
-// applyUnder stages one effect of the local server under the staging roster,
-// sets the turn's recorded state (a NULL column when state is "") and the
-// admitting run's manifest, restarts the engine under the applying roster,
-// and applies. It returns the restarted harness, its seam and the turn.
-func applyUnder(t *testing.T, instance, stagingExtra, applyExtra, state, manifest string) (*enginetest.Harness, *mcpSeam, string) {
+// mixedEffectRoster is localEffectRoster("turn", extra) with a remote server,
+// web, after docs, whose alpha tool is an effect tool too.
+func mixedEffectRoster(extra string) string {
+	r := localEffectRoster("turn", extra)
+	r = strings.Replace(r, "[presets.mcpreview]", "[mcp.web]\ntransport = \"http\"\nurl = \"https://mcp.example.com/mcp\"\ntimeout_s = 1\n[mcp.web.tools]\nalpha = \"effect\"\n\n[presets.mcpreview]", 1)
+	r = strings.Replace(r, "fanout = \"read\"\nloose = \"read\"\n", "", 1)
+	return strings.Replace(r, `tools = ["mcp:docs"]`, `tools = ["mcp:docs", "mcp:web", "write"]`, 1)
+}
+
+// applied is one apply of a turn's effects: the harness restarted under the
+// applying roster, its seam, the turn, and how many listings of a local
+// server the seam had seen before the apply began.
+type applied struct {
+	h      *enginetest.Harness
+	seam   *mcpSeam
+	turn   string
+	before int
+}
+
+// stageLocal stages one effect of the local server per argument under the
+// staging roster, then sets the turn's recorded state (a NULL column when
+// state is "") and the admitting run's manifest (left as it is when empty).
+func stageLocal(t *testing.T, c mcpCallHarness, state, manifest string, effects int) (*enginetest.Harness, string) {
 	t.Helper()
-	h, _, turn := effectApprovedTurn(t, mcpCallHarness{roster: localEffectRoster(instance, stagingExtra)}, `{"q":"a"}`)
+	args := make([]string, effects)
+	for i := range args {
+		args[i] = `{"q":"` + string(rune('a'+i)) + `"}`
+	}
+	h, _, turn := effectApprovedTurn(t, c, args...)
 	setTurnState(t, h, turn, state)
-	conn := h.DB.Conn()
 	if manifest != "" {
+		conn := h.DB.Conn()
 		if _, err := conn.Exec(`DROP TRIGGER IF EXISTS runs_manifest_immutable`); err != nil {
 			t.Fatal(err)
 		}
@@ -71,37 +94,83 @@ func applyUnder(t *testing.T, instance, stagingExtra, applyExtra, state, manifes
 			t.Fatal(err)
 		}
 	}
-	h2, seam2 := (mcpCallHarness{roster: localEffectRoster(instance, applyExtra), prev: h}).start(t)
+	return h, turn
+}
+
+// applyOn restarts the engine on h's journal under the applying roster and
+// applies the turn.
+func applyOn(t *testing.T, h *enginetest.Harness, c mcpCallHarness, turn string) applied {
+	t.Helper()
+	c.prev = h
+	h2, seam := c.start(t)
+	a := applied{h: h2, seam: seam, turn: turn, before: seam.listed()}
 	if _, err := h2.Engine.Apply(turn); err != nil {
 		t.Fatal(err)
 	}
-	return h2, seam2, turn
+	return a
 }
 
-// wantApplyRule asserts the effect was skipped with rule and nothing was
-// sent, or, for an empty rule, that it was sent in state (the apply instance's
-// state) and is done.
-func wantApplyRule(t *testing.T, h *enginetest.Harness, seam *mcpSeam, turn, rule, state string) {
+// applyUnder stages two effects of the local server under the staging roster
+// and applies them under the applying one, the apply's listings carrying a
+// policy identity when policy is set.
+func applyUnder(t *testing.T, instance, stagingExtra, applyExtra, state, manifest string, policy bool) applied {
 	t.Helper()
-	set := effectSet(t, h, turn)
-	if rule == "" {
-		wantStates(t, set, journal.EffectSetApplied, journal.EffectDone)
-		seam.mu.Lock()
-		defer seam.mu.Unlock()
-		if len(seam.calls) != 1 || seam.calls[0].SandboxState != state {
-			t.Fatalf("calls %+v, want one in state %q", seam.calls, state)
-		}
-		return
+	h, turn := stageLocal(t, mcpCallHarness{roster: localEffectRoster(instance, stagingExtra), policyIdentity: policy}, state, manifest, 2)
+	return applyOn(t, h, mcpCallHarness{roster: localEffectRoster(instance, applyExtra), policyIdentity: policy}, turn)
+}
+
+// wantSkippedBefore asserts the first effect was skipped with rule, the set is
+// stopped, the second effect is still pending, and nothing was sent; for
+// every rule of the added check, which is made before the listing, also that
+// no listing of the server was made.
+func (a applied) wantSkippedBefore(t *testing.T, rule string, noListing bool) {
+	t.Helper()
+	set := effectSet(t, a.h, a.turn)
+	wantStates(t, set, journal.EffectSetStopped, journal.EffectSkipped, journal.EffectPending)
+	if got := set.Effects[0].SkippedRule; got != rule || a.seam.sent() != 0 {
+		t.Fatalf("rule %q, sent %d; want %q and none", got, a.seam.sent(), rule)
 	}
-	wantStates(t, set, journal.EffectSetStopped, journal.EffectSkipped)
-	if got := set.Effects[0].SkippedRule; got != rule || seam.sent() != 0 {
-		t.Fatalf("rule %q, sent %d; want %q and none", got, seam.sent(), rule)
+	if n := a.seam.listed() - a.before; noListing && n != 0 {
+		t.Fatalf("%d listings of the server before the check failed", n)
 	}
 }
 
-// Lines 21 and 21a: an effect of a server whose instance is "turn" is checked
-// by the turn's state and the present roster, and the apply instance is
-// started in the turn's state.
+// wantSent asserts both effects were sent and are done, each through a
+// listing and a call made in state, to a server of the given instance.
+func (a applied) wantSent(t *testing.T, state, instance string) {
+	t.Helper()
+	wantStates(t, effectSet(t, a.h, a.turn), journal.EffectSetApplied, journal.EffectDone, journal.EffectDone)
+	a.seam.mu.Lock()
+	defer a.seam.mu.Unlock()
+	if len(a.seam.calls) != 2 || len(a.seam.listings)-a.before != 2 {
+		t.Fatalf("%d calls, %d listings; want two of each", len(a.seam.calls), len(a.seam.listings)-a.before)
+	}
+	for _, c := range a.seam.calls {
+		if c.SandboxState != state || string(c.Config.Instance) != instance {
+			t.Fatalf("call in state %q to an instance %q, want %q and %q", c.SandboxState, c.Config.Instance, state, instance)
+		}
+	}
+	for _, l := range a.seam.listings[a.before:] {
+		if l.SandboxState != state || l.TurnID != a.turn {
+			t.Fatalf("apply listing of turn %q in state %q, want %q and %q", l.TurnID, l.SandboxState, a.turn, state)
+		}
+	}
+}
+
+// wantStateColumnEmpty asserts the turn's state column was not written.
+func (a applied) wantStateColumnEmpty(t *testing.T) {
+	t.Helper()
+	var n int
+	if err := a.h.DB.Conn().QueryRow(`SELECT COUNT(*) FROM turns WHERE id = ? AND sandbox_state IS NULL`, a.turn).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("the turn's state column was written (%d, %v)", n, err)
+	}
+}
+
+// Lines 21 and 21b (the table): an effect of a server whose instance is
+// "turn" is checked by the turn's state and the present roster; where it
+// passes, its listing and its call are in the turn's state; where it fails,
+// no listing is made and nothing is sent, the set is stopped and the later
+// effect is pending.
 func TestApplyOfALocalTurnInstanceServerChecksTheTurnsStateAgainstThePresentRoster(t *testing.T) {
 	for _, tc := range []struct {
 		name, state, roster, rule string
@@ -117,82 +186,176 @@ func TestApplyOfALocalTurnInstanceServerChecksTheTurnsStateAgainstThePresentRost
 		{"unknown under none", "", applySandboxNone, "sandbox_state_unknown", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, seam, turn := applyUnder(t, "turn", applySandboxRequired, tc.roster, tc.state, "")
-			wantApplyRule(t, h, seam, turn, tc.rule, tc.sent)
-		})
-	}
-}
-
-// Line 21b: for an instance = "run" server and a turn with a recorded state no
-// test is added: the turn's state alone refuses nothing, also after the key is
-// withdrawn.
-func TestApplyOfALocalRunInstanceServerAddsNoTestForARecordedState(t *testing.T) {
-	for _, state := range []string{"none", "required"} {
-		for _, roster := range []string{applySandboxRequired, applySandboxRequiredOptIn} {
-			h, seam, turn := applyUnder(t, "run", applySandboxRequiredOptIn, roster, state, "")
-			wantApplyRule(t, h, seam, turn, "", state)
-		}
-	}
-}
-
-// Line 21c: for a turn from before the migration, an instance = "run" server
-// is checked by the derived state against the present roster's sandbox.
-func TestApplyOfALocalRunInstanceServerForATurnFromBeforeTheMigration(t *testing.T) {
-	for _, tc := range []struct {
-		name, manifest, roster, rule string
-	}{
-		{"required and required", manifestExecSandboxRequired, applySandboxRequired, ""},
-		{"none and none", manifestExecSandboxNone, applySandboxNone, ""},
-		{"required and none", manifestExecSandboxRequired, applySandboxNone, "sandbox_policy_changed"},
-		{"none and required", manifestExecSandboxNone, applySandboxRequired, "sandbox_policy_changed"},
-		{"unknown and required", manifestWithoutExecSandbox, applySandboxRequired, "sandbox_state_unknown"},
-		{"unknown and none", manifestWithoutExecSandbox, applySandboxNone, "sandbox_state_unknown"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, seam, turn := applyUnder(t, "run", applySandboxRequired, tc.roster, "", tc.manifest)
-			wantApplyRule(t, h, seam, turn, tc.rule, derivedState(tc.manifest))
-			var n int
-			if err := h.DB.Conn().QueryRow(`SELECT COUNT(*) FROM turns WHERE id = ? AND sandbox_state IS NULL`, turn).Scan(&n); err != nil || n != 1 {
-				t.Fatalf("the turn's state column was written (%d, %v)", n, err)
+			a := applyUnder(t, "turn", applySandboxRequired, tc.roster, tc.state, "", false)
+			if tc.rule == "" {
+				a.wantSent(t, tc.sent, "turn")
+				return
 			}
+			a.wantSkippedBefore(t, tc.rule, true)
 		})
 	}
 }
 
-// Line 21d: a failed check does what any failed check does and nothing else:
-// the later effects keep their states and are not reached.
-func TestApplyFailedSandboxCheckStopsTheSetAndLeavesLaterEffects(t *testing.T) {
-	h, _, turn := effectApprovedTurn(t, mcpCallHarness{roster: localEffectRoster("turn", "")}, `{"q":"a"}`, `{"q":"b"}`)
-	setTurnState(t, h, turn, "none")
-	h2, seam := (mcpCallHarness{roster: localEffectRoster("turn", ""), prev: h}).start(t)
-	reply, err := h2.Engine.Apply(turn)
+// Line 21: a turn recorded none, admitted under the conversation's opt-out,
+// has its effects applied unconfined (its listing and its call are in state
+// none) under a roster with the key although the opt-out has since been
+// removed: the present opt-out is never read.
+func TestApplyOfATurnRecordedNoneIsServedUnconfinedAfterTheOptOutIsRemoved(t *testing.T) {
+	roster := localEffectRoster("turn", applySandboxRequiredOptIn)
+	c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
+		"author":   {enginetest.Reply(authorText), toolStepWith(call("c0", "mcp_0_alpha", `{"q":"a"}`), call("c1", "mcp_0_alpha", `{"q":"b"}`)), enginetest.Reply(authorText)},
+		"reviewer": {approveStep(), approveStep()},
+	}}
+	h, _ := c.start(t)
+	ws := workspaceDir(t)
+	first, err := h.Engine.Submit(toolReq("s1", "mcpreview", ws))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantStates(t, effectSet(t, h2, turn), journal.EffectSetStopped, journal.EffectSkipped, journal.EffectPending)
-	if seam.sent() != 0 || reply.Effects[0].Rule != "sandbox_opt_out_not_permitted" {
-		t.Fatalf("sent %d, reply %+v", seam.sent(), reply)
+	wantEnd(t, h, first.TurnID, engine.StateApproved, "all_approved")
+	conv := first.ConversationID
+	if _, err := h.Engine.ConversationSandbox(sandboxSet(conv, true)); err != nil {
+		t.Fatal(err)
+	}
+	req := toolReq("s2", "mcpreview", ws)
+	req.ConversationID = &conv
+	second, err := h.Engine.Submit(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Sandbox != journal.TurnSandboxNone {
+		t.Fatalf("second turn admitted as %q, want none", second.Sandbox)
+	}
+	wantEnd(t, h, second.TurnID, engine.StateApproved, "all_approved")
+	if _, err := h.Engine.ConversationSandbox(sandboxSet(conv, false)); err != nil {
+		t.Fatal(err)
+	}
+	a := applyOn(t, h, mcpCallHarness{roster: roster}, second.TurnID)
+	a.wantSent(t, journal.TurnSandboxNone, "turn")
+}
+
+// Line 21a: a failed check does what any failed check does and nothing else.
+// A set of a local server's effect, a remote server's and a local server's
+// again: the change set is applied first; the first effect is skipped, the
+// set is stopped, the other two are pending and nothing is sent; continue_after
+// naming the first sends the remote one, and the third is skipped with the
+// same rule and stops the set again.
+func TestApplyFailedSandboxCheckStopsTheSetAndLeavesLaterEffects(t *testing.T) {
+	roster := mixedEffectRoster(applySandboxRequired)
+	write := toolStepWith(writeCall("w1", "n1.txt", "one\n"),
+		call("e1", "mcp_0_alpha", `{"q":"a"}`), call("e2", "mcp_1_alpha", `{"q":"b"}`), call("e3", "mcp_0_alpha", `{"q":"c"}`))
+	h, _ := (mcpCallHarness{roster: roster, pin: []string{"docs", "web"}, scripts: map[string][]fake.Step{
+		"author": {write, enginetest.Reply(authorText)}, "reviewer": {approveStep()},
+	}}).start(t)
+	dir := workspaceDir(t)
+	staged, err := h.Engine.Submit(toolReq("s1", "mcpreview", dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := staged.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	setTurnState(t, h, turn, "none")
+	h2, seam := (mcpCallHarness{roster: roster, pin: []string{"docs", "web"}, prev: h}).start(t)
+	before := seam.listed()
+	if _, err := h2.Engine.Apply(turn); err != nil {
+		t.Fatal(err)
+	}
+	fileIs(t, dir, "n1.txt", "one\n")
+	set := effectSet(t, h2, turn)
+	wantStates(t, set, journal.EffectSetStopped, journal.EffectSkipped, journal.EffectPending, journal.EffectPending)
+	if set.Effects[0].SkippedRule != "sandbox_opt_out_not_permitted" || seam.sent() != 0 || seam.listed() != before {
+		t.Fatalf("rule %q, sent %d, %d listings", set.Effects[0].SkippedRule, seam.sent(), seam.listed()-before)
+	}
+	if _, err := h2.Engine.ApplyAfter(turn, set.Effects[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	set = effectSet(t, h2, turn)
+	wantStates(t, set, journal.EffectSetStopped, journal.EffectSkipped, journal.EffectDone, journal.EffectSkipped)
+	if set.Effects[2].SkippedRule != "sandbox_opt_out_not_permitted" || !set.Effects[0].Acknowledged() {
+		t.Fatalf("third effect %q, first acknowledged %v", set.Effects[2].SkippedRule, set.Effects[0].Acknowledged())
+	}
+	if seam.sent() != 1 || seam.calls[0].Server != "web" || seam.listed() != before {
+		t.Fatalf("sent %+v, %d listings", seam.calls, seam.listed()-before)
+	}
+}
+
+// Line 21c (and line 18, in part): for an instance = "run" server and a turn
+// with a recorded state no test is added: an effect of a turn of either state
+// reaches the one run instance when v9's identity check passes, also after the
+// key is withdrawn, and the identity check refuses when the run instance's
+// policy is not the one the effect was staged under.
+func TestApplyOfALocalRunInstanceServerAddsNoTestForARecordedState(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, staged, applying, rule string
+	}{
+		{"none, staged confined, applied under required", "none", applySandboxRequiredOptIn, applySandboxRequired, ""},
+		{"none, staged confined, applied under required with the key", "none", applySandboxRequiredOptIn, applySandboxRequiredOptIn, ""},
+		{"required, staged confined, applied under required", "required", applySandboxRequired, applySandboxRequired, ""},
+		{"required, staged confined, applied under none", "required", applySandboxRequired, applySandboxNone, "server_identity_changed"},
+		{"none, staged confined, applied under none", "none", applySandboxRequired, applySandboxNone, "server_identity_changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := applyUnder(t, "run", tc.staged, tc.applying, tc.state, "", true)
+			if tc.rule == "" {
+				a.wantSent(t, tc.state, "run")
+				return
+			}
+			a.wantSkippedBefore(t, tc.rule, false)
+		})
+	}
+}
+
+// Line 21d: for a turn from before the migration, an instance = "run" server
+// is checked by the derived state against the present roster's sandbox; a
+// pass is followed by v9's checks, the identity among them (the confined and
+// the unconfined policy have hashes of their own, and the effect was staged
+// under the policy of the roster it was staged under). Every skipped case
+// stops the set with a later effect pending, and the state column stays empty.
+func TestApplyOfALocalRunInstanceServerForATurnFromBeforeTheMigration(t *testing.T) {
+	for _, tc := range []struct {
+		name, manifest, staged, applying, rule string
+		noListing                              bool
+	}{
+		{"required and required", manifestExecSandboxRequired, applySandboxRequired, applySandboxRequired, "", false},
+		{"none and none", manifestExecSandboxNone, applySandboxNone, applySandboxNone, "server_identity_changed", false},
+		{"required and none", manifestExecSandboxRequired, applySandboxRequired, applySandboxNone, "sandbox_policy_changed", true},
+		{"none and required", manifestExecSandboxNone, applySandboxNone, applySandboxRequired, "sandbox_policy_changed", true},
+		{"unknown and required", manifestWithoutExecSandbox, applySandboxRequired, applySandboxRequired, "sandbox_state_unknown", true},
+		{"unknown and none", manifestWithoutExecSandbox, applySandboxNone, applySandboxNone, "sandbox_state_unknown", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// What the effect was staged under before the migration is the
+			// policy of the staging roster, as the identity of a listing
+			// that carried no state; a roster with none staged an identity
+			// the unconfined policy has no longer.
+			h, turn := stageLocal(t, mcpCallHarness{roster: localEffectRoster("run", tc.staged), policyIdentity: tc.staged == applySandboxRequired}, "", tc.manifest, 2)
+			a := applyOn(t, h, mcpCallHarness{roster: localEffectRoster("run", tc.applying), policyIdentity: true}, turn)
+			a.wantStateColumnEmpty(t)
+			if tc.rule == "" {
+				a.wantSent(t, derivedState(tc.manifest), "run")
+				return
+			}
+			a.wantSkippedBefore(t, tc.rule, tc.noListing)
+		})
 	}
 }
 
 // Line 27a: a turn from before the migration under an unchanged roster with
 // sandbox = "required", local servers and no preset granting exec has an
-// unknown state and its effect is skipped; with a preset granting exec in the
-// admitting run's roster its state is derived and the effect is sent. Its
-// column stays empty.
+// unknown state and its first effect is skipped; with a preset granting exec
+// in the admitting run's roster its state is derived and the effect is sent.
+// Its column stays empty after the apply in both cases.
 func TestApplyOfATurnFromBeforeTheMigrationUnderAnUnchangedRoster(t *testing.T) {
-	h, seam, turn := applyUnder(t, "turn", applySandboxRequired, applySandboxRequired, "", "")
-	wantApplyRule(t, h, seam, turn, "sandbox_state_unknown", "")
-	h, seam, turn = applyUnder(t, "turn", applySandboxExecGrant, applySandboxExecGrant, "", manifestExecSandboxRequired)
-	wantApplyRule(t, h, seam, turn, "", "required")
-	var n int
-	if err := h.DB.Conn().QueryRow(`SELECT COUNT(*) FROM turns WHERE id = ? AND sandbox_state IS NULL`, turn).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("the turn's state column was written (%d, %v)", n, err)
-	}
+	a := applyUnder(t, "turn", applySandboxRequired, applySandboxRequired, "", manifestWithoutExecSandbox, false)
+	a.wantSkippedBefore(t, "sandbox_state_unknown", true)
+	a.wantStateColumnEmpty(t)
+	a = applyUnder(t, "turn", applySandboxExecGrant, applySandboxExecGrant, "", manifestExecSandboxRequired, false)
+	a.wantSent(t, "required", "turn")
+	a.wantStateColumnEmpty(t)
 }
 
 // An effect of a remote server is not checked: a turn whose state is unknown
-// has it applied.
+// has it applied, in no state.
 func TestApplyOfARemoteServerEffectIsNotCheckedForTheSandbox(t *testing.T) {
 	h, _, turn := effectApprovedTurn(t, mcpCallHarness{}, `{"q":"a"}`)
 	setTurnState(t, h, turn, "")
@@ -200,7 +363,10 @@ func TestApplyOfARemoteServerEffectIsNotCheckedForTheSandbox(t *testing.T) {
 	if _, err := h2.Engine.Apply(turn); err != nil {
 		t.Fatal(err)
 	}
-	wantApplyRule(t, h2, seam, turn, "", "")
+	wantStates(t, effectSet(t, h2, turn), journal.EffectSetApplied, journal.EffectDone)
+	if seam.sent() != 1 || seam.calls[0].SandboxState != "" {
+		t.Fatalf("calls %+v", seam.calls)
+	}
 }
 
 // derivedState is the state the manifest of a test gives the turn.
@@ -216,32 +382,26 @@ func derivedState(manifest string) string {
 
 // Section 9, "A roster with sandbox = "none", whatever the key": an effect
 // staged through a local server before the delta and applied after it under
-// the same roster is skipped once. Where the turn's state is none the added
-// check passes and v9's identity check fails (the unconfined policy has a
-// hash of its own); where it is unknown the added check fails first.
+// the same roster is skipped once, for either instance kind. Where the turn's
+// state is none the added check passes and v9's identity check fails (the
+// unconfined policy has a hash of its own); where it is unknown the added
+// check fails first and no listing is made.
 func TestApplyUnderASandboxNoneRosterOfAnEffectStagedBeforeTheDelta(t *testing.T) {
-	for _, tc := range []struct{ name, manifest, rule string }{
-		{"none", manifestExecSandboxNone, "server_identity_changed"},
-		{"unknown", manifestWithoutExecSandbox, "sandbox_state_unknown"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, _, turn := effectApprovedTurn(t, mcpCallHarness{roster: localEffectRoster("turn", applySandboxNone)}, `{"q":"a"}`)
-			setTurnState(t, h, turn, "")
-			conn := h.DB.Conn()
-			if _, err := conn.Exec(`DROP TRIGGER IF EXISTS runs_manifest_immutable`); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := conn.Exec(`UPDATE runs SET manifest = ? WHERE id = (SELECT run_id FROM turns WHERE id = ?)`, tc.manifest, turn); err != nil {
-				t.Fatal(err)
-			}
-			h2, seam := (mcpCallHarness{
-				roster: localEffectRoster("turn", applySandboxNone), prev: h,
-				listed: func(l engine.MCPListed) engine.MCPListed { l.Identity = "unconfined-policy-identity"; return l },
-			}).start(t)
-			if _, err := h2.Engine.Apply(turn); err != nil {
-				t.Fatal(err)
-			}
-			wantApplyRule(t, h2, seam, turn, tc.rule, "")
-		})
+	for _, instance := range []string{"turn", "run"} {
+		for _, tc := range []struct {
+			name, manifest, rule string
+			noListing            bool
+		}{
+			{"none", manifestExecSandboxNone, "server_identity_changed", false},
+			{"unknown", manifestWithoutExecSandbox, "sandbox_state_unknown", true},
+		} {
+			t.Run(instance+" "+tc.name, func(t *testing.T) {
+				// Staged before the delta: the identity of the one policy there was.
+				h, turn := stageLocal(t, mcpCallHarness{roster: localEffectRoster(instance, applySandboxNone)}, "", tc.manifest, 2)
+				a := applyOn(t, h, mcpCallHarness{roster: localEffectRoster(instance, applySandboxNone), policyIdentity: true}, turn)
+				a.wantSkippedBefore(t, tc.rule, tc.noListing)
+				a.wantStateColumnEmpty(t)
+			})
+		}
 	}
 }

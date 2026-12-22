@@ -94,6 +94,16 @@ type mcpSeam struct {
 	calls     []engine.MCPCallRequest
 	journaled [][]journal.MCPCall
 	preflight int
+	// listings is each listing of a local server, with the state it was made
+	// in, as ListFor received it.
+	listings []engine.MCPListRequest
+}
+
+// listed is how many listings of a local server were made so far.
+func (s *mcpSeam) listed() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.listings)
 }
 
 func (s *mcpSeam) sent() int {
@@ -152,6 +162,12 @@ type mcpCallHarness struct {
 	// listErr, when set, runs before each listing of the named server; an
 	// error it returns fails the listing.
 	listErr func(ctx context.Context, server string) error
+	// policyIdentity gives a local server's listing the identity of the policy
+	// it ran under: one for an unconfined instance (a turn recorded none for
+	// an instance = "turn" server, a roster with sandbox = "none" for an
+	// instance = "run" server), another for a confined one. Otherwise every
+	// listing has mcpCallIdentity.
+	policyIdentity bool
 }
 
 func okReply(context.Context, engine.MCPCallRequest) mcp.CallReply {
@@ -175,19 +191,40 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	}
 	alpha := mcpToolJSON("alpha", "searches")
 	seam := &mcpSeam{}
+	list := func(ctx context.Context, s string, cfg config.MCPServer, o mcp.ListOptions, state string) (engine.MCPListed, error) {
+		if c.listErr != nil {
+			if err := c.listErr(ctx, s); err != nil {
+				return engine.MCPListed{}, err
+			}
+		}
+		l, err := mcpFakeList(c.revision, alpha, mcpFanoutJSON(), mcpLooseJSON)(ctx, s, cfg, o)
+		l.Identity = mcpCallIdentity
+		if c.policyIdentity && cfg.Transport == config.MCPTransportStdio {
+			unconfined := state == journal.TurnSandboxNone
+			if cfg.Instance == config.MCPInstanceRun {
+				unconfined = strings.Contains(c.roster, `sandbox = "none"`)
+			}
+			l.Identity = "policy-confined"
+			if unconfined {
+				l.Identity = "policy-unconfined"
+			}
+		}
+		if c.listed != nil {
+			l = c.listed(l)
+		}
+		return l, err
+	}
 	opts := engine.MCPOptions{
 		List: func(ctx context.Context, s string, cfg config.MCPServer, o mcp.ListOptions) (engine.MCPListed, error) {
-			if c.listErr != nil {
-				if err := c.listErr(ctx, s); err != nil {
-					return engine.MCPListed{}, err
-				}
+			return list(ctx, s, cfg, o, "")
+		},
+		ListFor: func(ctx context.Context, req engine.MCPListRequest) (engine.MCPListed, error) {
+			if req.Config.Transport == config.MCPTransportStdio {
+				seam.mu.Lock()
+				seam.listings = append(seam.listings, req)
+				seam.mu.Unlock()
 			}
-			l, err := mcpFakeList(c.revision, alpha, mcpFanoutJSON(), mcpLooseJSON)(ctx, s, cfg, o)
-			l.Identity = mcpCallIdentity
-			if c.listed != nil {
-				l = c.listed(l)
-			}
-			return l, err
+			return list(ctx, req.Server, req.Config, req.Options, req.SandboxState)
 		},
 		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
 			seam.record(req)
