@@ -155,6 +155,9 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 			rt := next
 			rt.pkt.evidence = evidence(slots, hypothetical)
 			msgs, err := e.speculativeReview(&rt, id, delimiterFor(&rt, blockTexts...), blocks)
+			if err == nil {
+				msgs, err = e.speculativeMCPIndex(t, t.eff.Preset.ReviewerTools, id, msgs, defs)
+			}
 			return msgs, defs, err
 		}
 		repairRender := func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {

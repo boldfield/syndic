@@ -83,6 +83,11 @@ func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]str
 		if name == tools.NameUnstageEffect {
 			continue
 		}
+		if name == tools.NameMCPDescribe || name == tools.NameMCPCall {
+			// The two built-in tools of the index stand for the deferred tools
+			// of the request, which are added below.
+			continue
+		}
 		if _, _, ok := tools.Lookup(name); ok {
 			out = append(out, name)
 			continue
@@ -92,6 +97,11 @@ func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]str
 			return nil, fmt.Errorf("request advertises %q, which is no tool of the turn", name)
 		}
 		out = append(out, en.Server+"/"+en.Tool)
+	}
+	if carriesMCPIndex(defs) {
+		for _, en := range e.mcpDeferredEntries(t, t.eff.Preset.Tools, t.author) {
+			out = append(out, en.Server+"/"+en.Tool)
+		}
 	}
 	return out, nil
 }
@@ -104,7 +114,11 @@ func (e *Engine) writeAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn, 
 	for _, name := range offers.Offered {
 		o := journal.AuthorToolOffered{Name: name}
 		if en, ok := e.mcpEntryOf(t, name); ok {
-			o.ProviderName = en.Name
+			if en.ByIndex {
+				o.ByIndex = true
+			} else {
+				o.ProviderName = en.Name
+			}
 		}
 		offered = append(offered, o)
 	}

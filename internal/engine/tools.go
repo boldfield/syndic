@@ -675,6 +675,9 @@ func (e *Engine) roleToolDefs(t *openTurn, groups []string, caller string, remai
 	if authorSet {
 		mcpDefs = append(e.mcpEffectDefs(t, caller), mcpDefs...)
 	}
+	// A set that holds a deferred tool carries the two built-in tools after
+	// the provider definitions (v13 delta, section 3).
+	mcpDefs = append(mcpDefs, e.mcpDeferredDefs(t, groups, caller)...)
 	if len(offered) == 0 && len(mcpDefs) == 0 {
 		return nil, false, nil
 	}
@@ -814,6 +817,8 @@ func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemp
 	if fs != nil && e.execState != nil && e.turnExec(t).off == "" {
 		effects[tools.NameBash] = e.bashEffect(fs, t, caller, attemptID, hook)
 	}
+	effects[tools.NameMCPDescribe] = e.mcpByIndexEffect(t, attemptID, hook)
+	effects[tools.NameMCPCall] = e.mcpByIndexEffect(t, attemptID, hook)
 	effects[tools.NameWebFetch] = e.webFetchEffect(t, caller, attemptID, hook)
 	if e.searchOffered() {
 		effects[tools.NameWebSearch] = e.webSearchEffect(t, caller, attemptID, hook)

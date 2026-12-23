@@ -252,7 +252,13 @@ func (e *Engine) roundProjection(tx *journal.Tx, t *openTurn, authorMsgs []trans
 		if err != nil {
 			return 0, err
 		}
-		total = satAdd(total, satAdd(rb.estimatePlus(msgs, defs, attBytes), maxOut))
+		// The review carries the index its definitions imply; the repair, which
+		// is built from msgs, carries none.
+		withIndex, err := e.speculativeMCPIndex(t, t.eff.Preset.ReviewerTools, id, msgs, defs)
+		if err != nil {
+			return 0, err
+		}
+		total = satAdd(total, satAdd(rb.estimatePlus(withIndex, defs, attBytes), maxOut))
 		repair, err := next.repairMessages(standInToken, delim, blocks, rb.standIn(maxOut), standInToken)
 		if err != nil {
 			return 0, err
