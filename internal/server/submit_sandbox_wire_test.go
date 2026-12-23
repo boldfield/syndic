@@ -128,4 +128,11 @@ func TestReplayOfATurnFromBeforeTheMigrationOnTheWire(t *testing.T) {
 		}
 	}
 	wantTurnSandbox(t, s, reply.TurnID, "none")
+	// A turn from before the migration adds nothing else to its reply.
+	members = turnMembers(t, s, reply.TurnID)
+	for _, k := range []string{"sandbox_derived", "check_rule", "effects"} {
+		if _, ok := members[k]; ok {
+			t.Errorf("turn reply has %s", k)
+		}
+	}
 }

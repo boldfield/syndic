@@ -234,6 +234,10 @@ type State struct {
 	Hello       wire.HelloReply
 	Status      *wire.StatusReply
 	CurrentTurn string
+	// UnsandboxedTurn is the open turn of the open conversation when it is
+	// recorded none, else empty; the app sets it before a tab is drawn (v26
+	// delta, section 7).
+	UnsandboxedTurn string
 	// StreamTurn is the turn the event stream is on: the last turn a decoded
 	// event named before that turn's attempts, in the chat's scope or not. It is
 	// not CurrentTurn, which is what the chat shows as open and which a submit

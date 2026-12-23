@@ -8,6 +8,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // The check added at apply for an effect of a local server (v26 delta,
@@ -404,5 +405,55 @@ func TestApplyUnderASandboxNoneRosterOfAnEffectStagedBeforeTheDelta(t *testing.T
 				a.wantStateColumnEmpty(t)
 			})
 		}
+	}
+}
+
+// effectCheckRulesOn is the turn's pending effects as the turn reply would
+// carry them under the roster h2 runs, with CheckRule set by the engine.
+func effectCheckRulesOn(t *testing.T, h *enginetest.Harness, c mcpCallHarness, turn string) []wire.EffectResult {
+	t.Helper()
+	c.prev = h
+	h2, _ := c.start(t)
+	var recs []wire.EffectResult
+	if err := h2.Store.Tx(func(tx *journal.Tx) error {
+		set, err := tx.EffectSet(turn)
+		if err != nil {
+			return err
+		}
+		recs, err = engine.EffectRecords(tx, set)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h2.Engine.EffectCheckRules(turn, recs)
+	return recs
+}
+
+// The rule the turn reply carries with a pending effect is the rule the apply
+// would stop with, for a turn from before the migration under either roster
+// change and for a turn with a recorded state (v26 delta, sections 6 and 7).
+func TestEffectCheckRulesAreTheRulesTheApplyChecksWith(t *testing.T) {
+	for _, tc := range []struct {
+		name, instance, state, manifest, staged, applying, rule string
+	}{
+		{"run, none to required", "run", "", manifestExecSandboxNone, applySandboxNone, applySandboxRequired, "sandbox_policy_changed"},
+		{"run, required to none", "run", "", manifestExecSandboxRequired, applySandboxRequired, applySandboxNone, "sandbox_policy_changed"},
+		{"run, unknown", "run", "", manifestWithoutExecSandbox, applySandboxRequired, applySandboxRequired, "sandbox_state_unknown"},
+		{"run, unchanged", "run", "", manifestExecSandboxRequired, applySandboxRequired, applySandboxRequired, ""},
+		{"run, recorded required under none", "run", "required", "", applySandboxRequired, applySandboxNone, ""},
+		{"run, recorded none under required", "run", "none", "", applySandboxNone, applySandboxRequired, ""},
+		{"turn, none without the key", "turn", "none", "", applySandboxNone, applySandboxRequired, "sandbox_opt_out_not_permitted"},
+		{"turn, required under none", "turn", "required", "", applySandboxRequired, applySandboxNone, "sandbox_not_available"},
+		{"turn, unknown", "turn", "", manifestWithoutExecSandbox, applySandboxRequired, applySandboxRequired, "sandbox_state_unknown"},
+		{"turn, passes", "turn", "required", "", applySandboxRequired, applySandboxRequired, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, turn := stageLocal(t, mcpCallHarness{roster: localEffectRoster(tc.instance, tc.staged), policyIdentity: true}, tc.state, tc.manifest, 2)
+			for _, r := range effectCheckRulesOn(t, h, mcpCallHarness{roster: localEffectRoster(tc.instance, tc.applying), policyIdentity: true}, turn) {
+				if r.CheckRule != tc.rule {
+					t.Errorf("effect %s: check_rule %q, want %q", r.EffectID, r.CheckRule, tc.rule)
+				}
+			}
+		})
 	}
 }

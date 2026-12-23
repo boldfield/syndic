@@ -8,6 +8,7 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/wire"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // The effect set's states and an effect's states, as the engine reports them
@@ -459,8 +460,107 @@ func effectsFormLines(s State, ti TurnInfo, in changesInput) []string {
 	for i, e := range ti.Effects {
 		lines = append(lines, "", safeLine(effectLabel(i)+" "+e.Server+"."+e.Tool+": "+e.State))
 		lines = append(lines, effectBlockLines(s, e, in, false)...)
+		if w := effectWhereLine(s, ti, e, in.where); w != "" {
+			lines = append(lines, "  "+safeLine(w))
+		}
 	}
 	return lines
+}
+
+// effectWhere is how far the apply question may say where an effect of a
+// local server goes: the rule rides the turn's record and is of the roster of
+// the engine that answered it, and the destination is of the participants reply.
+type effectWhere int
+
+const (
+	// whereNotShown: no connection, or one whose hello lacks the feature
+	// conversation_sandbox; the question is drawn as before v26.
+	whereNotShown effectWhere = iota
+	// whereRefreshing: the turn's record has not been read on the present
+	// connection, so neither the rule nor the destination is said yet.
+	whereRefreshing
+	// whereShown: the record was read on the present connection.
+	whereShown
+)
+
+// effectWhereOf is how far the apply question for the turn may say where its
+// effects go: shown once the turn's record has been read on the present
+// connection of an engine with the feature conversation_sandbox (v26 delta,
+// section 7, "Discovery").
+func (a *App) effectWhereOf(turn string) effectWhere {
+	if !a.sandboxFeature() || a.state.Status == nil {
+		return whereNotShown
+	}
+	if rs := a.recSync[turn]; rs.status != readOK || rs.began < a.readFloor {
+		return whereRefreshing
+	}
+	return whereShown
+}
+
+// whereStale reports whether the apply question of the turn says only that
+// where a call goes is being refreshed: it has a pending effect of a local
+// server and its record was not read on the present connection, as when the
+// turn left the scope before a reconnect, which reads only the scope's turns.
+func (a *App) whereStale(turn string) bool {
+	if a.effectWhereOf(turn) != whereRefreshing {
+		return false
+	}
+	ti := a.state.Turns[turn]
+	for _, e := range ti.Effects {
+		if effectWhereLine(a.state, ti, e, whereRefreshing) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// touchWhere begins a read of the turn's record on the present connection,
+// unless one begun on it is already out.
+func (a *App) touchWhere(turn string) tea.Cmd {
+	if a.readOut(turn) {
+		return nil
+	}
+	return a.beginRead(turn)
+}
+
+// effectWhereLine is what the apply question says of an effect of a local
+// server: that the call will not be made, with the rule, or where it goes if
+// it is made and whether that process is confined. It never says the call will
+// be made: the file phase, an earlier effect and v9's checks of identity, pin,
+// listing and gate can each stop the set first. It is empty for an effect that
+// is not pending, for a server that is not a local one, and where the present
+// connection cannot say it.
+func effectWhereLine(s State, ti TurnInfo, e wire.EffectResult, where effectWhere) string {
+	if where == whereNotShown || s.Status == nil || (e.State != "" && e.State != "pending") {
+		return ""
+	}
+	var m *wire.MCPServerStatus
+	for i := range s.Status.MCPServers {
+		if s.Status.MCPServers[i].Name == e.Server {
+			m = &s.Status.MCPServers[i]
+		}
+	}
+	if m == nil || m.Instance == "" {
+		return "" // a remote server, or one the reply does not describe, as it was
+	}
+	if where == whereRefreshing {
+		return "where the call goes: " + stateRefreshing
+	}
+	// The rule is the engine's, by the table of its own check at apply; the
+	// turn reply carries it with the effect.
+	if e.CheckRule != "" {
+		return "the call will not be made: " + safeLine(e.CheckRule)
+	}
+	rosterNone := m.UnconfinedLine != ""
+	switch {
+	case m.Instance == "turn" && ti.Sandbox == "none":
+		return "if the call is made, it goes to a process started for this apply, unconfined (the turn is recorded none)"
+	case m.Instance == "turn":
+		return "if the call is made, it goes to a process started for this apply, confined (the turn is recorded required)"
+	case rosterNone:
+		return "if the call is made, it goes to the shared run instance, unconfined (the roster has sandbox = \"none\")"
+	}
+	return "if the call is made, it goes to the shared run instance, confined (the roster has sandbox = \"required\")"
 }
 
 // effectsResultText is the effect set's state and each effect's state after an
