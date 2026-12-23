@@ -29,8 +29,11 @@ of line 24). It changed no existing test.
 
 ## Lines and clauses not covered
 
-- **Line 4, "accepted while a turn is open in another".** It needs a turn open in two conversations at once.
-  Task CS-21 owns it.
+- **Line 4, "accepted while a turn is open in another".** The case of one turn open in another conversation while
+  the target conversation is idle is tested: `internal/engine.TestConversationSandboxBusyAndOrder` holds an author
+  turn open, sets the opt-out of another conversation, and finds that conversation's row alone stored before the
+  turn is released. What is not tested is a set accepted while turns are open in several other conversations at
+  once; that needs several turns open at once, which task CS-21 owns.
 - **Line 11, "in a concurrent turn of a sandboxed conversation of the same run, every command is started
   confined".** It needs two turns open at once; the tests start the sandboxed turn after the unconfined one
   ends. Task CS-21 owns it.
@@ -120,7 +123,7 @@ stated here so that it is not found.
 | 1. A roster without the key, and one with `false`, refuse `conversation_sandbox{opt_out: true}` with `sandbox_opt_out_not_permitted` and write no row; a read returns `opt_out: false`, `permitted: false`. | `internal/engine.TestConversationSandboxKeyFalse`; `internal/server.TestConversationSandboxReadSetAndEvent` |
 | 2. With the key `true` and `sandbox = "required"`, a roster with a non-empty `network_allow` and one with `exec` in a solo preset both load. | `internal/config.TestExecRules` |
 | 3. A set writes one row and sends one `conversation_sandbox_changed` event to a second attached client; a set to the state already held writes none and sends none, and returns the same `seq`. | `internal/engine.TestConversationSandboxSetAndNoOp`; `internal/server.TestConversationSandboxReadSetAndEvent`; `internal/journal.TestConversationSandboxReadAndChange` |
-| 4. A set is refused `busy`, detail `turn`, while a turn is open in that conversation, and accepted while a turn is open in another and while an apply runs. | `internal/engine.TestConversationSandboxBusyAndOrder`; `internal/engine.TestConversationSandboxRefusalsBeforeNoOp`; `internal/server.TestConversationSandboxAcceptedWhileApplyRuns`; `internal/server.TestConversationSandboxAcceptedForTheConversationBeingApplied` Open: the clause "accepted while a turn is open in another" is not tested: it needs a turn open in two conversations at once, which task CS-21 owns. |
+| 4. A set is refused `busy`, detail `turn`, while a turn is open in that conversation, and accepted while a turn is open in another and while an apply runs. | `internal/engine.TestConversationSandboxBusyAndOrder`; `internal/engine.TestConversationSandboxRefusalsBeforeNoOp`; `internal/server.TestConversationSandboxAcceptedWhileApplyRuns`; `internal/server.TestConversationSandboxAcceptedForTheConversationBeingApplied` Open: of the clause "accepted while a turn is open in another", the case of one turn open in another conversation while the target is idle is tested by `TestConversationSandboxBusyAndOrder`; a set accepted while turns are open in several conversations at once is not tested, which task CS-21 owns. |
 | 5. `opt_out: false` is accepted with the key `false`. | `internal/engine.TestConversationSandboxKeyFalse` |
 | 6. A set is refused `stopping` once the engine is stopping. A non-boolean `opt_out` is `bad_request`. An unknown id, and a unique prefix of one, is `not_found`. The order: a set with a non-boolean `opt_out` while stopping is `bad_request`; a set for an unknown id while stopping is `stopping`; `opt_out: true` for an unknown id with the key `false` is `not_found`; with the key `false` and a turn open in the conversation it is `sandbox_opt_out_not_permitted`. | `internal/engine.TestConversationSandboxOrderOfRefusals`; `internal/server.TestConversationSandboxFormBeforeState`; `internal/engine.TestConversationSandboxRefusalsBeforeNoOp` |
 | 6a. A body with two `opt_out` members of opposite value, one with `opt_out` and `"\u006fpt_out"`, and one with two `id` members, are each `bad_request` and store nothing; a member `Opt_out` is ignored, so that body is a read. A set under a request id of 128 bytes is stored and answered; under one of 129 bytes it is `bad_request`, `request_id_too_long`, and no row is written. No set that wrote a row is answered `frame`. | `internal/server.TestConversationSandboxFormBeforeState`; `internal/server.TestConversationSandboxRequestIDBound` |

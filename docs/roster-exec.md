@@ -141,8 +141,12 @@ For a turn recorded `none` under `sandbox = "required"`:
   conversation's opt-out is.
 - No sandbox self-test is run for it, and a failed one does not withhold `exec` from it.
 - The execution gate is the run's: closed by any turn's containment failure, it stops this turn's commands too.
-- Under `"required"` with the key `true` a persistent MCP state directory used by a turn recorded `none` is kept under
-  its own key and is never the directory a sandboxed turn uses.
+- Under `"required"` a turn or apply instance of a persistent local MCP server that runs unconfined, which is to say
+  one of a turn recorded `none`, keeps its state under v9's key with one more component, `unconfined`; a confined
+  turn or apply instance of the same server is therefore never given a directory an unconfined one used, and the
+  other way round. The run instance is one confined process for both kinds of turn and keeps v9's key unchanged, so
+  a turn recorded `none` and a sandboxed turn share its state directory. So does every instance under
+  `sandbox = "none"`. No key stops an unconfined process from writing any directory the engine's user can.
 - A local MCP server whose `instance` is `"turn"` has its listing, turn and apply instances started unconfined, with
   no server self-test and no `network_allow`. A server whose `instance` is `"run"` is one confined process for the
   run and is not changed by the opt-out.
