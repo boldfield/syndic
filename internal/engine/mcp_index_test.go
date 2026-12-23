@@ -850,3 +850,51 @@ fallback = "review"
 		t.Fatal("the chosen preset's request carries no index")
 	}
 }
+
+// A speculative render of a set's request, which prices it and is never sent,
+// does not fix the set's lines: when the scrub list gains a value before the
+// set's first request is sent, that request carries lines scrubbed of it, and
+// is not refused.
+func TestMCPIndexSpeculativeRenderDoesNotFixTheLines(t *testing.T) {
+	roster := mcpIndexRoster + `
+[presets.mcplate]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:wiki"]
+reviewer_tools = ["mcp:docs"]
+mcp_deferred = ["docs"]
+`
+	scrub := mcp.NewScrubList()
+	c := mcpCallHarness{
+		roster: roster,
+		pin:    []string{"docs", "wiki"},
+		scrub:  scrub,
+		reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+			scrub.Add("deep")
+			return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: "found it"}}
+		},
+	}
+	c.scripts = mcpAuthorCalls([]fake.Step{allowReply()}, `mcp_0_alpha|{"q":"x"}`)
+	c.scripts["reviewer"] = []fake.Step{approveStep()}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcplate")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	for i, req := range requestsOf(h, "author") {
+		wantNeither(t, "author request "+string(rune('0'+i)), req)
+	}
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) != 1 {
+		t.Fatalf("%d reviewer requests, want one", len(reqs))
+	}
+	_, _, lines, ok := indexOf(t, reqs[0])
+	if !ok {
+		t.Fatal("the reviewer's request carries no index")
+	}
+	if strings.Contains(requestText(reqs[0]), "deep") {
+		t.Fatalf("the reviewer's request holds the value: lines %q", lines)
+	}
+	if len(lines) != 2 || lines[0] != "docs/alpha read: searches" || !strings.HasPrefix(lines[1], "docs/fanout read: ") {
+		t.Fatalf("lines %q", lines)
+	}
+}

@@ -43,9 +43,13 @@ var errMCPIndexLinesChanged = errors.New("mcp index: a credential value the engi
 // mcpIndexLines are the index's lines for the deferred tools of the request
 // answered for caller under groups, built from the turn's pins and scrubbed
 // with every credential value the engine holds now. They are the same bytes in
-// every request of the turn for one tool set: lines that would differ from the
-// set's first are refused with errMCPIndexLinesChanged. e.mu is held.
-func (e *Engine) mcpIndexLines(t *openTurn, groups []string, caller string) ([]string, error) {
+// every request of the turn for one tool set: the first request sent for a set
+// records its lines, and lines that would differ from them are refused with
+// errMCPIndexLinesChanged. A speculative render, which is never sent, records
+// nothing and is refused nothing: it prices the lines as they are built now,
+// and the request it prices is refused when it is built, if it must be. e.mu
+// is held.
+func (e *Engine) mcpIndexLines(t *openTurn, groups []string, caller string, speculative bool) ([]string, error) {
 	entries := e.mcpDeferredEntries(t, groups, caller)
 	if len(entries) == 0 {
 		return nil, nil
@@ -62,6 +66,9 @@ func (e *Engine) mcpIndexLines(t *openTurn, groups []string, caller string) ([]s
 	lines, err := mcp.IndexLines(deferred, e.mcp.Scrub)
 	if err != nil {
 		return nil, err
+	}
+	if speculative {
+		return lines, nil
 	}
 	if first, ok := t.mcp.indexLines[key.String()]; ok {
 		if !slices.Equal(first, lines) {
@@ -105,30 +112,31 @@ func (e *Engine) withMCPIndex(t *openTurn, groups []string, caller string, prior
 	if !carriesMCPIndex(defs) {
 		return msgs, nil
 	}
-	return e.insertIndexFrom(t, groups, caller, e.rand, msgs)
+	lines, err := e.mcpIndexLines(t, groups, caller, false)
+	if err != nil {
+		return nil, err
+	}
+	return insertIndexFrom(lines, e.rand, msgs)
 }
 
 // speculativeMCPIndex is withMCPIndex for a request the engine renders only to
 // price and never sends: its delimiter is a stand-in no line holds, so the
-// engine's random source is not drawn from.
+// engine's random source is not drawn from, and the lines it carries are not
+// recorded as the set's.
 func (e *Engine) speculativeMCPIndex(t *openTurn, groups []string, caller string, msgs []transport.Message, defs []transport.Tool) ([]transport.Message, error) {
 	if !carriesMCPIndex(defs) {
 		return msgs, nil
 	}
-	lines, err := e.mcpIndexLines(t, groups, caller)
+	lines, err := e.mcpIndexLines(t, groups, caller, true)
 	if err != nil {
 		return nil, err
 	}
-	return e.insertIndexFrom(t, groups, caller, standInReader(standInDelimiter(nil, lines...)), msgs)
+	return insertIndexFrom(lines, standInReader(standInDelimiter(nil, lines...)), msgs)
 }
 
-// insertIndexFrom builds the index message, drawing its delimiter from rnd, and
-// places it in msgs.
-func (e *Engine) insertIndexFrom(t *openTurn, groups []string, caller string, rnd io.Reader, msgs []transport.Message) ([]transport.Message, error) {
-	lines, err := e.mcpIndexLines(t, groups, caller)
-	if err != nil {
-		return nil, err
-	}
+// insertIndexFrom builds the index message of lines, drawing its delimiter
+// from rnd, and places it in msgs.
+func insertIndexFrom(lines []string, rnd io.Reader, msgs []transport.Message) ([]transport.Message, error) {
 	block, err := prompt.MCPIndex(lines, rnd)
 	if err != nil {
 		return nil, err
