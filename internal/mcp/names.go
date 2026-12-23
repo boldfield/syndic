@@ -130,7 +130,8 @@ func (m *Mapping) Advertised(name string) (Tool, bool) {
 }
 
 // Serialize returns the canonical record of the mapping: a compact JSON array
-// of entries in index order, each with members name, server and tool.
+// of entries in index order, each with members name, server and tool, and
+// by_index when the tool is deferred.
 func (m *Mapping) Serialize() ([]byte, error) {
 	entries := m.Entries
 	if entries == nil {

@@ -48,7 +48,7 @@ func TestSummaryLineFeedControlAndCut(t *testing.T) {
 	long := strings.Repeat("a", 159) + "é" + "tail"
 	for name, def := range map[string][]byte{
 		"literal": defWith(t, long),
-		"escapes": []byte(`{"description":"` + strings.Repeat("a", 159) + `étail","inputSchema":{},"name":"t"}`),
+		"escapes": []byte(`{"description":"` + strings.Repeat("a", 159) + `\u00e9tail","inputSchema":{},"name":"t"}`),
 	} {
 		got, _ := Summary(def, nil)
 		if got != strings.Repeat("a", 159) {
