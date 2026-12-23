@@ -160,12 +160,17 @@ Both are refused after every other test of a submit, so a replay of an admitted 
 manifest hash that does not match is answered for that reason first. The same preset is admitted in a sandboxed
 conversation, and in one whose stored opt-out the roster no longer permits.
 
-At an apply, one more check is made for an effect of a local server, before any process is started: it passes only if
-the present run can start the apply instance in the turn's recorded state. An effect it refuses is skipped with one of
-the rules `sandbox_opt_out_not_permitted` (the turn is `none` and the key is now `false`), `sandbox_not_available` (the
-turn is `required` and the roster is now `sandbox = "none"`), `sandbox_state_unknown` (the turn's state cannot be
-established) or `sandbox_policy_changed` (a turn from before the feature whose roster's `sandbox` has changed, for a
-run-instance server), and the change set stops there as for any skipped effect.
+At an apply, one more check is made for an effect of a local server whose `instance` is `"turn"`, before any process
+is started: it passes only if the present run can start the apply instance in the turn's recorded state. An effect it
+refuses is skipped with one of the rules `sandbox_opt_out_not_permitted` (the turn is `none`, the roster is
+`sandbox = "required"` and the key is now `false`; under `sandbox = "none"` it never applies), `sandbox_not_available`
+(the turn is `required` and the roster is now `sandbox = "none"`) or `sandbox_state_unknown` (the turn's state cannot
+be established). For a server whose `instance` is `"run"` the check adds nothing for a turn with a recorded state:
+v9's identity check alone decides, even for a turn recorded `none` applied after the key is withdrawn. For a turn from
+before the feature (its state is derived, not recorded) a run-instance server is refused with `sandbox_state_unknown`,
+or with `sandbox_policy_changed` when the roster's `sandbox` setting has changed since. The skipped effect stops the
+effect set as any skipped effect does: the file changes of the turn have already been applied, and the effects after
+it are left pending.
 
 ### What the opt-out costs the other conversations
 

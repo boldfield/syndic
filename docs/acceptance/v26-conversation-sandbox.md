@@ -76,8 +76,23 @@ changed, with the reason, from `git show <commit> -- '*_test.go'` for each:
   self-test") and v9 section 6 ("before the first local instance of each turn") state; none fixes a
   participants reply, a manifest, a `turn`, `submit`, `conversation` or `conversations` reply or a prompt.
 - **CS-12**, `internal/mcp/local`'s `newStateFixture`: a helper that takes the state directory.
-- **CS-13**, `cmd/syndicd.startTurnState`, `internal/engine.effectApprovedTurn` and `mcpCallHarness.start`:
-  helpers that take a roster, split a stage out and record listings. No assertion of a test changed.
+- **CS-01**, also: `cmd/syndicd.TestCheckAndAStartRefuseEachListedRosterWithTheSameLines` gained the case
+  "non-boolean conversation_opt_out" (a roster refusal of the new key); `internal/config.TestExecRules` gained seven
+  cases of the key (accepted under `none`, under `required` with `network_allow` or with `exec` in a solo preset,
+  and refused otherwise) and `TestExecLocationChecksNeedExec` an appended test; `cmd/syndicd.seedProbeRecords`
+  (`main_test.go`) now also seeds the referee model's probe record. Each adds a case for the new key or a seed; no
+  existing case changed, and none fixes a reply, a manifest or a prompt.
+- **CS-04**: `internal/wire.TestEventKindsConstant` gained `conversation_sandbox_changed`, the new event kind of
+  section 3. It fixes the list of kinds, not a reply of the key-absent case.
+- **CS-10**: `internal/mcp/local/lister_test.go`, `internal/sandbox/serverpolicy_test.go` and
+  `cmd/syndicd/mcp_list_test.go` gained tests and an import only.
+- **CS-11**, also: `cmd/syndicd.failingBackend.Start` gained fields the new self-test test uses; the case lists of the
+  two tests above are as described there.
+- **CS-12**: `internal/mcp/local.stateConfig` gained `stateDir` and `newStateFixture` uses it when set, else its own
+  temporary directory as before.
+- **CS-13**: `cmd/syndicd.startTurnState` takes a roster; `internal/engine.effectApprovedTurn` had `stageApproved`
+  split out of it and now leaves the roster alone when the caller passes one (it set its own as before when none is
+  passed); `mcpCallHarness` and `mcpCallHarness.start` record listings. No assertion of a test changed.
 - **CS-16**, `internal/tui`: `statusItemsOf` takes the sandbox phrase and `placeNotices` the notices of the
   sandbox state, so `TestDeliberateStatusLine`, `TestDeliberatePresetEveryDisplay`,
   `TestTurnOpenElsewhereBeforeTheStartStillBlocksASubmit`, `TestStripShowsTheTerminalReasonAndDropsItBeforeTheState`,

@@ -241,8 +241,8 @@ sandbox. The protocol version is unchanged. The roster key `tools.exec.conversat
 - The form is judged first, as for v24's requests: a member is identified by its decoded name, `id` and `opt_out` are
   the request's own, a body that gives either twice in any spelling is `bad_request`, a member of another name is
   ignored (so `Opt_out` makes the body a read), an `id` that is missing, null or not a string and an `opt_out` that is
-  not a boolean are `bad_request`, and a request id that is empty or longer than 128 bytes is `bad_request` with detail
-  `request_id_too_long`.
+  not a boolean are `bad_request` (no detail), and a request id longer than 128 bytes is `bad_request` with detail
+  `request_id_too_long`; an empty request id is `bad_request` with no detail.
 - A set is refused by the first of these, in this order, and a refused request stores nothing: `bad_request` (also while
   the engine is stopping); `stopping`; `not_found` for an id no conversation has, a prefix included;
   `sandbox_opt_out_not_permitted` for `opt_out: true` while the roster's key is `false` (also under
