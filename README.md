@@ -416,6 +416,7 @@ The main settings, in `[tools.exec]`:
 | `network_allow` | `[]` | Hosts a command may reach, through a proxy that allows only these. |
 | `env_passthrough` | `[]` | Environment variables of the daemon that a command receives. |
 | `sandbox` | `"required"` | `"none"` turns the sandbox off. See [What approval does and does not mean](#what-approval-does-and-does-not-mean). |
+| `conversation_opt_out` | `false` | `true` lets you take one conversation at a time out of the sandbox (`/sandbox off`). See [the roster reference](docs/roster-exec.md#a-conversation-without-the-sandbox). |
 
 ### Fetching web pages
 
@@ -626,6 +627,7 @@ The journal holds every prompt, answer, verdict and tool result. It stays on you
 - **The web and MCP checks reduce leaks; they do not prevent them.** The fixed rules and the referee catch file content leaving in a request in obvious forms. A model set on moving data out in small, plausible pieces can get past them. Setting `tools.allow_web_with_read = false` refuses any preset that grants `web` together with `read` or `write`, unless the preset sets `allow_web_with_read = true` itself.
 - **`network_allow` is an opening.** A command may send anything to a host you list there.
 - **`sandbox = "none"` removes the sandbox.** Commands and local MCP servers then run as you. A command still starts in the private copy, but it can read and write your real files, use the network, and leave processes running.
+- **A conversation taken out of the sandbox is unsandboxed for every other conversation too.** With `conversation_opt_out = true`, `/sandbox off` runs the commands and local MCP servers of one conversation as you. Any program of yours that can open the engine's socket, including a process of that conversation, can then take other conversations out of the sandbox; and an unsandboxed process can read the journal and every workspace and write them, the roster and the secret store. See [the roster reference](docs/roster-exec.md#a-conversation-without-the-sandbox).
 - **Token budgets are not spending limits.** `turn_max_estimated_tokens` bounds the work one turn may request. It is not a price cap and does not span turns.
 
 ## Development

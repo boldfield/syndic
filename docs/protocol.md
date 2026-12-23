@@ -223,6 +223,59 @@ in full, and `hello` lists its three features. The protocol version is unchanged
 
 **Older engines and a migrated journal.** An engine built before v24 that opens a journal this engine has migrated does not refuse it: it applies the migrations numbered above the journal's highest version, finds none, and runs, with no check that the journal is newer than itself. It does not know `closed_submissions`, so it would admit an id that was closed. A close is therefore relied on only against engines whose `hello` lists `submissions`.
 
+## v26: conversation_sandbox
+
+The v26 delta (`docs/design/v26-delta-conversation-sandbox.md`) lets the operator take one conversation out of the
+sandbox. The protocol version is unchanged. The roster key `tools.exec.conversation_opt_out` (see
+`docs/roster-exec.md`) authorizes it.
+
+- Feature `"conversation_sandbox"` (`wire.FeatureConversationSandbox`) is listed in `hello.features` by an engine that
+  has the request, sends the event and carries the members below. A client that does not find it sends no such request.
+  The `hello` of each connection decides, since another engine can be behind the socket after a restart.
+- `conversation_sandbox{id, opt_out?}` reads the conversation's opt-out when `opt_out` is absent, sets it when `true` and
+  removes it when `false`. The reply is `{conversation_id, opt_out, seq, permitted, roster_sandbox, next_turn}`:
+  `opt_out` is the stored state after the request, `seq` the `seq` of the newest row (0 when there is none),
+  `permitted` the roster's `conversation_opt_out`, `roster_sandbox` the roster's `sandbox`, and `next_turn`
+  (`"required"` or `"none"`) what a turn submitted now would be recorded as. `opt_out: true` with
+  `next_turn: "required"` is a stored opt-out that is not in force.
+- The form is judged first, as for v24's requests: a member is identified by its decoded name, `id` and `opt_out` are
+  the request's own, a body that gives either twice in any spelling is `bad_request`, a member of another name is
+  ignored (so `Opt_out` makes the body a read), an `id` that is missing, null or not a string and an `opt_out` that is
+  not a boolean are `bad_request`, and a request id that is empty or longer than 128 bytes is `bad_request` with detail
+  `request_id_too_long`.
+- A set is refused by the first of these, in this order, and a refused request stores nothing: `bad_request` (also while
+  the engine is stopping); `stopping`; `not_found` for an id no conversation has, a prefix included;
+  `sandbox_opt_out_not_permitted` for `opt_out: true` while the roster's key is `false` (also under
+  `sandbox = "none"`; `opt_out: false` is never refused for it); `busy` with detail `turn` while a turn is open in that
+  conversation. A turn open in another conversation, and a running apply, refuse nothing. A read is refused only for its
+  form and for `not_found`. A set to the state already held writes nothing, sends no event and returns the present `seq`.
+- Event `conversation_sandbox_changed{conversation_id, opt_out, seq}` is sent to every attached client when a row is
+  written.
+- `conversations` items and the `conversation` reply gain `sandbox_opt_out: true`, omitted when the conversation has no
+  opt-out. A conversation made by a submit, by `conversation_create` or as a fork has none.
+- The `turn` reply gains `sandbox`: `"none"` for a turn recorded `none`, `"unknown"` for a turn from before the feature
+  whose admitting run's manifest does not say, omitted for `required`. The reply to `submit` and to `retry` carries
+  `sandbox` for the turn it admitted, and `opt_out_not_applied: true` when the roster did not permit a stored opt-out
+  at that submit, so the turn runs sandboxed. A replay of a `submission_id` returns the stored reply unchanged, and the
+  `turn` reply is the authority for a turn's state at any time.
+- Error codes `sandbox_opt_out_not_permitted`, `solo_exec_unsandboxed` and `solo_local_server_unsandboxed`. The last two
+  refuse a `submit` or `retry` of a solo preset that holds `exec`, or grants a local server whose `instance` is
+  `"turn"`, to a conversation whose turn would be recorded `none` under `sandbox = "required"`; each names the `preset`,
+  the second the first such `server` by name, and no turn is created. `solo_exec_unsandboxed` is tested first, and both
+  after every other test of a submit.
+- The participants reply's account of `exec` gains, under `sandbox = "required"` with the key `true`,
+  `conversation_opt_out: true` and the roster line `conversation_opt_out_line`, and, while a turn recorded `none` is
+  open, `unsandboxed`: the conversation and turn of each, with v7's line and v9's line for each `instance = "turn"`
+  local server.
+- A skipped effect's rule may be `sandbox_opt_out_not_permitted`, `sandbox_not_available`, `sandbox_state_unknown` or
+  `sandbox_policy_changed`; see `docs/roster-exec.md`.
+- The `preset` reply's `network_allow` is the list as configured, which a sandboxed turn enforces and a turn recorded
+  `none` does not. It names no conversation, and `manifest_hash` and `require_manifest_hash` do not cover a
+  conversation's opt-out.
+- The run manifest has no member for a turn's state. It gains `conversation_opt_out: true` when the key is `true`, and
+  the line `exec: conversations may opt out of the sandbox; a conversation that has runs unconfined` when the key is
+  `true` under `sandbox = "required"`.
+
 ## v27: canary_public
 
 - Feature `"canary_public"` (`wire.FeatureCanaryPublic`) is listed in
