@@ -502,3 +502,183 @@ func TestMCPIndexRepairRequestCarriesNeither(t *testing.T) {
 		t.Fatalf("the repair carries the index or tools: %v", indexToolNames(reqs[1]))
 	}
 }
+
+// mcpDirectOnlyRoster adds, to the index roster, a preset that defers docs but
+// grants the reviewer only the wiki server: its set holds no deferred tool.
+const mcpDirectOnlyRoster = mcpIndexRoster + `
+[presets.mcpdirect]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:docs", "mcp:wiki"]
+reviewer_tools = ["mcp:wiki"]
+mcp_deferred = ["docs"]
+`
+
+func wantNeither(t *testing.T, what string, req transport.CompleteRequest) {
+	t.Helper()
+	if _, _, _, ok := indexOf(t, req); ok || strings.Contains(requestText(req), "MCP TOOL INDEX") {
+		t.Fatalf("%s carries the index", what)
+	}
+	if hasTool(req, tools.NameMCPDescribe) || hasTool(req, tools.NameMCPCall) {
+		t.Fatalf("%s carries a built-in tool: %v", what, indexToolNames(req))
+	}
+}
+
+// In a preset that defers a server, a set holding only tools of the servers
+// not deferred carries neither the index nor the two tools, and its provider
+// tools are the ones it has with nothing deferred.
+func TestMCPIndexAbsentFromASetWithNoDeferredTool(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpDirectOnlyRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply(authorText)},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpdirect")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	if _, _, _, ok := indexOf(t, requestsOf(h, "author")[0]); !ok {
+		t.Fatal("the author's set holds deferred tools and carries no index")
+	}
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) == 0 {
+		t.Fatal("no reviewer request")
+	}
+	for i, req := range reqs {
+		wantNeither(t, "reviewer request "+string(rune('0'+i)), req)
+		if got := strings.Join(indexToolNames(req), ","); got != "mcp_0_alpha" {
+			t.Fatalf("reviewer request %d tools %s, want its provider tool", i, got)
+		}
+	}
+}
+
+// The referee's request, and a delivery, carry neither the index nor the two
+// tools, though the request around them carries both.
+func TestMCPIndexRefereeAndDeliveryCarryNeither(t *testing.T) {
+	h, _, _, _ := mcpSolo(t, mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}}, `mcp_2_alpha|{"q":"x"}`)
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 3 {
+		t.Fatalf("%d author requests, want the step, the referee and the answer", len(reqs))
+	}
+	for _, i := range []int{0, 2} {
+		if _, _, _, ok := indexOf(t, reqs[i]); !ok || !hasTool(reqs[i], tools.NameMCPCall) {
+			t.Fatalf("author request %d carries no index", i)
+		}
+	}
+	wantNeither(t, "the referee's request", reqs[1])
+	if len(reqs[1].Tools) != 0 {
+		t.Fatalf("the referee's request carries tools %v", indexToolNames(reqs[1]))
+	}
+
+	t.Cleanup(engine.EnableDelivery())
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply(authorText), ack()},
+			"reviewer": {approveStep(), ack()},
+		},
+	}
+	dh, _ := c.start(t)
+	turn := submitIndexed(t, dh, "mcpreview")
+	wantEnd(t, dh, turn, engine.StateApproved, "all_approved")
+	waitDeliveries(t, dh, turn, 2)
+	for _, id := range []string{"author", "reviewer"} {
+		reqs := deliveryCalls(dh, id)
+		if len(reqs) != 1 {
+			t.Fatalf("%s received %d deliveries", id, len(reqs))
+		}
+		wantNeither(t, id+"'s delivery", reqs[0])
+	}
+}
+
+// The integration's repair carries neither, though the integration request
+// carries both.
+func TestMCPIndexIntegrationRepairCarriesNeither(t *testing.T) {
+	c := mcpCallHarness{
+		roster: deferredDeliberateRoster,
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply("no markers"), enginetest.Reply(deliberateEnvelope)},
+			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	name := "dmcp"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 4 {
+		t.Fatalf("%d author requests", len(reqs))
+	}
+	if _, _, _, ok := indexOf(t, reqs[2]); !ok {
+		t.Fatal("the integration request carries no index")
+	}
+	wantNeither(t, "the integration repair", reqs[3])
+}
+
+// A revision request of the author carries the index with the lines of the
+// author's own set.
+func TestMCPIndexRevisionRequestCarriesTheSetsLines(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster + "\n[presets.mcprevise]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [\"reviewer\"]\ntools = [\"mcp:docs/alpha\"]\nreviewer_tools = [\"mcp:docs\"]\nmcp_deferred = [\"docs\"]\n[presets.mcprevise.revision]\nmax_rounds = 2\n",
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText + " revised")},
+			"reviewer": {blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcprevise")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	reqs := requestsOf(h, "author")
+	if len(reqs) < 2 {
+		t.Fatalf("%d author requests, want a revision", len(reqs))
+	}
+	_, _, lines, ok := indexOf(t, reqs[1])
+	if !ok || strings.Join(lines, "\n") != "docs/alpha read: searches" || !hasTool(reqs[1], tools.NameMCPCall) {
+		t.Fatalf("revision index %q (%v)", lines, ok)
+	}
+}
+
+// The projection counts the index: a bound the request fits without its index
+// but not with it is refused at submission, not at dispatch. The smallest
+// bound at which the turn completes is found, and one token below it the
+// submission is refused.
+func TestMCPIndexProjectionCountsTheIndex(t *testing.T) {
+	completes := func(bound int) bool {
+		h := bigHarness(t, true, bound)
+		reply, err := h.Engine.Submit(toolReq("s1", "big", workspaceDir(t)))
+		if err != nil {
+			return false
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+		return true
+	}
+	lo, hi := 5000, 40000 // refused at lo, completes at hi
+	if completes(lo) || !completes(hi) {
+		t.Fatalf("the bounds %d and %d do not bracket the threshold", lo, hi)
+	}
+	for hi-lo > 1 {
+		mid := (lo + hi) / 2
+		if completes(mid) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	// Below the threshold the submission is refused (completes ran Submit and
+	// saw an error), never admitted and then failed at dispatch.
+	h := bigHarness(t, true, lo)
+	if _, err := h.Engine.Submit(toolReq("s1", "big", workspaceDir(t))); err == nil {
+		t.Fatalf("a bound of %d admitted a turn that cannot complete", lo)
+	}
+	if n := len(requestsOf(h, "author")); n != 0 {
+		t.Fatalf("%d requests dispatched", n)
+	}
+}

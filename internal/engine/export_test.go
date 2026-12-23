@@ -6,6 +6,7 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/reload"
 	"github.com/boldfield/syndic/internal/tools"
@@ -215,7 +216,7 @@ func (e *Engine) ProjectBudget(preset, input string) (wire.SubmitReply, error) {
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
-	rec, err := e.projectBudget(eff, input, nil, 0, 0, nil)
+	rec, err := e.projectBudget(eff, input, nil, 0, 0, nil, e.testPins())
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
@@ -229,7 +230,7 @@ func (e *Engine) ProjectBudgetAttached(preset, input string, maxRounds, attBytes
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
-	rec, err := e.projectBudget(eff, input, nil, maxRounds, attBytes, nil)
+	rec, err := e.projectBudget(eff, input, nil, maxRounds, attBytes, nil, e.testPins())
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
@@ -422,7 +423,7 @@ func (e *Engine) ProjectBudgetRetry(preset, input, answer, note string) (wire.Su
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
-	rec, err := e.projectBudget(eff, input, nil, 0, 0, &retryTurnContext{Answer: answer, Note: note})
+	rec, err := e.projectBudget(eff, input, nil, 0, 0, &retryTurnContext{Answer: answer, Note: note}, e.testPins())
 	if err != nil {
 		return wire.SubmitReply{}, err
 	}
@@ -524,4 +525,13 @@ func (e *Engine) SetTipBeforeInsertHook(f func(tx *journal.Tx)) {
 // ReplaysLegacy exposes replaysLegacy to the tests.
 func ReplaysLegacy(req wire.SubmitRequest, priorHash string) (bool, error) {
 	return replaysLegacy(req, priorHash)
+}
+
+// testPins reads the pin file as a submit does, for the projection helpers.
+func (e *Engine) testPins() *mcp.Snapshot {
+	if len(mcpServerNames(e.roster)) == 0 {
+		return nil
+	}
+	snap, _, _ := readMCPPins(e.roster, e.rosterAbs)
+	return snap
 }

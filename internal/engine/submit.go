@@ -539,7 +539,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 			seedRetryTurnCanary(screener, retryContext)
 		}
 		tainted = tainted || e.roster.GrantsFileTools(eff.Preset) || len(attachments) > 0
-		if rec, err = e.projectBudget(eff, input, doc, maxRounds, attachmentBlockBytes(attachments), retryContext); err != nil {
+		if rec, err = e.projectBudget(eff, input, doc, maxRounds, attachmentBlockBytes(attachments), retryContext, mcpPins); err != nil {
 			return err
 		}
 		budgetJSON, err := json.Marshal(rec)
