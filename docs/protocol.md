@@ -243,6 +243,129 @@ in full, and `hello` lists its three features. The protocol version is unchanged
   by `tools.web.fetched_pages_public` (true when absent). It is absent where
   `web_file` is not true.
 
+## v28: require_tip
+
+The v28 delta (`docs/design/v28-delta-submit-tip.md`) lets a client bind a
+submit to the last turn of its conversation. The protocol version is unchanged.
+The TUI and `syndic run` do not send the member.
+
+- **The member.** `submit` gains `require_tip?` (`wire.SubmitRequest.RequireTip`):
+  a JSON string, either a turn id or the empty string, which means "the
+  conversation has no tip". The string must be well formed (valid UTF-8, no `\u`
+  escape of a surrogate that is not half of a proper pair; U+FFFD is well formed)
+  and at most 256 bytes as decoded. A value that is not a string, one that is
+  not well formed, one over 256 bytes, and a body that gives the member twice
+  are `bad_request` with the detail `require_tip`. These are tested after the
+  engine's state (a probing engine answers `probing`) and after the presence of
+  `submission_id` (answered as before), and before deduplication: so a body
+  that gives the member twice is `bad_request` even with the `submission_id` of
+  an admitted turn.
+- **Which member it is.** The member is the one whose name, as the JSON string
+  decodes, is `require_tip` compared byte for byte. Case is not folded:
+  `Require_Tip` is ignored as any member `submit` does not know is, and is no
+  part of any hash; `"require\u005ftip"` is the member, and a body that gives the member
+  twice in any spelling that decodes to that name is `bad_request`. This says nothing of
+  how `submit`'s other members are identified.
+- **The tip and the test.** A conversation's tip is the last turn of its line
+  (a child's inherited turns, then its own), in whatever state that turn is; a
+  conversation with no turn has none, and a child with no turn of its own has
+  its fork point. The submit's conversation is the one `conversation_id` names;
+  for a retry, the source turn's conversation whatever `conversation_id` the
+  retry carries; a new conversation when the submit carries neither. When the
+  member is present the engine compares: a turn id equal to the tip passes; the
+  empty string passes when there is no tip; otherwise the submit is refused
+  `error{code: "tip_changed", tip?}`, where `tip` is the id of the conversation's
+  tip and is absent when it has none. The test compares identity only and does
+  not read the tip's state: a submit naming an open tip passes it, and the
+  tests that follow run in their order as without the member; it is refused
+  `busy` with detail `turn` only if no earlier test refuses it. A
+  submit that passes is admitted or refused by the rest exactly as without it.
+  It is read in the same transaction, under the same lock, as the admission.
+- **Its place in the order.** After the engine's state (`probing`),
+  `submission_id` present, deduplication, `submission_closed` and
+  `configuration_changed`, and before every other test, `stopping` and `busy`
+  included. A retry (v23) takes it in the same place, on the source's
+  conversation, and v23's five refusals come after it. For a submit that is not
+  a retry, where `conversation_id` names no conversation the test is not made
+  and the submit goes on to the test that refuses it today (`not_found`), after
+  the general `stopping` and `busy` tests that precede that lookup. For a retry,
+  where `retry_of` names no turn the test is not made and the submit goes on to
+  v23's refusals in their order: `bad_request` with detail `retry_member:input`
+  or `retry_member:attachments` first, and `not_found` with detail
+  `retry_turn_unknown` third. The test does not
+  look at the workspace: `tip_changed` comes before `workspace_mismatch`. A
+  refusal by an earlier test carries no `tip`.
+- **Replay and identity.** A replay of an admitted submit is answered by
+  deduplication before the test, with the stored reply, although the
+  conversation has since moved on. The member is part of the request's identity
+  when present: a replay that adds, removes or changes it is
+  `submission_conflict`. A request without the member hashes as before.
+- **`conversations` and `conversation`.** Each item of the `conversations`
+  reply gains `tip`: the id of the conversation's tip, absent when it has none.
+  The `tip` is read in the same transaction as the rest of that
+  item, so an item is one snapshot. It is never left off to make an item fit a frame: an item that fits only
+  without its `tip` is not sent, the items before it are returned as a shorter
+  page, and `frame` is the answer when the walk reaches it. A successful
+  `conversation` reply gives the same turn: the last item of `turns`, else
+  `parent.turn_id` for a child, else none.
+- **The feature.** `hello.features` lists `tip` (`wire.FeatureTip`) for an engine
+  that has the whole of the above. A client must not send `require_tip` to an
+  engine whose `hello` lacks it: an older engine ignores the member and admits
+  the turn. The client library refuses to build such a request under any
+  spelling the engine would read as the member, with `client.ErrEngineOlder`
+  ("the engine does not support tip"), which also holds `client.ErrNeverSent`.
+  A submit that also carries `require_manifest_hash` needs both `tip` and
+  `presets`.
+
+### What a client may conclude (v28)
+
+**From an admission.** A turn admitted on a submit that carried `require_tip: T`
+was created immediately after T in its conversation's line; with the empty
+string it is the first turn of its line. The history its participants receive is
+made of terminal turns of the line up to and including T, and of no turn after
+T. `context_from_turn` is unchanged and may leave out turns before T.
+
+**From a refusal.** A `tip_changed` refusal establishes that it is *final* (no copy of
+the refused submit, read later, can be admitted) in four cases: the member
+named a turn that is in the conversation's line and is not its tip; the member
+was the empty string and the conversation has a tip; the member named a turn
+that exists and is not in the conversation's line; or the submit carried neither
+`conversation_id` nor `retry_of` (every copy creates a conversation of its own)
+and the member was not the empty string. This document makes no claim about any other case. In the one that remains, a
+submit to an existing conversation whose member named an id that is no turn at
+all, the refusal by itself establishes nothing either way, and the refusal does not say
+which case it was. A client that names only tips it has read from the engine
+for that conversation, or the empty string, is in one of the first two cases
+whenever it is refused. It reads the conversation again and decides again.
+
+**What the tip does not cover.** The member names a turn, not the bytes a
+history would carry. The history can change while the tip stays the same turn,
+and the condition covers none of it: a change set of an earlier turn applied or
+discarded, an effect's later state, and an `incomplete` turn overridden; a
+commit published for an earlier turn's change set, or a pull request opened (the
+`commit` and `pull_request` fields); for a child, the same changes to an
+inherited turn; the tip's own state, where the tip was open when the client read
+it and is terminal at the submit. The list is not complete. Nothing in the
+protocol lets a client be certain, before a turn is dispatched, that the history
+sent is the history the client read, and reading each turn again does not close
+the interval. `context_hash` in the reply records the history sent and does not
+by itself show a difference. A client must not tell a person that nothing they
+had not seen was sent on the strength of `require_tip`; it may say that no turn
+after the one named was sent.
+
+**Finding the tip.** Read it from the `tip` of the conversation's item in
+`conversations`, or from a successful `conversation` reply. A client must not
+send a submit to read a tip: a submit carrying `require_tip: ""` to a
+conversation that has no tip is admitted. Where the `conversation` reply is
+refused `frame` and the `conversations` walk is answered `frame` at or before
+the conversation's item, the protocol gives no reading of the tip; a client that
+does not know it some other way, as it knows the turn its own last submit
+created, cannot bind a submit to it. The `tip` of a `tip_changed` refusal names
+the turn that is there instead. A conversation hidden from the default listing
+(v22) has its item, with its `tip`, in the inclusive listing (`include_hidden: true`). A tip read is of a
+moment: it can have moved by the time a submit names it, which is what the
+condition is for.
+
 ## Events
 
 Each event's members are listed; `?` marks an optional member, absent when it
