@@ -152,7 +152,14 @@ func (e *Engine) performToolStep(t *openTurn, role carrierRole, caller string, r
 		defer func() { _ = fs.Close() }()
 		fs.SetAfterComponent(e.afterWalk)
 	}
-	effects := e.toolEffects(fs, t, caller, attemptID, hook)
+	// The set of the request: the author's and the integrator's own tools in
+	// review mode, in integration and in a revision; the reviewer_tools of
+	// everyone else (v13 delta, section 2).
+	groups := t.eff.Preset.ReviewerTools
+	if role == roleAuthor || role == roleIntegrator {
+		groups = t.eff.Preset.Tools
+	}
+	effects := e.toolEffects(fs, t, caller, groups, attemptID, hook)
 	return runToolStep(e.store, toolStep{
 		attemptID:   attemptID,
 		calls:       res.ToolCalls,

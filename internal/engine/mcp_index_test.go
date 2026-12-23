@@ -119,8 +119,8 @@ func indexToolNames(req transport.CompleteRequest) []string {
 // the second only, under the names they have with nothing deferred, the two
 // built-in tools, and the index as a user-role block of its own, first among
 // the engine-written user content. Its lines are the same in every request of
-// the turn and the delimiter is each attempt's. A call to either built-in
-// tool is, until the tasks that run them, a tool error.
+// the turn and the delimiter is each attempt's. A resolved mcp_describe is answered and a
+// resolved mcp_call is, until the task that runs it, a tool error.
 func TestMCPIndexRequestCarriesIndexAndBuiltInTools(t *testing.T) {
 	c := mcpCallHarness{
 		roster: mcpIndexRoster,
@@ -190,7 +190,7 @@ func TestMCPIndexRequestCarriesIndexAndBuiltInTools(t *testing.T) {
 	if len(calls) != 3 {
 		t.Fatalf("%d calls", len(calls))
 	}
-	if calls[0].Result == nil || calls[0].Result.Status != "error" || calls[0].Result.ErrorCode != "mcp_by_index_unavailable" {
+	if calls[0].Result == nil || calls[0].Result.Status != "executed" || calls[0].Result.ErrorCode != "" {
 		t.Fatalf("mcp_describe result %+v", calls[0].Result)
 	}
 	// A deferred tool's derived name is not among the request's tools.

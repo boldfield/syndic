@@ -74,7 +74,7 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 	for _, c := range calls {
 		inStep[callKey{c.AttemptID, c.CallIndex}] = true
 	}
-	recorded, err := callsInPhase(tx, t.id, t.author, phaseAuthor)
+	recorded, err := evidenceCallsInPhase(tx, t.id, t.author, phaseAuthor)
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +143,10 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 			b.WriteString(prefix)
 			n := len(earlier)
 			for i, s := range slots {
+				if isDescribeResult(calls[i].Name, s.status, s.errorCode) {
+					// A describe is never evidence a reviewer is sent.
+					continue
+				}
 				n++
 				writeEvidenceCall(&b, n, calls[i].Name, calls[i].ID, args[i], slotEvidence(s))
 			}

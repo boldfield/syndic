@@ -1,0 +1,580 @@
+package engine_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/candidate"
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// Tests of reading a call by index, resolving it and mcp_describe (v13
+// delta, sections 4 and 5).
+
+const mcpNotOfferedText = "not offered: no such tool is available to this request by index"
+
+// A call refused at the envelope is a tool error that resolves to nothing: no
+// server is contacted, no referee asked, nothing is counted and no resolved
+// record is left. With one tool call allowed for the turn, every refusal still
+// leaves the one call for a valid describe.
+func TestMCPByIndexEnvelopeRefusalsCountNothing(t *testing.T) {
+	refused := []string{
+		`mcp_describe|{"server":"docs","server":"docs","tool":"alpha"}`,
+		`mcp_describe|{"server":"docs","tool":"alpha","tool":"alpha"}`,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":{},"arguments":{}}`,
+		`mcp_describe|{"server":"docs","tool":"alpha"} {}`,
+		`mcp_describe|{"server":"docs","tool":"alpha"}x`,
+		`mcp_describe|{"server":"docs"}`,
+		`mcp_call|{"tool":"alpha"}`,
+		`mcp_describe|{"server":1,"tool":"alpha"}`,
+		`mcp_describe|{"server":"docs","tool":null}`,
+		`mcp_call|{"server":"docs","tool":["alpha"]}`,
+		`mcp_describe|{"server":"docs","tool":"alpha","extra":1}`,
+		`mcp_describe|{"server":"docs","tool":"alpha","arguments":{}}`,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":{bad}}`,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":}`,
+		`mcp_call|[]`,
+		`mcp_call|"docs"`,
+		`mcp_call|`,
+	}
+	specs := append(append([]string{}, refused...), `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	c := mcpCallHarness{
+		roster:  strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 1\n", 1),
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{},
+	}
+	h, seam, turn, calls := mcpSolo(t, c, specs...)
+	if len(calls) != len(specs) {
+		t.Fatalf("%d calls journaled, want %d", len(calls), len(specs))
+	}
+	for i, c := range calls[:len(refused)] {
+		if c.Result == nil || c.Result.Status != "error" || c.Result.ErrorCode != tools.ErrCodeBadArguments {
+			t.Fatalf("call %d (%s): result %+v, want %s", i, refused[i], c.Result, tools.ErrCodeBadArguments)
+		}
+	}
+	if last := calls[len(refused)]; last.Result == nil || last.Result.Status != "executed" {
+		t.Fatalf("the valid describe after the refusals: %+v", last.Result)
+	}
+	if seam.sent() != 0 || seam.preflight != 0 {
+		t.Fatalf("a server was contacted: sent %d, preflight %d", seam.sent(), seam.preflight)
+	}
+	var mcpCalls []journal.MCPCall
+	if err := h.Store.Tx(func(tx *journal.Tx) (err error) {
+		mcpCalls, err = tx.MCPCallsByTurn(turn)
+		return err
+	}); err != nil || len(mcpCalls) != 0 {
+		t.Fatalf("mcp calls %v, %v", mcpCalls, err)
+	}
+	if n := len(requestsOf(h, "author")); n != 2 {
+		t.Fatalf("%d author requests, want 2", n)
+	}
+}
+
+// Whatever the reason there is no such tool, a call is the same tool error:
+// the code mcp_not_offered and the same bytes. It takes one of the role's
+// tool calls and none of mcp.max_calls.
+func TestMCPByIndexNotOfferedIsOneAnswerAndCountsOneRoleCall(t *testing.T) {
+	var specs []string
+	for _, target := range []string{
+		`"server":"nope","tool":"alpha"`,  // an unknown server
+		`"server":"docs","tool":"zzz"`,    // an unknown tool
+		`"server":"wiki","tool":"alpha"`,  // a server that is not deferred
+		`"server":"docs","tool":"loose"`,  // a tool not eligible for the turn
+		`"server":"docs","tool":"alpha "`, // not the exact name
+	} {
+		specs = append(specs, `mcp_describe|{`+target+`}`, `mcp_call|{`+target+`,"arguments":{"q":"x"}}`)
+	}
+	// A deferred tool's derived name is not among the request's tools; it is
+	// refused before anything is counted. Four direct calls of the tool that
+	// is not deferred then use the whole of mcp.max_calls, which the ten
+	// calls above took none of.
+	specs = append(specs, `mcp_0_alpha|{"q":"x"}`)
+	for range 4 {
+		specs = append(specs, `mcp_2_alpha|{"q":"x"}`)
+	}
+	c := mcpCallHarness{
+		roster:  mcpIndexRoster,
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{allowReply(), allowReply(), allowReply(), allowReply()},
+	}
+	h, seam, _, calls := mcpSolo(t, c, specs...)
+	for i, c := range calls[:10] {
+		r := c.Result
+		if r == nil || r.Status != "error" || r.ErrorCode != "mcp_not_offered" {
+			t.Fatalf("call %d (%s): %+v", i, specs[i], r)
+		}
+		if body := resultBody(t, h, c); body != mcpNotOfferedText {
+			t.Fatalf("call %d: %q", i, body)
+		}
+	}
+	if r := calls[10].Result; r == nil || r.ErrorCode != "not_offered" {
+		t.Fatalf("the derived name: %+v", r)
+	}
+	for i, c := range calls[11:] {
+		if c.Result == nil || c.Result.Status != "executed" {
+			t.Fatalf("direct call %d: %+v", i, c.Result)
+		}
+	}
+	if seam.sent() != 4 {
+		t.Fatalf("%d calls sent, want 4", seam.sent())
+	}
+}
+
+// resultBody is the journaled bytes of a call's result.
+func resultBody(t *testing.T, h *enginetest.Harness, c journal.ToolCall) string {
+	t.Helper()
+	if c.Result == nil {
+		t.Fatal("no result")
+	}
+	b, err := h.Store.Content(c.Result.ResultSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// An unresolved call takes one of the role's calls, as the last of three
+// under a bound of two shows.
+func TestMCPByIndexNotOfferedTakesARoleCall(t *testing.T) {
+	c := mcpCallHarness{
+		roster:  strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1),
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{},
+	}
+	_, _, _, calls := mcpSolo(t, c,
+		`mcp_describe|{"server":"nope","tool":"alpha"}`,
+		`mcp_call|{"server":"nope","tool":"alpha"}`,
+		`mcp_describe|{"server":"docs","tool":"alpha"}`)
+	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "call_limit")
+}
+
+// A tool granted only to another set of the same participant is not offered by
+// index to this one.
+func TestMCPByIndexToolOfAnotherSetIsNotOffered(t *testing.T) {
+	c := mcpCallHarness{
+		roster:  mcpIndexRoster,
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{},
+	}
+	c.scripts = mcpAuthorCalls(nil,
+		`mcp_describe|{"server":"docs","tool":"fanout"}`,
+		`mcp_call|{"server":"docs","tool":"fanout","arguments":{}}`,
+		`mcp_describe|{"server":"docs","tool":"alpha"}`)
+	c.scripts["reviewer"] = []fake.Step{approveStep()}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	wantCodes(t, toolCalls(t, h, turn), "mcp_not_offered", "mcp_not_offered", "")
+}
+
+// mcp_describe returns the pinned definition, fenced and labelled as a tool
+// result, from the pin: no server is contacted and no referee is asked.
+func TestMCPDescribeReturnsThePinnedDefinition(t *testing.T) {
+	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, referee: []fake.Step{}}
+	h, seam, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	body := resultBody(t, h, calls[0])
+	if want := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); body != want {
+		t.Fatalf("describe result %q, want the pinned bytes %q", body, want)
+	}
+	if calls[0].Result.Status != "executed" || calls[0].Class != journal.ToolClassNone {
+		t.Fatalf("result %+v class %q", calls[0].Result, calls[0].Class)
+	}
+	if seam.sent() != 0 || seam.preflight != 0 {
+		t.Fatalf("a server was contacted")
+	}
+	reqs := requestsOf(h, "author")
+	var tool string
+	for _, m := range reqs[1].Messages {
+		if m.Role == "tool" {
+			tool = m.Content
+		}
+	}
+	if !strings.Contains(tool, body) || !strings.Contains(tool, "BEGIN") || !strings.Contains(tool, "untrusted") {
+		t.Fatalf("the result is not delivered fenced and labelled: %q", tool)
+	}
+}
+
+// A credential value in the definition is scrubbed from a describe.
+func TestMCPDescribeIsScrubbed(t *testing.T) {
+	scrub := mcp.NewScrubList()
+	scrub.Add("searches")
+	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, scrub: scrub, referee: []fake.Step{}}
+	h, _, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	if body := resultBody(t, h, calls[0]); strings.Contains(body, "searches") || !strings.Contains(body, `"name":"alpha"`) {
+		t.Fatalf("describe result %q", body)
+	}
+}
+
+// A definition over tools.max_result_bytes is not delivered: the result is the
+// tool error of v5's rule.
+func TestMCPDescribeOverTheResultBoundIsNotDelivered(t *testing.T) {
+	c := mcpCallHarness{
+		roster:  strings.Replace(mcpIndexRoster, "max_result_bytes = 1000", "max_result_bytes = 60", 1),
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{},
+	}
+	h, _, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	r := calls[0].Result
+	if r == nil || r.Status != "error" || r.ErrorCode != tools.ErrCodeTooLarge {
+		t.Fatalf("result %+v", r)
+	}
+	if body := resultBody(t, h, calls[0]); strings.Contains(body, "inputSchema") || body != tools.TooLargeText(60) {
+		t.Fatalf("result %q", body)
+	}
+}
+
+// mcp_call is still the placeholder error after a valid envelope and a
+// successful resolution; nothing is sent.
+func TestMCPCallIsThePlaceholderAfterResolution(t *testing.T) {
+	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, referee: []fake.Step{}}
+	_, seam, _, calls := mcpSolo(t, c,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"}}`,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":null}`,
+		`mcp_call|{"server":"docs","tool":"alpha"}`)
+	wantCodes(t, calls, "mcp_by_index_unavailable", "mcp_by_index_unavailable", "mcp_by_index_unavailable")
+	if seam.sent() != 0 {
+		t.Fatal("a call was sent")
+	}
+}
+
+// In a deliberate preset, an effect granted only to the integration phase is
+// not offered by index in a proposal or a critique.
+func TestMCPByIndexEffectOfIntegrationOnlyIsNotOfferedInAProposal(t *testing.T) {
+	c := mcpCallHarness{
+		roster: deferredDeliberateRoster,
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(call("a1", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("a2", "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"x"}}`)),
+				enginetest.Reply("p1"),
+				toolStepWith(call("a3", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+				enginetest.Reply("c1"),
+				toolStepWith(call("a4", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+				enginetest.Reply(deliberateEnvelope),
+			},
+			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	name := "dmcp"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	calls, err := h.Store.ToolCallsByTurn(reply.TurnID, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "mcp_not_offered", "")
+}
+
+// The result of an mcp_describe is not evidence: not in what a candidate
+// binds, not in the author evidence sent to reviewers. A result of the other
+// built-in tool is.
+func TestMCPDescribeIsNotAuthorEvidence(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("c2", "mcp_call", `{"server":"nope","tool":"alpha"}`)),
+				enginetest.Reply(authorText),
+			},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	calls := toolCalls(t, h, turn)
+	ids, err := engine.FrozenEvidenceCallIDsForTest(h.Store, turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != calls[1].ID {
+		t.Fatalf("bound results %v, want only the call %s", ids, calls[1].ID)
+	}
+	packet, err := engine.PacketEvidenceForTest(h.Store, turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(packet, tools.NameMCPDescribe) || !strings.Contains(packet, tools.NameMCPCall) {
+		t.Fatalf("author evidence %q", packet)
+	}
+	for _, m := range requestsOf(h, "reviewer")[0].Messages {
+		if strings.Contains(m.Content, tools.NameMCPDescribe+" (id") || strings.Contains(m.Content, `"inputSchema"`) {
+			t.Fatalf("the reviewer was sent the author's describe: %q", m.Content)
+		}
+	}
+}
+
+// A reviewer's describe is not in its verdict evidence, and a block citing it
+// is a block citing a result that does not exist: nothing of it reaches the
+// author's revision request.
+func TestMCPDescribeIsNotReviewerEvidence(t *testing.T) {
+	var h *enginetest.Harness
+	cite := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		calls, err := h.Store.ToolCallsByTurn(req.Envelope.TurnID, "reviewer")
+		if err != nil || len(calls) != 1 || calls[0].Result == nil {
+			panic(fmt.Sprintf("reviewer calls %+v, %v", calls, err))
+		}
+		return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "see "+calls[0].Result.ID, "r", "r")
+	})
+	c := mcpCallHarness{
+		roster: mcpIndexRoster + "\n[presets.mcprevise]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [\"reviewer\"]\ntools = [\"mcp:docs/alpha\"]\nreviewer_tools = [\"mcp:docs\"]\nmcp_deferred = [\"docs\"]\n[presets.mcprevise.revision]\nmax_rounds = 2\n",
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {enginetest.Reply(authorText), enginetest.Reply(authorText + " revised")},
+			"reviewer": {
+				toolStepWith(call("r1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+				cite,
+				v2Verdict("1", "approve", "", "b1 withdrawn"),
+			},
+		},
+	}
+	h, _ = c.start(t)
+	turn := submitIndexed(t, h, "mcprevise")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	reqs := requestsOf(h, "author")
+	if len(reqs) < 2 {
+		t.Fatalf("%d author requests, want a revision", len(reqs))
+	}
+	if text := requestText(reqs[1]); strings.Contains(text, `"inputSchema"`) {
+		t.Fatalf("the revision request carries the reviewer's describe: %q", text)
+	}
+	verdicts, err := h.Store.ListVerdicts(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range verdicts {
+		if ev, err := h.Store.GetVerdictEvidence(v.ID); err == nil && len(ev.ResultIDs) != 0 {
+			t.Fatalf("verdict %s binds results %v", v.ID, ev.ResultIDs)
+		}
+	}
+}
+
+// The fixed answer to an unresolved call is delivered whatever the configured
+// result limit is: it is not fitted to tools.max_result_bytes.
+func TestMCPByIndexNotOfferedIsFixedUnderASmallResultLimit(t *testing.T) {
+	c := mcpCallHarness{
+		roster:  strings.Replace(mcpIndexRoster, "max_result_bytes = 1000", "max_result_bytes = 32", 1),
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{},
+	}
+	h, _, _, calls := mcpSolo(t, c,
+		`mcp_describe|{"server":"nope","tool":"alpha"}`,
+		`mcp_call|{"server":"docs","tool":"nope"}`)
+	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered")
+	for _, call := range calls {
+		if body := resultBody(t, h, call); body != mcpNotOfferedText {
+			t.Fatalf("result %q", body)
+		}
+	}
+}
+
+// A definition that fits the allowance is delivered whole when the allowance
+// is what sets the limit: a describe is not an oversized outcome.
+func TestMCPDescribeWithinAnAllowanceIsDelivered(t *testing.T) {
+	c := mcpCallHarness{
+		roster:  strings.Replace(mcpIndexRoster, "max_result_bytes = 1000", "max_result_bytes = 65536\nresult_floor_bytes = 512", 1),
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{},
+		options: []enginetest.Option{enginetest.WithContextBound("author", 30000)},
+	}
+	h, _, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	if r := calls[0].Result; r == nil || r.Status != "executed" {
+		t.Fatalf("result %+v", r)
+	}
+	if want := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); resultBody(t, h, calls[0]) != want {
+		t.Fatal("not the pinned bytes")
+	}
+}
+
+// With no mcp_deferred anywhere, mcp_describe is an unadvertised tool: the
+// call is the ordinary not_offered error and its evidence, as for any other
+// unadvertised tool, is what the reviewer is sent.
+func TestMCPDescribeUnadvertisedWithoutDeferralKeepsOrdinaryEvidence(t *testing.T) {
+	roster := strings.ReplaceAll(mcpIndexRoster, "mcp_deferred = [\"docs\"]\n", "")
+	c := mcpCallHarness{
+		roster: roster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+				enginetest.Reply(authorText),
+			},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	wantCodes(t, toolCalls(t, h, turn), "not_offered")
+	ids, err := engine.FrozenEvidenceCallIDsForTest(h.Store, turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 {
+		t.Fatalf("bound results %v, want the unadvertised call's error", ids)
+	}
+	text := requestText(requestsOf(h, "reviewer")[0])
+	if !strings.Contains(text, `tool "mcp_describe" is not available to you`) {
+		t.Fatalf("the reviewer was not sent the ordinary error: %q", text)
+	}
+}
+
+// A call named mcp_describe that is not a function call is refused as
+// malformed before the tool is looked up, in a roster that defers nothing as
+// in one that does. Its error is ordinary evidence: it is bound by the
+// candidate and sent to the reviewer, as before v13.
+func TestMCPDescribeMalformedWithoutDeferralKeepsOrdinaryEvidence(t *testing.T) {
+	roster := strings.ReplaceAll(mcpIndexRoster, "mcp_deferred = [\"docs\"]\n", "")
+	malformed := call("c1", "mcp_describe", "{}")
+	malformed.Type = "custom"
+	c := mcpCallHarness{
+		roster: roster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(malformed),
+				enginetest.Reply(authorText),
+			},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	wantCodes(t, toolCalls(t, h, turn), "malformed_call")
+	ids, err := engine.FrozenEvidenceCallIDsForTest(h.Store, turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 {
+		t.Fatalf("bound results %v, want the malformed call's error", ids)
+	}
+	want := `malformed tool call: type "custom", name "mcp_describe"; only a function call naming a tool can run`
+	text := requestText(requestsOf(h, "reviewer")[0])
+	if !strings.Contains(text, want) {
+		t.Fatalf("the reviewer was not sent the ordinary malformed-call error: %q", text)
+	}
+}
+
+// The journal's evidence filter and the reviewer carriers share one
+// classification: only an outcome a call of an offered mcp_describe can have
+// is a describe's result. A malformed, unoffered or abandoned call is ordinary.
+func TestMCPDescribeResultClassification(t *testing.T) {
+	cases := []struct {
+		name, status, code string
+		want               bool
+	}{
+		{"mcp_describe", journal.ToolCallExecuted, "", true},
+		{"mcp_describe", journal.ToolCallError, "mcp_not_offered", true},
+		{"mcp_describe", journal.ToolCallError, "bad_arguments", true},
+		{"mcp_describe", journal.ToolCallError, "too_large", true},
+		{"mcp_describe", journal.ToolCallError, "context_limit", true},
+		{"mcp_describe", journal.ToolCallError, "call_limit", true},
+		{"mcp_describe", journal.ToolCallError, "not_offered", false},
+		{"mcp_describe", journal.ToolCallError, "malformed_call", false},
+		{"mcp_describe", journal.ToolCallAbandoned, "", false},
+		{"mcp_call", journal.ToolCallExecuted, "", false},
+		{"read_file", journal.ToolCallExecuted, "", false},
+	}
+	for _, tc := range cases {
+		if got := engine.IsDescribeResultForTest(tc.name, tc.status, tc.code); got != tc.want {
+			t.Errorf("%s %s %q: describe result %v, want %v", tc.name, tc.status, tc.code, got, tc.want)
+		}
+	}
+}
+
+// The candidate hash is the same with and without a describe in the author's
+// turn: the identity rebuilt from the non-describe result alone equals it.
+func TestMCPDescribeLeavesTheCandidateHashUnchanged(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("c2", "mcp_call", `{"server":"nope","tool":"alpha"}`)),
+				enginetest.Reply(authorText),
+			},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	calls := toolCalls(t, h, turn)
+	changes := ""
+	if cs, err := h.Store.ChangeSetForTurn(turn); err == nil {
+		changes = cs.ChangesHash
+	}
+	row, err := h.Store.GetTurn(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := h.Store.ListAttempts(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorAttempt := ""
+	for _, a := range attempts {
+		if a.Participant == "author" {
+			authorAttempt = a.ID
+		}
+	}
+	id := candidate.Identity{
+		ManifestHash:    *h.Engine.Hello().ManifestHash,
+		TurnID:          turn,
+		AuthorAttemptID: authorAttempt,
+		Content:         []byte(authorText),
+		Evidence:        []candidate.EvidencePair{{CallID: calls[1].ID, ResultSHA256: calls[1].Result.ResultSHA256}},
+		ChangesHash:     changes,
+	}
+	if row.ContextHash != nil {
+		id.ContextHash = *row.ContextHash
+	}
+	got, err := candidate.Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := frozenHash(t, h, turn); got != want {
+		t.Fatalf("hash without the describe %s, frozen %s", got, want)
+	}
+}
+
+// A reviewer's describe is not carried by the speculative review or repair
+// requests, so it is not bounded by their allowance: under a tight reviewer
+// context bound the author's describe is delivered whole, not refused.
+func TestMCPDescribeIsNotBoundedByTheReviewerCarriers(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+				enginetest.Reply(authorText),
+			},
+			"reviewer": {approveStep()},
+		},
+		options: []enginetest.Option{enginetest.WithContextBound("reviewer", 102000)},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	calls := toolCalls(t, h, turn)
+	if r := calls[0].Result; r == nil || r.Status != "executed" {
+		t.Fatalf("result %+v", r)
+	}
+	if want := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); resultBody(t, h, calls[0]) != want {
+		t.Fatal("not the pinned bytes")
+	}
+}
