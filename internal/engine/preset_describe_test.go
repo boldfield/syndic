@@ -14,6 +14,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/sandbox"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -479,4 +480,73 @@ func TestDescribePresetNetworkAllowIsWhatTheTurnsCommandRunsUnder(t *testing.T) 
 			t.Fatalf("roster %q: the call ran under policy %+v, the manifest's is %s with network list %v; the reply says %v", extra, execs, policyHash, recorded, reply.NetworkAllow)
 		}
 	}
+}
+
+// v26 delta, section 10, line 28 and M10: the preset reply's network_allow is
+// the list as configured, whatever any conversation's opt-out is. The reply
+// names no conversation; it is the same before any opt-out, while a
+// conversation holds one, while a turn recorded none has been admitted in it,
+// once it is removed, and under a stored opt-out the roster does not permit
+// (which a sandboxed turn runs under).
+func TestDescribePresetNetworkAllowIsTheConfiguredListWhateverAnyOptOutIs(t *testing.T) {
+	read := func(h *enginetest.Harness) wire.PresetReply { return describePreset(t, h.Engine, "execreview") }
+	roster := refereeRoster(turnSandboxRoster)
+	conf := sandbox.NewFake(allCaps, append(sandbox.FakeSelfTestScripts("", true), sandbox.FakeSelfTestScripts("", true)...)...)
+	h := execHarness(t, turnSandboxRoster, authorAndReviewerBash(t, "n"), conf, sandbox.NewFakeUnconfined(sandbox.FakeScript{}, sandbox.FakeScript{}))
+
+	cfg := writeRoster(t, roster)
+	want := nonNilTest(cfg.EffectiveNetworkAllow(cfg.Presets["execreview"]))
+	if len(want) == 0 {
+		t.Fatalf("the fixture's configured network_allow is empty")
+	}
+	base := read(h)
+	if !slices.Equal(base.NetworkAllow, want) {
+		t.Fatalf("network_allow %v, configured %v", base.NetworkAllow, want)
+	}
+	same := func(when string) {
+		t.Helper()
+		if got := read(h); !reflect.DeepEqual(got, base) {
+			t.Fatalf("%s: the preset reply changed:\n%+v\n%+v", when, base, got)
+		}
+	}
+
+	conv := newConv(t, h.Engine, "c")
+	if _, err := h.Engine.ConversationSandbox(sandboxSet(conv, true)); err != nil {
+		t.Fatal(err)
+	}
+	same("a conversation holds the opt-out")
+	reply := submitExecReview(t, h, "s1", conv)
+	if reply.Sandbox != journal.TurnSandboxNone {
+		t.Fatalf("the turn was admitted as %q, want none", reply.Sandbox)
+	}
+	same("a turn recorded none was admitted")
+	if _, err := h.Engine.ConversationSandbox(sandboxSet(conv, false)); err != nil {
+		t.Fatal(err)
+	}
+	same("the opt-out was removed")
+	if _, err := h.Engine.ConversationSandbox(sandboxSet(conv, true)); err != nil {
+		t.Fatal(err)
+	}
+	h.Crash()
+
+	// The key withdrawn and the opt-out stored: the turn would run sandboxed,
+	// and the reply is the same.
+	withdrawn := strings.Replace(turnSandboxRoster, "conversation_opt_out = true", "conversation_opt_out = false", 1)
+	h2 := execHarness(t, withdrawn, nil, sandbox.NewFake(allCaps, sandbox.FakeSelfTestScripts("", true)...), sandbox.NewFakeUnconfined(), enginetest.OnJournalOf(h))
+	if got := read(h2); !slices.Equal(got.NetworkAllow, want) {
+		t.Fatalf("under a withdrawn key network_allow %v, configured %v", got.NetworkAllow, want)
+	}
+}
+
+func writeRoster(t *testing.T, text string) *config.Roster {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "roster.toml")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	roster, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return roster
 }
