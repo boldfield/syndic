@@ -3,6 +3,7 @@ package engine
 import (
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/mcp"
@@ -38,12 +39,27 @@ func (e *Engine) mcpIndexLines(t *openTurn, groups []string, caller string) ([]s
 	if len(entries) == 0 {
 		return nil, nil
 	}
+	var key strings.Builder
+	for _, en := range entries {
+		key.WriteString(en.Server + "\x00" + en.Tool + "\x00")
+	}
+	if lines, ok := t.mcp.indexLines[key.String()]; ok {
+		return lines, nil
+	}
 	deferred := make([]mcp.DeferredTool, 0, len(entries))
 	for _, en := range entries {
 		o := t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}]
 		deferred = append(deferred, mcp.DeferredTool{Server: o.server, Tool: o.tool, Class: o.class, Definition: o.bytes})
 	}
-	return mcp.IndexLines(deferred, e.mcp.Scrub)
+	lines, err := mcp.IndexLines(deferred, e.mcp.Scrub)
+	if err != nil {
+		return nil, err
+	}
+	if t.mcp.indexLines == nil {
+		t.mcp.indexLines = map[string][]string{}
+	}
+	t.mcp.indexLines[key.String()] = lines
+	return lines, nil
 }
 
 // mcpDeferredDefs are the two built-in definitions, mcp_describe and mcp_call,

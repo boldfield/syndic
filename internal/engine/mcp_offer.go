@@ -188,6 +188,10 @@ type mcpTurn struct {
 	// namesUnrecorded holds the participants whose provider names could not be
 	// recorded, so that the turn offers them no MCP tool.
 	namesUnrecorded map[string]bool
+	// indexLines are the index's lines for each tool set, rendered the first
+	// time a request of the set needs them and the same bytes after, whatever
+	// the scrub list has gained since. Guarded by the engine's mutex.
+	indexLines map[string][]string
 }
 
 // mcpPinPath is the pin file, beside the roster.

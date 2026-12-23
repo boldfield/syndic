@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"context"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -381,12 +382,19 @@ func TestMCPIndexByPhaseInDeliberatePreset(t *testing.T) {
 }
 
 // bigRoster is a preset granting ninety tools of 1,000-byte definitions.
-func bigRoster(deferred bool) (roster string, raws []string) {
+// bigRosterWith adds unlisted tools: pinned and granted, but of a schema the
+// turn's listing does not offer, so no request holds them.
+func bigRosterWith(deferred bool, unlisted int) (roster string, raws []string) {
 	const n = 90
 	var toolList strings.Builder
 	for i := range n {
 		name := "t" + string(rune('a'+i/26)) + string(rune('a'+i%26))
 		raws = append(raws, mcpToolJSON(name, strings.Repeat("d", 1000)))
+		toolList.WriteString(name + " = \"read\"\n")
+	}
+	for i := range unlisted {
+		name := "u" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+		raws = append(raws, strings.Replace(mcpLooseJSON, `"loose"`, `"`+name+`"`, 1))
 		toolList.WriteString(name + " = \"read\"\n")
 	}
 	roster = `
@@ -414,7 +422,12 @@ tools = ["mcp:docs"]
 
 func bigHarness(t *testing.T, deferred bool, bound int) *enginetest.Harness {
 	t.Helper()
-	roster, raws := bigRoster(deferred)
+	return bigHarnessWith(t, deferred, 0, bound)
+}
+
+func bigHarnessWith(t *testing.T, deferred bool, unlisted, bound int) *enginetest.Harness {
+	t.Helper()
+	roster, raws := bigRosterWith(deferred, unlisted)
 	h := enginetest.New(t, refereeRoster(roster),
 		map[string][]fake.Step{"author": {enginetest.Reply(authorText)}},
 		append(refereeOpts(), enginetest.WithContextBound("author", bound),
@@ -646,21 +659,25 @@ func TestMCPIndexRevisionRequestCarriesTheSetsLines(t *testing.T) {
 	}
 }
 
-// The projection counts the index: a bound the request fits without its index
-// but not with it is refused at submission, not at dispatch. The smallest
-// bound at which the turn completes is found, and one token below it the
-// submission is refused.
-func TestMCPIndexProjectionCountsTheIndex(t *testing.T) {
+// threshold is the smallest context bound at which a submission of the big
+// preset with this many unlisted tools is admitted and the turn completes. One
+// token below it the submission is refused, never admitted and then failed at
+// dispatch.
+func threshold(t *testing.T, unlisted int) int {
+	t.Helper()
 	completes := func(bound int) bool {
-		h := bigHarness(t, true, bound)
+		h := bigHarnessWith(t, true, unlisted, bound)
 		reply, err := h.Engine.Submit(toolReq("s1", "big", workspaceDir(t)))
 		if err != nil {
+			if n := len(requestsOf(h, "author")); n != 0 {
+				t.Fatalf("%d requests dispatched for a refused submission", n)
+			}
 			return false
 		}
 		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 		return true
 	}
-	lo, hi := 5000, 40000 // refused at lo, completes at hi
+	lo, hi := 5000, 60000 // refused at lo, completes at hi
 	if completes(lo) || !completes(hi) {
 		t.Fatalf("the bounds %d and %d do not bracket the threshold", lo, hi)
 	}
@@ -672,13 +689,125 @@ func TestMCPIndexProjectionCountsTheIndex(t *testing.T) {
 			lo = mid
 		}
 	}
-	// Below the threshold the submission is refused (completes ran Submit and
-	// saw an error), never admitted and then failed at dispatch.
-	h := bigHarness(t, true, lo)
-	if _, err := h.Engine.Submit(toolReq("s1", "big", workspaceDir(t))); err == nil {
-		t.Fatalf("a bound of %d admitted a turn that cannot complete", lo)
+	return hi
+}
+
+// The projection counts the index: a bound the request fits without its index
+// but not with it is refused at submission, and the threshold is found.
+// Before the turn's listing exists the projection counts a line for every
+// pinned tool the roster grants, so tools the listing will not offer raise the
+// threshold; the turn's requests, which never hold them, are unchanged.
+func TestMCPIndexProjectionCountsTheIndex(t *testing.T) {
+	plain := threshold(t, 0)
+	// Without its index the request is the two built-in definitions and the
+	// task: far below the threshold.
+	if plain <= 6000 {
+		t.Fatalf("threshold %d does not reflect the index", plain)
 	}
-	if n := len(requestsOf(h, "author")); n != 0 {
-		t.Fatalf("%d requests dispatched", n)
+	if withUnlisted := threshold(t, 40); withUnlisted <= plain {
+		t.Fatalf("threshold with 40 pinned unlisted tools is %d, not above %d: the projection does not count a line for them", withUnlisted, plain)
+	}
+}
+
+// Dispatch admission meters what is rendered: every attempt of the turn is
+// reserved at the estimate of its messages, the index among them, and its
+// definitions.
+func TestMCPIndexDispatchMetersTheRenderedRequest(t *testing.T) {
+	h := bigHarness(t, true, 200000)
+	turn := submitIndexed(t, h, "big")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	reqs := requestsOf(h, "author")
+	if len(reqs) == 0 {
+		t.Fatal("no author request")
+	}
+	for i, req := range reqs {
+		msg, _, _, ok := indexOf(t, req)
+		if !ok {
+			t.Fatalf("request %d has no index", i)
+		}
+		row := getAttempt(t, h, req.Envelope.AttemptID)
+		want := estimate(req.Messages) + definitionsEstimate(req.Tools)
+		if row.EstimatedPromptTokens == nil || *row.EstimatedPromptTokens != want {
+			t.Fatalf("request %d estimate = %v, want %d", i, row.EstimatedPromptTokens, want)
+		}
+		if bare := estimate(withoutMessage(req.Messages, msg.Content)) + definitionsEstimate(req.Tools); *row.EstimatedPromptTokens <= bare {
+			t.Fatalf("request %d estimate %d does not include the index (%d without)", i, *row.EstimatedPromptTokens, bare)
+		}
+	}
+}
+
+func withoutMessage(msgs []transport.Message, content string) []transport.Message {
+	var out []transport.Message
+	for _, m := range msgs {
+		if m.Content != content {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// The index's lines are the same bytes in every request of the turn although
+// the scrub list gains values meanwhile, as it does when a credential
+// resolves during the turn.
+func TestMCPIndexLinesAreStableThroughTheTurn(t *testing.T) {
+	scrub := mcp.NewScrubList()
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scrub:  scrub,
+		reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+			scrub.Add("deep")
+			return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: "found it"}}
+		},
+	}
+	h, _, _, _ := mcpSolo(t, c, `mcp_2_alpha|{"q":"x"}`)
+	reqs := requestsOf(h, "author")
+	_, _, first, ok := indexOf(t, reqs[0])
+	if !ok {
+		t.Fatal("no index")
+	}
+	_, _, last, ok := indexOf(t, reqs[len(reqs)-1])
+	if !ok || strings.Join(first, "\n") != strings.Join(last, "\n") {
+		t.Fatalf("lines changed through the turn: %q then %q", first, last)
+	}
+	if strings.Join(first, "\n") != "docs/alpha read: searches\ndocs/fanout read: deep" {
+		t.Fatalf("lines %q", first)
+	}
+}
+
+// A selector's request carries neither the index nor the two tools, though the
+// preset it chooses, which defers a server, carries both.
+func TestMCPIndexSelectorRequestCarriesNeither(t *testing.T) {
+	roster := mcpIndexRoster + `
+[selector]
+model = "llama3"
+endpoint = "local"
+candidates = ["mcpsolo", "review"]
+fallback = "review"
+`
+	c := mcpCallHarness{
+		roster: roster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{"author": {
+			selectorAnswer("mcpsolo", "needs tools"),
+			enginetest.Reply(authorText),
+		}},
+	}
+	h, _ := c.start(t)
+	reply, err := h.Engine.Submit(selectReq("s1", "question"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 2 {
+		t.Fatalf("%d requests on the author's adapter, want the selector's and the author's", len(reqs))
+	}
+	wantNeither(t, "the selector's request", reqs[0])
+	if len(reqs[0].Tools) != 0 {
+		t.Fatalf("the selector's request carries tools %v", indexToolNames(reqs[0]))
+	}
+	if _, _, _, ok := indexOf(t, reqs[1]); !ok || !hasTool(reqs[1], tools.NameMCPCall) {
+		t.Fatal("the chosen preset's request carries no index")
 	}
 }
