@@ -74,11 +74,11 @@ func (e *Engine) stepCarriers(tx *journal.Tx, t *openTurn, role carrierRole, cal
 			pb:          pb,
 			maxOut:      maxOut,
 			render: func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {
-				msgs, _, err := next.render(slots, hypothetical)
+				msgs, ndefs, err := next.render(slots, hypothetical)
 				if err != nil {
 					return nil, nil, err
 				}
-				return prompt.IntegrationRepair(msgs, pb.standIn(maxOut)), nil, nil
+				return prompt.IntegrationRepair(dropMCPIndex(msgs, ndefs), pb.standIn(maxOut)), nil, nil
 			},
 		}
 		rc, err := e.reviewerStepCarriers(tx, t, pb, maxOut, calls)
@@ -131,10 +131,12 @@ func (e *Engine) reviewerLoopCarriers(tx *journal.Tx, t *openTurn, pb partBudget
 		pb:          pb,
 		maxOut:      maxOut,
 		render: func(slots []toolCallOutcome, hypothetical *toolCallOutcome) ([]transport.Message, []transport.Tool, error) {
-			earlier, _, err := next.render(slots, hypothetical)
+			earlier, edefs, err := next.render(slots, hypothetical)
 			if err != nil {
 				return nil, nil, err
 			}
+			// A repair carries no index: the one it continues is left out.
+			earlier = dropMCPIndex(earlier, edefs)
 			rt := *t
 			output := pb.standIn(maxOut)
 			delimiter := delimiterFor(&rt, append(blockTexts, output)...)

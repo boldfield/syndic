@@ -517,6 +517,14 @@ func mcpAnnotationsDisagree(class string, annotations json.RawMessage) bool {
 // each participant its provider names. The operator's class stands whatever
 // the server's annotations say.
 func buildMCPTurn(roster *config.Roster, snap *mcp.Snapshot, pinHash string, pinErr error, results map[string]mcpListResult, tools []config.MCPToolRef, byParticipant map[string][]config.MCPToolRef) *mcpTurn {
+	return buildMCPTurnDeferred(roster, snap, pinHash, pinErr, results, tools, byParticipant, nil)
+}
+
+// buildMCPTurnDeferred is buildMCPTurn with deferred naming the servers the
+// turn's preset defers (v13 delta, section 2): each participant's mapping
+// marks their tools as offered by index and keeps every tool at the index and
+// provider name it has when nothing is deferred.
+func buildMCPTurnDeferred(roster *config.Roster, snap *mcp.Snapshot, pinHash string, pinErr error, results map[string]mcpListResult, tools []config.MCPToolRef, byParticipant map[string][]config.MCPToolRef, deferred func(server string) bool) *mcpTurn {
 	t := &mcpTurn{pinHash: pinHash, offered: map[mcp.Tool]mcpOffered{}, names: map[string]*mcp.Mapping{}, namesUnrecorded: map[string]bool{}}
 	off := func(r config.MCPToolRef, reason string) {
 		t.off = append(t.off, wire.MCPOff{Server: r.Server, Tool: r.Tool, Reason: reason})
@@ -590,15 +598,20 @@ func buildMCPTurn(roster *config.Roster, snap *mcp.Snapshot, pinHash string, pin
 	}
 	for id, refs := range byParticipant {
 		var list []mcp.Tool
+		byIndex := map[mcp.Tool]bool{}
 		for _, r := range refs {
-			if _, ok := t.offered[mcp.Tool{Server: r.Server, Tool: r.Tool}]; ok {
-				list = append(list, mcp.Tool{Server: r.Server, Tool: r.Tool})
+			tool := mcp.Tool{Server: r.Server, Tool: r.Tool}
+			if _, ok := t.offered[tool]; ok {
+				list = append(list, tool)
+				if deferred != nil && deferred(r.Server) {
+					byIndex[tool] = true
+				}
 			}
 		}
 		if len(list) == 0 {
 			continue
 		}
-		if m, err := mcp.BuildMapping(list); err == nil {
+		if m, err := mcp.BuildMappingDeferred(list, byIndex); err == nil {
 			t.names[id] = m
 		} else {
 			// A name configuration allows always maps; this is unreachable
@@ -661,6 +674,10 @@ func (e *Engine) mcpDefs(t *openTurn, groups []string, caller string) ([]transpo
 	entries := e.mcpEntries(t, groups, caller)
 	defs := make([]transport.Tool, 0, len(entries))
 	for _, en := range entries {
+		if en.ByIndex {
+			// A deferred tool is not sent as a provider tool (v13 delta, T1).
+			continue
+		}
 		d, err := mcpDefinition(en.Name, t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}])
 		if err != nil {
 			return nil, err
@@ -713,7 +730,7 @@ func (e *Engine) prepareMCPTurn(t *openTurn) {
 			}
 		}
 	}
-	mt := buildMCPTurn(roster, t.mcpPins, t.mcpPinHash, t.mcpPinErr, results, all, byParticipant)
+	mt := buildMCPTurnDeferred(roster, t.mcpPins, t.mcpPinHash, t.mcpPinErr, results, all, byParticipant, t.eff.Preset.MCPDeferredServer)
 	var ids []string
 	for id := range mt.names {
 		ids = append(ids, id)

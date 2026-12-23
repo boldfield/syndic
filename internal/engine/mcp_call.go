@@ -46,6 +46,7 @@ const (
 	mcpErrEffectLimit     = "mcp_effect_limit"
 	mcpErrNoSuchEffect    = "mcp_no_such_effect"
 	mcpErrRefused         = "mcp_refused"
+	mcpErrNotAvailableYet = "mcp_by_index_unavailable"
 	mcpErrNoTransport     = "mcp_no_transport"
 	mcpErrNoIdentity      = "mcp_no_server_identity"
 	mcpErrNotSent         = "mcp_not_sent"
@@ -135,12 +136,11 @@ func mcpSessionOwner(cfg config.MCPServer, turnID, caller string) string {
 // are validated by their effect against the pinned schema, not by the
 // generic check over the tools' own definitions.
 func (e *Engine) mcpRawArgs(t *openTurn, caller string) map[string]bool {
-	var out map[string]bool
+	// The two tools of the index take their arguments as raw JSON (v13 delta,
+	// section 4).
+	out := map[string]bool{tools.NameMCPDescribe: true, tools.NameMCPCall: true}
 	for _, grants := range [][]string{t.eff.Preset.Tools, t.eff.Preset.ReviewerTools} {
 		for _, en := range e.mcpEntries(t, grants, caller) {
-			if out == nil {
-				out = map[string]bool{}
-			}
 			out[en.Name] = true
 		}
 	}
@@ -663,4 +663,21 @@ func (e *Engine) mcpAbandon(t *openTurn, mcpCallID string) (tools.Result, error)
 		return tools.Result{}, fmt.Errorf("journal abandoned mcp call %s: %w", mcpCallID, err)
 	}
 	return tools.Result{}, errToolAbandoned
+}
+
+// mcpByIndexEffect is the effect of mcp_describe and mcp_call. Until the
+// tasks that execute them (v13 delta, section 4) a call to either is a tool
+// error saying the tool is not available yet: nothing resolves, nothing is
+// sent and nothing is staged. The request carries the two definitions and the
+// index already, so the call is granted and reaches this effect.
+func (e *Engine) mcpByIndexEffect(t *openTurn, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
+	return func(call journal.ToolCall, lim tools.CallLimit, _ json.RawMessage, recheck func() error) (tools.Result, error) {
+		if hook != nil {
+			hook(t.id, attemptID, call.Name)
+			if err := recheck(); err != nil {
+				return tools.Result{}, err
+			}
+		}
+		return e.mcpToolError(call, lim, mcpErrNotAvailableYet, "%s is not available yet", call.Name)
+	}
 }

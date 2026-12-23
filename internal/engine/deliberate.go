@@ -193,6 +193,14 @@ func (e *Engine) phaseRequest(first []transport.Message, firstRequest string, st
 	return msgs, request, nil
 }
 
+// stepPrior is the request a continuation continues, nil for a first request.
+func stepPrior(step *reviewerStep) *transport.CompleteRequest {
+	if step == nil {
+		return nil
+	}
+	return &step.prior
+}
+
 // resetReviewerCounts starts every participant's lookup counts from zero: a
 // proposal, a critique and each round of final review count separately.
 func (t *openTurn) resetReviewerCounts() {
@@ -236,6 +244,9 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 	}
 	msgs, request, err := e.phaseRequest(first, t.input, step, boundSpent)
 	if err != nil {
+		return transport.CompleteRequest{}, err
+	}
+	if msgs, err = e.withMCPIndex(t, t.eff.Preset.ReviewerTools, id, stepPrior(step), msgs, defs); err != nil {
 		return transport.CompleteRequest{}, err
 	}
 	sender := senderUser
@@ -560,6 +571,9 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 	}
 	msgs, request, err := e.phaseRequest(first, firstRequest, step, boundSpent)
 	if err != nil {
+		return transport.CompleteRequest{}, err
+	}
+	if msgs, err = e.withMCPIndex(t, t.eff.Preset.ReviewerTools, id, stepPrior(step), msgs, defs); err != nil {
 		return transport.CompleteRequest{}, err
 	}
 	sender := senderUser

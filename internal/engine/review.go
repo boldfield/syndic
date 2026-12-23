@@ -554,6 +554,13 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 			msgs = append(msgs, transport.Message{Role: "user", Content: note})
 			request += note
 		}
+		var prior *transport.CompleteRequest
+		if step != nil {
+			prior = &step.prior
+		}
+		if msgs, err = e.withMCPIndex(t, t.eff.Preset.ReviewerTools, id, prior, msgs, defs); err != nil {
+			return err
+		}
 		estimated, err := e.reserve(tx, t, id, msgs, defs, maxOut)
 		if err != nil {
 			return err
@@ -827,7 +834,7 @@ func (e *Engine) beginRepair(tx *journal.Tx, emit hub.Emit, t *openTurn, origina
 	// The repair carries the reviewer's own earlier lookups: whatever its
 	// original request held after the prompt, and so none of another
 	// participant's.
-	msgs = withReviewerExchange(msgs, originalDispatch.req.Messages)
+	msgs = withReviewerExchange(msgs, dropMCPIndex(originalDispatch.req.Messages, originalDispatch.req.Tools))
 	// A repair carries no tool definitions.
 	estimated, err := e.reserve(tx, t, originalDispatch.participant, msgs, nil, maxOut)
 	if err != nil {

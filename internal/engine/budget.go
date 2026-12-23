@@ -242,10 +242,16 @@ func budgetError(kind string) *wire.Error {
 }
 
 // roleTools are the tool definitions the effective preset gives the author
-// and the reviewers, from internal/tools.
+// and the reviewers, from internal/tools. A set that holds a deferred MCP tool
+// (v13 delta, section 3, "Projection") also carries the two built-in
+// definitions, and its requests carry the index: authorIndex and
+// reviewerIndex are the index message of each set, nil when the set holds no
+// pinned deferred tool.
 type roleTools struct {
-	author   []transport.Tool
-	reviewer []transport.Tool
+	author        []transport.Tool
+	reviewer      []transport.Tool
+	authorIndex   *transport.Message
+	reviewerIndex *transport.Message
 }
 
 func (e *Engine) roleTools(eff config.Effective) (roleTools, error) {
@@ -257,7 +263,42 @@ func (e *Engine) roleTools(eff config.Effective) (roleTools, error) {
 	if err != nil {
 		return roleTools{}, err
 	}
-	return roleTools{author: author, reviewer: reviewer}, nil
+	out := roleTools{author: author, reviewer: reviewer}
+	if len(eff.Preset.MCPDeferred) == 0 {
+		return out, nil
+	}
+	// The projection runs before the turn's listing, so it counts a line for
+	// every pinned tool the roster allows the set.
+	snap, _, _ := readMCPPins(e.roster, e.rosterAbs)
+	var extra []transport.Tool
+	if out.authorIndex, extra, err = e.mcpProjectionIndex(eff.Preset, eff.Preset.Tools, snap); err != nil {
+		return roleTools{}, err
+	}
+	out.author = append(out.author, extra...)
+	if out.reviewerIndex, extra, err = e.mcpProjectionIndex(eff.Preset, eff.Preset.ReviewerTools, snap); err != nil {
+		return roleTools{}, err
+	}
+	out.reviewer = append(out.reviewer, extra...)
+	return out, nil
+}
+
+// withAuthorIndex is msgs, a request of the author's set, with the index it is
+// projected to carry.
+func (r roleTools) withAuthorIndex(msgs []transport.Message) []transport.Message {
+	return withProjectedIndex(msgs, r.authorIndex)
+}
+
+// withReviewerIndex is msgs, a request of the reviewers' set, with the index
+// it is projected to carry.
+func (r roleTools) withReviewerIndex(msgs []transport.Message) []transport.Message {
+	return withProjectedIndex(msgs, r.reviewerIndex)
+}
+
+func withProjectedIndex(msgs []transport.Message, block *transport.Message) []transport.Message {
+	if block == nil {
+		return msgs
+	}
+	return insertMCPIndex(msgs, *block)
 }
 
 // participantBudgets checks that no id is on a metered endpoint without
@@ -386,7 +427,7 @@ func (e *Engine) projectBudgetProbed(eff config.Effective, input string, doc *hi
 	}
 	// A retry turn's author request carries the retry context, priced as sent.
 	authorMsgs = retry.applyTo(authorMsgs)
-	if err := fits(author, authorMsgs, defs.author, authorOut); err != nil {
+	if err := fits(author, defs.withAuthorIndex(authorMsgs), defs.author, authorOut); err != nil {
 		return budgetRecord{}, err
 	}
 
@@ -414,7 +455,7 @@ func (e *Engine) projectBudgetProbed(eff config.Effective, input string, doc *hi
 			if err != nil {
 				return budgetRecord{}, err
 			}
-			if err := fits(rv, msgs, defs.reviewer, out); err != nil {
+			if err := fits(rv, defs.withReviewerIndex(msgs), defs.reviewer, out); err != nil {
 				return budgetRecord{}, err
 			}
 			repair, err := prompt.Repair(review, output, standInToken)
@@ -538,7 +579,7 @@ func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs 
 	if err != nil {
 		return 0, err
 	}
-	total := satAdd(author.estimatePlus(msgs, defs.author, attBytes), authorOut)
+	total := satAdd(author.estimatePlus(defs.withAuthorIndex(msgs), defs.author, attBytes), authorOut)
 
 	for _, id := range eff.Preset.RequiredReviewers {
 		rv := consts[id]
@@ -567,7 +608,7 @@ func revisionRoundCost(eff config.Effective, consts map[string]partBudget, defs 
 		if err != nil {
 			return 0, err
 		}
-		total = satAdd(total, satAdd(rv.estimatePlus(review, defs.reviewer, attBytes), out))
+		total = satAdd(total, satAdd(rv.estimatePlus(defs.withReviewerIndex(review), defs.reviewer, attBytes), out))
 		repair, err := prompt.RepairRevision(in, rv.standIn(out), standInToken)
 		if err != nil {
 			return 0, err
@@ -940,7 +981,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		}
 		// Each proposer's request carries the retry context; no other does.
 		pm = retry.applyTo(pm)
-		if err := fits(phaseProposal, pb, pm, defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
+		if err := fits(phaseProposal, pb, defs.withReviewerIndex(pm), defs.reviewer, pb.proposerOutput(eff), attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 	}
@@ -950,7 +991,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		if err != nil {
 			return budgetRecord{}, err
 		}
-		if err := fits(phaseCritique, pb, msgs, defs.reviewer, pb.critiqueOutput(eff), attBytes); err != nil {
+		if err := fits(phaseCritique, pb, defs.withReviewerIndex(msgs), defs.reviewer, pb.critiqueOutput(eff), attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 	}
@@ -962,7 +1003,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 	if err != nil {
 		return budgetRecord{}, err
 	}
-	if err := fits(phaseIntegration, ib, msgs, defs.author, intOut, attBytes); err != nil {
+	if err := fits(phaseIntegration, ib, defs.withAuthorIndex(msgs), defs.author, intOut, attBytes); err != nil {
 		return budgetRecord{}, err
 	}
 	if err := fits(phaseIntegrationRepair, ib, prompt.IntegrationRepair(msgs, result), nil, intOut, attBytes); err != nil {
@@ -995,7 +1036,7 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 		if err != nil {
 			return budgetRecord{}, err
 		}
-		if err := fits(phaseReview, rv, msgs, defs.reviewer, out, attBytes); err != nil {
+		if err := fits(phaseReview, rv, defs.withReviewerIndex(msgs), defs.reviewer, out, attBytes); err != nil {
 			return budgetRecord{}, err
 		}
 		repair, err := prompt.Repair(base, output, standInToken)
