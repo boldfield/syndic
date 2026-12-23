@@ -1179,3 +1179,30 @@ func TestParticipantsHeadShowsFetchedPagesWithUnexposedSelected(t *testing.T) {
 		t.Errorf("line shown with no exposed participant:\n%s", v)
 	}
 }
+
+// v9's line of the participants reply for a local server is wrapped to the
+// width, not clipped, so a narrow terminal still says that confinement is
+// unenforced (v26 delta, section 7).
+func TestParticipantsWrapTheServerUnconfinedLine(t *testing.T) {
+	asciiProfile(t)
+	line := `mcp server "docs": exec: sandbox none; filesystem and network confinement are unenforced`
+	s := NewState()
+	s.Status = &wire.StatusReply{MCPServers: []wire.MCPServerStatus{{
+		Name: "docs", Transport: "stdio", Command: "srv", Instance: "turn", UnconfinedLine: line,
+	}}}
+	squeeze := func(v string) string { return strings.Join(strings.Fields(v), "") }
+	for _, w := range []int{80, 40} {
+		v := renderParticipants(s, w, 0, "", time.Now())
+		for _, l := range strings.Split(v, "\n") {
+			if runewidth.StringWidth(l) > w {
+				t.Errorf("width %d: a line is wider than the terminal: %q", w, l)
+			}
+		}
+		if strings.Contains(v, "…") {
+			t.Errorf("width %d: a line was clipped:\n%s", w, v)
+		}
+		if !strings.Contains(squeeze(v), squeeze(line)) {
+			t.Errorf("width %d: the unconfined line is not whole:\n%s", w, v)
+		}
+	}
+}

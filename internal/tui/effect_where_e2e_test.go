@@ -713,3 +713,61 @@ func TestParticipantsTabThroughTheEngineForAnOpenTurnRecordedNone(t *testing.T) 
 		d.until("the turn ended", func(string) bool { return isTerminalState(d.app.state.TurnState[reply.TurnID]) })
 	}
 }
+
+// v26 section 7 under a roster with sandbox = "none", as the TUI draws it:
+// the participants reply carries v7's line and v9's line for each local
+// server as today, and the tab shows v9's line for the instance = "turn"
+// server whole at an ordinary and at a narrow width, wrapped and not clipped,
+// so the statement that confinement is unenforced is never cut off.
+func TestParticipantsTabThroughTheEngineUnderARosterOfNone(t *testing.T) {
+	asciiProfile(t)
+	h := whereStart(t, whereRoster("turn", whereNone), map[string][]fake.Step{
+		"author":   {enginetest.Reply(answerText)},
+		"reviewer": {approve()},
+	}, nil)
+	paths := newPaths(t)
+	startServer(t, paths, h.Engine, h)
+	// Wrapped lines may break anywhere: compare without spaces.
+	squeeze := func(s string) string { return strings.Join(strings.Fields(ansi.Strip(s)), "") }
+	v7, v9 := squeeze(sandbox.NoneNotice), squeeze(`mcp server "docs": `+sandbox.NoneNotice)
+	dir := t.TempDir()
+	c, err := h.Engine.CreateConversation(engine.ConversationCreation{CreationID: "n", Workspace: &dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := h.Hold("author")
+	defer release()
+	preset := "execreview"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "n", Input: "q", Preset: &preset, Workspace: dir, ConversationID: &c.ConversationID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := attachDriver(t, paths, dir, WithConversation(c.ConversationID, []string{reply.TurnID}))
+	d.until("the open turn read and the participants reply", func(string) bool {
+		ti, ok := d.app.state.Turns[reply.TurnID]
+		st := d.app.state.Status
+		return d.app.state.ConnState == ConnStateConnected && ok && d.app.recSync[reply.TurnID].status == readOK &&
+			st != nil && st.Exec != nil && st.Exec.OptOut != "" && ti.Sandbox == "none"
+	})
+	d.app.tab = tabParticipants
+	for _, w := range []int{80, 40} {
+		d.send(resizeMsg(w, 60))
+		d.app.pSelected = 0 // author, first by id: the participant that holds exec
+		full := d.app.participantsFull(w)
+		for _, l := range strings.Split(ansi.Strip(full), "\n") {
+			if ansi.StringWidth(l) > w {
+				t.Errorf("width %d: a line is wider than the terminal: %q", w, l)
+			}
+		}
+		out := squeeze(full)
+		if n := strings.Count(out, v9); n != 1 {
+			t.Errorf("width %d: v9's line for the docs server %d times, want 1 whole:\n%s", w, n, full)
+		}
+		if !strings.Contains(out, v7) {
+			t.Errorf("width %d: v7's line is missing:\n%s", w, full)
+		}
+		if view := squeeze(d.app.View()); !strings.Contains(view, v9) {
+			t.Errorf("width %d: View lacks v9's line:\n%s", w, d.app.View())
+		}
+	}
+}

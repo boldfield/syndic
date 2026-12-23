@@ -887,16 +887,25 @@ func mcpServerLines(s State, width int) []string {
 		if len(m.NetworkAllow) > 0 {
 			lines = append(lines, "    network_allow: "+list(m.NetworkAllow))
 		}
-		for _, l := range []string{m.WorkspaceLine, m.SharedLine, m.NetworkLine, m.UnconfinedLine} {
+		for _, l := range []string{m.WorkspaceLine, m.SharedLine, m.NetworkLine} {
 			if l != "" {
 				lines = append(lines, "    "+plain(l))
 			}
 		}
-		if m.Instance == "turn" && m.UnconfinedLine == "" {
-			for _, l := range turnUnconfinedLines(s, m.Name) {
-				for _, w := range wrapText(plain(l), max(width-4, 1)) {
-					lines = append(lines, "    "+w)
-				}
+		// v9's line is wrapped, not clipped, so the statement that confinement
+		// is unenforced is whole at every width: the engine's own line under a
+		// roster with sandbox = "none", else the open turn's for an instance =
+		// "turn" server when that turn is recorded none (v26 delta, section 7).
+		unconfined := []string{m.UnconfinedLine}
+		if m.UnconfinedLine == "" && m.Instance == "turn" {
+			unconfined = turnUnconfinedLines(s, m.Name)
+		}
+		for _, l := range unconfined {
+			if l == "" {
+				continue
+			}
+			for _, w := range wrapText(plain(l), max(width-4, 1)) {
+				lines = append(lines, "    "+w)
 			}
 		}
 		if len(m.Exposed) > 0 {
