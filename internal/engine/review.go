@@ -558,7 +558,7 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 		if step != nil {
 			prior = &step.prior
 		}
-		if msgs, err = e.withMCPIndex(t, t.eff.Preset.ReviewerTools, id, prior, msgs, defs); err != nil {
+		if msgs, err = e.withMCPIndex(t, mcpSetReviewerTools, t.eff.Preset.ReviewerTools, id, prior, msgs, defs); err != nil {
 			return err
 		}
 		estimated, err := e.reserve(tx, t, id, msgs, defs, maxOut)

@@ -77,7 +77,7 @@ func (e *Engine) dispatchIntegrator(t *openTurn) (transport.CompleteRequest, str
 		return transport.CompleteRequest{}, "", err
 	}
 	request := msgs[len(msgs)-1].Content
-	if msgs, err = e.withMCPIndex(t, t.eff.Preset.Tools, t.author, nil, msgs, defs); err != nil {
+	if msgs, err = e.withMCPIndex(t, mcpSetTools, t.eff.Preset.Tools, t.author, nil, msgs, defs); err != nil {
 		return transport.CompleteRequest{}, "", err
 	}
 	if limited {

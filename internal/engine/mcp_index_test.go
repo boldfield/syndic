@@ -898,3 +898,57 @@ mcp_deferred = ["docs"]
 		t.Fatalf("lines %q", lines)
 	}
 }
+
+// Two tool sets that defer the same tools are still two sets: the lines the
+// author's set sent fix nothing for the reviewer's. When the scrub list gains
+// a value after the author's request is sent, the reviewer's first request
+// carries lines scrubbed of it, and is not refused.
+func TestMCPIndexDistinctSetsWithTheSameDeferredToolsDoNotShareLines(t *testing.T) {
+	roster := mcpIndexRoster + `
+[presets.mcpshared]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:docs"]
+reviewer_tools = ["mcp:docs", "mcp:wiki"]
+mcp_deferred = ["docs"]
+`
+	scrub := mcp.NewScrubList()
+	c := mcpCallHarness{
+		roster: roster,
+		pin:    []string{"docs", "wiki"},
+		scrub:  scrub,
+		scripts: map[string][]fake.Step{
+			"author": {enginetest.ReplyFunc(func(transport.CompleteRequest) string {
+				scrub.Add("deep")
+				return authorText
+			})},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpshared")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	authorReqs := requestsOf(h, "author")
+	if len(authorReqs) != 1 {
+		t.Fatalf("%d author requests, want one", len(authorReqs))
+	}
+	_, _, authorLines, ok := indexOf(t, authorReqs[0])
+	if !ok || strings.Join(authorLines, "\n") != "docs/alpha read: searches\ndocs/fanout read: deep" {
+		t.Fatalf("the author's lines %q", authorLines)
+	}
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) != 1 {
+		t.Fatalf("%d reviewer requests, want one", len(reqs))
+	}
+	_, _, lines, ok := indexOf(t, reqs[0])
+	if !ok {
+		t.Fatal("the reviewer's request carries no index")
+	}
+	if strings.Contains(requestText(reqs[0]), "deep") {
+		t.Fatalf("the reviewer's request holds the value: lines %q", lines)
+	}
+	if len(lines) != 2 || lines[0] != "docs/alpha read: searches" || !strings.HasPrefix(lines[1], "docs/fanout read: ") {
+		t.Fatalf("lines %q", lines)
+	}
+}

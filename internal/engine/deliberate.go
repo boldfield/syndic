@@ -246,7 +246,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 	if err != nil {
 		return transport.CompleteRequest{}, err
 	}
-	if msgs, err = e.withMCPIndex(t, t.eff.Preset.ReviewerTools, id, stepPrior(step), msgs, defs); err != nil {
+	if msgs, err = e.withMCPIndex(t, mcpSetReviewerTools, t.eff.Preset.ReviewerTools, id, stepPrior(step), msgs, defs); err != nil {
 		return transport.CompleteRequest{}, err
 	}
 	sender := senderUser
@@ -573,7 +573,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 	if err != nil {
 		return transport.CompleteRequest{}, err
 	}
-	if msgs, err = e.withMCPIndex(t, t.eff.Preset.ReviewerTools, id, stepPrior(step), msgs, defs); err != nil {
+	if msgs, err = e.withMCPIndex(t, mcpSetReviewerTools, t.eff.Preset.ReviewerTools, id, stepPrior(step), msgs, defs); err != nil {
 		return transport.CompleteRequest{}, err
 	}
 	sender := senderUser

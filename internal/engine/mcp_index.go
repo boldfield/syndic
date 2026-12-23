@@ -40,37 +40,59 @@ func (e *Engine) mcpDeferredEntries(t *openTurn, groups []string, caller string)
 // the turn (v13 delta, section 3). Nothing is sent.
 var errMCPIndexLinesChanged = errors.New("mcp index: a credential value the engine now holds occurs in the index's lines, which cannot change within the turn; the request is not sent")
 
+// The tool sets a request is built under (v13 delta, section 2): the author's
+// or integrator's tools and a reviewer's, proposer's or critic's
+// reviewer_tools. They are distinct sets even when they grant the same tools.
+const (
+	mcpSetTools         = "tools"
+	mcpSetReviewerTools = "reviewer_tools"
+)
+
 // mcpIndexLines are the index's lines for the deferred tools of the request
 // answered for caller under groups, built from the turn's pins and scrubbed
-// with every credential value the engine holds now. They are the same bytes in
-// every request of the turn for one tool set: the first request sent for a set
-// records its lines, and lines that would differ from them are refused with
-// errMCPIndexLinesChanged. A speculative render, which is never sent, records
-// nothing and is refused nothing: it prices the lines as they are built now,
-// and the request it prices is refused when it is built, if it must be. e.mu
-// is held.
-func (e *Engine) mcpIndexLines(t *openTurn, groups []string, caller string, speculative bool) ([]string, error) {
+// with every credential value the engine holds now. e.mu is held.
+func (e *Engine) mcpIndexLines(t *openTurn, groups []string, caller string) ([]string, error) {
 	entries := e.mcpDeferredEntries(t, groups, caller)
 	if len(entries) == 0 {
 		return nil, nil
-	}
-	var key strings.Builder
-	for _, en := range entries {
-		key.WriteString(en.Server + "\x00" + en.Tool + "\x00")
 	}
 	deferred := make([]mcp.DeferredTool, 0, len(entries))
 	for _, en := range entries {
 		o := t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}]
 		deferred = append(deferred, mcp.DeferredTool{Server: o.server, Tool: o.tool, Class: o.class, Definition: o.bytes})
 	}
-	lines, err := mcp.IndexLines(deferred, e.mcp.Scrub)
-	if err != nil {
-		return nil, err
+	return mcp.IndexLines(deferred, e.mcp.Scrub)
+}
+
+// mcpSetKey names the tool set of the request answered for caller under
+// groups: the set's name and every tool it grants the request, direct or by
+// index. e.mu is held.
+func (e *Engine) mcpSetKey(t *openTurn, set string, groups []string, caller string) string {
+	var key strings.Builder
+	key.WriteString(set + "\x00")
+	for _, en := range e.mcpEntries(t, groups, caller) {
+		mark := "d"
+		if en.ByIndex {
+			mark = "i"
+		}
+		key.WriteString(en.Server + "\x00" + en.Tool + "\x00" + mark + "\x00")
 	}
-	if speculative {
-		return lines, nil
+	return key.String()
+}
+
+// mcpSentIndexLines are mcpIndexLines for a request that is sent. They are the
+// same bytes in every request of the turn for one tool set: the first request
+// sent for a set records its lines, and lines that would differ from them are
+// refused with errMCPIndexLinesChanged. Only a request of the same set is
+// compared: another set's lines, built before the scrub list grew, fix nothing
+// for it. e.mu is held.
+func (e *Engine) mcpSentIndexLines(t *openTurn, set string, groups []string, caller string) ([]string, error) {
+	lines, err := e.mcpIndexLines(t, groups, caller)
+	if err != nil || lines == nil {
+		return lines, err
 	}
-	if first, ok := t.mcp.indexLines[key.String()]; ok {
+	key := e.mcpSetKey(t, set, groups, caller)
+	if first, ok := t.mcp.indexLines[key]; ok {
 		if !slices.Equal(first, lines) {
 			return nil, errMCPIndexLinesChanged
 		}
@@ -79,7 +101,7 @@ func (e *Engine) mcpIndexLines(t *openTurn, groups []string, caller string, spec
 	if t.mcp.indexLines == nil {
 		t.mcp.indexLines = map[string][]string{}
 	}
-	t.mcp.indexLines[key.String()] = lines
+	t.mcp.indexLines[key] = lines
 	return lines, nil
 }
 
@@ -104,15 +126,16 @@ func carriesMCPIndex(defs []transport.Tool) bool {
 // content: after any leading system messages. prior, when set, is the request
 // msgs continues; its index, if it carried one, is replaced, so the lines are
 // the same and the delimiter is this request's. A request whose defs do not
-// carry the index carries none. e.mu is held.
-func (e *Engine) withMCPIndex(t *openTurn, groups []string, caller string, prior *transport.CompleteRequest, msgs []transport.Message, defs []transport.Tool) ([]transport.Message, error) {
+// carry the index carries none. set names the tool set groups grants. e.mu is
+// held.
+func (e *Engine) withMCPIndex(t *openTurn, set string, groups []string, caller string, prior *transport.CompleteRequest, msgs []transport.Message, defs []transport.Tool) ([]transport.Message, error) {
 	if prior != nil {
 		msgs = dropMCPIndex(msgs, prior.Tools)
 	}
 	if !carriesMCPIndex(defs) {
 		return msgs, nil
 	}
-	lines, err := e.mcpIndexLines(t, groups, caller, false)
+	lines, err := e.mcpSentIndexLines(t, set, groups, caller)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +150,7 @@ func (e *Engine) speculativeMCPIndex(t *openTurn, groups []string, caller string
 	if !carriesMCPIndex(defs) {
 		return msgs, nil
 	}
-	lines, err := e.mcpIndexLines(t, groups, caller, true)
+	lines, err := e.mcpIndexLines(t, groups, caller)
 	if err != nil {
 		return nil, err
 	}
