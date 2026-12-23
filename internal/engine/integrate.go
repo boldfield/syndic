@@ -77,6 +77,9 @@ func (e *Engine) dispatchIntegrator(t *openTurn) (transport.CompleteRequest, str
 		return transport.CompleteRequest{}, "", err
 	}
 	request := msgs[len(msgs)-1].Content
+	if msgs, err = e.withMCPIndex(t, mcpSetTools, t.eff.Preset.Tools, t.author, nil, msgs, defs); err != nil {
+		return transport.CompleteRequest{}, "", err
+	}
 	if limited {
 		msgs = append(msgs, transport.Message{Role: "user", Content: toolLimitStatement})
 	}
@@ -172,7 +175,7 @@ func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (tr
 	p := e.participantConfig(t.author)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.IntegratorMaxOutputTokens, e.built.Participants[t.author].OutputBound)
 	deadline := e.attemptDeadline(t)
-	msgs := prompt.IntegrationRepair(r.req.Messages, r.malformed)
+	msgs := prompt.IntegrationRepair(dropMCPIndex(r.req.Messages, r.req.Tools), r.malformed)
 
 	var req transport.CompleteRequest
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {

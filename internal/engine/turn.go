@@ -198,6 +198,9 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		msgs, request, err = e.toolStepMessages(prior, res, out, false)
 	}
 	if err == nil {
+		msgs, err = e.withMCPIndex(t, mcpSetTools, t.eff.Preset.Tools, t.author, &prior, msgs, defs)
+	}
+	if err == nil {
 		if tail := stepTail(out, boundSpent, toolLimitStatement, toolAllowanceStatement); tail != "" {
 			msgs = append(msgs, transport.Message{Role: "user", Content: tail})
 			request += tail + "\n"
@@ -290,6 +293,9 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 	// revision, under one bound per turn.
 	defs, limited, err := e.authorToolDefs(t)
 	if err != nil {
+		return transport.CompleteRequest{}, "", err
+	}
+	if msgs, err = e.withMCPIndex(t, mcpSetTools, t.eff.Preset.Tools, t.author, nil, msgs, defs); err != nil {
 		return transport.CompleteRequest{}, "", err
 	}
 	if limited {

@@ -130,7 +130,7 @@ func (e *Engine) txAvailability(tx *journal.Tx, failure *error) func(code, id st
 // refusal makes the candidate inadmissible; any other error is returned and
 // aborts the submit, removing no candidate. tainted is the conversation's
 // inherited taint.
-func (e *Engine) evaluateCandidate(tx *journal.Tx, created time.Time, name string, requestedRounds *int, allowProvisional *bool, input string, doc *history.Document, tainted bool, charge int, sandboxState string) (candidateEval, error) {
+func (e *Engine) evaluateCandidate(tx *journal.Tx, created time.Time, name string, requestedRounds *int, allowProvisional *bool, input string, doc *history.Document, tainted bool, charge int, sandboxState string, pins *mcp.Snapshot) (candidateEval, error) {
 	eff, err := e.roster.Resolve(name, "")
 	if err != nil {
 		return candidateEval{}, err
@@ -146,7 +146,7 @@ func (e *Engine) evaluateCandidate(tx *journal.Tx, created time.Time, name strin
 		refused = egressRefusal(e.roster, eff, tainted)
 	}
 	if refused == nil {
-		ev.rec, err = e.projectBudgetCharged(eff, input, doc, ev.maxRounds, 0, nil, charge)
+		ev.rec, err = e.projectBudgetCharged(eff, input, doc, ev.maxRounds, 0, nil, charge, pins)
 		if err != nil {
 			we, ok := asWireError(err)
 			if !ok {
@@ -466,7 +466,7 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 			return err
 		}
 		for _, c := range cfg.Candidates {
-			ev, err := e.evaluateCandidate(tx, sel.created, c.Name, req.MaxRounds, req.AllowProvisional, req.Input, doc, sel.tainted, charge, sandboxState)
+			ev, err := e.evaluateCandidate(tx, sel.created, c.Name, req.MaxRounds, req.AllowProvisional, req.Input, doc, sel.tainted, charge, sandboxState, mcpPins)
 			if err != nil {
 				return err
 			}

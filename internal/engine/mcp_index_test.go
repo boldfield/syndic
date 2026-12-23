@@ -1,0 +1,954 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// Tests of the set of a request, the index and the two built-in tools in
+// requests (v13 delta, sections 2 to 4).
+
+const mcpIndexRoster = `
+[mcp]
+max_argument_bytes = 64
+max_calls = 4
+max_reviewer_calls = 1
+
+[mcp.docs]
+transport = "http"
+url = "https://mcp.example.com/mcp"
+timeout_s = 1
+[mcp.docs.tools]
+alpha = "read"
+fanout = "read"
+loose = "read"
+
+[mcp.wiki]
+transport = "http"
+url = "https://wiki.example.com/mcp"
+timeout_s = 1
+[mcp.wiki.tools]
+alpha = "read"
+
+[presets.mcpsolo]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["mcp:docs", "mcp:wiki"]
+mcp_deferred = ["docs"]
+
+[presets.mcpplain]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["mcp:docs", "mcp:wiki"]
+
+[presets.mcpreview]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:docs/alpha"]
+reviewer_tools = ["mcp:docs", "mcp:wiki"]
+mcp_deferred = ["docs"]
+
+[tools]
+max_result_bytes = 1000
+`
+
+var mcpIndexBlock = regexp.MustCompile(`(?s)===== ([0-9a-f]{32}) BEGIN MCP TOOL INDEX =====\n(.*?)\n===== ([0-9a-f]{32}) END MCP TOOL INDEX =====`)
+
+// indexOf returns the index message of a request, the delimiter and the lines
+// it carries, and whether it has one. The message is user-role, and no
+// system-role message holds any of it.
+func indexOf(t *testing.T, req transport.CompleteRequest) (msg transport.Message, delimiter string, lines []string, ok bool) {
+	t.Helper()
+	for i, m := range req.Messages {
+		sub := mcpIndexBlock.FindStringSubmatch(m.Content)
+		if sub == nil {
+			continue
+		}
+		if ok {
+			t.Fatalf("two index messages in one request")
+		}
+		if m.Role != "user" {
+			t.Fatalf("index message %d has role %q", i, m.Role)
+		}
+		if sub[1] != sub[3] {
+			t.Fatalf("delimiters differ: %q, %q", sub[1], sub[3])
+		}
+		msg, delimiter, lines, ok = m, sub[1], strings.Split(sub[2], "\n"), true
+	}
+	for _, m := range req.Messages {
+		if m.Role == "system" && strings.Contains(m.Content, "MCP TOOL INDEX") {
+			t.Fatalf("a system-role message holds the index: %q", m.Content)
+		}
+	}
+	return
+}
+
+func submitIndexed(t *testing.T, h *enginetest.Harness, preset string) string {
+	t.Helper()
+	reply, err := h.Engine.Submit(toolReq("s1", preset, workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reply.TurnID
+}
+
+func indexToolNames(req transport.CompleteRequest) []string {
+	var out []string
+	for _, d := range req.Tools {
+		out = append(out, d.Function.Name)
+	}
+	return out
+}
+
+// With one server deferred and one not, the request carries provider tools for
+// the second only, under the names they have with nothing deferred, the two
+// built-in tools, and the index as a user-role block of its own, first among
+// the engine-written user content. Its lines are the same in every request of
+// the turn and the delimiter is each attempt's. A call to either built-in
+// tool is, until the tasks that run them, a tool error.
+func TestMCPIndexRequestCarriesIndexAndBuiltInTools(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{"author": {
+			toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("c2", "mcp_0_alpha", `{"q":"x"}`)),
+			toolStepWith(call("c3", "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"x"}}`)),
+			enginetest.Reply(authorText),
+		}},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpsolo")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 3 {
+		t.Fatalf("%d author requests, want 3", len(reqs))
+	}
+	// docs (alpha, fanout) are mapped at 0 and 1, wiki's alpha at 2 whatever is
+	// deferred.
+	want := []string{"mcp_2_alpha", tools.NameMCPDescribe, tools.NameMCPCall}
+	var firstLines []string
+	var delimiters []string
+	for i, req := range reqs {
+		if got := indexToolNames(req); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("request %d tools %v, want %v", i, got, want)
+		}
+		msg, delim, lines, ok := indexOf(t, req)
+		if !ok {
+			t.Fatalf("request %d has no index", i)
+		}
+		// First among the engine-written user content: the message after the
+		// system messages.
+		first := 0
+		for req.Messages[first].Role == "system" {
+			first++
+		}
+		if req.Messages[first].Content != msg.Content {
+			t.Fatalf("request %d: the index is not the first user-role message", i)
+		}
+		if strings.Contains(msg.Content, "mcp_0_alpha") {
+			t.Fatalf("the derived name is advertised in the index")
+		}
+		if !strings.Contains(msg.Content, "untrusted") || !strings.Contains(msg.Content, tools.NameMCPDescribe) || !strings.Contains(msg.Content, tools.NameMCPCall) {
+			t.Fatalf("the engine-written line does not label the index or name the tools: %q", msg.Content)
+		}
+		if i == 0 {
+			firstLines = lines
+		} else if strings.Join(lines, "\n") != strings.Join(firstLines, "\n") {
+			t.Fatalf("request %d lines %q differ from the first request's %q", i, lines, firstLines)
+		}
+		delimiters = append(delimiters, delim)
+	}
+	// The unsupported-schema tool has no line; the others are sorted.
+	if strings.Join(firstLines, "\n") != "docs/alpha read: searches\ndocs/fanout read: deep" {
+		t.Fatalf("index lines %q", firstLines)
+	}
+	if delimiters[0] == delimiters[1] || delimiters[1] == delimiters[2] {
+		t.Fatalf("delimiters %v repeat between attempts", delimiters)
+	}
+	// The wiki tool is a provider tool with its full definition.
+	if d := reqs[0].Tools[0].Function.Description; !strings.Contains(d, "MCP tool alpha of server wiki.") {
+		t.Fatalf("provider definition %q", d)
+	}
+
+	calls := toolCalls(t, h, turn)
+	if len(calls) != 3 {
+		t.Fatalf("%d calls", len(calls))
+	}
+	if calls[0].Result == nil || calls[0].Result.Status != "error" || calls[0].Result.ErrorCode != "mcp_by_index_unavailable" {
+		t.Fatalf("mcp_describe result %+v", calls[0].Result)
+	}
+	// A deferred tool's derived name is not among the request's tools.
+	if calls[1].Result == nil || calls[1].Result.ErrorCode != "not_offered" {
+		t.Fatalf("derived-name call result %+v, want not_offered", calls[1].Result)
+	}
+	if calls[2].Result == nil || calls[2].Result.Status != "error" || calls[2].Result.ErrorCode != "mcp_by_index_unavailable" {
+		t.Fatalf("mcp_call result %+v", calls[2].Result)
+	}
+}
+
+// A set that holds no deferred tool carries neither the index nor the two
+// tools, and a preset that defers nothing builds its requests as before.
+func TestMCPIndexAbsentWithoutADeferredTool(t *testing.T) {
+	c := mcpCallHarness{
+		roster:  mcpIndexRoster,
+		pin:     []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{"author": {enginetest.Reply(authorText)}},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpplain")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	req := requestsOf(h, "author")[0]
+	if _, _, _, ok := indexOf(t, req); ok {
+		t.Fatal("a preset deferring nothing carries an index")
+	}
+	for _, n := range indexToolNames(req) {
+		if n == tools.NameMCPDescribe || n == tools.NameMCPCall {
+			t.Fatalf("carries %s", n)
+		}
+	}
+	if got := strings.Join(indexToolNames(req), ","); got != "mcp_0_alpha,mcp_1_fanout,mcp_2_alpha" {
+		t.Fatalf("tools %s", got)
+	}
+}
+
+// The request after the call bound is reached is the tool-limit request: it
+// carries no tool definitions, so neither built-in tool and no index.
+func TestMCPIndexToolLimitRequestCarriesNeither(t *testing.T) {
+	c := mcpCallHarness{
+		roster: strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 1\n", 1),
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{"author": {
+			toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+			enginetest.Reply(authorText),
+		}},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpsolo")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 2 {
+		t.Fatalf("%d requests", len(reqs))
+	}
+	if _, _, _, ok := indexOf(t, reqs[0]); !ok {
+		t.Fatal("the first request has no index")
+	}
+	if len(reqs[1].Tools) != 0 {
+		t.Fatalf("the tool-limit request carries %v", indexToolNames(reqs[1]))
+	}
+	if _, _, _, ok := indexOf(t, reqs[1]); ok || strings.Contains(requestText(reqs[1]), "MCP TOOL INDEX") {
+		t.Fatal("the tool-limit request carries the index")
+	}
+	if !strings.Contains(requestText(reqs[1]), "No further tool calls are available") {
+		t.Fatalf("not a tool-limit request: %q", requestText(reqs[1]))
+	}
+}
+
+// A credential value in a description is scrubbed from the index.
+func TestMCPIndexScrubsDescriptions(t *testing.T) {
+	scrub := mcp.NewScrubList()
+	scrub.Add("search")
+	c := mcpCallHarness{
+		roster:  mcpIndexRoster,
+		pin:     []string{"docs", "wiki"},
+		scrub:   scrub,
+		scripts: map[string][]fake.Step{"author": {enginetest.Reply(authorText)}},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpsolo")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	msg, _, lines, ok := indexOf(t, requestsOf(h, "author")[0])
+	if !ok {
+		t.Fatal("no index")
+	}
+	if strings.Contains(msg.Content, "search") {
+		t.Fatalf("the credential value is in the index: %q", lines)
+	}
+}
+
+// A reviewer holds the deferred read tools in reviewer_tools, the author a
+// different set: each request's index has the lines of its own set.
+func TestMCPIndexLinesAreThoseOfTheRequestsSet(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply(authorText)},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	_, _, lines, ok := indexOf(t, requestsOf(h, "author")[0])
+	if !ok || strings.Join(lines, "\n") != "docs/alpha read: searches" {
+		t.Fatalf("author index %q (%v)", lines, ok)
+	}
+	rreq := requestsOf(h, "reviewer")[0]
+	_, _, lines, ok = indexOf(t, rreq)
+	if !ok || strings.Join(lines, "\n") != "docs/alpha read: searches\ndocs/fanout read: deep" {
+		t.Fatalf("reviewer index %q (%v)", lines, ok)
+	}
+	if got := strings.Join(indexToolNames(rreq), ","); got != "mcp_2_alpha,"+tools.NameMCPDescribe+","+tools.NameMCPCall {
+		t.Fatalf("reviewer tools %s", got)
+	}
+}
+
+// deferredDeliberateRoster is a deliberate preset whose integrator holds a
+// deferred read tool in reviewer_tools and a deferred effect tool in tools.
+const deferredDeliberateRoster = `
+[mcp]
+max_argument_bytes = 64
+max_calls = 20
+max_effects = 4
+max_reviewer_calls = 1
+
+[mcp.docs]
+transport = "http"
+url = "https://mcp.example.com/mcp"
+timeout_s = 1
+[mcp.docs.tools]
+alpha = "effect"
+fanout = "read"
+
+[presets.dmcp]
+mode = "deliberate"
+proposers = ["author", "reviewer"]
+integrator = "author"
+tools = ["mcp:docs"]
+reviewer_tools = ["mcp:docs/fanout"]
+mcp_deferred = ["docs"]
+
+[tools]
+max_result_bytes = 1000
+`
+
+// In a deliberate preset the integrator's indexes while proposing and
+// critiquing have no line for the effect; the integration request's has it,
+// and offers unstage_effect although every effect tool is deferred.
+func TestMCPIndexByPhaseInDeliberatePreset(t *testing.T) {
+	c := mcpCallHarness{
+		roster: deferredDeliberateRoster,
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(deliberateEnvelope)},
+			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	name := "dmcp"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	areqs := requestsOf(h, "author")
+	if len(areqs) != 3 {
+		t.Fatalf("%d author requests", len(areqs))
+	}
+	readOnly := "docs/fanout read: deep"
+	both := "docs/alpha effect: searches\ndocs/fanout read: deep"
+	for i, want := range []string{readOnly, readOnly, both} {
+		_, _, lines, ok := indexOf(t, areqs[i])
+		if !ok || strings.Join(lines, "\n") != want {
+			t.Fatalf("author request %d (%s) index %q, want %q", i, areqs[i].Envelope.Phase, lines, want)
+		}
+		if got := hasTool(areqs[i], tools.NameUnstageEffect); got != (i == 2) {
+			t.Fatalf("author request %d: unstage_effect offered = %v", i, got)
+		}
+	}
+	for i, req := range requestsOf(h, "reviewer") {
+		_, _, lines, ok := indexOf(t, req)
+		if !ok || strings.Join(lines, "\n") != readOnly {
+			t.Fatalf("reviewer request %d index %q", i, lines)
+		}
+		if hasTool(req, tools.NameUnstageEffect) {
+			t.Fatalf("reviewer request %d offers unstage_effect", i)
+		}
+	}
+}
+
+// bigRoster is a preset granting ninety tools of 1,000-byte definitions.
+// bigRosterWith adds unlisted tools: pinned and granted, but of a schema the
+// turn's listing does not offer, so no request holds them.
+func bigRosterWith(deferred bool, unlisted int) (roster string, raws []string) {
+	const n = 90
+	var toolList strings.Builder
+	for i := range n {
+		name := "t" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+		raws = append(raws, mcpToolJSON(name, strings.Repeat("d", 1000)))
+		toolList.WriteString(name + " = \"read\"\n")
+	}
+	for i := range unlisted {
+		name := "u" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+		raws = append(raws, strings.Replace(mcpLooseJSON, `"loose"`, `"`+name+`"`, 1))
+		toolList.WriteString(name + " = \"read\"\n")
+	}
+	roster = `
+[mcp]
+max_argument_bytes = 64
+max_calls = 4
+
+[mcp.docs]
+transport = "http"
+url = "https://mcp.example.com/mcp"
+timeout_s = 1
+[mcp.docs.tools]
+` + toolList.String() + `
+[presets.big]
+mode = "solo"
+author = "author"
+required_reviewers = []
+tools = ["mcp:docs"]
+`
+	if deferred {
+		roster += "mcp_deferred = [\"docs\"]\n"
+	}
+	return roster + "\n[tools]\nmax_result_bytes = 1000\n", raws
+}
+
+func bigHarness(t *testing.T, deferred bool, bound int) *enginetest.Harness {
+	t.Helper()
+	return bigHarnessWith(t, deferred, 0, bound)
+}
+
+func bigHarnessWith(t *testing.T, deferred bool, unlisted, bound int) *enginetest.Harness {
+	t.Helper()
+	roster, raws := bigRosterWith(deferred, unlisted)
+	h := enginetest.New(t, refereeRoster(roster),
+		map[string][]fake.Step{"author": {enginetest.Reply(authorText)}},
+		append(refereeOpts(), enginetest.WithContextBound("author", bound),
+			enginetest.WithMCP(engine.MCPOptions{List: mcpFakeList(client2026, raws...)}), enginetest.NoStart())...)
+	mcpPinFile(t, h.RosterPath, raws...)
+	if err := h.Engine.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// The rendered request of a set of ninety deferred tools is smaller than the
+// same set's with nothing deferred by at least the definitions' bytes less the
+// index's and the two built-in definitions'.
+func TestMCPIndexRenderedRequestIsSmaller(t *testing.T) {
+	size := func(deferred bool) (total, defs int, req transport.CompleteRequest) {
+		h := bigHarness(t, deferred, 200000)
+		turn := submitIndexed(t, h, "big")
+		wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+		req = requestsOf(h, "author")[0]
+		m, _ := json.Marshal(req.Messages)
+		d, _ := json.Marshal(req.Tools)
+		return len(m) + len(d), len(d), req
+	}
+	plain, plainDefs, _ := size(false)
+	deferred, _, dreq := size(true)
+	msg, _, lines, ok := indexOf(t, dreq)
+	if !ok || len(lines) != 90 {
+		t.Fatalf("index has %d lines (%v), want 90", len(lines), ok)
+	}
+	builtin, _ := json.Marshal(tools.DeferredDefinitions())
+	idx, _ := json.Marshal(msg)
+	// One more element in the messages array, one separator.
+	saved := plainDefs - len(idx) - len(builtin) - 1
+	if saved <= 0 {
+		t.Fatalf("no saving to assert: %d", saved)
+	}
+	if plain-deferred < saved {
+		t.Fatalf("deferred request is %d bytes smaller, want at least %d", plain-deferred, saved)
+	}
+}
+
+// Admission and the projection meter what is rendered: a bound the full
+// definitions exceed admits the index, and a bound the index itself exceeds
+// refuses the submission, with no line dropped and nothing dispatched.
+func TestMCPIndexAdmissionAndProjection(t *testing.T) {
+	const middle, tiny = 40000, 5000
+	plain := bigHarness(t, false, middle)
+	wantEnd(t, plain, submitIndexed(t, plain, "big"), engine.StateIncomplete, "budget:context:author")
+	h := bigHarness(t, true, middle)
+	turn := submitIndexed(t, h, "big")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+
+	small := bigHarness(t, true, tiny)
+	if _, err := small.Engine.Submit(toolReq("s1", "big", workspaceDir(t))); err == nil {
+		t.Fatal("an index over the bound was admitted")
+	}
+	if n := len(requestsOf(small, "author")); n != 0 {
+		t.Fatalf("%d requests dispatched", n)
+	}
+}
+
+// A repair request carries neither the index nor the two tools, though the
+// request it repairs carried both.
+func TestMCPIndexRepairRequestCarriesNeither(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply(authorText)},
+			"reviewer": {enginetest.Reply("not a verdict"), approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) != 2 {
+		t.Fatalf("%d reviewer requests, want the review and its repair", len(reqs))
+	}
+	if _, _, _, ok := indexOf(t, reqs[0]); !ok || !hasTool(reqs[0], tools.NameMCPCall) {
+		t.Fatal("the review carries no index")
+	}
+	if _, _, _, ok := indexOf(t, reqs[1]); ok || len(reqs[1].Tools) != 0 || strings.Contains(requestText(reqs[1]), "MCP TOOL INDEX") {
+		t.Fatalf("the repair carries the index or tools: %v", indexToolNames(reqs[1]))
+	}
+}
+
+// mcpDirectOnlyRoster adds, to the index roster, a preset that defers docs but
+// grants the reviewer only the wiki server: its set holds no deferred tool.
+const mcpDirectOnlyRoster = mcpIndexRoster + `
+[presets.mcpdirect]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:docs", "mcp:wiki"]
+reviewer_tools = ["mcp:wiki"]
+mcp_deferred = ["docs"]
+`
+
+func wantNeither(t *testing.T, what string, req transport.CompleteRequest) {
+	t.Helper()
+	if _, _, _, ok := indexOf(t, req); ok || strings.Contains(requestText(req), "MCP TOOL INDEX") {
+		t.Fatalf("%s carries the index", what)
+	}
+	if hasTool(req, tools.NameMCPDescribe) || hasTool(req, tools.NameMCPCall) {
+		t.Fatalf("%s carries a built-in tool: %v", what, indexToolNames(req))
+	}
+}
+
+// In a preset that defers a server, a set holding only tools of the servers
+// not deferred carries neither the index nor the two tools, and its provider
+// tools are the ones it has with nothing deferred.
+func TestMCPIndexAbsentFromASetWithNoDeferredTool(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpDirectOnlyRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply(authorText)},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpdirect")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	if _, _, _, ok := indexOf(t, requestsOf(h, "author")[0]); !ok {
+		t.Fatal("the author's set holds deferred tools and carries no index")
+	}
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) == 0 {
+		t.Fatal("no reviewer request")
+	}
+	for i, req := range reqs {
+		wantNeither(t, "reviewer request "+string(rune('0'+i)), req)
+		if got := strings.Join(indexToolNames(req), ","); got != "mcp_0_alpha" {
+			t.Fatalf("reviewer request %d tools %s, want its provider tool", i, got)
+		}
+	}
+}
+
+// The referee's request, and a delivery, carry neither the index nor the two
+// tools, though the request around them carries both.
+func TestMCPIndexRefereeAndDeliveryCarryNeither(t *testing.T) {
+	h, _, _, _ := mcpSolo(t, mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}}, `mcp_2_alpha|{"q":"x"}`)
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 3 {
+		t.Fatalf("%d author requests, want the step, the referee and the answer", len(reqs))
+	}
+	for _, i := range []int{0, 2} {
+		if _, _, _, ok := indexOf(t, reqs[i]); !ok || !hasTool(reqs[i], tools.NameMCPCall) {
+			t.Fatalf("author request %d carries no index", i)
+		}
+	}
+	wantNeither(t, "the referee's request", reqs[1])
+	if len(reqs[1].Tools) != 0 {
+		t.Fatalf("the referee's request carries tools %v", indexToolNames(reqs[1]))
+	}
+
+	t.Cleanup(engine.EnableDelivery())
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply(authorText), ack()},
+			"reviewer": {approveStep(), ack()},
+		},
+	}
+	dh, _ := c.start(t)
+	turn := submitIndexed(t, dh, "mcpreview")
+	wantEnd(t, dh, turn, engine.StateApproved, "all_approved")
+	waitDeliveries(t, dh, turn, 2)
+	for _, id := range []string{"author", "reviewer"} {
+		reqs := deliveryCalls(dh, id)
+		if len(reqs) != 1 {
+			t.Fatalf("%s received %d deliveries", id, len(reqs))
+		}
+		wantNeither(t, id+"'s delivery", reqs[0])
+	}
+}
+
+// The integration's repair carries neither, though the integration request
+// carries both.
+func TestMCPIndexIntegrationRepairCarriesNeither(t *testing.T) {
+	c := mcpCallHarness{
+		roster: deferredDeliberateRoster,
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply("no markers"), enginetest.Reply(deliberateEnvelope)},
+			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	name := "dmcp"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 4 {
+		t.Fatalf("%d author requests", len(reqs))
+	}
+	if _, _, _, ok := indexOf(t, reqs[2]); !ok {
+		t.Fatal("the integration request carries no index")
+	}
+	wantNeither(t, "the integration repair", reqs[3])
+}
+
+// A revision request of the author carries the index with the lines of the
+// author's own set.
+func TestMCPIndexRevisionRequestCarriesTheSetsLines(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster + "\n[presets.mcprevise]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [\"reviewer\"]\ntools = [\"mcp:docs/alpha\"]\nreviewer_tools = [\"mcp:docs\"]\nmcp_deferred = [\"docs\"]\n[presets.mcprevise.revision]\nmax_rounds = 2\n",
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText + " revised")},
+			"reviewer": {blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcprevise")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	reqs := requestsOf(h, "author")
+	if len(reqs) < 2 {
+		t.Fatalf("%d author requests, want a revision", len(reqs))
+	}
+	_, _, lines, ok := indexOf(t, reqs[1])
+	if !ok || strings.Join(lines, "\n") != "docs/alpha read: searches" || !hasTool(reqs[1], tools.NameMCPCall) {
+		t.Fatalf("revision index %q (%v)", lines, ok)
+	}
+}
+
+// threshold is the smallest context bound at which a submission of the big
+// preset with this many unlisted tools is admitted and the turn completes. One
+// token below it the submission is refused, never admitted and then failed at
+// dispatch.
+func threshold(t *testing.T, unlisted int) int {
+	t.Helper()
+	completes := func(bound int) bool {
+		h := bigHarnessWith(t, true, unlisted, bound)
+		reply, err := h.Engine.Submit(toolReq("s1", "big", workspaceDir(t)))
+		if err != nil {
+			if n := len(requestsOf(h, "author")); n != 0 {
+				t.Fatalf("%d requests dispatched for a refused submission", n)
+			}
+			return false
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+		return true
+	}
+	lo, hi := 5000, 60000 // refused at lo, completes at hi
+	if completes(lo) || !completes(hi) {
+		t.Fatalf("the bounds %d and %d do not bracket the threshold", lo, hi)
+	}
+	for hi-lo > 1 {
+		mid := (lo + hi) / 2
+		if completes(mid) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	return hi
+}
+
+// The projection counts the index: a bound the request fits without its index
+// but not with it is refused at submission, and the threshold is found.
+// Before the turn's listing exists the projection counts a line for every
+// pinned tool the roster grants, so tools the listing will not offer raise the
+// threshold; the turn's requests, which never hold them, are unchanged.
+func TestMCPIndexProjectionCountsTheIndex(t *testing.T) {
+	plain := threshold(t, 0)
+	// Without its index the request is the two built-in definitions and the
+	// task: far below the threshold.
+	if plain <= 6000 {
+		t.Fatalf("threshold %d does not reflect the index", plain)
+	}
+	if withUnlisted := threshold(t, 40); withUnlisted <= plain {
+		t.Fatalf("threshold with 40 pinned unlisted tools is %d, not above %d: the projection does not count a line for them", withUnlisted, plain)
+	}
+}
+
+// Dispatch admission meters what is rendered: every attempt of the turn is
+// reserved at the estimate of its messages, the index among them, and its
+// definitions.
+func TestMCPIndexDispatchMetersTheRenderedRequest(t *testing.T) {
+	h := bigHarness(t, true, 200000)
+	turn := submitIndexed(t, h, "big")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	reqs := requestsOf(h, "author")
+	if len(reqs) == 0 {
+		t.Fatal("no author request")
+	}
+	for i, req := range reqs {
+		msg, _, _, ok := indexOf(t, req)
+		if !ok {
+			t.Fatalf("request %d has no index", i)
+		}
+		row := getAttempt(t, h, req.Envelope.AttemptID)
+		want := estimate(req.Messages) + definitionsEstimate(req.Tools)
+		if row.EstimatedPromptTokens == nil || *row.EstimatedPromptTokens != want {
+			t.Fatalf("request %d estimate = %v, want %d", i, row.EstimatedPromptTokens, want)
+		}
+		if bare := estimate(withoutMessage(req.Messages, msg.Content)) + definitionsEstimate(req.Tools); *row.EstimatedPromptTokens <= bare {
+			t.Fatalf("request %d estimate %d does not include the index (%d without)", i, *row.EstimatedPromptTokens, bare)
+		}
+	}
+}
+
+func withoutMessage(msgs []transport.Message, content string) []transport.Message {
+	var out []transport.Message
+	for _, m := range msgs {
+		if m.Content != content {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// The index's lines are the same bytes in every request of the turn while the
+// scrub list gains a credential value that occurs in no description.
+func TestMCPIndexLinesAreStableThroughTheTurn(t *testing.T) {
+	scrub := mcp.NewScrubList()
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scrub:  scrub,
+		reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+			scrub.Add("unrelated-secret")
+			return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: "found it"}}
+		},
+	}
+	h, _, _, _ := mcpSolo(t, c, `mcp_2_alpha|{"q":"x"}`)
+	reqs := requestsOf(h, "author")
+	if len(reqs) < 2 {
+		t.Fatalf("%d author requests, want the first and its continuation", len(reqs))
+	}
+	_, _, first, ok := indexOf(t, reqs[0])
+	if !ok {
+		t.Fatal("no index")
+	}
+	_, _, last, ok := indexOf(t, reqs[len(reqs)-1])
+	if !ok || strings.Join(first, "\n") != strings.Join(last, "\n") {
+		t.Fatalf("lines changed through the turn: %q then %q", first, last)
+	}
+	if strings.Join(first, "\n") != "docs/alpha read: searches\ndocs/fanout read: deep" {
+		t.Fatalf("lines %q", first)
+	}
+}
+
+// When the scrub list gains, during the turn, a credential value that occurs
+// in the index's lines, the next request of the set can carry neither the
+// earlier lines, which hold the value, nor scrubbed lines, which differ from
+// the earlier ones: it is refused, nothing is sent, and the value reaches no
+// request.
+func TestMCPIndexRefusesARequestWhoseLinesTheScrubWouldChange(t *testing.T) {
+	scrub := mcp.NewScrubList()
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scrub:  scrub,
+		reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+			scrub.Add("deep")
+			return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: "found it"}}
+		},
+	}
+	c.referee = []fake.Step{allowReply()}
+	c.scripts = mcpAuthorCalls(c.referee, `mcp_2_alpha|{"q":"x"}`)
+	h, _ := c.start(t)
+	turn := mcpSubmit(t, h, "s1")
+	wantEnd(t, h, turn, engine.StateIncomplete, "author_failed:error")
+	// The referee runs through the author's adapter: the first request and
+	// the referee's are sent, the continuation is not.
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 2 {
+		t.Fatalf("%d requests on the author's adapter, want the first and the referee's: the continuation is not sent", len(reqs))
+	}
+	if strings.Contains(fmt.Sprint(reqs[1]), "deep") {
+		t.Fatal("the referee's request holds the value")
+	}
+	_, _, first, ok := indexOf(t, reqs[0])
+	if !ok || strings.Join(first, "\n") != "docs/alpha read: searches\ndocs/fanout read: deep" {
+		t.Fatalf("first request's lines %q", first)
+	}
+}
+
+// A selector's request carries neither the index nor the two tools, though the
+// preset it chooses, which defers a server, carries both.
+func TestMCPIndexSelectorRequestCarriesNeither(t *testing.T) {
+	roster := mcpIndexRoster + `
+[selector]
+model = "llama3"
+endpoint = "local"
+candidates = ["mcpsolo", "review"]
+fallback = "review"
+`
+	c := mcpCallHarness{
+		roster: roster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{"author": {
+			selectorAnswer("mcpsolo", "needs tools"),
+			enginetest.Reply(authorText),
+		}},
+	}
+	h, _ := c.start(t)
+	reply, err := h.Engine.Submit(selectReq("s1", "question"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 2 {
+		t.Fatalf("%d requests on the author's adapter, want the selector's and the author's", len(reqs))
+	}
+	wantNeither(t, "the selector's request", reqs[0])
+	if len(reqs[0].Tools) != 0 {
+		t.Fatalf("the selector's request carries tools %v", indexToolNames(reqs[0]))
+	}
+	if _, _, _, ok := indexOf(t, reqs[1]); !ok || !hasTool(reqs[1], tools.NameMCPCall) {
+		t.Fatal("the chosen preset's request carries no index")
+	}
+}
+
+// A speculative render of a set's request, which prices it and is never sent,
+// does not fix the set's lines: when the scrub list gains a value before the
+// set's first request is sent, that request carries lines scrubbed of it, and
+// is not refused.
+func TestMCPIndexSpeculativeRenderDoesNotFixTheLines(t *testing.T) {
+	roster := mcpIndexRoster + `
+[presets.mcplate]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:wiki"]
+reviewer_tools = ["mcp:docs"]
+mcp_deferred = ["docs"]
+`
+	scrub := mcp.NewScrubList()
+	c := mcpCallHarness{
+		roster: roster,
+		pin:    []string{"docs", "wiki"},
+		scrub:  scrub,
+		reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+			scrub.Add("deep")
+			return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: "found it"}}
+		},
+	}
+	c.scripts = mcpAuthorCalls([]fake.Step{allowReply()}, `mcp_0_alpha|{"q":"x"}`)
+	c.scripts["reviewer"] = []fake.Step{approveStep()}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcplate")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	for i, req := range requestsOf(h, "author") {
+		wantNeither(t, "author request "+string(rune('0'+i)), req)
+	}
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) != 1 {
+		t.Fatalf("%d reviewer requests, want one", len(reqs))
+	}
+	_, _, lines, ok := indexOf(t, reqs[0])
+	if !ok {
+		t.Fatal("the reviewer's request carries no index")
+	}
+	if strings.Contains(requestText(reqs[0]), "deep") {
+		t.Fatalf("the reviewer's request holds the value: lines %q", lines)
+	}
+	if len(lines) != 2 || lines[0] != "docs/alpha read: searches" || !strings.HasPrefix(lines[1], "docs/fanout read: ") {
+		t.Fatalf("lines %q", lines)
+	}
+}
+
+// Two tool sets that defer the same tools are still two sets: the lines the
+// author's set sent fix nothing for the reviewer's. When the scrub list gains
+// a value after the author's request is sent, the reviewer's first request
+// carries lines scrubbed of it, and is not refused.
+func TestMCPIndexDistinctSetsWithTheSameDeferredToolsDoNotShareLines(t *testing.T) {
+	roster := mcpIndexRoster + `
+[presets.mcpshared]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:docs"]
+reviewer_tools = ["mcp:docs", "mcp:wiki"]
+mcp_deferred = ["docs"]
+`
+	scrub := mcp.NewScrubList()
+	c := mcpCallHarness{
+		roster: roster,
+		pin:    []string{"docs", "wiki"},
+		scrub:  scrub,
+		scripts: map[string][]fake.Step{
+			"author": {enginetest.ReplyFunc(func(transport.CompleteRequest) string {
+				scrub.Add("deep")
+				return authorText
+			})},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpshared")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	authorReqs := requestsOf(h, "author")
+	if len(authorReqs) != 1 {
+		t.Fatalf("%d author requests, want one", len(authorReqs))
+	}
+	_, _, authorLines, ok := indexOf(t, authorReqs[0])
+	if !ok || strings.Join(authorLines, "\n") != "docs/alpha read: searches\ndocs/fanout read: deep" {
+		t.Fatalf("the author's lines %q", authorLines)
+	}
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) != 1 {
+		t.Fatalf("%d reviewer requests, want one", len(reqs))
+	}
+	_, _, lines, ok := indexOf(t, reqs[0])
+	if !ok {
+		t.Fatal("the reviewer's request carries no index")
+	}
+	if strings.Contains(requestText(reqs[0]), "deep") {
+		t.Fatalf("the reviewer's request holds the value: lines %q", lines)
+	}
+	if len(lines) != 2 || lines[0] != "docs/alpha read: searches" || !strings.HasPrefix(lines[1], "docs/fanout read: ") {
+		t.Fatalf("lines %q", lines)
+	}
+}
