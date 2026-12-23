@@ -535,3 +535,28 @@ func (e *Engine) testPins() *mcp.Snapshot {
 	snap, _, _ := readMCPPins(e.roster, e.rosterAbs)
 	return snap
 }
+
+// FrozenEvidenceCallIDsForTest is the call ids a candidate frozen for the turn
+// binds results of, for the author's phase.
+func FrozenEvidenceCallIDsForTest(store *journal.Store, turnID, author string) ([]string, error) {
+	var ids []string
+	err := store.Tx(func(tx *journal.Tx) error {
+		fi, err := frozenInputsFor(tx, turnID, author)
+		for _, p := range fi.evidence {
+			ids = append(ids, p.CallID)
+		}
+		return err
+	})
+	return ids, err
+}
+
+// PacketEvidenceForTest is the author evidence a reviewer is sent for the turn.
+func PacketEvidenceForTest(store *journal.Store, turnID, author string) (string, error) {
+	var out string
+	err := store.Tx(func(tx *journal.Tx) error {
+		p, err := packetFor(tx, turnID, author)
+		out = p.evidence
+		return err
+	})
+	return out, err
+}

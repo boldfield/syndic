@@ -664,20 +664,3 @@ func (e *Engine) mcpAbandon(t *openTurn, mcpCallID string) (tools.Result, error)
 	}
 	return tools.Result{}, errToolAbandoned
 }
-
-// mcpByIndexEffect is the effect of mcp_describe and mcp_call. Until the
-// tasks that execute them (v13 delta, section 4) a call to either is a tool
-// error saying the tool is not available yet: nothing resolves, nothing is
-// sent and nothing is staged. The request carries the two definitions and the
-// index already, so the call is granted and reaches this effect.
-func (e *Engine) mcpByIndexEffect(t *openTurn, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
-	return func(call journal.ToolCall, lim tools.CallLimit, _ json.RawMessage, recheck func() error) (tools.Result, error) {
-		if hook != nil {
-			hook(t.id, attemptID, call.Name)
-			if err := recheck(); err != nil {
-				return tools.Result{}, err
-			}
-		}
-		return e.mcpToolError(call, lim, mcpErrNotAvailableYet, "%s is not available yet", call.Name)
-	}
-}

@@ -222,7 +222,12 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 			continue
 		}
 		var err error
-		if step.rawArgs[call.Name] {
+		if isByIndexTool(call.Name) {
+			// The envelope is refused before the call is counted, as any
+			// malformed call of a built-in tool is (v13 delta, section 4).
+			d.args = json.RawMessage(c.Function.Arguments)
+			_, err = readByIndexEnvelope(call.Name, c.Function.Arguments)
+		} else if step.rawArgs[call.Name] {
 			d.args = json.RawMessage(c.Function.Arguments)
 		} else {
 			d.args, err = validateToolArgs(tool.Function.Parameters, c.Function.Arguments)
@@ -776,7 +781,7 @@ func (e *Engine) toolStepRefusal(t *openTurn, req transport.CompleteRequest) str
 // inside it. The file-derived bytes an executed file call carries to the
 // model are added to the turn's web screener, so a later query carrying them
 // is refused.
-func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemptID string, hook func(turnID, attemptID, name string)) map[string]toolEffect {
+func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller string, groups []string, attemptID string, hook func(turnID, attemptID, name string)) map[string]toolEffect {
 	effects := map[string]toolEffect{}
 	if fs != nil {
 		read := tools.NewReadTools(e.store, fs, t.id, attemptID)
@@ -817,8 +822,8 @@ func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller, attemp
 	if fs != nil && e.execState != nil && e.turnExec(t).off == "" {
 		effects[tools.NameBash] = e.bashEffect(fs, t, caller, attemptID, hook)
 	}
-	effects[tools.NameMCPDescribe] = e.mcpByIndexEffect(t, attemptID, hook)
-	effects[tools.NameMCPCall] = e.mcpByIndexEffect(t, attemptID, hook)
+	effects[tools.NameMCPDescribe] = e.mcpByIndexEffect(t, caller, groups, attemptID, hook)
+	effects[tools.NameMCPCall] = e.mcpByIndexEffect(t, caller, groups, attemptID, hook)
 	effects[tools.NameWebFetch] = e.webFetchEffect(t, caller, attemptID, hook)
 	if e.searchOffered() {
 		effects[tools.NameWebSearch] = e.webSearchEffect(t, caller, attemptID, hook)
@@ -981,3 +986,23 @@ func callsInPhase(tx *journal.Tx, turnID, participant, phase string) ([]journal.
 // proposalLimitStatement is sent, with no tool definitions, to a proposer or
 // critic that has reached its lookup bound for the phase.
 const proposalLimitStatement = "No further lookups are available in this phase: the bound on your lookups has been reached. Answer from what you have."
+
+// evidenceCallsInPhase is callsInPhase without the calls whose results are not
+// evidence: an mcp_describe returns the tool's definition, which is
+// server-authored text the operator pinned and which only the participant
+// that holds the tool is sent (v13 delta, T5 and section 5). It is in no
+// candidate binding, no author evidence sent to reviewers and no reviewer's
+// verdict evidence, and a block cannot cite it.
+func evidenceCallsInPhase(tx *journal.Tx, turnID, participant, phase string) ([]journal.ToolCall, error) {
+	calls, err := callsInPhase(tx, turnID, participant, phase)
+	if err != nil {
+		return nil, err
+	}
+	out := calls[:0:0]
+	for _, c := range calls {
+		if c.Name != tools.NameMCPDescribe {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}

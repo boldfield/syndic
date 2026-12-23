@@ -74,7 +74,7 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 	for _, c := range calls {
 		inStep[callKey{c.AttemptID, c.CallIndex}] = true
 	}
-	recorded, err := callsInPhase(tx, t.id, t.author, phaseAuthor)
+	recorded, err := evidenceCallsInPhase(tx, t.id, t.author, phaseAuthor)
 	if err != nil {
 		return nil, err
 	}
