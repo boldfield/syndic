@@ -234,21 +234,30 @@ func (e *Engine) applySandboxCheck(ap effectApply, roster *config.Roster, cfg co
 	if cfg.Transport != config.MCPTransportStdio {
 		return ""
 	}
-	ex := roster.ExecSettings()
-	if cfg.Instance == config.MCPInstanceRun {
+	return ApplySandboxRule(ap.state, ap.derived, cfg.Instance, roster.ExecSettings())
+}
+
+// ApplySandboxRule is the rule section 6's added check fails with for an effect
+// of a local server whose instance is as given, staged by a turn whose sandbox
+// state is state (derived when the turn is from before the migration), under
+// the present roster's exec settings; "" when the check passes. It is the one
+// table of the check; the TUI's account of an effect in the apply question is
+// held to it by a test.
+func ApplySandboxRule(state string, derived bool, instance string, ex config.ExecSettings) string {
+	if instance == config.MCPInstanceRun {
 		// A turn with a recorded state adds no test: v9's identity check decides.
-		if !ap.derived {
+		if !derived {
 			return ""
 		}
 		switch {
-		case ap.state == TurnSandboxUnknown:
+		case state == TurnSandboxUnknown:
 			return effectRuleSandboxUnknown
-		case (ap.state == journal.TurnSandboxNone) != (ex.Sandbox == config.ExecSandboxNone):
+		case (state == journal.TurnSandboxNone) != (ex.Sandbox == config.ExecSandboxNone):
 			return effectRuleSandboxChanged
 		}
 		return ""
 	}
-	switch ap.state {
+	switch state {
 	case journal.TurnSandboxNone:
 		if ex.Sandbox != config.ExecSandboxNone && !ex.ConversationOptOut {
 			return effectRuleOptOutNotPermitted
@@ -261,6 +270,34 @@ func (e *Engine) applySandboxCheck(ap effectApply, roster *config.Roster, cfg co
 		return effectRuleSandboxUnknown
 	}
 	return ""
+}
+
+// EffectCheckRules sets CheckRule on each pending effect of a local server in
+// effects, a turn's records: the rule section 6's check at apply would fail
+// with now, by the same table as the check. An effect the check passes, one
+// that is not pending and one of a remote server are left as they are.
+func (e *Engine) EffectCheckRules(turnID string, effects []wire.EffectResult) {
+	if len(effects) == 0 {
+		return
+	}
+	row, err := e.store.GetTurn(turnID)
+	if err != nil {
+		return
+	}
+	ap := effectApply{state: SandboxStateOfTurn(e.store, row), derived: row.SandboxState == ""}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.roster == nil || e.roster.MCP == nil {
+		return
+	}
+	for i := range effects {
+		if effects[i].State != journal.EffectPending {
+			continue
+		}
+		if cfg, ok := e.roster.MCP.Servers[effects[i].Server]; ok {
+			effects[i].CheckRule = e.applySandboxCheck(ap, e.roster, cfg)
+		}
+	}
 }
 
 // EffectRecords is the wire form of a set's effects: each effect's state, the

@@ -152,6 +152,7 @@ type App struct {
 	baseDone    map[string]int            // the begin order of the check whose result each turn shows
 	recSync     map[string]recordSync     // the record reads of each turn: only the one begun last counts
 	readSeq     int                       // the sequence of the last record read begun
+	readFloor   int                       // the sequence of the first record read begun on the present connection
 	discardsOut map[string]int            // of those, the discards: the rest are applies
 	commandsOut map[string]int            // apply and discard sent and not completed, by turn and change set
 	refused     []refusedCommand          // refused commands waiting for their record to settle
@@ -1615,6 +1616,7 @@ func (a *App) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	a.commandsOut, a.discardsOut, a.refused = nil, nil, nil
 	// The chat shows every turn of the conversation, so each turn's record is read.
 	firstRead := a.readSeq + 1
+	a.readFloor = firstRead
 	cmds = append(cmds, a.beginScopeReads()...)
 	if open != "" {
 		a.state.CurrentTurn = open
@@ -2557,7 +2559,7 @@ func (a *App) View() string {
 			full := strings.Split(a.participantsFull(w), "\n")
 			tabView = strings.Join(full[min(a.pScroll, max(len(full)-bodyHeight, 0)):], "\n")
 		} else {
-			tabView = renderParticipants(a.state, w, bodyHeight, a.selectedParticipantID(), a.now())
+			tabView = renderParticipants(a.stateWithSandboxTurn(), w, bodyHeight, a.selectedParticipantID(), a.now())
 		}
 	}
 	lines := strings.Split(tabView, "\n")
@@ -2727,7 +2729,7 @@ func (a *App) selectedParticipantID() string {
 
 // participantsFull is the participants tab at full length, not fitted to the body.
 func (a *App) participantsFull(w int) string {
-	return renderParticipants(a.state, w, 0, a.selectedParticipantID(), a.now())
+	return renderParticipants(a.stateWithSandboxTurn(), w, 0, a.selectedParticipantID(), a.now())
 }
 
 // participantsMaxScroll is the last first-line that still fills the body.

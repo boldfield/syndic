@@ -827,6 +827,9 @@ type changesInput struct {
 	// unsettled stands in for the change set's state while its record is not
 	// settled: "refreshing…" or "state unknown"; empty once it is.
 	unsettled string
+	// where is how far the apply form says where each effect of a local
+	// server goes.
+	where effectWhere
 }
 
 // changesRefs are the content refs the tab shows diffs from.
@@ -1566,6 +1569,10 @@ func (a *App) openApplyForm() tea.Cmd {
 	case ti.ChangeSet != nil && !a.settled(turn):
 		a.say(notSettledLine(ti.ChangeSet.ID))
 		return a.touchRecord(turn)
+	case ti.ChangeSet == nil && !a.settled(turn):
+		// The question of an effect-only turn rests on its record too.
+		a.say(effectsNotSettledLine(turn))
+		return a.touchRecord(turn)
 	case ti.ChangeSet != nil && !admitsCommand(ti, false):
 		a.say(notAdmittedLine(ti.ChangeSet.ID, ti.ChangeSet.State, false))
 		return nil
@@ -1589,7 +1596,11 @@ func (a *App) openApplyForm() tea.Cmd {
 		start = a.applyForm.newHuhForm(stopped)
 	}
 	a.refreshApplyForm()
-	return tea.Batch(start, a.fetchEvidenceContent(), a.checkBase(turn))
+	var where tea.Cmd
+	if a.whereStale(turn) {
+		where = a.touchWhere(turn)
+	}
+	return tea.Batch(start, a.fetchEvidenceContent(), a.checkBase(turn), where)
 }
 
 // workspaceDir is the workspace the engine applies in.
@@ -1621,7 +1632,7 @@ func (a *App) refreshApplyForm() {
 		a.closeApplyForm(notAdmittedLine(ti.ChangeSet.ID, ti.ChangeSet.State, false))
 		return
 	}
-	in := changesInput{content: a.content, check: a.baseChecks[f.turn], width: a.width, colour: !a.plainMode(), unsettled: a.changeSetWord(f.turn)}
+	in := changesInput{content: a.content, check: a.baseChecks[f.turn], width: a.width, colour: !a.plainMode(), unsettled: a.changeSetWord(f.turn), where: a.effectWhereOf(f.turn)}
 	a.panel, f.own = applyFormWithOwn(a.state, f.turn, a.candidateIDByTurn[f.turn], a.workspaceDir(), in, f.huhForm != nil)
 	if f.notice != "" {
 		notice := wrapSafeRow(f.notice, a.width)
