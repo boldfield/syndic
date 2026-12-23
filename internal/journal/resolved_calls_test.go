@@ -132,9 +132,127 @@ func TestResolvedCallRefusals(t *testing.T) {
 	if err := record(in); !errors.Is(err, journal.ErrResolutionRecorded) {
 		t.Errorf("second record error = %v, want ErrResolutionRecorded", err)
 	}
-	// A rollback drops the record with the call's transaction.
-	if _, ok, _ := store.ResolvedCall(direct); ok {
-		t.Error("refused records left a row")
+}
+
+// TestResolvedCallRollsBackWithTheCall checks the record is written in the
+// transaction that records the call: a rollback leaves neither.
+func TestResolvedCallRollsBackWithTheCall(t *testing.T) {
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	f := buildToolsTurn(t, store)
+	boom := errors.New("boom")
+	var call string
+	err := store.Tx(func(tx *journal.Tx) error {
+		c, err := tx.RecordToolCall(f.author, 0, "call_a", "mcp_call", "read", []byte(`{}`))
+		if err != nil {
+			return err
+		}
+		call = c.ID
+		if _, err := tx.RecordResolvedCall(journal.ResolvedCallInput{ToolCallID: call, Server: "s", Tool: "t", Args: []byte(`{}`)}); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Tx error = %v, want boom", err)
+	}
+	if _, ok, err := store.ResolvedCall(call); err != nil || ok {
+		t.Errorf("rolled-back resolved record: %v, %v", ok, err)
+	}
+	calls, err := store.ToolCallsByTurn(f.turn, "")
+	if err != nil || len(calls) != 0 {
+		t.Errorf("rolled-back calls = %+v, %v", calls, err)
+	}
+}
+
+// TestResolvedCallByTurnOrderAndFilter writes resolutions in the reverse of
+// call order across two participants, leaves one mcp_call unresolved, and
+// checks the reads give call order, filter by participant and skip the
+// unresolved call.
+func TestResolvedCallByTurnOrderAndFilter(t *testing.T) {
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	f := buildToolsTurn(t, store)
+	var ids []string
+	err := store.Tx(func(tx *journal.Tx) error {
+		for i, attempt := range []string{f.author, f.author, f.step["r1"], f.step["r1"]} {
+			c, err := tx.RecordToolCall(attempt, i, "call_"+string(rune('a'+i)), "mcp_call", "read", []byte(`{}`))
+			if err != nil {
+				return err
+			}
+			ids = append(ids, c.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ids[1] stays unresolved; the rest are written last to first.
+	for _, i := range []int{3, 2, 0} {
+		in := journal.ResolvedCallInput{ToolCallID: ids[i], Server: "s", Tool: "t", Args: []byte(`{}`)}
+		if err := store.Tx(func(tx *journal.Tx) error { _, err := tx.RecordResolvedCall(in); return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids3 := func(rs []journal.ResolvedCall) []string {
+		var out []string
+		for _, r := range rs {
+			out = append(out, r.ToolCallID)
+		}
+		return out
+	}
+	check := func(participant string, want ...string) {
+		t.Helper()
+		got, err := store.ResolvedCallsByTurn(f.turn, participant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := ids3(got)
+		if len(g) != len(want) {
+			t.Fatalf("participant %q: got %v, want %v", participant, g, want)
+		}
+		for i := range g {
+			if g[i] != want[i] {
+				t.Fatalf("participant %q: got %v, want %v", participant, g, want)
+			}
+		}
+	}
+	check("", ids[0], ids[2], ids[3])
+	check("author", ids[0])
+	check("r1", ids[2], ids[3])
+	check("r2")
+}
+
+// TestResolvedCallRefusesDanglingContent checks the argument hashes must name
+// stored content.
+func TestResolvedCallRefusesDanglingContent(t *testing.T) {
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	f := buildToolsTurn(t, store)
+	var call string
+	err := store.Tx(func(tx *journal.Tx) error {
+		c, err := tx.RecordToolCall(f.author, 0, "call_a", "mcp_call", "read", []byte(`{}`))
+		call = c.ID
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := db.Conn()
+	const sum = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a" // SHA-256 of "{}"
+	if _, err := conn.Exec(`INSERT INTO tool_call_resolutions (tool_call_id, server, tool, args_sha256, canonical_sha256, by_index, recorded_at)
+		VALUES (?, 's', 't', 'missing', NULL, 1, '2026-01-01T00:00:00Z')`, call); err == nil {
+		t.Error("dangling args hash was accepted")
+	}
+	if _, err := conn.Exec(`INSERT INTO tool_call_resolutions (tool_call_id, server, tool, args_sha256, canonical_sha256, by_index, recorded_at)
+		VALUES (?, 's', 't', ?, 'missing', 1, '2026-01-01T00:00:00Z')`, call, sum); err == nil {
+		t.Error("dangling canonical hash was accepted")
 	}
 }
 
@@ -166,6 +284,22 @@ func TestResolvedCallImmutable(t *testing.T) {
 	if _, err := conn.Exec(`DELETE FROM tool_call_resolutions`); err == nil {
 		t.Error("delete was accepted")
 	}
+	var other string
+	if err := store.Tx(func(tx *journal.Tx) error {
+		c, err := tx.RecordToolCall(f.author, 1, "call_b", "mcp_call", "read", []byte(`{}`))
+		other = c.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var sum string
+	if err := conn.QueryRow(`SELECT args_sha256 FROM tool_call_resolutions`).Scan(&sum); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO tool_call_resolutions (tool_call_id, server, tool, args_sha256, by_index, recorded_at)
+		VALUES (?, 's', 't', ?, 0, '2026-01-01T00:00:00Z')`, other, sum); err == nil {
+		t.Error("by_index 0 was accepted")
+	}
 }
 
 // TestMigration044UpgradeLeavesEveryRowAsItWasAndNoResolvedRecord seeds a
@@ -179,10 +313,16 @@ func TestMigration044UpgradeLeavesEveryRowAsItWasAndNoResolvedRecord(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	const sum = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a" // SHA-256 of "{}"
 	for _, stmt := range []string{
 		`INSERT INTO runs (id, manifest, manifest_hash) VALUES ('r1', '{}', 'mh')`,
 		`INSERT INTO conversations (id, workspace) VALUES ('c1', '/ws')`,
-		`INSERT INTO turns (id, run_id, mode, conversation_id, terminal_state) VALUES ('t1', 'r1', 'solo', 'c1', 'solo_complete')`,
+		`INSERT INTO turns (id, run_id, mode, conversation_id) VALUES ('t1', 'r1', 'review', 'c1')`,
+		`INSERT INTO attempts (id, turn_id, participant, phase, epoch, dispatched_at, state, status)
+			VALUES ('a1', 't1', 'author', 'author', 1, '2026-01-01T00:00:00Z', 'completed', 'tool_calls')`,
+		`INSERT INTO tool_content (sha256, byte_len, body) VALUES ('` + sum + `', 2, X'7b7d')`,
+		`INSERT INTO tool_calls (id, attempt_id, turn_id, participant, call_index, provider_call_id, name, class, args_sha256, recorded_at)
+			VALUES ('tc1', 'a1', 't1', 'author', 0, 'call_0', 'mcp_call', 'read', '` + sum + `', '2026-01-01T00:00:01Z')`,
 	} {
 		if _, err := conn.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -201,8 +341,15 @@ func TestMigration044UpgradeLeavesEveryRowAsItWasAndNoResolvedRecord(t *testing.
 		t.Errorf("tool_call_resolutions rows = %d, %v; want 0", n, err)
 	}
 	store := journal.NewStore(db)
+	if _, ok, err := store.ResolvedCall("tc1"); err != nil || ok {
+		t.Errorf("ResolvedCall(tc1) = %v, %v; want no record", ok, err)
+	}
 	got, err := store.ResolvedCallsByTurn("t1", "")
 	if err != nil || len(got) != 0 {
 		t.Errorf("ResolvedCallsByTurn = %+v, %v; want none", got, err)
+	}
+	calls, err := store.ToolCallsByTurn("t1", "")
+	if err != nil || len(calls) != 1 || calls[0].ID != "tc1" || calls[0].Name != "mcp_call" || calls[0].ArgsSHA256 != sum {
+		t.Errorf("old call = %+v, %v; want it unchanged", calls, err)
 	}
 }

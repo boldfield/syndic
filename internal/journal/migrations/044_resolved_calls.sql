@@ -10,8 +10,8 @@ CREATE TABLE tool_call_resolutions (
 	tool_call_id TEXT PRIMARY KEY REFERENCES tool_calls(id),
 	server TEXT NOT NULL CHECK (server <> ''),
 	tool TEXT NOT NULL CHECK (tool <> ''),
-	args_sha256 TEXT NOT NULL,
-	canonical_sha256 TEXT,
+	args_sha256 TEXT NOT NULL REFERENCES tool_content(sha256),
+	canonical_sha256 TEXT REFERENCES tool_content(sha256),
 	by_index INTEGER NOT NULL CHECK (by_index = 1),
 	recorded_at TEXT NOT NULL
 );
