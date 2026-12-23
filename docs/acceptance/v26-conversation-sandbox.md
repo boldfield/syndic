@@ -10,7 +10,7 @@ row names no test, if a named test does not exist, and if the three rows that th
 `Open:` text. Every test runs against the fake adapter and the fake sandbox backends, which record for each
 command and each local instance whether it was started confined; a journal in a temporary directory, or a
 pure function. None contacts a real model endpoint or a real remote host, none uses a credential and none
-sleeps.
+sleeps (the tests this task added wait on the event stream or a bounded channel; the waits of tests older than this task are unchanged).
 
 CS-20 changed no behaviour. It added `internal/acceptance.TestV26ConversationOutOfTheSandboxEndToEnd`
 (the line 21 sequence from the request to the apply, across commands and a local server, on both fake
@@ -79,20 +79,20 @@ changed, with the reason, from `git show <commit> -- '*_test.go'` for each:
 - **CS-01**, also: `cmd/syndicd.TestCheckAndAStartRefuseEachListedRosterWithTheSameLines` gained the case
   "non-boolean conversation_opt_out" (a roster refusal of the new key); `internal/config.TestExecRules` gained seven
   cases of the key (accepted under `none`, under `required` with `network_allow` or with `exec` in a solo preset,
-  and refused otherwise) and `TestExecLocationChecksNeedExec` an appended test; `cmd/syndicd.seedProbeRecords`
+  and refused otherwise) and a new test function, `TestExecConversationOptOutKey`, was appended; `cmd/syndicd.seedProbeRecords`
   (`main_test.go`) now also seeds the referee model's probe record. Each adds a case for the new key or a seed; no
   existing case changed, and none fixes a reply, a manifest or a prompt.
 - **CS-04**: `internal/wire.TestEventKindsConstant` gained `conversation_sandbox_changed`, the new event kind of
   section 3. It fixes the list of kinds, not a reply of the key-absent case.
 - **CS-10**: `internal/mcp/local/lister_test.go`, `internal/sandbox/serverpolicy_test.go` and
   `cmd/syndicd/mcp_list_test.go` gained tests and an import only.
-- **CS-11**, also: `cmd/syndicd.failingBackend.Start` gained fields the new self-test test uses; the case lists of the
-  two tests above are as described there.
+- **CS-11**, also: `cmd/syndicd.failingBackend.Start` is unchanged; it is only the context of the hunk that adds
+  the new self-test test. The case lists of the two tests above are as described there.
 - **CS-12**: `internal/mcp/local.stateConfig` gained `stateDir` and `newStateFixture` uses it when set, else its own
   temporary directory as before.
 - **CS-13**: `cmd/syndicd.startTurnState` takes a roster; `internal/engine.effectApprovedTurn` had `stageApproved`
   split out of it and now leaves the roster alone when the caller passes one (it set its own as before when none is
-  passed); `mcpCallHarness` and `mcpCallHarness.start` record listings. No assertion of a test changed.
+  passed); the existing `mcpSeam` helper gained `listings` and a new `listed` method; `mcpCallHarness` gained the optional `policyIdentity` (it gives a stdio server's listing the identity of the policy) and `mcpCallHarness.start` gained a `ListFor` callback that records each listing. No assertion of a test changed.
 - **CS-16**, `internal/tui`: `statusItemsOf` takes the sandbox phrase and `placeNotices` the notices of the
   sandbox state, so `TestDeliberateStatusLine`, `TestDeliberatePresetEveryDisplay`,
   `TestTurnOpenElsewhereBeforeTheStartStillBlocksASubmit`, `TestStripShowsTheTerminalReasonAndDropsItBeforeTheState`,

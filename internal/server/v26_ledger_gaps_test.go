@@ -2,7 +2,9 @@ package server_test
 
 import (
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -14,7 +16,9 @@ import (
 // Section 10, line 4: a set is accepted while an apply runs, for the very
 // conversation the apply belongs to, stores its row, and the apply completes.
 func TestConversationSandboxAcceptedForTheConversationBeingApplied(t *testing.T) {
-	entered, release := make(chan struct{}), make(chan struct{})
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	h := enginetest.New(t, toolRoster+optOutRoster, map[string][]fake.Step{
 		"author":   {toolStep(writeCall("w-n1.txt", "n1.txt", "one\n")), enginetest.Reply(authorText)},
 		"reviewer": {approve()},
@@ -28,9 +32,11 @@ func TestConversationSandboxAcceptedForTheConversationBeingApplied(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row := waitTerminal(t, h, reply.TurnID); row.TerminalState != engine.StateApproved {
-		t.Fatalf("turn ended %q, want approved", row.TerminalState)
+	awaitTurnEnd(t, h, reply.TurnID)
+	if row, err := h.Store.GetTurn(reply.TurnID); err != nil || row.TerminalState != engine.StateApproved {
+		t.Fatalf("turn = %+v, %v, want approved", row, err)
 	}
+	t.Cleanup(unblock)
 	type result struct {
 		reply wire.ApplyReply
 		err   error
@@ -40,7 +46,13 @@ func TestConversationSandboxAcceptedForTheConversationBeingApplied(t *testing.T)
 		r, err := s.dial().Apply(ctxT(t), reply.TurnID)
 		done <- result{r, err}
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case res := <-done:
+		t.Fatalf("apply returned before it reached the hook: %+v, %v", res.reply, res.err)
+	case <-time.After(enginetest.WaitTimeout):
+		t.Fatal("apply never reached the hook")
+	}
 	got, err := s.dial().SetConversationSandbox(ctxT(t), reply.ConversationID, true)
 	if err != nil || !got.OptOut || got.Seq == 0 {
 		t.Fatalf("set for the applying conversation = %+v, %v", got, err)
@@ -48,7 +60,7 @@ func TestConversationSandboxAcceptedForTheConversationBeingApplied(t *testing.T)
 	if state, err := h.Store.ConversationSandbox(reply.ConversationID); err != nil || !state.OptOut {
 		t.Fatalf("stored = %+v, %v", state, err)
 	}
-	close(release)
+	unblock()
 	res := <-done
 	if res.err != nil || res.reply.State != journal.ChangeSetApplied {
 		t.Fatalf("apply = %+v, %v, want applied", res.reply, res.err)

@@ -100,7 +100,11 @@ func TestNoManifestHasAMemberForATurnsState(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			reply := submitSolo(t, h, soloIn(id, "q", &conv))
+			reply, err := h.Engine.Submit(soloIn(id, "q", &conv))
+			if err != nil {
+				t.Fatal(err)
+			}
+			endsAs(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 			state, _ := turnSandboxColumns(t, h, reply.TurnID)
 			return state
 		}
