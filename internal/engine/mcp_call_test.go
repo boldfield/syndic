@@ -128,6 +128,8 @@ func (s *mcpSeam) record(req engine.MCPCallRequest) {
 // mcpCallHarness is the roster, scripts and seam of one run.
 type mcpCallHarness struct {
 	roster string
+	// options are more harness options.
+	options []enginetest.Option
 	// wide lifts tools.max_result_bytes of mcpCallRoster to 1000, so that the
 	// engine's own error texts, which a result limit of 100 replaces, are
 	// delivered as written.
@@ -253,6 +255,7 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	hopts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes),
 		enginetest.WithExec(engine.ExecOptions{Backend: sandbox.NewFake(allCaps)}),
 		enginetest.WithMCP(opts), enginetest.NoStart())
+	hopts = append(hopts, c.options...)
 	if c.prev != nil {
 		c.prev.Crash()
 		hopts = append(hopts, enginetest.OnJournalOf(c.prev))

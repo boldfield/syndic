@@ -180,8 +180,8 @@ func TestMCPDescribeReturnsThePinnedDefinition(t *testing.T) {
 	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, referee: []fake.Step{}}
 	h, seam, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
 	body := resultBody(t, h, calls[0])
-	if !strings.Contains(body, `"name":"alpha"`) || !strings.Contains(body, `"description":"searches"`) || !strings.Contains(body, `"inputSchema"`) {
-		t.Fatalf("describe result %q", body)
+	if want := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); body != want {
+		t.Fatalf("describe result %q, want the pinned bytes %q", body, want)
 	}
 	if calls[0].Result.Status != "executed" || calls[0].Class != journal.ToolClassNone {
 		t.Fatalf("result %+v class %q", calls[0].Result, calls[0].Class)
@@ -357,5 +357,42 @@ func TestMCPDescribeIsNotReviewerEvidence(t *testing.T) {
 		if ev, err := h.Store.GetVerdictEvidence(v.ID); err == nil && len(ev.ResultIDs) != 0 {
 			t.Fatalf("verdict %s binds results %v", v.ID, ev.ResultIDs)
 		}
+	}
+}
+
+// The fixed answer to an unresolved call is delivered whatever the configured
+// result limit is: it is not fitted to tools.max_result_bytes.
+func TestMCPByIndexNotOfferedIsFixedUnderASmallResultLimit(t *testing.T) {
+	c := mcpCallHarness{
+		roster:  strings.Replace(mcpIndexRoster, "max_result_bytes = 1000", "max_result_bytes = 32", 1),
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{},
+	}
+	h, _, _, calls := mcpSolo(t, c,
+		`mcp_describe|{"server":"nope","tool":"alpha"}`,
+		`mcp_call|{"server":"docs","tool":"nope"}`)
+	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered")
+	for _, call := range calls {
+		if body := resultBody(t, h, call); body != mcpNotOfferedText {
+			t.Fatalf("result %q", body)
+		}
+	}
+}
+
+// A definition that fits the allowance is delivered whole when the allowance
+// is what sets the limit: a describe is not an oversized outcome.
+func TestMCPDescribeWithinAnAllowanceIsDelivered(t *testing.T) {
+	c := mcpCallHarness{
+		roster:  strings.Replace(mcpIndexRoster, "max_result_bytes = 1000", "max_result_bytes = 65536\nresult_floor_bytes = 512", 1),
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{},
+		options: []enginetest.Option{enginetest.WithContextBound("author", 30000)},
+	}
+	h, _, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	if r := calls[0].Result; r == nil || r.Status != "executed" {
+		t.Fatalf("result %+v", r)
+	}
+	if want := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); resultBody(t, h, calls[0]) != want {
+		t.Fatal("not the pinned bytes")
 	}
 }

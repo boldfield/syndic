@@ -156,7 +156,7 @@ func (e *Engine) mcpByIndexEffect(t *openTurn, caller string, groups []string, a
 		}
 		_, offered, ok := e.mcpResolveByIndex(t, groups, caller, env.server, env.tool)
 		if !ok {
-			return e.mcpToolError(call, lim, mcpErrNotOffered, "%s", mcpNotOfferedText)
+			return e.mcpNotOfferedResult(call, lim)
 		}
 		if call.Name == tools.NameMCPDescribe {
 			return e.mcpDescribeResult(call, lim, offered)
@@ -172,9 +172,24 @@ func (e *Engine) mcpByIndexEffect(t *openTurn, caller string, groups []string, a
 // tools.max_result_bytes under v5's rule.
 func (e *Engine) mcpDescribeResult(call journal.ToolCall, lim tools.CallLimit, offered mcpOffered) (tools.Result, error) {
 	content := e.mcpScrub(append([]byte(nil), offered.bytes...))
-	res, status := tools.FitStatus(lim, tools.Result{Content: content, Oversize: fmt.Sprintf("%d bytes", len(content))}, journal.ToolCallExecuted, "")
+	res, status := tools.FitStatus(lim, tools.Result{Content: content}, journal.ToolCallExecuted, "")
 	if err := e.store.Tx(func(tx *journal.Tx) error {
 		_, err := tx.RecordToolResultWith(call.ID, status, res.Content, res.ErrorCode, lim.Members())
+		return err
+	}); err != nil {
+		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
+	}
+	return res, nil
+}
+
+// mcpNotOfferedResult records the fixed answer to a call that resolves to no
+// tool. Its bytes are the same whatever the configured limit is: an engine
+// answer is delivered above the result limit and is neither fitted nor
+// scrubbed (v18 delta, section 2).
+func (e *Engine) mcpNotOfferedResult(call journal.ToolCall, lim tools.CallLimit) (tools.Result, error) {
+	res := tools.Result{Content: []byte(mcpNotOfferedText), ErrorCode: mcpErrNotOffered}
+	if err := e.store.Tx(func(tx *journal.Tx) error {
+		_, err := tx.RecordToolResultWith(call.ID, journal.ToolCallError, res.Content, res.ErrorCode, lim.Members())
 		return err
 	}); err != nil {
 		return tools.Result{}, fmt.Errorf("journal result of call %s: %w", call.ID, err)
