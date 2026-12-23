@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
@@ -389,6 +390,123 @@ func TestMCPDescribeWithinAnAllowanceIsDelivered(t *testing.T) {
 		options: []enginetest.Option{enginetest.WithContextBound("author", 30000)},
 	}
 	h, _, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	if r := calls[0].Result; r == nil || r.Status != "executed" {
+		t.Fatalf("result %+v", r)
+	}
+	if want := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); resultBody(t, h, calls[0]) != want {
+		t.Fatal("not the pinned bytes")
+	}
+}
+
+// With no mcp_deferred anywhere, mcp_describe is an unadvertised tool: the
+// call is the ordinary not_offered error and its evidence, as for any other
+// unadvertised tool, is what the reviewer is sent.
+func TestMCPDescribeUnadvertisedWithoutDeferralKeepsOrdinaryEvidence(t *testing.T) {
+	roster := strings.ReplaceAll(mcpIndexRoster, "mcp_deferred = [\"docs\"]\n", "")
+	c := mcpCallHarness{
+		roster: roster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+				enginetest.Reply(authorText),
+			},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	wantCodes(t, toolCalls(t, h, turn), "not_offered")
+	ids, err := engine.FrozenEvidenceCallIDsForTest(h.Store, turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 {
+		t.Fatalf("bound results %v, want the unadvertised call's error", ids)
+	}
+	text := requestText(requestsOf(h, "reviewer")[0])
+	if !strings.Contains(text, `tool "mcp_describe" is not available to you`) {
+		t.Fatalf("the reviewer was not sent the ordinary error: %q", text)
+	}
+}
+
+// The candidate hash is the same with and without a describe in the author's
+// turn: the identity rebuilt from the non-describe result alone equals it.
+func TestMCPDescribeLeavesTheCandidateHashUnchanged(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("c2", "mcp_call", `{"server":"nope","tool":"alpha"}`)),
+				enginetest.Reply(authorText),
+			},
+			"reviewer": {approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	calls := toolCalls(t, h, turn)
+	changes := ""
+	if cs, err := h.Store.ChangeSetForTurn(turn); err == nil {
+		changes = cs.ChangesHash
+	}
+	row, err := h.Store.GetTurn(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := h.Store.ListAttempts(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorAttempt := ""
+	for _, a := range attempts {
+		if a.Participant == "author" {
+			authorAttempt = a.ID
+		}
+	}
+	id := candidate.Identity{
+		ManifestHash:    *h.Engine.Hello().ManifestHash,
+		TurnID:          turn,
+		AuthorAttemptID: authorAttempt,
+		Content:         []byte(authorText),
+		Evidence:        []candidate.EvidencePair{{CallID: calls[1].ID, ResultSHA256: calls[1].Result.ResultSHA256}},
+		ChangesHash:     changes,
+	}
+	if row.ContextHash != nil {
+		id.ContextHash = *row.ContextHash
+	}
+	got, err := candidate.Hash(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := frozenHash(t, h, turn); got != want {
+		t.Fatalf("hash without the describe %s, frozen %s", got, want)
+	}
+}
+
+// A reviewer's describe is not carried by the speculative review or repair
+// requests, so it is not bounded by their allowance: under a tight reviewer
+// context bound the author's describe is delivered whole, not refused.
+func TestMCPDescribeIsNotBoundedByTheReviewerCarriers(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+				enginetest.Reply(authorText),
+			},
+			"reviewer": {approveStep()},
+		},
+		options: []enginetest.Option{enginetest.WithContextBound("reviewer", 102000)},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpreview")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	calls := toolCalls(t, h, turn)
 	if r := calls[0].Result; r == nil || r.Status != "executed" {
 		t.Fatalf("result %+v", r)
 	}

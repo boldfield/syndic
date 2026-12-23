@@ -128,7 +128,7 @@ func (c allowanceCarrier) slotReach(slots []toolCallOutcome, hypothetical *toolC
 		}
 	}
 	if at < 0 {
-		if hypothetical == nil && slots[index].call.Name == tools.NameMCPDescribe {
+		if hypothetical == nil && isDescribeResult(slots[index].call.Name, slots[index].errorCode) {
 			// A describe is not evidence this carrier's reader is sent, so
 			// its result is not bounded here.
 			return math.MaxInt, true

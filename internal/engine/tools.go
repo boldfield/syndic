@@ -987,6 +987,14 @@ func callsInPhase(tx *journal.Tx, turnID, participant, phase string) ([]journal.
 // critic that has reached its lookup bound for the phase.
 const proposalLimitStatement = "No further lookups are available in this phase: the bound on your lookups has been reached. Answer from what you have."
 
+// isDescribeResult says a call's result is an mcp_describe's: the call was of
+// the tool and it entered it. A call of mcp_describe the caller was not
+// offered ("not_offered") never entered the tool; it is an ordinary
+// unadvertised call and is evidence as any other.
+func isDescribeResult(name, errorCode string) bool {
+	return name == tools.NameMCPDescribe && errorCode != toolErrNotOffered
+}
+
 // evidenceCallsInPhase is callsInPhase without the calls whose results are not
 // evidence: an mcp_describe returns the tool's definition, which is
 // server-authored text the operator pinned and which only the participant
@@ -1000,7 +1008,11 @@ func evidenceCallsInPhase(tx *journal.Tx, turnID, participant, phase string) ([]
 	}
 	out := calls[:0:0]
 	for _, c := range calls {
-		if c.Name != tools.NameMCPDescribe {
+		code := ""
+		if c.Result != nil {
+			code = c.Result.ErrorCode
+		}
+		if !isDescribeResult(c.Name, code) {
 			out = append(out, c)
 		}
 	}

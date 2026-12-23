@@ -2,7 +2,6 @@ package engine
 
 import (
 	"fmt"
-	"github.com/boldfield/syndic/internal/tools"
 	"slices"
 	"strings"
 
@@ -144,7 +143,7 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 			b.WriteString(prefix)
 			n := len(earlier)
 			for i, s := range slots {
-				if calls[i].Name == tools.NameMCPDescribe {
+				if isDescribeResult(calls[i].Name, s.errorCode) {
 					// A describe is never evidence a reviewer is sent.
 					continue
 				}
