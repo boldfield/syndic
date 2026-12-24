@@ -231,17 +231,19 @@ func TestMCPDescribeOverTheResultBoundIsNotDelivered(t *testing.T) {
 	}
 }
 
-// mcp_call is still the placeholder error after a valid envelope and a
-// successful resolution; nothing is sent.
-func TestMCPCallIsThePlaceholderAfterResolution(t *testing.T) {
-	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, referee: []fake.Step{}}
+// After a valid envelope and a successful resolution a read tool's mcp_call
+// is the call of the tool (v13 delta, section 4): it is no longer a
+// placeholder, so the valid call is sent and the others are refused as the
+// direct call is.
+func TestMCPCallRunsAfterResolution(t *testing.T) {
+	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, referee: []fake.Step{allowReply()}}
 	_, seam, _, calls := mcpSolo(t, c,
 		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"}}`,
 		`mcp_call|{"server":"docs","tool":"alpha","arguments":null}`,
 		`mcp_call|{"server":"docs","tool":"alpha"}`)
-	wantCodes(t, calls, "mcp_by_index_unavailable", "mcp_by_index_unavailable", "mcp_by_index_unavailable")
-	if seam.sent() != 0 {
-		t.Fatal("a call was sent")
+	wantCodes(t, calls, "", "mcp_arguments_malformed", "mcp_arguments_invalid")
+	if seam.sent() != 1 {
+		t.Fatalf("%d calls sent, want 1", seam.sent())
 	}
 }
 

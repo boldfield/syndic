@@ -247,7 +247,7 @@ func (e *Engine) mcpToolError(call journal.ToolCall, lim tools.CallLimit, code s
 // so the class is read without the lock.
 func (e *Engine) mcpEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
 	if t.mcp != nil && t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}].class == config.MCPClassRead {
-		return e.mcpCallEffect(fs, t, caller, attemptID, en, hook)
+		return e.mcpCallEffect(fs, t, caller, attemptID, en, hook, false)
 	}
 	return e.mcpStageEffect(t, caller, attemptID, en, hook)
 }
@@ -316,7 +316,9 @@ func (e *Engine) mcpDeterministicChecks(t *openTurn, caller string, en mcp.Entry
 
 // mcpCallEffect is the effect of a call by caller to the read tool en. It
 // journals its own outcomes against the accepted call, as the other tools do.
-func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
+// byIndex says the call is one of mcp_call resolved to en: its args are the
+// inner arguments, and a schema refusal names mcp_describe.
+func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string), byIndex bool) toolEffect {
 	return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
@@ -328,6 +330,9 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 		// Step 1: the deterministic checks, in the design's order.
 		chk, refusal := e.mcpDeterministicChecks(t, caller, en, args)
 		if refusal != nil {
+			if byIndex && refusal.code == mcpErrArgsInvalid {
+				refusal.msg += mcpSchemaHint
+			}
 			return e.mcpToolError(call, lim, refusal.code, "%s", refusal.msg)
 		}
 		offered, cfg, canon := chk.offered, chk.cfg, chk.canon
@@ -465,8 +470,10 @@ func (e *Engine) mcpCallEffect(fs *workspace.Confined, t *openTurn, caller, atte
 
 // priorMCPCalls are caller's own MCP calls this turn that precede the call
 // callID, as server, tool and arguments only. They come from the journaled
-// tool calls, so a call the referee denied or a check refused is among them.
-// e.mu is held.
+// tool calls, so a call the referee denied or a check refused is among them. A
+// call by index is the call of its tool with its inner arguments, from its
+// resolved record; a describe and a call that resolved to nothing are not
+// among them (v13 delta, section 5). e.mu is held.
 func (e *Engine) priorMCPCalls(t *openTurn, caller, callID string) ([]referee.MCPCall, error) {
 	var mapping *mcp.Mapping
 	if t.mcp != nil {
@@ -482,20 +489,43 @@ func (e *Engine) priorMCPCalls(t *openTurn, caller, callID string) ([]referee.MC
 			if c.ID == callID {
 				return nil
 			}
-			if mapping == nil {
-				continue
+			var target mcp.Tool
+			var argsSHA, canonSHA string
+			if c.Name == tools.NameMCPCall {
+				r, ok, err := tx.ResolvedCall(c.ID)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					continue
+				}
+				target, argsSHA, canonSHA = mcp.Tool{Server: r.Server, Tool: r.Tool}, r.ArgsSHA256, r.CanonicalSHA256
+			} else {
+				if mapping == nil {
+					continue
+				}
+				var ok bool
+				if target, ok = mapping.Advertised(c.Name); !ok {
+					continue
+				}
+				argsSHA = c.ArgsSHA256
 			}
-			target, ok := mapping.Lookup(c.Name)
-			if !ok {
-				continue
-			}
-			args, err := tx.Content(c.ArgsSHA256)
-			if err != nil {
-				return err
-			}
-			rendered := string(args)
-			if canon, cerr := mcpCanonicalArguments(args); cerr == nil {
+			var rendered string
+			if canonSHA != "" {
+				canon, err := tx.Content(canonSHA)
+				if err != nil {
+					return err
+				}
 				rendered = string(canon)
+			} else {
+				args, err := tx.Content(argsSHA)
+				if err != nil {
+					return err
+				}
+				rendered = string(args)
+				if canon, cerr := mcpCanonicalArguments(args); cerr == nil {
+					rendered = string(canon)
+				}
 			}
 			prior = append(prior, referee.MCPCall{Server: target.Server, Tool: target.Tool, Arguments: rendered})
 		}

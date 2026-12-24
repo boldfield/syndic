@@ -75,6 +75,9 @@ type toolStep struct {
 	carriers func(recorded []journal.ToolCall) ([]allowanceCarrier, error)
 	// floor is the least allowance a call is run with.
 	floor int
+	// resolve says a server and tool resolve among the deferred tools of the
+	// request the step answers. Nil resolves nothing.
+	resolve func(server, tool string) bool
 }
 
 // toolCallOutcome is what one call of the step was answered with.
@@ -136,11 +139,23 @@ func runToolStep(store *journal.Store, step toolStep) (toolStepOutcome, error) {
 		return toolStepOutcome{}, err
 	}
 
+	resolved := resolveByIndexRecords(step.calls, granted, step.resolve)
 	var recorded []journal.ToolCall
 	if err := store.Tx(func(tx *journal.Tx) error {
 		var err error
 		recorded, err = tx.RecordToolStep(step.attemptID, stepCalls)
-		return err
+		if err != nil {
+			return err
+		}
+		// The resolved record of a call by index is written with the call
+		// (v13 delta, section 5).
+		for i, rec := range resolved {
+			rec.ToolCallID = recorded[i].ID
+			if _, err := tx.RecordResolvedCall(rec); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return toolStepOutcome{}, err
 	}
@@ -822,8 +837,8 @@ func (e *Engine) toolEffects(fs *workspace.Confined, t *openTurn, caller string,
 	if fs != nil && e.execState != nil && e.turnExec(t).off == "" {
 		effects[tools.NameBash] = e.bashEffect(fs, t, caller, attemptID, hook)
 	}
-	effects[tools.NameMCPDescribe] = e.mcpByIndexEffect(t, caller, groups, attemptID, hook)
-	effects[tools.NameMCPCall] = e.mcpByIndexEffect(t, caller, groups, attemptID, hook)
+	effects[tools.NameMCPDescribe] = e.mcpByIndexEffect(fs, t, caller, groups, attemptID, hook)
+	effects[tools.NameMCPCall] = e.mcpByIndexEffect(fs, t, caller, groups, attemptID, hook)
 	effects[tools.NameWebFetch] = e.webFetchEffect(t, caller, attemptID, hook)
 	if e.searchOffered() {
 		effects[tools.NameWebSearch] = e.webSearchEffect(t, caller, attemptID, hook)
@@ -962,6 +977,9 @@ func withReviewerExchange(msgs, earlier []transport.Message) []transport.Message
 func callsInPhase(tx *journal.Tx, turnID, participant, phase string) ([]journal.ToolCall, error) {
 	calls, err := tx.ToolCallsByTurn(turnID, participant)
 	if err != nil {
+		return nil, err
+	}
+	if calls, err = byIndexView(tx, calls); err != nil {
 		return nil, err
 	}
 	phases := map[string]string{}
