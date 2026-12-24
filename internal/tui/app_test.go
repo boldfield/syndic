@@ -176,7 +176,7 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(cancel)
 	r.app = NewApp(ctx, paths.Socket, WithEventObserver(r.seen.observe))
 	r.tm = teatest.NewTestModel(t, &probe{app: r.app}, teatest.WithInitialTermSize(80, 24))
-	t.Cleanup(func() { _ = r.tm.Quit() })
+	t.Cleanup(func() { quitRig(t, r.tm, r.app) })
 	return r
 }
 
@@ -231,6 +231,21 @@ func (r *rig) final(t *testing.T) *App {
 	t.Helper()
 	_ = r.tm.Quit()
 	return r.tm.FinalModel(t, teatest.WithFinalTimeout(10*time.Second)).(*probe).app
+}
+
+// quitRig quits a test program, waits for it to finish, and closes the
+// connections the App still holds. Quitting the program directly does not run
+// the App's own quit, and every connection left open keeps a 1 MiB frame
+// buffer (wire.NewReader) alive for the rest of the package's run.
+func quitRig(t *testing.T, tm *teatest.TestModel, app *App) {
+	t.Helper()
+	_ = tm.Quit()
+	tm.WaitFinished(t, teatest.WithFinalTimeout(10*time.Second))
+	app.closeConnections()
+	// teatest keeps a goroutine, and with it the program and its model, alive
+	// until the process exits; drop what the App holds so that costs the shell
+	// of a model, not its textarea and state.
+	*app = App{}
 }
 
 func dial(t *testing.T, paths lockfile.Paths) *client.Client {
@@ -450,7 +465,7 @@ func TestReattachFindsOpenTurn(t *testing.T) {
 	app := NewApp(context.Background(), paths.Socket)
 	r := &rig{h: h, paths: paths}
 	r.tm = teatest.NewTestModel(t, &probe{app: app}, teatest.WithInitialTermSize(80, 24))
-	t.Cleanup(func() { _ = r.tm.Quit() })
+	t.Cleanup(func() { quitRig(t, r.tm, app) })
 	r.until(t, "the open turn to be reattached", func(a *App) (string, bool) {
 		return "", a.state.ConnState == ConnStateConnected && a.CurrentTurn() == reply.TurnID
 	})

@@ -316,7 +316,7 @@ func TestV5ApprovedAfterRevisionShowsIdsCountAndHash(t *testing.T) {
 	t.Cleanup(cancel)
 	r.app = NewApp(ctx, r.paths.Socket, WithEventObserver(r.seen.observe))
 	r.tm = teatest.NewTestModel(t, &probe{app: r.app}, teatest.WithInitialTermSize(80, 24))
-	t.Cleanup(func() { _ = r.tm.Quit() })
+	t.Cleanup(func() { quitRig(t, r.tm, r.app) })
 
 	r.waitConnected(t)
 	r.typeLine("what is the answer?")
