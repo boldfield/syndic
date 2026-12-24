@@ -111,7 +111,7 @@ func (e *Engine) mcpStageRefusal(call journal.ToolCall, lim tools.CallLimit, res
 }
 
 // mcpStageEffect is the effect of a call by the author to the effect tool en.
-func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string)) toolEffect {
+func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.Entry, hook func(turnID, attemptID, name string), byIndex bool) toolEffect {
 	return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
@@ -124,6 +124,9 @@ func (e *Engine) mcpStageEffect(t *openTurn, caller, attemptID string, en mcp.En
 		}
 		chk, refusal := e.mcpDeterministicChecks(t, caller, en, args)
 		if refusal != nil {
+			if byIndex && refusal.code == mcpErrArgsInvalid {
+				refusal.msg += mcpSchemaHint
+			}
 			return e.mcpToolError(call, lim, refusal.code, "%s", refusal.msg)
 		}
 		if chk.offered.identity == "" {

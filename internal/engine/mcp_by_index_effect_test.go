@@ -124,21 +124,23 @@ func TestMCPCallByIndexEffectListMatchesDirect(t *testing.T) {
 // critique requests, which carry the reviewer set, have no line for alpha.
 var deliberateDeferredRoster = strings.Replace(strings.Replace(deliberateMCPRoster("effect", false),
 	`tools = ["mcp:docs"]`, `tools = ["mcp:docs/alpha"]`+"\n"+`reviewer_tools = ["mcp:docs/fanout"]`+"\n"+`mcp_deferred = ["docs"]`, 1),
-	"max_calls = 20", "max_calls = 20", 1)
+	"max_calls = 20", "max_calls = 1", 1)
 
 // The integrator is the turn's author in every phase, so the author check
 // alone would let it stage while proposing. Resolution against the set of the
 // request does not: in a proposal and a critique the call is mcp_not_offered
 // and stages nothing; in the integration request it resolves and stages.
 func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
-	stage := func(id string) fake.Step {
-		return toolStepWith(call(id, "mcp_call", byIndexOrDirectArgs("mcp_call")))
+	// Two calls in a phase: the roster allows a reviewer one MCP call and the
+	// author one, so a call that took either would have the second refused.
+	stage2 := func(a, b string) fake.Step {
+		return toolStepWith(call(a, "mcp_call", byIndexOrDirectArgs("mcp_call")), call(b, "mcp_call", byIndexOrDirectArgs("mcp_call")))
 	}
 	c := mcpCallHarness{
 		roster: deliberateDeferredRoster,
 		scripts: map[string][]fake.Step{
-			"author": {stage("a1"), enginetest.Reply("p1"), stage("a2"), enginetest.Reply("c1"),
-				stage("a3"), enginetest.Reply(deliberateEnvelope)},
+			"author": {stage2("a1", "a2"), enginetest.Reply("p1"), stage2("a3", "a4"), enginetest.Reply("c1"),
+				stage2("a5", "a6"), enginetest.Reply(deliberateEnvelope)},
 			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
 		},
 	}
@@ -155,9 +157,16 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "")
-	if got := mcpResultText(t, h, calls[2]); !strings.Contains(got, "Staged as e1") {
+	// A call that resolves to nothing takes one of the role's tool calls and
+	// no MCP call, in the phase's own scope: each phase refuses two, though the
+	// reviewer allowance is one and the author's is one. In integration the
+	// first call stages and takes mcp.max_calls, so the second finds it used.
+	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "mcp_not_offered", "mcp_not_offered", "", "mcp_call_limit")
+	if got := mcpResultText(t, h, calls[4]); !strings.Contains(got, "Staged as e1") {
 		t.Fatalf("integration result %q, want e1 staged", got)
+	}
+	if got := mcpResultText(t, h, calls[5]); !strings.Contains(got, "(mcp.max_calls)") {
+		t.Fatalf("second integration call %q, want it to name mcp.max_calls", got)
 	}
 	set := effectSet(t, h, turn)
 	if len(set.Effects) != 1 {
@@ -165,5 +174,123 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	}
 	if seam.sent() != 0 {
 		t.Fatalf("%d calls sent before apply", seam.sent())
+	}
+}
+
+// A deferred effect tool resolved by index and refused against its schema
+// carries the direct call's diagnostic and the sentence naming mcp_describe.
+func TestMCPCallByIndexEffectSchemaRefusalNamesDescribe(t *testing.T) {
+	run := func(roster, name, args string) (string, string) {
+		c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
+			"author":   {toolStepWith(call("a1", name, args)), enginetest.Reply(authorText)},
+			"reviewer": {approveStep()},
+		}}
+		h, seam := c.start(t)
+		reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		calls, err := h.Store.ToolCallsByTurn(reply.TurnID, "author")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCodes(t, calls, "mcp_arguments_invalid")
+		if seam.sent() != 0 {
+			t.Fatalf("%d sent", seam.sent())
+		}
+		return mcpResultText(t, h, calls[0]), reply.TurnID
+	}
+	direct, _ := run(mcpEffectRoster, "mcp_0_alpha", `{"q":17}`)
+	indexed, _ := run(deferredEffectRoster, "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":17}}`)
+	if want := direct + " The tool mcp_describe returns the definition of the tool."; indexed != want {
+		t.Fatalf("by index %q, want %q", indexed, want)
+	}
+}
+
+// A reviewer is offered mcp_call for its own deferred tool and cannot stage
+// the author's deferred effect through it: the call is mcp_not_offered, takes
+// a role call and no mcp.max_reviewer_calls, and nothing is staged or sent.
+func TestMCPCallByIndexReviewerCannotStageAnEffect(t *testing.T) {
+	roster := strings.Replace(mcpEffectRoster, "tools = [\"mcp:docs\"]\n",
+		"tools = [\"mcp:docs/alpha\"]\nreviewer_tools = [\"mcp:docs/fanout\"]\nmcp_deferred = [\"docs\"]\n", 1)
+	alpha := `{"server":"docs","tool":"alpha","arguments":{"q":"a"}}`
+	fanout := `{"server":"docs","tool":"fanout","arguments":{"v":[1]}}`
+	c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), allowReply()},
+		"reviewer": {toolStepWith(call("r1", "mcp_call", alpha), call("r2", "mcp_call", alpha),
+			call("r3", "mcp_call", fanout), call("r4", "mcp_call", fanout)), approveStep()},
+	}}
+	h, seam := c.start(t)
+	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	calls, err := h.Store.ToolCallsByTurn(reply.TurnID, "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The two refusals took no reviewer MCP call: the first fanout is the
+	// reviewer's one, the second finds it used.
+	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "", "mcp_call_limit")
+	if got := mcpResultText(t, h, calls[3]); !strings.Contains(got, "(mcp.max_reviewer_calls)") {
+		t.Fatalf("call %q, want it to name mcp.max_reviewer_calls", got)
+	}
+	// A turn that staged nothing has no effect set.
+	if err := h.Store.Tx(func(tx *journal.Tx) error {
+		set, err := tx.EffectSet(reply.TurnID)
+		if err == nil && len(set.Effects) != 0 {
+			t.Fatalf("%d effects staged by a reviewer", len(set.Effects))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if seam.sent() != 1 || seam.calls[0].Tool != "fanout" {
+		t.Fatalf("sent %d: %+v", seam.sent(), seam.calls)
+	}
+}
+
+// The next turn's history document carries an effect staged by index as it
+// carries the same effect staged directly.
+func TestMCPCallByIndexEffectHistoryMatchesDirect(t *testing.T) {
+	history := func(roster, name, args string) string {
+		c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
+			"author":   {toolStepWith(call("a1", name, args)), enginetest.Reply(authorText), enginetest.Reply(authorText)},
+			"reviewer": {approveStep(), approveStep()},
+		}}
+		h, _ := c.start(t)
+		ws := workspaceDir(t)
+		r1, err := h.Engine.Submit(toolReq("s1", "mcpreview", ws))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, r1.TurnID, engine.StateApproved, "all_approved")
+		first, err := h.Store.GetTurn(r1.TurnID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv := first.ConversationID
+		preset := "mcpreview"
+		r2, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "again", Preset: &preset, Workspace: ws, ConversationID: &conv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := h.Store.HistoryDocument(r2.ContextHash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The effect's id is derived from the turn; the rest must match.
+		doc := strings.ReplaceAll(string(raw), r1.TurnID, "TURN")
+		return regexp.MustCompile(`id 32\n[0-9a-f]{32}`).ReplaceAllString(doc, "id 32\nEFFECT")
+	}
+	got := history(deferredEffectRoster, "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"a"}}`)
+	want := history(mcpEffectRoster, "mcp_0_alpha", `{"q":"a"}`)
+	if got != want {
+		t.Fatalf("history differs:\nby index %s\ndirect   %s", got, want)
+	}
+	if !strings.Contains(got, "alpha") {
+		t.Fatalf("history does not carry the staged effect: %s", got)
 	}
 }

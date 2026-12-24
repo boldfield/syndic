@@ -248,7 +248,7 @@ func (e *Engine) mcpEffect(fs *workspace.Confined, t *openTurn, caller, attemptI
 	if t.mcp != nil && t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}].class == config.MCPClassRead {
 		return e.mcpCallEffect(fs, t, caller, attemptID, en, hook, false)
 	}
-	return e.mcpStageEffect(t, caller, attemptID, en, hook)
+	return e.mcpStageEffect(t, caller, attemptID, en, hook, false)
 }
 
 // mcpChecked is what the deterministic checks of a call establish: the

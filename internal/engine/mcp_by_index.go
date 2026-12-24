@@ -173,7 +173,7 @@ func (e *Engine) mcpByIndexEffect(fs *workspace.Confined, t *openTurn, caller st
 			if caller != t.author {
 				return e.mcpNotOfferedResult(call, lim)
 			}
-			return e.mcpStageEffect(t, caller, attemptID, en, nil)(call, lim, env.arguments, recheck)
+			return e.mcpStageEffect(t, caller, attemptID, en, nil, true)(call, lim, env.arguments, recheck)
 		}
 		// The call of the tool: the hook ran above, and the inner arguments
 		// are the bytes received, absent when the member was.
