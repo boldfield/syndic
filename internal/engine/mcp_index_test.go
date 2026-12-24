@@ -120,7 +120,7 @@ func indexToolNames(req transport.CompleteRequest) []string {
 // built-in tools, and the index as a user-role block of its own, first among
 // the engine-written user content. Its lines are the same in every request of
 // the turn and the delimiter is each attempt's. A resolved mcp_describe is answered and a
-// resolved mcp_call is, until the task that runs it, a tool error.
+// resolved mcp_call of a read tool is the call of that tool, which the referee decides.
 func TestMCPIndexRequestCarriesIndexAndBuiltInTools(t *testing.T) {
 	c := mcpCallHarness{
 		roster: mcpIndexRoster,
@@ -128,6 +128,7 @@ func TestMCPIndexRequestCarriesIndexAndBuiltInTools(t *testing.T) {
 		scripts: map[string][]fake.Step{"author": {
 			toolStepWith(call("c1", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("c2", "mcp_0_alpha", `{"q":"x"}`)),
 			toolStepWith(call("c3", "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"x"}}`)),
+			allowReply(),
 			enginetest.Reply(authorText),
 		}},
 	}
@@ -136,9 +137,12 @@ func TestMCPIndexRequestCarriesIndexAndBuiltInTools(t *testing.T) {
 	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
 
 	reqs := requestsOf(h, "author")
-	if len(reqs) != 3 {
-		t.Fatalf("%d author requests, want 3", len(reqs))
+	if len(reqs) != 4 {
+		t.Fatalf("%d author requests, want 4", len(reqs))
 	}
+	// The third is the referee's decision on the call by index, which carries
+	// neither the index nor tools.
+	reqs = append(reqs[:2:2], reqs[3])
 	// docs (alpha, fanout) are mapped at 0 and 1, wiki's alpha at 2 whatever is
 	// deferred.
 	want := []string{"mcp_2_alpha", tools.NameMCPDescribe, tools.NameMCPCall}
@@ -197,7 +201,7 @@ func TestMCPIndexRequestCarriesIndexAndBuiltInTools(t *testing.T) {
 	if calls[1].Result == nil || calls[1].Result.ErrorCode != "not_offered" {
 		t.Fatalf("derived-name call result %+v, want not_offered", calls[1].Result)
 	}
-	if calls[2].Result == nil || calls[2].Result.Status != "error" || calls[2].Result.ErrorCode != "mcp_by_index_unavailable" {
+	if calls[2].Result == nil || calls[2].Result.Status != "executed" || calls[2].Result.ErrorCode != "" {
 		t.Fatalf("mcp_call result %+v", calls[2].Result)
 	}
 }

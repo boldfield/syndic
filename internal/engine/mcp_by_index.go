@@ -8,9 +8,12 @@ import (
 	"io"
 	"strings"
 
+	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/workspace"
 )
 
 // Calls by index (v13 delta, section 4): the shared front half of
@@ -138,10 +141,12 @@ func (e *Engine) mcpResolveByIndex(t *openTurn, groups []string, caller, server,
 // answered under groups. The envelope was read before the call was counted;
 // here the call is resolved. An unresolved call is the tool error
 // mcp_not_offered with fixed text and takes one of the role's tool calls.
-// mcp_describe is answered from the pin. Until the task that executes it
-// (v13 delta, section 4) a resolved mcp_call is a tool error saying the tool
-// is not available yet: nothing is sent and nothing is staged.
-func (e *Engine) mcpByIndexEffect(t *openTurn, caller string, groups []string, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
+// mcp_describe is answered from the pin. A resolved mcp_call of a read tool is
+// the call of that tool with the inner arguments, through the same path a
+// direct call takes (v13 delta, section 4). Until the task that stages it, a
+// resolved mcp_call of an effect tool is a tool error saying the tool is not
+// available yet: nothing is sent and nothing is staged.
+func (e *Engine) mcpByIndexEffect(fs *workspace.Confined, t *openTurn, caller string, groups []string, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
 	return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
 			hook(t.id, attemptID, call.Name)
@@ -154,15 +159,116 @@ func (e *Engine) mcpByIndexEffect(t *openTurn, caller string, groups []string, a
 			// The step's check read the same bytes; this is not reached.
 			return e.mcpToolError(call, lim, tools.ErrCodeBadArguments, "invalid arguments: %v", err)
 		}
-		_, offered, ok := e.mcpResolveByIndex(t, groups, caller, env.server, env.tool)
+		en, offered, ok := e.mcpResolveByIndex(t, groups, caller, env.server, env.tool)
 		if !ok {
 			return e.mcpNotOfferedResult(call, lim)
 		}
 		if call.Name == tools.NameMCPDescribe {
 			return e.mcpDescribeResult(call, lim, offered)
 		}
-		return e.mcpToolError(call, lim, mcpErrNotAvailableYet, "%s is not available yet", call.Name)
+		if offered.class != config.MCPClassRead {
+			return e.mcpToolError(call, lim, mcpErrNotAvailableYet, "%s is not available yet for this tool", call.Name)
+		}
+		// The call of the tool: the hook ran above, and the inner arguments
+		// are the bytes received, absent when the member was.
+		return e.mcpCallEffect(fs, t, caller, attemptID, en, nil, true)(call, lim, env.arguments, recheck)
 	}
+}
+
+// mcpSchemaHint is the one engine-written sentence a schema refusal of a call
+// by index carries after the direct call's diagnostic (v13 delta, section 4).
+const mcpSchemaHint = " The tool mcp_describe returns the definition of the tool."
+
+// resolveByIndexRecords reads the calls of a step that are resolved calls by
+// index, before anything is journaled: a function call of mcp_call that the
+// role is granted, whose envelope is valid and whose tool resolves. It returns
+// the resolved record of each by the call's position in the step. A call that
+// resolves to nothing, or is refused at the envelope, has none (v13 delta,
+// section 5).
+func resolveByIndexRecords(calls []transport.ToolCall, granted map[string]transport.Tool, resolve func(server, tool string) bool) map[int]journal.ResolvedCallInput {
+	var out map[int]journal.ResolvedCallInput
+	if resolve == nil {
+		return nil
+	}
+	for i, c := range calls {
+		if c.Type != toolCallType || c.Function.Name != tools.NameMCPCall {
+			continue
+		}
+		if _, ok := granted[c.Function.Name]; !ok {
+			continue
+		}
+		env, err := readByIndexEnvelope(c.Function.Name, c.Function.Arguments)
+		if err != nil || !resolve(env.server, env.tool) {
+			continue
+		}
+		rec := journal.ResolvedCallInput{Server: env.server, Tool: env.tool, Args: []byte("{}")}
+		if env.hasArgs {
+			rec.Args = append([]byte(nil), env.arguments...)
+		}
+		if canon, err := mcpCanonicalArguments(env.arguments); err == nil {
+			rec.Canonical = canon
+		}
+		if out == nil {
+			out = map[int]journal.ResolvedCallInput{}
+		}
+		out[i] = rec
+	}
+	return out
+}
+
+// mcpResolves reports whether server and tool resolve among the deferred
+// tools of the request answered for caller under groups.
+func (e *Engine) mcpResolves(t *openTurn, groups []string, caller string) func(server, tool string) bool {
+	return func(server, tool string) bool {
+		_, _, ok := e.mcpResolveByIndex(t, groups, caller, server, tool)
+		return ok
+	}
+}
+
+// byIndexView returns calls as the readers of the journal see them: a call
+// that resolved by index is the call of its tool, under the name a direct call
+// of it has and with its inner arguments as received. Any other call is as
+// recorded. The slice returned is a copy when anything changed.
+func byIndexView(tx *journal.Tx, calls []journal.ToolCall) ([]journal.ToolCall, error) {
+	var out []journal.ToolCall
+	names := map[string]map[mcp.Tool]string{}
+	for i, c := range calls {
+		if c.Name != tools.NameMCPCall {
+			continue
+		}
+		r, ok, err := tx.ResolvedCall(c.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		key := c.TurnID + "\x00" + c.Participant
+		byTool, seen := names[key]
+		if !seen {
+			byTool = map[mcp.Tool]string{}
+			provided, err := tx.MCPProviderNames(c.TurnID, c.Participant)
+			if err != nil {
+				return nil, err
+			}
+			for _, p := range provided {
+				byTool[mcp.Tool{Server: p.Server, Tool: p.Tool}] = p.ProviderName
+			}
+			names[key] = byTool
+		}
+		if out == nil {
+			out = append([]journal.ToolCall(nil), calls...)
+		}
+		name, ok := byTool[mcp.Tool{Server: r.Server, Tool: r.Tool}]
+		if !ok {
+			name = r.Server + "/" + r.Tool
+		}
+		out[i].Name, out[i].ArgsSHA256 = name, r.ArgsSHA256
+	}
+	if out == nil {
+		return calls, nil
+	}
+	return out, nil
 }
 
 // mcpDescribeResult returns the pinned definition of a resolved tool as a tool

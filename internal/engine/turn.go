@@ -167,6 +167,7 @@ func (e *Engine) performToolStep(t *openTurn, role carrierRole, caller string, r
 		effects:     effects,
 		remaining:   remaining,
 		rawArgs:     e.mcpRawArgs(t, caller),
+		resolve:     e.mcpResolves(t, groups, caller),
 		resultBytes: e.configuredResultBytes(),
 		floor:       e.resultFloor(),
 		carriers: func(recorded []journal.ToolCall) ([]allowanceCarrier, error) {

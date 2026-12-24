@@ -71,6 +71,10 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 		index   int
 	}
 	inStep := map[callKey]bool{}
+	// The reviewers' evidence shows a call by index as the call of its tool.
+	if calls, err = byIndexView(tx, calls); err != nil {
+		return nil, err
+	}
 	for _, c := range calls {
 		inStep[callKey{c.AttemptID, c.CallIndex}] = true
 	}
