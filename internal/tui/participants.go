@@ -623,6 +623,9 @@ func participantDetail(s State, p ParticipantInfo, now time.Time) []string {
 	if p.SearchOff != "" {
 		lines = append(lines, "  web_search: not offered, "+plain(p.SearchOff))
 	}
+	for _, m := range p.MCPByIndex {
+		lines = append(lines, "  mcp by index ("+plain(m.Preset)+"): "+plain(strings.Join(m.Servers, ", ")))
+	}
 	// The design takes the output bound from the probe record alone.
 	lines = append(lines, "  context bound: "+bound(p.ContextBound, p.ContextSource)+"  output bound: "+bound(p.OutputBound, "probe"))
 	bpt := "-"

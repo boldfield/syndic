@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/boldfield/syndic/internal/client"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/wire"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
@@ -66,6 +67,18 @@ type ToolCallInfo struct {
 	// Output is the kept output, once its content is loaded.
 	Output       string
 	OutputLoaded bool
+
+	// Server and Tool are the MCP tool the call stands for, from the
+	// resolved record of an mcp_call (v13 delta, section 5) or the server and
+	// tool of an MCP call event. ByIndex marks a call made through mcp_call.
+	Server  string
+	Tool    string
+	ByIndex bool
+	// ResultSHA256 is the content ref of the result; Definition is the loaded
+	// result of an mcp_describe, the definition it returned.
+	ResultSHA256     string
+	Definition       string
+	DefinitionLoaded bool
 }
 
 // The payloads of the journaled tool events, with the field names the journal
@@ -85,8 +98,17 @@ type toolResultBody struct {
 	Status    string `json:"status"`
 	ByteLen   int64  `json:"byte_len"`
 	ErrorCode string `json:"error_code"`
+	SHA256    string `json:"sha256"`
 
 	CanaryPublic bool `json:"canary_public"`
+}
+
+// toolResolvedBody is the payload of tool_call_resolved.
+type toolResolvedBody struct {
+	CallID  string `json:"call_id"`
+	Server  string `json:"server"`
+	Tool    string `json:"tool"`
+	ByIndex bool   `json:"by_index"`
 }
 
 type execResultBody struct {
@@ -175,6 +197,7 @@ func applyEvidence(s State, turnID string, seq int64, kind string, body json.Raw
 		c.ID, c.Status, c.ResultID = b.CallID, b.Status, b.ResultID
 		c.ByteLen, c.ErrorCode = b.ByteLen, b.ErrorCode
 		c.CanaryPublic = b.CanaryPublic
+		c.ResultSHA256 = b.SHA256
 		if c.TurnID == "" {
 			c.TurnID = turnOf(c.AttemptID)
 		}
@@ -182,6 +205,17 @@ func applyEvidence(s State, turnID string, seq int64, kind string, body json.Raw
 		if b.ResultID != "" {
 			results[b.ResultID] = b.CallID
 		}
+	case wire.EventKindToolCallResolved:
+		var b toolResolvedBody
+		if json.Unmarshal(body, &b) != nil || b.CallID == "" || b.Server == "" || b.Tool == "" {
+			return s
+		}
+		c := calls[b.CallID]
+		c.ID, c.Server, c.Tool, c.ByIndex = b.CallID, b.Server, b.Tool, b.ByIndex
+		if c.TurnID == "" {
+			c.TurnID = turnOf(c.AttemptID)
+		}
+		calls[b.CallID] = c
 	case wire.EventKindExecResult:
 		var b execResultBody
 		if json.Unmarshal(body, &b) != nil || b.CallID == "" {
@@ -244,6 +278,7 @@ func applyEvidence(s State, turnID string, seq int64, kind string, body json.Raw
 		c.ID, c.Class = b.CallID, "mcp"
 		if b.Server != "" || b.Tool != "" {
 			c.Name = b.Server + "." + b.Tool
+			c.Server, c.Tool = b.Server, b.Tool
 		}
 		if b.Referee != "" {
 			c.Referee = b.Referee
@@ -288,6 +323,22 @@ func applyEvidence(s State, turnID string, seq int64, kind string, body json.Raw
 	return s
 }
 
+// callTarget is targetOf for the call named name: an mcp_describe names the
+// tool it describes as server/tool.
+func callTarget(name string, args []byte) string {
+	if name != tools.NameMCPDescribe {
+		return targetOf(args)
+	}
+	var m struct {
+		Server string `json:"server"`
+		Tool   string `json:"tool"`
+	}
+	if json.Unmarshal(args, &m) != nil || m.Server == "" || m.Tool == "" {
+		return ""
+	}
+	return m.Server + "/" + m.Tool
+}
+
 // targetOf is the first of the arguments a tool call names its subject by.
 func targetOf(args []byte) string {
 	var m map[string]json.RawMessage
@@ -313,9 +364,14 @@ func fillTargets(s State, cc *ContentCache) State {
 		changed := false
 		if c.Target == "" && c.ArgsSHA256 != "" {
 			if it := cc.Get(wire.ContentRef(c.ArgsSHA256)); it.Ready && it.Err == nil {
-				if t := targetOf([]byte(it.Data)); t != "" {
+				if t := callTarget(c.Name, []byte(it.Data)); t != "" {
 					c.Target, changed = t, true
 				}
+			}
+		}
+		if c.Name == tools.NameMCPDescribe && !c.DefinitionLoaded && c.ResultSHA256 != "" {
+			if it := cc.Get(wire.ContentRef(c.ResultSHA256)); it.Ready && it.Err == nil {
+				c.Definition, c.DefinitionLoaded, changed = it.Data, true, true
 			}
 		}
 		if !c.OutputLoaded && c.OutputSHA256 != "" {
@@ -347,6 +403,9 @@ func toolArgRefs(s State, turnID string) []string {
 		if !c.OutputLoaded && c.OutputSHA256 != "" {
 			refs = append(refs, wire.ContentRef(c.OutputSHA256))
 		}
+		if c.Name == tools.NameMCPDescribe && !c.DefinitionLoaded && c.ResultSHA256 != "" {
+			refs = append(refs, wire.ContentRef(c.ResultSHA256))
+		}
 	}
 	return refs
 }
@@ -365,7 +424,34 @@ func sortedCalls(s State, turnID string) []ToolCallInfo {
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
+	return markByIndexEvents(out)
+}
+
+// markByIndexEvents marks the MCP call events that a call by index sent. The
+// call's event is its own record, with an id of its own, so it is placed by
+// the call that resolved to it: the first later event of the same attempt for
+// the same server and tool that no earlier call took. calls are in journal
+// order, and a step runs its calls in order.
+func markByIndexEvents(calls []ToolCallInfo) []ToolCallInfo {
+	var taken map[int]bool
+	for i, c := range calls {
+		if !c.ByIndex || c.Class == "mcp" {
+			continue
+		}
+		for j := i + 1; j < len(calls); j++ {
+			e := calls[j]
+			if e.Class != "mcp" || e.ByIndex || taken[j] || e.AttemptID != c.AttemptID || e.Server != c.Server || e.Tool != c.Tool {
+				continue
+			}
+			if taken == nil {
+				taken = map[int]bool{}
+			}
+			taken[j] = true
+			calls[j].ByIndex = true
+			break
+		}
+	}
+	return calls
 }
 
 // roleOf names who made the call: author, or reviewer 1, reviewer 2 in the
@@ -402,7 +488,14 @@ func toolText(s State, c ToolCallInfo, showAllow bool) string {
 	if status == "" {
 		status = "running"
 	}
-	parts := []string{roleOf(s, c), c.Name}
+	name := c.Name
+	switch {
+	case c.ByIndex:
+		name = c.Server + "/" + c.Tool + " by index"
+	case c.Name == tools.NameMCPDescribe:
+		name = "describe"
+	}
+	parts := []string{roleOf(s, c), name}
 	if c.Target != "" {
 		parts = append(parts, c.Target)
 	}
@@ -487,6 +580,16 @@ func execOutcome(c ToolCallInfo, status string) string {
 		return "denied"
 	}
 	return status
+}
+
+// describeLines is the definition an mcp_describe returned, through safe
+// text, indented under its call; nothing until the content is loaded. It is
+// server-authored text.
+func describeLines(c ToolCallInfo, width int) []string {
+	if c.Name != tools.NameMCPDescribe || !c.DefinitionLoaded || c.Definition == "" {
+		return nil
+	}
+	return SafeTextWithPrefix(c.Definition, width)
 }
 
 // execOutputLines is the full output of a finished command, through safe
@@ -607,6 +710,7 @@ func attemptToolLines(s State, turnID, attemptID string, width int) []string {
 		if c.AttemptID == attemptID && !reported[c.ID] {
 			add(toolText(s, c, true))
 			lines = append(lines, execOutputLines(c, width)...)
+			lines = append(lines, describeLines(c, width)...)
 		}
 	}
 	for _, v := range s.Verdicts {
@@ -620,6 +724,7 @@ func attemptToolLines(s State, turnID, attemptID string, width int) []string {
 			add(toolText(s, c, true))
 			add("  " + resultText(c))
 			lines = append(lines, execOutputLines(c, width)...)
+			lines = append(lines, describeLines(c, width)...)
 		}
 	}
 	return lines
@@ -633,6 +738,13 @@ func lookupCount(s State, turnID string) int {
 	for _, v := range s.Verdicts {
 		if s.Attempts[v.AttemptID].TurnID == turnID {
 			for _, id := range v.ResultIDs {
+				// A describe returns the tool's definition: it is no lookup.
+				// One the caller was not offered, or that was malformed, got
+				// only an answer of the step's own and is an ordinary call.
+				c := s.ToolCalls[s.ResultCall[id]]
+				if c.Name == tools.NameMCPDescribe && c.ErrorCode != "not_offered" && c.ErrorCode != "malformed_call" {
+					continue
+				}
 				seen[id] = true
 			}
 		}

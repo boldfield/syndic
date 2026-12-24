@@ -394,7 +394,7 @@ func TestEventKindsConstant(t *testing.T) {
 		"exec_result",
 		"exec_abandoned",
 		"exec_containment_unverified",
-		"mcp_call", "mcp_result", "mcp_error", "mcp_abandoned",
+		"mcp_call", "mcp_result", "mcp_error", "mcp_abandoned", "tool_call_resolved",
 		"effect_set_created", "effect_skipped", "effect_dispatch", "effect_outcome",
 		"effect_acknowledged", "effect_set_discarded",
 		"proposals_dispatched",

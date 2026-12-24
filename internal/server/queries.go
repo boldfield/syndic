@@ -435,45 +435,59 @@ func changeSetRecord(cs journal.ChangeSet) *wire.ChangeSetRecord {
 // is cut to the limit and then to what fits one frame; it resumes after its
 // last item. An item carries hashes, never content, so only a first item that
 // alone exceeds the frame is errReplyTooLarge.
+//
+// The cursor is the seq of the last item given. A resolved record made for a
+// journal without its event shares its call's seq (evidenceItems), so a page
+// cut between the two ends with "<seq>.<n>": the next page starts at that seq
+// and skips the n items of it already given.
 func buildEvidence(store *journal.Store, id, turnID string, cursor *string, limit int) (*wire.EvidenceReply, error) {
 	if _, err := store.GetTurn(turnID); err != nil {
 		return nil, err
 	}
 	var after int64
+	var skip int
 	if cursor != nil {
-		n, err := strconv.ParseInt(*cursor, 10, 64)
-		if err != nil || n < 0 {
+		var err error
+		if after, skip, err = parseEvidenceCursor(*cursor); err != nil {
 			return nil, fmt.Errorf("evidence cursor %q: %w", *cursor, journal.ErrMalformedCursor)
 		}
-		after = n
 	}
-	events, err := store.TurnEventsOfKinds(turnID, wire.EvidenceEventKinds, after, limit+1)
+	// A parted cursor starts at its seq again; one more event covers the
+	// items of it that are skipped.
+	from, fetch := after, limit+1
+	if skip > 0 {
+		from, fetch = after-1, limit+2
+	}
+	events, err := store.TurnEventsOfKinds(turnID, wire.EvidenceEventKinds, from, fetch)
 	if err != nil {
 		return nil, err
 	}
-	more := len(events) > limit
-	if more {
-		events = events[:limit]
+	items, err := evidenceItems(store, turnID, events)
+	if err != nil {
+		return nil, err
 	}
-	items := make([]wire.EvidenceItem, len(events))
-	for i, ev := range events {
-		items[i] = wire.EvidenceItem{Seq: ev.Seq, Kind: ev.Kind, Data: ev.Data}
+	for ; skip > 0 && len(items) > 0 && items[0].Seq == after; skip-- {
+		items = items[1:]
 	}
+	if len(items) == 0 {
+		return &wire.EvidenceReply{Items: []wire.EvidenceItem{}}, nil
+	}
+	// items holds every item of the fetched events, and each event gives at
+	// least one, so a page of n items has more after it exactly when n <
+	// len(items).
 	page := func(n int) *wire.EvidenceReply {
 		r := &wire.EvidenceReply{Items: items[:n]}
-		if n < len(items) || more {
-			next := strconv.FormatInt(items[n-1].Seq, 10)
+		if n < len(items) {
+			next := evidenceCursor(items, n)
 			r.NextCursor = &next
 		}
 		return r
 	}
-	if len(items) == 0 || replyFits(id, page(len(items))) {
-		if len(items) == 0 {
-			return &wire.EvidenceReply{Items: []wire.EvidenceItem{}}, nil
-		}
-		return page(len(items)), nil
+	hi := min(limit, len(items))
+	if replyFits(id, page(hi)) {
+		return page(hi), nil
 	}
-	lo, hi := 0, len(items)-1
+	lo := 0
 	for lo < hi {
 		mid := (lo + hi + 1) / 2
 		if replyFits(id, page(mid)) {
@@ -486,6 +500,112 @@ func buildEvidence(store *journal.Store, id, turnID string, cursor *string, limi
 		return nil, errReplyTooLarge
 	}
 	return page(lo), nil
+}
+
+// evidenceCursor is the cursor after the first n of items: the seq of the
+// last item given, with the count of that seq's items given when the next
+// item shares it.
+func evidenceCursor(items []wire.EvidenceItem, n int) string {
+	seq := items[n-1].Seq
+	next := strconv.FormatInt(seq, 10)
+	if items[n].Seq != seq {
+		return next
+	}
+	given := 0
+	for i := n - 1; i >= 0 && items[i].Seq == seq; i-- {
+		given++
+	}
+	return next + "." + strconv.Itoa(given)
+}
+
+// parseEvidenceCursor reads an evidence cursor: "<seq>" or "<seq>.<n>" with
+// n at least 1.
+func parseEvidenceCursor(c string) (seq int64, skip int, err error) {
+	s, n, parted := strings.Cut(c, ".")
+	if seq, err = strconv.ParseInt(s, 10, 64); err != nil || seq < 0 {
+		return 0, 0, journal.ErrMalformedCursor
+	}
+	if !parted {
+		return seq, 0, nil
+	}
+	if skip, err = strconv.Atoi(n); err != nil || skip < 1 || seq < 1 {
+		return 0, 0, journal.ErrMalformedCursor
+	}
+	return seq, skip, nil
+}
+
+// evidenceItems is the evidence items of events. The resolved record of an
+// mcp_call (v13 delta, section 5) is in the evidence as tool_call_resolved; a
+// journal written before that event existed has the record and not the
+// event, so for such a call the item is made from the record and placed
+// after the call's acceptance, with its seq.
+func evidenceItems(store *journal.Store, turnID string, events []journal.Event) ([]wire.EvidenceItem, error) {
+	items := make([]wire.EvidenceItem, 0, len(events))
+	var missing map[string]journal.ResolvedCall
+	for _, ev := range events {
+		items = append(items, wire.EvidenceItem{Seq: ev.Seq, Kind: ev.Kind, Data: ev.Data})
+		if ev.Kind != wire.EventKindToolCallAccepted {
+			continue
+		}
+		var b struct {
+			CallID string `json:"call_id"`
+			Name   string `json:"name"`
+		}
+		if json.Unmarshal(ev.Data, &b) != nil || b.Name != journal.ToolNameMCPCall {
+			continue
+		}
+		if missing == nil {
+			var err error
+			if missing, err = unemittedResolutions(store, turnID); err != nil {
+				return nil, err
+			}
+		}
+		r, ok := missing[b.CallID]
+		if !ok {
+			continue
+		}
+		data, err := json.Marshal(map[string]any{
+			"call_id": r.ToolCallID, "server": r.Server, "tool": r.Tool, "by_index": true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("marshal resolved record: %w", err)
+		}
+		items = append(items, wire.EvidenceItem{Seq: ev.Seq, Kind: wire.EventKindToolCallResolved, Data: data})
+	}
+	return items, nil
+}
+
+// unemittedResolutions is the turn's resolved records that have no
+// tool_call_resolved event, by call id; empty, never nil.
+func unemittedResolutions(store *journal.Store, turnID string) (map[string]journal.ResolvedCall, error) {
+	out := map[string]journal.ResolvedCall{}
+	records, err := store.ResolvedCallsByTurn(turnID, "")
+	if err != nil || len(records) == 0 {
+		return out, err
+	}
+	for _, r := range records {
+		out[r.ToolCallID] = r
+	}
+	const pageSize = 500
+	var after int64
+	for {
+		events, err := store.TurnEventsOfKinds(turnID, []string{wire.EventKindToolCallResolved}, after, pageSize)
+		if err != nil {
+			return nil, err
+		}
+		for _, ev := range events {
+			var b struct {
+				CallID string `json:"call_id"`
+			}
+			if json.Unmarshal(ev.Data, &b) == nil {
+				delete(out, b.CallID)
+			}
+			after = ev.Seq
+		}
+		if len(events) < pageSize {
+			return out, nil
+		}
+	}
 }
 
 // buildTranscript builds a transcript for a turn, paging with cursor.

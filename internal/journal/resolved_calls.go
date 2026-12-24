@@ -12,7 +12,7 @@ import (
 // resolved, the resolved record names the server and tool it stands for, its
 // inner arguments as received and in canonical form when they have one, and
 // that the call arrived by index. It is written in the transaction that
-// records the call, once, and is immutable.
+// records the call, once, and is immutable. It emits tool_call_resolved.
 
 // ToolNameMCPCall is the name of the built-in tool that calls an MCP tool by
 // index. Only a call of this name has a resolved record.
@@ -52,8 +52,8 @@ func (tx *Tx) RecordResolvedCall(in ResolvedCallInput) (ResolvedCall, error) {
 	if in.Server == "" || in.Tool == "" {
 		return ResolvedCall{}, fmt.Errorf("resolved call needs a server and a tool")
 	}
-	var name string
-	err := tx.tx.QueryRow(`SELECT name FROM tool_calls WHERE id = ?`, in.ToolCallID).Scan(&name)
+	var name, turnID string
+	err := tx.tx.QueryRow(`SELECT name, turn_id FROM tool_calls WHERE id = ?`, in.ToolCallID).Scan(&name, &turnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ResolvedCall{}, fmt.Errorf("tool call %q not found", in.ToolCallID)
 	}
@@ -88,6 +88,11 @@ func (tx *Tx) RecordResolvedCall(in ResolvedCallInput) (ResolvedCall, error) {
 		VALUES (?, ?, ?, ?, ?, 1, ?)
 	`, in.ToolCallID, in.Server, in.Tool, argsSHA, canonicalSHA, at); err != nil {
 		return ResolvedCall{}, fmt.Errorf("insert resolved call: %w", err)
+	}
+	if err := tx.emitTools(turnID, "tool_call_resolved", map[string]any{
+		"call_id": in.ToolCallID, "server": in.Server, "tool": in.Tool, "by_index": true,
+	}); err != nil {
+		return ResolvedCall{}, err
 	}
 	recordedAt, _ := parseTime(at)
 	return ResolvedCall{

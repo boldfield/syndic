@@ -235,12 +235,14 @@ func TestEvidencePagingAndErrors(t *testing.T) {
 		}
 	}
 
-	_, err := c.Evidence(ctxT(t), reply.TurnID, "not-a-seq", 0)
 	var we *wire.Error
-	if !errors.As(err, &we) || we.Code != wire.ErrorCodeBadRequest {
-		t.Fatalf("bad cursor: %v, want bad_request", err)
+	for _, cursor := range []string{"not-a-seq", "-1", "3.0", "3.x", "3.", ".1", "0.1", "3.1.1"} {
+		_, err := c.Evidence(ctxT(t), reply.TurnID, cursor, 0)
+		if !errors.As(err, &we) || we.Code != wire.ErrorCodeBadRequest {
+			t.Fatalf("bad cursor %q: %v, want bad_request", cursor, err)
+		}
 	}
-	_, err = c.Evidence(ctxT(t), "no-such-turn", "", 0)
+	_, err := c.Evidence(ctxT(t), "no-such-turn", "", 0)
 	if !errors.As(err, &we) || we.Code != wire.ErrorCodeNotFound {
 		t.Fatalf("unknown turn: %v, want not_found", err)
 	}
