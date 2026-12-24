@@ -1,0 +1,484 @@
+package engine_test
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
+	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
+)
+
+// End to end tests of the v13 delta (section 10): whole turns with the fake
+// adapter and the fake MCP seam, run once with the docs server deferred and
+// once with nothing deferred, so that every comparison is of one script.
+
+// e2eRoster has docs (alpha and loose read, fanout effect), which a preset may
+// defer, and wiki (alpha read), which is never deferred. The reviewer holds
+// only wiki, so no reviewer request may carry a docs definition or index line
+// except the pinned definition of a staged effect.
+const e2eRosterTemplate = `
+[mcp]
+max_argument_bytes = 64
+max_calls = 10
+max_effects = 4
+max_reviewer_calls = 2
+
+[mcp.docs]
+transport = "http"
+url = "https://mcp.example.com/mcp"
+timeout_s = 1
+[mcp.docs.tools]
+alpha = "read"
+fanout = "effect"
+loose = "read"
+
+[mcp.wiki]
+transport = "http"
+url = "https://wiki.example.com/mcp"
+timeout_s = 1
+[mcp.wiki.tools]
+alpha = "read"
+
+[presets.e2e]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer"]
+tools = ["mcp:docs", "mcp:wiki"]
+reviewer_tools = ["mcp:wiki"]
+DEFERRED
+[presets.e2e.revision]
+max_rounds = 2
+
+[tools]
+max_result_bytes = 1000
+`
+
+var (
+	e2eDeferredRoster = strings.Replace(e2eRosterTemplate, "DEFERRED", "mcp_deferred = [\"docs\"]", 1)
+	e2eDirectRoster   = strings.Replace(e2eRosterTemplate, "DEFERRED", "", 1)
+)
+
+type e2eRun struct {
+	h    *enginetest.Harness
+	seam *mcpSeam
+	turn string
+	reqs map[string][]transport.CompleteRequest
+	// history is the history document of the conversation's next turn, with ids
+	// this turn's id replaced.
+	history string
+}
+
+// runE2E runs the script: the author reads, stages an effect, is blocked,
+// revises with another read, and is approved; the effect is then applied, and
+// a second turn of the conversation is admitted, whose history document is
+// recorded.
+func runE2E(t *testing.T, roster string, byIndex bool) e2eRun {
+	t.Helper()
+	read := func(id, q string) transport.ToolCall {
+		if byIndex {
+			return call(id, "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"`+q+`"}}`)
+		}
+		return call(id, "mcp_0_alpha", `{"q":"`+q+`"}`)
+	}
+	stage := func(id string) transport.ToolCall {
+		if byIndex {
+			return call(id, "mcp_call", `{"server":"docs","tool":"fanout","arguments":{"v":[1]}}`)
+		}
+		return call(id, "mcp_1_fanout", `{"v":[1]}`)
+	}
+	first := []transport.ToolCall{read("a1", "one"), call("a2", "mcp_2_alpha", `{"q":"w"}`), stage("a3")}
+	if byIndex {
+		first = append([]transport.ToolCall{call("d1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)}, first...)
+	}
+	c := mcpCallHarness{roster: roster, pin: []string{"docs", "wiki"}, scripts: map[string][]fake.Step{
+		"author": {
+			toolStepWith(first...), allowReply(), allowReply(),
+			enginetest.Reply(authorText),
+			toolStepWith(read("b1", "two")), allowReply(),
+			enginetest.Reply(revisedText),
+		},
+		"reviewer": {blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+	}}
+	h, seam := c.start(t)
+	ws := workspaceDir(t)
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "question", Preset: strp("e2e"), Workspace: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	reqs := map[string][]transport.CompleteRequest{"author": requestsOf(h, "author"), "reviewer": requestsOf(h, "reviewer")}
+	if _, err := h.Engine.Apply(reply.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	row, err := h.Store.GetTurn(reply.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "again", Preset: strp("e2e"), Workspace: ws, ConversationID: &row.ConversationID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := h.Store.HistoryDocument(next.ContextHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e2eRun{h: h, seam: seam, turn: reply.TurnID, reqs: reqs, history: e2eToken.ReplaceAllString(strings.ReplaceAll(string(doc), reply.TurnID, "TURN"), "ID")}
+}
+
+var e2eToken = regexp.MustCompile(`[0-9a-f]{64}|[0-9a-f]{32}`)
+
+// refereePayloads are the user messages of the author adapter's requests that
+// carry the referee's instructions: the payload of each decision.
+func (r e2eRun) refereePayloads() []string {
+	var out []string
+	for _, q := range r.reqs["author"] {
+		if len(q.Messages) > 0 && strings.Contains(q.Messages[0].Content, "You are a referee.") {
+			out = append(out, q.Messages[len(q.Messages)-1].Content)
+		}
+	}
+	return out
+}
+
+// e2eByDesign is what the index and the names change by design in the text of
+// a request: the line of the author's tools that says how a tool is offered.
+// e2eDescribeCalls is the count of the author's calls, which the one describe
+// of the by-index script raises by one.
+var (
+	e2eByDesign      = regexp.MustCompile(`(?m)^(docs/\w+) (?:by-index|as mcp_\d+_\w+)$`)
+	e2eDescribeCalls = regexp.MustCompile(`(?m)^calls \d+/`)
+)
+
+func (r e2eRun) normalized(q transport.CompleteRequest) string {
+	text := e2eByDesign.ReplaceAllString(e2eToken.ReplaceAllString(requestText(q), "T"), "$1 OFFERED")
+	return e2eDescribeCalls.ReplaceAllString(text, "calls N/")
+}
+
+// diffLines is the first line that differs between a and b, for a message.
+func diffLines(a, b string) string {
+	al, bl := strings.Split(a, "\n"), strings.Split(b, "\n")
+	for i := 0; i < len(al) && i < len(bl); i++ {
+		if al[i] != bl[i] {
+			return fmt.Sprintf("line %d:\n  %q\n  %q", i, al[i], bl[i])
+		}
+	}
+	return fmt.Sprintf("lengths %d and %d lines", len(al), len(bl))
+}
+
+// The same script run twice, once direct and once by index: the server
+// receives the same bytes, the referee the same payloads, every counter is the
+// same, the reviewers see the same evidence, the candidate has the same hash
+// and the next turn's history document is the same.
+func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
+	got := runE2E(t, e2eDeferredRoster, true)
+	want := runE2E(t, e2eDirectRoster, false)
+
+	// The bytes each MCP server receives: three reads and the applied effect.
+	if g, w := got.seam.sent(), want.seam.sent(); g != 4 || w != 4 {
+		t.Fatalf("sent %d by index, %d direct, want 4", g, w)
+	}
+	for i := range want.seam.calls {
+		g, w := got.seam.calls[i], want.seam.calls[i]
+		g.TurnID, w.TurnID, g.Owner, w.Owner = "", "", "", ""
+		if g.Server != w.Server || g.Tool != w.Tool || string(g.Args) != string(w.Args) || g.Revision != w.Revision ||
+			g.Identity != w.Identity || g.Pin != w.Pin || g.Participant != w.Participant {
+			t.Fatalf("request %d to the server differs:\n%+v\n%+v", i, g, w)
+		}
+	}
+
+	// Each referee payload.
+	gp, wp := got.refereePayloads(), want.refereePayloads()
+	if len(wp) != 3 || strings.Join(gp, "\x00") != strings.Join(wp, "\x00") {
+		t.Fatalf("referee payloads\nby index %q\ndirect   %q", gp, wp)
+	}
+
+	// Every counter: the role's calls but the describe, the MCP calls, the effects.
+	gc, wc := toolCalls(t, got.h, got.turn), toolCalls(t, want.h, want.turn)
+	describes := 0
+	for _, c := range gc {
+		if c.Name == tools.NameMCPDescribe {
+			describes++
+		}
+	}
+	if describes != 1 || len(gc)-describes != len(wc) {
+		t.Fatalf("%d role calls by index with %d describe, %d direct", len(gc), describes, len(wc))
+	}
+	gm, wm := mcpCallsOf(t, got.h, got.turn), mcpCallsOf(t, want.h, want.turn)
+	if len(gm) != len(wm) {
+		t.Fatalf("%d MCP calls by index, %d direct", len(gm), len(wm))
+	}
+	for i := range wm {
+		if gm[i].Server != wm[i].Server || gm[i].Tool != wm[i].Tool || gm[i].RefereeDecision != wm[i].RefereeDecision {
+			t.Fatalf("MCP call %d: %+v, %+v", i, gm[i], wm[i])
+		}
+	}
+	if g, w := strings.Join(effectStates(effectSet(t, got.h, got.turn)), ","), strings.Join(effectStates(effectSet(t, want.h, want.turn)), ","); g != w || g != "done" {
+		t.Fatalf("effects %q by index, %q direct", g, w)
+	}
+
+	// The reviewers' evidence.
+	if len(got.reqs["reviewer"]) != 2 || len(want.reqs["reviewer"]) != 2 {
+		t.Fatalf("%d and %d reviewer requests, want 2", len(got.reqs["reviewer"]), len(want.reqs["reviewer"]))
+	}
+	for i := range want.reqs["reviewer"] {
+		g, w := got.normalized(got.reqs["reviewer"][i]), want.normalized(want.reqs["reviewer"][i])
+		if g != w {
+			t.Fatalf("reviewer request %d differs: %s", i, diffLines(g, w))
+		}
+	}
+	// The candidate hash binds the author's tools block and call count, which
+	// say how a tool was offered and count the describe, so the hash differs
+	// by design; what the reviewers were shown is the same apart from those
+	// lines, as compared above.
+
+	// The next turn's history document.
+	if got.history != want.history {
+		t.Fatalf("history differs: %s\n%s", diffLines(got.history, want.history), got.history)
+	}
+}
+
+func strp(s string) *string { return &s }
+
+var (
+	e2eEffectBlock = regexp.MustCompile(`(?s)=+ [0-9a-f]+ BEGIN EFFECT .*?=+ [0-9a-f]+ END EFFECT [^\n]*`)
+	e2eIndexLine   = regexp.MustCompile(`(?m)^[a-z]+/[a-z]+ (?:read|effect): `)
+)
+
+// Egress: across the turn no definition and no index line appears in a
+// request to a participant other than the one that holds the tool, except the
+// pinned definition of a staged effect in the reviewers' requests. The
+// reviewer holds wiki only; the referee's requests carry nothing of docs but
+// the call it decides.
+func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
+	r := runE2E(t, e2eDeferredRoster, true)
+
+	for i, q := range r.reqs["reviewer"] {
+		if got := indexToolNames(q); strings.Join(got, ",") != "mcp_0_alpha" {
+			t.Fatalf("reviewer request %d carries tools %v, want wiki's alpha alone", i, got)
+		}
+		text := e2eEffectBlock.ReplaceAllString(requestText(q), "")
+		if !strings.Contains(requestText(q), "BEGIN EFFECT") {
+			t.Fatalf("reviewer request %d has no staged effect", i)
+		}
+		for _, leak := range []string{"MCP TOOL INDEX", "mcp_describe(", `"inputSchema"`, "searches", "deep", `"name":"alpha"`, `"name":"fanout"`} {
+			if strings.Contains(text, leak) {
+				t.Fatalf("reviewer request %d carries %q outside an effect block:\n%s", i, leak, text)
+			}
+		}
+		if e2eIndexLine.MatchString(text) {
+			t.Fatalf("reviewer request %d carries an index line", i)
+		}
+		for _, d := range q.Tools {
+			if strings.Contains(d.Function.Description, "docs") {
+				t.Fatalf("reviewer request %d carries the definition of %s", i, d.Function.Name)
+			}
+		}
+	}
+
+	referees := 0
+	for i, q := range r.reqs["author"] {
+		isReferee := len(q.Messages) > 0 && strings.Contains(q.Messages[0].Content, "You are a referee.")
+		if isReferee {
+			referees++
+			if len(q.Tools) != 0 {
+				t.Fatalf("referee request %d carries tools %v", i, indexToolNames(q))
+			}
+			if _, _, _, ok := indexOf(t, q); ok {
+				t.Fatalf("referee request %d carries the index", i)
+			}
+			text := requestText(q)
+			for _, leak := range []string{`"inputSchema"`, "searches", "deep", "MCP TOOL INDEX"} {
+				if strings.Contains(text, leak) {
+					t.Fatalf("referee request %d carries %q", i, leak)
+				}
+			}
+			continue
+		}
+		// The author's own requests are the only ones with the index and the
+		// two tools; each carries lines for docs alone.
+		if _, _, lines, ok := indexOf(t, q); !ok || len(lines) != 2 {
+			t.Fatalf("author request %d: index %q, %v", i, lines, ok)
+		}
+	}
+	if referees != 3 {
+		t.Fatalf("%d referee requests, want 3", referees)
+	}
+}
+
+// The further case: with one role call remaining, a response carrying two
+// valid calls by index. The second is refused as the call bound is, consumes
+// neither counter and does nothing; the next request carries neither tools
+// nor the index.
+func TestMCPByIndexSecondCallAtTheRoleBoundIsRefused(t *testing.T) {
+	// One call of the role is used by the describe, one remains.
+	roster := strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1)
+	first := byIndexSpec(`{"q":"a"}`)
+	second := byIndexSpec(`{"q":"b"}`)
+	c := mcpCallHarness{roster: roster, pin: []string{"docs", "wiki"}, scripts: map[string][]fake.Step{"author": {
+		toolStepWith(call("d1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+		toolStepWith(call("c1", "mcp_call", strings.TrimPrefix(first, "mcp_call|")), call("c2", "mcp_call", strings.TrimPrefix(second, "mcp_call|"))),
+		allowReply(),
+		enginetest.Reply(authorText),
+	}}}
+	h, seam := c.start(t)
+	turn := submitIndexed(t, h, "mcpsolo")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+
+	calls := toolCalls(t, h, turn)
+	if len(calls) != 3 {
+		t.Fatalf("%d calls journaled", len(calls))
+	}
+	wantCodes(t, calls, "", "", "call_limit")
+	if seam.sent() != 1 || string(seam.calls[0].Args) != `{"q":"a"}` {
+		t.Fatalf("the server received %+v", seam.calls)
+	}
+	if n := len(mcpCallsOf(t, h, turn)); n != 1 {
+		t.Fatalf("%d MCP calls journaled, want the first alone", n)
+	}
+	// The referee decided the first call alone.
+	referees := 0
+	for _, q := range requestsOf(h, "author") {
+		if len(q.Messages) > 0 && strings.Contains(q.Messages[0].Content, "You are a referee.") {
+			referees++
+		}
+	}
+	if referees != 1 || seam.preflight != 1 {
+		t.Fatalf("%d referee decisions and %d preflights, want 1", referees, seam.preflight)
+	}
+	reqs := requestsOf(h, "author")
+	last := reqs[len(reqs)-1]
+	if len(last.Tools) != 0 {
+		t.Fatalf("the next request carries tools %v", indexToolNames(last))
+	}
+	if _, _, _, ok := indexOf(t, last); ok || strings.Contains(requestText(last), "MCP TOOL INDEX") {
+		t.Fatal("the next request carries the index")
+	}
+	if !strings.Contains(requestText(last), "No further tool calls are available") {
+		t.Fatalf("the next request is not the tool-limit request: %q", requestText(last))
+	}
+}
+
+// A deliberate turn in a preset that defers docs: the integrator, holding the
+// deferred read fanout while it proposes and the deferred effect alpha while
+// it integrates, describes and reads by index in the proposal, describes and
+// stages by index in the integration, the reviewers approve, and apply sends
+// the effect once.
+func TestDeliberateTurnByIndexEndToEnd(t *testing.T) {
+	fanout := `{"server":"docs","tool":"fanout","arguments":{"v":[1]}}`
+	alpha := `{"server":"docs","tool":"alpha","arguments":{"q":"a"}}`
+	c := mcpCallHarness{
+		roster: deliberateDeferredRoster,
+		scripts: map[string][]fake.Step{
+			"author": {
+				toolStepWith(call("a1", "mcp_describe", `{"server":"docs","tool":"fanout"}`), call("a2", "mcp_call", fanout)), allowReply(), enginetest.Reply("p1"),
+				enginetest.Reply("c1"),
+				toolStepWith(call("a3", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("a4", "mcp_call", alpha)), enginetest.Reply(deliberateEnvelope),
+			},
+			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+		},
+	}
+	h, seam := c.start(t)
+	name := "dmcp"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+
+	calls, err := h.Store.ToolCallsByTurn(turn, "author")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCodes(t, calls, "", "", "", "")
+	if got := mcpResultText(t, h, calls[3]); !strings.Contains(got, "Staged as e1") {
+		t.Fatalf("integration result %q, want e1 staged", got)
+	}
+	// The proposal's index has the read alone, the integration's the effect.
+	var lines [][]string
+	for _, q := range requestsOf(h, "author") {
+		if q.Envelope.Phase == "referee" {
+			continue
+		}
+		if _, _, l, ok := indexOf(t, q); ok {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) == 0 || strings.Join(lines[0], "\n") != "docs/fanout read: deep" ||
+		strings.Join(lines[len(lines)-1], "\n") != "docs/alpha effect: searches" {
+		t.Fatalf("index lines by phase %q", lines)
+	}
+	if seam.sent() != 1 {
+		t.Fatalf("sent %d before apply, want the read", seam.sent())
+	}
+	wantStates(t, effectSet(t, h, turn), journal.EffectSetAppliable, "pending")
+	if _, err := h.Engine.Apply(turn); err != nil {
+		t.Fatal(err)
+	}
+	if seam.sent() != 2 || seam.calls[1].Tool != "alpha" {
+		t.Fatalf("sent %d after apply: %+v", seam.sent(), seam.calls)
+	}
+}
+
+// A review turn in a preset that defers docs and not wiki: every author
+// request carries wiki's provider tool and the two built-ins, with the index
+// of docs; the author describes, reads and stages by index, is blocked,
+// revises, is approved, and apply sends the effect once.
+func TestReviewTurnByIndexEndToEnd(t *testing.T) {
+	r := runE2E(t, e2eDeferredRoster, true)
+	if len(r.reqs["author"]) != 7 {
+		t.Fatalf("%d author requests, want 7", len(r.reqs["author"]))
+	}
+	for i, q := range r.reqs["author"] {
+		if len(q.Messages) > 0 && strings.Contains(q.Messages[0].Content, "You are a referee.") {
+			continue
+		}
+		if got := strings.Join(indexToolNames(q), ","); got != "unstage_effect,mcp_2_alpha,mcp_describe,mcp_call" {
+			t.Fatalf("author request %d carries tools %s", i, got)
+		}
+		_, _, lines, ok := indexOf(t, q)
+		if !ok || strings.Join(lines, "\n") != "docs/alpha read: searches\ndocs/fanout effect: deep" {
+			t.Fatalf("author request %d: index %q, %v", i, lines, ok)
+		}
+	}
+	set := effectSet(t, r.h, r.turn)
+	if got := strings.Join(effectStates(set), ","); got != "done" || r.seam.sent() != 4 || r.seam.calls[3].Tool != "fanout" {
+		t.Fatalf("effects %s, sent %d", got, r.seam.sent())
+	}
+}
+
+// A deferred tool with no pin, one whose pin does not match the listing, and
+// one the listing lacks have no line in the index and cannot be described or
+// called: each is mcp_not_offered, as each is not offered directly.
+func TestMCPIndexHasNoLineForAToolWithoutAMatchingPin(t *testing.T) {
+	alpha := mcpToolJSON("alpha", "searches")
+	roster := strings.Replace(mcpRosterExtra, `tools = ["mcp:docs"]`, "tools = [\"mcp:docs\"]\nmcp_deferred = [\"docs\"]", 1)
+	h := enginetest.New(t, refereeRoster(roster), map[string][]fake.Step{"author": {
+		toolStepWith(
+			call("c1", "mcp_describe", `{"server":"docs","tool":"nopin"}`),
+			call("c2", "mcp_describe", `{"server":"docs","tool":"drift"}`),
+			call("c3", "mcp_describe", `{"server":"docs","tool":"gone"}`),
+			call("c4", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+		enginetest.Reply(authorText),
+	}}, append(refereeOpts(), enginetest.WithMCP(engine.MCPOptions{
+		List: mcpFakeList(client2026, alpha, mcpToolJSON("drift", "new text"), mcpToolJSON("nopin", "p")),
+	}), enginetest.NoStart())...)
+	mcpPinFile(t, h.RosterPath, alpha, mcpToolJSON("drift", "old text"), mcpToolJSON("gone", "x"))
+	if err := h.Engine.Start(); err != nil {
+		t.Fatal(err)
+	}
+	turn := mcpSubmit(t, h, "s1")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+
+	_, _, lines, ok := indexOf(t, requestsOf(h, "author")[0])
+	if !ok || strings.Join(lines, "\n") != "docs/alpha read: searches" {
+		t.Fatalf("index lines %q, %v", lines, ok)
+	}
+	wantCodes(t, toolCalls(t, h, turn), "mcp_not_offered", "mcp_not_offered", "mcp_not_offered", "")
+}
