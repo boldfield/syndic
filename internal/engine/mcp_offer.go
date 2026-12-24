@@ -817,3 +817,38 @@ func (e *Engine) mcpFileEgressFor(id string) []string {
 	slices.Sort(out)
 	return out
 }
+
+// mcpByIndexFor is, for each preset in which participant id holds a deferred
+// tool, the deferred servers it holds a tool of, for the participants reply.
+// Presets are in name order, servers sorted. e.mu is held.
+func (e *Engine) mcpByIndexFor(id string) []wire.MCPByIndex {
+	if e.roster == nil || e.roster.MCP == nil {
+		return nil
+	}
+	var out []wire.MCPByIndex
+	names := make([]string, 0, len(e.roster.Presets))
+	for name := range e.roster.Presets {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		p := e.roster.Presets[name]
+		if len(p.MCPDeferred) == 0 {
+			continue
+		}
+		var servers []string
+		for _, set := range mcpRoleSets(p, id) {
+			deferred, _ := e.roster.MCPToolsSplit(p, set)
+			for _, r := range deferred {
+				if !slices.Contains(servers, r.Server) {
+					servers = append(servers, r.Server)
+				}
+			}
+		}
+		if len(servers) > 0 {
+			slices.Sort(servers)
+			out = append(out, wire.MCPByIndex{Preset: name, Servers: servers})
+		}
+	}
+	return out
+}

@@ -153,6 +153,9 @@ func toolClass(s State, server, tool string) string {
 // tool, so its suffix is matched against the participants reply. ok is false
 // when the name is not a provider name, or the mapping does not hold it.
 func providerCallTool(s State, c ToolCallInfo) (name, class string, ok bool) {
+	if c.ByIndex && c.Class != "mcp" {
+		return c.Server + "." + c.Tool, toolClass(s, c.Server, c.Tool), true
+	}
 	suffix, ok := providerToolSuffix(c.Name)
 	if !ok {
 		return "", "", false
@@ -267,7 +270,11 @@ func providerCallLines(s State, turnID string) map[string]string {
 			out[c.ID] = ""
 			continue
 		}
-		out[c.ID] = safeLine("staged " + label + " " + name)
+		line := "staged " + label + " " + name
+		if c.ByIndex {
+			line += " by index"
+		}
+		out[c.ID] = safeLine(line)
 	}
 	return out
 }
