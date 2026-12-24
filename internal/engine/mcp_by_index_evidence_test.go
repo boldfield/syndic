@@ -1,9 +1,11 @@
 package engine_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
@@ -39,7 +41,60 @@ func reviewOneCall(t *testing.T, roster, spec string, allowed bool) reviewedCall
 		},
 	}
 	h, _ := c.start(t)
-	return finishReviewedCall(t, h, submitIndexed(t, h, "mcpreview"))
+	r := finishReviewedCall(t, h, submitIndexed(t, h, "mcpreview"))
+	r.checkDispatchedAndFrozen(t)
+	return r
+}
+
+// dispatched is the AUTHOR EVIDENCE block of the request the reviewer was sent.
+func (r reviewedCall) dispatched(t *testing.T) string {
+	t.Helper()
+	reqs := requestsOf(r.h, "reviewer")
+	if len(reqs) == 0 {
+		t.Fatal("the reviewer was not called")
+	}
+	return fenced(t, messagesText(reqs[len(reqs)-1]), "AUTHOR EVIDENCE")
+}
+
+// checkDispatchedAndFrozen holds the evidence the reviewer's request carries
+// to the one rebuilt from the journal, and the recorded candidate hash to the
+// hash of an identity binding this call's id and recorded result.
+func (r reviewedCall) checkDispatchedAndFrozen(t *testing.T) {
+	t.Helper()
+	if got := r.dispatched(t); got != strings.TrimSuffix(r.packet, "\n") {
+		t.Fatalf("the reviewer was sent\n%q\nthe journal rebuilds\n%q", got, r.packet)
+	}
+	var changesHash string
+	switch cs, err := r.h.Store.ChangeSetForTurn(r.turn); {
+	case err == nil:
+		changesHash = cs.ChangesHash
+	case !errors.Is(err, journal.ErrNoChangeSet):
+		t.Fatal(err)
+	}
+	turn, err := r.h.Store.GetTurn(r.turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := candidate.Identity{
+		ManifestHash: *r.h.Engine.Hello().ManifestHash,
+		TurnID:       r.turn,
+		Content:      []byte(authorText),
+		Evidence:     []candidate.EvidencePair{{CallID: r.call.ID, ResultSHA256: r.call.Result.ResultSHA256}},
+		ChangesHash:  changesHash,
+	}
+	if turn.ContextHash != nil {
+		id.ContextHash = *turn.ContextHash
+	}
+	recorded := frozenHash(t, r.h, r.turn)
+	for _, c := range r.h.Adapters["author"].Calls() {
+		id.AuthorAttemptID = c.Request.Envelope.AttemptID
+		if got, err := candidate.Hash(id); err != nil {
+			t.Fatal(err)
+		} else if got == recorded {
+			return
+		}
+	}
+	t.Fatal("the frozen candidate hash does not bind the call's id and recorded result")
 }
 
 func finishReviewedCall(t *testing.T, h *enginetest.Harness, turn string) reviewedCall {

@@ -1,13 +1,17 @@
 package engine_test
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -355,5 +359,91 @@ func TestMCPCallByIndexLeavesHistoryUntouched(t *testing.T) {
 	}
 	if strings.Contains(got, "mcp_call") || strings.Contains(got, "found it") {
 		t.Fatalf("history carries a call or a result: %s", got)
+	}
+}
+
+// Arguments absent is {} and reaches the server as the bytes {}, as the direct
+// call of a tool whose schema accepts the empty object sends them.
+func TestMCPCallByIndexAbsentArgumentsReachTheServerAsAnEmptyObject(t *testing.T) {
+	got := runInnerCalls(t, mcpIndexRoster, []fake.Step{allowReply()}, `mcp_call|{"server":"docs","tool":"fanout"}`)
+	want := runInnerCalls(t, directRoster, []fake.Step{allowReply()}, `mcp_1_fanout|{}`)
+	wantCodes(t, got.calls, "")
+	if got.seam.sent() != 1 || want.seam.sent() != 1 {
+		t.Fatalf("sent %d, %d", got.seam.sent(), want.seam.sent())
+	}
+	if g, w := string(got.seam.calls[0].Args), string(want.seam.calls[0].Args); g != "{}" || w != "{}" {
+		t.Fatalf("the server received %q by index, %q direct", g, w)
+	}
+	if len(got.payloads) != len(want.payloads) {
+		t.Fatalf("payloads %q, %q", got.payloads, want.payloads)
+	}
+}
+
+// Each kind of malformed inner arguments takes one of the role's calls and none
+// of mcp.max_calls, by index as directly: with one MCP call allowed and the
+// role allowed one more call than there are refusals plus one, the valid call
+// after the refusals is sent, and the one after it finds the role's calls used.
+func TestMCPCallByIndexMalformedArgumentsTakeARoleCallAndNoMCPCall(t *testing.T) {
+	inner := []string{`null`, `[]`, `"s"`, `7`, `{"q":"a","q":"b"}`, `{"q":"a","n":{"x":1,"x":2}}`}
+	cap := fmt.Sprintf("max_calls_per_turn = %d\n", len(inner)+1)
+	tune := func(r string) string {
+		r = strings.Replace(r, "max_calls = 4", "max_calls = 1", 1)
+		return strings.Replace(r, "[tools]\n", "[tools]\n"+cap, 1)
+	}
+	var byIndex, direct []string
+	for _, in := range inner {
+		byIndex = append(byIndex, byIndexSpec(in))
+		direct = append(direct, directSpec(in))
+	}
+	byIndex = append(byIndex, byIndexSpec(`{"q":"ok"}`), byIndexSpec(`{"q":"ok"}`))
+	direct = append(direct, directSpec(`{"q":"ok"}`), directSpec(`{"q":"ok"}`))
+	got := runInnerCalls(t, tune(mcpIndexRoster), []fake.Step{allowReply()}, byIndex...)
+	want := runInnerCalls(t, tune(directRoster), []fake.Step{allowReply()}, direct...)
+	exp := []string{"mcp_arguments_malformed", "mcp_arguments_malformed", "mcp_arguments_malformed",
+		"mcp_arguments_malformed", "mcp_arguments_malformed", "mcp_arguments_malformed", "", "call_limit"}
+	wantCodes(t, got.calls, exp...)
+	wantCodes(t, want.calls, exp...)
+	for _, r := range []innerRun{got, want} {
+		if r.seam.sent() != 1 || len(mcpCallsOf(t, r.h, r.turn)) != 1 {
+			t.Fatalf("sent %d, journaled %d: a refusal took an MCP call", r.seam.sent(), len(mcpCallsOf(t, r.h, r.turn)))
+		}
+	}
+}
+
+// A block may cite the result of the reviewer's own call by index, as it may
+// cite a direct call's: the author's revision request then carries it.
+func TestMCPCallByIndexReviewerResultReachesTheAuthorWhenCited(t *testing.T) {
+	var h *enginetest.Harness
+	cite := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+		calls, err := h.Store.ToolCallsByTurn(req.Envelope.TurnID, "reviewer")
+		if err != nil || len(calls) != 1 || calls[0].Result == nil {
+			panic(fmt.Sprintf("reviewer calls %+v, %v", calls, err))
+		}
+		return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "see "+calls[0].Result.ID, "r", "r")
+	})
+	c := mcpCallHarness{
+		roster: mcpIndexRoster + "\n[presets.mcprevise]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [\"reviewer\"]\ntools = [\"mcp:docs/alpha\"]\nreviewer_tools = [\"mcp:docs\"]\nmcp_deferred = [\"docs\"]\n[presets.mcprevise.revision]\nmax_rounds = 2\n",
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{
+			"author": {enginetest.Reply(authorText), allowReply(), enginetest.Reply(revisedText)},
+			"reviewer": {
+				toolStepWith(call("r1", "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"a"}}`)),
+				cite,
+				v2Verdict("1", "approve", "", "b1 withdrawn"),
+			},
+		},
+		reply: func(context.Context, engine.MCPCallRequest) mcp.CallReply {
+			return mcp.CallReply{Kind: mcp.CallResult, Sent: true, Rendered: mcp.Rendered{Text: "cited-by-index-result"}}
+		},
+	}
+	h, _ = c.start(t)
+	turn := submitIndexed(t, h, "mcprevise")
+	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	reqs := requestsOf(h, "author")
+	if len(reqs) < 2 {
+		t.Fatalf("%d author requests, want a revision", len(reqs))
+	}
+	if text := requestText(reqs[len(reqs)-1]); !strings.Contains(text, "cited-by-index-result") {
+		t.Fatalf("the cited result did not reach the author's revision request:\n%s", text)
 	}
 }
