@@ -2,11 +2,14 @@ package tui
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/client"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/lockfile"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
@@ -101,6 +104,7 @@ referee_model = "refmodel"`, 1) + byIndexE2ERoster
 	paths := newPaths(t)
 	stop := serveNames(t, paths, h2.Engine, h2, nil)
 	defer stop()
+	evidencePagesOfOneItemAreTheWhole(t, paths, reply.TurnID)
 	d := attachDriver(t, paths, dir, WithConversation(reply.ConversationID, []string{reply.TurnID}))
 
 	// The arguments and the definition load as content after the events, so
@@ -131,6 +135,52 @@ referee_model = "refmodel"`, 1) + byIndexE2ERoster
 	// and the call event it made.
 	if strings.Count(got, "by index") != 2 || strings.Contains(got, "nope") {
 		t.Errorf("rebuilt transcript marks calls wrongly:\n%s", got)
+	}
+}
+
+// evidencePagesOfOneItemAreTheWhole pages the turn's evidence one item at a
+// time and checks the pages hold one item each and, together, the items of
+// one page holding all of them, the resolved records included. On a journal
+// without the events a call and its resolved record share a seq, so the
+// cursor between them must not skip the record.
+func evidencePagesOfOneItemAreTheWhole(t *testing.T, paths lockfile.Paths, turnID string) {
+	t.Helper()
+	cl, err := client.Dial(t.Context(), paths.Socket, "test", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cl.Close() }()
+	whole, err := cl.Evidence(t.Context(), turnID, "", 1000)
+	if err != nil || whole.NextCursor != nil {
+		t.Fatalf("whole evidence: next %v, %v", whole.NextCursor, err)
+	}
+	resolved := 0
+	for _, it := range whole.Items {
+		if it.Kind == wire.EventKindToolCallResolved {
+			resolved++
+		}
+	}
+	if resolved == 0 {
+		t.Fatalf("whole evidence has no %s item", wire.EventKindToolCallResolved)
+	}
+	var paged []wire.EvidenceItem
+	cursor := ""
+	for range len(whole.Items) + 1 {
+		page, err := cl.Evidence(t.Context(), turnID, cursor, 1)
+		if err != nil {
+			t.Fatalf("evidence after %q: %v", cursor, err)
+		}
+		if len(page.Items) != 1 {
+			t.Fatalf("evidence after %q at limit 1 has %d items", cursor, len(page.Items))
+		}
+		paged = append(paged, page.Items...)
+		if page.NextCursor == nil {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	if !reflect.DeepEqual(paged, whole.Items) {
+		t.Errorf("evidence paged one at a time:\n%v\nwant\n%v", paged, whole.Items)
 	}
 }
 
