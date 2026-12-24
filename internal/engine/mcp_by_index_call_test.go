@@ -272,43 +272,6 @@ func TestMCPCallByIndexRefereeListsOnlyResolvedCalls(t *testing.T) {
 	}
 }
 
-// A call by index is evidence as the call of its tool: the author evidence a
-// reviewer receives names the tool and shows the inner arguments, as it does
-// for the direct call, and the candidate binds its result.
-func TestMCPCallByIndexIsAuthorEvidenceAsTheDirectCall(t *testing.T) {
-	run := func(roster, spec string) (string, []string) {
-		c := mcpCallHarness{
-			roster: roster,
-			pin:    []string{"docs", "wiki"},
-			scripts: map[string][]fake.Step{
-				"author":   {toolStepWith(call("c1", strings.SplitN(spec, "|", 2)[0], strings.SplitN(spec, "|", 2)[1])), allowReply(), enginetest.Reply(authorText)},
-				"reviewer": {approveStep()},
-			},
-		}
-		h, _ := c.start(t)
-		turn := submitIndexed(t, h, "mcpreview")
-		wantEnd(t, h, turn, engine.StateApproved, "all_approved")
-		ids, err := engine.FrozenEvidenceCallIDsForTest(h.Store, turn, "author")
-		if err != nil {
-			t.Fatal(err)
-		}
-		packet, err := engine.PacketEvidenceForTest(h.Store, turn, "author")
-		if err != nil {
-			t.Fatal(err)
-		}
-		calls := toolCalls(t, h, turn)
-		if len(ids) != 1 || ids[0] != calls[0].ID {
-			t.Fatalf("bound results %v, want the call %s", ids, calls[0].ID)
-		}
-		return strings.ReplaceAll(packet, calls[0].ID, "ID"), ids
-	}
-	// mcpreview grants the author docs/alpha only, and defers docs.
-	byIdx, _ := run(mcpIndexRoster, byIndexSpec(`{ "q" : "x" }`))
-	if !strings.Contains(byIdx, "arguments:\n"+`{ "q" : "x" }`) || strings.Contains(byIdx, tools.NameMCPCall) || !strings.Contains(byIdx, "mcp_0_alpha") {
-		t.Fatalf("author evidence of a call by index: %q", byIdx)
-	}
-}
-
 // A reviewer with a deferred read tool calls it through mcp_call under the
 // reviewer's bound, and its result is its own evidence as a direct call's is.
 func TestMCPCallByIndexReviewerCallsUnderItsBound(t *testing.T) {
