@@ -44,7 +44,7 @@ type frozenInputs struct {
 // with nothing staged has no change set and an empty changes hash.
 func frozenInputsFor(tx *journal.Tx, turnID, author string) (frozenInputs, error) {
 	var fi frozenInputs
-	calls, err := callsInPhase(tx, turnID, author, phaseAuthor)
+	calls, err := evidenceCallsInPhase(tx, turnID, author, phaseAuthor)
 	if err != nil {
 		return fi, err
 	}
@@ -166,7 +166,7 @@ func packetFor(tx *journal.Tx, turnID, author string) (reviewerPacket, error) {
 		}
 		p.diffs = b.String()
 	}
-	calls, err := callsInPhase(tx, turnID, author, phaseAuthor)
+	calls, err := evidenceCallsInPhase(tx, turnID, author, phaseAuthor)
 	if err != nil {
 		return p, err
 	}
@@ -232,7 +232,7 @@ func writeEvidenceCall(b *strings.Builder, n int, name, id string, args []byte, 
 // citing one transfers to the author. Only the reviewer's own calls count;
 // the author's and the other reviewer's never appear.
 func recordReviewerEvidence(tx *journal.Tx, turnID, participant, verdictID string, frozenVersion int) (map[string]string, error) {
-	calls, err := callsInPhase(tx, turnID, participant, phaseReview)
+	calls, err := evidenceCallsInPhase(tx, turnID, participant, phaseReview)
 	if err != nil {
 		return nil, err
 	}

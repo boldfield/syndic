@@ -209,7 +209,7 @@ func retryCitedResults(tx *journal.Tx, turnID, participant string, q journal.Qua
 	for _, rid := range ev.ResultIDs {
 		received[rid] = true
 	}
-	calls, err := callsInPhase(tx, turnID, participant, phaseReview)
+	calls, err := evidenceCallsInPhase(tx, turnID, participant, phaseReview)
 	if err != nil {
 		return nil, err
 	}
