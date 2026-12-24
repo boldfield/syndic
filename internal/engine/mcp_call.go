@@ -46,7 +46,6 @@ const (
 	mcpErrEffectLimit     = "mcp_effect_limit"
 	mcpErrNoSuchEffect    = "mcp_no_such_effect"
 	mcpErrRefused         = "mcp_refused"
-	mcpErrNotAvailableYet = "mcp_by_index_unavailable"
 	mcpErrNoTransport     = "mcp_no_transport"
 	mcpErrNoIdentity      = "mcp_no_server_identity"
 	mcpErrNotSent         = "mcp_not_sent"
@@ -249,7 +248,7 @@ func (e *Engine) mcpEffect(fs *workspace.Confined, t *openTurn, caller, attemptI
 	if t.mcp != nil && t.mcp.offered[mcp.Tool{Server: en.Server, Tool: en.Tool}].class == config.MCPClassRead {
 		return e.mcpCallEffect(fs, t, caller, attemptID, en, hook, false)
 	}
-	return e.mcpStageEffect(t, caller, attemptID, en, hook)
+	return e.mcpStageEffect(t, caller, attemptID, en, hook, false)
 }
 
 // mcpChecked is what the deterministic checks of a call establish: the
