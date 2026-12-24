@@ -2,6 +2,7 @@ package journal_test
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -351,5 +352,46 @@ func TestMigration044UpgradeLeavesEveryRowAsItWasAndNoResolvedRecord(t *testing.
 	calls, err := store.ToolCallsByTurn("t1", "")
 	if err != nil || len(calls) != 1 || calls[0].ID != "tc1" || calls[0].Name != "mcp_call" || calls[0].ArgsSHA256 != sum {
 		t.Errorf("old call = %+v, %v; want it unchanged", calls, err)
+	}
+}
+
+// TestResolvedCallEmitsAnEventWithTheCall checks that recording the resolved
+// record emits tool_call_resolved in the turn, naming the call, its server and
+// its tool, so that a client that replays the turn's evidence has the record.
+func TestResolvedCallEmitsAnEventWithTheCall(t *testing.T) {
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	f := buildToolsTurn(t, store)
+
+	var id string
+	err := store.Tx(func(tx *journal.Tx) error {
+		c, err := tx.RecordToolCall(f.author, 0, "call_a", "mcp_call", "read", []byte(`{}`))
+		if err != nil {
+			return err
+		}
+		id = c.ID
+		_, err = tx.RecordResolvedCall(journal.ResolvedCallInput{ToolCallID: id, Server: "s", Tool: "t", Args: []byte(`{}`)})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := store.TurnEventsOfKinds(f.turn, []string{"tool_call_resolved"}, 0, 10)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events = %+v, %v; want one tool_call_resolved", events, err)
+	}
+	var body struct {
+		CallID  string `json:"call_id"`
+		Server  string `json:"server"`
+		Tool    string `json:"tool"`
+		ByIndex bool   `json:"by_index"`
+	}
+	if err := json.Unmarshal(events[0].Data, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.CallID != id || body.Server != "s" || body.Tool != "t" || !body.ByIndex {
+		t.Errorf("event body = %+v", body)
 	}
 }

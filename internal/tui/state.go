@@ -55,6 +55,9 @@ type ParticipantInfo struct {
 	InDefaultPreset          bool
 	// WebOff is why the web tools are not offered to the participant.
 	WebOff string
+	// MCPByIndex is, per preset, the deferred servers the participant holds a
+	// tool of (wire.Participant.MCPByIndex).
+	MCPByIndex []wire.MCPByIndex
 	// WebFile is true when a preset gives the participant web while some role
 	// of that preset holds read or write, and that web is offered: the
 	// engine reports only a live exposure (wire.Participant.WebFile).
@@ -749,7 +752,8 @@ func apply(s State, f wire.Frame) State {
 	case wire.EventKindToolCallAccepted, wire.EventKindToolResult, wire.EventKindWebRefereeDecision,
 		wire.EventKindRefereeDecision, wire.EventKindVerdictEvidence, wire.EventKindExecResult,
 		wire.EventKindExecAbandoned, wire.EventKindExecContainmentUnverified,
-		wire.EventKindMCPCall, wire.EventKindMCPResult, wire.EventKindMCPError, wire.EventKindMCPAbandoned:
+		wire.EventKindMCPCall, wire.EventKindMCPResult, wire.EventKindMCPError, wire.EventKindMCPAbandoned,
+		wire.EventKindToolCallResolved:
 		s = applyEvidence(s, "", f.Seq, f.Kind, f.Body)
 
 	case eventKindMCPProviderNames:
@@ -908,6 +912,7 @@ func MergeStatus(s State, status *wire.StatusReply) State {
 			AcceptUnknownTruncation:  p.AcceptUnknownTruncation,
 			InDefaultPreset:          p.InDefaultPreset,
 			WebOff:                   webOff,
+			MCPByIndex:               p.MCPByIndex,
 			WebFile:                  p.WebFile,
 			FetchedPages:             p.FetchedPages,
 			SearchOff:                searchOff,

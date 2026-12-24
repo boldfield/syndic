@@ -299,6 +299,7 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 	}
 	ws.MCPOff = e.mcpOffFor(p.ID)
 	ws.MCPFileEgress = e.mcpFileEgressFor(p.ID)
+	ws.MCPByIndex = e.mcpByIndexFor(p.ID)
 	return ws
 }
 

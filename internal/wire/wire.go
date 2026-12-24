@@ -376,6 +376,10 @@ type Participant struct {
 	// the canary and shape checks are skipped for its calls (v9 delta,
 	// section 8).
 	MCPFileEgress []string `json:"mcp_file_egress,omitempty"`
+	// MCPByIndex names, for each preset in which the participant holds a
+	// deferred MCP tool, the deferred servers it holds a tool of (v13 delta,
+	// section 8).
+	MCPByIndex []MCPByIndex `json:"mcp_by_index,omitempty"`
 	// Health is the row that is not healthy, the endpoint's when both are
 	// (v10 delta, section 9); absent when neither is.
 	Health *ParticipantHealth `json:"health,omitempty"`
@@ -438,6 +442,13 @@ type SelectorStatus struct {
 	// ReceivesSelectedInputs is true: the input of every selected turn is
 	// sent to Endpoint, including turns whose participants are all local.
 	ReceivesSelectedInputs bool `json:"receives_selected_inputs"`
+}
+
+// MCPByIndex is the deferred servers a participant holds a tool of in one
+// preset, sorted.
+type MCPByIndex struct {
+	Preset  string   `json:"preset"`
+	Servers []string `json:"servers"`
 }
 
 // MCPOff is one MCP tool that is not offered, with the reason.
@@ -1908,10 +1919,14 @@ const (
 	// events carry its server, tool, referee decision and outcome; an
 	// effect's events carry the effect id and its state, and name bytes by
 	// SHA-256, never carrying them.
-	EventKindMCPCall            = "mcp_call"
-	EventKindMCPResult          = "mcp_result"
-	EventKindMCPError           = "mcp_error"
-	EventKindMCPAbandoned       = "mcp_abandoned"
+	EventKindMCPCall      = "mcp_call"
+	EventKindMCPResult    = "mcp_result"
+	EventKindMCPError     = "mcp_error"
+	EventKindMCPAbandoned = "mcp_abandoned"
+	// EventKindToolCallResolved carries the resolved record of an mcp_call
+	// (v13 delta, section 5): the server and tool the call stands for. A client
+	// that does not know the kind ignores it.
+	EventKindToolCallResolved   = "tool_call_resolved"
 	EventKindEffectSetCreated   = "effect_set_created"
 	EventKindEffectSkipped      = "effect_skipped"
 	EventKindEffectDispatch     = "effect_dispatch"
@@ -1959,6 +1974,7 @@ var EvidenceEventKinds = []string{
 	EventKindMCPResult,
 	EventKindMCPError,
 	EventKindMCPAbandoned,
+	EventKindToolCallResolved,
 	EventKindEffectSetCreated,
 	EventKindEffectSkipped,
 	EventKindEffectDispatch,
@@ -2022,6 +2038,7 @@ var EventKinds = []string{
 	EventKindMCPResult,
 	EventKindMCPError,
 	EventKindMCPAbandoned,
+	EventKindToolCallResolved,
 	EventKindEffectSetCreated,
 	EventKindEffectSkipped,
 	EventKindEffectDispatch,
