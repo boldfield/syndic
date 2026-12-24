@@ -578,3 +578,73 @@ func TestMCPDescribeIsNotBoundedByTheReviewerCarriers(t *testing.T) {
 		t.Fatal("not the pinned bytes")
 	}
 }
+
+// A deferred tool's derived provider name is refused and takes none of the
+// role's calls: with two allowed for the turn, the refusal and a describe in
+// one step leave a call for a describe in the next. The request after that one
+// still carries the index; the request after the bound is reached is the
+// tool-limit request, with neither built-in tool and no index.
+func TestMCPByIndexDerivedNameCountsNothing(t *testing.T) {
+	c := mcpCallHarness{
+		roster: strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1),
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{"author": {
+			toolStepWith(call("c1", "mcp_0_alpha", `{"q":"x"}`), call("c2", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+			toolStepWith(call("c3", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+			enginetest.Reply(authorText),
+		}},
+	}
+	h, seam := c.start(t)
+	turn := submitIndexed(t, h, "mcpsolo")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	calls := toolCalls(t, h, turn)
+	wantCodes(t, calls, "not_offered", "", "")
+	for i, c := range calls[1:] {
+		if c.Result == nil || c.Result.Status != "executed" {
+			t.Fatalf("describe %d: %+v", i, c.Result)
+		}
+	}
+	if seam.sent() != 0 || seam.preflight != 0 {
+		t.Fatalf("a server was contacted: sent %d, preflight %d", seam.sent(), seam.preflight)
+	}
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 3 {
+		t.Fatalf("%d author requests, want 3", len(reqs))
+	}
+	if _, _, _, ok := indexOf(t, reqs[1]); !ok || !hasTool(reqs[1], tools.NameMCPDescribe) || !hasTool(reqs[1], tools.NameMCPCall) {
+		t.Fatalf("the continuation after the first step lacks the index or a built-in tool: %v", indexToolNames(reqs[1]))
+	}
+	wantNeither(t, "the tool-limit request", reqs[2])
+	if len(reqs[2].Tools) != 0 || !strings.Contains(requestText(reqs[2]), "No further tool calls are available") {
+		t.Fatalf("not a tool-limit request: %v %q", indexToolNames(reqs[2]), requestText(reqs[2]))
+	}
+}
+
+// A successful describe takes none of mcp.max_calls: after two, four direct
+// calls of a tool that is not deferred still use the whole of it.
+func TestMCPDescribeTakesNoneOfTheMCPCalls(t *testing.T) {
+	c := mcpCallHarness{
+		roster:  mcpIndexRoster,
+		pin:     []string{"docs", "wiki"},
+		referee: []fake.Step{allowReply(), allowReply(), allowReply(), allowReply()},
+	}
+	specs := []string{
+		`mcp_describe|{"server":"docs","tool":"alpha"}`,
+		`mcp_describe|{"server":"docs","tool":"fanout"}`,
+	}
+	for range 4 {
+		specs = append(specs, `mcp_2_alpha|{"q":"x"}`)
+	}
+	_, seam, _, calls := mcpSolo(t, c, specs...)
+	if len(calls) != len(specs) {
+		t.Fatalf("%d calls journaled, want %d", len(calls), len(specs))
+	}
+	for i, c := range calls {
+		if c.Result == nil || c.Result.Status != "executed" {
+			t.Fatalf("call %d (%s): %+v", i, specs[i], c.Result)
+		}
+	}
+	if seam.sent() != 4 {
+		t.Fatalf("%d calls sent, want 4", seam.sent())
+	}
+}
