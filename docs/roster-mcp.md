@@ -76,6 +76,59 @@ With `tools.allow_web_with_read = false`, a preset granting `read` and a remote
 MCP tool, or `read` and a tool of a local server with a network list, is
 refused, as is a local server with both the workspace and a network list.
 
+## Offering a server's tools by index
+
+A preset may list servers in `mcp_deferred`. For every tool set of that
+preset, the tools of a named server are not sent to the model as provider
+tools. The model is sent an index with one line per tool, the server, the tool,
+its class and a one-line summary, and two built-in tools: `mcp_describe`, which
+returns a tool's pinned definition, and `mcp_call`, which calls a tool by server,
+tool and arguments. What is granted does not change: `tools` and
+`reviewer_tools` name `mcp:<server>` or `mcp:<server>/<tool>` as before, and
+every check before a call, the referee and the staging of effects work as they
+do for a direct call. Refused at load: a name that is not a configured server,
+a server no tool set of the preset is granted a tool of, and a name given twice.
+The key is on the preset, so it is not part of a server's identity, and a server
+may be deferred in one preset and not in another.
+
+An endpoint may state `max_tool_definitions`, a positive integer: the most tool
+definitions one request to it may carry. At load every tool set of every
+preset is counted for each participant on that endpoint, and a roster over the
+bound is refused with the count; deferring a server brings a preset under it.
+Without the key nothing is checked.
+
+```toml
+[[endpoints]]
+name = "local"
+# ...
+max_tool_definitions = 12
+
+[mcp.docs]
+transport = "stdio"
+command = "docs-server"
+[mcp.docs.tools]
+search = "read"
+publish = "effect"
+
+[mcp.tickets]
+transport = "stdio"
+command = "tickets-server"
+[mcp.tickets.tools]
+lookup = "read"
+
+# docs is offered by index; tickets is offered as provider tools.
+[presets.review-deferred]
+mode = "review"
+author = "author"
+required_reviewers = ["reviewer1"]
+tools = ["mcp:docs", "mcp:tickets/lookup"]
+reviewer_tools = ["mcp:docs/search"]
+mcp_deferred = ["docs"]
+```
+
+The full roster of this example is `internal/config/testdata/deferred-tools.toml`.
+See `docs/design/v13-delta-deferred-tools.md`.
+
 ## Pins
 
 A tool is offered only while the server's listed definition hashes to the pin
