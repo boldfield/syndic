@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -273,6 +274,37 @@ func TestMCPCallByIndexRefereeListsOnlyResolvedCalls(t *testing.T) {
 			t.Fatalf("payload %q does not list %q in order", last, s)
 		}
 		at += i
+	}
+}
+
+// The referee payload of the call immediately after a first call by index
+// lists that first call as its server, tool and inner arguments, byte for byte
+// as the direct call's is listed, whether the first was sent, denied by the
+// referee or refused by the schema.
+func TestMCPCallByIndexNextRefereePayloadListsTheFirstCall(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		first   string
+		referee []fake.Step
+		code    string
+	}{
+		{"sent", `{"q":"sent"}`, []fake.Step{allowReply(), allowReply()}, ""},
+		{"denied", `{"q":"denied"}`, []fake.Step{enginetest.Reply("deny not related"), allowReply()}, "mcp_referee_denied"},
+		{"schema refused", `{"q":1}`, []fake.Step{allowReply()}, "mcp_arguments_invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runInnerCalls(t, mcpIndexRoster, tc.referee, byIndexSpec(tc.first), byIndexSpec(`{"q":"next"}`))
+			want := runInnerCalls(t, directRoster, tc.referee, directSpec(tc.first), directSpec(`{"q":"next"}`))
+			wantCodes(t, got.calls, tc.code, "")
+			next := got.payloads[len(got.payloads)-1]
+			if next != want.payloads[len(want.payloads)-1] {
+				t.Fatalf("payload by index\n%s\ndirect\n%s", next, want.payloads[len(want.payloads)-1])
+			}
+			prior := "prior calls this turn:\n" + strconv.Quote("docs") + " " + strconv.Quote("alpha") + " " + strconv.Quote(tc.first) + "\n"
+			if !strings.Contains(next, prior) {
+				t.Fatalf("payload %q does not list the first call as %q", next, prior)
+			}
+		})
 	}
 }
 

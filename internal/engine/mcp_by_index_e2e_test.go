@@ -428,14 +428,21 @@ var (
 // the call it decides.
 func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 	r := runE2E(t, e2eDeferredRoster, true)
+	fanoutPin := string(mcpDef(t, mcpFanoutJSON()).Bytes)
 
 	for i, q := range r.reqs["reviewer"] {
 		if got := indexToolNames(q); strings.Join(got, ",") != "mcp_0_alpha" {
 			t.Fatalf("reviewer request %d carries tools %v, want wiki's alpha alone", i, got)
 		}
 		text := e2eEffectBlock.ReplaceAllString(requestText(q), "")
-		if !strings.Contains(requestText(q), "BEGIN EFFECT") {
-			t.Fatalf("reviewer request %d has no staged effect", i)
+		blocks := e2eEffectBlock.FindAllString(requestText(q), -1)
+		if len(blocks) != 1 {
+			t.Fatalf("reviewer request %d has %d staged effects, want 1", i, len(blocks))
+		}
+		// The one thing of docs a reviewer is sent: the staged effect's
+		// pinned definition, byte for byte.
+		if !strings.Contains(blocks[0], fanoutPin) {
+			t.Fatalf("reviewer request %d's effect lacks the pinned definition %s:\n%s", i, fanoutPin, blocks[0])
 		}
 		for _, leak := range []string{"MCP TOOL INDEX", "mcp_describe(", `"inputSchema"`, "searches", "deep", `"name":"alpha"`, `"name":"fanout"`} {
 			if strings.Contains(text, leak) {
