@@ -3,12 +3,15 @@ package engine_test
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -107,21 +110,23 @@ func runE2E(t *testing.T, roster string, byIndex bool) e2eRun {
 		"reviewer": {blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
 	}}
 	h, seam := c.start(t)
+	// Every turn is driven through the daemon's socket, as the TUI drives it.
+	cl, ctx := dialDaemon(t, h)
 	ws := workspaceDir(t)
-	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "question", Preset: strp("e2e"), Workspace: ws})
+	reply, err := cl.Submit(ctx, wire.SubmitRequest{SubmissionID: "s1", Input: "question", Preset: strp("e2e"), Workspace: ws})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
 	reqs := map[string][]transport.CompleteRequest{"author": requestsOf(h, "author"), "reviewer": requestsOf(h, "reviewer")}
-	if _, err := h.Engine.Apply(reply.TurnID); err != nil {
+	if _, err := cl.Apply(ctx, reply.TurnID); err != nil {
 		t.Fatal(err)
 	}
 	row, err := h.Store.GetTurn(reply.TurnID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s2", Input: "again", Preset: strp("e2e"), Workspace: ws, ConversationID: &row.ConversationID})
+	next, err := cl.Submit(ctx, wire.SubmitRequest{SubmissionID: "s2", Input: "again", Preset: strp("e2e"), Workspace: ws, ConversationID: &row.ConversationID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +188,16 @@ func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
 	if g, w := got.seam.sent(), want.seam.sent(); g != 4 || w != 4 {
 		t.Fatalf("sent %d by index, %d direct, want 4", g, w)
 	}
+	// Both runs sent these calls, in this order, with these argument bytes.
+	for i, exp := range []struct{ server, tool, args string }{
+		{"docs", "alpha", `{"q":"one"}`}, {"wiki", "alpha", `{"q":"w"}`}, {"docs", "alpha", `{"q":"two"}`}, {"docs", "fanout", `{"v":[1]}`},
+	} {
+		for who, run := range map[string]e2eRun{"by index": got, "direct": want} {
+			if c := run.seam.calls[i]; c.Server != exp.server || c.Tool != exp.tool || string(c.Args) != exp.args {
+				t.Fatalf("%s: request %d to the server is %s/%s %s, want %s/%s %s", who, i, c.Server, c.Tool, c.Args, exp.server, exp.tool, exp.args)
+			}
+		}
+	}
 	for i := range want.seam.calls {
 		g, w := got.seam.calls[i], want.seam.calls[i]
 		g.TurnID, w.TurnID, g.Owner, w.Owner = "", "", "", ""
@@ -232,10 +247,45 @@ func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
 			t.Fatalf("reviewer request %d differs: %s", i, diffLines(g, w))
 		}
 	}
-	// The candidate hash binds the author's tools block and call count, which
-	// say how a tool was offered and count the describe, so the hash differs
-	// by design; what the reviewers were shown is the same apart from those
-	// lines, as compared above.
+
+	// The candidate hash. Each frozen hash is recomputed from the identity's
+	// inputs. Content, evidence results, round, context, changes and effects
+	// are the same in both runs; the manifest hash (which records
+	// mcp_deferred), the turn and attempt ids and the call ids differ by
+	// design, so the by-index identity with the direct run's substituted
+	// hashes to the direct run's frozen hash.
+	gf, gi := got.candidates(t)
+	wf, wi := want.candidates(t)
+	if len(gf) != 2 || len(wf) != 2 || len(gi) != 2 || len(wi) != 2 {
+		t.Fatalf("frozen %d and %d, identities %d and %d, want 2", len(gf), len(wf), len(gi), len(wi))
+	}
+	if *got.h.Engine.Hello().ManifestHash == *want.h.Engine.Hello().ManifestHash {
+		t.Fatal("the manifests are the same: mcp_deferred is not recorded")
+	}
+	for i := range wi {
+		for who, c := range map[string]struct {
+			frozen string
+			id     candidate.Identity
+		}{"by index": {gf[i], gi[i]}, "direct": {wf[i], wi[i]}} {
+			if h, err := candidate.Hash(c.id); err != nil || h != c.frozen {
+				t.Fatalf("round %d %s: frozen %s, recomputed %s, %v", i+1, who, c.frozen, h, err)
+			}
+		}
+		g, w := gi[i], wi[i]
+		if len(g.Evidence) != len(w.Evidence) || len(w.Evidence) == 0 {
+			t.Fatalf("round %d: %d evidence pairs by index, %d direct", i+1, len(g.Evidence), len(w.Evidence))
+		}
+		for j := range w.Evidence {
+			if g.Evidence[j].ResultSHA256 != w.Evidence[j].ResultSHA256 {
+				t.Fatalf("round %d evidence %d: result differs", i+1, j)
+			}
+			g.Evidence[j].CallID = w.Evidence[j].CallID
+		}
+		g.ManifestHash, g.TurnID, g.AuthorAttemptID = w.ManifestHash, w.TurnID, w.AuthorAttemptID
+		if h, err := candidate.Hash(g); err != nil || h != wf[i] {
+			t.Fatalf("round %d: by-index identity with the designed differences substituted hashes to %s, direct frozen %s (%v)", i+1, h, wf[i], err)
+		}
+	}
 
 	// The next turn's history document.
 	if got.history != want.history {
@@ -364,28 +414,47 @@ func TestMCPByIndexSecondCallAtTheRoleBoundIsRefused(t *testing.T) {
 	}
 }
 
-// A deliberate turn in a preset that defers docs: the integrator, holding the
-// deferred read fanout while it proposes and the deferred effect alpha while
-// it integrates, describes and reads by index in the proposal, describes and
-// stages by index in the integration, the reviewers approve, and apply sends
-// the effect once.
+// deliberateE2ERoster defers docs and not wiki. The integrator holds docs'
+// effect alpha and wiki's read in tools, and docs' read fanout in
+// reviewer_tools, so the proposal and the critique offer fanout and the
+// integration and its revision offer alpha and wiki.
+var deliberateE2ERoster = strings.Replace(strings.Replace(deliberateMCPRoster("effect", false),
+	`tools = ["mcp:docs"]`, `tools = ["mcp:docs/alpha", "mcp:wiki"]`+"\n"+`reviewer_tools = ["mcp:docs/fanout"]`+"\n"+`mcp_deferred = ["docs"]`, 1),
+	"[presets.dmcp]", `[mcp.wiki]
+transport = "http"
+url = "https://wiki.example.com/mcp"
+timeout_s = 1
+[mcp.wiki.tools]
+alpha = "read"
+
+[presets.dmcp]`, 1) + "max_reviewer_calls = 2\n"
+
+// A deliberate turn in a preset that defers docs and not wiki, through the
+// daemon's socket: the integrator describes and reads docs by index in the
+// proposal, describes and stages docs' effect by index and reads wiki
+// directly in the integration, the required reviewer blocks, the revision
+// reads wiki again, the reviewer approves, and apply sends the effect once.
 func TestDeliberateTurnByIndexEndToEnd(t *testing.T) {
 	fanout := `{"server":"docs","tool":"fanout","arguments":{"v":[1]}}`
 	alpha := `{"server":"docs","tool":"alpha","arguments":{"q":"a"}}`
+	revised := strings.Replace(deliberateEnvelope, "the answer", "the revised answer", 1)
 	c := mcpCallHarness{
-		roster: deliberateDeferredRoster,
+		roster: strings.Replace(deliberateE2ERoster, "max_calls = 1", "max_calls = 5", 1),
+		pin:    []string{"docs", "wiki"},
 		scripts: map[string][]fake.Step{
 			"author": {
 				toolStepWith(call("a1", "mcp_describe", `{"server":"docs","tool":"fanout"}`), call("a2", "mcp_call", fanout)), allowReply(), enginetest.Reply("p1"),
 				enginetest.Reply("c1"),
-				toolStepWith(call("a3", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("a4", "mcp_call", alpha)), enginetest.Reply(deliberateEnvelope),
+				toolStepWith(call("a3", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("a4", "mcp_call", alpha), call("a5", "mcp_2_alpha", `{"q":"w"}`)), allowReply(), enginetest.Reply(deliberateEnvelope),
+				toolStepWith(call("a6", "mcp_2_alpha", `{"q":"x"}`)), allowReply(), enginetest.Reply(revised),
 			},
-			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
 		},
 	}
 	h, seam := c.start(t)
-	name := "dmcp"
-	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
+	cl, ctx := dialDaemon(t, h)
+	name, rounds := "dmcp", 2
+	reply, err := cl.Submit(ctx, wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t), MaxRounds: &rounds})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,11 +465,12 @@ func TestDeliberateTurnByIndexEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCodes(t, calls, "", "", "", "")
+	wantCodes(t, calls, "", "", "", "", "", "")
 	if got := mcpResultText(t, h, calls[3]); !strings.Contains(got, "Staged as e1") {
 		t.Fatalf("integration result %q, want e1 staged", got)
 	}
-	// The proposal's index has the read alone, the integration's the effect.
+	// The proposal's index has the read alone, the integration's the effect,
+	// and the revision's still the effect.
 	var lines [][]string
 	for _, q := range requestsOf(h, "author") {
 		if q.Envelope.Phase == "referee" {
@@ -414,14 +484,16 @@ func TestDeliberateTurnByIndexEndToEnd(t *testing.T) {
 		strings.Join(lines[len(lines)-1], "\n") != "docs/alpha effect: searches" {
 		t.Fatalf("index lines by phase %q", lines)
 	}
-	if seam.sent() != 1 {
-		t.Fatalf("sent %d before apply, want the read", seam.sent())
+	// The two direct reads of wiki and the proposal's read were sent; the
+	// staged effect was not.
+	if seam.sent() != 3 || seam.calls[0].Tool != "fanout" || seam.calls[1].Server != "wiki" || seam.calls[2].Server != "wiki" {
+		t.Fatalf("sent %d before apply: %+v", seam.sent(), seam.calls)
 	}
 	wantStates(t, effectSet(t, h, turn), journal.EffectSetAppliable, "pending")
-	if _, err := h.Engine.Apply(turn); err != nil {
+	if _, err := cl.Apply(ctx, turn); err != nil {
 		t.Fatal(err)
 	}
-	if seam.sent() != 2 || seam.calls[1].Tool != "alpha" {
+	if seam.sent() != 4 || seam.calls[3].Server != "docs" || seam.calls[3].Tool != "alpha" || string(seam.calls[3].Args) != `{"q":"a"}` {
 		t.Fatalf("sent %d after apply: %+v", seam.sent(), seam.calls)
 	}
 }
@@ -481,4 +553,108 @@ func TestMCPIndexHasNoLineForAToolWithoutAMatchingPin(t *testing.T) {
 		t.Fatalf("index lines %q, %v", lines, ok)
 	}
 	wantCodes(t, toolCalls(t, h, turn), "mcp_not_offered", "mcp_not_offered", "mcp_not_offered", "")
+}
+
+// candidates rebuilds the identity of each candidate the turn froze, in round
+// order, from what the journal holds, and pairs it with the hash the reviewers
+// were sent. The hash is recomputed here from the identity, so a frozen hash
+// that bound anything else would fail the comparison.
+func (r e2eRun) candidates(t *testing.T) (frozen []string, ids []candidate.Identity) {
+	t.Helper()
+	for _, q := range r.reqs["reviewer"] {
+		frozen = append(frozen, q.Envelope.CandidateHash)
+	}
+	row, err := r.h.Store.GetTurn(r.turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := r.h.Store.ListAttempts(r.turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var effects []mcp.Effect
+	for _, e := range effectSet(t, r.h, r.turn).Effects {
+		effects = append(effects, mcp.Effect{ID: fmt.Sprintf("e%d", e.Ordinal+1), Server: e.Server, Identity: e.ServerIdentity, Tool: e.Tool, Pin: e.PinSHA256, ArgumentsSHA256: e.ArgsSHA256})
+	}
+	effectsHash, err := mcp.EffectsHash(effects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := []string{authorText, revisedText}
+	// The candidate's author attempt is the last of the phase before each
+	// review; its evidence is every call of the phase so far but the describes.
+	var upTo []string
+	for _, a := range attempts {
+		switch {
+		case a.Participant == "author" && a.Phase == "author":
+			upTo = append(upTo, a.ID)
+		case a.Phase == "review" && len(ids) < len(texts):
+			var evidence []candidate.EvidencePair
+			for _, c := range toolCalls(t, r.h, r.turn) {
+				if !slices.Contains(upTo, c.AttemptID) || c.Name == tools.NameMCPDescribe || c.Result == nil || c.Result.ResultSHA256 == "" {
+					continue
+				}
+				evidence = append(evidence, candidate.EvidencePair{CallID: c.ID, ResultSHA256: c.Result.ResultSHA256})
+			}
+			id := candidate.Identity{
+				ManifestHash:    *r.h.Engine.Hello().ManifestHash,
+				TurnID:          r.turn,
+				AuthorAttemptID: upTo[len(upTo)-1],
+				Content:         []byte(texts[len(ids)]),
+				Evidence:        evidence,
+				Round:           len(ids),
+				EffectsHash:     effectsHash,
+			}
+			if row.ContextHash != nil {
+				id.ContextHash = *row.ContextHash
+			}
+			ids = append(ids, id)
+		}
+	}
+	return frozen, ids
+}
+
+// Admission meters what is rendered, accumulated describe results included: a
+// request that follows two describes is reserved at the estimate of its
+// messages, which carry both results, and of its definitions, and that
+// estimate is larger than the request's before the second describe.
+func TestMCPIndexDispatchMetersAccumulatedDescribeResults(t *testing.T) {
+	c := mcpCallHarness{
+		roster: mcpIndexRoster,
+		pin:    []string{"docs", "wiki"},
+		scripts: map[string][]fake.Step{"author": {
+			toolStepWith(call("d1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+			toolStepWith(call("d2", "mcp_describe", `{"server":"docs","tool":"fanout"}`)),
+			enginetest.Reply(authorText),
+		}},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpsolo")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 3 {
+		t.Fatalf("%d author requests, want 3", len(reqs))
+	}
+	calls := toolCalls(t, h, turn)
+	if len(calls) != 2 {
+		t.Fatalf("%d calls journaled, want the two describes", len(calls))
+	}
+	var prev int
+	for i, req := range reqs {
+		row := getAttempt(t, h, req.Envelope.AttemptID)
+		want := estimate(req.Messages) + definitionsEstimate(req.Tools)
+		if row.EstimatedPromptTokens == nil || *row.EstimatedPromptTokens != want {
+			t.Fatalf("request %d estimate = %v, want %d", i, row.EstimatedPromptTokens, want)
+		}
+		if i > 0 && want <= prev {
+			t.Fatalf("request %d estimate %d does not exceed request %d's %d", i, want, i-1, prev)
+		}
+		prev = want
+		text := requestText(req)
+		for j, c := range calls {
+			if got := strings.Contains(text, resultBody(t, h, c)); got != (j < i) {
+				t.Fatalf("request %d carries the result of describe %d: %v", i, j+1, got)
+			}
+		}
+	}
 }
