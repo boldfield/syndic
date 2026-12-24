@@ -1159,7 +1159,7 @@ func proxyRig(t *testing.T, h *enginetest.Harness) (*rig, *enginetest.RequestLog
 	t.Cleanup(cancel)
 	r.app = NewApp(ctx, socket)
 	r.tm = teatest.NewTestModel(t, &probe{app: r.app}, teatest.WithInitialTermSize(80, 60))
-	t.Cleanup(func() { _ = r.tm.Quit() })
+	t.Cleanup(func() { quitRig(t, r.tm, r.app) })
 	r.waitConnected(t)
 	return r, log
 }

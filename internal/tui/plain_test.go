@@ -63,7 +63,7 @@ func startPlainRig(t *testing.T, h *enginetest.Harness, width, height int) *plai
 	}
 	r.tm = teatest.NewTestModel(t, &probe{app: r.app, enter: enter},
 		teatest.WithInitialTermSize(width, height))
-	t.Cleanup(func() { _ = r.tm.Quit() })
+	t.Cleanup(func() { quitRig(t, r.tm, r.app) })
 	pr := &plainRig{rig: r}
 	pr.src = io.TeeReader(r.tm.Output(), &pr.out)
 	r.waitConnected(t)

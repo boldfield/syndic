@@ -34,6 +34,7 @@ type reloadEngine struct {
 	reloadErr       *wire.Error
 	accepted        wire.ReloadAcceptedReply
 	reloads         []wire.ReloadRequest
+	conns           []net.Conn // every connection accepted, closed with the test
 }
 
 func newReloadEngine(t *testing.T) *reloadEngine {
@@ -57,13 +58,25 @@ func (e *reloadEngine) listen() {
 		e.t.Fatal(err)
 	}
 	e.ln = ln
-	e.t.Cleanup(func() { _ = ln.Close() })
+	e.t.Cleanup(func() {
+		_ = ln.Close()
+		// An open connection keeps the serving goroutine, and the client at
+		// its other end with its 1 MiB frame buffer, alive for the whole run.
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, c := range e.conns {
+			_ = c.Close()
+		}
+	})
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
+			e.mu.Lock()
+			e.conns = append(e.conns, conn)
+			e.mu.Unlock()
 			go e.serve(conn)
 		}
 	}()

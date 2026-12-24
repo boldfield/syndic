@@ -313,19 +313,22 @@ func TestLoadingRowRecordsAlreadyHeld(t *testing.T) {
 // past a million turns, so the opening is given no connection (no read
 // is sent); the cut is the View clip every row of chrome has.
 func TestLoadingRowOneRowAtNarrowWidth(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds a ten-million-turn opening")
-	}
+	// The row is cut by its width alone: a thousand of ten thousand turns
+	// read is as long as none of ten million (both are 41 cells), without
+	// holding ten million turns in the sets an opening keeps.
 	a := chatRig(t, 40, 24)
 	a.cl = nil
-	ids := make([]string, 10000000)
+	ids := make([]string, 10000)
 	for i := range ids {
 		ids[i] = strconv.Itoa(i)
 	}
 	a.openConversation("convB", ids)
+	for _, id := range ids[:1000] {
+		a.settleFirstLoad(id, a.readSeq+1, false)
+	}
 	f := frameOf(a)
 	// The whole row is 41 cells; at 40 the last cell is cut and nothing wraps.
-	if strings.Count(f, "loading conv") != 1 || !strings.Contains(f, "\nloading conversation: 0 of 10000000 turn\n") {
+	if strings.Count(f, "loading conv") != 1 || !strings.Contains(f, "\nloading conversation: 1000 of 10000 turn\n") {
 		t.Fatalf("the row is not one row cut at the right:\n%s", f)
 	}
 	for _, l := range strings.Split(f, "\n") {

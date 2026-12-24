@@ -261,7 +261,7 @@ func startPartsRigAt(t *testing.T, h *enginetest.Harness, rows int) *rig {
 	r.app = NewApp(ctx, paths.Socket)
 	r.app.now = h.Clock.Now
 	r.tm = teatest.NewTestModel(t, &probe{app: r.app}, teatest.WithInitialTermSize(80, rows))
-	t.Cleanup(func() { _ = r.tm.Quit() })
+	t.Cleanup(func() { quitRig(t, r.tm, r.app) })
 	r.waitConnected(t)
 	send(r, tea.KeyMsg{Type: tea.KeyTab}, tea.KeyMsg{Type: tea.KeyTab})
 	return r

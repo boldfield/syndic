@@ -60,7 +60,7 @@ func attach(t *testing.T, r *rig) *requests {
 	t.Cleanup(cancel)
 	r.app = NewApp(ctx, r.paths.Socket, WithSubmitObserver(reqs.observe), WithWorkDir(t.TempDir()))
 	r.tm = teatest.NewTestModel(t, &probe{app: r.app}, teatest.WithInitialTermSize(80, 24))
-	t.Cleanup(func() { _ = r.tm.Quit() })
+	t.Cleanup(func() { quitRig(t, r.tm, r.app) })
 	r.waitConnected(t)
 	return reqs
 }

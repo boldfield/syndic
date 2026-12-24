@@ -344,6 +344,9 @@ func (t *table) drawRows(header [][]styledTok, body [][][]styledTok, widths []in
 			facts = append(facts, rowFact{rule: true})
 		}
 		drawRow(wrappedBody[r], heights[r], r+3)
+		// Drawn: the wrapped cells are copied into rows, so let them go now
+		// rather than holding every row twice until the table is done.
+		wrappedBody[r] = nil
 	}
 	return rows, facts
 }

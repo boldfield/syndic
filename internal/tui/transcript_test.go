@@ -331,7 +331,7 @@ func TestTranscriptLoadsMoreThanOnePage(t *testing.T) {
 	app := NewApp(ctx, paths.Socket)
 	r := &rig{h: h, paths: paths, app: app, seen: &seen{}}
 	r.tm = teatest.NewTestModel(t, &probe{app: app}, teatest.WithInitialTermSize(80, 24))
-	t.Cleanup(func() { _ = r.tm.Quit() })
+	t.Cleanup(func() { quitRig(t, r.tm, app) })
 	r.waitConnected(t)
 
 	r.until(t, "every item loaded", func(a *App) (string, bool) { return "", len(a.tItems) >= seeded+4 })
