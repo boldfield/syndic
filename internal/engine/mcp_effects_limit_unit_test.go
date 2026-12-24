@@ -112,7 +112,7 @@ var noRecheck = func() error { return nil }
 // true with the allowance recorded, and the turn's effects are unchanged.
 func TestMCPStageEffectOverAllowanceIsContextLimit(t *testing.T) {
 	f := newStagingFixture(t)
-	eff := f.e.mcpStageEffect(f.t, "author", f.attempt, mcp.Entry{Name: "mcp_0_act", Server: "docs", Tool: "act"}, nil)
+	eff := f.e.mcpStageEffect(f.t, "author", f.attempt, mcp.Entry{Name: "mcp_0_act", Server: "docs", Tool: "act"}, nil, false)
 	c := f.call(t, "mcp_0_act")
 	ack := "Staged as e1. Nothing was sent: the call will run only if the candidate is approved and the human applies it. To remove it, call " + tools.NameUnstageEffect + ` with effect_id "e1".`
 	res, err := eff(c, tools.CallLimit{Bytes: 100, FromAllowance: true}, json.RawMessage(`{}`), noRecheck)
