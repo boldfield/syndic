@@ -455,9 +455,9 @@ func buildEvidence(store *journal.Store, id, turnID string, cursor *string, limi
 	if more {
 		events = events[:limit]
 	}
-	items := make([]wire.EvidenceItem, len(events))
-	for i, ev := range events {
-		items[i] = wire.EvidenceItem{Seq: ev.Seq, Kind: ev.Kind, Data: ev.Data}
+	items, err := evidenceItems(store, turnID, events)
+	if err != nil {
+		return nil, err
 	}
 	page := func(n int) *wire.EvidenceReply {
 		r := &wire.EvidenceReply{Items: items[:n]}
@@ -482,10 +482,89 @@ func buildEvidence(store *journal.Store, id, turnID string, cursor *string, limi
 			hi = mid - 1
 		}
 	}
+	// A page is not cut between a call's acceptance and the resolved record
+	// placed beside it: they share a seq, and the next page resumes after it.
+	for lo > 0 && items[lo].Seq == items[lo-1].Seq {
+		lo--
+	}
 	if lo == 0 {
 		return nil, errReplyTooLarge
 	}
 	return page(lo), nil
+}
+
+// evidenceItems is the evidence items of events. The resolved record of an
+// mcp_call (v13 delta, section 5) is in the evidence as tool_call_resolved; a
+// journal written before that event existed has the record and not the
+// event, so for such a call the item is made from the record and placed
+// after the call's acceptance, with its seq.
+func evidenceItems(store *journal.Store, turnID string, events []journal.Event) ([]wire.EvidenceItem, error) {
+	items := make([]wire.EvidenceItem, 0, len(events))
+	var missing map[string]journal.ResolvedCall
+	for _, ev := range events {
+		items = append(items, wire.EvidenceItem{Seq: ev.Seq, Kind: ev.Kind, Data: ev.Data})
+		if ev.Kind != wire.EventKindToolCallAccepted {
+			continue
+		}
+		var b struct {
+			CallID string `json:"call_id"`
+			Name   string `json:"name"`
+		}
+		if json.Unmarshal(ev.Data, &b) != nil || b.Name != journal.ToolNameMCPCall {
+			continue
+		}
+		if missing == nil {
+			var err error
+			if missing, err = unemittedResolutions(store, turnID); err != nil {
+				return nil, err
+			}
+		}
+		r, ok := missing[b.CallID]
+		if !ok {
+			continue
+		}
+		data, err := json.Marshal(map[string]any{
+			"call_id": r.ToolCallID, "server": r.Server, "tool": r.Tool, "by_index": true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("marshal resolved record: %w", err)
+		}
+		items = append(items, wire.EvidenceItem{Seq: ev.Seq, Kind: wire.EventKindToolCallResolved, Data: data})
+	}
+	return items, nil
+}
+
+// unemittedResolutions is the turn's resolved records that have no
+// tool_call_resolved event, by call id; empty, never nil.
+func unemittedResolutions(store *journal.Store, turnID string) (map[string]journal.ResolvedCall, error) {
+	out := map[string]journal.ResolvedCall{}
+	records, err := store.ResolvedCallsByTurn(turnID, "")
+	if err != nil || len(records) == 0 {
+		return out, err
+	}
+	for _, r := range records {
+		out[r.ToolCallID] = r
+	}
+	const pageSize = 500
+	var after int64
+	for {
+		events, err := store.TurnEventsOfKinds(turnID, []string{wire.EventKindToolCallResolved}, after, pageSize)
+		if err != nil {
+			return nil, err
+		}
+		for _, ev := range events {
+			var b struct {
+				CallID string `json:"call_id"`
+			}
+			if json.Unmarshal(ev.Data, &b) == nil {
+				delete(out, b.CallID)
+			}
+			after = ev.Seq
+		}
+		if len(events) < pageSize {
+			return out, nil
+		}
+	}
 }
 
 // buildTranscript builds a transcript for a turn, paging with cursor.

@@ -49,6 +49,21 @@ max_result_bytes = 1000
 `
 
 func TestTranscriptRebuiltAfterARestartShowsCallsByIndex(t *testing.T) {
+	transcriptRebuiltAfterARestart(t, false)
+}
+
+// TestTranscriptOfAJournalWithoutResolvedEventsShowsCallsByIndex is the same
+// for a journal written before tool_call_resolved was emitted: it holds the
+// resolved records and no such event, and the evidence reply gives the
+// records in its place.
+func TestTranscriptOfAJournalWithoutResolvedEventsShowsCallsByIndex(t *testing.T) {
+	transcriptRebuiltAfterARestart(t, true)
+}
+
+// transcriptRebuiltAfterARestart runs the turn, restarts the engine on its
+// journal and checks the transcript the TUI rebuilds. With withoutEvents the
+// journal's tool_call_resolved events are removed before the restart.
+func transcriptRebuiltAfterARestart(t *testing.T, withoutEvents bool) {
 	asciiProfile(t)
 	roster := strings.Replace(enginetest.RosterTOML, `models = ["llama2", "llama3"]`, `models = ["llama2", "llama3", "refmodel"]
 referee_model = "refmodel"`, 1) + byIndexE2ERoster
@@ -77,6 +92,10 @@ referee_model = "refmodel"`, 1) + byIndexE2ERoster
 		t.Fatal(err)
 	}
 	h.WaitTurnState(reply.TurnID, engine.StateSoloComplete)
+	if withoutEvents {
+		h.Crash()
+		dropResolvedEvents(t, h)
+	}
 
 	h2 := whereStart(t, roster, nil, h)
 	paths := newPaths(t)
@@ -112,5 +131,28 @@ referee_model = "refmodel"`, 1) + byIndexE2ERoster
 	// and the call event it made.
 	if strings.Count(got, "by index") != 2 || strings.Contains(got, "nope") {
 		t.Errorf("rebuilt transcript marks calls wrongly:\n%s", got)
+	}
+}
+
+// dropResolvedEvents removes the tool_call_resolved events from the journal,
+// leaving the resolved records, as a journal written before the event was.
+func dropResolvedEvents(t *testing.T, h *enginetest.Harness) {
+	t.Helper()
+	conn := h.DB.Conn()
+	var records int
+	if err := conn.QueryRow(`SELECT COUNT(*) FROM tool_call_resolutions`).Scan(&records); err != nil || records == 0 {
+		t.Fatalf("resolved records = %d, %v; want some", records, err)
+	}
+	for _, stmt := range []string{
+		`DROP TRIGGER events_delete_prevented`,
+		`DELETE FROM events WHERE event_type = 'tool_call_resolved'`,
+		`CREATE TRIGGER events_delete_prevented BEFORE DELETE ON events
+		BEGIN
+			SELECT RAISE(ABORT, 'events table is immutable');
+		END`,
+	} {
+		if _, err := conn.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
 	}
 }
