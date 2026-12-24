@@ -29,7 +29,7 @@ import (
 const e2eRosterTemplate = `
 [mcp]
 max_argument_bytes = 64
-max_calls = 10
+max_calls = 4
 max_effects = 4
 max_reviewer_calls = 2
 
@@ -83,6 +83,12 @@ type e2eRun struct {
 // a second turn of the conversation is admitted, whose history document is
 // recorded.
 func runE2E(t *testing.T, roster string, byIndex bool) e2eRun {
+	return runE2EWith(t, roster, byIndex, true)
+}
+
+// runE2EWith is runE2E with the author's describe optional: the parity test
+// runs the scripts without it so that every counter is of the same calls.
+func runE2EWith(t *testing.T, roster string, byIndex, describe bool) e2eRun {
 	t.Helper()
 	read := func(id, q string) transport.ToolCall {
 		if byIndex {
@@ -97,7 +103,7 @@ func runE2E(t *testing.T, roster string, byIndex bool) e2eRun {
 		return call(id, "mcp_1_fanout", `{"v":[1]}`)
 	}
 	first := []transport.ToolCall{read("a1", "one"), call("a2", "mcp_2_alpha", `{"q":"w"}`), stage("a3")}
-	if byIndex {
+	if byIndex && describe {
 		first = append([]transport.ToolCall{call("d1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)}, first...)
 	}
 	c := mcpCallHarness{roster: roster, pin: []string{"docs", "wiki"}, scripts: map[string][]fake.Step{
@@ -181,8 +187,8 @@ func diffLines(a, b string) string {
 // same, the reviewers see the same evidence, the candidate has the same hash
 // and the next turn's history document is the same.
 func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
-	got := runE2E(t, e2eDeferredRoster, true)
-	want := runE2E(t, e2eDirectRoster, false)
+	got := runE2EWith(t, e2eDeferredRoster, true, false)
+	want := runE2EWith(t, e2eDirectRoster, false, false)
 
 	// The bytes each MCP server receives: three reads and the applied effect.
 	if g, w := got.seam.sent(), want.seam.sent(); g != 4 || w != 4 {
@@ -196,6 +202,17 @@ func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
 			if c := run.seam.calls[i]; c.Server != exp.server || c.Tool != exp.tool || string(c.Args) != exp.args {
 				t.Fatalf("%s: request %d to the server is %s/%s %s, want %s/%s %s", who, i, c.Server, c.Tool, c.Args, exp.server, exp.tool, exp.args)
 			}
+		}
+	}
+	// The bytes of each tools/call as mcp.Call puts them on the wire.
+	for i := range want.seam.calls {
+		gb, gerr := mcp.CallParams(got.seam.calls[i].Tool, got.seam.calls[i].Args)
+		wb, werr := mcp.CallParams(want.seam.calls[i].Tool, want.seam.calls[i].Args)
+		if gerr != nil || werr != nil || string(gb) != string(wb) {
+			t.Fatalf("request %d: tools/call params %s by index, %s direct (%v, %v)", i, gb, wb, gerr, werr)
+		}
+		if i == 3 && string(gb) != `{"name":"fanout","arguments":{"v":[1]}}` {
+			t.Fatalf("the applied effect's tools/call params are %s", gb)
 		}
 	}
 	for i := range want.seam.calls {
@@ -213,16 +230,20 @@ func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
 		t.Fatalf("referee payloads\nby index %q\ndirect   %q", gp, wp)
 	}
 
-	// Every counter: the role's calls but the describe, the MCP calls, the effects.
+	// Every counter: the role's calls in each round, as the account records
+	// them, and the calls of the turn, with the same script in both runs.
 	gc, wc := toolCalls(t, got.h, got.turn), toolCalls(t, want.h, want.turn)
-	describes := 0
-	for _, c := range gc {
-		if c.Name == tools.NameMCPDescribe {
-			describes++
-		}
+	if len(gc) != len(wc) || len(wc) != 4 {
+		t.Fatalf("%d role calls by index, %d direct, want 4", len(gc), len(wc))
 	}
-	if describes != 1 || len(gc)-describes != len(wc) {
-		t.Fatalf("%d role calls by index with %d describe, %d direct", len(gc), describes, len(wc))
+	// The figure is the turn's calls to the end of the round: three, then four.
+	for round, calls := range []int{3, 4} {
+		for who, run := range map[string]e2eRun{"by index": got, "direct": want} {
+			acct, ok := accountOf(t, run.h, run.turn, round)
+			if !ok || acct.Figures == nil || acct.Figures.Calls != calls {
+				t.Fatalf("%s round %d: account %+v, want %d role calls", who, round, acct, calls)
+			}
+		}
 	}
 	gm, wm := mcpCallsOf(t, got.h, got.turn), mcpCallsOf(t, want.h, want.turn)
 	if len(gm) != len(wm) {
@@ -400,6 +421,11 @@ func TestMCPByIndexSecondCallAtTheRoleBoundIsRefused(t *testing.T) {
 	}
 	if referees != 1 || seam.preflight != 1 {
 		t.Fatalf("%d referee decisions and %d preflights, want 1", referees, seam.preflight)
+	}
+	// The role ends at exactly its two calls, the describe and the first call;
+	// the refusal consumed neither counter.
+	if acct, ok := accountOf(t, h, turn, 0); !ok || acct.Figures == nil || acct.Figures.Calls != 2 || acct.Figures.Bound != 2 {
+		t.Fatalf("account %+v, want 2 role calls of 2", acct)
 	}
 	reqs := requestsOf(h, "author")
 	last := reqs[len(reqs)-1]
