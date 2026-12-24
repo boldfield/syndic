@@ -739,7 +739,10 @@ func lookupCount(s State, turnID string) int {
 		if s.Attempts[v.AttemptID].TurnID == turnID {
 			for _, id := range v.ResultIDs {
 				// A describe returns the tool's definition: it is no lookup.
-				if s.ToolCalls[s.ResultCall[id]].Name == tools.NameMCPDescribe {
+				// One the caller was not offered, or that was malformed, got
+				// only an answer of the step's own and is an ordinary call.
+				c := s.ToolCalls[s.ResultCall[id]]
+				if c.Name == tools.NameMCPDescribe && c.ErrorCode != "not_offered" && c.ErrorCode != "malformed_call" {
 					continue
 				}
 				seen[id] = true

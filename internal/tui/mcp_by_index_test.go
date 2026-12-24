@@ -23,18 +23,17 @@ func byIndexFrames(t *testing.T) []wire.Frame {
 	t.Helper()
 	f := func(seq int64, kind string, body any) wire.Frame { return chatFrame(t, seq, kind, body) }
 	return []wire.Frame{
-		// A resolved read call, whose own call event follows it.
-		f(30, wire.EventKindToolCallAccepted, map[string]any{"call_id": "c1", "attempt_id": "att-author", "participant": "auth", "name": "mcp_call", "class": "read", "args_sha256": sum(byIndexArgs)}),
-		f(31, wire.EventKindToolCallResolved, map[string]any{"call_id": "c1", "server": "docs", "tool": "alpha", "by_index": true}),
-		f(32, wire.EventKindMCPCall, map[string]any{"call_id": "m1", "attempt_id": "att-author", "participant": "auth", "server": "docs", "tool": "alpha", "args_sha256": sum(byIndexEventArg), "referee_decision": "allow"}),
-		f(33, wire.EventKindMCPResult, map[string]any{"call_id": "m1", "byte_len": 5}),
-		f(34, wire.EventKindToolResult, map[string]any{"result_id": "r1", "call_id": "c1", "status": "executed", "journal_seq": 34}),
-		// A describe, with the definition as its result.
-		f(35, wire.EventKindToolCallAccepted, map[string]any{"call_id": "c2", "attempt_id": "att-author", "participant": "auth", "name": "mcp_describe", "class": "none", "args_sha256": sum(describeArgs)}),
-		f(36, wire.EventKindToolResult, map[string]any{"result_id": "r2", "call_id": "c2", "status": "executed", "journal_seq": 36, "sha256": sum(describeResult), "byte_len": len(describeResult)}),
-		// A call that did not resolve.
-		f(37, wire.EventKindToolCallAccepted, map[string]any{"call_id": "c3", "attempt_id": "att-author", "participant": "auth", "name": "mcp_call", "class": "none", "args_sha256": sum(unresolvedArgs)}),
-		f(38, wire.EventKindToolResult, map[string]any{"result_id": "r3", "call_id": "c3", "status": "error", "journal_seq": 38, "error_code": "mcp_not_offered"}),
+		// The order the journal records them in: every call accepted, then the
+		// resolved record, the call's own call event and the results.
+		f(30, wire.EventKindToolCallAccepted, map[string]any{"call_id": "c1", "attempt_id": "att-author", "participant": "auth", "name": "mcp_call", "class": "none", "args_sha256": sum(byIndexArgs)}),
+		f(31, wire.EventKindToolCallAccepted, map[string]any{"call_id": "c2", "attempt_id": "att-author", "participant": "auth", "name": "mcp_describe", "class": "none", "args_sha256": sum(describeArgs)}),
+		f(32, wire.EventKindToolCallAccepted, map[string]any{"call_id": "c3", "attempt_id": "att-author", "participant": "auth", "name": "mcp_call", "class": "none", "args_sha256": sum(unresolvedArgs)}),
+		f(33, wire.EventKindToolCallResolved, map[string]any{"call_id": "c1", "server": "docs", "tool": "alpha", "by_index": true}),
+		f(34, wire.EventKindMCPCall, map[string]any{"call_id": "m1", "attempt_id": "att-author", "participant": "auth", "server": "docs", "tool": "alpha", "args_sha256": sum(byIndexEventArg), "referee_decision": "allow"}),
+		f(35, wire.EventKindMCPResult, map[string]any{"call_id": "m1", "byte_len": 5}),
+		f(36, wire.EventKindToolResult, map[string]any{"result_id": "r1", "call_id": "c1", "status": "executed", "journal_seq": 4}),
+		f(37, wire.EventKindToolResult, map[string]any{"result_id": "r2", "call_id": "c2", "status": "executed", "journal_seq": 5, "sha256": sum(describeResult), "byte_len": len(describeResult)}),
+		f(38, wire.EventKindToolResult, map[string]any{"result_id": "r3", "call_id": "c3", "status": "error", "journal_seq": 6, "error_code": "mcp_not_offered"}),
 	}
 }
 
@@ -96,8 +95,8 @@ func TestProgressLineCountsAResolvedCallOnceAndShowsNoDescribeLookup(t *testing.
 	if len(texts) != 3 {
 		t.Fatalf("%d entries %q, want the call event, the describe and the unresolved call", len(texts), texts)
 	}
-	if !strings.Contains(texts[0], "docs/alpha by index") {
-		t.Errorf("first entry %q is not the call by index", texts[0])
+	if !strings.Contains(strings.Join(texts, "\n"), "docs/alpha by index") {
+		t.Errorf("entries %q lack the call by index", texts)
 	}
 
 	// A verdict that received the describe's result and the call's: only the
@@ -141,5 +140,48 @@ func TestParticipantsTabShowsTheDeferredServersPerPreset(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(participantDetail(State{}, ParticipantInfo{ID: "x"}, time.Now()), "\n"), "mcp by index") {
 		t.Error("a participant with none shows the line")
+	}
+}
+
+// A describe the caller was not offered got only an answer of the step's own:
+// it is an ordinary call, and a verdict that received its result counts it.
+func TestProgressLineCountsAnUnofferedDescribeAsALookup(t *testing.T) {
+	asciiProfile(t)
+	a := toolApp(t, "reviewing")
+	feed(a,
+		chatFrame(t, 50, wire.EventKindToolCallAccepted, map[string]any{"call_id": "d1", "attempt_id": "att-r1", "participant": "rev-a", "name": "mcp_describe", "class": "none", "args_sha256": sum(describeArgs)}),
+		chatFrame(t, 51, wire.EventKindToolResult, map[string]any{"result_id": "rd1", "call_id": "d1", "status": "error", "journal_seq": 1, "error_code": "not_offered"}),
+		chatFrame(t, 52, wire.EventKindToolCallAccepted, map[string]any{"call_id": "d2", "attempt_id": "att-r1", "participant": "rev-a", "name": "mcp_describe", "class": "none", "args_sha256": sum(describeArgs)}),
+		chatFrame(t, 53, wire.EventKindToolResult, map[string]any{"result_id": "rd2", "call_id": "d2", "status": "error", "journal_seq": 2, "error_code": "malformed_call"}),
+		chatFrame(t, 54, wire.EventKindToolCallAccepted, map[string]any{"call_id": "d3", "attempt_id": "att-r1", "participant": "rev-a", "name": "mcp_describe", "class": "none", "args_sha256": sum(describeArgs)}),
+		chatFrame(t, 55, wire.EventKindToolResult, map[string]any{"result_id": "rd3", "call_id": "d3", "status": "executed", "journal_seq": 3}),
+		chatFrame(t, 56, wire.EventKindVerdictEvidence, map[string]any{"verdict_id": "v1", "attempt_id": "att-r1", "participant": "rev-a", "result_ids": []string{"rd1", "rd2", "rd3"}}),
+	)
+	if n := lookupCount(a.state, "t1"); n != 2 {
+		t.Errorf("lookupCount = %d, want 2: the unoffered and the malformed describe", n)
+	}
+}
+
+// The reply's per-preset lists, merged into the state, are what the tab shows.
+func TestParticipantsTabShowsTheMergedReplyPerPreset(t *testing.T) {
+	asciiProfile(t)
+	s := MergeStatus(State{}, &wire.StatusReply{Participants: []wire.Participant{{ID: "auth", MCPByIndex: []wire.MCPByIndex{
+		{Preset: "mcpreview", Servers: []string{"wiki"}},
+		{Preset: "mcpsolo", Servers: []string{"docs"}},
+	}}}})
+	var info ParticipantInfo
+	for _, p := range s.Participants {
+		if p.ID == "auth" {
+			info = p
+		}
+	}
+	got := strings.Join(participantDetail(s, info, time.Now()), "\n")
+	for _, want := range []string{"mcp by index (mcpreview): wiki", "mcp by index (mcpsolo): docs"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("detail lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "wiki, docs") || strings.Contains(got, "docs, wiki") {
+		t.Errorf("a preset shows another preset's servers:\n%s", got)
 	}
 }
