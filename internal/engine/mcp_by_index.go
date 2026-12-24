@@ -143,9 +143,9 @@ func (e *Engine) mcpResolveByIndex(t *openTurn, groups []string, caller, server,
 // mcp_not_offered with fixed text and takes one of the role's tool calls.
 // mcp_describe is answered from the pin. A resolved mcp_call of a read tool is
 // the call of that tool with the inner arguments, through the same path a
-// direct call takes (v13 delta, section 4). Until the task that stages it, a
-// resolved mcp_call of an effect tool is a tool error saying the tool is not
-// available yet: nothing is sent and nothing is staged.
+// direct call takes (v13 delta, section 4). A resolved
+// mcp_call of an effect tool is staged by the author through mcpStageEffect,
+// as a direct call is; any other caller gets mcp_not_offered.
 func (e *Engine) mcpByIndexEffect(fs *workspace.Confined, t *openTurn, caller string, groups []string, attemptID string, hook func(turnID, attemptID, name string)) toolEffect {
 	return func(call journal.ToolCall, lim tools.CallLimit, args json.RawMessage, recheck func() error) (tools.Result, error) {
 		if hook != nil {
@@ -167,7 +167,13 @@ func (e *Engine) mcpByIndexEffect(fs *workspace.Confined, t *openTurn, caller st
 			return e.mcpDescribeResult(call, lim, offered)
 		}
 		if offered.class != config.MCPClassRead {
-			return e.mcpToolError(call, lim, mcpErrNotAvailableYet, "%s is not available yet for this tool", call.Name)
+			// An effect is staged through the path a direct call takes. Only
+			// the author stages; for any other caller the tool does not
+			// resolve to anything it may call.
+			if caller != t.author {
+				return e.mcpNotOfferedResult(call, lim)
+			}
+			return e.mcpStageEffect(t, caller, attemptID, en, nil)(call, lim, env.arguments, recheck)
 		}
 		// The call of the tool: the hook ran above, and the inner arguments
 		// are the bytes received, absent when the member was.

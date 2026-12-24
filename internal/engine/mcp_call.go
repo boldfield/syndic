@@ -46,7 +46,6 @@ const (
 	mcpErrEffectLimit     = "mcp_effect_limit"
 	mcpErrNoSuchEffect    = "mcp_no_such_effect"
 	mcpErrRefused         = "mcp_refused"
-	mcpErrNotAvailableYet = "mcp_by_index_unavailable"
 	mcpErrNoTransport     = "mcp_no_transport"
 	mcpErrNoIdentity      = "mcp_no_server_identity"
 	mcpErrNotSent         = "mcp_not_sent"
