@@ -11,6 +11,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -283,6 +284,11 @@ func TestMCPIndexScrubsDescriptions(t *testing.T) {
 	if strings.Contains(msg.Content, "search") {
 		t.Fatalf("the credential value is in the index: %q", lines)
 	}
+	// The lines as sent, whole: the value replaced by the marker in alpha's
+	// summary, fanout's unchanged.
+	if want := "docs/alpha read: " + transport.ScrubMarker + "es\ndocs/fanout read: deep"; strings.Join(lines, "\n") != want {
+		t.Fatalf("index lines %q, want %q", lines, want)
+	}
 }
 
 // A reviewer holds the deferred read tools in reviewer_tools, the author a
@@ -537,13 +543,67 @@ reviewer_tools = ["mcp:wiki"]
 mcp_deferred = ["docs"]
 `
 
+// mcpIndexLine is the form of one line of the index, `<server>/<tool>
+// <class>: <summary>`, at the start of a line: a bare line, outside the
+// index's fence, is a leak as much as the block is.
+var mcpIndexLine = regexp.MustCompile(`(?m)^[a-z]+/[a-z]+ (?:read|effect): `)
+
+// wantNeither fails if the request carries the index, as its fenced block or
+// as a bare line of it anywhere in its messages, or either built-in tool.
 func wantNeither(t *testing.T, what string, req transport.CompleteRequest) {
 	t.Helper()
-	if _, _, _, ok := indexOf(t, req); ok || strings.Contains(requestText(req), "MCP TOOL INDEX") {
+	text := requestText(req)
+	if _, _, _, ok := indexOf(t, req); ok || strings.Contains(text, "MCP TOOL INDEX") {
 		t.Fatalf("%s carries the index", what)
+	}
+	if m := mcpIndexLine.FindString(text); m != "" {
+		t.Fatalf("%s carries the index line %q:\n%s", what, m, text)
 	}
 	if hasTool(req, tools.NameMCPDescribe) || hasTool(req, tools.NameMCPCall) {
 		t.Fatalf("%s carries a built-in tool: %v", what, indexToolNames(req))
+	}
+}
+
+// wantMessages fails unless the request's messages are exactly want, role and
+// content alike, in order.
+func wantMessages(t *testing.T, what string, req transport.CompleteRequest, want []transport.Message) {
+	t.Helper()
+	if len(req.Messages) != len(want) {
+		t.Fatalf("%s carries %d messages, want %d:\n%s", what, len(req.Messages), len(want), requestText(req))
+	}
+	for i, m := range req.Messages {
+		if m.Role != want[i].Role || m.Content != want[i].Content {
+			t.Fatalf("%s message %d is %s:\n%s\nwant %s:\n%s", what, i, m.Role, m.Content, want[i].Role, want[i].Content)
+		}
+	}
+}
+
+// deliveryLeaks are the bytes of docs's definitions and of the two built-in
+// tools that no delivery may carry: a delivery is the terminal record, with
+// no tool of any kind.
+var deliveryLeaks = []string{"MCP TOOL INDEX", `"inputSchema"`, "searches", "deep", `"name":"alpha"`, `"name":"fanout"`, `"description"`, "mcp_describe", "mcp_call"}
+
+// wantDeliveryCarriesNothingOf fails if the delivery carries any of the
+// author's index lines, a bare index line of any form, or a definition.
+func wantDeliveryCarriesNothingOf(t *testing.T, what string, req transport.CompleteRequest, authorLines []string) {
+	t.Helper()
+	if len(authorLines) == 0 {
+		t.Fatalf("no author index lines to check %s against", what)
+	}
+	wantNeither(t, what, req)
+	if len(req.Tools) != 0 {
+		t.Fatalf("%s carries tools %v", what, indexToolNames(req))
+	}
+	text := requestText(req)
+	for _, line := range authorLines {
+		if strings.Contains(text, line) {
+			t.Fatalf("%s carries the author's index line %q:\n%s", what, line, text)
+		}
+	}
+	for _, leak := range deliveryLeaks {
+		if strings.Contains(text, leak) {
+			t.Fatalf("%s carries %q:\n%s", what, leak, text)
+		}
 	}
 }
 
@@ -595,9 +655,16 @@ func TestMCPIndexRefereeAndDeliveryCarryNeither(t *testing.T) {
 		t.Fatalf("the referee's request carries tools %v", indexToolNames(reqs[1]))
 	}
 
+	// The deliveries, with the author holding the deferred docs and the
+	// reviewer wiki alone, so that no request of the reviewer's carries an
+	// index line: a line of the author's in either delivery is a leak. Each
+	// delivery is read whole, as the adapter received it, and must be exactly
+	// the terminal record the delivery renders from the turn's outcome and
+	// the reviewer's one verdict; nothing of the author's index or of docs's
+	// definitions is anywhere in it.
 	t.Cleanup(engine.EnableDelivery())
 	c := mcpCallHarness{
-		roster: mcpIndexRoster,
+		roster: mcpDirectOnlyRoster,
 		pin:    []string{"docs", "wiki"},
 		scripts: map[string][]fake.Step{
 			"author":   {enginetest.Reply(authorText), ack()},
@@ -605,15 +672,35 @@ func TestMCPIndexRefereeAndDeliveryCarryNeither(t *testing.T) {
 		},
 	}
 	dh, _ := c.start(t)
-	turn := submitIndexed(t, dh, "mcpreview")
+	turn := submitIndexed(t, dh, "mcpdirect")
 	wantEnd(t, dh, turn, engine.StateApproved, "all_approved")
 	waitDeliveries(t, dh, turn, 2)
+	_, _, authorLines, ok := indexOf(t, requestsOf(dh, "author")[0])
+	if !ok || strings.Join(authorLines, "\n") != "docs/alpha read: searches\ndocs/fanout read: deep" {
+		t.Fatalf("the author's index lines are %q (%v)", authorLines, ok)
+	}
+	reviews := requestsOf(dh, "reviewer")
+	if len(reviews) != 2 {
+		t.Fatalf("%d reviewer requests, want the review and the delivery", len(reviews))
+	}
+	wantNeither(t, "the reviewer's review request", reviews[0])
 	for _, id := range []string{"author", "reviewer"} {
 		reqs := deliveryCalls(dh, id)
 		if len(reqs) != 1 {
 			t.Fatalf("%s received %d deliveries", id, len(reqs))
 		}
-		wantNeither(t, id+"'s delivery", reqs[0])
+		d := reqs[0]
+		if d.Envelope.CandidateHash == "" {
+			t.Fatalf("%s's delivery names no candidate", id)
+		}
+		want := prompt.Delivery(prompt.DeliveryInput{
+			TerminalState:   engine.StateApproved,
+			TerminalReason:  "all_approved",
+			CandidateHash:   d.Envelope.CandidateHash,
+			ReviewerOutputs: []prompt.ReviewerOutput{{Participant: "reviewer", Output: fake.VerdictApprove(reviews[0].Envelope.CandidateHash, reviews[0].Envelope.AttemptID)}},
+		})
+		wantMessages(t, id+"'s delivery", d, want)
+		wantDeliveryCarriesNothingOf(t, id+"'s delivery", d, authorLines)
 	}
 }
 

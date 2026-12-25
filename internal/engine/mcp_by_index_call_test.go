@@ -82,6 +82,14 @@ func runInnerCalls(t *testing.T, roster string, referee []fake.Step, specs ...st
 	return run
 }
 
+// delivered are the bodies of the tool results the author's last request
+// carries, in call order: the results as the model received them.
+func (r innerRun) delivered(t *testing.T) []string {
+	t.Helper()
+	reqs := requestsOf(r.h, "author")
+	return deliveredBodies(t, reqs[len(reqs)-1])
+}
+
 // roleCalls is the role calls the author's account records for the turn.
 func (r innerRun) roleCalls(t *testing.T) int {
 	t.Helper()
@@ -157,6 +165,18 @@ func TestMCPCallByIndexInnerArgumentsAreRefusedAsADirectCallIs(t *testing.T) {
 		}
 		if _, ok := want.resolved(t, want.calls[i]); ok {
 			t.Fatalf("direct call %d has a resolved record", i)
+		}
+	}
+	// As the model received them: the request after the step carries the
+	// seven results, each refusal's body the direct run's delivered body and
+	// the journaled one.
+	gd, wd := got.delivered(t), want.delivered(t)
+	if len(gd) != len(inner)+1 || len(wd) != len(inner)+1 {
+		t.Fatalf("delivered %d results by index, %d direct, want %d", len(gd), len(wd), len(inner)+1)
+	}
+	for i := range inner {
+		if gd[i] != wd[i] || gd[i] != strings.TrimSuffix(mcpResultText(t, got.h, got.calls[i]), "\n") {
+			t.Fatalf("call %d: delivered by index %q, direct %q", i, gd[i], wd[i])
 		}
 	}
 	if got.seam.sent() != 1 || want.seam.sent() != 1 || got.seam.preflight != 1 || want.seam.preflight != 1 {
@@ -368,6 +388,33 @@ func TestMCPCallByIndexCountsAsADirectCallDoes(t *testing.T) {
 	denied, refused := mcpResultText(t, got.h, got.calls[3]), mcpResultText(t, got.h, got.calls[4])
 	if !strings.Contains(denied, "the referee did not allow the call") || !strings.Contains(refused, "the call was refused by the") || !strings.Contains(refused, "check: ") {
 		t.Fatalf("denied %q, refused %q: not the direct refusals", denied, refused)
+	}
+	// As the model received them: the request after the step carries the
+	// nine results as tool messages, and each body is the direct run's
+	// delivered body, the schema refusal's with the one sentence added, and
+	// is the journaled body; so the referee's denial and the pre-send
+	// refusal reach the model with the direct call's cause, rule and reason.
+	gd, wd := got.delivered(t), want.delivered(t)
+	if len(gd) != len(inner) || len(wd) != len(inner) {
+		t.Fatalf("delivered %d results by index, %d direct, want %d", len(gd), len(wd), len(inner))
+	}
+	for i := range inner {
+		journaled := strings.TrimSuffix(mcpResultText(t, got.h, got.calls[i]), "\n")
+		if gd[i] != journaled {
+			t.Fatalf("call %d was delivered as %q, journaled %q", i, gd[i], journaled)
+		}
+		if i == 1 {
+			if gd[i] != wd[i]+" The tool mcp_describe returns the definition of the tool." {
+				t.Fatalf("schema refusal delivered by index %q, direct %q", gd[i], wd[i])
+			}
+			continue
+		}
+		if gd[i] != wd[i] {
+			t.Fatalf("call %d: delivered by index %q, direct %q", i, gd[i], wd[i])
+		}
+	}
+	if !strings.Contains(gd[3], "the referee did not allow the call") || !strings.Contains(gd[4], "the call was refused by the") || !strings.Contains(gd[4], "check: ") {
+		t.Fatalf("delivered denied %q, refused %q: not the direct refusals", gd[3], gd[4])
 	}
 }
 

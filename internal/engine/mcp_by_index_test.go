@@ -158,6 +158,21 @@ func TestMCPByIndexNotOfferedIsOneAnswerAndCountsOneRoleCall(t *testing.T) {
 	if seam.sent() != 4 {
 		t.Fatalf("%d calls sent, want 4", seam.sent())
 	}
+	// As the model received them: the request after the step carries the
+	// fifteen results, the ten unresolved calls' each the fixed text, and
+	// every body the journaled one.
+	bodies := r.delivered(t)
+	if len(bodies) != len(calls) {
+		t.Fatalf("the next request carries %d tool results, want %d", len(bodies), len(calls))
+	}
+	for i, c := range calls {
+		if want := strings.TrimSuffix(resultBody(t, h, c), "\n"); bodies[i] != want {
+			t.Fatalf("call %d was delivered as %q, journaled %q", i, bodies[i], want)
+		}
+		if i < 10 && bodies[i] != mcpNotOfferedText {
+			t.Fatalf("call %d was delivered as %q, want the fixed text", i, bodies[i])
+		}
+	}
 	// The live counters, read as the author's answer is requested, after the
 	// step: the ten unresolved calls and the four direct calls took a role
 	// call each and the derived name none; the four direct calls alone took
@@ -320,6 +335,12 @@ func TestMCPByIndexToolOfAnotherSetIsNotOffered(t *testing.T) {
 		if body := resultBody(t, h, c); body != mcpNotOfferedText {
 			t.Fatalf("call %d: %q, want the fixed answer", i, body)
 		}
+	}
+	// As the model received them: the request after the step carries the
+	// three results, the two refusals' each the fixed text.
+	reqs := requestsOf(h, "author")
+	if bodies := deliveredBodies(t, reqs[len(reqs)-1]); len(bodies) != 3 || bodies[0] != mcpNotOfferedText || bodies[1] != mcpNotOfferedText {
+		t.Fatalf("the next request carries %q, want the fixed text twice and the call-limit refusal", bodies)
 	}
 	if acct, ok := accountOf(t, h, turn, 0); !ok || acct.Figures == nil || acct.Figures.Calls != 2 {
 		t.Fatalf("account %+v, want 2 role calls", acct)
@@ -505,10 +526,18 @@ func TestMCPDescribeIsNotAuthorEvidence(t *testing.T) {
 	if strings.Contains(packet, tools.NameMCPDescribe) || !strings.Contains(packet, tools.NameMCPCall) {
 		t.Fatalf("author evidence %q", packet)
 	}
-	// The reviewer's request, as sent: nothing of the describe, neither its
-	// call nor the returned bytes, is anywhere in it.
+	// The reviewer's request, as sent: its AUTHOR EVIDENCE block is exactly
+	// the packet of the one call, and nothing of the describe, neither its
+	// call nor the returned bytes, is anywhere in the request.
 	describe := strings.TrimSuffix(resultBody(t, h, calls[0]), "\n")
-	for i, q := range requestsOf(h, "reviewer") {
+	reviews := requestsOf(h, "reviewer")
+	if len(reviews) != 1 {
+		t.Fatalf("%d reviewer requests, want 1", len(reviews))
+	}
+	for i, q := range reviews {
+		if got := fenced(t, messagesText(q), "AUTHOR EVIDENCE"); got != strings.TrimSuffix(packet, "\n") {
+			t.Fatalf("reviewer request %d was sent the evidence\n%q\nwant exactly the packet\n%q", i, got, packet)
+		}
 		text := requestText(q)
 		for _, leak := range []string{tools.NameMCPDescribe + " (id", `"inputSchema"`, describe} {
 			if strings.Contains(text, leak) {

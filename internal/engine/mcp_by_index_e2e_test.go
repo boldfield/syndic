@@ -20,6 +20,7 @@ import (
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/mcp/client"
 	"github.com/boldfield/syndic/internal/mcp/mcptest"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -81,6 +82,9 @@ type e2eRun struct {
 	seam *mcpSeam
 	turn string
 	reqs map[string][]transport.CompleteRequest
+	// deliveries are the review turn's terminal deliveries by recipient, when
+	// the run had delivery on; otherwise empty.
+	deliveries map[string][]transport.CompleteRequest
 	// servers are the fake MCP servers by name, which receive every
 	// tools/call through the protocol client.
 	servers map[string]*mcptest.Server
@@ -97,13 +101,29 @@ type e2eRun struct {
 // a second turn of the conversation is admitted, whose history document is
 // recorded, and runs to its approval.
 func runE2E(t *testing.T, roster string, byIndex bool) e2eRun {
-	return runE2EWith(t, roster, byIndex, true)
+	return runE2EOpts(t, e2eOpts{roster: roster, byIndex: byIndex, describe: true})
 }
 
 // runE2EWith is runE2E with the author's describe optional: the parity test
 // runs the scripts without it so that every counter is of the same calls.
 func runE2EWith(t *testing.T, roster string, byIndex, describe bool) e2eRun {
+	return runE2EOpts(t, e2eOpts{roster: roster, byIndex: byIndex, describe: describe})
+}
+
+// e2eOpts are the choices of one run of the script.
+type e2eOpts struct {
+	roster            string
+	byIndex, describe bool
+	// delivery turns terminal delivery on for the run: each turn's two
+	// deliveries are awaited before the run goes on, and the review turn's
+	// are recorded by recipient in e2eRun.deliveries. The requests in
+	// e2eRun.reqs are then the turn's own, deliveries left out.
+	delivery bool
+}
+
+func runE2EOpts(t *testing.T, o e2eOpts) e2eRun {
 	t.Helper()
+	roster, byIndex, describe := o.roster, o.byIndex, o.describe
 	read := func(id, q string) transport.ToolCall {
 		if byIndex {
 			return call(id, "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"`+q+`"}}`)
@@ -142,6 +162,19 @@ func runE2EWith(t *testing.T, roster string, byIndex, describe bool) e2eRun {
 		},
 		"reviewer": {probed(blockStep("b1"), probe), probed(v2Verdict("1", "approve", "", "b1 withdrawn"), probe), approveStep()},
 	}, reply: e2eServers(t, servers)}
+	if o.delivery {
+		// Each participant receives a delivery of each of the two turns and
+		// acknowledges it: the review turn's delivery comes before the second
+		// turn's one request to the participant, so its acknowledgement sits
+		// before that last step, and the second turn's after it. Delivery is
+		// enabled before the engine is built.
+		t.Cleanup(engine.EnableDelivery())
+		for _, id := range []string{"author", "reviewer"} {
+			steps := c.scripts[id]
+			last := steps[len(steps)-1]
+			c.scripts[id] = append(append(steps[:len(steps)-1:len(steps)-1], ack(), last), ack())
+		}
+	}
 	h, seam := c.start(t)
 	engineOf = h.Engine
 	// Every turn is driven through the daemon's socket, as the TUI drives it.
@@ -152,7 +185,29 @@ func runE2EWith(t *testing.T, roster string, byIndex, describe bool) e2eRun {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
-	reqs := map[string][]transport.CompleteRequest{"author": requestsOf(h, "author"), "reviewer": requestsOf(h, "reviewer")}
+	// The review turn's deliveries, when on, are complete before anything
+	// else is sent to either adapter, so each script's steps are taken in
+	// order; the requests of the turn are then read with the deliveries
+	// left out, and the deliveries recorded on their own.
+	deliveries := map[string][]transport.CompleteRequest{}
+	if o.delivery {
+		waitDeliveries(t, h, reply.TurnID, 2)
+		for _, id := range []string{"author", "reviewer"} {
+			for _, d := range deliveryCalls(h, id) {
+				if d.Envelope.TurnID == reply.TurnID {
+					deliveries[id] = append(deliveries[id], d)
+				}
+			}
+		}
+	}
+	reqs := map[string][]transport.CompleteRequest{}
+	for _, id := range []string{"author", "reviewer"} {
+		for _, q := range requestsOf(h, id) {
+			if q.Envelope.Phase != phaseDelivery {
+				reqs[id] = append(reqs[id], q)
+			}
+		}
+	}
 	if _, err := cl.Apply(ctx, reply.TurnID); err != nil {
 		t.Fatal(err)
 	}
@@ -172,9 +227,12 @@ func runE2EWith(t *testing.T, roster string, byIndex, describe bool) e2eRun {
 	// running when the harness closes its journal would write to a closed
 	// database.
 	wantEnd(t, h, next.TurnID, engine.StateApproved, "all_approved")
+	if o.delivery {
+		waitDeliveries(t, h, next.TurnID, 2)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	return e2eRun{h: h, seam: seam, turn: reply.TurnID, reqs: reqs, servers: servers, used: slices.Clone(used), history: e2eToken.ReplaceAllString(strings.ReplaceAll(string(doc), reply.TurnID, "TURN"), "ID")}
+	return e2eRun{h: h, seam: seam, turn: reply.TurnID, reqs: reqs, deliveries: deliveries, servers: servers, used: slices.Clone(used), history: e2eToken.ReplaceAllString(strings.ReplaceAll(string(doc), reply.TurnID, "TURN"), "ID")}
 }
 
 // e2eServer is a fake MCP server of the current revision that lists tools
@@ -426,10 +484,7 @@ func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
 
 func strp(s string) *string { return &s }
 
-var (
-	e2eEffectBlock = regexp.MustCompile(`(?s)=+ [0-9a-f]+ BEGIN EFFECT .*?=+ [0-9a-f]+ END EFFECT [^\n]*`)
-	e2eIndexLine   = regexp.MustCompile(`(?m)^[a-z]+/[a-z]+ (?:read|effect): `)
-)
+var e2eEffectBlock = regexp.MustCompile(`(?s)=+ [0-9a-f]+ BEGIN EFFECT .*?=+ [0-9a-f]+ END EFFECT [^\n]*`)
 
 // e2eWikiAlphaDefinition is the provider tool of wiki's alpha as the reviewer
 // of e2eRoster is offered it: the name it has as the one tool of the set, the
@@ -457,9 +512,10 @@ func e2eWikiAlphaDefinition(t *testing.T) transport.Tool {
 // request to a participant other than the one that holds the tool, except the
 // pinned definition of a staged effect in the reviewers' requests. The
 // reviewer holds wiki only; the referee's requests carry nothing of docs but
-// the call it decides.
+// the call it decides; and the terminal deliveries, read whole, are the
+// terminal record alone.
 func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
-	r := runE2E(t, e2eDeferredRoster, true)
+	r := runE2EOpts(t, e2eOpts{roster: e2eDeferredRoster, byIndex: true, describe: true, delivery: true})
 	// The one thing of docs a reviewer is sent: the staged effect's pinned
 	// definition, as the effect block renders it, byte for byte. Only that
 	// exact text is exempt from the definition check; every other byte of the
@@ -474,7 +530,7 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 		full := requestText(q)
 		// No index line anywhere in the request, inside an effect block or
 		// outside one.
-		if m := e2eIndexLine.FindString(full); m != "" {
+		if m := mcpIndexLine.FindString(full); m != "" {
 			t.Fatalf("reviewer request %d carries the index line %q:\n%s", i, m, full)
 		}
 		if strings.Contains(full, "MCP TOOL INDEX") {
@@ -538,6 +594,53 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 	}
 	if referees != 3 {
 		t.Fatalf("%d referee requests, want 3", referees)
+	}
+
+	// The terminal deliveries, as each adapter received them: exactly the
+	// terminal record the delivery renders from the turn's outcome, the
+	// reviewer's verdict of the approving round (a revision clears the
+	// earlier round's outputs, v2 section 4) and the one block, withdrawn
+	// against the revised candidate; and nothing of the author's index lines
+	// or of docs's definitions anywhere in either.
+	_, _, authorLines, ok := indexOf(t, r.reqs["author"][0])
+	if !ok || len(authorLines) != 2 {
+		t.Fatalf("the author's index lines are %q (%v)", authorLines, ok)
+	}
+	reviews := r.reqs["reviewer"]
+	blocks, err := r.h.Store.AllBlocksForTurn(r.turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 1 || blocks[0].State != "withdrawn" || blocks[0].WithdrawnAgainstHash == nil {
+		t.Fatalf("blocks %+v, want b1 withdrawn against the revised candidate", blocks)
+	}
+	in := prompt.DeliveryInput{
+		TerminalState:  engine.StateApproved,
+		TerminalReason: "all_approved",
+		ReviewerOutputs: []prompt.ReviewerOutput{
+			{Participant: "reviewer", Output: v2Verdict("1", "approve", "", "b1 withdrawn").Build(reviews[1])},
+		},
+		OpenBlocks: []prompt.OpenBlock{{
+			BlockID:              blocks[0].ID,
+			State:                blocks[0].State,
+			Severity:             blocks[0].Severity,
+			Evidence:             blocks[0].Evidence,
+			Remedy:               blocks[0].Remedy,
+			WithdrawnAgainstHash: blocks[0].WithdrawnAgainstHash,
+		}},
+	}
+	for _, id := range []string{"author", "reviewer"} {
+		ds := r.deliveries[id]
+		if len(ds) != 1 {
+			t.Fatalf("%s received %d deliveries of the review turn, want 1", id, len(ds))
+		}
+		d := ds[0]
+		if d.Envelope.CandidateHash == "" || d.Envelope.CandidateHash != *blocks[0].WithdrawnAgainstHash {
+			t.Fatalf("%s's delivery names the candidate %q, want the revised one %q", id, d.Envelope.CandidateHash, *blocks[0].WithdrawnAgainstHash)
+		}
+		in.CandidateHash = d.Envelope.CandidateHash
+		wantMessages(t, id+"'s delivery", d, prompt.Delivery(in))
+		wantDeliveryCarriesNothingOf(t, id+"'s delivery", d, authorLines)
 	}
 }
 

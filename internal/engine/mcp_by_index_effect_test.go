@@ -120,8 +120,13 @@ func TestMCPCallByIndexEffectListMatchesDirect(t *testing.T) {
 	if direct != indexed {
 		t.Fatalf("effect list differs:\ndirect:\n%s\nby index:\n%s", direct, indexed)
 	}
-	if pinned := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); !strings.Contains(indexed, pinned) {
-		t.Fatalf("the effect staged by index lacks its pinned definition %s:\n%s", pinned, indexed)
+	// The block, between its delimiter lines, is exactly the effect's id,
+	// server and tool, the pinned definition byte for byte and the arguments
+	// the effect was staged with, as v9 has a reviewer shown an effect.
+	pinned := strings.TrimSuffix(string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes), "\n")
+	want := "Effect: e1\nServer: docs\nTool: alpha\nPinned definition:\n" + pinned + "\nArguments:\n" + `{"q":"a"}`
+	if indexed != want {
+		t.Fatalf("the effect staged by index is shown as\n%s\nwant exactly\n%s", indexed, want)
 	}
 }
 
