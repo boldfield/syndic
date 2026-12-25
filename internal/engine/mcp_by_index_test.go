@@ -73,6 +73,14 @@ func TestMCPByIndexEnvelopeRefusalsCountNothing(t *testing.T) {
 	}); err != nil || len(mcpCalls) != 0 {
 		t.Fatalf("mcp calls %v, %v", mcpCalls, err)
 	}
+	if recs, err := h.Store.ResolvedCallsByTurn(turn, ""); err != nil || len(recs) != 0 {
+		t.Fatalf("resolved records %+v, %v, want none", recs, err)
+	}
+	for i, c := range calls[:len(refused)] {
+		if _, ok, err := h.Store.ResolvedCall(c.ID); err != nil || ok {
+			t.Fatalf("call %d (%s) has a resolved record: %v", i, refused[i], err)
+		}
+	}
 	if n := len(requestsOf(h, "author")); n != 2 {
 		t.Fatalf("%d author requests, want 2", n)
 	}
