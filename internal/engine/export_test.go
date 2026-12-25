@@ -575,3 +575,28 @@ func (e *Engine) MCPCallsUsed(participant string) int {
 	}
 	return e.open.mcpCalls[participant]
 }
+
+// ReviewerCallsUsed is the count of tool calls charged to participant id in
+// the reviewer's scope of the open turn, as tools.max_reviewer_calls is
+// checked against it: the current round of review, or the current proposal or
+// critique phase of a deliberate turn. It is -1 when no turn is open.
+func (e *Engine) ReviewerCallsUsed(id string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.open == nil {
+		return -1
+	}
+	return e.open.reviewerCalls[id]
+}
+
+// AuthorCallsUsed is the count of tool calls charged to the author of the open
+// turn, as tools.max_calls_per_turn is checked against it, or -1 when no turn
+// is open.
+func (e *Engine) AuthorCallsUsed() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.open == nil {
+		return -1
+	}
+	return e.open.toolCallsUsed
+}

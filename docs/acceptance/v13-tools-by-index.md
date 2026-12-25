@@ -12,6 +12,8 @@ Lines not covered, and lines that fail:
 - Not covered: none. One part had no test and was added: a deferred tool with no pin, or whose pin does not match the listing, has no line in the index (line 6, `internal/engine.TestMCPIndexHasNoLineForAToolWithoutAMatchingPin`).
 - Failing: none.
 
+Every row that states what a call counts, or that it counts nothing (the role's tool calls, `mcp.max_calls` and `mcp.max_reviewer_calls`, preflights and sends), is proved by a test that reads the live counter after the last charge could have been made and asserts the exact figure: the author's MCP count through `MCPCallsUsed` as its next request is answered, the role's count through the account's figures (written from the live counter when the candidate is frozen or the solo answer accepted) or through `AuthorCallsUsed`, and a reviewer's two counts through `MCPCallsUsed` and `ReviewerCallsUsed` as its verdict is requested. A test that only reads journal rows, or that only shows a later call still runs, would pass with a charge added after the step or past the allowance; these do not.
+
 The candidate hash is not equal between the two runs of the parity test, by design: the identity binds the manifest hash (which records `mcp_deferred`), the turn and attempt ids and the call ids, which differ. The test recomputes each frozen hash from the identity's inputs, checks that content, evidence results, round, context, changes and effects are the same in both runs, and checks that the by-index identity with the direct run's manifest hash, ids and call ids substituted hashes to the direct run's frozen hash.
 
 | Line | Tests |

@@ -92,6 +92,18 @@ func (r innerRun) roleCalls(t *testing.T) int {
 	return acct.Figures.Calls
 }
 
+// liveCounts are a participant's live counts, read while the turn is open.
+type liveCounts struct{ mcp, role int }
+
+// reviewerCountsAt is the reviewer's step s that, as it is answered, sends
+// the reviewer's live MCP count and role call count on ch, after the
+// reviewer's tool step and every charge it could have made.
+func reviewerCountsAt(s fake.Step, h **enginetest.Harness, ch chan<- liveCounts) fake.Step {
+	return probed(s, func(transport.CompleteRequest) {
+		ch <- liveCounts{mcp: (*h).Engine.MCPCallsUsed("reviewer"), role: (*h).Engine.ReviewerCallsUsed("reviewer")}
+	})
+}
+
 func (r innerRun) resolved(t *testing.T, c journal.ToolCall) (journal.ResolvedCall, bool) {
 	t.Helper()
 	rec, ok, err := r.h.Store.ResolvedCall(c.ID)
@@ -161,6 +173,17 @@ func TestMCPCallByIndexInnerArgumentsAreRefusedAsADirectCallIs(t *testing.T) {
 	if n := len(mcpCallsOf(t, got.h, got.turn)); n != 1 {
 		t.Fatalf("%d MCP calls journaled, want 1", n)
 	}
+	// The live counters, read as the author's answer is requested, after the
+	// step: in both runs the six refusals and the valid call took a role call
+	// each, and the valid call alone took an MCP call.
+	for who, r := range map[string]innerRun{"by index": got, "direct": want} {
+		if n := r.roleCalls(t); n != len(inner)+1 {
+			t.Fatalf("%s: %d role calls, want %d", who, n, len(inner)+1)
+		}
+		if r.mcpUsed != 1 {
+			t.Fatalf("%s: live MCP count %d, want 1", who, r.mcpUsed)
+		}
+	}
 }
 
 // arguments absent is {}: the schema's required member is missing, the
@@ -194,6 +217,13 @@ func TestMCPCallByIndexAbsentArgumentsAndSchemaRefusal(t *testing.T) {
 	}
 	if len(got.payloads) != 1 || got.payloads[0] != want.payloads[0] {
 		t.Fatalf("payloads\n%q\n%q", got.payloads, want.payloads)
+	}
+	// The live counters after the step, in both runs: the three refusals and
+	// the valid call took a role call each; the valid call alone an MCP call.
+	for who, r := range map[string]innerRun{"by index": got, "direct": want} {
+		if n := r.roleCalls(t); n != 4 || r.mcpUsed != 1 {
+			t.Fatalf("%s: %d role calls and live MCP count %d, want 4 and 1", who, n, r.mcpUsed)
+		}
 	}
 }
 
@@ -252,6 +282,13 @@ func TestMCPCallByIndexReachesTheServerAsADirectCallDoes(t *testing.T) {
 	if mcpResultText(t, got.h, got.calls[0]) != mcpResultText(t, want.h, want.calls[0]) {
 		t.Fatal("results differ")
 	}
+	// The live counters after the step, in both runs: the one call took one
+	// of the role's calls and one of mcp.max_calls.
+	for who, r := range map[string]innerRun{"by index": got, "direct": want} {
+		if n := r.roleCalls(t); n != 1 || r.mcpUsed != 1 {
+			t.Fatalf("%s: %d role calls and live MCP count %d, want 1 and 1", who, n, r.mcpUsed)
+		}
+	}
 }
 
 // Counting is the direct call's: refusals before the allowance consume none of
@@ -287,6 +324,11 @@ func TestMCPCallByIndexCountsAsADirectCallDoes(t *testing.T) {
 	// allowance of four; the two refusals past it leave the counter there.
 	if got.mcpUsed != 4 || want.mcpUsed != 4 {
 		t.Fatalf("live MCP count %d by index, %d direct, want 4", got.mcpUsed, want.mcpUsed)
+	}
+	// Each of the nine calls entered its tool and took one of the role's
+	// calls, the two past the allowance included, in both runs.
+	if g, w := got.roleCalls(t), want.roleCalls(t); g != 9 || w != 9 {
+		t.Fatalf("role calls %d by index, %d direct, want 9", g, w)
 	}
 	// Every call that got as far as the referee is among the earlier calls of
 	// the next payload, denied one included; a call refused before it is too.
@@ -390,7 +432,11 @@ func TestMCPCallByIndexNextRefereePayloadListsTheFirstCall(t *testing.T) {
 
 // A reviewer with a deferred read tool calls it through mcp_call under the
 // reviewer's bound, and its result is its own evidence as a direct call's is.
+// The reviewer's live counts, read as its verdict is requested, hold the one
+// MCP call and the two role calls.
 func TestMCPCallByIndexReviewerCallsUnderItsBound(t *testing.T) {
+	var h *enginetest.Harness
+	live := make(chan liveCounts, 1)
 	c := mcpCallHarness{
 		roster: mcpIndexRoster,
 		pin:    []string{"docs", "wiki"},
@@ -398,7 +444,7 @@ func TestMCPCallByIndexReviewerCallsUnderItsBound(t *testing.T) {
 			"author": {enginetest.Reply(authorText), allowReply()},
 			"reviewer": {toolStepWith(
 				call("r1", "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"a"}}`),
-				call("r2", "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"b"}}`)), approveStep()},
+				call("r2", "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"b"}}`)), reviewerCountsAt(approveStep(), &h, live)},
 		},
 	}
 	h, seam := c.start(t)
@@ -427,6 +473,12 @@ func TestMCPCallByIndexReviewerCallsUnderItsBound(t *testing.T) {
 	}
 	if len(bound) != 2 || bound[0] != calls[0].Result.ID && bound[1] != calls[0].Result.ID {
 		t.Fatalf("verdict evidence %v, want the results of the reviewer's calls", bound)
+	}
+	// The sent call took the reviewer's one MCP call; the refusal at the
+	// bound took none and left the counter there. Both calls took one of the
+	// reviewer's role calls, as the direct calls do.
+	if n := <-live; n.mcp != 1 || n.role != 2 {
+		t.Fatalf("the reviewer's live counts are %d MCP calls and %d role calls, want 1 and 2", n.mcp, n.role)
 	}
 }
 
@@ -518,6 +570,16 @@ func TestMCPCallByIndexMalformedArgumentsTakeARoleCallAndNoMCPCall(t *testing.T)
 	for _, r := range []innerRun{got, want} {
 		if r.seam.sent() != 1 || len(mcpCallsOf(t, r.h, r.turn)) != 1 {
 			t.Fatalf("sent %d, journaled %d: a refusal took an MCP call", r.seam.sent(), len(mcpCallsOf(t, r.h, r.turn)))
+		}
+		// The live counters, read as the author's answer is requested, after
+		// the step: the valid call alone took the one MCP call; the six
+		// refusals and the valid call took the role's seven, and the call at
+		// the bound none.
+		if r.mcpUsed != 1 {
+			t.Fatalf("live MCP count %d, want 1", r.mcpUsed)
+		}
+		if n := r.roleCalls(t); n != len(inner)+1 {
+			t.Fatalf("%d role calls, want %d", n, len(inner)+1)
 		}
 	}
 }

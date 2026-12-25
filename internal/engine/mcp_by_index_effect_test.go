@@ -3,6 +3,7 @@ package engine_test
 import (
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -145,11 +146,28 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	refuseThenRead := func(a, b string) fake.Step {
 		return toolStepWith(call(a, "mcp_call", alpha), call(b, "mcp_call", fanout))
 	}
+	// The integrator's live counts are read as each phase's answer is
+	// requested, after the phase's step and every charge it could have made:
+	// its MCP count, and its role calls in the scope the phase counts them
+	// in, the reviewer's in a proposal and a critique and the author's in
+	// integration.
+	var h *enginetest.Harness
+	var mu sync.Mutex
+	var live []liveCounts
+	at := func(s fake.Step, role func() int) fake.Step {
+		return probed(s, func(transport.CompleteRequest) {
+			mu.Lock()
+			defer mu.Unlock()
+			live = append(live, liveCounts{mcp: h.Engine.MCPCallsUsed("author"), role: role()})
+		})
+	}
+	asReviewer := func() int { return h.Engine.ReviewerCallsUsed("author") }
+	asAuthor := func() int { return h.Engine.AuthorCallsUsed() }
 	c := mcpCallHarness{
 		roster: deliberateDeferredRoster,
 		scripts: map[string][]fake.Step{
-			"author": {refuseThenRead("a1", "a2"), allowReply(), enginetest.Reply("p1"), refuseThenRead("a3", "a4"), allowReply(), enginetest.Reply("c1"),
-				toolStepWith(call("a5", "mcp_call", alpha), call("a6", "mcp_call", alpha)), enginetest.Reply(deliberateEnvelope)},
+			"author": {refuseThenRead("a1", "a2"), allowReply(), at(enginetest.Reply("p1"), asReviewer), refuseThenRead("a3", "a4"), allowReply(), at(enginetest.Reply("c1"), asReviewer),
+				toolStepWith(call("a5", "mcp_call", alpha), call("a6", "mcp_call", alpha)), at(enginetest.Reply(deliberateEnvelope), asAuthor)},
 			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
 		},
 	}
@@ -203,6 +221,23 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	if seam.sent() != 2 || seam.calls[0].Tool != "fanout" || seam.calls[1].Tool != "fanout" {
 		t.Fatalf("sent %d before apply: %+v", seam.sent(), seam.calls)
 	}
+	// The live counts at the end of each phase, each phase counted in its own
+	// scope: in the proposal and the critique the read alone took an MCP call
+	// and the refusal and the read took the two role calls; in integration
+	// the staged effect alone took an MCP call, the second call at the
+	// allowance took none and left the counter there, and both took a role
+	// call.
+	mu.Lock()
+	defer mu.Unlock()
+	want := []liveCounts{{mcp: 1, role: 2}, {mcp: 1, role: 2}, {mcp: 1, role: 2}}
+	if len(live) != len(want) {
+		t.Fatalf("live counts %+v at %d phase ends, want %d", live, len(live), len(want))
+	}
+	for i, w := range want {
+		if live[i] != w {
+			t.Fatalf("phase %d: live counts %+v, want %+v", i, live[i], w)
+		}
+	}
 }
 
 // A deferred effect tool resolved by index and refused against its schema
@@ -244,10 +279,14 @@ func TestMCPCallByIndexReviewerCannotStageAnEffect(t *testing.T) {
 		"tools = [\"mcp:docs/alpha\"]\nreviewer_tools = [\"mcp:docs/fanout\"]\nmcp_deferred = [\"docs\"]\n", 1)
 	alpha := `{"server":"docs","tool":"alpha","arguments":{"q":"a"}}`
 	fanout := `{"server":"docs","tool":"fanout","arguments":{"v":[1]}}`
+	// The reviewer's live counts are read as its verdict is requested, after
+	// the step and every charge it could have made.
+	var h *enginetest.Harness
+	live := make(chan liveCounts, 1)
 	c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
 		"author": {enginetest.Reply(authorText), allowReply()},
 		"reviewer": {toolStepWith(call("r1", "mcp_call", alpha), call("r2", "mcp_call", alpha),
-			call("r3", "mcp_call", fanout), call("r4", "mcp_call", fanout)), approveStep()},
+			call("r3", "mcp_call", fanout), call("r4", "mcp_call", fanout)), reviewerCountsAt(approveStep(), &h, live)},
 	}}
 	h, seam := c.start(t)
 	reply, err := h.Engine.Submit(toolReq("s1", "mcpreview", workspaceDir(t)))
@@ -277,6 +316,12 @@ func TestMCPCallByIndexReviewerCannotStageAnEffect(t *testing.T) {
 	}
 	if seam.sent() != 1 || seam.calls[0].Tool != "fanout" {
 		t.Fatalf("sent %d: %+v", seam.sent(), seam.calls)
+	}
+	// The sent read alone took the reviewer's one MCP call; the two refusals
+	// took none and the call at the allowance left the counter there. All
+	// four took one of the reviewer's role calls.
+	if n := <-live; n.mcp != 1 || n.role != 4 {
+		t.Fatalf("the reviewer's live counts are %d MCP calls and %d role calls, want 1 and 4", n.mcp, n.role)
 	}
 }
 

@@ -24,7 +24,8 @@ const mcpNotOfferedText = "not offered: no such tool is available to this reques
 // A call refused at the envelope is a tool error that resolves to nothing: no
 // server is contacted, no referee asked, nothing is counted and no resolved
 // record is left. With one tool call allowed for the turn, every refusal still
-// leaves the one call for a valid describe.
+// leaves the one call for a valid describe, and the live counters, read after
+// the step, hold that one role call and no MCP call.
 func TestMCPByIndexEnvelopeRefusalsCountNothing(t *testing.T) {
 	refused := []string{
 		`mcp_describe|{"server":"docs","server":"docs","tool":"alpha"}`,
@@ -46,12 +47,8 @@ func TestMCPByIndexEnvelopeRefusalsCountNothing(t *testing.T) {
 		`mcp_call|`,
 	}
 	specs := append(append([]string{}, refused...), `mcp_describe|{"server":"docs","tool":"alpha"}`)
-	c := mcpCallHarness{
-		roster:  strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 1\n", 1),
-		pin:     []string{"docs", "wiki"},
-		referee: []fake.Step{},
-	}
-	h, seam, turn, calls := mcpSolo(t, c, specs...)
+	r := runInnerCalls(t, strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 1\n", 1), []fake.Step{}, specs...)
+	h, seam, turn, calls := r.h, r.seam, r.turn, r.calls
 	if len(calls) != len(specs) {
 		t.Fatalf("%d calls journaled, want %d", len(calls), len(specs))
 	}
@@ -84,6 +81,15 @@ func TestMCPByIndexEnvelopeRefusalsCountNothing(t *testing.T) {
 	if n := len(requestsOf(h, "author")); n != 2 {
 		t.Fatalf("%d author requests, want 2", n)
 	}
+	// The live counters, read as the author's answer is requested, after the
+	// step and every charge it could have made: the valid describe alone took
+	// one of the role's calls, and nothing took an MCP call.
+	if n := r.roleCalls(t); n != 1 {
+		t.Fatalf("%d role calls, want 1: the valid describe alone", n)
+	}
+	if r.mcpUsed != 0 {
+		t.Fatalf("the author's live MCP count is %d, want 0", r.mcpUsed)
+	}
 }
 
 // Whatever the reason there is no such tool, a call is the same tool error:
@@ -108,12 +114,8 @@ func TestMCPByIndexNotOfferedIsOneAnswerAndCountsOneRoleCall(t *testing.T) {
 	for range 4 {
 		specs = append(specs, `mcp_2_alpha|{"q":"x"}`)
 	}
-	c := mcpCallHarness{
-		roster:  mcpIndexRoster,
-		pin:     []string{"docs", "wiki"},
-		referee: []fake.Step{allowReply(), allowReply(), allowReply(), allowReply()},
-	}
-	h, seam, _, calls := mcpSolo(t, c, specs...)
+	r := runInnerCalls(t, mcpIndexRoster, []fake.Step{allowReply(), allowReply(), allowReply(), allowReply()}, specs...)
+	h, seam, calls := r.h, r.seam, r.calls
 	for i, c := range calls[:10] {
 		r := c.Result
 		if r == nil || r.Status != "error" || r.ErrorCode != "mcp_not_offered" {
@@ -134,6 +136,16 @@ func TestMCPByIndexNotOfferedIsOneAnswerAndCountsOneRoleCall(t *testing.T) {
 	if seam.sent() != 4 {
 		t.Fatalf("%d calls sent, want 4", seam.sent())
 	}
+	// The live counters, read as the author's answer is requested, after the
+	// step: the ten unresolved calls and the four direct calls took a role
+	// call each and the derived name none; the four direct calls alone took
+	// MCP calls.
+	if n := r.roleCalls(t); n != 14 {
+		t.Fatalf("%d role calls, want 14", n)
+	}
+	if r.mcpUsed != 4 {
+		t.Fatalf("the author's live MCP count is %d, want 4: the direct calls alone", r.mcpUsed)
+	}
 }
 
 // resultBody is the journaled bytes of a call's result.
@@ -150,18 +162,20 @@ func resultBody(t *testing.T, h *enginetest.Harness, c journal.ToolCall) string 
 }
 
 // An unresolved call takes one of the role's calls, as the last of three
-// under a bound of two shows.
+// under a bound of two shows; the live counters, read after the step, hold
+// the two role calls and no MCP call.
 func TestMCPByIndexNotOfferedTakesARoleCall(t *testing.T) {
-	c := mcpCallHarness{
-		roster:  strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1),
-		pin:     []string{"docs", "wiki"},
-		referee: []fake.Step{},
-	}
-	_, _, _, calls := mcpSolo(t, c,
+	r := runInnerCalls(t, strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1), []fake.Step{},
 		`mcp_describe|{"server":"nope","tool":"alpha"}`,
 		`mcp_call|{"server":"nope","tool":"alpha"}`,
 		`mcp_describe|{"server":"docs","tool":"alpha"}`)
-	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "call_limit")
+	wantCodes(t, r.calls, "mcp_not_offered", "mcp_not_offered", "call_limit")
+	if n := r.roleCalls(t); n != 2 {
+		t.Fatalf("%d role calls, want 2: the two unresolved calls, and none for the refusal at the bound", n)
+	}
+	if r.mcpUsed != 0 {
+		t.Fatalf("the author's live MCP count is %d, want 0", r.mcpUsed)
+	}
 }
 
 // Each reason a tool is not offered, through each built-in, takes one of the
@@ -659,15 +673,19 @@ func TestMCPDescribeIsNotBoundedByTheReviewerCarriers(t *testing.T) {
 // role's calls: with two allowed for the turn, the refusal and a describe in
 // one step leave a call for a describe in the next. The request after that one
 // still carries the index; the request after the bound is reached is the
-// tool-limit request, with neither built-in tool and no index.
+// tool-limit request, with neither built-in tool and no index. The live
+// counters, read as that request is answered, hold the two describes and no
+// MCP call.
 func TestMCPByIndexDerivedNameCountsNothing(t *testing.T) {
+	var h *enginetest.Harness
+	used := make(chan int, 1)
 	c := mcpCallHarness{
 		roster: strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1),
 		pin:    []string{"docs", "wiki"},
 		scripts: map[string][]fake.Step{"author": {
 			toolStepWith(call("c1", "mcp_0_alpha", `{"q":"x"}`), call("c2", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
 			toolStepWith(call("c3", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
-			enginetest.Reply(authorText),
+			probed(enginetest.Reply(authorText), func(transport.CompleteRequest) { used <- h.Engine.MCPCallsUsed("author") }),
 		}},
 	}
 	h, seam := c.start(t)
@@ -683,6 +701,14 @@ func TestMCPByIndexDerivedNameCountsNothing(t *testing.T) {
 	if seam.sent() != 0 || seam.preflight != 0 {
 		t.Fatalf("a server was contacted: sent %d, preflight %d", seam.sent(), seam.preflight)
 	}
+	// The role's account records the two describes alone, and the author's
+	// live MCP count after both steps is none: the derived name took neither.
+	if acct, ok := accountOf(t, h, turn, 0); !ok || acct.Figures == nil || acct.Figures.Calls != 2 || acct.Figures.Bound != 2 {
+		t.Fatalf("account %+v, want 2 role calls of 2", acct)
+	}
+	if n := <-used; n != 0 {
+		t.Fatalf("the author's live MCP count is %d, want 0", n)
+	}
 	reqs := requestsOf(h, "author")
 	if len(reqs) != 3 {
 		t.Fatalf("%d author requests, want 3", len(reqs))
@@ -697,13 +723,9 @@ func TestMCPByIndexDerivedNameCountsNothing(t *testing.T) {
 }
 
 // A successful describe takes none of mcp.max_calls: after two, four direct
-// calls of a tool that is not deferred still use the whole of it.
+// calls of a tool that is not deferred still use the whole of it, and the live
+// counters read after the step hold four MCP calls and six role calls.
 func TestMCPDescribeTakesNoneOfTheMCPCalls(t *testing.T) {
-	c := mcpCallHarness{
-		roster:  mcpIndexRoster,
-		pin:     []string{"docs", "wiki"},
-		referee: []fake.Step{allowReply(), allowReply(), allowReply(), allowReply()},
-	}
 	specs := []string{
 		`mcp_describe|{"server":"docs","tool":"alpha"}`,
 		`mcp_describe|{"server":"docs","tool":"fanout"}`,
@@ -711,7 +733,8 @@ func TestMCPDescribeTakesNoneOfTheMCPCalls(t *testing.T) {
 	for range 4 {
 		specs = append(specs, `mcp_2_alpha|{"q":"x"}`)
 	}
-	_, seam, _, calls := mcpSolo(t, c, specs...)
+	r := runInnerCalls(t, mcpIndexRoster, []fake.Step{allowReply(), allowReply(), allowReply(), allowReply()}, specs...)
+	seam, calls := r.seam, r.calls
 	if len(calls) != len(specs) {
 		t.Fatalf("%d calls journaled, want %d", len(calls), len(specs))
 	}
@@ -722,5 +745,11 @@ func TestMCPDescribeTakesNoneOfTheMCPCalls(t *testing.T) {
 	}
 	if seam.sent() != 4 {
 		t.Fatalf("%d calls sent, want 4", seam.sent())
+	}
+	if n := r.roleCalls(t); n != 6 {
+		t.Fatalf("%d role calls, want 6: each describe took one", n)
+	}
+	if r.mcpUsed != 4 {
+		t.Fatalf("the author's live MCP count is %d, want 4: the describes took none", r.mcpUsed)
 	}
 }
