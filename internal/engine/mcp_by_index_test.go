@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -182,6 +183,53 @@ func resultBody(t *testing.T, h *enginetest.Harness, c journal.ToolCall) string 
 	return string(b)
 }
 
+// deliveredResult is one tool result as the model received it: the tool
+// message of the request that follows the step, parsed from its fence. body
+// is the bytes between the delimiter lines, without the line feed the fence
+// adds when the result has none of its own.
+type deliveredResult struct {
+	call, status, code, body string
+}
+
+// deliveredResultHead is the head of a tool message: the note, the call's
+// name, its status with an error code when it has one, and the BEGIN line.
+var deliveredResultHead = regexp.MustCompile(`(?s)\A(.+)\ncall: ([^\n]*)\nstatus: ([a-z_]+)(?: \(([a-z_]+)\))?\n===== ([0-9a-f]+) BEGIN TOOL RESULT =====\n`)
+
+// deliveredResults are the tool results the request carries, in order, each
+// parsed from its tool message. A tool message that is not one fenced result
+// fails the test.
+func deliveredResults(t *testing.T, req transport.CompleteRequest) []deliveredResult {
+	t.Helper()
+	var out []deliveredResult
+	for _, m := range req.Messages {
+		if m.Role != "tool" {
+			continue
+		}
+		head := deliveredResultHead.FindStringSubmatch(m.Content)
+		if head == nil || !strings.Contains(head[1], "untrusted") {
+			t.Fatalf("not a fenced tool result: %q", m.Content)
+		}
+		rest := m.Content[len(head[0]):]
+		end := "===== " + head[5] + " END TOOL RESULT =====\n"
+		if !strings.HasSuffix(rest, end) {
+			t.Fatalf("the tool message does not end with its END line: %q", m.Content)
+		}
+		body := strings.TrimSuffix(strings.TrimSuffix(rest, end), "\n")
+		out = append(out, deliveredResult{call: head[2], status: head[3], code: head[4], body: body})
+	}
+	return out
+}
+
+// deliveredBodies are the bodies of deliveredResults.
+func deliveredBodies(t *testing.T, req transport.CompleteRequest) []string {
+	t.Helper()
+	var out []string
+	for _, r := range deliveredResults(t, req) {
+		out = append(out, r.body)
+	}
+	return out
+}
+
 // An unresolved call takes one of the role's calls, as the last of three
 // under a bound of two shows; the live counters, read after the step, hold
 // the two role calls and no MCP call.
@@ -304,14 +352,12 @@ func TestMCPDescribeReturnsThePinnedDefinition(t *testing.T) {
 	if len(reqs) != 2 {
 		t.Fatalf("%d author requests, want 2: a describe asks no referee", len(reqs))
 	}
-	var tool string
-	for _, m := range reqs[1].Messages {
-		if m.Role == "tool" {
-			tool = m.Content
-		}
-	}
-	if !strings.Contains(tool, body) || !strings.Contains(tool, "BEGIN") || !strings.Contains(tool, "untrusted") {
-		t.Fatalf("the result is not delivered fenced and labelled: %q", tool)
+	// The tool message of the next request is the one result, fenced and
+	// labelled, whose body is exactly the pinned bytes.
+	delivered := deliveredResults(t, reqs[1])
+	want := deliveredResult{call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(body, "\n")}
+	if len(delivered) != 1 || delivered[0] != want {
+		t.Fatalf("the next request carries the tool results %+v, want exactly %+v", delivered, want)
 	}
 }
 
@@ -321,13 +367,29 @@ func TestMCPDescribeIsScrubbed(t *testing.T) {
 	scrub.Add("searches")
 	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, scrub: scrub, referee: []fake.Step{}}
 	h, _, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
-	if body := resultBody(t, h, calls[0]); strings.Contains(body, "searches") || !strings.Contains(body, `"name":"alpha"`) {
+	body := resultBody(t, h, calls[0])
+	if strings.Contains(body, "searches") || !strings.Contains(body, `"name":"alpha"`) {
 		t.Fatalf("describe result %q", body)
+	}
+	// The scrubbed bytes are what the model is sent: the next request's one
+	// tool result is the journaled body, and the value is nowhere in the
+	// request.
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 2 {
+		t.Fatalf("%d author requests, want the step and the answer", len(reqs))
+	}
+	if got := deliveredBodies(t, reqs[1]); len(got) != 1 || got[0] != strings.TrimSuffix(body, "\n") {
+		t.Fatalf("the next request carries %q, want the scrubbed body alone", got)
+	}
+	if text := requestText(reqs[1]); strings.Contains(text, "searches") {
+		t.Fatalf("the credential value reaches the model:\n%s", text)
 	}
 }
 
 // A definition over tools.max_result_bytes is not delivered: the result is the
-// tool error of v5's rule.
+// tool error of v5's rule, in the journal and in the tool message the next
+// request carries, which holds exactly the size error and no byte of the
+// definition.
 func TestMCPDescribeOverTheResultBoundIsNotDelivered(t *testing.T) {
 	c := mcpCallHarness{
 		roster:  strings.Replace(mcpIndexRoster, "max_result_bytes = 1000", "max_result_bytes = 60", 1),
@@ -341,6 +403,25 @@ func TestMCPDescribeOverTheResultBoundIsNotDelivered(t *testing.T) {
 	}
 	if body := resultBody(t, h, calls[0]); strings.Contains(body, "inputSchema") || body != tools.TooLargeText(60) {
 		t.Fatalf("result %q", body)
+	}
+	// What the model was sent: the request after the step carries one tool
+	// result, the size error under status error (too_large), and nothing of
+	// the pinned definition anywhere in the request.
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 2 {
+		t.Fatalf("%d author requests, want the step and the answer", len(reqs))
+	}
+	delivered := deliveredResults(t, reqs[1])
+	want := deliveredResult{call: tools.NameMCPDescribe, status: "error", code: tools.ErrCodeTooLarge, body: tools.TooLargeText(60)}
+	if len(delivered) != 1 || delivered[0] != want {
+		t.Fatalf("the next request carries the tool results %+v, want exactly %+v", delivered, want)
+	}
+	pinned := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes)
+	text := requestText(reqs[1])
+	for _, leak := range []string{strings.TrimSuffix(pinned, "\n"), `"inputSchema"`, `"name":"alpha"`, `"description"`, `"properties"`} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("the next request carries %q of the definition:\n%s", leak, text)
+		}
 	}
 }
 
@@ -424,9 +505,15 @@ func TestMCPDescribeIsNotAuthorEvidence(t *testing.T) {
 	if strings.Contains(packet, tools.NameMCPDescribe) || !strings.Contains(packet, tools.NameMCPCall) {
 		t.Fatalf("author evidence %q", packet)
 	}
-	for _, m := range requestsOf(h, "reviewer")[0].Messages {
-		if strings.Contains(m.Content, tools.NameMCPDescribe+" (id") || strings.Contains(m.Content, `"inputSchema"`) {
-			t.Fatalf("the reviewer was sent the author's describe: %q", m.Content)
+	// The reviewer's request, as sent: nothing of the describe, neither its
+	// call nor the returned bytes, is anywhere in it.
+	describe := strings.TrimSuffix(resultBody(t, h, calls[0]), "\n")
+	for i, q := range requestsOf(h, "reviewer") {
+		text := requestText(q)
+		for _, leak := range []string{tools.NameMCPDescribe + " (id", `"inputSchema"`, describe} {
+			if strings.Contains(text, leak) {
+				t.Fatalf("reviewer request %d carries %q of the author's describe:\n%s", i, leak, text)
+			}
 		}
 	}
 }
@@ -462,7 +549,14 @@ func TestMCPDescribeIsNotReviewerEvidence(t *testing.T) {
 	if len(reqs) < 2 {
 		t.Fatalf("%d author requests, want a revision", len(reqs))
 	}
-	if text := requestText(reqs[1]); strings.Contains(text, `"inputSchema"`) {
+	// The revision request, as sent: neither the schema nor the bytes the
+	// reviewer's describe returned are anywhere in it.
+	rcalls, err := h.Store.ToolCallsByTurn(turn, "reviewer")
+	if err != nil || len(rcalls) != 1 {
+		t.Fatalf("reviewer calls %+v, %v", rcalls, err)
+	}
+	describe := strings.TrimSuffix(resultBody(t, h, rcalls[0]), "\n")
+	if text := requestText(reqs[1]); strings.Contains(text, `"inputSchema"`) || strings.Contains(text, describe) {
 		t.Fatalf("the revision request carries the reviewer's describe: %q", text)
 	}
 	verdicts, err := h.Store.ListVerdicts(turn)
@@ -492,6 +586,14 @@ func TestMCPByIndexNotOfferedIsFixedUnderASmallResultLimit(t *testing.T) {
 		if body := resultBody(t, h, call); body != mcpNotOfferedText {
 			t.Fatalf("result %q", body)
 		}
+	}
+	// Delivered whole: the next request's two tool results are the fixed text.
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 2 {
+		t.Fatalf("%d author requests, want the step and the answer", len(reqs))
+	}
+	if got := deliveredBodies(t, reqs[1]); len(got) != 2 || got[0] != mcpNotOfferedText || got[1] != mcpNotOfferedText {
+		t.Fatalf("the next request carries %q, want the fixed text twice", got)
 	}
 }
 

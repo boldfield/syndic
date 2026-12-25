@@ -208,6 +208,19 @@ func TestMCPCallByIndexAbsentArgumentsAndSchemaRefusal(t *testing.T) {
 			}
 		}
 	}
+	// The refusals as the model received them: the request after the step
+	// carries each journaled body as its tool result, so nothing of the
+	// definition is appended on the way to the model either.
+	reqs := requestsOf(got.h, "author")
+	bodies := deliveredBodies(t, reqs[len(reqs)-1])
+	if len(bodies) != len(got.calls) {
+		t.Fatalf("the next request carries %d tool results, want %d", len(bodies), len(got.calls))
+	}
+	for i, c := range got.calls {
+		if want := strings.TrimSuffix(mcpResultText(t, got.h, c), "\n"); bodies[i] != want {
+			t.Fatalf("call %d was delivered as %q, want the journaled %q", i, bodies[i], want)
+		}
+	}
 	rec, ok := got.resolved(t, got.calls[0])
 	if !ok || got.content(t, rec.ArgsSHA256) != "{}" || got.content(t, rec.CanonicalSHA256) != "{}" {
 		t.Fatalf("absent arguments: record %+v, %v", rec, ok)

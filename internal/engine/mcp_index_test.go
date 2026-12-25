@@ -485,6 +485,10 @@ func TestMCPIndexAdmissionAndProjection(t *testing.T) {
 	h := bigHarness(t, true, middle)
 	turn := submitIndexed(t, h, "big")
 	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	// Admitted whole: the dispatched request's index has every line.
+	if _, _, lines, ok := indexOf(t, requestsOf(h, "author")[0]); !ok || len(lines) != 90 {
+		t.Fatalf("the admitted request's index has %d lines (%v), want 90: no line is dropped to fit", len(lines), ok)
+	}
 
 	small := bigHarness(t, true, tiny)
 	if _, err := small.Engine.Submit(toolReq("s1", "big", workspaceDir(t))); err == nil {
