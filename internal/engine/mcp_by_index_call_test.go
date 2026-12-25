@@ -564,6 +564,8 @@ func TestMCPCallByIndexLeavesHistoryUntouched(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The second turn ends before the harness closes its journal.
+		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 		return strings.ReplaceAll(string(raw), turn, "TURN")
 	}
 	got := history(mcpIndexRoster, byIndexSpec(`{"q":"a"}`), byIndexSpec(`{"q":1}`))

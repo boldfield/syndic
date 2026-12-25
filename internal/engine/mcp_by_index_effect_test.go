@@ -354,6 +354,8 @@ func TestMCPCallByIndexEffectHistoryMatchesDirect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The second turn ends before the harness closes its journal.
+		wantEnd(t, h, r2.TurnID, engine.StateApproved, "all_approved")
 		// The effect's id is derived from the turn; the rest must match.
 		doc := strings.ReplaceAll(string(raw), r1.TurnID, "TURN")
 		return regexp.MustCompile(`id 32\n[0-9a-f]{32}`).ReplaceAllString(doc, "id 32\nEFFECT")
