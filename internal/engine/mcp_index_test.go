@@ -956,3 +956,65 @@ mcp_deferred = ["docs"]
 		t.Fatalf("lines %q", lines)
 	}
 }
+
+// A reviewer's tool-limit request, after its bound of one lookup is reached by
+// a describe, carries neither the index nor the two tools, though the review
+// request carried both; so does a proposer's in a deliberate preset.
+func TestMCPIndexReviewerAndProposerToolLimitRequestsCarryNeither(t *testing.T) {
+	t.Run("reviewer", func(t *testing.T) {
+		c := mcpCallHarness{
+			roster: strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_reviewer_calls = 1\n", 1),
+			pin:    []string{"docs", "wiki"},
+			scripts: map[string][]fake.Step{
+				"author":   {enginetest.Reply(authorText)},
+				"reviewer": {toolStepWith(call("r1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)), approveStep()},
+			},
+		}
+		h, _ := c.start(t)
+		turn := submitIndexed(t, h, "mcpreview")
+		wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+		wantCodes(t, reviewerCallsOf(t, h, turn, "reviewer"), "")
+		reqs := requestsOf(h, "reviewer")
+		if len(reqs) != 2 {
+			t.Fatalf("%d reviewer requests, want the review and its tool-limit request", len(reqs))
+		}
+		if _, _, _, ok := indexOf(t, reqs[0]); !ok || !hasTool(reqs[0], tools.NameMCPCall) {
+			t.Fatal("the review request carries no index")
+		}
+		wantNeither(t, "the reviewer's tool-limit request", reqs[1])
+		if len(reqs[1].Tools) != 0 || !strings.Contains(requestText(reqs[1]), "No further lookups are available for this review") {
+			t.Fatalf("not the reviewer's tool-limit request: %v %q", indexToolNames(reqs[1]), requestText(reqs[1]))
+		}
+	})
+	t.Run("proposer", func(t *testing.T) {
+		c := mcpCallHarness{
+			roster: strings.Replace(deferredDeliberateRoster, "[tools]\n", "[tools]\nmax_reviewer_calls = 1\n", 1),
+			scripts: map[string][]fake.Step{
+				"author":   {toolStepWith(call("a1", "mcp_describe", `{"server":"docs","tool":"fanout"}`)), enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(deliberateEnvelope)},
+				"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+			},
+		}
+		h, _ := c.start(t)
+		name := "dmcp"
+		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		reqs := requestsOf(h, "author")
+		if len(reqs) != 4 {
+			t.Fatalf("%d author requests, want the proposal, its tool-limit request, the critique and the integration", len(reqs))
+		}
+		if _, _, _, ok := indexOf(t, reqs[0]); !ok || !hasTool(reqs[0], tools.NameMCPCall) {
+			t.Fatal("the proposal request carries no index")
+		}
+		wantNeither(t, "the proposer's tool-limit request", reqs[1])
+		if len(reqs[1].Tools) != 0 || !strings.Contains(requestText(reqs[1]), "No further lookups are available in this phase") {
+			t.Fatalf("not the proposer's tool-limit request: %v %q", indexToolNames(reqs[1]), requestText(reqs[1]))
+		}
+		// The critique, a fresh phase, carries both again.
+		if _, _, _, ok := indexOf(t, reqs[2]); !ok || !hasTool(reqs[2], tools.NameMCPCall) {
+			t.Fatal("the critique request carries no index")
+		}
+	})
+}

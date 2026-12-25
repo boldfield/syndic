@@ -59,6 +59,15 @@ func TestSummaryLineFeedControlAndCut(t *testing.T) {
 	if got, _ := Summary(defWith(t, exact+"x"), nil); got != exact || len(got) != 160 {
 		t.Fatalf("exact cut: %d", len(got))
 	}
+	// Exactly 160 bytes is not more than 160: the description is whole. One
+	// byte more is cut to 160.
+	whole := strings.Repeat("a", 160)
+	if got, err := Summary(defWith(t, whole), nil); err != nil || got != whole {
+		t.Fatalf("160 bytes: %q (%d) %v", got, len(got), err)
+	}
+	if got, _ := Summary(defWith(t, whole+"b"), nil); got != whole {
+		t.Fatalf("161 bytes: len %d", len(got))
+	}
 }
 
 func TestSummaryScrubBeforeCut(t *testing.T) {

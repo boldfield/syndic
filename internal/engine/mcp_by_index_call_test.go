@@ -373,9 +373,39 @@ func TestMCPCallByIndexResolvedRecordForEveryResolvedCall(t *testing.T) {
 	}
 }
 
+// priorSection is the referee payload's list of the caller's earlier calls,
+// as the payload renders it: the header, one line per call of server, tool
+// and canonical arguments, each quoted, or the word none, and nothing after
+// the last line. The payload ends with this section, so a payload that lists
+// one call more or fewer, or in another order, does not end with it.
+func priorSection(calls ...[3]string) string {
+	var b strings.Builder
+	b.WriteString("prior calls this turn:\n")
+	if len(calls) == 0 {
+		b.WriteString("none\n")
+	}
+	for _, c := range calls {
+		b.WriteString(strconv.Quote(c[0]) + " " + strconv.Quote(c[1]) + " " + strconv.Quote(c[2]) + "\n")
+	}
+	return b.String()
+}
+
+// wantPriorSection fails unless payload ends with exactly the prior-calls
+// section of calls and has no other prior-calls header.
+func wantPriorSection(t *testing.T, payload string, calls ...[3]string) {
+	t.Helper()
+	want := priorSection(calls...)
+	if !strings.HasSuffix(payload, want) || strings.Count(payload, "prior calls this turn:\n") != 1 {
+		t.Fatalf("payload's prior calls are not exactly\n%s\npayload:\n%s", want, payload)
+	}
+}
+
 // The referee's earlier calls list a call by index as the call of its tool
 // and list no describe and no unresolved call; direct and by-index calls
-// mixed in one turn are listed in order.
+// mixed in one turn are listed in order. The list is exact: the payload of
+// the last call ends with the three resolved calls before it, the first by
+// index, the direct one and the one the schema refused, in that order, and
+// nothing else: not the describe, not the call that resolved to nothing.
 func TestMCPCallByIndexRefereeListsOnlyResolvedCalls(t *testing.T) {
 	got := runInnerCalls(t, mcpIndexRoster, []fake.Step{allowReply(), allowReply(), allowReply()},
 		`mcp_describe|{"server":"docs","tool":"alpha"}`,
@@ -384,18 +414,23 @@ func TestMCPCallByIndexRefereeListsOnlyResolvedCalls(t *testing.T) {
 		`mcp_2_alpha|{"q":"direct"}`,
 		byIndexSpec(`{"q":1}`),
 		byIndexSpec(`{"q":"last"}`))
-	last := got.payloads[len(got.payloads)-1]
-	if strings.Contains(last, "unresolved") || strings.Contains(last, "mcp_describe") {
+	wantCodes(t, got.calls, "", "mcp_not_offered", "", "", "mcp_arguments_invalid", "")
+	if len(got.payloads) != 3 {
+		t.Fatalf("%d referee payloads, want 3: the schema refusal and the unresolved call asked none", len(got.payloads))
+	}
+	// Each payload lists exactly the resolved calls before its own.
+	wantPriorSection(t, got.payloads[0])
+	wantPriorSection(t, got.payloads[1], [3]string{"docs", "alpha", `{"q":"first"}`})
+	wantPriorSection(t, got.payloads[2],
+		[3]string{"docs", "alpha", `{"q":"first"}`},
+		[3]string{"wiki", "alpha", `{"q":"direct"}`},
+		[3]string{"docs", "alpha", `{"q":1}`})
+	last := got.payloads[2]
+	if strings.Contains(last, "unresolved") || strings.Contains(last, "mcp_describe") || strings.Contains(last, "nope") {
 		t.Fatalf("payload lists a describe or an unresolved call: %q", last)
 	}
-	order := []string{`first`, `direct`, `{\"q\":1}`}
-	at := 0
-	for _, s := range order {
-		i := strings.Index(last[at:], s)
-		if i < 0 {
-			t.Fatalf("payload %q does not list %q in order", last, s)
-		}
-		at += i
+	if !strings.HasPrefix(last, "user input[") || !strings.Contains(last, "\n\nproposed call:\n"+strconv.Quote("docs")+" "+strconv.Quote("alpha")+" "+strconv.Quote(`{"q":"last"}`)+"\n\nprior calls this turn:\n") {
+		t.Fatalf("payload does not propose the last call: %q", last)
 	}
 }
 
@@ -422,9 +457,11 @@ func TestMCPCallByIndexNextRefereePayloadListsTheFirstCall(t *testing.T) {
 			if next != want.payloads[len(want.payloads)-1] {
 				t.Fatalf("payload by index\n%s\ndirect\n%s", next, want.payloads[len(want.payloads)-1])
 			}
-			prior := "prior calls this turn:\n" + strconv.Quote("docs") + " " + strconv.Quote("alpha") + " " + strconv.Quote(tc.first) + "\n"
-			if !strings.Contains(next, prior) {
-				t.Fatalf("payload %q does not list the first call as %q", next, prior)
+			// The list is exactly the first call: the payload ends with it.
+			wantPriorSection(t, next, [3]string{"docs", "alpha", tc.first})
+			// The first call's own payload listed nothing.
+			if tc.code != "mcp_arguments_invalid" {
+				wantPriorSection(t, got.payloads[0])
 			}
 		})
 	}

@@ -23,27 +23,48 @@ const mcpNotOfferedText = "not offered: no such tool is available to this reques
 
 // A call refused at the envelope is a tool error that resolves to nothing: no
 // server is contacted, no referee asked, nothing is counted and no resolved
-// record is left. With one tool call allowed for the turn, every refusal still
-// leaves the one call for a valid describe, and the live counters, read after
-// the step, hold that one role call and no MCP call.
+// record is left. Each kind of refusal is made through both built-in tools;
+// the mcp_call cases carry inner arguments the tool's schema accepts, so that
+// only the envelope refuses them. With one tool call allowed for the turn,
+// every refusal still leaves the one call for a valid describe, and the live
+// counters, read after the step, hold that one role call and no MCP call.
 func TestMCPByIndexEnvelopeRefusalsCountNothing(t *testing.T) {
 	refused := []string{
+		// A duplicate server, tool or arguments member in the outer object.
 		`mcp_describe|{"server":"docs","server":"docs","tool":"alpha"}`,
+		`mcp_call|{"server":"docs","server":"docs","tool":"alpha","arguments":{"q":"x"}}`,
 		`mcp_describe|{"server":"docs","tool":"alpha","tool":"alpha"}`,
-		`mcp_call|{"server":"docs","tool":"alpha","arguments":{},"arguments":{}}`,
+		`mcp_call|{"server":"docs","tool":"alpha","tool":"alpha","arguments":{"q":"x"}}`,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"},"arguments":{"q":"x"}}`,
+		// Bytes after the object.
 		`mcp_describe|{"server":"docs","tool":"alpha"} {}`,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"}} {}`,
 		`mcp_describe|{"server":"docs","tool":"alpha"}x`,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"}}x`,
+		// A missing member.
 		`mcp_describe|{"server":"docs"}`,
-		`mcp_call|{"tool":"alpha"}`,
+		`mcp_describe|{"tool":"alpha"}`,
+		`mcp_call|{"server":"docs","arguments":{"q":"x"}}`,
+		`mcp_call|{"tool":"alpha","arguments":{"q":"x"}}`,
+		// A server or tool that is not a string.
 		`mcp_describe|{"server":1,"tool":"alpha"}`,
+		`mcp_call|{"server":1,"tool":"alpha","arguments":{"q":"x"}}`,
 		`mcp_describe|{"server":"docs","tool":null}`,
-		`mcp_call|{"server":"docs","tool":["alpha"]}`,
+		`mcp_call|{"server":"docs","tool":null,"arguments":{"q":"x"}}`,
+		`mcp_call|{"server":"docs","tool":["alpha"],"arguments":{"q":"x"}}`,
+		// An unknown member; for mcp_describe, arguments is one.
 		`mcp_describe|{"server":"docs","tool":"alpha","extra":1}`,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"},"extra":1}`,
 		`mcp_describe|{"server":"docs","tool":"alpha","arguments":{}}`,
+		// arguments that is not well-formed JSON.
 		`mcp_call|{"server":"docs","tool":"alpha","arguments":{bad}}`,
 		`mcp_call|{"server":"docs","tool":"alpha","arguments":}`,
+		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"`,
+		// Not an object at all.
+		`mcp_describe|[]`,
 		`mcp_call|[]`,
 		`mcp_call|"docs"`,
+		`mcp_describe|`,
 		`mcp_call|`,
 	}
 	specs := append(append([]string{}, refused...), `mcp_describe|{"server":"docs","tool":"alpha"}`)
@@ -278,7 +299,11 @@ func TestMCPDescribeReturnsThePinnedDefinition(t *testing.T) {
 	if seam.sent() != 0 || seam.preflight != 0 {
 		t.Fatalf("a server was contacted")
 	}
+	// The step and the answer alone: no referee's request came between them.
 	reqs := requestsOf(h, "author")
+	if len(reqs) != 2 {
+		t.Fatalf("%d author requests, want 2: a describe asks no referee", len(reqs))
+	}
 	var tool string
 	for _, m := range reqs[1].Messages {
 		if m.Role == "tool" {
@@ -693,6 +718,14 @@ func TestMCPByIndexDerivedNameCountsNothing(t *testing.T) {
 	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
 	calls := toolCalls(t, h, turn)
 	wantCodes(t, calls, "not_offered", "", "")
+	// The refusal is the one any name not in the request gets, not a by-index
+	// answer: it names the tool and says it is not available.
+	if body := resultBody(t, h, calls[0]); !strings.Contains(body, `tool "mcp_0_alpha" is not available to you`) || body == mcpNotOfferedText {
+		t.Fatalf("the derived name's refusal %q, want the ordinary not-offered error", body)
+	}
+	if _, ok, err := h.Store.ResolvedCall(calls[0].ID); err != nil || ok {
+		t.Fatalf("the derived name's call has a resolved record: %v", err)
+	}
 	for i, c := range calls[1:] {
 		if c.Result == nil || c.Result.Status != "executed" {
 			t.Fatalf("describe %d: %+v", i, c.Result)

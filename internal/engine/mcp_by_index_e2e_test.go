@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/candidate"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -880,5 +882,78 @@ func TestMCPDescribeRepeatedToTheRoleBoundGivesTheToolLimitRequest(t *testing.T)
 	}
 	if !strings.Contains(requestText(limit), "No further tool calls are available") {
 		t.Fatalf("not a tool-limit request: %q", requestText(limit))
+	}
+}
+
+// Admission at dispatch meters what is rendered: with the author's third
+// request, which carries the index and both accumulated describe results,
+// held open, a reservation of exactly that request fits at the largest output
+// bound the admission bound leaves and is refused one token above it; and the
+// admission is larger than the same request's without the index, and without
+// the describe results, by what each adds. A dispatch check that metered less
+// than the rendered request would fit one token above.
+func TestMCPIndexDispatchAdmissionIsOfTheRenderedRequest(t *testing.T) {
+	const bound = 200000
+	c := mcpCallHarness{
+		roster:  mcpIndexRoster,
+		pin:     []string{"docs", "wiki"},
+		options: []enginetest.Option{enginetest.WithContextBound("author", bound), enginetest.ClockStart(farFuture)},
+		scripts: map[string][]fake.Step{"author": {
+			toolStepWith(call("d1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
+			toolStepWith(call("d2", "mcp_describe", `{"server":"docs","tool":"fanout"}`)),
+			{Kind: fake.StepKindHang},
+		}},
+	}
+	h, _ := c.start(t)
+	turn := submitIndexed(t, h, "mcpsolo")
+	deadline := time.Now().Add(socketLimit)
+	for len(requestsOf(h, "author")) < 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("the third author request was never dispatched")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	req := requestsOf(h, "author")[2]
+	msg, _, _, ok := indexOf(t, req)
+	if !ok {
+		t.Fatal("the request carries no index")
+	}
+	calls := toolCalls(t, h, turn)
+	if len(calls) != 2 {
+		t.Fatalf("%d calls journaled, want the two describes", len(calls))
+	}
+	var withoutResults []transport.Message
+	for _, m := range req.Messages {
+		if m.Role == "tool" {
+			continue
+		}
+		withoutResults = append(withoutResults, m)
+	}
+	if len(withoutResults) != len(req.Messages)-2 {
+		t.Fatalf("%d tool-result messages, want the two describes'", len(req.Messages)-len(withoutResults))
+	}
+	for _, c := range calls {
+		if !strings.Contains(requestText(req), resultBody(t, h, c)) {
+			t.Fatal("the request does not carry a describe's result")
+		}
+	}
+	// The admission bound of the rendered request, and the usable bound.
+	admission := func(msgs []transport.Message) int {
+		return budget.RequestAdmissionTokens(msgs, req.Tools, testTokensPerByte, testOverheads)
+	}
+	full := admission(req.Messages)
+	usable := budget.UsableBound(bound, 0.10)
+	if _, _, err := h.Engine.ReserveOpen("author", req.Messages, req.Tools, usable-full+1); err == nil || !strings.Contains(err.Error(), "context") {
+		t.Fatalf("one token over the admission bound: %v, want the context refusal", err)
+	}
+	if _, _, err := h.Engine.ReserveOpen("author", req.Messages, req.Tools, usable-full); err != nil {
+		t.Fatalf("at the admission bound: %v", err)
+	}
+	// What the index and the describe results add to the admission.
+	if a := admission(withoutMessage(req.Messages, msg.Content)); full-a < len(msg.Content)/2 {
+		t.Fatalf("the index adds %d tokens to the admission of %d bytes", full-a, len(msg.Content))
+	}
+	if a := admission(withoutResults); full-a < (len(resultBody(t, h, calls[0]))+len(resultBody(t, h, calls[1])))/2 {
+		t.Fatalf("the describe results add %d tokens to the admission", full-a)
 	}
 }
