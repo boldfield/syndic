@@ -164,19 +164,63 @@ func TestMCPByIndexNotOfferedTakesARoleCall(t *testing.T) {
 	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "call_limit")
 }
 
+// Each reason a tool is not offered, through each built-in, takes one of the
+// role's tool calls: under a bound of two, two unresolved calls of one
+// built-in to one target leave none for a valid describe, which is refused at
+// the call limit. The role's account records the two, and the author's live
+// MCP count, read after them, is none.
+func TestMCPByIndexNotOfferedTakesARoleCallForEachTargetAndBuiltIn(t *testing.T) {
+	roster := strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1)
+	targets := map[string]string{
+		"unknown server":      `"server":"nope","tool":"alpha"`,
+		"unknown tool":        `"server":"docs","tool":"zzz"`,
+		"server not deferred": `"server":"wiki","tool":"alpha"`,
+		"tool not eligible":   `"server":"docs","tool":"loose"`,
+		"not the exact name":  `"server":"docs","tool":"alpha "`,
+	}
+	builtIns := map[string]func(target string) string{
+		tools.NameMCPDescribe: func(target string) string { return `mcp_describe|{` + target + `}` },
+		tools.NameMCPCall:     func(target string) string { return `mcp_call|{` + target + `,"arguments":{"q":"x"}}` },
+	}
+	for name, target := range targets {
+		for builtIn, spec := range builtIns {
+			t.Run(name+"/"+builtIn, func(t *testing.T) {
+				r := runInnerCalls(t, roster, []fake.Step{}, spec(target), spec(target), `mcp_describe|{"server":"docs","tool":"alpha"}`)
+				wantCodes(t, r.calls, "mcp_not_offered", "mcp_not_offered", "call_limit")
+				for i, c := range r.calls[:2] {
+					if body := resultBody(t, r.h, c); body != mcpNotOfferedText {
+						t.Fatalf("call %d: %q, want the fixed answer", i, body)
+					}
+				}
+				if n := r.roleCalls(t); n != 2 {
+					t.Fatalf("%d role calls, want 2", n)
+				}
+				if r.mcpUsed != 0 {
+					t.Fatalf("the author's live MCP count is %d, want 0", r.mcpUsed)
+				}
+				if r.seam.sent() != 0 || r.seam.preflight != 0 {
+					t.Fatalf("%d sent and %d preflights, want none", r.seam.sent(), r.seam.preflight)
+				}
+			})
+		}
+	}
+}
+
 // A tool granted only to another set of the same participant is not offered by
 // index to this one: both built-ins return the fixed answer, each takes one of
 // the role's calls and none of mcp.max_calls, and no server or referee is
-// contacted.
+// contacted. Under a bound of two the two leave none for a valid describe,
+// which is refused at the call limit.
 func TestMCPByIndexToolOfAnotherSetIsNotOffered(t *testing.T) {
 	c := mcpCallHarness{
-		roster:  mcpIndexRoster,
+		roster:  strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1),
 		pin:     []string{"docs", "wiki"},
 		referee: []fake.Step{},
 	}
 	c.scripts = mcpAuthorCalls(nil,
 		`mcp_describe|{"server":"docs","tool":"fanout"}`,
-		`mcp_call|{"server":"docs","tool":"fanout","arguments":{}}`)
+		`mcp_call|{"server":"docs","tool":"fanout","arguments":{}}`,
+		`mcp_describe|{"server":"docs","tool":"alpha"}`)
 	// The author's live MCP count is read as its answer is requested, after
 	// both refusals and while the turn is open.
 	var h *enginetest.Harness
@@ -188,8 +232,8 @@ func TestMCPByIndexToolOfAnotherSetIsNotOffered(t *testing.T) {
 	turn := submitIndexed(t, h, "mcpreview")
 	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
 	calls := toolCalls(t, h, turn)
-	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered")
-	for i, c := range calls {
+	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "call_limit")
+	for i, c := range calls[:2] {
 		if body := resultBody(t, h, c); body != mcpNotOfferedText {
 			t.Fatalf("call %d: %q, want the fixed answer", i, body)
 		}

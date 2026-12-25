@@ -294,6 +294,26 @@ func TestMCPCallByIndexCountsAsADirectCallDoes(t *testing.T) {
 	if last != want.payloads[len(want.payloads)-1] || strings.Count(last, "docs") < 3 {
 		t.Fatalf("referee payloads\n%q\n%q", got.payloads, want.payloads)
 	}
+	// Each refusal is the direct call's: the call the referee denied and the
+	// one a pre-send check refused carry the direct call's bytes, cause, rule
+	// and reason included, as do the refusals before the allowance and past
+	// it. The schema refusal alone adds the one sentence about mcp_describe.
+	for i, c := range got.calls {
+		g, w := mcpResultText(t, got.h, c), mcpResultText(t, want.h, want.calls[i])
+		if i == 1 {
+			if !strings.HasPrefix(g, w) || g == w || !strings.Contains(g, "mcp_describe") {
+				t.Fatalf("schema refusal by index %q, want the direct %q and the one sentence", g, w)
+			}
+			continue
+		}
+		if g != w {
+			t.Fatalf("call %d: result by index %q, direct %q", i, g, w)
+		}
+	}
+	denied, refused := mcpResultText(t, got.h, got.calls[3]), mcpResultText(t, got.h, got.calls[4])
+	if !strings.Contains(denied, "the referee did not allow the call") || !strings.Contains(refused, "the call was refused by the") || !strings.Contains(refused, "check: ") {
+		t.Fatalf("denied %q, refused %q: not the direct refusals", denied, refused)
+	}
 }
 
 // A call to a tool that is not read stays outside this task: it is resolved,
