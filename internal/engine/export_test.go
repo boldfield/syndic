@@ -564,3 +564,14 @@ func PacketEvidenceForTest(store *journal.Store, turnID, author string) (string,
 // IsDescribeResultForTest says whether a call's outcome is an mcp_describe's
 // result, which no participant but the caller is sent.
 var IsDescribeResultForTest = isDescribeResult
+
+// MCPCallsUsed is the count of MCP calls charged to participant in the open
+// turn, as mcp.max_calls is checked against it, or -1 when no turn is open.
+func (e *Engine) MCPCallsUsed(participant string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.open == nil {
+		return -1
+	}
+	return e.open.mcpCalls[participant]
+}

@@ -111,12 +111,16 @@ func TestMCPCallByIndexStagesAnEffect(t *testing.T) {
 }
 
 // The reviewers' effect list is the same bytes for an effect staged by index
-// as for the same effect staged directly with those arguments.
+// as for the same effect staged directly with those arguments, and carries
+// the effect's pinned definition byte for byte.
 func TestMCPCallByIndexEffectListMatchesDirect(t *testing.T) {
 	direct := reviewerEffectBlock(t, mcpEffectRoster, "mcp_0_alpha")
 	indexed := reviewerEffectBlock(t, deferredEffectRoster, "mcp_call")
 	if direct != indexed {
 		t.Fatalf("effect list differs:\ndirect:\n%s\nby index:\n%s", direct, indexed)
+	}
+	if pinned := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); !strings.Contains(indexed, pinned) {
+		t.Fatalf("the effect staged by index lacks its pinned definition %s:\n%s", pinned, indexed)
 	}
 }
 

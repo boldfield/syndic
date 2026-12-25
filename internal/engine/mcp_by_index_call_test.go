@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -44,17 +45,51 @@ type innerRun struct {
 	turn     string
 	calls    []journal.ToolCall
 	payloads []string
+	// mcpUsed is the author's live MCP count, read as its answer is
+	// requested, after every call and while the turn is open.
+	mcpUsed int
 }
 
 func runInnerCalls(t *testing.T, roster string, referee []fake.Step, specs ...string) innerRun {
 	t.Helper()
-	h, seam, turn, calls := mcpSolo(t, mcpCallHarness{roster: roster, pin: []string{"docs", "wiki"}, referee: referee}, specs...)
+	c := mcpCallHarness{roster: roster, pin: []string{"docs", "wiki"}, referee: referee}
+	c.scripts = mcpAuthorCalls(referee, specs...)
+	var h *enginetest.Harness
+	used := make(chan int, 1)
+	author := c.scripts["author"]
+	author[len(author)-1] = probed(author[len(author)-1], func(transport.CompleteRequest) {
+		select {
+		case used <- h.Engine.MCPCallsUsed("author"):
+		default:
+		}
+	})
+	h, seam := c.start(t)
+	turn := mcpSubmit(t, h, "s1")
+	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
+	calls := toolCalls(t, h, turn)
 	reqs := requestsOf(h, "author")
 	var payloads []string
 	for _, r := range reqs[1 : len(reqs)-1] {
 		payloads = append(payloads, r.Messages[len(r.Messages)-1].Content)
 	}
-	return innerRun{h: h, seam: seam, turn: turn, calls: calls, payloads: payloads}
+	// The probe ran before the turn ended, or never when the script went
+	// another way; -1 then fails any count a test asserts.
+	run := innerRun{h: h, seam: seam, turn: turn, calls: calls, payloads: payloads, mcpUsed: -1}
+	select {
+	case run.mcpUsed = <-used:
+	default:
+	}
+	return run
+}
+
+// roleCalls is the role calls the author's account records for the turn.
+func (r innerRun) roleCalls(t *testing.T) int {
+	t.Helper()
+	acct, ok := accountOf(t, r.h, r.turn, 0)
+	if !ok || acct.Figures == nil {
+		t.Fatalf("no author tool account: %+v", acct)
+	}
+	return acct.Figures.Calls
 }
 
 func (r innerRun) resolved(t *testing.T, c journal.ToolCall) (journal.ResolvedCall, bool) {
@@ -162,6 +197,27 @@ func TestMCPCallByIndexAbsentArgumentsAndSchemaRefusal(t *testing.T) {
 	}
 }
 
+// A schema refusal takes one role call and no MCP call: with one MCP call and
+// two role calls allowed, a refusal and then a valid call both run, the valid
+// one sent, and the turn ends with both counts used exactly.
+func TestMCPCallByIndexSchemaRefusalTakesARoleCallAndNoMCPCall(t *testing.T) {
+	bound := func(roster string) string {
+		roster = strings.Replace(roster, "max_calls = 4", "max_calls = 1", 1)
+		return strings.Replace(roster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1)
+	}
+	got := runInnerCalls(t, bound(mcpIndexRoster), []fake.Step{allowReply()}, byIndexSpec(`{"q":1}`), byIndexSpec(`{"q":"ok"}`))
+	want := runInnerCalls(t, bound(directRoster), []fake.Step{allowReply()}, directSpec(`{"q":1}`), directSpec(`{"q":"ok"}`))
+	for _, r := range []innerRun{got, want} {
+		wantCodes(t, r.calls, "mcp_arguments_invalid", "")
+		if r.seam.sent() != 1 || r.mcpUsed != 1 {
+			t.Fatalf("sent %d, live MCP count %d, want 1 and 1", r.seam.sent(), r.mcpUsed)
+		}
+		if n := r.roleCalls(t); n != 2 {
+			t.Fatalf("%d role calls, want 2", n)
+		}
+	}
+}
+
 // Nested arrays, booleans, nulls and numbers reach the server as the same
 // canonical JSON a direct call sends, and the journal holds both records.
 func TestMCPCallByIndexReachesTheServerAsADirectCallDoes(t *testing.T) {
@@ -227,6 +283,11 @@ func TestMCPCallByIndexCountsAsADirectCallDoes(t *testing.T) {
 	if got.seam.sent() != 2 || want.seam.sent() != 2 {
 		t.Fatalf("sent %d, %d", got.seam.sent(), want.seam.sent())
 	}
+	// The denied call, the pre-send refusal and the two sent calls use the
+	// allowance of four; the two refusals past it leave the counter there.
+	if got.mcpUsed != 4 || want.mcpUsed != 4 {
+		t.Fatalf("live MCP count %d by index, %d direct, want 4", got.mcpUsed, want.mcpUsed)
+	}
 	// Every call that got as far as the referee is among the earlier calls of
 	// the next payload, denied one included; a call refused before it is too.
 	last := got.payloads[len(got.payloads)-1]
@@ -273,6 +334,37 @@ func TestMCPCallByIndexRefereeListsOnlyResolvedCalls(t *testing.T) {
 			t.Fatalf("payload %q does not list %q in order", last, s)
 		}
 		at += i
+	}
+}
+
+// The referee payload of the call immediately after a first call by index
+// lists that first call as its server, tool and inner arguments, byte for byte
+// as the direct call's is listed, whether the first was sent, denied by the
+// referee or refused by the schema.
+func TestMCPCallByIndexNextRefereePayloadListsTheFirstCall(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		first   string
+		referee []fake.Step
+		code    string
+	}{
+		{"sent", `{"q":"sent"}`, []fake.Step{allowReply(), allowReply()}, ""},
+		{"denied", `{"q":"denied"}`, []fake.Step{enginetest.Reply("deny not related"), allowReply()}, "mcp_referee_denied"},
+		{"schema refused", `{"q":1}`, []fake.Step{allowReply()}, "mcp_arguments_invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runInnerCalls(t, mcpIndexRoster, tc.referee, byIndexSpec(tc.first), byIndexSpec(`{"q":"next"}`))
+			want := runInnerCalls(t, directRoster, tc.referee, directSpec(tc.first), directSpec(`{"q":"next"}`))
+			wantCodes(t, got.calls, tc.code, "")
+			next := got.payloads[len(got.payloads)-1]
+			if next != want.payloads[len(want.payloads)-1] {
+				t.Fatalf("payload by index\n%s\ndirect\n%s", next, want.payloads[len(want.payloads)-1])
+			}
+			prior := "prior calls this turn:\n" + strconv.Quote("docs") + " " + strconv.Quote("alpha") + " " + strconv.Quote(tc.first) + "\n"
+			if !strings.Contains(next, prior) {
+				t.Fatalf("payload %q does not list the first call as %q", next, prior)
+			}
+		})
 	}
 }
 

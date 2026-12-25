@@ -73,6 +73,14 @@ func TestMCPByIndexEnvelopeRefusalsCountNothing(t *testing.T) {
 	}); err != nil || len(mcpCalls) != 0 {
 		t.Fatalf("mcp calls %v, %v", mcpCalls, err)
 	}
+	if recs, err := h.Store.ResolvedCallsByTurn(turn, ""); err != nil || len(recs) != 0 {
+		t.Fatalf("resolved records %+v, %v, want none", recs, err)
+	}
+	for i, c := range calls[:len(refused)] {
+		if _, ok, err := h.Store.ResolvedCall(c.ID); err != nil || ok {
+			t.Fatalf("call %d (%s) has a resolved record: %v", i, refused[i], err)
+		}
+	}
 	if n := len(requestsOf(h, "author")); n != 2 {
 		t.Fatalf("%d author requests, want 2", n)
 	}
@@ -157,7 +165,9 @@ func TestMCPByIndexNotOfferedTakesARoleCall(t *testing.T) {
 }
 
 // A tool granted only to another set of the same participant is not offered by
-// index to this one.
+// index to this one: both built-ins return the fixed answer, each takes one of
+// the role's calls and none of mcp.max_calls, and no server or referee is
+// contacted.
 func TestMCPByIndexToolOfAnotherSetIsNotOffered(t *testing.T) {
 	c := mcpCallHarness{
 		roster:  mcpIndexRoster,
@@ -166,13 +176,33 @@ func TestMCPByIndexToolOfAnotherSetIsNotOffered(t *testing.T) {
 	}
 	c.scripts = mcpAuthorCalls(nil,
 		`mcp_describe|{"server":"docs","tool":"fanout"}`,
-		`mcp_call|{"server":"docs","tool":"fanout","arguments":{}}`,
-		`mcp_describe|{"server":"docs","tool":"alpha"}`)
+		`mcp_call|{"server":"docs","tool":"fanout","arguments":{}}`)
+	// The author's live MCP count is read as its answer is requested, after
+	// both refusals and while the turn is open.
+	var h *enginetest.Harness
+	used := make(chan int, 1)
+	author := c.scripts["author"]
+	author[len(author)-1] = probed(author[len(author)-1], func(transport.CompleteRequest) { used <- h.Engine.MCPCallsUsed("author") })
 	c.scripts["reviewer"] = []fake.Step{approveStep()}
-	h, _ := c.start(t)
+	h, seam := c.start(t)
 	turn := submitIndexed(t, h, "mcpreview")
 	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
-	wantCodes(t, toolCalls(t, h, turn), "mcp_not_offered", "mcp_not_offered", "")
+	calls := toolCalls(t, h, turn)
+	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered")
+	for i, c := range calls {
+		if body := resultBody(t, h, c); body != mcpNotOfferedText {
+			t.Fatalf("call %d: %q, want the fixed answer", i, body)
+		}
+	}
+	if acct, ok := accountOf(t, h, turn, 0); !ok || acct.Figures == nil || acct.Figures.Calls != 2 {
+		t.Fatalf("account %+v, want 2 role calls", acct)
+	}
+	if n := <-used; n != 0 {
+		t.Fatalf("the author's live MCP count is %d, want 0", n)
+	}
+	if seam.sent() != 0 || seam.preflight != 0 {
+		t.Fatalf("%d sent and %d preflights, want none", seam.sent(), seam.preflight)
+	}
 }
 
 // mcp_describe returns the pinned definition, fenced and labelled as a tool
