@@ -351,6 +351,12 @@ func dumpExistingTables(t *testing.T, conn *sql.DB, tables []string) map[string]
 			schema = strings.Replace(schema, ", canary_public INTEGER CHECK (canary_public IS NULL OR canary_public = 1)", "", 1)
 			cols = "id, tool_call_id, status, result_sha256, result_byte_len, error_code, journal_seq, recorded_at, entered, result_limit, limit_source"
 		}
+		if name == "mcp_provider_names" {
+			// Migration 045 adds by_index to this table in place: the
+			// table is read as it was before, schema text and columns.
+			schema = strings.Replace(schema, " by_index INTEGER NOT NULL DEFAULT 0 CHECK (by_index IN (0, 1)),", "", 1)
+			cols = "turn_id, participant, index_k, provider_name, server, tool, recorded_at"
+		}
 		rows, err := conn.Query(`SELECT ` + cols + ` FROM "` + name + `" ORDER BY 1, 2`)
 		if err != nil {
 			t.Fatalf("rows of %s: %v", name, err)
