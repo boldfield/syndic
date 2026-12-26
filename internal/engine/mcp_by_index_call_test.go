@@ -82,12 +82,21 @@ func runInnerCalls(t *testing.T, roster string, referee []fake.Step, specs ...st
 	return run
 }
 
-// delivered are the bodies of the tool results the author's last request
-// carries, in call order: the results as the model received them.
-func (r innerRun) delivered(t *testing.T) []string {
+// delivered are the tool results the author's last request carries, in call
+// order, each with the id of the call it answers, its status and code and its
+// body: the results as the model received them.
+func (r innerRun) delivered(t *testing.T) []deliveredResult {
 	t.Helper()
 	reqs := requestsOf(r.h, "author")
-	return deliveredBodies(t, reqs[len(reqs)-1])
+	return deliveredResults(t, reqs[len(reqs)-1])
+}
+
+// asByIndex is the direct run's delivered result d as the same call by index
+// delivers it: the built-in's name in place of the provider tool's, which is
+// what the index changes by design, with the same id, status, code and body.
+func asByIndex(d deliveredResult) deliveredResult {
+	d.call = tools.NameMCPCall
+	return d
 }
 
 // roleCalls is the role calls the author's account records for the turn.
@@ -168,15 +177,16 @@ func TestMCPCallByIndexInnerArgumentsAreRefusedAsADirectCallIs(t *testing.T) {
 		}
 	}
 	// As the model received them: the request after the step carries the
-	// seven results, each refusal's body the direct run's delivered body and
-	// the journaled one.
+	// seven results, each refusal under its own call's id with the direct
+	// run's delivered id, code and body, the built-in's name apart, and
+	// equal to the journaled result.
 	gd, wd := got.delivered(t), want.delivered(t)
 	if len(gd) != len(inner)+1 || len(wd) != len(inner)+1 {
 		t.Fatalf("delivered %d results by index, %d direct, want %d", len(gd), len(wd), len(inner)+1)
 	}
 	for i := range inner {
-		if gd[i] != wd[i] || gd[i] != strings.TrimSuffix(mcpResultText(t, got.h, got.calls[i]), "\n") {
-			t.Fatalf("call %d: delivered by index %q, direct %q", i, gd[i], wd[i])
+		if gd[i] != asByIndex(wd[i]) || gd[i] != journaledAsDelivered(t, got.h, got.calls[i]) {
+			t.Fatalf("call %d: delivered by index %+v, direct %+v", i, gd[i], wd[i])
 		}
 	}
 	if got.seam.sent() != 1 || want.seam.sent() != 1 || got.seam.preflight != 1 || want.seam.preflight != 1 {
@@ -229,16 +239,16 @@ func TestMCPCallByIndexAbsentArgumentsAndSchemaRefusal(t *testing.T) {
 		}
 	}
 	// The refusals as the model received them: the request after the step
-	// carries each journaled body as its tool result, so nothing of the
-	// definition is appended on the way to the model either.
-	reqs := requestsOf(got.h, "author")
-	bodies := deliveredBodies(t, reqs[len(reqs)-1])
-	if len(bodies) != len(got.calls) {
-		t.Fatalf("the next request carries %d tool results, want %d", len(bodies), len(got.calls))
+	// carries each journaled result as its tool result, under its call's id
+	// with its status, code and body, so nothing of the definition is
+	// appended on the way to the model either.
+	delivered := got.delivered(t)
+	if len(delivered) != len(got.calls) {
+		t.Fatalf("the next request carries %d tool results, want %d", len(delivered), len(got.calls))
 	}
 	for i, c := range got.calls {
-		if want := strings.TrimSuffix(mcpResultText(t, got.h, c), "\n"); bodies[i] != want {
-			t.Fatalf("call %d was delivered as %q, want the journaled %q", i, bodies[i], want)
+		if want := journaledAsDelivered(t, got.h, c); delivered[i] != want {
+			t.Fatalf("call %d was delivered as %+v, want the journaled %+v", i, delivered[i], want)
 		}
 	}
 	rec, ok := got.resolved(t, got.calls[0])
@@ -390,31 +400,30 @@ func TestMCPCallByIndexCountsAsADirectCallDoes(t *testing.T) {
 		t.Fatalf("denied %q, refused %q: not the direct refusals", denied, refused)
 	}
 	// As the model received them: the request after the step carries the
-	// nine results as tool messages, and each body is the direct run's
-	// delivered body, the schema refusal's with the one sentence added, and
-	// is the journaled body; so the referee's denial and the pre-send
-	// refusal reach the model with the direct call's cause, rule and reason.
+	// nine results as tool messages, and each is the direct run's delivered
+	// result, id, status, code and body, the built-in's name apart and the
+	// schema refusal's body with the one sentence added, and is the
+	// journaled result; so the referee's denial and the pre-send refusal
+	// reach the model under their own call's id with the direct call's
+	// cause, rule and reason.
 	gd, wd := got.delivered(t), want.delivered(t)
 	if len(gd) != len(inner) || len(wd) != len(inner) {
 		t.Fatalf("delivered %d results by index, %d direct, want %d", len(gd), len(wd), len(inner))
 	}
 	for i := range inner {
-		journaled := strings.TrimSuffix(mcpResultText(t, got.h, got.calls[i]), "\n")
-		if gd[i] != journaled {
-			t.Fatalf("call %d was delivered as %q, journaled %q", i, gd[i], journaled)
+		if journaled := journaledAsDelivered(t, got.h, got.calls[i]); gd[i] != journaled {
+			t.Fatalf("call %d was delivered as %+v, journaled %+v", i, gd[i], journaled)
 		}
+		direct := asByIndex(wd[i])
 		if i == 1 {
-			if gd[i] != wd[i]+" The tool mcp_describe returns the definition of the tool." {
-				t.Fatalf("schema refusal delivered by index %q, direct %q", gd[i], wd[i])
-			}
-			continue
+			direct.body += " The tool mcp_describe returns the definition of the tool."
 		}
-		if gd[i] != wd[i] {
-			t.Fatalf("call %d: delivered by index %q, direct %q", i, gd[i], wd[i])
+		if gd[i] != direct {
+			t.Fatalf("call %d: delivered by index %+v, direct %+v", i, gd[i], wd[i])
 		}
 	}
-	if !strings.Contains(gd[3], "the referee did not allow the call") || !strings.Contains(gd[4], "the call was refused by the") || !strings.Contains(gd[4], "check: ") {
-		t.Fatalf("delivered denied %q, refused %q: not the direct refusals", gd[3], gd[4])
+	if !strings.Contains(gd[3].body, "the referee did not allow the call") || !strings.Contains(gd[4].body, "the call was refused by the") || !strings.Contains(gd[4].body, "check: ") {
+		t.Fatalf("delivered denied %q, refused %q: not the direct refusals", gd[3].body, gd[4].body)
 	}
 }
 

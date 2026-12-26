@@ -3,6 +3,7 @@ package engine_test
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -159,18 +160,23 @@ func TestMCPByIndexNotOfferedIsOneAnswerAndCountsOneRoleCall(t *testing.T) {
 		t.Fatalf("%d calls sent, want 4", seam.sent())
 	}
 	// As the model received them: the request after the step carries the
-	// fifteen results, the ten unresolved calls' each the fixed text, and
-	// every body the journaled one.
-	bodies := r.delivered(t)
-	if len(bodies) != len(calls) {
-		t.Fatalf("the next request carries %d tool results, want %d", len(bodies), len(calls))
+	// fifteen results, each under its own call's id with the journaled
+	// status, code and body, and the ten unresolved calls' each the fixed
+	// text under code mcp_not_offered, through whichever built-in made it.
+	delivered := r.delivered(t)
+	if len(delivered) != len(calls) {
+		t.Fatalf("the next request carries %d tool results, want %d", len(delivered), len(calls))
 	}
 	for i, c := range calls {
-		if want := strings.TrimSuffix(resultBody(t, h, c), "\n"); bodies[i] != want {
-			t.Fatalf("call %d was delivered as %q, journaled %q", i, bodies[i], want)
+		if want := journaledAsDelivered(t, h, c); delivered[i] != want {
+			t.Fatalf("call %d was delivered as %+v, journaled %+v", i, delivered[i], want)
 		}
-		if i < 10 && bodies[i] != mcpNotOfferedText {
-			t.Fatalf("call %d was delivered as %q, want the fixed text", i, bodies[i])
+		if i < 10 {
+			name, _, _ := strings.Cut(specs[i], "|")
+			want := deliveredResult{id: fmt.Sprintf("c%d", i), call: name, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText}
+			if delivered[i] != want {
+				t.Fatalf("call %d was delivered as %+v, want the fixed text %+v", i, delivered[i], want)
+			}
 		}
 	}
 	// The live counters, read as the author's answer is requested, after the
@@ -237,14 +243,17 @@ func deliveredResults(t *testing.T, req transport.CompleteRequest) []deliveredRe
 	return out
 }
 
-// deliveredBodies are the bodies of deliveredResults.
-func deliveredBodies(t *testing.T, req transport.CompleteRequest) []string {
+// journaledAsDelivered is the tool result the model should have received for
+// the journaled call c: the provider's id of the call, the call's name, the
+// status and error code its result records, and the journaled body. A
+// delivered result equal to it answers the right call with the right code
+// and the right bytes.
+func journaledAsDelivered(t *testing.T, h *enginetest.Harness, c journal.ToolCall) deliveredResult {
 	t.Helper()
-	var out []string
-	for _, r := range deliveredResults(t, req) {
-		out = append(out, r.body)
+	if c.Result == nil {
+		t.Fatalf("call %s has no result", c.ProviderCallID)
 	}
-	return out
+	return deliveredResult{id: c.ProviderCallID, call: c.Name, status: c.Result.Status, code: c.Result.ErrorCode, body: strings.TrimSuffix(resultBody(t, h, c), "\n")}
 }
 
 // An unresolved call takes one of the role's calls, as the last of three
@@ -256,6 +265,17 @@ func TestMCPByIndexNotOfferedTakesARoleCall(t *testing.T) {
 		`mcp_call|{"server":"nope","tool":"alpha"}`,
 		`mcp_describe|{"server":"docs","tool":"alpha"}`)
 	wantCodes(t, r.calls, "mcp_not_offered", "mcp_not_offered", "call_limit")
+	// As the model received them: each result under its own call's id, the
+	// two unresolved calls' the fixed text under code mcp_not_offered through
+	// the built-in that made each, and the third the refusal as journaled.
+	want := []deliveredResult{
+		{id: "c0", call: tools.NameMCPDescribe, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		{id: "c1", call: tools.NameMCPCall, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		journaledAsDelivered(t, r.h, r.calls[2]),
+	}
+	if delivered := r.delivered(t); !slices.Equal(delivered, want) {
+		t.Fatalf("the next request carries %+v, want %+v", delivered, want)
+	}
 	if n := r.roleCalls(t); n != 2 {
 		t.Fatalf("%d role calls, want 2: the two unresolved calls, and none for the refusal at the bound", n)
 	}
@@ -291,6 +311,18 @@ func TestMCPByIndexNotOfferedTakesARoleCallForEachTargetAndBuiltIn(t *testing.T)
 					if body := resultBody(t, r.h, c); body != mcpNotOfferedText {
 						t.Fatalf("call %d: %q, want the fixed answer", i, body)
 					}
+				}
+				// As the model received them: each result under its own
+				// call's id, the two unresolved calls' the fixed text under
+				// code mcp_not_offered through this built-in, and the third
+				// the refusal as journaled.
+				want := []deliveredResult{
+					{id: "c0", call: builtIn, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+					{id: "c1", call: builtIn, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+					journaledAsDelivered(t, r.h, r.calls[2]),
+				}
+				if delivered := r.delivered(t); !slices.Equal(delivered, want) {
+					t.Fatalf("the next request carries %+v, want %+v", delivered, want)
 				}
 				if n := r.roleCalls(t); n != 2 {
 					t.Fatalf("%d role calls, want 2", n)
@@ -339,10 +371,18 @@ func TestMCPByIndexToolOfAnotherSetIsNotOffered(t *testing.T) {
 		}
 	}
 	// As the model received them: the request after the step carries the
-	// three results, the two refusals' each the fixed text.
+	// three results, each under its own call's id: the two refusals' the
+	// fixed text under code mcp_not_offered, one through each built-in, and
+	// the third the call-limit refusal as journaled.
 	reqs := requestsOf(h, "author")
-	if bodies := deliveredBodies(t, reqs[len(reqs)-1]); len(bodies) != 3 || bodies[0] != mcpNotOfferedText || bodies[1] != mcpNotOfferedText {
-		t.Fatalf("the next request carries %q, want the fixed text twice and the call-limit refusal", bodies)
+	delivered := deliveredResults(t, reqs[len(reqs)-1])
+	want := []deliveredResult{
+		{id: "c0", call: tools.NameMCPDescribe, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		{id: "c1", call: tools.NameMCPCall, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		journaledAsDelivered(t, h, calls[2]),
+	}
+	if !slices.Equal(delivered, want) {
+		t.Fatalf("the next request carries %+v, want %+v", delivered, want)
 	}
 	if acct, ok := accountOf(t, h, turn, 0); !ok || acct.Figures == nil || acct.Figures.Calls != 2 {
 		t.Fatalf("account %+v, want 2 role calls", acct)
@@ -396,14 +436,16 @@ func TestMCPDescribeIsScrubbed(t *testing.T) {
 		t.Fatalf("describe result %q", body)
 	}
 	// The scrubbed bytes are what the model is sent: the next request's one
-	// tool result is the journaled body, and the value is nowhere in the
-	// request.
+	// tool result is the journaled body under the describe's own call id,
+	// and the value is nowhere in the request.
 	reqs := requestsOf(h, "author")
 	if len(reqs) != 2 {
 		t.Fatalf("%d author requests, want the step and the answer", len(reqs))
 	}
-	if got := deliveredBodies(t, reqs[1]); len(got) != 1 || got[0] != strings.TrimSuffix(body, "\n") {
-		t.Fatalf("the next request carries %q, want the scrubbed body alone", got)
+	delivered := deliveredResults(t, reqs[1])
+	want := deliveredResult{id: "c0", call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(body, "\n")}
+	if len(delivered) != 1 || delivered[0] != want {
+		t.Fatalf("the next request carries %+v, want exactly the scrubbed result %+v", delivered, want)
 	}
 	if text := requestText(reqs[1]); strings.Contains(text, "searches") {
 		t.Fatalf("the credential value reaches the model:\n%s", text)
@@ -619,13 +661,20 @@ func TestMCPByIndexNotOfferedIsFixedUnderASmallResultLimit(t *testing.T) {
 			t.Fatalf("result %q", body)
 		}
 	}
-	// Delivered whole: the next request's two tool results are the fixed text.
+	// Delivered whole: the next request's two tool results are the fixed
+	// text, each under its own call's id and code mcp_not_offered, one
+	// through each built-in.
 	reqs := requestsOf(h, "author")
 	if len(reqs) != 2 {
 		t.Fatalf("%d author requests, want the step and the answer", len(reqs))
 	}
-	if got := deliveredBodies(t, reqs[1]); len(got) != 2 || got[0] != mcpNotOfferedText || got[1] != mcpNotOfferedText {
-		t.Fatalf("the next request carries %q, want the fixed text twice", got)
+	delivered := deliveredResults(t, reqs[1])
+	want := []deliveredResult{
+		{id: "c0", call: tools.NameMCPDescribe, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		{id: "c1", call: tools.NameMCPCall, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+	}
+	if !slices.Equal(delivered, want) {
+		t.Fatalf("the next request carries %+v, want the fixed text under each call's id %+v", delivered, want)
 	}
 }
 
