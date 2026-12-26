@@ -224,4 +224,14 @@ func TestMCPCallByIndexRefusalsTakeARoleCallAndNoMCPCall(t *testing.T) {
 	if n := len(mcpCallsOf(t, got.h, got.turn)); n != len(mcpCallsOf(t, want.h, want.turn)) {
 		t.Fatalf("mcp calls %d by index, %d direct", n, len(mcpCallsOf(t, want.h, want.turn)))
 	}
+	if got.mcpUsed != 1 || want.mcpUsed != 1 {
+		t.Fatalf("live MCP count %d by index, %d direct, want 1", got.mcpUsed, want.mcpUsed)
+	}
+	if g, w := got.roleCalls(t), want.roleCalls(t); g != 6 || w != 6 {
+		t.Fatalf("role calls %d by index, %d direct, want 6", g, w)
+	}
+	// As the model received them: the seven results, each the journaled
+	// call's and the direct run's, the schema refusal with the one sentence
+	// added.
+	wantDeliveredAsDirect(t, got, want, 1)
 }

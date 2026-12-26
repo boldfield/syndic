@@ -40,6 +40,40 @@ func TestParticipantsReplyNamesDeferredServersPerPreset(t *testing.T) {
 	}
 }
 
+// A preset whose deferred server the participant's own set holds no tool of
+// has no entry for that participant, though another participant's set in the
+// same preset does: the author's tools name only wiki, which is not deferred,
+// while the reviewer's name docs.
+func TestParticipantsReplyOmitsAPresetWhoseSetOfTheParticipantDefersNothing(t *testing.T) {
+	roster := strings.Replace(mcpIndexRoster, `tools = ["mcp:docs/alpha"]
+reviewer_tools = ["mcp:docs", "mcp:wiki"]
+mcp_deferred = ["docs"]`, `tools = ["mcp:wiki"]
+reviewer_tools = ["mcp:docs", "mcp:wiki"]
+mcp_deferred = ["docs"]`, 1)
+	if roster == mcpIndexRoster {
+		t.Fatal("roster not changed")
+	}
+	c := mcpCallHarness{roster: roster, pin: []string{"docs", "wiki"}, referee: []fake.Step{allowReply()}}
+	h, _, _, _ := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	st, err := h.Engine.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]wire.MCPByIndex{}
+	for _, p := range st.Participants {
+		got[p.ID] = p.MCPByIndex
+	}
+	want := map[string][]wire.MCPByIndex{
+		"author":   {{Preset: "mcpsolo", Servers: []string{"docs"}}},
+		"reviewer": {{Preset: "mcpreview", Servers: []string{"docs"}}},
+	}
+	for id, w := range want {
+		if !reflect.DeepEqual(got[id], w) {
+			t.Errorf("%s mcp_by_index = %+v, want %+v", id, got[id], w)
+		}
+	}
+}
+
 // With nothing deferred the reply omits the member.
 func TestParticipantsReplyOmitsMCPByIndexWhenNothingIsDeferred(t *testing.T) {
 	roster := strings.ReplaceAll(mcpIndexRoster, `mcp_deferred = ["docs"]`, "")
@@ -93,10 +127,13 @@ mcp_deferred = ["wiki"]`, 1)
 // call event it made and the describe with its result (v13 delta, section 8).
 func TestEvidenceEventsOfCallsByIndexSurviveARestart(t *testing.T) {
 	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}}
-	h, _, turn, _ := mcpSolo(t, c,
+	h, _, turn, calls := mcpSolo(t, c,
 		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"}}`,
 		`mcp_describe|{"server":"docs","tool":"alpha"}`,
 		`mcp_call|{"server":"nope","tool":"alpha"}`)
+	// As the model received them, before the restart: the three results,
+	// each the journaled call's under its own call's id.
+	wantDeliveredAsJournaled(t, h, "the author's answer request", lastRequestOf(h, "author"), calls)
 	restarted, _ := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, prev: h}.start(t)
 	type body struct {
 		CallID    string `json:"call_id"`
