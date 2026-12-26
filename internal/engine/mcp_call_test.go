@@ -167,6 +167,13 @@ type mcpCallHarness struct {
 	prev *enginetest.Harness
 	// listed, when set, adjusts each listing the seam returns.
 	listed func(engine.MCPListed) engine.MCPListed
+	// noTransport leaves MCPOptions.Call nil: no transport reaches any
+	// server, as the engine's own check has it.
+	noTransport bool
+	// unprobedReferee seeds no probe record for the endpoint's referee model,
+	// so that the endpoint has no usable referee and no referee decides a
+	// call; the author's own capability is still seeded.
+	unprobedReferee bool
 	// listErr, when set, runs before each listing of the named server; an
 	// error it returns fails the listing.
 	listErr func(ctx context.Context, server string) error
@@ -242,14 +249,16 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 			}
 			return list(ctx, req.Server, req.Config, req.Options, req.SandboxState)
 		},
-		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
-			seam.record(req)
-			return c.reply(ctx, req)
-		},
 		Scrub:    c.scrub,
 		EndTurn:  c.endTurn,
 		StateKey: c.stateKey,
 		Open:     c.open,
+	}
+	if !c.noTransport {
+		opts.Call = func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+			seam.record(req)
+			return c.reply(ctx, req)
+		}
 	}
 	if !c.noPreflight {
 		opts.Preflight = func(ctx context.Context, req engine.MCPCallRequest) error {
@@ -264,7 +273,11 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 	}
 	// An instance an earlier run left is found by the backend, which here
 	// finds nothing of it, unless a test supplies its own.
-	hopts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes),
+	ropts := refereeOpts()
+	if c.unprobedReferee {
+		ropts = []enginetest.Option{enginetest.WithToolCalls("author", transport.TriYes)}
+	}
+	hopts := append(ropts, enginetest.WithToolCalls("reviewer", transport.TriYes),
 		enginetest.WithExec(engine.ExecOptions{Backend: sandbox.NewFake(allCaps)}),
 		enginetest.WithMCP(opts), enginetest.NoStart())
 	hopts = append(hopts, c.options...)

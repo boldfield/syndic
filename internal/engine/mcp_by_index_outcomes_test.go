@@ -933,3 +933,52 @@ func TestMCPByIndexRefusedAtTheSkeletonCountsNothing(t *testing.T) {
 		}
 	})
 }
+
+// A call by index when no transport reaches any server (MCPOptions.Call
+// unset, as the engine's own check has it) is refused after the charge, as a
+// direct call is: one MCP call and one role call, no preflight, nothing sent
+// and no referee asked. The refusal names the server.
+func TestMCPCallByIndexWithoutATransportTakesTheMCPCall(t *testing.T) {
+	got := runInnerCallsWith(t, mcpCallHarness{roster: mcpIndexRoster, noTransport: true, referee: []fake.Step{}}, "mcpsolo", byIndexSpec(`{"q":"a"}`))
+	want := runInnerCallsWith(t, mcpCallHarness{roster: directRoster, noTransport: true, referee: []fake.Step{}}, "mcpsolo", directSpec(`{"q":"a"}`))
+	for who, r := range map[string]innerRun{"by index": got, "direct": want} {
+		wantCodes(t, r.calls, "mcp_no_transport")
+		if body := mcpResultText(t, r.h, r.calls[0]); !strings.Contains(body, "no transport reaches server docs") {
+			t.Fatalf("%s: refusal %q, want it to say no transport reaches server docs", who, body)
+		}
+		wantNoMCPCalls(t, who, r.h, r.seam, r.turn)
+		if len(r.payloads) != 0 {
+			t.Fatalf("%s: %d requests between the step and the answer, want none: no referee was asked", who, len(r.payloads))
+		}
+		if r.mcpUsed != 1 || r.roleUsed != 1 || r.roleCalls(t) != 1 {
+			t.Fatalf("%s: live MCP count %d, role count %d (account %d), want 1 each", who, r.mcpUsed, r.roleUsed, r.roleCalls(t))
+		}
+	}
+	wantDeliveredAsDirect(t, got, want)
+}
+
+// A call by index on an endpoint with no usable referee (its referee model
+// unprobed, so that no referee decides the call) is refused after the charge
+// and after the preflight, as a direct call is: one MCP call and one role
+// call, one preflight, nothing sent and no referee request made. The refusal
+// is mcp_referee_denied with the fixed text that no referee decides it.
+func TestMCPCallByIndexWithoutAUsableRefereeTakesTheMCPCall(t *testing.T) {
+	got := runInnerCallsWith(t, mcpCallHarness{roster: mcpIndexRoster, unprobedReferee: true, referee: []fake.Step{}}, "mcpsolo", byIndexSpec(`{"q":"a"}`))
+	want := runInnerCallsWith(t, mcpCallHarness{roster: directRoster, unprobedReferee: true, referee: []fake.Step{}}, "mcpsolo", directSpec(`{"q":"a"}`))
+	for who, r := range map[string]innerRun{"by index": got, "direct": want} {
+		wantCodes(t, r.calls, "mcp_referee_denied")
+		if body := mcpResultText(t, r.h, r.calls[0]); !strings.Contains(body, "the call was not sent: no referee decides it") {
+			t.Fatalf("%s: refusal %q, want the fixed text that no referee decides it", who, body)
+		}
+		if n := len(mcpCallsOf(t, r.h, r.turn)); n != 0 || r.seam.sent() != 0 || r.seam.preflight != 1 {
+			t.Fatalf("%s: %d mcp calls journaled, %d sent, %d preflights, want 0, 0 and 1", who, n, r.seam.sent(), r.seam.preflight)
+		}
+		if len(r.payloads) != 0 {
+			t.Fatalf("%s: %d requests between the step and the answer, want none: no referee request was made", who, len(r.payloads))
+		}
+		if r.mcpUsed != 1 || r.roleUsed != 1 || r.roleCalls(t) != 1 {
+			t.Fatalf("%s: live MCP count %d, role count %d (account %d), want 1 each", who, r.mcpUsed, r.roleUsed, r.roleCalls(t))
+		}
+	}
+	wantDeliveredAsDirect(t, got, want)
+}
