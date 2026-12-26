@@ -14,8 +14,9 @@ const v13LedgerLines = 31
 
 // TestV13LedgerNamesExist keeps docs/acceptance/v13-tools-by-index.md honest:
 // it has one row for every acceptance line of section 10 of the v13 delta, in
-// order, quoting the line verbatim, and every test a row names exists as a
-// top-level test function in the directory it names.
+// order, quoting the line verbatim, and every test the ledger names, in a row
+// or anywhere else, exists as a top-level test function in the directory it
+// names.
 func TestV13LedgerNamesExist(t *testing.T) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -76,5 +77,16 @@ func TestV13LedgerNamesExist(t *testing.T) {
 	}
 	if rows != len(lines) {
 		t.Errorf("ledger has %d rows, want %d", rows, len(lines))
+	}
+	// Every test the ledger names anywhere, in its paragraphs and in the
+	// table of outcomes as in the rows, exists.
+	for _, m := range ref.FindAllStringSubmatch(string(ledger), -1) {
+		dir := m[1]
+		if cache[dir] == nil {
+			cache[dir] = v16TestFuncs(t, filepath.Join(root, filepath.FromSlash(dir)))
+		}
+		if !cache[dir][m[2]] {
+			t.Errorf("the ledger names %s.%s, which does not exist", dir, m[2])
+		}
 	}
 }

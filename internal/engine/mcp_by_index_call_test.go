@@ -49,23 +49,44 @@ type innerRun struct {
 	// mcpUsed is the author's live MCP count, read as its answer is
 	// requested, after every call and while the turn is open.
 	mcpUsed int
+	// roleUsed is the author's live role call count, read at the same
+	// moment as mcpUsed, through AuthorCallsUsed.
+	roleUsed int
 }
 
 func runInnerCalls(t *testing.T, roster string, referee []fake.Step, specs ...string) innerRun {
 	t.Helper()
-	c := mcpCallHarness{roster: roster, pin: []string{"docs", "wiki"}, referee: referee}
-	c.scripts = mcpAuthorCalls(referee, specs...)
+	return runInnerCallsWith(t, mcpCallHarness{roster: roster, pin: []string{"docs", "wiki"}, referee: referee}, "mcpsolo", specs...)
+}
+
+// runInnerCallsWith is runInnerCalls over the harness c and the solo preset
+// named: c's reply, scrub, options, listing and preflight hooks apply. When c
+// has no scripts the author's are built from specs with c's referee replies;
+// otherwise c's own author script runs and specs are ignored. Either way the
+// author's last step is probed for its live counts.
+func runInnerCallsWith(t *testing.T, c mcpCallHarness, preset string, specs ...string) innerRun {
+	t.Helper()
+	if c.pin == nil {
+		c.pin = []string{"docs", "wiki"}
+	}
+	if c.scripts == nil {
+		c.scripts = mcpAuthorCalls(c.referee, specs...)
+	}
 	var h *enginetest.Harness
-	used := make(chan int, 1)
+	used := make(chan liveCounts, 1)
 	author := c.scripts["author"]
 	author[len(author)-1] = probed(author[len(author)-1], func(transport.CompleteRequest) {
 		select {
-		case used <- h.Engine.MCPCallsUsed("author"):
+		case used <- liveCounts{mcp: h.Engine.MCPCallsUsed("author"), role: h.Engine.AuthorCallsUsed()}:
 		default:
 		}
 	})
 	h, seam := c.start(t)
-	turn := mcpSubmit(t, h, "s1")
+	reply, err := h.Engine.Submit(toolReq("s1", preset, workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := reply.TurnID
 	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
 	calls := toolCalls(t, h, turn)
 	reqs := requestsOf(h, "author")
@@ -75,9 +96,10 @@ func runInnerCalls(t *testing.T, roster string, referee []fake.Step, specs ...st
 	}
 	// The probe ran before the turn ended, or never when the script went
 	// another way; -1 then fails any count a test asserts.
-	run := innerRun{h: h, seam: seam, turn: turn, calls: calls, payloads: payloads, mcpUsed: -1}
+	run := innerRun{h: h, seam: seam, turn: turn, calls: calls, payloads: payloads, mcpUsed: -1, roleUsed: -1}
 	select {
-	case run.mcpUsed = <-used:
+	case live := <-used:
+		run.mcpUsed, run.roleUsed = live.mcp, live.role
 	default:
 	}
 	return run

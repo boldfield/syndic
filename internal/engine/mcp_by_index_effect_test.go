@@ -66,13 +66,17 @@ func byIndexOrDirectArgs(name string) string {
 // (offered because the only effect tool is deferred) removes one, and apply
 // sends the call once.
 func TestMCPCallByIndexStagesAnEffect(t *testing.T) {
+	// The author's live counts are read as its answer is requested, after
+	// the step and every charge it could have made.
+	var h *enginetest.Harness
+	live := make(chan liveCounts, 1)
 	c := mcpCallHarness{roster: deferredEffectRoster, scripts: map[string][]fake.Step{
 		"author": {
 			toolStepWith(
 				call("a1", "mcp_call", byIndexOrDirectArgs("mcp_call")),
 				call("u1", "unstage_effect", `{"effect_id":"e1"}`),
 				call("a2", "mcp_call", byIndexOrDirectArgs("mcp_call"))),
-			enginetest.Reply(authorText),
+			authorCountsAt(enginetest.Reply(authorText), &h, live),
 		},
 		"reviewer": {approveStep()},
 	}}
@@ -102,6 +106,11 @@ func TestMCPCallByIndexStagesAnEffect(t *testing.T) {
 	wantDeliveredAsJournaled(t, h, "the author's next request", requestsOf(h, "author")[1], calls)
 	if seam.sent() != 0 {
 		t.Fatalf("%d calls sent before apply", seam.sent())
+	}
+	// Each staging took one MCP call, charged before the effect was staged;
+	// the two stagings and the unstaging took one of the role's calls each.
+	if n := <-live; n.mcp != 2 || n.role != 3 {
+		t.Fatalf("the author's live counts are %d MCP calls and %d role calls, want 2 and 3", n.mcp, n.role)
 	}
 	if !strings.Contains(requestText(h.Adapters["reviewer"].Calls()[0].Request), "BEGIN EFFECT e2") {
 		t.Fatal("the reviewer's request lacks the staged effect")
@@ -143,10 +152,6 @@ var deliberateDeferredRoster = strings.Replace(strings.Replace(deliberateMCPRost
 	`tools = ["mcp:docs"]`, `tools = ["mcp:docs/alpha"]`+"\n"+`reviewer_tools = ["mcp:docs/fanout"]`+"\n"+`mcp_deferred = ["docs"]`, 1),
 	"max_calls = 20", "max_calls = 1", 1) + "max_reviewer_calls = 2\n"
 
-// The integrator is the turn's author in every phase, so the author check
-// alone would let it stage while proposing. Resolution against the set of the
-// request does not: in a proposal and a critique the call is mcp_not_offered
-// and stages nothing; in the integration request it resolves and stages.
 // integratorCounts collects a deliberate integrator's live counts as each
 // phase's answer is requested: after the phase's step and every charge it
 // could have made, and before the reset that starts the next phase's counts
@@ -192,6 +197,10 @@ func (c *integratorCounts) want(t *testing.T, want ...liveCounts) {
 	}
 }
 
+// The integrator is the turn's author in every phase, so the author check
+// alone would let it stage while proposing. Resolution against the set of the
+// request does not: in a proposal and a critique the call is mcp_not_offered
+// and stages nothing; in the integration request it resolves and stages.
 func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	alpha := byIndexOrDirectArgs("mcp_call")
 	fanout := `{"server":"docs","tool":"fanout","arguments":{"v":[1]}}`

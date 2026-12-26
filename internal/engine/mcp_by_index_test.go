@@ -501,7 +501,8 @@ func TestMCPDescribeIsScrubbed(t *testing.T) {
 	scrub := mcp.NewScrubList()
 	scrub.Add("searches")
 	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, scrub: scrub, referee: []fake.Step{}}
-	h, _, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	r := runInnerCallsWith(t, c, "mcpsolo", `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	h, calls := r.h, r.calls
 	body := resultBody(t, h, calls[0])
 	if strings.Contains(body, "searches") || !strings.Contains(body, `"name":"alpha"`) {
 		t.Fatalf("describe result %q", body)
@@ -521,19 +522,22 @@ func TestMCPDescribeIsScrubbed(t *testing.T) {
 	if text := requestText(reqs[1]); strings.Contains(text, "searches") {
 		t.Fatalf("the credential value reaches the model:\n%s", text)
 	}
+	// The live counters, read as the author's answer is requested: the
+	// scrubbed describe took one of the role's calls and no MCP call.
+	if r.mcpUsed != 0 || r.roleUsed != 1 || r.roleCalls(t) != 1 {
+		t.Fatalf("live MCP count %d and role count %d (account %d), want 0 and 1", r.mcpUsed, r.roleUsed, r.roleCalls(t))
+	}
 }
 
 // A definition over tools.max_result_bytes is not delivered: the result is the
 // tool error of v5's rule, in the journal and in the tool message the next
 // request carries, which holds exactly the size error and no byte of the
-// definition.
+// definition. The describe resolved, so it takes one of the role's calls and
+// no MCP call, as a delivered one does.
 func TestMCPDescribeOverTheResultBoundIsNotDelivered(t *testing.T) {
-	c := mcpCallHarness{
-		roster:  strings.Replace(mcpIndexRoster, "max_result_bytes = 1000", "max_result_bytes = 60", 1),
-		pin:     []string{"docs", "wiki"},
-		referee: []fake.Step{},
-	}
-	h, _, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	run := runInnerCalls(t, strings.Replace(mcpIndexRoster, "max_result_bytes = 1000", "max_result_bytes = 60", 1), []fake.Step{},
+		`mcp_describe|{"server":"docs","tool":"alpha"}`)
+	h, calls := run.h, run.calls
 	r := calls[0].Result
 	if r == nil || r.Status != "error" || r.ErrorCode != tools.ErrCodeTooLarge {
 		t.Fatalf("result %+v", r)
@@ -559,6 +563,12 @@ func TestMCPDescribeOverTheResultBoundIsNotDelivered(t *testing.T) {
 		if strings.Contains(text, leak) {
 			t.Fatalf("the next request carries %q of the definition:\n%s", leak, text)
 		}
+	}
+	// The live counters, read as the author's answer is requested, after the
+	// size error: the resolved describe took one of the role's calls and no
+	// MCP call, as the delivered definition does.
+	if run.mcpUsed != 0 || run.roleUsed != 1 || run.roleCalls(t) != 1 {
+		t.Fatalf("live MCP count %d and role count %d (account %d), want 0 and 1", run.mcpUsed, run.roleUsed, run.roleCalls(t))
 	}
 }
 
@@ -713,6 +723,7 @@ func TestMCPDescribeIsNotAuthorEvidence(t *testing.T) {
 // author's revision request.
 func TestMCPDescribeIsNotReviewerEvidence(t *testing.T) {
 	var h *enginetest.Harness
+	live := make(chan liveCounts, 1)
 	cite := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
 		calls, err := h.Store.ToolCallsByTurn(req.Envelope.TurnID, "reviewer")
 		if err != nil || len(calls) != 1 || calls[0].Result == nil {
@@ -727,7 +738,9 @@ func TestMCPDescribeIsNotReviewerEvidence(t *testing.T) {
 			"author": {enginetest.Reply(authorText), enginetest.Reply(authorText + " revised")},
 			"reviewer": {
 				toolStepWith(call("r1", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
-				cite,
+				// The reviewer's live counts are read as its verdict is
+				// requested, after the describe and while the round is open.
+				reviewerCountsAt(cite, &h, live),
 				v2Verdict("1", "approve", "", "b1 withdrawn"),
 			},
 		},
@@ -735,6 +748,11 @@ func TestMCPDescribeIsNotReviewerEvidence(t *testing.T) {
 	h, _ = c.start(t)
 	turn := submitIndexed(t, h, "mcprevise")
 	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+	// The reviewer's describe took one of its role calls in the round's
+	// scope and none of mcp.max_reviewer_calls.
+	if n := <-live; n.mcp != 0 || n.role != 1 {
+		t.Fatalf("the reviewer's live counts are %d MCP calls and %d role calls, want 0 and 1", n.mcp, n.role)
+	}
 	reqs := requestsOf(h, "author")
 	if len(reqs) < 2 {
 		t.Fatalf("%d author requests, want a revision", len(reqs))
@@ -807,9 +825,10 @@ func TestMCPDescribeWithinAnAllowanceIsDelivered(t *testing.T) {
 		referee: []fake.Step{},
 		options: []enginetest.Option{enginetest.WithContextBound("author", 30000)},
 	}
-	h, _, _, calls := mcpSolo(t, c, `mcp_describe|{"server":"docs","tool":"alpha"}`)
-	if r := calls[0].Result; r == nil || r.Status != "executed" {
-		t.Fatalf("result %+v", r)
+	r := runInnerCallsWith(t, c, "mcpsolo", `mcp_describe|{"server":"docs","tool":"alpha"}`)
+	h, calls := r.h, r.calls
+	if r := calls[0].Result; r == nil || r.Status != "executed" || r.LimitSource == nil || *r.LimitSource != journal.LimitSourceAllowance {
+		t.Fatalf("result %+v, want executed under an allowance-set limit", r)
 	}
 	pinned := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes)
 	if resultBody(t, h, calls[0]) != pinned {
@@ -820,6 +839,12 @@ func TestMCPDescribeWithinAnAllowanceIsDelivered(t *testing.T) {
 	want := []deliveredResult{{id: "c0", call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(pinned, "\n")}}
 	if delivered := deliveredResults(t, lastRequestOf(h, "author")); !slices.Equal(delivered, want) {
 		t.Fatalf("the next request carries %+v, want %+v", delivered, want)
+	}
+	// The live counters, read as the author's answer is requested: the
+	// describe delivered under the allowance took one of the role's calls
+	// and no MCP call.
+	if r.mcpUsed != 0 || r.roleUsed != 1 || r.roleCalls(t) != 1 {
+		t.Fatalf("live MCP count %d and role count %d (account %d), want 0 and 1", r.mcpUsed, r.roleUsed, r.roleCalls(t))
 	}
 }
 

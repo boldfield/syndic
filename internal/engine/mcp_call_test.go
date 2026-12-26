@@ -142,9 +142,12 @@ type mcpCallHarness struct {
 	referee []fake.Step
 	// noPreflight leaves Preflight nil, as the daemon does.
 	noPreflight bool
-	scrub       *mcp.ScrubList
-	revision    string
-	opts        []enginetest.Option
+	// preflight, when set, decides each preflight after it is counted; an
+	// error it returns refuses the call.
+	preflight func(ctx context.Context, req engine.MCPCallRequest) error
+	scrub     *mcp.ScrubList
+	revision  string
+	opts      []enginetest.Option
 	// endTurn is MCPOptions.EndTurn.
 	endTurn func(turnID string)
 	// marks journals marks before the engine starts, as an earlier run left them.
@@ -243,10 +246,13 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 		Open:     c.open,
 	}
 	if !c.noPreflight {
-		opts.Preflight = func(context.Context, engine.MCPCallRequest) error {
+		opts.Preflight = func(ctx context.Context, req engine.MCPCallRequest) error {
 			seam.mu.Lock()
 			seam.preflight++
 			seam.mu.Unlock()
+			if c.preflight != nil {
+				return c.preflight(ctx, req)
+			}
 			return nil
 		}
 	}
