@@ -77,7 +77,9 @@ type MCPProviderName struct {
 	ProviderName string
 	Server       string
 	Tool         string
-	RecordedAt   time.Time
+	// ByIndex marks a tool offered by index (a deferred tool).
+	ByIndex    bool
+	RecordedAt time.Time
 }
 
 // RecordMCPCall journals a call before it is sent, with its referee decision,
@@ -290,9 +292,9 @@ func (tx *Tx) RecordMCPProviderNames(turnID, participant string, names []MCPProv
 			return fmt.Errorf("provider name %d needs a name, a server and a tool", i)
 		}
 		if _, err := tx.tx.Exec(`
-			INSERT INTO mcp_provider_names (turn_id, participant, index_k, provider_name, server, tool, recorded_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, turnID, participant, i, m.ProviderName, m.Server, m.Tool, at); err != nil {
+			INSERT INTO mcp_provider_names (turn_id, participant, index_k, provider_name, server, tool, by_index, recorded_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, turnID, participant, i, m.ProviderName, m.Server, m.Tool, m.ByIndex, at); err != nil {
 			return fmt.Errorf("insert provider name: %w", err)
 		}
 		entries = append(entries, map[string]any{"index": i, "name": m.ProviderName, "server": m.Server, "tool": m.Tool})
@@ -304,7 +306,7 @@ func (tx *Tx) RecordMCPProviderNames(turnID, participant string, names []MCPProv
 // index order.
 func (tx *Tx) MCPProviderNames(turnID, participant string) ([]MCPProviderName, error) {
 	rows, err := tx.tx.Query(`
-		SELECT index_k, provider_name, server, tool, recorded_at
+		SELECT index_k, provider_name, server, tool, by_index, recorded_at
 		FROM mcp_provider_names WHERE turn_id = ? AND participant = ? ORDER BY index_k
 	`, turnID, participant)
 	if err != nil {
@@ -315,7 +317,7 @@ func (tx *Tx) MCPProviderNames(turnID, participant string) ([]MCPProviderName, e
 	for rows.Next() {
 		m := MCPProviderName{TurnID: turnID, Participant: participant}
 		var at string
-		if err := rows.Scan(&m.Index, &m.ProviderName, &m.Server, &m.Tool, &at); err != nil {
+		if err := rows.Scan(&m.Index, &m.ProviderName, &m.Server, &m.Tool, &m.ByIndex, &at); err != nil {
 			return nil, fmt.Errorf("scan provider name: %w", err)
 		}
 		m.RecordedAt, _ = parseTime(at)
