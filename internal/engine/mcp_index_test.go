@@ -1083,12 +1083,10 @@ mcp_deferred = ["docs"]
 	}
 }
 
-// A reviewer's tool-limit request, after its bound of one lookup is reached by
-// a describe, carries neither the index nor the two tools, though the review
-// request carried both; so does a proposer's in a deliberate preset.
 // The integrator's tool-limit request, after a describe reaches the author's
 // bound in the integration, carries neither the index, as its block or as a
-// bare line, nor the two tools, and delivers the describe's pinned bytes.
+// bare line, nor the two tools, and delivers the describe's pinned bytes under
+// the describe's own call id.
 func TestMCPIndexIntegratorToolLimitRequestCarriesNeither(t *testing.T) {
 	c := mcpCallHarness{
 		roster: strings.Replace(deferredDeliberateRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 1\n", 1),
@@ -1122,12 +1120,15 @@ func TestMCPIndexIntegratorToolLimitRequestCarriesNeither(t *testing.T) {
 		t.Fatalf("not the integrator's tool-limit request: %v %q", indexToolNames(limit), requestText(limit))
 	}
 	delivered := deliveredResults(t, limit)
-	want := deliveredResult{call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[0]), "\n")}
+	want := deliveredResult{id: "i1", call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[0]), "\n")}
 	if len(delivered) != 1 || delivered[0] != want {
 		t.Fatalf("the tool-limit request carries the tool results %+v, want exactly %+v", delivered, want)
 	}
 }
 
+// A reviewer's tool-limit request, after its bound of one lookup is reached by
+// a describe, carries neither the index nor the two tools, though the review
+// request carried both; so does a proposer's in a deliberate preset.
 func TestMCPIndexReviewerAndProposerToolLimitRequestsCarryNeither(t *testing.T) {
 	t.Run("reviewer", func(t *testing.T) {
 		c := mcpCallHarness{

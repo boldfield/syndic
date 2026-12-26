@@ -707,14 +707,16 @@ func TestMCPByIndexSecondCallAtTheRoleBoundIsRefused(t *testing.T) {
 	if !strings.Contains(requestText(last), "No further tool calls are available") {
 		t.Fatalf("the next request is not the tool-limit request: %q", requestText(last))
 	}
-	// The results the model is given are the three calls', in order: the
-	// describe's pinned bytes, the first call's result and, for the second,
-	// the call-limit refusal as an error of mcp_call with its code and text.
+	// The results the model is given are the three calls', in order and each
+	// under its own call's id: the describe's pinned bytes for d1, the first
+	// call's result for c1 and, for c2, the call-limit refusal as an error of
+	// mcp_call with its code and text. A refusal delivered under c1's id would
+	// give the provider two results for c1 and none for c2.
 	delivered := deliveredResults(t, last)
 	want := []deliveredResult{
-		{call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[0]), "\n")},
-		{call: tools.NameMCPCall, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[1]), "\n")},
-		{call: tools.NameMCPCall, status: "error", code: "call_limit", body: "no tool calls remain for you in this turn"},
+		{id: "d1", call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[0]), "\n")},
+		{id: "c1", call: tools.NameMCPCall, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[1]), "\n")},
+		{id: "c2", call: tools.NameMCPCall, status: "error", code: "call_limit", body: "no tool calls remain for you in this turn"},
 	}
 	if len(delivered) != len(want) {
 		t.Fatalf("the next request carries %d tool results %+v, want %d", len(delivered), delivered, len(want))
@@ -1042,13 +1044,14 @@ func TestMCPDescribeRepeatedToTheRoleBoundGivesTheToolLimitRequest(t *testing.T)
 		t.Fatalf("not a tool-limit request: %q", requestText(limit))
 	}
 	// The tool-limit request carries the two describes' results as the model
-	// receives them, each the pinned bytes, and no other.
+	// receives them, each the pinned bytes under its own call's id, and no
+	// other.
 	delivered := deliveredResults(t, limit)
 	if len(delivered) != 2 {
 		t.Fatalf("the tool-limit request carries %d tool results %+v, want 2", len(delivered), delivered)
 	}
 	for i, d := range delivered {
-		want := deliveredResult{call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[i]), "\n")}
+		want := deliveredResult{id: fmt.Sprintf("c%d", i+1), call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[i]), "\n")}
 		if d != want {
 			t.Fatalf("delivered describe %d is %+v, want %+v", i, d, want)
 		}

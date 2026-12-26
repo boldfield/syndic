@@ -199,11 +199,13 @@ func resultBody(t *testing.T, h *enginetest.Harness, c journal.ToolCall) string 
 }
 
 // deliveredResult is one tool result as the model received it: the tool
-// message of the request that follows the step, parsed from its fence. body
-// is the bytes between the delimiter lines, without the line feed the fence
+// message of the request that follows the step, parsed from its fence. id is
+// the tool message's tool_call_id, the id of the call the result answers, so
+// that a result delivered under another call's id fails a comparison. body is
+// the bytes between the delimiter lines, without the line feed the fence
 // adds when the result has none of its own.
 type deliveredResult struct {
-	call, status, code, body string
+	id, call, status, code, body string
 }
 
 // deliveredResultHead is the head of a tool message: the note, the call's
@@ -211,8 +213,8 @@ type deliveredResult struct {
 var deliveredResultHead = regexp.MustCompile(`(?s)\A(.+)\ncall: ([^\n]*)\nstatus: ([a-z_]+)(?: \(([a-z_]+)\))?\n===== ([0-9a-f]+) BEGIN TOOL RESULT =====\n`)
 
 // deliveredResults are the tool results the request carries, in order, each
-// parsed from its tool message. A tool message that is not one fenced result
-// fails the test.
+// parsed from its tool message, with the id the message answers. A tool
+// message that is not one fenced result fails the test.
 func deliveredResults(t *testing.T, req transport.CompleteRequest) []deliveredResult {
 	t.Helper()
 	var out []deliveredResult
@@ -230,7 +232,7 @@ func deliveredResults(t *testing.T, req transport.CompleteRequest) []deliveredRe
 			t.Fatalf("the tool message does not end with its END line: %q", m.Content)
 		}
 		body := strings.TrimSuffix(strings.TrimSuffix(rest, end), "\n")
-		out = append(out, deliveredResult{call: head[2], status: head[3], code: head[4], body: body})
+		out = append(out, deliveredResult{id: m.ToolCallID, call: head[2], status: head[3], code: head[4], body: body})
 	}
 	return out
 }
@@ -374,9 +376,10 @@ func TestMCPDescribeReturnsThePinnedDefinition(t *testing.T) {
 		t.Fatalf("%d author requests, want 2: a describe asks no referee", len(reqs))
 	}
 	// The tool message of the next request is the one result, fenced and
-	// labelled, whose body is exactly the pinned bytes.
+	// labelled, answering the describe's own call id, whose body is exactly
+	// the pinned bytes.
 	delivered := deliveredResults(t, reqs[1])
-	want := deliveredResult{call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(body, "\n")}
+	want := deliveredResult{id: "c0", call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(body, "\n")}
 	if len(delivered) != 1 || delivered[0] != want {
 		t.Fatalf("the next request carries the tool results %+v, want exactly %+v", delivered, want)
 	}
@@ -433,7 +436,7 @@ func TestMCPDescribeOverTheResultBoundIsNotDelivered(t *testing.T) {
 		t.Fatalf("%d author requests, want the step and the answer", len(reqs))
 	}
 	delivered := deliveredResults(t, reqs[1])
-	want := deliveredResult{call: tools.NameMCPDescribe, status: "error", code: tools.ErrCodeTooLarge, body: tools.TooLargeText(60)}
+	want := deliveredResult{id: "c0", call: tools.NameMCPDescribe, status: "error", code: tools.ErrCodeTooLarge, body: tools.TooLargeText(60)}
 	if len(delivered) != 1 || delivered[0] != want {
 		t.Fatalf("the next request carries the tool results %+v, want exactly %+v", delivered, want)
 	}

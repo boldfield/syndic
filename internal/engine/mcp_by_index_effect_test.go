@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -203,11 +204,16 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	// A call that resolves to nothing takes one of the role's tool calls in
 	// the phase's own scope: with the refusal and the read, the two
 	// tools.max_reviewer_calls of a proposal are spent and its continuation
-	// offers no mcp_call; the critique starts with a fresh allowance.
+	// is the phase's tool-limit request, which carries neither the index, as
+	// its block or as a bare line, nor either built-in tool; the critique
+	// starts with a fresh allowance, and its continuation at the bound is the
+	// same. The referee's requests carry neither.
 	var phases []transport.CompleteRequest
 	for _, r := range requestsOf(h, "author") {
 		if r.Envelope.Phase != "referee" {
 			phases = append(phases, r)
+		} else {
+			wantNeither(t, "the referee's request", r)
 		}
 	}
 	if len(phases) != 6 {
@@ -216,6 +222,16 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	for i, want := range []bool{true, false, true, false, true} {
 		if got := hasTool(phases[i], "mcp_call"); got != want {
 			t.Errorf("author request %d (%s) offers mcp_call %v, want %v: %v", i, phases[i].Envelope.Phase, got, want, defNames(phases[i]))
+		}
+		if _, _, _, ok := indexOf(t, phases[i]); ok != want {
+			t.Errorf("author request %d (%s) carries the index %v, want %v", i, phases[i].Envelope.Phase, ok, want)
+		}
+	}
+	for _, i := range []int{1, 3} {
+		what := fmt.Sprintf("the %s's continuation at the bound", phases[i].Envelope.Phase)
+		wantNeither(t, what, phases[i])
+		if len(phases[i].Tools) != 0 || !strings.Contains(requestText(phases[i]), "No further lookups are available in this phase") {
+			t.Fatalf("%s is not the tool-limit request: %v %q", what, indexToolNames(phases[i]), requestText(phases[i]))
 		}
 	}
 	set := effectSet(t, h, turn)
