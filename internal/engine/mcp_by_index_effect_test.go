@@ -287,6 +287,11 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 			t.Fatalf("phase %d: live counts %+v, want %+v", i, live[i], w)
 		}
 	}
+	// The effect's line is the integrator's alone: across the other
+	// proposer's proposal, critique and review, neither it nor alpha's
+	// pinned definition appears anywhere but as the staged effect's pinned
+	// definition in the review's effect block.
+	wantNoCrossEgress(t, h, map[string][]string{"author>reviewer": {"docs/alpha effect: searches"}, "reviewer>author": nil})
 }
 
 // A deferred effect tool resolved by index and refused against its schema
@@ -393,6 +398,11 @@ func TestMCPCallByIndexReviewerCannotStageAnEffect(t *testing.T) {
 	if n := <-live; n.mcp != 1 || n.role != 4 {
 		t.Fatalf("the reviewer's live counts are %d MCP calls and %d role calls, want 1 and 4", n.mcp, n.role)
 	}
+	// Each participant holds a deferred tool the other lacks: the author's
+	// effect line and alpha's pinned definition reach no reviewer request,
+	// and the reviewer's read line and fanout's pinned definition reach no
+	// author request, the referee's included.
+	wantNoCrossEgress(t, h, map[string][]string{"author>reviewer": {"docs/alpha effect: searches"}, "reviewer>author": {"docs/fanout read: deep"}})
 }
 
 // The next turn's history document carries an effect staged by index as it

@@ -651,6 +651,15 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 		wantMessages(t, id+"'s delivery", d, prompt.Delivery(in))
 		wantDeliveryCarriesNothingOf(t, id+"'s delivery", d, authorLines)
 	}
+
+	// Between the two participants, in both directions and across every
+	// request either adapter received (the review turn's rounds, revision,
+	// referee decisions and deliveries, and the second turn's): the author's
+	// two lines are the ones its index has and the reviewer's lacks, and
+	// neither they nor the pinned definitions of docs's alpha and fanout are
+	// anywhere in a reviewer request, except fanout's in the staged effect's
+	// block; the reviewer, holding wiki alone, has no line the author lacks.
+	wantNoCrossEgress(t, r.h, map[string][]string{"author>reviewer": authorLines, "reviewer>author": nil})
 }
 
 // The further case: with one role call remaining, a response carrying two
@@ -832,6 +841,12 @@ func TestDeliberateTurnByIndexEndToEnd(t *testing.T) {
 	if seam.sent() != 4 || seam.calls[3].Server != "docs" || seam.calls[3].Tool != "alpha" || string(seam.calls[3].Args) != `{"q":"a"}` {
 		t.Fatalf("sent %d after apply: %+v", seam.sent(), seam.calls)
 	}
+	// The effect's line is the integrator's alone: across the other
+	// proposer's proposal, critique and both review rounds, neither it nor
+	// alpha's pinned definition, which the integrator's describe returned,
+	// appears anywhere but as the staged effect's pinned definition in the
+	// effect block.
+	wantNoCrossEgress(t, h, map[string][]string{"author>reviewer": {"docs/alpha effect: searches"}, "reviewer>author": nil})
 }
 
 // A review turn in a preset that defers docs and not wiki: every author

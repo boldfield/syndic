@@ -792,4 +792,7 @@ func TestMCPCallByIndexReviewerResultReachesTheAuthorWhenCited(t *testing.T) {
 	if text := requestText(reqs[len(reqs)-1]); !strings.Contains(text, "cited-by-index-result") {
 		t.Fatalf("the cited result did not reach the author's revision request:\n%s", text)
 	}
+	// The cited result reaches the author; fanout's line, the reviewer's
+	// alone, and fanout's pinned definition do not.
+	wantNoCrossEgress(t, h, map[string][]string{"reviewer>author": {"docs/fanout read: deep"}, "author>reviewer": nil})
 }

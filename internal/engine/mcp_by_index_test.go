@@ -745,6 +745,10 @@ func TestMCPDescribeIsNotReviewerEvidence(t *testing.T) {
 			t.Fatalf("verdict %s binds results %v", v.ID, ev.ResultIDs)
 		}
 	}
+	// Fanout's line is the reviewer's alone: neither it nor fanout's pinned
+	// definition is anywhere in the author's requests, the revision's
+	// feedback included.
+	wantNoCrossEgress(t, h, map[string][]string{"reviewer>author": {"docs/fanout read: deep"}, "author>reviewer": nil})
 }
 
 // The fixed answer to an unresolved call is delivered whatever the configured

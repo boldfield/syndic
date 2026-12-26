@@ -358,6 +358,10 @@ func TestMCPIndexLinesAreThoseOfTheRequestsSet(t *testing.T) {
 	if got := strings.Join(indexToolNames(rreq), ","); got != "mcp_2_alpha,"+tools.NameMCPDescribe+","+tools.NameMCPCall {
 		t.Fatalf("reviewer tools %s", got)
 	}
+	// Between the sets: fanout's line is the reviewer's alone, and neither it
+	// nor fanout's pinned definition is anywhere in the author's request; the
+	// author's one line is also the reviewer's.
+	wantNoCrossEgress(t, h, map[string][]string{"reviewer>author": {"docs/fanout read: deep"}, "author>reviewer": nil})
 }
 
 // deferredDeliberateRoster is a deliberate preset whose integrator holds a
@@ -431,9 +435,15 @@ func TestMCPIndexByPhaseInDeliberatePreset(t *testing.T) {
 			t.Fatalf("reviewer request %d offers unstage_effect", i)
 		}
 	}
+	// The effect's line is the integrator's alone: across the other
+	// proposer's proposal, critique and review, neither it nor alpha's
+	// pinned definition appears anywhere.
+	wantNoCrossEgress(t, h, map[string][]string{"author>reviewer": {"docs/alpha effect: searches"}, "reviewer>author": nil})
 }
 
-// bigRoster is a preset granting ninety tools of 1,000-byte definitions.
+// bigRoster is a preset granting ninety tools of 1,000-byte definitions: each
+// listed tool's canonical definition, name, description and schema together,
+// is exactly bigDefinitionBytes, which bigHarnessWith asserts of every pin.
 // bigRosterWith adds unlisted tools: pinned and granted, but of a schema the
 // turn's listing does not offer, so no request holds them.
 func bigRosterWith(deferred bool, unlisted int) (roster string, raws []string) {
@@ -441,7 +451,7 @@ func bigRosterWith(deferred bool, unlisted int) (roster string, raws []string) {
 	var toolList strings.Builder
 	for i := range n {
 		name := "t" + string(rune('a'+i/26)) + string(rune('a'+i%26))
-		raws = append(raws, mcpToolJSON(name, strings.Repeat("d", 1000)))
+		raws = append(raws, mcpToolJSON(name, strings.Repeat("d", bigDescriptionBytes)))
 		toolList.WriteString(name + " = \"read\"\n")
 	}
 	for i := range unlisted {
@@ -477,9 +487,22 @@ func bigHarness(t *testing.T, deferred bool, bound int) *enginetest.Harness {
 	return bigHarnessWith(t, deferred, 0, bound)
 }
 
+// bigDefinitionBytes is the size of each listed tool's canonical definition
+// in the big preset, as section 10's Size line states it; bigDescriptionBytes
+// is the description length that gives it, the three-byte name and the
+// schema making up the rest.
+const bigDefinitionBytes, bigDescriptionBytes = 1000, 883
+
 func bigHarnessWith(t *testing.T, deferred bool, unlisted, bound int) *enginetest.Harness {
 	t.Helper()
 	roster, raws := bigRosterWith(deferred, unlisted)
+	// Every one of the ninety listed tools' pinned definitions is exactly
+	// 1,000 canonical bytes; the fixture is of the Size line's.
+	for i, raw := range raws[:90] {
+		if n := len(mcpDef(t, raw).Bytes); n != bigDefinitionBytes {
+			t.Fatalf("listed tool %d's canonical definition is %d bytes, want %d", i, n, bigDefinitionBytes)
+		}
+	}
 	h := enginetest.New(t, refereeRoster(roster),
 		map[string][]fake.Step{"author": {enginetest.Reply(authorText)}},
 		append(refereeOpts(), enginetest.WithContextBound("author", bound),
@@ -576,6 +599,10 @@ func TestMCPIndexRepairRequestCarriesNeither(t *testing.T) {
 		if len(reqs[1].Tools) != 0 {
 			t.Fatalf("the repair carries tools: %v", indexToolNames(reqs[1]))
 		}
+		// The review and its repair carry nothing of the author's that the
+		// reviewer's index lacks (nothing: the author's line is the
+		// reviewer's too), and the author's request nothing of fanout.
+		wantNoCrossEgress(t, h, map[string][]string{"reviewer>author": {"docs/fanout read: deep"}, "author>reviewer": nil})
 	})
 	t.Run("revision round", func(t *testing.T) {
 		c := mcpCallHarness{
@@ -604,6 +631,10 @@ func TestMCPIndexRepairRequestCarriesNeither(t *testing.T) {
 		if len(reqs[2].Tools) != 0 {
 			t.Fatalf("the revision round's repair carries tools: %v", indexToolNames(reqs[2]))
 		}
+		// Across both rounds, the revision request and the repair: fanout's
+		// line and pinned definition, the reviewer's alone, reach no author
+		// request.
+		wantNoCrossEgress(t, h, map[string][]string{"reviewer>author": {"docs/fanout read: deep"}, "author>reviewer": nil})
 	})
 }
 
@@ -724,6 +755,10 @@ func TestMCPIndexAbsentFromASetWithNoDeferredTool(t *testing.T) {
 			t.Fatalf("reviewer request %d tools %s, want its provider tool", i, got)
 		}
 	}
+	// Both of the author's lines are its alone; neither they nor docs's
+	// pinned definitions are anywhere in the reviewer's request, whose own
+	// wiki tool embeds a definition of the same bytes as docs/alpha's.
+	wantNoCrossEgress(t, h, map[string][]string{"author>reviewer": authorLines, "reviewer>author": nil})
 }
 
 // The referee's request, and a delivery, carry neither the index nor the two
@@ -793,6 +828,10 @@ func TestMCPIndexRefereeAndDeliveryCarryNeither(t *testing.T) {
 		wantMessages(t, id+"'s delivery", d, want)
 		wantDeliveryCarriesNothingOf(t, id+"'s delivery", d, authorLines)
 	}
+	// The review request and both deliveries, read as every request the
+	// reviewer's adapter received: nothing of the author's two lines or of
+	// docs's pinned definitions.
+	wantNoCrossEgress(t, dh, map[string][]string{"author>reviewer": authorLines, "reviewer>author": nil})
 }
 
 // The integration's repair carries neither, though the integration request
@@ -821,6 +860,9 @@ func TestMCPIndexIntegrationRepairCarriesNeither(t *testing.T) {
 		t.Fatal("the integration request carries no index")
 	}
 	wantNeither(t, "the integration repair", reqs[3], lines)
+	// The effect's line is the integrator's alone: it and alpha's pinned
+	// definition reach none of the other proposer's requests.
+	wantNoCrossEgress(t, h, map[string][]string{"author>reviewer": {"docs/alpha effect: searches"}, "reviewer>author": nil})
 }
 
 // mcpReviseRoster adds, to the index roster, a review preset with one revision
@@ -849,12 +891,16 @@ func TestMCPIndexRevisionRequestCarriesTheSetsLines(t *testing.T) {
 	if !ok || strings.Join(lines, "\n") != "docs/alpha read: searches" || !hasTool(reqs[1], tools.NameMCPCall) {
 		t.Fatalf("revision index %q (%v)", lines, ok)
 	}
+	// The reviewer's index has fanout's line, which the author's lacks: it
+	// and fanout's pinned definition are nowhere in the author's requests,
+	// the revision request and its feedback included.
+	wantNoCrossEgress(t, h, map[string][]string{"reviewer>author": {"docs/fanout read: deep"}, "author>reviewer": nil})
 }
 
 // bigIndexLines are the lines the index of the big preset's set is projected
 // to carry with this many unlisted tools pinned, written from the fixture
 // and not from the engine: one line per tool, sorted by name, the listed
-// tools' 1,000-byte descriptions cut to 160 and the unlisted tools' one word.
+// tools' descriptions cut to 160 and the unlisted tools' one word.
 func bigIndexLines(unlisted int) []string {
 	var lines []string
 	for i := range 90 {
@@ -1151,6 +1197,11 @@ mcp_deferred = ["docs"]
 	if len(lines) != 2 || lines[0] != "docs/alpha read: searches" || !strings.HasPrefix(lines[1], "docs/fanout read: ") {
 		t.Fatalf("lines %q", lines)
 	}
+	// Every line is the reviewer's alone: neither the lines nor docs's
+	// pinned definitions are anywhere in the author's requests, the
+	// referee's included, though the author's wiki tool embeds a definition
+	// of the same bytes as docs/alpha's.
+	wantNoCrossEgress(t, h, map[string][]string{"reviewer>author": lines, "author>reviewer": nil})
 }
 
 // Two tool sets that defer the same tools are still two sets: the lines the
@@ -1249,6 +1300,9 @@ func TestMCPIndexIntegratorToolLimitRequestCarriesNeither(t *testing.T) {
 	if len(delivered) != 1 || delivered[0] != want {
 		t.Fatalf("the tool-limit request carries the tool results %+v, want exactly %+v", delivered, want)
 	}
+	// The effect's line, the integrator's alone, and alpha's pinned
+	// definition reach none of the other proposer's requests.
+	wantNoCrossEgress(t, h, map[string][]string{"author>reviewer": {"docs/alpha effect: searches"}, "reviewer>author": nil})
 }
 
 // A reviewer's tool-limit request, after its bound of one lookup is reached by
