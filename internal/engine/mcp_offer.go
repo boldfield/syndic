@@ -745,7 +745,7 @@ func (e *Engine) prepareMCPTurn(t *openTurn) {
 		for _, id := range ids {
 			var names []journal.MCPProviderName
 			for _, en := range mt.names[id].Entries {
-				names = append(names, journal.MCPProviderName{ProviderName: en.Name, Server: en.Server, Tool: en.Tool})
+				names = append(names, journal.MCPProviderName{ProviderName: en.Name, Server: en.Server, Tool: en.Tool, ByIndex: en.ByIndex})
 			}
 			if err := tx.RecordMCPProviderNames(t.id, id, names); err != nil {
 				return err
