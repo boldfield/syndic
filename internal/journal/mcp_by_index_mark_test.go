@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/journal"
 )
@@ -116,12 +117,12 @@ func TestMigration045UpgradeReadsOldProviderNamesAsNotByIndex(t *testing.T) {
 		if len(got) != 2 {
 			t.Fatalf("rows = %+v, want 2", got)
 		}
+		seeded := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		want := []journal.MCPProviderName{
-			{TurnID: "t1", Participant: "author", Index: 0, ProviderName: "mcp_0_a", Server: "docs", Tool: "a"},
-			{TurnID: "t1", Participant: "author", Index: 1, ProviderName: "mcp_1_b", Server: "docs", Tool: "b.c"},
+			{TurnID: "t1", Participant: "author", Index: 0, ProviderName: "mcp_0_a", Server: "docs", Tool: "a", RecordedAt: seeded},
+			{TurnID: "t1", Participant: "author", Index: 1, ProviderName: "mcp_1_b", Server: "docs", Tool: "b.c", RecordedAt: seeded},
 		}
 		for i := range got {
-			got[i].RecordedAt = want[i].RecordedAt
 			if got[i] != want[i] {
 				t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
 			}
