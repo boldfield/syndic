@@ -647,7 +647,8 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 // The further case: with one role call remaining, a response carrying two
 // valid calls by index. The second is refused as the call bound is, consumes
 // neither counter and does nothing; the next request carries neither tools
-// nor the index.
+// nor the index, and delivers the refusal to the model as the second call's
+// result.
 func TestMCPByIndexSecondCallAtTheRoleBoundIsRefused(t *testing.T) {
 	// One call of the role is used by the describe, one remains.
 	roster := strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 2\n", 1)
@@ -699,14 +700,32 @@ func TestMCPByIndexSecondCallAtTheRoleBoundIsRefused(t *testing.T) {
 	}
 	reqs := requestsOf(h, "author")
 	last := reqs[len(reqs)-1]
+	wantNeither(t, "the next request", last)
 	if len(last.Tools) != 0 {
 		t.Fatalf("the next request carries tools %v", indexToolNames(last))
 	}
-	if _, _, _, ok := indexOf(t, last); ok || strings.Contains(requestText(last), "MCP TOOL INDEX") {
-		t.Fatal("the next request carries the index")
-	}
 	if !strings.Contains(requestText(last), "No further tool calls are available") {
 		t.Fatalf("the next request is not the tool-limit request: %q", requestText(last))
+	}
+	// The results the model is given are the three calls', in order: the
+	// describe's pinned bytes, the first call's result and, for the second,
+	// the call-limit refusal as an error of mcp_call with its code and text.
+	delivered := deliveredResults(t, last)
+	want := []deliveredResult{
+		{call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[0]), "\n")},
+		{call: tools.NameMCPCall, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[1]), "\n")},
+		{call: tools.NameMCPCall, status: "error", code: "call_limit", body: "no tool calls remain for you in this turn"},
+	}
+	if len(delivered) != len(want) {
+		t.Fatalf("the next request carries %d tool results %+v, want %d", len(delivered), delivered, len(want))
+	}
+	for i := range want {
+		if delivered[i] != want[i] {
+			t.Fatalf("delivered result %d is %+v, want %+v", i, delivered[i], want[i])
+		}
+	}
+	if body := resultBody(t, h, calls[2]); body != want[2].body {
+		t.Fatalf("the journaled refusal is %q, want the delivered %q", body, want[2].body)
 	}
 }
 
@@ -1015,14 +1034,24 @@ func TestMCPDescribeRepeatedToTheRoleBoundGivesTheToolLimitRequest(t *testing.T)
 		}
 	}
 	limit := reqs[2]
+	wantNeither(t, "the tool-limit request", limit)
 	if len(limit.Tools) != 0 {
 		t.Fatalf("the tool-limit request carries %v", indexToolNames(limit))
 	}
-	if _, _, _, ok := indexOf(t, limit); ok || strings.Contains(requestText(limit), "MCP TOOL INDEX") {
-		t.Fatal("the tool-limit request carries the index")
-	}
 	if !strings.Contains(requestText(limit), "No further tool calls are available") {
 		t.Fatalf("not a tool-limit request: %q", requestText(limit))
+	}
+	// The tool-limit request carries the two describes' results as the model
+	// receives them, each the pinned bytes, and no other.
+	delivered := deliveredResults(t, limit)
+	if len(delivered) != 2 {
+		t.Fatalf("the tool-limit request carries %d tool results %+v, want 2", len(delivered), delivered)
+	}
+	for i, d := range delivered {
+		want := deliveredResult{call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[i]), "\n")}
+		if d != want {
+			t.Fatalf("delivered describe %d is %+v, want %+v", i, d, want)
+		}
 	}
 }
 

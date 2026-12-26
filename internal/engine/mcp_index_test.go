@@ -233,7 +233,8 @@ func TestMCPIndexAbsentWithoutADeferredTool(t *testing.T) {
 }
 
 // The request after the call bound is reached is the tool-limit request: it
-// carries no tool definitions, so neither built-in tool and no index.
+// carries no tool definitions, so neither built-in tool, and no index, as its
+// fenced block or as a bare line anywhere in its messages.
 func TestMCPIndexToolLimitRequestCarriesNeither(t *testing.T) {
 	c := mcpCallHarness{
 		roster: strings.Replace(mcpIndexRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 1\n", 1),
@@ -253,11 +254,9 @@ func TestMCPIndexToolLimitRequestCarriesNeither(t *testing.T) {
 	if _, _, _, ok := indexOf(t, reqs[0]); !ok {
 		t.Fatal("the first request has no index")
 	}
+	wantNeither(t, "the tool-limit request", reqs[1])
 	if len(reqs[1].Tools) != 0 {
 		t.Fatalf("the tool-limit request carries %v", indexToolNames(reqs[1]))
-	}
-	if _, _, _, ok := indexOf(t, reqs[1]); ok || strings.Contains(requestText(reqs[1]), "MCP TOOL INDEX") {
-		t.Fatal("the tool-limit request carries the index")
 	}
 	if !strings.Contains(requestText(reqs[1]), "No further tool calls are available") {
 		t.Fatalf("not a tool-limit request: %q", requestText(reqs[1]))
@@ -505,30 +504,62 @@ func TestMCPIndexAdmissionAndProjection(t *testing.T) {
 	}
 }
 
-// A repair request carries neither the index nor the two tools, though the
-// request it repairs carried both.
+// A repair request carries neither the index, as its fenced block or as a
+// bare line anywhere in its messages, nor the two tools, though the request
+// it repairs carried both: the repair of a first-round verdict, and the
+// repair of a revision-round verdict, which is built from the revision's
+// review input.
 func TestMCPIndexRepairRequestCarriesNeither(t *testing.T) {
-	c := mcpCallHarness{
-		roster: mcpIndexRoster,
-		pin:    []string{"docs", "wiki"},
-		scripts: map[string][]fake.Step{
-			"author":   {enginetest.Reply(authorText)},
-			"reviewer": {enginetest.Reply("not a verdict"), approveStep()},
-		},
-	}
-	h, _ := c.start(t)
-	turn := submitIndexed(t, h, "mcpreview")
-	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
-	reqs := requestsOf(h, "reviewer")
-	if len(reqs) != 2 {
-		t.Fatalf("%d reviewer requests, want the review and its repair", len(reqs))
-	}
-	if _, _, _, ok := indexOf(t, reqs[0]); !ok || !hasTool(reqs[0], tools.NameMCPCall) {
-		t.Fatal("the review carries no index")
-	}
-	if _, _, _, ok := indexOf(t, reqs[1]); ok || len(reqs[1].Tools) != 0 || strings.Contains(requestText(reqs[1]), "MCP TOOL INDEX") {
-		t.Fatalf("the repair carries the index or tools: %v", indexToolNames(reqs[1]))
-	}
+	t.Run("first round", func(t *testing.T) {
+		c := mcpCallHarness{
+			roster: mcpIndexRoster,
+			pin:    []string{"docs", "wiki"},
+			scripts: map[string][]fake.Step{
+				"author":   {enginetest.Reply(authorText)},
+				"reviewer": {enginetest.Reply("not a verdict"), approveStep()},
+			},
+		}
+		h, _ := c.start(t)
+		turn := submitIndexed(t, h, "mcpreview")
+		wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+		reqs := requestsOf(h, "reviewer")
+		if len(reqs) != 2 {
+			t.Fatalf("%d reviewer requests, want the review and its repair", len(reqs))
+		}
+		if _, _, _, ok := indexOf(t, reqs[0]); !ok || !hasTool(reqs[0], tools.NameMCPCall) {
+			t.Fatal("the review carries no index")
+		}
+		wantNeither(t, "the repair", reqs[1])
+		if len(reqs[1].Tools) != 0 {
+			t.Fatalf("the repair carries tools: %v", indexToolNames(reqs[1]))
+		}
+	})
+	t.Run("revision round", func(t *testing.T) {
+		c := mcpCallHarness{
+			roster: mcpReviseRoster,
+			pin:    []string{"docs", "wiki"},
+			scripts: map[string][]fake.Step{
+				"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText + " revised")},
+				"reviewer": {blockStep("b1"), enginetest.Reply("not a verdict"), v2Verdict("1", "approve", "", "b1 withdrawn")},
+			},
+		}
+		h, _ := c.start(t)
+		turn := submitIndexed(t, h, "mcprevise")
+		wantEnd(t, h, turn, engine.StateApproved, "all_approved")
+		reqs := requestsOf(h, "reviewer")
+		if len(reqs) != 3 {
+			t.Fatalf("%d reviewer requests, want the review, the revision's review and its repair", len(reqs))
+		}
+		for i, req := range reqs[:2] {
+			if _, _, _, ok := indexOf(t, req); !ok || !hasTool(req, tools.NameMCPCall) {
+				t.Fatalf("reviewer request %d carries no index", i)
+			}
+		}
+		wantNeither(t, "the revision round's repair", reqs[2])
+		if len(reqs[2].Tools) != 0 {
+			t.Fatalf("the revision round's repair carries tools: %v", indexToolNames(reqs[2]))
+		}
+	})
 }
 
 // mcpDirectOnlyRoster adds, to the index roster, a preset that defers docs but
@@ -731,11 +762,15 @@ func TestMCPIndexIntegrationRepairCarriesNeither(t *testing.T) {
 	wantNeither(t, "the integration repair", reqs[3])
 }
 
+// mcpReviseRoster adds, to the index roster, a review preset with one revision
+// round whose author holds docs/alpha and whose reviewer holds all of docs.
+const mcpReviseRoster = mcpIndexRoster + "\n[presets.mcprevise]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [\"reviewer\"]\ntools = [\"mcp:docs/alpha\"]\nreviewer_tools = [\"mcp:docs\"]\nmcp_deferred = [\"docs\"]\n[presets.mcprevise.revision]\nmax_rounds = 2\n"
+
 // A revision request of the author carries the index with the lines of the
 // author's own set.
 func TestMCPIndexRevisionRequestCarriesTheSetsLines(t *testing.T) {
 	c := mcpCallHarness{
-		roster: mcpIndexRoster + "\n[presets.mcprevise]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [\"reviewer\"]\ntools = [\"mcp:docs/alpha\"]\nreviewer_tools = [\"mcp:docs\"]\nmcp_deferred = [\"docs\"]\n[presets.mcprevise.revision]\nmax_rounds = 2\n",
+		roster: mcpReviseRoster,
 		pin:    []string{"docs", "wiki"},
 		scripts: map[string][]fake.Step{
 			"author":   {enginetest.Reply(authorText), enginetest.Reply(authorText + " revised")},
@@ -1051,6 +1086,48 @@ mcp_deferred = ["docs"]
 // A reviewer's tool-limit request, after its bound of one lookup is reached by
 // a describe, carries neither the index nor the two tools, though the review
 // request carried both; so does a proposer's in a deliberate preset.
+// The integrator's tool-limit request, after a describe reaches the author's
+// bound in the integration, carries neither the index, as its block or as a
+// bare line, nor the two tools, and delivers the describe's pinned bytes.
+func TestMCPIndexIntegratorToolLimitRequestCarriesNeither(t *testing.T) {
+	c := mcpCallHarness{
+		roster: strings.Replace(deferredDeliberateRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 1\n", 1),
+		scripts: map[string][]fake.Step{
+			"author": {enginetest.Reply("p1"), enginetest.Reply("c1"),
+				toolStepWith(call("i1", "mcp_describe", `{"server":"docs","tool":"fanout"}`)), enginetest.Reply(deliberateEnvelope)},
+			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
+		},
+	}
+	h, _ := c.start(t)
+	name := "dmcp"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	calls := toolCalls(t, h, reply.TurnID)
+	if len(calls) != 1 || calls[0].Result == nil || calls[0].Result.Status != "executed" {
+		t.Fatalf("calls %+v, want the one describe executed", calls)
+	}
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 4 {
+		t.Fatalf("%d author requests, want the proposal, the critique, the integration and its tool-limit request", len(reqs))
+	}
+	if _, _, _, ok := indexOf(t, reqs[2]); !ok || !hasTool(reqs[2], tools.NameMCPDescribe) {
+		t.Fatal("the integration request carries no index")
+	}
+	limit := reqs[3]
+	wantNeither(t, "the integrator's tool-limit request", limit)
+	if len(limit.Tools) != 0 || !strings.Contains(requestText(limit), "No further tool calls are available") {
+		t.Fatalf("not the integrator's tool-limit request: %v %q", indexToolNames(limit), requestText(limit))
+	}
+	delivered := deliveredResults(t, limit)
+	want := deliveredResult{call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(resultBody(t, h, calls[0]), "\n")}
+	if len(delivered) != 1 || delivered[0] != want {
+		t.Fatalf("the tool-limit request carries the tool results %+v, want exactly %+v", delivered, want)
+	}
+}
+
 func TestMCPIndexReviewerAndProposerToolLimitRequestsCarryNeither(t *testing.T) {
 	t.Run("reviewer", func(t *testing.T) {
 		c := mcpCallHarness{
