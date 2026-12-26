@@ -91,9 +91,10 @@ type e2eRun struct {
 	// used is the author's live count of MCP calls as each review began: at
 	// the end of each round.
 	used []int
-	// history is the history document of the conversation's next turn, with ids
-	// this turn's id replaced.
-	history string
+	// history is the history document of the conversation's next turn, as
+	// the journal stores it; nextTurn and contextHash are that turn's id and
+	// the document's hash, for the ids the document carries.
+	history, nextTurn, contextHash string
 }
 
 // runE2E runs the script: the author reads, stages an effect, is blocked,
@@ -232,7 +233,7 @@ func runE2EOpts(t *testing.T, o e2eOpts) e2eRun {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	return e2eRun{h: h, seam: seam, turn: reply.TurnID, reqs: reqs, deliveries: deliveries, servers: servers, used: slices.Clone(used), history: e2eToken.ReplaceAllString(strings.ReplaceAll(string(doc), reply.TurnID, "TURN"), "ID")}
+	return e2eRun{h: h, seam: seam, turn: reply.TurnID, reqs: reqs, deliveries: deliveries, servers: servers, used: slices.Clone(used), history: string(doc), nextTurn: next.TurnID, contextHash: next.ContextHash}
 }
 
 // e2eServer is a fake MCP server of the current revision that lists tools
@@ -283,47 +284,165 @@ func probed(s fake.Step, probe func(transport.CompleteRequest)) fake.Step {
 	return s
 }
 
-// e2eRPCID is the JSON-RPC id of a request, which the client generates.
-var e2eRPCID = regexp.MustCompile(`"id":\d+`)
-
 // toolsCalls are the raw bytes of every tools/call the server received, in
-// order, with the generated id normalized.
+// order, whole: the JSON-RPC id included, which e2eServers numbers in the
+// order of the run's calls, so that the two runs of one script send the same.
 func toolsCalls(s *mcptest.Server) []string {
 	var out []string
 	for _, r := range s.Requests() {
 		if r.Method == "tools/call" {
-			out = append(out, e2eRPCID.ReplaceAllString(string(r.Raw), `"id":ID`))
+			out = append(out, string(r.Raw))
 		}
 	}
 	return out
 }
 
+// e2eToken is the shape of a candidate or content hash and of a turn,
+// attempt, call or delimiter id. It masks nothing: it finds what is left
+// after every recorded id is labeled, which must be nothing.
 var e2eToken = regexp.MustCompile(`[0-9a-f]{64}|[0-9a-f]{32}`)
 
-// refereePayloads are the user messages of the author adapter's requests that
-// carry the referee's instructions: the payload of each decision.
-func (r e2eRun) refereePayloads() []string {
+// phaseReferee is the phase of a referee request, as the journal records it.
+const phaseReferee = "referee"
+
+// isRefereeRequest reports whether q is a referee's decision, by the phase
+// its envelope records; a request whose first message gives the referee's
+// instructions under any other phase, or the reverse, is a failure.
+func isRefereeRequest(t *testing.T, q transport.CompleteRequest) bool {
+	t.Helper()
+	byPhase := q.Envelope.Phase == phaseReferee
+	byText := len(q.Messages) > 0 && strings.Contains(q.Messages[0].Content, "You are a referee.")
+	if byPhase != byText {
+		t.Fatalf("request of phase %q, referee instructions %v", q.Envelope.Phase, byText)
+	}
+	return byPhase
+}
+
+// refereePayloads are the user messages of the author adapter's requests of
+// the referee phase: the payload of each decision.
+func (r e2eRun) refereePayloads(t *testing.T) []string {
+	t.Helper()
 	var out []string
 	for _, q := range r.reqs["author"] {
-		if len(q.Messages) > 0 && strings.Contains(q.Messages[0].Content, "You are a referee.") {
+		if isRefereeRequest(t, q) {
 			out = append(out, q.Messages[len(q.Messages)-1].Content)
 		}
 	}
 	return out
 }
 
-// e2eByDesign is what the index and the names change by design in the text of
-// a request: the line of the author's tools that says how a tool is offered.
-// e2eDescribeCalls is the count of the author's calls, which the one describe
-// of the by-index script raises by one.
-var (
-	e2eByDesign      = regexp.MustCompile(`(?m)^(docs/\w+) (?:by-index|as mcp_\d+_\w+)$`)
-	e2eDescribeCalls = regexp.MustCompile(`(?m)^calls \d+/`)
-)
+// labeled is one id the journal or the run records, with the label the two
+// runs of the parity test share for it.
+type labeled struct{ value, label string }
 
-func (r e2eRun) normalized(q transport.CompleteRequest) string {
-	text := e2eByDesign.ReplaceAllString(e2eToken.ReplaceAllString(requestText(q), "T"), "$1 OFFERED")
-	return e2eDescribeCalls.ReplaceAllString(text, "calls N/")
+// recorded is every id of the run that a request to the reviewer or the
+// history document may carry, each read from the journal or the run's own
+// record and labeled by its kind and position: the turn's id; each attempt's
+// id and delimiter in the journal's order; each reviewer request's candidate
+// hash in order; each tool call's id and its result's in order; each MCP
+// call's id; each effect row's id; the manifest hash; and the second turn's
+// id and context hash. The two runs make the same attempts and calls in the
+// same order, so an id that differs between them by design is labeled alike
+// in both.
+func (r e2eRun) recorded(t *testing.T) []labeled {
+	t.Helper()
+	out := []labeled{{r.turn, "<turn>"}, {r.nextTurn, "<next turn>"}, {r.contextHash, "<context>"}, {*r.h.Engine.Hello().ManifestHash, "<manifest>"}}
+	attempts, err := r.h.Store.ListAttempts(r.turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range attempts {
+		out = append(out, labeled{a.ID, fmt.Sprintf("<attempt %d>", i)})
+		if a.Delimiter != nil && *a.Delimiter != "" {
+			out = append(out, labeled{*a.Delimiter, fmt.Sprintf("<delimiter %d>", i)})
+		}
+	}
+	for i, q := range r.reqs["reviewer"] {
+		out = append(out, labeled{q.Envelope.CandidateHash, fmt.Sprintf("<candidate %d>", i)})
+	}
+	for i, c := range toolCalls(t, r.h, r.turn) {
+		out = append(out, labeled{c.ID, fmt.Sprintf("<call %d>", i)})
+		if c.Result != nil {
+			out = append(out, labeled{c.Result.ID, fmt.Sprintf("<result %d>", i)})
+		}
+	}
+	for i, m := range mcpCallsOf(t, r.h, r.turn) {
+		out = append(out, labeled{m.ID, fmt.Sprintf("<mcp call %d>", i)})
+	}
+	for i, e := range effectSet(t, r.h, r.turn).Effects {
+		out = append(out, labeled{e.ID, fmt.Sprintf("<effect %d>", i)})
+	}
+	for _, l := range out {
+		if l.value == "" {
+			t.Fatalf("the run records no id for %s", l.label)
+		}
+	}
+	return out
+}
+
+// masked is text with each recorded id replaced by its label, and nothing
+// else: a hash or id of their shape that remains is one the journal does not
+// record, and a failure.
+func (r e2eRun) masked(t *testing.T, what, text string) string {
+	t.Helper()
+	for _, l := range r.recorded(t) {
+		text = strings.ReplaceAll(text, l.value, l.label)
+	}
+	if m := e2eToken.FindString(text); m != "" {
+		t.Fatalf("%s carries %s, which the journal does not record:\n%s", what, m, text)
+	}
+	return text
+}
+
+// offerLines are the lines of the AUTHOR TOOLS block that say how each of
+// the author's MCP tools was offered, as the journal's provider-name record
+// for the author in the turn has them: "<server>/<tool> by-index" for a tool
+// the record marks by index, "<server>/<tool> as <name>" for one offered
+// directly under that name. They are what the index and the names change by
+// design between the two runs; each maps to the line with the server and
+// tool alone.
+func (r e2eRun) offerLines(t *testing.T) map[string]string {
+	t.Helper()
+	var names []journal.MCPProviderName
+	if err := r.h.Store.Tx(func(tx *journal.Tx) (err error) {
+		names, err = tx.MCPProviderNames(r.turn, "author")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, n := range names {
+		name := n.Server + "/" + n.Tool
+		line := name + " as " + n.ProviderName
+		if n.ByIndex {
+			line = name + " by-index"
+		}
+		out[line] = name + " OFFERED"
+	}
+	return out
+}
+
+// normalizedRequest is the text of reviewer request i with each recorded id
+// labeled and each recorded offer line, which the request must carry exactly
+// once, replaced by its server and tool alone. Every other byte is compared
+// as the adapter received it.
+func (r e2eRun) normalizedRequest(t *testing.T, i int, q transport.CompleteRequest) string {
+	t.Helper()
+	text := r.masked(t, fmt.Sprintf("reviewer request %d", i), requestText(q))
+	for line, offered := range r.offerLines(t) {
+		if n := strings.Count(text, "\n"+line+"\n"); n != 1 {
+			t.Fatalf("reviewer request %d carries the recorded offer line %q %d times, want once:\n%s", i, line, n, text)
+		}
+		text = strings.Replace(text, "\n"+line+"\n", "\n"+offered+"\n", 1)
+	}
+	return text
+}
+
+// normalizedHistory is the next turn's history document with each recorded
+// id labeled.
+func (r e2eRun) normalizedHistory(t *testing.T) string {
+	t.Helper()
+	return r.masked(t, "the history document", r.history)
 }
 
 // diffLines is the first line that differs between a and b, for a message.
@@ -376,17 +495,32 @@ func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
 			t.Fatalf("the applied effect was sent as %s", w[2])
 		}
 	}
+	// The seam's requests: each names its own run's turn, as the turn and
+	// as the owner the engine derives from it (the turn and the caller for
+	// a call of the turn; the turn alone for the effect applied after it,
+	// which names its author), and everything else is the same.
 	for i := range want.seam.calls {
 		g, w := got.seam.calls[i], want.seam.calls[i]
-		g.TurnID, w.TurnID, g.Owner, w.Owner = "", "", "", ""
+		for who, c := range map[string]struct {
+			req  engine.MCPCallRequest
+			turn string
+		}{"by index": {g, got.turn}, "direct": {w, want.turn}} {
+			owner := "turn:" + c.turn + "/" + c.req.Participant
+			if c.req.Author != "" {
+				owner = "apply:" + c.turn
+			}
+			if c.req.TurnID != c.turn || c.req.Owner != owner {
+				t.Fatalf("%s: request %d to the server names turn %q and owner %q, want the run's turn %q and owner %q", who, i, c.req.TurnID, c.req.Owner, c.turn, owner)
+			}
+		}
 		if g.Server != w.Server || g.Tool != w.Tool || string(g.Args) != string(w.Args) || g.Revision != w.Revision ||
-			g.Identity != w.Identity || g.Pin != w.Pin || g.Participant != w.Participant {
+			g.Identity != w.Identity || g.Pin != w.Pin || g.Participant != w.Participant || g.Author != w.Author {
 			t.Fatalf("request %d to the server differs:\n%+v\n%+v", i, g, w)
 		}
 	}
 
 	// Each referee payload.
-	gp, wp := got.refereePayloads(), want.refereePayloads()
+	gp, wp := got.refereePayloads(t), want.refereePayloads(t)
 	if len(wp) != 3 || strings.Join(gp, "\x00") != strings.Join(wp, "\x00") {
 		t.Fatalf("referee payloads\nby index %q\ndirect   %q", gp, wp)
 	}
@@ -431,7 +565,7 @@ func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
 		t.Fatalf("%d and %d reviewer requests, want 2", len(got.reqs["reviewer"]), len(want.reqs["reviewer"]))
 	}
 	for i := range want.reqs["reviewer"] {
-		g, w := got.normalized(got.reqs["reviewer"][i]), want.normalized(want.reqs["reviewer"][i])
+		g, w := got.normalizedRequest(t, i, got.reqs["reviewer"][i]), want.normalizedRequest(t, i, want.reqs["reviewer"][i])
 		if g != w {
 			t.Fatalf("reviewer request %d differs: %s", i, diffLines(g, w))
 		}
@@ -479,9 +613,9 @@ func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
 		}
 	}
 
-	// The next turn's history document.
-	if got.history != want.history {
-		t.Fatalf("history differs: %s\n%s", diffLines(got.history, want.history), got.history)
+	// The next turn's history document, with the recorded ids labeled.
+	if gh, wh := got.normalizedHistory(t), want.normalizedHistory(t); gh != wh {
+		t.Fatalf("history differs: %s\n%s", diffLines(gh, wh), gh)
 	}
 }
 
@@ -519,12 +653,19 @@ func e2eWikiAlphaDefinition(t *testing.T) transport.Tool {
 // terminal record alone.
 func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 	r := runE2EOpts(t, e2eOpts{roster: e2eDeferredRoster, byIndex: true, describe: true, delivery: true})
-	// The one thing of docs a reviewer is sent: the staged effect's pinned
-	// definition, as the effect block renders it, byte for byte. Only that
-	// exact text is exempt from the definition check; every other byte of the
-	// request, the rest of the effect block included, is read.
+	// The one thing of docs a reviewer is sent: the pinned definition of the
+	// effect the journal records as staged in the turn, as the effect block
+	// renders it, byte for byte. The journal's effect set is e1 alone, docs's
+	// fanout under its pin. Only that exact text, in e1's block of a request
+	// of the review phase, is exempt from the definition check; every other
+	// byte of the request, the rest of the effect block included, is read.
 	fanoutPin := strings.TrimSuffix(string(mcpDef(t, mcpFanoutJSON()).Bytes), "\n")
-	pinned := "Pinned definition:\n" + fanoutPin + "\nArguments:\n"
+	staged := stagedEffectsOf(t, r.h, pinSnapshot(t, r.h), r.turn)
+	e1, ok := staged["e1"]
+	if len(staged) != 1 || !ok || e1.server != "docs" || e1.tool != "fanout" || e1.framed != "Pinned definition:\n"+fanoutPin+"\nArguments:\n" {
+		t.Fatalf("the journal's staged effects are %+v, want e1 alone, docs's fanout under its pin", staged)
+	}
+	pinned := e1.framed
 	// The author's actual index lines, which no other participant's request
 	// may carry anywhere.
 	_, _, authorLines, ok := indexOf(t, r.reqs["author"][0])
@@ -533,6 +674,9 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 	}
 
 	for i, q := range r.reqs["reviewer"] {
+		if q.Envelope.Phase != journal.PhaseReview || q.Envelope.Participant != "reviewer" {
+			t.Fatalf("reviewer request %d is %s's, of phase %q, want the reviewer's review", i, q.Envelope.Participant, q.Envelope.Phase)
+		}
 		if got := indexToolNames(q); strings.Join(got, ",") != "mcp_0_alpha" {
 			t.Fatalf("reviewer request %d carries tools %v, want wiki's alpha alone", i, got)
 		}
@@ -555,13 +699,22 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 		if len(blocks) != 1 {
 			t.Fatalf("reviewer request %d has %d staged effects, want 1", i, len(blocks))
 		}
+		if m := mcpEffectBlockHeader.FindStringSubmatch(blocks[0]); m == nil || m[1] != "e1" || m[2] != "e1" || m[3] != "docs" || m[4] != "fanout" {
+			t.Fatalf("reviewer request %d's effect block is not the recorded e1 of docs's fanout:\n%s", i, blocks[0])
+		}
 		if !strings.Contains(blocks[0], pinned) {
 			t.Fatalf("reviewer request %d's effect lacks the pinned definition %s:\n%s", i, fanoutPin, blocks[0])
 		}
 		if n := strings.Count(full, pinned); n != 1 {
 			t.Fatalf("reviewer request %d carries the pinned definition %d times, want once, in the effect block", i, n)
 		}
-		text := strings.Replace(full, pinned, "Pinned definition:\n<the staged effect's pinned definition>\nArguments:\n", 1)
+		// The exemption is the recorded effect's: the pinned definition is
+		// taken out of e1's block alone, by the journal's record of it, and
+		// none of it remains anywhere in the request.
+		text := withoutStagedEffectPins(full, staged)
+		if strings.Contains(text, pinned) {
+			t.Fatalf("reviewer request %d carries the pinned definition outside the recorded effect's block:\n%s", i, text)
+		}
 		for _, leak := range []string{"mcp_describe(", "mcp_call(", `"inputSchema"`, "searches", "deep", `"name":"alpha"`, `"name":"fanout"`, `"description"`} {
 			if strings.Contains(text, leak) {
 				t.Fatalf("reviewer request %d carries %q outside the staged effect's pinned definition:\n%s", i, leak, text)
@@ -584,8 +737,7 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 
 	referees := 0
 	for i, q := range r.reqs["author"] {
-		isReferee := len(q.Messages) > 0 && strings.Contains(q.Messages[0].Content, "You are a referee.")
-		if isReferee {
+		if isRefereeRequest(t, q) {
 			referees++
 			if len(q.Tools) != 0 {
 				t.Fatalf("referee request %d carries tools %v", i, indexToolNames(q))
