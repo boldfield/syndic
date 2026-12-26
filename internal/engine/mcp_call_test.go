@@ -595,11 +595,12 @@ func TestMCPCallRefereeSeesEarlierDeniedCall(t *testing.T) {
 // authorizes nothing: the call is not sent.
 func TestMCPCallLateRefereeAllowSendsNothing(t *testing.T) {
 	var h *enginetest.Harness
-	var turn string
 	var once sync.Once
-	late := enginetest.ReplyFunc(func(transport.CompleteRequest) string {
+	// The referee's request may be answered before Submit returns to the
+	// test, so the turn cancelled is the request's own, not one stored after.
+	late := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
 		once.Do(func() {
-			if err := h.Engine.Cancel(turn); err != nil {
+			if err := h.Engine.Cancel(req.Envelope.TurnID); err != nil {
 				t.Errorf("cancel: %v", err)
 			}
 		})
@@ -614,7 +615,7 @@ func TestMCPCallLateRefereeAllowSendsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn = reply.TurnID
+	turn := reply.TurnID
 	wantEnd(t, h, turn, engine.StateCancelled, "cancelled")
 	waitFor(t, "the late decision", func() bool { return len(refereeEvents(t, h)) == 1 })
 	if evs := refereeEvents(t, h); evs[0]["verdict"] != "deny" || evs[0]["cause"] != "late" {

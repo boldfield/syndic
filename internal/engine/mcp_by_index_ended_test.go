@@ -25,20 +25,26 @@ import (
 // outcome is dispatched only for a step that did not end).
 
 // ender cancels the turn once, from inside a call of the author's step, and
-// records the author's live MCP count as it stood at that moment.
+// records the author's live MCP count as it stood at that moment. The turn
+// it cancels is the one the callback is given (the hook's, the referee
+// request's or the MCP request's own turn id), never one the test goroutine
+// stores after Submit returns: Submit starts the turn's goroutine before it
+// returns, so a callback may run before any such store.
 type ender struct {
 	h    *enginetest.Harness
-	turn string
 	once sync.Once
+	// turn is the turn id the callback was given, "" until it ran.
+	turn string
 	// mcp is the live MCP count read just before the turn was cancelled,
 	// -1 until it is.
 	mcp int
 }
 
-func (x *ender) end(t *testing.T) {
+func (x *ender) end(t *testing.T, turnID string) {
 	x.once.Do(func() {
+		x.turn = turnID
 		x.mcp = x.h.Engine.MCPCallsUsed("author")
-		if err := x.h.Engine.Cancel(x.turn); err != nil {
+		if err := x.h.Engine.Cancel(turnID); err != nil {
 			t.Errorf("cancel: %v", err)
 		}
 	})
@@ -55,7 +61,8 @@ func byIndexDescribe(id string) transport.ToolCall {
 }
 
 // runEnded submits c's mcpsolo turn and waits for it to end cancelled, as a
-// fixture inside the step ends it through x.
+// fixture inside the step ends it through x; the turn the fixture was given
+// and ended must be the one submitted.
 func runEnded(t *testing.T, c mcpCallHarness, x *ender) (*enginetest.Harness, *mcpSeam, string, []journal.ToolCall) {
 	t.Helper()
 	if c.pin == nil {
@@ -67,9 +74,12 @@ func runEnded(t *testing.T, c mcpCallHarness, x *ender) (*enginetest.Harness, *m
 	if err != nil {
 		t.Fatal(err)
 	}
-	x.turn = reply.TurnID
-	wantEnd(t, h, x.turn, engine.StateCancelled, "cancelled")
-	return h, seam, x.turn, toolCalls(t, h, x.turn)
+	turn := reply.TurnID
+	wantEnd(t, h, turn, engine.StateCancelled, "cancelled")
+	if x.turn != turn {
+		t.Fatalf("the fixture ended turn %q, want the submitted turn %q", x.turn, turn)
+	}
+	return h, seam, turn, toolCalls(t, h, turn)
 }
 
 // wantAbandonedFrom fails unless every call is abandoned: the first entered
@@ -110,9 +120,9 @@ func TestMCPByIndexEndedAsTheCallEntersIsAbandoned(t *testing.T) {
 					toolStepWith(c0, byIndexCall("c1", `{"q":"b"}`)),
 					enginetest.Reply("never"),
 				}},
-				options: []enginetest.Option{enginetest.WithBeforeToolEffect(func(_, _, name string) {
+				options: []enginetest.Option{enginetest.WithBeforeToolEffect(func(turnID, _, name string) {
 					if name == first {
-						x.end(t)
+						x.end(t, turnID)
 					}
 				})},
 			}
@@ -145,8 +155,8 @@ func TestMCPCallByIndexEndedOnItsRefereeIsAbandoned(t *testing.T) {
 			rosters := map[string]string{"by index": mcpIndexRoster, "direct": directRoster}
 			for who, calls := range runs {
 				x := &ender{mcp: -1}
-				late := enginetest.ReplyFunc(func(transport.CompleteRequest) string {
-					x.end(t)
+				late := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
+					x.end(t, req.Envelope.TurnID)
 					return answer
 				})
 				c := mcpCallHarness{
@@ -187,7 +197,7 @@ func TestMCPCallByIndexEndedInFlightIsAbandoned(t *testing.T) {
 		c := mcpCallHarness{
 			roster: rosters[who],
 			reply: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
-				x.end(t)
+				x.end(t, req.TurnID)
 				return okReply(ctx, req)
 			},
 			scripts: map[string][]fake.Step{"author": {toolStepWith(calls...), allowReply(), enginetest.Reply("never")}},
