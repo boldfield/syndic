@@ -127,10 +127,13 @@ mcp_deferred = ["wiki"]`, 1)
 // call event it made and the describe with its result (v13 delta, section 8).
 func TestEvidenceEventsOfCallsByIndexSurviveARestart(t *testing.T) {
 	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}}
-	h, _, turn, _ := mcpSolo(t, c,
+	h, _, turn, calls := mcpSolo(t, c,
 		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"}}`,
 		`mcp_describe|{"server":"docs","tool":"alpha"}`,
 		`mcp_call|{"server":"nope","tool":"alpha"}`)
+	// As the model received them, before the restart: the three results,
+	// each the journaled call's under its own call's id.
+	wantDeliveredAsJournaled(t, h, "the author's answer request", lastRequestOf(h, "author"), calls)
 	restarted, _ := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, prev: h}.start(t)
 	type body struct {
 		CallID    string `json:"call_id"`

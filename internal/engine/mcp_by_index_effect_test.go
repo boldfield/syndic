@@ -97,6 +97,9 @@ func TestMCPCallByIndexStagesAnEffect(t *testing.T) {
 			t.Fatalf("call %d result %q, want %q", i, got, want)
 		}
 	}
+	// As the model received them: the staging, the unstaging and the second
+	// staging, each the journaled call's under its own call's id.
+	wantDeliveredAsJournaled(t, h, "the author's next request", requestsOf(h, "author")[1], calls)
 	if seam.sent() != 0 {
 		t.Fatalf("%d calls sent before apply", seam.sent())
 	}
@@ -208,16 +211,23 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	// its block or as a bare line, nor either built-in tool; the critique
 	// starts with a fresh allowance, and its continuation at the bound is the
 	// same. The referee's requests carry neither.
-	var phases []transport.CompleteRequest
+	var phases, referees []transport.CompleteRequest
 	for _, r := range requestsOf(h, "author") {
 		if r.Envelope.Phase != "referee" {
 			phases = append(phases, r)
 		} else {
-			wantNeither(t, "the referee's request", r)
+			referees = append(referees, r)
 		}
 	}
 	if len(phases) != 6 {
 		t.Fatalf("%d author requests besides the referee's, want 6", len(phases))
+	}
+	_, _, lines, ok := indexOf(t, phases[0])
+	if !ok || strings.Join(lines, "\n") != "docs/fanout read: deep" {
+		t.Fatalf("the proposal's index lines are %q (%v)", lines, ok)
+	}
+	for i, r := range referees {
+		wantNeither(t, fmt.Sprintf("the referee's request %d", i), r, lines)
 	}
 	for i, want := range []bool{true, false, true, false, true} {
 		if got := hasTool(phases[i], "mcp_call"); got != want {
@@ -229,9 +239,27 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	}
 	for _, i := range []int{1, 3} {
 		what := fmt.Sprintf("the %s's continuation at the bound", phases[i].Envelope.Phase)
-		wantNeither(t, what, phases[i])
+		wantNeither(t, what, phases[i], lines)
 		if len(phases[i].Tools) != 0 || !strings.Contains(requestText(phases[i]), "No further lookups are available in this phase") {
 			t.Fatalf("%s is not the tool-limit request: %v %q", what, indexToolNames(phases[i]), requestText(phases[i]))
+		}
+	}
+	// As the model received them, in the continuation that followed each
+	// phase's step: the proposal's carries a1 and a2, the critique's a3 and
+	// a4, the integration's a5 and a6, each the journaled call's under its
+	// own call's id, status, code and body alike. The proposal's and the
+	// critique's refusals, a1 and a3, are the fixed text under code
+	// mcp_not_offered through mcp_call.
+	wantDeliveredAsJournaled(t, h, "the proposal's continuation", phases[1], calls[:2])
+	wantDeliveredAsJournaled(t, h, "the critique's continuation", phases[3], calls[2:4])
+	wantDeliveredAsJournaled(t, h, "the integration's continuation", phases[5], calls[4:])
+	for _, tc := range []struct {
+		phase int
+		id    string
+	}{{1, "a1"}, {3, "a3"}} {
+		want := deliveredResult{id: tc.id, call: "mcp_call", status: "error", code: "mcp_not_offered", body: mcpNotOfferedText}
+		if d := deliveredResults(t, phases[tc.phase]); len(d) != 2 || d[0] != want {
+			t.Fatalf("the %s delivered %+v, want the refusal %+v first", phases[tc.phase].Envelope.Phase, d, want)
 		}
 	}
 	set := effectSet(t, h, turn)
@@ -264,7 +292,7 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 // A deferred effect tool resolved by index and refused against its schema
 // carries the direct call's diagnostic and the sentence naming mcp_describe.
 func TestMCPCallByIndexEffectSchemaRefusalNamesDescribe(t *testing.T) {
-	run := func(roster, name, args string) (string, string) {
+	run := func(roster, name, args string) (string, deliveredResult) {
 		c := mcpCallHarness{roster: roster, scripts: map[string][]fake.Step{
 			"author":   {toolStepWith(call("a1", name, args)), enginetest.Reply(authorText)},
 			"reviewer": {approveStep()},
@@ -283,12 +311,22 @@ func TestMCPCallByIndexEffectSchemaRefusalNamesDescribe(t *testing.T) {
 		if seam.sent() != 0 {
 			t.Fatalf("%d sent", seam.sent())
 		}
-		return mcpResultText(t, h, calls[0]), reply.TurnID
+		// As the model received it: the refusal as journaled, under a1.
+		next := requestsOf(h, "author")[1]
+		wantDeliveredAsJournaled(t, h, "the author's next request", next, calls)
+		return mcpResultText(t, h, calls[0]), deliveredResults(t, next)[0]
 	}
-	direct, _ := run(mcpEffectRoster, "mcp_0_alpha", `{"q":17}`)
-	indexed, _ := run(deferredEffectRoster, "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":17}}`)
+	direct, directDelivered := run(mcpEffectRoster, "mcp_0_alpha", `{"q":17}`)
+	indexed, indexedDelivered := run(deferredEffectRoster, "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":17}}`)
 	if want := direct + " The tool mcp_describe returns the definition of the tool."; indexed != want {
 		t.Fatalf("by index %q, want %q", indexed, want)
+	}
+	// Delivered as the direct refusal is, id, status and code alike, with
+	// the built-in's name and the one sentence added.
+	want := asByIndex(directDelivered)
+	want.body += " The tool mcp_describe returns the definition of the tool."
+	if indexedDelivered != want {
+		t.Fatalf("delivered by index %+v, want %+v", indexedDelivered, want)
 	}
 }
 
@@ -324,6 +362,17 @@ func TestMCPCallByIndexReviewerCannotStageAnEffect(t *testing.T) {
 	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "", "mcp_call_limit")
 	if got := mcpResultText(t, h, calls[3]); !strings.Contains(got, "(mcp.max_reviewer_calls)") {
 		t.Fatalf("call %q, want it to name mcp.max_reviewer_calls", got)
+	}
+	// As the reviewer received them: its next request carries the four
+	// results, each the journaled call's under its own call's id; the two
+	// refusals are the fixed text under code mcp_not_offered.
+	next := requestsOf(h, "reviewer")[1]
+	wantDeliveredAsJournaled(t, h, "the reviewer's next request", next, calls)
+	delivered := deliveredResults(t, next)
+	for i, id := range []string{"r1", "r2"} {
+		if want := (deliveredResult{id: id, call: "mcp_call", status: "error", code: "mcp_not_offered", body: mcpNotOfferedText}); delivered[i] != want {
+			t.Fatalf("the reviewer was delivered %+v, want the refusal %+v", delivered[i], want)
+		}
 	}
 	// A turn that staged nothing has no effect set.
 	if err := h.Store.Tx(func(tx *journal.Tx) error {

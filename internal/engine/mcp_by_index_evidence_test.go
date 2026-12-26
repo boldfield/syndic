@@ -230,4 +230,8 @@ func TestMCPCallByIndexRefusalsTakeARoleCallAndNoMCPCall(t *testing.T) {
 	if g, w := got.roleCalls(t), want.roleCalls(t); g != 6 || w != 6 {
 		t.Fatalf("role calls %d by index, %d direct, want 6", g, w)
 	}
+	// As the model received them: the seven results, each the journaled
+	// call's and the direct run's, the schema refusal with the one sentence
+	// added.
+	wantDeliveredAsDirect(t, got, want, 1)
 }

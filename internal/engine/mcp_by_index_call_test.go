@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -97,6 +98,32 @@ func (r innerRun) delivered(t *testing.T) []deliveredResult {
 func asByIndex(d deliveredResult) deliveredResult {
 	d.call = tools.NameMCPCall
 	return d
+}
+
+// wantDeliveredAsDirect fails unless each result the by-index run's last
+// request delivers is the journaled call's, and is the direct run's delivered
+// result with the built-in's name in place of the provider tool's: id,
+// status, code and body alike. The calls at schemaRefused, refused against
+// the tool's schema, carry the direct diagnostic with the one sentence about
+// mcp_describe added, as the delta has them.
+func wantDeliveredAsDirect(t *testing.T, got, want innerRun, schemaRefused ...int) {
+	t.Helper()
+	gd, wd := got.delivered(t), want.delivered(t)
+	if len(gd) != len(got.calls) || len(wd) != len(got.calls) {
+		t.Fatalf("delivered %d results by index, %d direct, want %d", len(gd), len(wd), len(got.calls))
+	}
+	for i := range got.calls {
+		if journaled := journaledAsDelivered(t, got.h, got.calls[i]); gd[i] != journaled {
+			t.Fatalf("call %d was delivered as %+v, journaled %+v", i, gd[i], journaled)
+		}
+		direct := asByIndex(wd[i])
+		if slices.Contains(schemaRefused, i) {
+			direct.body += " The tool mcp_describe returns the definition of the tool."
+		}
+		if gd[i] != direct {
+			t.Fatalf("call %d: delivered by index %+v, direct %+v", i, gd[i], wd[i])
+		}
+	}
 }
 
 // roleCalls is the role calls the author's account records for the turn.
@@ -289,6 +316,10 @@ func TestMCPCallByIndexSchemaRefusalTakesARoleCallAndNoMCPCall(t *testing.T) {
 			t.Fatalf("%d role calls, want 2", n)
 		}
 	}
+	// As the model received them: the refusal and the sent call's result,
+	// each the journaled call's and the direct run's, the refusal with the
+	// one sentence added.
+	wantDeliveredAsDirect(t, got, want, 0)
 }
 
 // Nested arrays, booleans, nulls and numbers reach the server as the same
@@ -501,6 +532,10 @@ func TestMCPCallByIndexRefereeListsOnlyResolvedCalls(t *testing.T) {
 	if !strings.HasPrefix(last, "user input[") || !strings.Contains(last, "\n\nproposed call:\n"+strconv.Quote("docs")+" "+strconv.Quote("alpha")+" "+strconv.Quote(`{"q":"last"}`)+"\n\nprior calls this turn:\n") {
 		t.Fatalf("payload does not propose the last call: %q", last)
 	}
+	// As the model received them: the six results, the describe's, the
+	// unresolved call's, the schema refusal and the three sent calls', each
+	// the journaled call's under its own call's id.
+	wantDeliveredAsJournaled(t, got.h, "the next request", lastRequestOf(got.h, "author"), got.calls)
 }
 
 // The referee payload of the call immediately after a first call by index
@@ -532,6 +567,14 @@ func TestMCPCallByIndexNextRefereePayloadListsTheFirstCall(t *testing.T) {
 			if tc.code != "mcp_arguments_invalid" {
 				wantPriorSection(t, got.payloads[0])
 			}
+			// As the model received them: both results, each the journaled
+			// call's and the direct run's, the schema refusal with the one
+			// sentence added.
+			var schemaRefused []int
+			if tc.code == "mcp_arguments_invalid" {
+				schemaRefused = append(schemaRefused, 0)
+			}
+			wantDeliveredAsDirect(t, got, want, schemaRefused...)
 		})
 	}
 }
@@ -564,6 +607,10 @@ func TestMCPCallByIndexReviewerCallsUnderItsBound(t *testing.T) {
 	if got := mcpResultText(t, h, calls[1]); !strings.Contains(got, "(mcp.max_reviewer_calls)") {
 		t.Fatalf("call bound reason %q", got)
 	}
+	// As the reviewer received them: its next request carries the sent
+	// call's result and the allowance refusal, each the journaled call's
+	// under its own call's id.
+	wantDeliveredAsJournaled(t, h, "the reviewer's next request", requestsOf(h, "reviewer")[1], calls)
 	if seam.sent() != 1 || seam.calls[0].Participant != "reviewer" || seam.calls[0].Tool != "alpha" {
 		t.Fatalf("sent %d: %+v", seam.sent(), seam.calls)
 	}
@@ -649,6 +696,9 @@ func TestMCPCallByIndexAbsentArgumentsReachTheServerAsAnEmptyObject(t *testing.T
 	if len(got.payloads) != len(want.payloads) {
 		t.Fatalf("payloads %q, %q", got.payloads, want.payloads)
 	}
+	// As the model received it: the result, the journaled call's and the
+	// direct run's, under the call's id.
+	wantDeliveredAsDirect(t, got, want)
 }
 
 // Each kind of malformed inner arguments takes one of the role's calls and none
@@ -690,6 +740,10 @@ func TestMCPCallByIndexMalformedArgumentsTakeARoleCallAndNoMCPCall(t *testing.T)
 			t.Fatalf("%d role calls, want %d", n, len(inner)+1)
 		}
 	}
+	// As the model received them: the six refusals, the sent call's result
+	// and the call-limit refusal, each the journaled call's and the direct
+	// run's, id, status, code and body alike.
+	wantDeliveredAsDirect(t, got, want)
 }
 
 // A block may cite the result of the reviewer's own call by index, as it may

@@ -522,6 +522,12 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 	// request, the rest of the effect block included, is read.
 	fanoutPin := strings.TrimSuffix(string(mcpDef(t, mcpFanoutJSON()).Bytes), "\n")
 	pinned := "Pinned definition:\n" + fanoutPin + "\nArguments:\n"
+	// The author's actual index lines, which no other participant's request
+	// may carry anywhere.
+	_, _, authorLines, ok := indexOf(t, r.reqs["author"][0])
+	if !ok || len(authorLines) != 2 {
+		t.Fatalf("the author's index lines are %q (%v)", authorLines, ok)
+	}
 
 	for i, q := range r.reqs["reviewer"] {
 		if got := indexToolNames(q); strings.Join(got, ",") != "mcp_0_alpha" {
@@ -529,10 +535,16 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 		}
 		full := requestText(q)
 		// No index line anywhere in the request, inside an effect block or
-		// outside one.
+		// outside one, in any message of any role or in the tool
+		// definitions: not one of the author's actual lines, not a bare
+		// line in the index's form.
 		if m := mcpIndexLine.FindString(full); m != "" {
 			t.Fatalf("reviewer request %d carries the index line %q:\n%s", i, m, full)
 		}
+		for j, m := range q.Messages {
+			wantNoIndexLinesIn(t, fmt.Sprintf("reviewer request %d, %s message %d,", i, m.Role, j), m.Content, authorLines)
+		}
+		wantNoIndexLinesIn(t, fmt.Sprintf("reviewer request %d, the tool definitions,", i), toolsJSON(t, q), authorLines)
 		if strings.Contains(full, "MCP TOOL INDEX") {
 			t.Fatalf("reviewer request %d carries the index block:\n%s", i, full)
 		}
@@ -575,9 +587,7 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 			if len(q.Tools) != 0 {
 				t.Fatalf("referee request %d carries tools %v", i, indexToolNames(q))
 			}
-			if _, _, _, ok := indexOf(t, q); ok {
-				t.Fatalf("referee request %d carries the index", i)
-			}
+			wantNeither(t, fmt.Sprintf("referee request %d", i), q, authorLines)
 			text := requestText(q)
 			for _, leak := range []string{`"inputSchema"`, "searches", "deep", "MCP TOOL INDEX"} {
 				if strings.Contains(text, leak) {
@@ -602,10 +612,6 @@ func TestMCPByIndexEgressAcrossTheTurn(t *testing.T) {
 	// earlier round's outputs, v2 section 4) and the one block, withdrawn
 	// against the revised candidate; and nothing of the author's index lines
 	// or of docs's definitions anywhere in either.
-	_, _, authorLines, ok := indexOf(t, r.reqs["author"][0])
-	if !ok || len(authorLines) != 2 {
-		t.Fatalf("the author's index lines are %q (%v)", authorLines, ok)
-	}
 	reviews := r.reqs["reviewer"]
 	blocks, err := r.h.Store.AllBlocksForTurn(r.turn)
 	if err != nil {
@@ -700,7 +706,11 @@ func TestMCPByIndexSecondCallAtTheRoleBoundIsRefused(t *testing.T) {
 	}
 	reqs := requestsOf(h, "author")
 	last := reqs[len(reqs)-1]
-	wantNeither(t, "the next request", last)
+	_, _, lines, ok := indexOf(t, reqs[0])
+	if !ok {
+		t.Fatal("the first request carries no index")
+	}
+	wantNeither(t, "the next request", last, lines)
 	if len(last.Tools) != 0 {
 		t.Fatalf("the next request carries tools %v", indexToolNames(last))
 	}
@@ -789,14 +799,20 @@ func TestDeliberateTurnByIndexEndToEnd(t *testing.T) {
 	// The proposal's index has the read alone, the integration's the effect,
 	// and the revision's still the effect.
 	var lines [][]string
+	var phases []transport.CompleteRequest
 	for _, q := range requestsOf(h, "author") {
 		if q.Envelope.Phase == "referee" {
 			continue
 		}
+		phases = append(phases, q)
 		if _, _, l, ok := indexOf(t, q); ok {
 			lines = append(lines, l)
 		}
 	}
+	// As the model received them, across the phases and the revision: every
+	// tool result any request carries is the journaled call's under its own
+	// call's id, and every call's result reached the model.
+	wantEveryResultDeliveredAsJournaled(t, h, "the deliberate turn", phases, calls)
 	if len(lines) == 0 || strings.Join(lines[0], "\n") != "docs/fanout read: deep" ||
 		strings.Join(lines[len(lines)-1], "\n") != "docs/alpha effect: searches" {
 		t.Fatalf("index lines by phase %q", lines)
@@ -869,7 +885,22 @@ func TestMCPIndexHasNoLineForAToolWithoutAMatchingPin(t *testing.T) {
 	if !ok || strings.Join(lines, "\n") != "docs/alpha read: searches" {
 		t.Fatalf("index lines %q, %v", lines, ok)
 	}
-	wantCodes(t, toolCalls(t, h, turn), "mcp_not_offered", "mcp_not_offered", "mcp_not_offered", "")
+	calls := toolCalls(t, h, turn)
+	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "mcp_not_offered", "")
+	// As the model received them: the three refusals the fixed text under
+	// code mcp_not_offered, each under its own call's id, and the fourth
+	// alpha's pinned definition, each as journaled.
+	next := lastRequestOf(h, "author")
+	wantDeliveredAsJournaled(t, h, "the next request", next, calls)
+	want := []deliveredResult{
+		{id: "c1", call: tools.NameMCPDescribe, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		{id: "c2", call: tools.NameMCPDescribe, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		{id: "c3", call: tools.NameMCPDescribe, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		{id: "c4", call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(string(mcpDef(t, alpha).Bytes), "\n")},
+	}
+	if delivered := deliveredResults(t, next); !slices.Equal(delivered, want) {
+		t.Fatalf("the next request carries %+v, want %+v", delivered, want)
+	}
 }
 
 // candidates rebuilds the identity of each candidate the turn froze, in round
@@ -1030,13 +1061,15 @@ func TestMCPDescribeRepeatedToTheRoleBoundGivesTheToolLimitRequest(t *testing.T)
 	if len(reqs) != 3 {
 		t.Fatalf("%d requests, want 3", len(reqs))
 	}
+	var lines []string
 	for i, q := range reqs[:2] {
-		if _, _, _, ok := indexOf(t, q); !ok {
+		var ok bool
+		if _, _, lines, ok = indexOf(t, q); !ok {
 			t.Fatalf("request %d has no index", i)
 		}
 	}
 	limit := reqs[2]
-	wantNeither(t, "the tool-limit request", limit)
+	wantNeither(t, "the tool-limit request", limit, lines)
 	if len(limit.Tools) != 0 {
 		t.Fatalf("the tool-limit request carries %v", indexToolNames(limit))
 	}

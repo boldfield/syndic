@@ -72,9 +72,13 @@ var mcpIndexBlock = regexp.MustCompile(`(?s)===== ([0-9a-f]{32}) BEGIN MCP TOOL 
 
 // indexOf returns the index message of a request, the delimiter and the lines
 // it carries, and whether it has one. The message is user-role, and no
-// system-role message holds any of it.
+// system-role message holds the label; when the request carries the index,
+// its lines are in the fenced block alone: no message of any role (the index
+// message outside its block included) and no tool definition holds one of
+// the actual lines, or a bare line in the index's form.
 func indexOf(t *testing.T, req transport.CompleteRequest) (msg transport.Message, delimiter string, lines []string, ok bool) {
 	t.Helper()
+	at := -1
 	for i, m := range req.Messages {
 		sub := mcpIndexBlock.FindStringSubmatch(m.Content)
 		if sub == nil {
@@ -89,14 +93,50 @@ func indexOf(t *testing.T, req transport.CompleteRequest) (msg transport.Message
 		if sub[1] != sub[3] {
 			t.Fatalf("delimiters differ: %q, %q", sub[1], sub[3])
 		}
-		msg, delimiter, lines, ok = m, sub[1], strings.Split(sub[2], "\n"), true
+		msg, delimiter, lines, ok, at = m, sub[1], strings.Split(sub[2], "\n"), true, i
 	}
-	for _, m := range req.Messages {
+	for i, m := range req.Messages {
 		if m.Role == "system" && strings.Contains(m.Content, "MCP TOOL INDEX") {
 			t.Fatalf("a system-role message holds the index: %q", m.Content)
 		}
+		if !ok {
+			continue
+		}
+		content := m.Content
+		if i == at {
+			content = mcpIndexBlock.ReplaceAllLiteralString(content, "")
+		}
+		wantNoIndexLinesIn(t, fmt.Sprintf("%s message %d, outside the index's block,", m.Role, i), content, lines)
+	}
+	if ok {
+		wantNoIndexLinesIn(t, "the tool definitions", toolsJSON(t, req), lines)
 	}
 	return
+}
+
+// wantNoIndexLinesIn fails if text holds one of lines, the actual index lines
+// of the fixture, anywhere in it, or a bare line in the index's form.
+func wantNoIndexLinesIn(t *testing.T, what, text string, lines []string) {
+	t.Helper()
+	for _, line := range lines {
+		if line != "" && strings.Contains(text, line) {
+			t.Fatalf("%s carries the index line %q:\n%s", what, line, text)
+		}
+	}
+	if m := mcpIndexLine.FindString(text); m != "" {
+		t.Fatalf("%s carries the index line %q:\n%s", what, m, text)
+	}
+}
+
+// toolsJSON is the request's complete tool definitions as JSON: name,
+// description and parameters alike.
+func toolsJSON(t *testing.T, req transport.CompleteRequest) string {
+	t.Helper()
+	b, err := json.Marshal(req.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func submitIndexed(t *testing.T, h *enginetest.Harness, preset string) string {
@@ -205,6 +245,10 @@ func TestMCPIndexRequestCarriesIndexAndBuiltInTools(t *testing.T) {
 	if calls[2].Result == nil || calls[2].Result.Status != "executed" || calls[2].Result.ErrorCode != "" {
 		t.Fatalf("mcp_call result %+v", calls[2].Result)
 	}
+	// As the model received them: the last request carries the three
+	// results, each the journaled call's under its own call's id, with the
+	// call's name, status, code and body.
+	wantDeliveredAsJournaled(t, h, "the author's last request", reqs[2], calls)
 }
 
 // A set that holds no deferred tool carries neither the index nor the two
@@ -219,14 +263,10 @@ func TestMCPIndexAbsentWithoutADeferredTool(t *testing.T) {
 	turn := submitIndexed(t, h, "mcpplain")
 	wantEnd(t, h, turn, engine.StateSoloComplete, "solo_ok")
 	req := requestsOf(h, "author")[0]
-	if _, _, _, ok := indexOf(t, req); ok {
-		t.Fatal("a preset deferring nothing carries an index")
-	}
-	for _, n := range indexToolNames(req) {
-		if n == tools.NameMCPDescribe || n == tools.NameMCPCall {
-			t.Fatalf("carries %s", n)
-		}
-	}
+	// Neither the index, as its block, its label or any of the lines docs's
+	// tools would have, in any message of any role or in the tool
+	// definitions, nor either built-in tool.
+	wantNeither(t, "the request of a preset deferring nothing", req, mcpIndexRosterLines)
 	if got := strings.Join(indexToolNames(req), ","); got != "mcp_0_alpha,mcp_1_fanout,mcp_2_alpha" {
 		t.Fatalf("tools %s", got)
 	}
@@ -251,10 +291,11 @@ func TestMCPIndexToolLimitRequestCarriesNeither(t *testing.T) {
 	if len(reqs) != 2 {
 		t.Fatalf("%d requests", len(reqs))
 	}
-	if _, _, _, ok := indexOf(t, reqs[0]); !ok {
+	_, _, lines, ok := indexOf(t, reqs[0])
+	if !ok {
 		t.Fatal("the first request has no index")
 	}
-	wantNeither(t, "the tool-limit request", reqs[1])
+	wantNeither(t, "the tool-limit request", reqs[1], lines)
 	if len(reqs[1].Tools) != 0 {
 		t.Fatalf("the tool-limit request carries %v", indexToolNames(reqs[1]))
 	}
@@ -526,10 +567,11 @@ func TestMCPIndexRepairRequestCarriesNeither(t *testing.T) {
 		if len(reqs) != 2 {
 			t.Fatalf("%d reviewer requests, want the review and its repair", len(reqs))
 		}
-		if _, _, _, ok := indexOf(t, reqs[0]); !ok || !hasTool(reqs[0], tools.NameMCPCall) {
+		_, _, lines, ok := indexOf(t, reqs[0])
+		if !ok || !hasTool(reqs[0], tools.NameMCPCall) {
 			t.Fatal("the review carries no index")
 		}
-		wantNeither(t, "the repair", reqs[1])
+		wantNeither(t, "the repair", reqs[1], lines)
 		if len(reqs[1].Tools) != 0 {
 			t.Fatalf("the repair carries tools: %v", indexToolNames(reqs[1]))
 		}
@@ -550,12 +592,14 @@ func TestMCPIndexRepairRequestCarriesNeither(t *testing.T) {
 		if len(reqs) != 3 {
 			t.Fatalf("%d reviewer requests, want the review, the revision's review and its repair", len(reqs))
 		}
+		var lines []string
 		for i, req := range reqs[:2] {
-			if _, _, _, ok := indexOf(t, req); !ok || !hasTool(req, tools.NameMCPCall) {
+			var ok bool
+			if _, _, lines, ok = indexOf(t, req); !ok || !hasTool(req, tools.NameMCPCall) {
 				t.Fatalf("reviewer request %d carries no index", i)
 			}
 		}
-		wantNeither(t, "the revision round's repair", reqs[2])
+		wantNeither(t, "the revision round's repair", reqs[2], lines)
 		if len(reqs[2].Tools) != 0 {
 			t.Fatalf("the revision round's repair carries tools: %v", indexToolNames(reqs[2]))
 		}
@@ -579,17 +623,29 @@ mcp_deferred = ["docs"]
 // index's fence, is a leak as much as the block is.
 var mcpIndexLine = regexp.MustCompile(`(?m)^[a-z]+/[a-z]+ (?:read|effect): `)
 
-// wantNeither fails if the request carries the index, as its fenced block or
-// as a bare line of it anywhere in its messages, or either built-in tool.
-func wantNeither(t *testing.T, what string, req transport.CompleteRequest) {
+// mcpIndexRosterLines are the lines docs's deferred tools have in the index
+// under mcpIndexRoster: what a request of a set that defers nothing, or of a
+// roster that defers nothing, would carry if it leaked the index.
+var mcpIndexRosterLines = []string{"docs/alpha read: searches", "docs/fanout read: deep"}
+
+// wantNeither fails if the request carries the index, as its fenced block,
+// its label, one of lines (the actual index lines of the fixture: those of
+// the request that carries the index, or those the roster would give) or a
+// bare line in the index's form, in any message of any role or in its tool
+// definitions, or either built-in tool. lines must be given.
+func wantNeither(t *testing.T, what string, req transport.CompleteRequest, lines []string) {
 	t.Helper()
+	if len(lines) == 0 {
+		t.Fatalf("no index lines to check %s against", what)
+	}
 	text := requestText(req)
 	if _, _, _, ok := indexOf(t, req); ok || strings.Contains(text, "MCP TOOL INDEX") {
 		t.Fatalf("%s carries the index", what)
 	}
-	if m := mcpIndexLine.FindString(text); m != "" {
-		t.Fatalf("%s carries the index line %q:\n%s", what, m, text)
+	for i, m := range req.Messages {
+		wantNoIndexLinesIn(t, fmt.Sprintf("%s, %s message %d,", what, m.Role, i), m.Content, lines)
 	}
+	wantNoIndexLinesIn(t, what+", the tool definitions,", toolsJSON(t, req), lines)
 	if hasTool(req, tools.NameMCPDescribe) || hasTool(req, tools.NameMCPCall) {
 		t.Fatalf("%s carries a built-in tool: %v", what, indexToolNames(req))
 	}
@@ -621,7 +677,7 @@ func wantDeliveryCarriesNothingOf(t *testing.T, what string, req transport.Compl
 	if len(authorLines) == 0 {
 		t.Fatalf("no author index lines to check %s against", what)
 	}
-	wantNeither(t, what, req)
+	wantNeither(t, what, req, authorLines)
 	if len(req.Tools) != 0 {
 		t.Fatalf("%s carries tools %v", what, indexToolNames(req))
 	}
@@ -653,7 +709,8 @@ func TestMCPIndexAbsentFromASetWithNoDeferredTool(t *testing.T) {
 	h, _ := c.start(t)
 	turn := submitIndexed(t, h, "mcpdirect")
 	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
-	if _, _, _, ok := indexOf(t, requestsOf(h, "author")[0]); !ok {
+	_, _, authorLines, ok := indexOf(t, requestsOf(h, "author")[0])
+	if !ok {
 		t.Fatal("the author's set holds deferred tools and carries no index")
 	}
 	reqs := requestsOf(h, "reviewer")
@@ -661,7 +718,7 @@ func TestMCPIndexAbsentFromASetWithNoDeferredTool(t *testing.T) {
 		t.Fatal("no reviewer request")
 	}
 	for i, req := range reqs {
-		wantNeither(t, "reviewer request "+string(rune('0'+i)), req)
+		wantNeither(t, "reviewer request "+string(rune('0'+i)), req, authorLines)
 		if got := strings.Join(indexToolNames(req), ","); got != "mcp_0_alpha" {
 			t.Fatalf("reviewer request %d tools %s, want its provider tool", i, got)
 		}
@@ -676,12 +733,14 @@ func TestMCPIndexRefereeAndDeliveryCarryNeither(t *testing.T) {
 	if len(reqs) != 3 {
 		t.Fatalf("%d author requests, want the step, the referee and the answer", len(reqs))
 	}
+	var lines []string
 	for _, i := range []int{0, 2} {
-		if _, _, _, ok := indexOf(t, reqs[i]); !ok || !hasTool(reqs[i], tools.NameMCPCall) {
+		var ok bool
+		if _, _, lines, ok = indexOf(t, reqs[i]); !ok || !hasTool(reqs[i], tools.NameMCPCall) {
 			t.Fatalf("author request %d carries no index", i)
 		}
 	}
-	wantNeither(t, "the referee's request", reqs[1])
+	wantNeither(t, "the referee's request", reqs[1], lines)
 	if len(reqs[1].Tools) != 0 {
 		t.Fatalf("the referee's request carries tools %v", indexToolNames(reqs[1]))
 	}
@@ -714,7 +773,7 @@ func TestMCPIndexRefereeAndDeliveryCarryNeither(t *testing.T) {
 	if len(reviews) != 2 {
 		t.Fatalf("%d reviewer requests, want the review and the delivery", len(reviews))
 	}
-	wantNeither(t, "the reviewer's review request", reviews[0])
+	wantNeither(t, "the reviewer's review request", reviews[0], authorLines)
 	for _, id := range []string{"author", "reviewer"} {
 		reqs := deliveryCalls(dh, id)
 		if len(reqs) != 1 {
@@ -756,10 +815,11 @@ func TestMCPIndexIntegrationRepairCarriesNeither(t *testing.T) {
 	if len(reqs) != 4 {
 		t.Fatalf("%d author requests", len(reqs))
 	}
-	if _, _, _, ok := indexOf(t, reqs[2]); !ok {
+	_, _, lines, ok := indexOf(t, reqs[2])
+	if !ok {
 		t.Fatal("the integration request carries no index")
 	}
-	wantNeither(t, "the integration repair", reqs[3])
+	wantNeither(t, "the integration repair", reqs[3], lines)
 }
 
 // mcpReviseRoster adds, to the index roster, a review preset with one revision
@@ -972,12 +1032,13 @@ fallback = "review"
 	if len(reqs) != 2 {
 		t.Fatalf("%d requests on the author's adapter, want the selector's and the author's", len(reqs))
 	}
-	wantNeither(t, "the selector's request", reqs[0])
+	_, _, lines, ok := indexOf(t, reqs[1])
+	if !ok || !hasTool(reqs[1], tools.NameMCPCall) {
+		t.Fatal("the chosen preset's request carries no index")
+	}
+	wantNeither(t, "the selector's request", reqs[0], lines)
 	if len(reqs[0].Tools) != 0 {
 		t.Fatalf("the selector's request carries tools %v", indexToolNames(reqs[0]))
-	}
-	if _, _, _, ok := indexOf(t, reqs[1]); !ok || !hasTool(reqs[1], tools.NameMCPCall) {
-		t.Fatal("the chosen preset's request carries no index")
 	}
 }
 
@@ -1010,9 +1071,6 @@ mcp_deferred = ["docs"]
 	h, _ := c.start(t)
 	turn := submitIndexed(t, h, "mcplate")
 	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
-	for i, req := range requestsOf(h, "author") {
-		wantNeither(t, "author request "+string(rune('0'+i)), req)
-	}
 	reqs := requestsOf(h, "reviewer")
 	if len(reqs) != 1 {
 		t.Fatalf("%d reviewer requests, want one", len(reqs))
@@ -1020,6 +1078,11 @@ mcp_deferred = ["docs"]
 	_, _, lines, ok := indexOf(t, reqs[0])
 	if !ok {
 		t.Fatal("the reviewer's request carries no index")
+	}
+	// The author's set holds wiki alone: its requests carry neither the
+	// index nor any of the reviewer's lines.
+	for i, req := range requestsOf(h, "author") {
+		wantNeither(t, "author request "+string(rune('0'+i)), req, lines)
 	}
 	if strings.Contains(requestText(reqs[0]), "deep") {
 		t.Fatalf("the reviewer's request holds the value: lines %q", lines)
@@ -1111,11 +1174,12 @@ func TestMCPIndexIntegratorToolLimitRequestCarriesNeither(t *testing.T) {
 	if len(reqs) != 4 {
 		t.Fatalf("%d author requests, want the proposal, the critique, the integration and its tool-limit request", len(reqs))
 	}
-	if _, _, _, ok := indexOf(t, reqs[2]); !ok || !hasTool(reqs[2], tools.NameMCPDescribe) {
+	_, _, lines, ok := indexOf(t, reqs[2])
+	if !ok || !hasTool(reqs[2], tools.NameMCPDescribe) {
 		t.Fatal("the integration request carries no index")
 	}
 	limit := reqs[3]
-	wantNeither(t, "the integrator's tool-limit request", limit)
+	wantNeither(t, "the integrator's tool-limit request", limit, lines)
 	if len(limit.Tools) != 0 || !strings.Contains(requestText(limit), "No further tool calls are available") {
 		t.Fatalf("not the integrator's tool-limit request: %v %q", indexToolNames(limit), requestText(limit))
 	}
@@ -1142,18 +1206,23 @@ func TestMCPIndexReviewerAndProposerToolLimitRequestsCarryNeither(t *testing.T) 
 		h, _ := c.start(t)
 		turn := submitIndexed(t, h, "mcpreview")
 		wantEnd(t, h, turn, engine.StateApproved, "all_approved")
-		wantCodes(t, reviewerCallsOf(t, h, turn, "reviewer"), "")
+		rcalls := reviewerCallsOf(t, h, turn, "reviewer")
+		wantCodes(t, rcalls, "")
 		reqs := requestsOf(h, "reviewer")
 		if len(reqs) != 2 {
 			t.Fatalf("%d reviewer requests, want the review and its tool-limit request", len(reqs))
 		}
-		if _, _, _, ok := indexOf(t, reqs[0]); !ok || !hasTool(reqs[0], tools.NameMCPCall) {
+		_, _, lines, ok := indexOf(t, reqs[0])
+		if !ok || !hasTool(reqs[0], tools.NameMCPCall) {
 			t.Fatal("the review request carries no index")
 		}
-		wantNeither(t, "the reviewer's tool-limit request", reqs[1])
+		wantNeither(t, "the reviewer's tool-limit request", reqs[1], lines)
 		if len(reqs[1].Tools) != 0 || !strings.Contains(requestText(reqs[1]), "No further lookups are available for this review") {
 			t.Fatalf("not the reviewer's tool-limit request: %v %q", indexToolNames(reqs[1]), requestText(reqs[1]))
 		}
+		// The tool-limit request delivers the describe as journaled, under
+		// its own call's id.
+		wantDeliveredAsJournaled(t, h, "the reviewer's tool-limit request", reqs[1], rcalls)
 	})
 	t.Run("proposer", func(t *testing.T) {
 		c := mcpCallHarness{
@@ -1174,13 +1243,17 @@ func TestMCPIndexReviewerAndProposerToolLimitRequestsCarryNeither(t *testing.T) 
 		if len(reqs) != 4 {
 			t.Fatalf("%d author requests, want the proposal, its tool-limit request, the critique and the integration", len(reqs))
 		}
-		if _, _, _, ok := indexOf(t, reqs[0]); !ok || !hasTool(reqs[0], tools.NameMCPCall) {
+		_, _, lines, ok := indexOf(t, reqs[0])
+		if !ok || !hasTool(reqs[0], tools.NameMCPCall) {
 			t.Fatal("the proposal request carries no index")
 		}
-		wantNeither(t, "the proposer's tool-limit request", reqs[1])
+		wantNeither(t, "the proposer's tool-limit request", reqs[1], lines)
 		if len(reqs[1].Tools) != 0 || !strings.Contains(requestText(reqs[1]), "No further lookups are available in this phase") {
 			t.Fatalf("not the proposer's tool-limit request: %v %q", indexToolNames(reqs[1]), requestText(reqs[1]))
 		}
+		// The tool-limit request delivers the describe as journaled, under
+		// its own call's id.
+		wantDeliveredAsJournaled(t, h, "the proposer's tool-limit request", reqs[1], toolCalls(t, h, reply.TurnID))
 		// The critique, a fresh phase, carries both again.
 		if _, _, _, ok := indexOf(t, reqs[2]); !ok || !hasTool(reqs[2], tools.NameMCPCall) {
 			t.Fatal("the critique request carries no index")

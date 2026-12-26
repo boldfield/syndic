@@ -104,6 +104,16 @@ func TestMCPByIndexEnvelopeRefusalsCountNothing(t *testing.T) {
 	if n := len(requestsOf(h, "author")); n != 2 {
 		t.Fatalf("%d author requests, want 2", n)
 	}
+	// As the model received them: the next request carries every result as
+	// journaled, each under its own call's id, and each refusal is an error
+	// of code bad_arguments through the built-in that made it.
+	wantDeliveredAsJournaled(t, h, "the next request", requestsOf(h, "author")[1], calls)
+	for i, d := range r.delivered(t)[:len(refused)] {
+		name, _, _ := strings.Cut(refused[i], "|")
+		if d.id != fmt.Sprintf("c%d", i) || d.call != name || d.status != "error" || d.code != tools.ErrCodeBadArguments {
+			t.Fatalf("refusal %d (%s) was delivered as %+v, want an error of %s under c%d with code %s", i, refused[i], d, name, i, tools.ErrCodeBadArguments)
+		}
+	}
 	// The live counters, read as the author's answer is requested, after the
 	// step and every charge it could have made: the valid describe alone took
 	// one of the role's calls, and nothing took an MCP call.
@@ -254,6 +264,67 @@ func journaledAsDelivered(t *testing.T, h *enginetest.Harness, c journal.ToolCal
 		t.Fatalf("call %s has no result", c.ProviderCallID)
 	}
 	return deliveredResult{id: c.ProviderCallID, call: c.Name, status: c.Result.Status, code: c.Result.ErrorCode, body: strings.TrimSuffix(resultBody(t, h, c), "\n")}
+}
+
+// lastRequestOf is the last request the participant's adapter received: the
+// one that carries every tool result of the conversation.
+func lastRequestOf(h *enginetest.Harness, participant string) transport.CompleteRequest {
+	reqs := requestsOf(h, participant)
+	return reqs[len(reqs)-1]
+}
+
+// wantDeliveredAsJournaled fails unless the tool results the request carries
+// are, in order, exactly the journaled calls as the model should have received
+// each: the id of the call it answers, the call's name, its status, its error
+// code and its body, compared whole.
+func wantDeliveredAsJournaled(t *testing.T, h *enginetest.Harness, what string, req transport.CompleteRequest, calls []journal.ToolCall) {
+	t.Helper()
+	delivered := deliveredResults(t, req)
+	if len(delivered) != len(calls) {
+		t.Fatalf("%s carries %d tool results %+v, want %d", what, len(delivered), delivered, len(calls))
+	}
+	for i, c := range calls {
+		if want := journaledAsDelivered(t, h, c); delivered[i] != want {
+			t.Fatalf("%s delivers call %d (%s) as %+v, journaled %+v", what, i, c.ProviderCallID, delivered[i], want)
+		}
+	}
+}
+
+// wantEveryResultDeliveredAsJournaled fails unless every tool result any of
+// the requests carries is, whole, the journaled call it answers as the model
+// should have received it, each request's results in the calls' order, and
+// unless every call's result is delivered by at least one of the requests.
+// It reads a turn whose requests do not all carry every result: the phases
+// of a deliberate turn, or a review turn with a revision.
+func wantEveryResultDeliveredAsJournaled(t *testing.T, h *enginetest.Harness, what string, reqs []transport.CompleteRequest, calls []journal.ToolCall) {
+	t.Helper()
+	byID := map[string]int{}
+	for i, c := range calls {
+		byID[c.ProviderCallID] = i
+	}
+	seen := map[string]bool{}
+	for i, q := range reqs {
+		last := -1
+		for _, d := range deliveredResults(t, q) {
+			k, ok := byID[d.id]
+			if !ok {
+				t.Fatalf("%s: request %d delivers a result %+v of no journaled call", what, i, d)
+			}
+			if k <= last {
+				t.Fatalf("%s: request %d delivers the results out of the calls' order: %+v", what, i, deliveredResults(t, q))
+			}
+			last = k
+			if want := journaledAsDelivered(t, h, calls[k]); d != want {
+				t.Fatalf("%s: request %d delivers call %d (%s) as %+v, journaled %+v", what, i, k, d.id, d, want)
+			}
+			seen[d.id] = true
+		}
+	}
+	for i, c := range calls {
+		if !seen[c.ProviderCallID] {
+			t.Fatalf("%s: call %d (%s) was delivered by no request", what, i, c.ProviderCallID)
+		}
+	}
 }
 
 // An unresolved call takes one of the role's calls, as the last of three
@@ -497,7 +568,7 @@ func TestMCPDescribeOverTheResultBoundIsNotDelivered(t *testing.T) {
 // direct call is.
 func TestMCPCallRunsAfterResolution(t *testing.T) {
 	c := mcpCallHarness{roster: mcpIndexRoster, pin: []string{"docs", "wiki"}, referee: []fake.Step{allowReply()}}
-	_, seam, _, calls := mcpSolo(t, c,
+	h, seam, _, calls := mcpSolo(t, c,
 		`mcp_call|{"server":"docs","tool":"alpha","arguments":{"q":"x"}}`,
 		`mcp_call|{"server":"docs","tool":"alpha","arguments":null}`,
 		`mcp_call|{"server":"docs","tool":"alpha"}`)
@@ -505,6 +576,9 @@ func TestMCPCallRunsAfterResolution(t *testing.T) {
 	if seam.sent() != 1 {
 		t.Fatalf("%d calls sent, want 1", seam.sent())
 	}
+	// As the model received them: the sent call's result and the two
+	// refusals, each the journaled call's under its own call's id.
+	wantDeliveredAsJournaled(t, h, "the next request", lastRequestOf(h, "author"), calls)
 }
 
 // In a deliberate preset, an effect granted only to the integration phase is
@@ -536,6 +610,35 @@ func TestMCPByIndexEffectOfIntegrationOnlyIsNotOfferedInAProposal(t *testing.T) 
 		t.Fatal(err)
 	}
 	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "mcp_not_offered", "")
+	// As the model received them, in the continuation that followed each
+	// phase's step: the proposal's carries a1 and a2, the critique's a3 and
+	// the integration's a4, each the journaled call's under its own call's
+	// id; the three refusals are the fixed text under code mcp_not_offered
+	// through the built-in that made each, and a4 the pinned definition.
+	var phases []transport.CompleteRequest
+	for _, r := range requestsOf(h, "author") {
+		if r.Envelope.Phase != "referee" {
+			phases = append(phases, r)
+		}
+	}
+	if len(phases) != 6 {
+		t.Fatalf("%d author requests besides the referee's, want 6", len(phases))
+	}
+	wantDeliveredAsJournaled(t, h, "the proposal's continuation", phases[1], calls[:2])
+	wantDeliveredAsJournaled(t, h, "the critique's continuation", phases[3], calls[2:3])
+	wantDeliveredAsJournaled(t, h, "the integration's continuation", phases[5], calls[3:])
+	refusals := append(deliveredResults(t, phases[1]), deliveredResults(t, phases[3])...)
+	want := []deliveredResult{
+		{id: "a1", call: tools.NameMCPDescribe, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		{id: "a2", call: tools.NameMCPCall, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+		{id: "a3", call: tools.NameMCPDescribe, status: "error", code: "mcp_not_offered", body: mcpNotOfferedText},
+	}
+	if !slices.Equal(refusals, want) {
+		t.Fatalf("the proposal and the critique delivered %+v, want the fixed refusals %+v", refusals, want)
+	}
+	if d := deliveredResults(t, phases[5]); len(d) != 1 || d[0].id != "a4" || d[0].status != "executed" || d[0].code != "" {
+		t.Fatalf("the integration delivered %+v, want a4 executed", d)
+	}
 }
 
 // The result of an mcp_describe is not evidence: not in what a candidate
@@ -691,8 +794,15 @@ func TestMCPDescribeWithinAnAllowanceIsDelivered(t *testing.T) {
 	if r := calls[0].Result; r == nil || r.Status != "executed" {
 		t.Fatalf("result %+v", r)
 	}
-	if want := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); resultBody(t, h, calls[0]) != want {
+	pinned := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes)
+	if resultBody(t, h, calls[0]) != pinned {
 		t.Fatal("not the pinned bytes")
+	}
+	// As the model received it: the next request carries the pinned bytes
+	// whole, under the describe's id, executed.
+	want := []deliveredResult{{id: "c0", call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(pinned, "\n")}}
+	if delivered := deliveredResults(t, lastRequestOf(h, "author")); !slices.Equal(delivered, want) {
+		t.Fatalf("the next request carries %+v, want %+v", delivered, want)
 	}
 }
 
@@ -715,7 +825,14 @@ func TestMCPDescribeUnadvertisedWithoutDeferralKeepsOrdinaryEvidence(t *testing.
 	h, _ := c.start(t)
 	turn := submitIndexed(t, h, "mcpreview")
 	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
-	wantCodes(t, toolCalls(t, h, turn), "not_offered")
+	calls := toolCalls(t, h, turn)
+	wantCodes(t, calls, "not_offered")
+	// As the model received it: the ordinary error under the call's id and
+	// code not_offered, as journaled.
+	wantDeliveredAsJournaled(t, h, "the author's next request", requestsOf(h, "author")[1], calls)
+	if d := deliveredResults(t, requestsOf(h, "author")[1])[0]; d.id != "c1" || d.code != "not_offered" || !strings.Contains(d.body, `tool "mcp_describe" is not available to you`) {
+		t.Fatalf("delivered %+v, want the ordinary not-offered error under c1", d)
+	}
 	ids, err := engine.FrozenEvidenceCallIDsForTest(h.Store, turn, "author")
 	if err != nil {
 		t.Fatal(err)
@@ -751,7 +868,8 @@ func TestMCPDescribeMalformedWithoutDeferralKeepsOrdinaryEvidence(t *testing.T) 
 	h, _ := c.start(t)
 	turn := submitIndexed(t, h, "mcpreview")
 	wantEnd(t, h, turn, engine.StateApproved, "all_approved")
-	wantCodes(t, toolCalls(t, h, turn), "malformed_call")
+	calls := toolCalls(t, h, turn)
+	wantCodes(t, calls, "malformed_call")
 	ids, err := engine.FrozenEvidenceCallIDsForTest(h.Store, turn, "author")
 	if err != nil {
 		t.Fatal(err)
@@ -760,6 +878,12 @@ func TestMCPDescribeMalformedWithoutDeferralKeepsOrdinaryEvidence(t *testing.T) 
 		t.Fatalf("bound results %v, want the malformed call's error", ids)
 	}
 	want := `malformed tool call: type "custom", name "mcp_describe"; only a function call naming a tool can run`
+	// As the model received it: the ordinary malformed-call error under the
+	// call's id and code malformed_call, as journaled.
+	wantDeliveredAsJournaled(t, h, "the author's next request", requestsOf(h, "author")[1], calls)
+	if d := deliveredResults(t, requestsOf(h, "author")[1])[0]; d.id != "c1" || d.code != "malformed_call" || !strings.Contains(d.body, want) {
+		t.Fatalf("delivered %+v, want the ordinary malformed-call error under c1", d)
+	}
 	text := requestText(requestsOf(h, "reviewer")[0])
 	if !strings.Contains(text, want) {
 		t.Fatalf("the reviewer was not sent the ordinary malformed-call error: %q", text)
@@ -872,8 +996,15 @@ func TestMCPDescribeIsNotBoundedByTheReviewerCarriers(t *testing.T) {
 	if r := calls[0].Result; r == nil || r.Status != "executed" {
 		t.Fatalf("result %+v", r)
 	}
-	if want := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes); resultBody(t, h, calls[0]) != want {
+	pinned := string(mcpDef(t, mcpToolJSON("alpha", "searches")).Bytes)
+	if resultBody(t, h, calls[0]) != pinned {
 		t.Fatal("not the pinned bytes")
+	}
+	// As the model received it: the author's next request carries the
+	// pinned bytes whole, under the describe's id, executed.
+	want := []deliveredResult{{id: "c1", call: tools.NameMCPDescribe, status: "executed", body: strings.TrimSuffix(pinned, "\n")}}
+	if delivered := deliveredResults(t, requestsOf(h, "author")[1]); !slices.Equal(delivered, want) {
+		t.Fatalf("the author's next request carries %+v, want %+v", delivered, want)
 	}
 }
 
@@ -932,10 +1063,17 @@ func TestMCPByIndexDerivedNameCountsNothing(t *testing.T) {
 	if _, _, _, ok := indexOf(t, reqs[1]); !ok || !hasTool(reqs[1], tools.NameMCPDescribe) || !hasTool(reqs[1], tools.NameMCPCall) {
 		t.Fatalf("the continuation after the first step lacks the index or a built-in tool: %v", indexToolNames(reqs[1]))
 	}
-	wantNeither(t, "the tool-limit request", reqs[2])
+	_, _, lines, _ := indexOf(t, reqs[0])
+	wantNeither(t, "the tool-limit request", reqs[2], lines)
 	if len(reqs[2].Tools) != 0 || !strings.Contains(requestText(reqs[2]), "No further tool calls are available") {
 		t.Fatalf("not a tool-limit request: %v %q", indexToolNames(reqs[2]), requestText(reqs[2]))
 	}
+	// As the model received them: the continuation carries the first step's
+	// two results and the tool-limit request all three, each the journaled
+	// call's under its own call's id, the derived name's the ordinary
+	// not_offered error.
+	wantDeliveredAsJournaled(t, h, "the continuation", reqs[1], calls[:2])
+	wantDeliveredAsJournaled(t, h, "the tool-limit request", reqs[2], calls)
 }
 
 // A successful describe takes none of mcp.max_calls: after two, four direct
@@ -962,6 +1100,9 @@ func TestMCPDescribeTakesNoneOfTheMCPCalls(t *testing.T) {
 	if seam.sent() != 4 {
 		t.Fatalf("%d calls sent, want 4", seam.sent())
 	}
+	// As the model received them: the two definitions and the four results,
+	// each the journaled call's under its own call's id.
+	wantDeliveredAsJournaled(t, r.h, "the next request", lastRequestOf(r.h, "author"), calls)
 	if n := r.roleCalls(t); n != 6 {
 		t.Fatalf("%d role calls, want 6: each describe took one", n)
 	}
