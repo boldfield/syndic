@@ -460,9 +460,12 @@ func TestMCPByIndexParityWithDirectCalls(t *testing.T) {
 				t.Fatalf("round %d %s: frozen %s, recomputed %s, %v", i+1, who, c.frozen, h, err)
 			}
 		}
+		// The evidence is every call of the author's phase so far but the
+		// describes: the two reads and the staged effect of the first round,
+		// then the revision's read as well.
 		g, w := gi[i], wi[i]
-		if len(g.Evidence) != len(w.Evidence) || len(w.Evidence) == 0 {
-			t.Fatalf("round %d: %d evidence pairs by index, %d direct", i+1, len(g.Evidence), len(w.Evidence))
+		if pairs := []int{3, 4}[i]; len(g.Evidence) != pairs || len(w.Evidence) != pairs {
+			t.Fatalf("round %d: %d evidence pairs by index, %d direct, want %d", i+1, len(g.Evidence), len(w.Evidence), pairs)
 		}
 		for j := range w.Evidence {
 			if g.Evidence[j].ResultSHA256 != w.Evidence[j].ResultSHA256 {
@@ -965,7 +968,9 @@ func (r e2eRun) candidates(t *testing.T) (frozen []string, ids []candidate.Ident
 // Admission meters what is rendered, accumulated describe results included: a
 // request that follows two describes is reserved at the estimate of its
 // messages, which carry both results, and of its definitions, and that
-// estimate is larger than the request's before the second describe.
+// estimate exceeds the request's before the second describe by exactly what
+// the three messages that describe added, the assistant's call, the tool
+// result and the allowance line, are estimated at.
 func TestMCPIndexDispatchMetersAccumulatedDescribeResults(t *testing.T) {
 	c := mcpCallHarness{
 		roster: mcpIndexRoster,
@@ -994,8 +999,18 @@ func TestMCPIndexDispatchMetersAccumulatedDescribeResults(t *testing.T) {
 		if row.EstimatedPromptTokens == nil || *row.EstimatedPromptTokens != want {
 			t.Fatalf("request %d estimate = %v, want %d", i, row.EstimatedPromptTokens, want)
 		}
-		if i > 0 && want <= prev {
-			t.Fatalf("request %d estimate %d does not exceed request %d's %d", i, want, i-1, prev)
+		if i > 0 {
+			before := reqs[i-1].Messages
+			if len(req.Messages) != len(before)+3 {
+				t.Fatalf("request %d carries %d messages, want request %d's %d and the describe's three", i, len(req.Messages), i-1, len(before))
+			}
+			added := req.Messages[len(before):]
+			if added[0].Role != "assistant" || added[1].Role != "tool" || added[1].ToolCallID != calls[i-1].ProviderCallID || added[2].Role != "user" || !strings.HasPrefix(added[2].Content, "allowance: ") {
+				t.Fatalf("request %d adds %+v, want the assistant's describe, its result and the allowance line", i, added)
+			}
+			if adds := budget.EstimateTokens(added, testBytesPerToken, budget.Overheads{MessageTokens: testOverheads.MessageTokens}); want-prev != adds {
+				t.Fatalf("request %d estimate %d exceeds request %d's %d by %d, want the added messages' %d", i, want, i-1, prev, want-prev, adds)
+			}
 		}
 		prev = want
 		text := requestText(req)
@@ -1160,14 +1175,21 @@ func TestMCPIndexDispatchAdmissionIsOfTheRenderedRequest(t *testing.T) {
 	if *row.EstimatedPromptTokens != metered {
 		t.Fatalf("the dispatch metered %d, want the rendered request's %d", *row.EstimatedPromptTokens, metered)
 	}
-	// What the index and the describe results add to that figure: at least
-	// their bytes at the estimate's rate.
-	resultBytes := len(resultBody(t, h, calls[0])) + len(resultBody(t, h, calls[1]))
-	if bare := estimate(withoutMessage(req.Messages, msg.Content)) + definitionsEstimate(req.Tools); metered-bare < len(msg.Content)/int(testBytesPerToken) {
-		t.Fatalf("the index adds %d tokens to the metered %d, for %d bytes", metered-bare, metered, len(msg.Content))
+	// What the index and the describe results add to that figure: exactly
+	// each message's estimate, its bytes at the estimate's rate and the
+	// message overhead.
+	perMessage := budget.Overheads{MessageTokens: testOverheads.MessageTokens}
+	var results []transport.Message
+	for _, m := range req.Messages {
+		if m.Role == "tool" {
+			results = append(results, m)
+		}
 	}
-	if bare := estimate(withoutResults) + definitionsEstimate(req.Tools); metered-bare < resultBytes/int(testBytesPerToken) {
-		t.Fatalf("the describe results add %d tokens to the metered %d, for %d bytes", metered-bare, metered, resultBytes)
+	if bare, adds := estimate(withoutMessage(req.Messages, msg.Content))+definitionsEstimate(req.Tools), budget.EstimateTokens([]transport.Message{msg}, testBytesPerToken, perMessage); metered-bare != adds {
+		t.Fatalf("the index adds %d tokens to the metered %d, want its %d", metered-bare, metered, adds)
+	}
+	if bare, adds := estimate(withoutResults)+definitionsEstimate(req.Tools), budget.EstimateTokens(results, testBytesPerToken, perMessage); len(results) != 2 || metered-bare != adds {
+		t.Fatalf("the %d describe results add %d tokens to the metered %d, want their %d", len(results), metered-bare, metered, adds)
 	}
 
 	// The bound applies to the rendered request: with the turn held open, a

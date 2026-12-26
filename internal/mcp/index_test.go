@@ -82,8 +82,11 @@ func TestSummaryScrubBeforeCut(t *testing.T) {
 	if strings.Contains(got, "SECRET") || strings.Contains(got, "0123") {
 		t.Fatalf("part of the value survives: %q", got)
 	}
-	if !strings.HasPrefix(got, strings.Repeat("a", 150)+transport.ScrubMarker[:1]) || len(got) > 160 {
-		t.Fatalf("got %q", got)
+	// Scrubbed before the cut: the marker takes the value's place and is
+	// itself cut at the 160th byte, so the summary is the 150 bytes before
+	// the value and the marker's first ten.
+	if want := strings.Repeat("a", 150) + transport.ScrubMarker[:10]; got != want || len(got) != 160 {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 	// A value split by a line feed is still scrubbed whole.
 	l.Add("AAAA\nBBBB")

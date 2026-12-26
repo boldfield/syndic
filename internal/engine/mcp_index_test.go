@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/mcp"
@@ -850,59 +851,118 @@ func TestMCPIndexRevisionRequestCarriesTheSetsLines(t *testing.T) {
 	}
 }
 
-// threshold is the smallest context bound at which a submission of the big
-// preset with this many unlisted tools is admitted and the turn completes. One
-// token below it the submission is refused, never admitted and then failed at
-// dispatch.
-func threshold(t *testing.T, unlisted int) int {
-	t.Helper()
-	completes := func(bound int) bool {
-		h := bigHarnessWith(t, true, unlisted, bound)
-		reply, err := h.Engine.Submit(toolReq("s1", "big", workspaceDir(t)))
-		if err != nil {
-			if n := len(requestsOf(h, "author")); n != 0 {
-				t.Fatalf("%d requests dispatched for a refused submission", n)
-			}
-			return false
-		}
-		wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
-		return true
+// bigIndexLines are the lines the index of the big preset's set is projected
+// to carry with this many unlisted tools pinned, written from the fixture
+// and not from the engine: one line per tool, sorted by name, the listed
+// tools' 1,000-byte descriptions cut to 160 and the unlisted tools' one word.
+func bigIndexLines(unlisted int) []string {
+	var lines []string
+	for i := range 90 {
+		lines = append(lines, "docs/t"+string(rune('a'+i/26))+string(rune('a'+i%26))+" read: "+strings.Repeat("d", 160))
 	}
-	lo, hi := 5000, 60000 // refused at lo, completes at hi
-	if completes(lo) || !completes(hi) {
-		t.Fatalf("the bounds %d and %d do not bracket the threshold", lo, hi)
+	for i := range unlisted {
+		lines = append(lines, "docs/u"+string(rune('a'+i/26))+string(rune('a'+i%26))+" read: regex")
 	}
-	for hi-lo > 1 {
-		mid := (lo + hi) / 2
-		if completes(mid) {
-			hi = mid
-		} else {
-			lo = mid
-		}
-	}
-	return hi
+	return lines
 }
 
-// The projection counts the index: a bound the request fits without its index
-// but not with it is refused at submission, and the threshold is found.
-// Before the turn's listing exists the projection counts a line for every
-// pinned tool the roster grants, so tools the listing will not offer raise the
-// threshold; the turn's requests, which never hold them, are unchanged.
+// zeroReader draws a delimiter of the drawn length whose every byte is zero.
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// The projection counts the index, with a line for every pinned tool the
+// roster grants the set, those the turn's listing will not offer included.
+// The projected first request is computed here from the fixture alone: the
+// author's prompt, the index of the ninety listed tools' lines and the forty
+// unlisted tools' with a delimiter of the drawn length, and the two built-in
+// definitions; its admission at the roster's rates plus the author's output
+// bound gives the smallest context bound that admits it. The submission is
+// refused one token below that bound, with that admission figure and that
+// bound's usable limit, and nothing is dispatched; at the bound it is
+// admitted and the turn completes, and the dispatched request's index holds
+// the ninety listed tools' lines alone. The index the projection builds, read
+// from the engine, is exactly the hundred and thirty lines with the two
+// built-in definitions, and is of the computed message's size. A projection
+// that left out any one pinned tool's line would admit a smaller bound,
+// report a smaller admission and build a shorter list.
 func TestMCPIndexProjectionCountsTheIndex(t *testing.T) {
-	plain := threshold(t, 0)
-	// Without its index the request is the two built-in definitions and the
-	// task: far below the threshold.
-	if plain <= 6000 {
-		t.Fatalf("threshold %d does not reflect the index", plain)
+	const unlisted = 40
+	const margin, authorOut = 0.10, 4096 // the roster's defaults
+	lines := bigIndexLines(unlisted)
+	block, err := prompt.MCPIndex(lines, zeroReader{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if withUnlisted := threshold(t, 40); withUnlisted <= plain {
-		t.Fatalf("threshold with 40 pinned unlisted tools is %d, not above %d: the projection does not count a line for them", withUnlisted, plain)
+	author := prompt.Author("question")
+	projected := []transport.Message{author[0], block, author[1]}
+	defs := tools.DeferredDefinitions()
+	adm := budget.RequestAdmissionTokens(projected, defs, testTokensPerByte, testOverheads)
+	bound := adm + authorOut
+	for !budget.Fits(adm, authorOut, budget.UsableBound(bound, margin)) {
+		bound++
 	}
+	// The forty unlisted lines alone put the bound above what the ninety
+	// listed tools' lines need; a check that the figure is of the index.
+	if listed := budget.RequestAdmissionTokens([]transport.Message{author[0], mustIndex(t, lines[:90]), author[1]}, defs, testTokensPerByte, testOverheads); adm-listed < 40*len("docs/uaa read: regex\n") {
+		t.Fatalf("the unlisted lines add %d admission tokens, want at least their %d bytes at one token a byte", adm-listed, 40*len("docs/uaa read: regex\n"))
+	}
+
+	refused := bigHarnessWith(t, true, unlisted, bound-1)
+	_, err = refused.Engine.Submit(toolReq("s1", "big", workspaceDir(t)))
+	we := wantBudgetError(t, err, "context")
+	if we.Participant == nil || *we.Participant != "author" || we.Admission == nil || *we.Admission != int64(adm+authorOut) || we.Limit == nil || *we.Limit != int64(budget.UsableBound(bound-1, margin)) {
+		t.Fatalf("refused one token below the bound as %+v, want admission %d (the projected request's %d and the output bound %d) against the limit %d", we, adm+authorOut, adm, authorOut, budget.UsableBound(bound-1, margin))
+	}
+	if n := len(requestsOf(refused, "author")); n != 0 {
+		t.Fatalf("%d requests dispatched for a refused submission", n)
+	}
+
+	admitted := bigHarnessWith(t, true, unlisted, bound)
+	turn := submitIndexed(t, admitted, "big")
+	wantEnd(t, admitted, turn, engine.StateSoloComplete, "solo_ok")
+	reqs := requestsOf(admitted, "author")
+	if len(reqs) != 1 {
+		t.Fatalf("%d author requests, want 1", len(reqs))
+	}
+	if _, _, got, ok := indexOf(t, reqs[0]); !ok || strings.Join(got, "\n") != strings.Join(lines[:90], "\n") {
+		t.Fatalf("the dispatched request's index is %d lines (%v), want the ninety listed tools' lines", len(got), ok)
+	}
+
+	// The projection's own index, as the engine builds it from the pins.
+	msg, extra, err := admitted.Engine.ProjectedIndex("big")
+	if err != nil || msg == nil {
+		t.Fatalf("projected index: %v, %v", msg, err)
+	}
+	_, _, got, ok := indexOf(t, transport.CompleteRequest{Messages: []transport.Message{*msg}})
+	if !ok || strings.Join(got, "\n") != strings.Join(lines, "\n") {
+		t.Fatalf("the projection's index is %d lines (%v):\n%s\nwant the %d lines of every pinned tool", len(got), ok, strings.Join(got, "\n"), len(lines))
+	}
+	if len(msg.Content) != len(block.Content) {
+		t.Fatalf("the projection's index is %d bytes, the computed one %d", len(msg.Content), len(block.Content))
+	}
+	if g, w := string(mustJSON(t, extra)), string(mustJSON(t, defs)); g != w {
+		t.Fatalf("the projection's definitions are %s, want the two built-in tools %s", g, w)
+	}
+}
+
+// mustIndex is the index message of lines with a delimiter of the drawn
+// length.
+func mustIndex(t *testing.T, lines []string) transport.Message {
+	t.Helper()
+	block, err := prompt.MCPIndex(lines, zeroReader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return block
 }
 
 // Dispatch admission meters what is rendered: every attempt of the turn is
 // reserved at the estimate of its messages, the index among them, and its
-// definitions.
+// definitions, and the index adds exactly its own message's estimate.
 func TestMCPIndexDispatchMetersTheRenderedRequest(t *testing.T) {
 	h := bigHarness(t, true, 200000)
 	turn := submitIndexed(t, h, "big")
@@ -921,8 +981,9 @@ func TestMCPIndexDispatchMetersTheRenderedRequest(t *testing.T) {
 		if row.EstimatedPromptTokens == nil || *row.EstimatedPromptTokens != want {
 			t.Fatalf("request %d estimate = %v, want %d", i, row.EstimatedPromptTokens, want)
 		}
-		if bare := estimate(withoutMessage(req.Messages, msg.Content)) + definitionsEstimate(req.Tools); *row.EstimatedPromptTokens <= bare {
-			t.Fatalf("request %d estimate %d does not include the index (%d without)", i, *row.EstimatedPromptTokens, bare)
+		bare := estimate(withoutMessage(req.Messages, msg.Content)) + definitionsEstimate(req.Tools)
+		if adds := budget.EstimateTokens([]transport.Message{msg}, testBytesPerToken, budget.Overheads{MessageTokens: testOverheads.MessageTokens}); *row.EstimatedPromptTokens-bare != adds {
+			t.Fatalf("request %d: the index adds %d tokens to the estimate %d, want its %d", i, *row.EstimatedPromptTokens-bare, *row.EstimatedPromptTokens, adds)
 		}
 	}
 }

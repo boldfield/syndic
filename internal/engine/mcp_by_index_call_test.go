@@ -404,12 +404,22 @@ func TestMCPCallByIndexCountsAsADirectCallDoes(t *testing.T) {
 	if g, w := got.roleCalls(t), want.roleCalls(t); g != 9 || w != 9 {
 		t.Fatalf("role calls %d by index, %d direct, want 9", g, w)
 	}
-	// Every call that got as far as the referee is among the earlier calls of
-	// the next payload, denied one included; a call refused before it is too.
+	// The payload of the last call put to the referee is the direct run's,
+	// and its prior calls are exactly the six resolved calls before it, in
+	// order: the three refused before the allowance (the malformed arguments
+	// as given, the schema refusal and the oversized arguments), the call the
+	// referee denied, the one a pre-send check refused and the one sent.
 	last := got.payloads[len(got.payloads)-1]
-	if last != want.payloads[len(want.payloads)-1] || strings.Count(last, "docs") < 3 {
+	if len(got.payloads) != 3 || last != want.payloads[len(want.payloads)-1] {
 		t.Fatalf("referee payloads\n%q\n%q", got.payloads, want.payloads)
 	}
+	wantPriorSection(t, last,
+		[3]string{"docs", "alpha", `null`},
+		[3]string{"docs", "alpha", `{"q":1}`},
+		[3]string{"docs", "alpha", `{"q":"` + strings.Repeat("x", 80) + `"}`},
+		[3]string{"docs", "alpha", `{"q":"ok"}`},
+		[3]string{"docs", "alpha", `{"q":"0123456789abcdef"}`},
+		[3]string{"docs", "alpha", `{"q":"ok"}`})
 	// Each refusal is the direct call's: the call the referee denied and the
 	// one a pre-send check refused carry the direct call's bytes, cause, rule
 	// and reason included, as do the refusals before the allowance and past
