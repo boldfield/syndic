@@ -1263,15 +1263,19 @@ mcp_deferred = ["docs"]
 // bare line, nor the two tools, and delivers the describe's pinned bytes under
 // the describe's own call id.
 func TestMCPIndexIntegratorToolLimitRequestCarriesNeither(t *testing.T) {
+	// The integrator's live counts are read as the tool-limit request is
+	// answered, inside the integration.
+	var h *enginetest.Harness
+	counts := integratorCounts{h: &h}
 	c := mcpCallHarness{
 		roster: strings.Replace(deferredDeliberateRoster, "[tools]\n", "[tools]\nmax_calls_per_turn = 1\n", 1),
 		scripts: map[string][]fake.Step{
 			"author": {enginetest.Reply("p1"), enginetest.Reply("c1"),
-				toolStepWith(call("i1", "mcp_describe", `{"server":"docs","tool":"fanout"}`)), enginetest.Reply(deliberateEnvelope)},
+				toolStepWith(call("i1", "mcp_describe", `{"server":"docs","tool":"fanout"}`)), counts.at(enginetest.Reply(deliberateEnvelope), asAuthor)},
 			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
 		},
 	}
-	h, _ := c.start(t)
+	h, _ = c.start(t)
 	name := "dmcp"
 	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
 	if err != nil {
@@ -1282,6 +1286,9 @@ func TestMCPIndexIntegratorToolLimitRequestCarriesNeither(t *testing.T) {
 	if len(calls) != 1 || calls[0].Result == nil || calls[0].Result.Status != "executed" {
 		t.Fatalf("calls %+v, want the one describe executed", calls)
 	}
+	// The describe took the author's one tool call of the turn and none of
+	// mcp.max_calls.
+	counts.want(t, liveCounts{mcp: 0, role: 1})
 	reqs := requestsOf(h, "author")
 	if len(reqs) != 4 {
 		t.Fatalf("%d author requests, want the proposal, the critique, the integration and its tool-limit request", len(reqs))
@@ -1340,20 +1347,27 @@ func TestMCPIndexReviewerAndProposerToolLimitRequestsCarryNeither(t *testing.T) 
 		wantDeliveredAsJournaled(t, h, "the reviewer's tool-limit request", reqs[1], rcalls)
 	})
 	t.Run("proposer", func(t *testing.T) {
+		// The proposer's live counts are read as its tool-limit request is
+		// answered, inside the proposal and before the critique's reset.
+		var h *enginetest.Harness
+		counts := integratorCounts{h: &h}
 		c := mcpCallHarness{
 			roster: strings.Replace(deferredDeliberateRoster, "[tools]\n", "[tools]\nmax_reviewer_calls = 1\n", 1),
 			scripts: map[string][]fake.Step{
-				"author":   {toolStepWith(call("a1", "mcp_describe", `{"server":"docs","tool":"fanout"}`)), enginetest.Reply("p1"), enginetest.Reply("c1"), enginetest.Reply(deliberateEnvelope)},
+				"author":   {toolStepWith(call("a1", "mcp_describe", `{"server":"docs","tool":"fanout"}`)), counts.at(enginetest.Reply("p1"), asReviewer), enginetest.Reply("c1"), enginetest.Reply(deliberateEnvelope)},
 				"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
 			},
 		}
-		h, _ := c.start(t)
+		h, _ = c.start(t)
 		name := "dmcp"
 		reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+		// The describe took the proposal's one lookup and none of
+		// mcp.max_reviewer_calls.
+		counts.want(t, liveCounts{mcp: 0, role: 1})
 		reqs := requestsOf(h, "author")
 		if len(reqs) != 4 {
 			t.Fatalf("%d author requests, want the proposal, its tool-limit request, the critique and the integration", len(reqs))

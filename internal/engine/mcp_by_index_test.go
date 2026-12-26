@@ -584,21 +584,26 @@ func TestMCPCallRunsAfterResolution(t *testing.T) {
 // In a deliberate preset, an effect granted only to the integration phase is
 // not offered by index in a proposal or a critique.
 func TestMCPByIndexEffectOfIntegrationOnlyIsNotOfferedInAProposal(t *testing.T) {
+	// The integrator's live counts are read inside each phase, as its answer
+	// is requested after the phase's refusals and before the reset between
+	// phases clears the proposal's and the critique's counts.
+	var h *enginetest.Harness
+	counts := integratorCounts{h: &h}
 	c := mcpCallHarness{
 		roster: deferredDeliberateRoster,
 		scripts: map[string][]fake.Step{
 			"author": {
 				toolStepWith(call("a1", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("a2", "mcp_call", `{"server":"docs","tool":"alpha","arguments":{"q":"x"}}`)),
-				enginetest.Reply("p1"),
+				counts.at(enginetest.Reply("p1"), asReviewer),
 				toolStepWith(call("a3", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
-				enginetest.Reply("c1"),
+				counts.at(enginetest.Reply("c1"), asReviewer),
 				toolStepWith(call("a4", "mcp_describe", `{"server":"docs","tool":"alpha"}`)),
-				enginetest.Reply(deliberateEnvelope),
+				counts.at(enginetest.Reply(deliberateEnvelope), asAuthor),
 			},
 			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
 		},
 	}
-	h, _ := c.start(t)
+	h, _ = c.start(t)
 	name := "dmcp"
 	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?", Preset: &name, Workspace: workspaceDir(t)})
 	if err != nil {
@@ -610,6 +615,14 @@ func TestMCPByIndexEffectOfIntegrationOnlyIsNotOfferedInAProposal(t *testing.T) 
 		t.Fatal(err)
 	}
 	wantCodes(t, calls, "mcp_not_offered", "mcp_not_offered", "mcp_not_offered", "")
+	// The effect, granted to the integrator's other set alone, is not offered
+	// in a proposal or a critique: each refusal of it took one of the role's
+	// tool calls in the phase's own scope and none of mcp.max_calls, through
+	// mcp_describe (a1, a3) and mcp_call (a2) alike, as the live counters
+	// stood before the reset that starts the next phase from zero; in
+	// integration the describe that resolved took one role call and no MCP
+	// call.
+	counts.want(t, liveCounts{mcp: 0, role: 2}, liveCounts{mcp: 0, role: 1}, liveCounts{mcp: 0, role: 1})
 	// As the model received them, in the continuation that followed each
 	// phase's step: the proposal's carries a1 and a2, the critique's a3 and
 	// the integration's a4, each the journaled call's under its own call's

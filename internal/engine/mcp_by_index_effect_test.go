@@ -147,6 +147,51 @@ var deliberateDeferredRoster = strings.Replace(strings.Replace(deliberateMCPRost
 // alone would let it stage while proposing. Resolution against the set of the
 // request does not: in a proposal and a critique the call is mcp_not_offered
 // and stages nothing; in the integration request it resolves and stages.
+// integratorCounts collects a deliberate integrator's live counts as each
+// phase's answer is requested: after the phase's step and every charge it
+// could have made, and before the reset that starts the next phase's counts
+// from zero (startCritiques, startIntegration), so that a charge the reset
+// would clear is seen. The MCP count is the integrator's; the role count is
+// read in the scope the phase counts it in, through asReviewer in a proposal
+// and a critique and asAuthor in integration and its revision.
+type integratorCounts struct {
+	h    **enginetest.Harness
+	mu   sync.Mutex
+	live []liveCounts
+}
+
+// at is step s that, as it is answered, records the integrator's live counts,
+// its role count read through role.
+func (c *integratorCounts) at(s fake.Step, role func(*engine.Engine) int) fake.Step {
+	return probed(s, func(transport.CompleteRequest) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		e := (*c.h).Engine
+		c.live = append(c.live, liveCounts{mcp: e.MCPCallsUsed("author"), role: role(e)})
+	})
+}
+
+// asReviewer is the integrator's role count in the reviewer's scope of the
+// current proposal or critique; asAuthor its count in the author's per-turn
+// scope.
+func asReviewer(e *engine.Engine) int { return e.ReviewerCallsUsed("author") }
+func asAuthor(e *engine.Engine) int   { return e.AuthorCallsUsed() }
+
+// want asserts the counts recorded, phase by phase.
+func (c *integratorCounts) want(t *testing.T, want ...liveCounts) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.live) != len(want) {
+		t.Fatalf("live counts %+v at %d phase ends, want %d: %+v", c.live, len(c.live), len(want), want)
+	}
+	for i, w := range want {
+		if c.live[i] != w {
+			t.Fatalf("phase %d: live counts %+v, want %+v", i, c.live[i], w)
+		}
+	}
+}
+
 func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	alpha := byIndexOrDirectArgs("mcp_call")
 	fanout := `{"server":"docs","tool":"fanout","arguments":{"v":[1]}}`
@@ -156,27 +201,14 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 		return toolStepWith(call(a, "mcp_call", alpha), call(b, "mcp_call", fanout))
 	}
 	// The integrator's live counts are read as each phase's answer is
-	// requested, after the phase's step and every charge it could have made:
-	// its MCP count, and its role calls in the scope the phase counts them
-	// in, the reviewer's in a proposal and a critique and the author's in
-	// integration.
+	// requested, inside the phase and before the reset that clears them.
 	var h *enginetest.Harness
-	var mu sync.Mutex
-	var live []liveCounts
-	at := func(s fake.Step, role func() int) fake.Step {
-		return probed(s, func(transport.CompleteRequest) {
-			mu.Lock()
-			defer mu.Unlock()
-			live = append(live, liveCounts{mcp: h.Engine.MCPCallsUsed("author"), role: role()})
-		})
-	}
-	asReviewer := func() int { return h.Engine.ReviewerCallsUsed("author") }
-	asAuthor := func() int { return h.Engine.AuthorCallsUsed() }
+	counts := integratorCounts{h: &h}
 	c := mcpCallHarness{
 		roster: deliberateDeferredRoster,
 		scripts: map[string][]fake.Step{
-			"author": {refuseThenRead("a1", "a2"), allowReply(), at(enginetest.Reply("p1"), asReviewer), refuseThenRead("a3", "a4"), allowReply(), at(enginetest.Reply("c1"), asReviewer),
-				toolStepWith(call("a5", "mcp_call", alpha), call("a6", "mcp_call", alpha)), at(enginetest.Reply(deliberateEnvelope), asAuthor)},
+			"author": {refuseThenRead("a1", "a2"), allowReply(), counts.at(enginetest.Reply("p1"), asReviewer), refuseThenRead("a3", "a4"), allowReply(), counts.at(enginetest.Reply("c1"), asReviewer),
+				toolStepWith(call("a5", "mcp_call", alpha), call("a6", "mcp_call", alpha)), counts.at(enginetest.Reply(deliberateEnvelope), asAuthor)},
 			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), approveStep()},
 		},
 	}
@@ -276,17 +308,7 @@ func TestDeliberateMCPCallByIndexEffectOnlyInIntegration(t *testing.T) {
 	// the staged effect alone took an MCP call, the second call at the
 	// allowance took none and left the counter there, and both took a role
 	// call.
-	mu.Lock()
-	defer mu.Unlock()
-	want := []liveCounts{{mcp: 1, role: 2}, {mcp: 1, role: 2}, {mcp: 1, role: 2}}
-	if len(live) != len(want) {
-		t.Fatalf("live counts %+v at %d phase ends, want %d", live, len(live), len(want))
-	}
-	for i, w := range want {
-		if live[i] != w {
-			t.Fatalf("phase %d: live counts %+v, want %+v", i, live[i], w)
-		}
-	}
+	counts.want(t, liveCounts{mcp: 1, role: 2}, liveCounts{mcp: 1, role: 2}, liveCounts{mcp: 1, role: 2})
 	// The effect's line is the integrator's alone: across the other
 	// proposer's proposal, critique and review, neither it nor alpha's
 	// pinned definition appears anywhere but as the staged effect's pinned

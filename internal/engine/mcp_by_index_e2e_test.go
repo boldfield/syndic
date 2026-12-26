@@ -929,15 +929,20 @@ func TestDeliberateTurnByIndexEndToEnd(t *testing.T) {
 	fanout := `{"server":"docs","tool":"fanout","arguments":{"v":[1]}}`
 	alpha := `{"server":"docs","tool":"alpha","arguments":{"q":"a"}}`
 	revised := strings.Replace(deliberateEnvelope, "the answer", "the revised answer", 1)
+	// The integrator's live counts are read inside each phase and the
+	// revision, as each answer is requested, before the reset between phases
+	// clears the proposal's and the critique's counts.
+	var h *enginetest.Harness
+	counts := integratorCounts{h: &h}
 	c := mcpCallHarness{
 		roster: strings.Replace(deliberateE2ERoster, "max_calls = 1", "max_calls = 5", 1),
 		pin:    []string{"docs", "wiki"},
 		scripts: map[string][]fake.Step{
 			"author": {
-				toolStepWith(call("a1", "mcp_describe", `{"server":"docs","tool":"fanout"}`), call("a2", "mcp_call", fanout)), allowReply(), enginetest.Reply("p1"),
-				enginetest.Reply("c1"),
-				toolStepWith(call("a3", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("a4", "mcp_call", alpha), call("a5", "mcp_2_alpha", `{"q":"w"}`)), allowReply(), enginetest.Reply(deliberateEnvelope),
-				toolStepWith(call("a6", "mcp_2_alpha", `{"q":"x"}`)), allowReply(), enginetest.Reply(revised),
+				toolStepWith(call("a1", "mcp_describe", `{"server":"docs","tool":"fanout"}`), call("a2", "mcp_call", fanout)), allowReply(), counts.at(enginetest.Reply("p1"), asReviewer),
+				counts.at(enginetest.Reply("c1"), asReviewer),
+				toolStepWith(call("a3", "mcp_describe", `{"server":"docs","tool":"alpha"}`), call("a4", "mcp_call", alpha), call("a5", "mcp_2_alpha", `{"q":"w"}`)), allowReply(), counts.at(enginetest.Reply(deliberateEnvelope), asAuthor),
+				toolStepWith(call("a6", "mcp_2_alpha", `{"q":"x"}`)), allowReply(), counts.at(enginetest.Reply(revised), asAuthor),
 			},
 			"reviewer": {enginetest.Reply("p2"), enginetest.Reply("c2"), blockStep("b1"), v2Verdict("1", "approve", "", "b1 withdrawn")},
 		},
@@ -960,6 +965,14 @@ func TestDeliberateTurnByIndexEndToEnd(t *testing.T) {
 	if got := mcpResultText(t, h, calls[3]); !strings.Contains(got, "Staged as e1") {
 		t.Fatalf("integration result %q, want e1 staged", got)
 	}
+	// The counters, each phase in its own scope: in the proposal the describe
+	// took a role call and no MCP call and the read by index one of each; the
+	// critique, which made no call, started from zero; in integration the
+	// describe took a role call alone, the staged effect and the direct read
+	// of wiki a role call and an MCP call each; the revision's direct read
+	// one of each more, the author's two counts carrying over from the
+	// integration.
+	counts.want(t, liveCounts{mcp: 1, role: 2}, liveCounts{mcp: 0, role: 0}, liveCounts{mcp: 2, role: 3}, liveCounts{mcp: 3, role: 4})
 	// The proposal's index has the read alone, the integration's the effect,
 	// and the revision's still the effect.
 	var lines [][]string
