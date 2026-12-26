@@ -159,6 +159,9 @@ type mcpCallHarness struct {
 	open func(ctx context.Context, req engine.MCPCallRequest) (engine.MCPServing, error)
 	// pin names the servers whose tools are pinned; nil pins docs.
 	pin []string
+	// alpha, when set, is the raw tool object docs/alpha is listed and
+	// pinned as; empty is mcpToolJSON("alpha", "searches").
+	alpha string
 	// prev, when set, is crashed and the engine started on its journal, as
 	// a restart after it.
 	prev *enginetest.Harness
@@ -195,6 +198,9 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 		c.revision = client2026
 	}
 	alpha := mcpToolJSON("alpha", "searches")
+	if c.alpha != "" {
+		alpha = c.alpha
+	}
 	seam := &mcpSeam{}
 	list := func(ctx context.Context, s string, cfg config.MCPServer, o mcp.ListOptions, state string) (engine.MCPListed, error) {
 		if c.listErr != nil {
