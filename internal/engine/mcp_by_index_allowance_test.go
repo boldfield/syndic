@@ -1,0 +1,127 @@
+package engine_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport/fake"
+)
+
+// Tests of an MCP call resolved by index under the allowance (v18 delta,
+// section 3, "Which refusal a call gets", and section 9): each is run by index
+// and directly, and the two must agree.
+
+// allowanceRoster sets the result limit and the floor of mcpIndexRoster.
+func allowanceRoster(roster, maxResult, floor string, maxCalls int) string {
+	roster = strings.Replace(roster, "max_result_bytes = 1000", "max_result_bytes = "+maxResult, 1)
+	roster = strings.Replace(roster, "[tools]\n", "[tools]\nresult_floor_bytes = "+floor+"\n", 1)
+	if maxCalls > 0 {
+		roster = strings.Replace(roster, "[tools]\n", "[tools]\nmax_calls_per_turn = "+string(rune('0'+maxCalls))+"\n", 1)
+	}
+	return roster
+}
+
+// allowRefereeReplies is n allowing referee replies, one for each call that is sent.
+func allowRefereeReplies(n int) []fake.Step {
+	var out []fake.Step
+	for range n {
+		out = append(out, allowReply())
+	}
+	return out
+}
+
+func TestMCPCallByIndexSchemaRefusalUnderTheAllowance(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		floor      string
+		bound      int
+		perTurn    int
+		specs      []string // the inner arguments, by call
+		want       []string
+		entered    []bool
+		sent, used int
+	}{
+		{"above the floor", "512", 0, 0, []string{`{"q":1}`, `{"q":"ok"}`}, []string{"mcp_arguments_invalid", ""}, []bool{true, true}, 1, 1},
+		{"below the floor", "65536", 30000, 0, []string{`{"q":1}`, `{"q":"ok"}`}, []string{tools.ErrCodeContextLimit, tools.ErrCodeContextLimit}, []bool{false, false}, 0, 0},
+		{"call bound spent", "512", 0, 1, []string{`{"q":"ok"}`, `{"q":1}`}, []string{"", "call_limit"}, []bool{true, false}, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const maxResult = "65536"
+			var opts []enginetest.Option
+			if tc.bound > 0 {
+				opts = append(opts, enginetest.WithContextBound("author", tc.bound))
+			}
+			run := func(roster string, spec func(string) string) innerRun {
+				var specs []string
+				for _, in := range tc.specs {
+					specs = append(specs, spec(in))
+				}
+				c := mcpCallHarness{roster: allowanceRoster(roster, maxResult, tc.floor, tc.perTurn), referee: allowRefereeReplies(tc.sent), opts: opts}
+				return runInnerCallsWith(t, c, "mcpsolo", specs...)
+			}
+			got, want := run(mcpIndexRoster, byIndexSpec), run(directRoster, directSpec)
+			for who, r := range map[string]innerRun{"by index": got, "direct": want} {
+				wantCodes(t, r.calls, tc.want...)
+				for i, c := range r.calls {
+					if e := c.Result.Entered; e == nil || *e != tc.entered[i] {
+						t.Errorf("%s: call %d entered %v, want %v", who, i, e, tc.entered[i])
+					}
+				}
+				if r.seam.sent() != tc.sent || r.mcpUsed != tc.used {
+					t.Errorf("%s: sent %d, MCP count %d, want %d and %d", who, r.seam.sent(), r.mcpUsed, tc.sent, tc.used)
+				}
+			}
+		})
+	}
+}
+
+// A call that fails the schema takes one call from the call bound and none from
+// the MCP bound: with one MCP call allowed, it is followed by a good call that
+// is sent, and then a further good call is the MCP bound's.
+func TestMCPCallByIndexSchemaRefusalLeavesTheMCPBoundAndItIsThenReached(t *testing.T) {
+	roster := func(r string) string {
+		return strings.Replace(allowanceRoster(r, "65536", "512", 0), "max_calls = 4", "max_calls = 1", 1)
+	}
+	run := func(r string, spec func(string) string) innerRun {
+		c := mcpCallHarness{roster: roster(r), referee: allowRefereeReplies(1)}
+		return runInnerCallsWith(t, c, "mcpsolo", spec(`{"q":1}`), spec(`{"q":"ok"}`), spec(`{"q":"ok"}`))
+	}
+	for who, r := range map[string]innerRun{"by index": run(mcpIndexRoster, byIndexSpec), "direct": run(directRoster, directSpec)} {
+		wantCodes(t, r.calls, "mcp_arguments_invalid", "", "mcp_call_limit")
+		for i, c := range r.calls {
+			if e := c.Result.Entered; e == nil || !*e {
+				t.Errorf("%s: call %d not entered", who, i)
+			}
+		}
+		if r.seam.sent() != 1 || r.mcpUsed != 1 {
+			t.Errorf("%s: sent %d, MCP count %d", who, r.seam.sent(), r.mcpUsed)
+		}
+	}
+}
+
+// An mcp_call whose envelope is invalid has its error before anything runs,
+// at most 256 bytes: one that echoes a long member name is replaced.
+func TestMCPCallByIndexEnvelopeErrorIsDecidedInTheSkeleton(t *testing.T) {
+	long := strings.Repeat("m", 400)
+	r := runInnerCalls(t, mcpIndexRoster, allowRefereeReplies(1),
+		`mcp_call|{"server":"docs","tool":"alpha","`+long+`":1}`,
+		`mcp_call|{"server":"docs"}`,
+		byIndexSpec(`{"q":"ok"}`))
+	wantCodes(t, r.calls, tools.ErrCodeBadArguments, tools.ErrCodeBadArguments, "")
+	for i := range 2 {
+		if e := r.calls[i].Result.Entered; e == nil || *e {
+			t.Errorf("call %d entered %v", i, e)
+		}
+		if text := mcpResultText(t, r.h, r.calls[i]); len(text) > tools.MaxFixedTextBytes {
+			t.Errorf("call %d: %d bytes", i, len(text))
+		}
+	}
+	if text := mcpResultText(t, r.h, r.calls[0]); !strings.Contains(text, "is not shown") {
+		t.Errorf("long envelope error not replaced: %q", text)
+	}
+	if r.seam.sent() != 1 || r.mcpUsed != 1 {
+		t.Errorf("sent %d, MCP count %d", r.seam.sent(), r.mcpUsed)
+	}
+}
