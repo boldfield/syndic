@@ -1,18 +1,19 @@
 package client
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1336,30 +1337,64 @@ func TestCancelDuringBlockedWrite(t *testing.T) {
 // refused with an error that says the engine is older; the client sends
 // nothing after its hello and the connection is closed.
 func TestDialRefusesEngineWithoutTurns(t *testing.T) {
-	var sawHello atomic.Bool
-	extra := make(chan wire.Frame, 1)
-	server := startTestServer(t, func(r *wire.Reader, w *wire.Writer) {
-		frame, err := r.Read()
+	dir, err := os.MkdirTemp("", "")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	sockPath := filepath.Join(dir, "test.sock")
+	listener, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("failed to listen: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	// The fake engine reads the hello, replies without turns, then reads
+	// every byte the client sends until the client closes the connection.
+	type peerResult struct {
+		hello wire.HelloRequest
+		after []byte
+		err   error
+	}
+	peer := make(chan peerResult, 1)
+	go func() {
+		conn, err := listener.Accept()
 		if err != nil {
+			peer <- peerResult{err: fmt.Errorf("accept: %w", err)}
 			return
 		}
-		var req wire.HelloRequest
-		if frame.Type == wire.RequestHello && json.Unmarshal(frame.Body, &req) == nil && slices.Contains(req.Features, wire.FeatureTurns) {
-			sawHello.Store(true)
+		defer func() { _ = conn.Close() }()
+		br := bufio.NewReader(conn)
+		line, err := br.ReadBytes('\n')
+		if err != nil {
+			peer <- peerResult{err: fmt.Errorf("read hello: %w", err)}
+			return
+		}
+		var frame wire.Frame
+		var res peerResult
+		if err := json.Unmarshal(line, &frame); err != nil || frame.Type != wire.RequestHello {
+			peer <- peerResult{err: fmt.Errorf("first frame is not a hello: %q", line)}
+			return
+		}
+		if err := json.Unmarshal(frame.Body, &res.hello); err != nil {
+			peer <- peerResult{err: fmt.Errorf("hello body: %w", err)}
+			return
 		}
 		reply, _ := wire.NewReply("", wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1", Features: []string{wire.FeatureRetry}})
-		_ = w.Write(reply)
-		// The client closes the connection; anything it sent first is seen.
-		if next, err := r.Read(); err == nil {
-			extra <- next
+		if err := wire.NewWriter(conn).Write(reply); err != nil {
+			peer <- peerResult{err: fmt.Errorf("write reply: %w", err)}
+			return
 		}
-		close(extra)
-	})
-	defer server.Close()
+		// Bounded: a connection the client leaves open fails here rather
+		// than hanging the test. io.ReadAll returns nil only at EOF.
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		res.after, res.err = io.ReadAll(br)
+		peer <- res
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := Dial(ctx, server.addr, "test-client", "1.0")
+	c, err := Dial(ctx, sockPath, "test-client", "1.0")
 	if c != nil {
 		_ = c.Close()
 		t.Fatal("Dial returned a client for an engine without turns")
@@ -1367,10 +1402,24 @@ func TestDialRefusesEngineWithoutTurns(t *testing.T) {
 	if !errors.Is(err, ErrEngineLacksTurns) || !errors.Is(err, ErrEngineOlder) {
 		t.Fatalf("err = %v, want ErrEngineLacksTurns", err)
 	}
-	if !sawHello.Load() {
-		t.Fatal("the client's hello did not declare turns")
+
+	var res peerResult
+	select {
+	case res = <-peer:
+	case <-time.After(10 * time.Second):
+		t.Fatal("fake engine did not finish")
 	}
-	if f, ok := <-extra; ok {
-		t.Fatalf("client sent %s after the refused hello", f.Type)
+	var ne net.Error
+	if errors.As(res.err, &ne) && ne.Timeout() {
+		t.Fatalf("client left the connection open after the refused hello (read %q before the deadline)", res.after)
+	}
+	if res.err != nil {
+		t.Fatalf("fake engine: %v", res.err)
+	}
+	if !slices.Contains(res.hello.Features, wire.FeatureTurns) {
+		t.Fatalf("the client's hello features = %v, want %q", res.hello.Features, wire.FeatureTurns)
+	}
+	if len(res.after) != 0 {
+		t.Fatalf("client sent %d bytes after the refused hello: %q", len(res.after), res.after)
 	}
 }

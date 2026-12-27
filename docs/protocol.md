@@ -9,9 +9,21 @@ approval.
 
 ## Handshake
 
-The client sends `hello{client, client_version, protocol: 2}`. A `hello` with
-`protocol: 1` is answered `error{code: "protocol"}` and the connection is
-closed.
+The client sends `hello{client, client_version, protocol: 2,
+features: ["turns"]}`. The engine's hello reply carries `protocol: 2` and
+`features`, which include `"turns"` (`wire.FeatureTurns`) together with any
+other feature the engine has (v17 delta, section 6).
+Compatibility is decided by the pair of base version and feature list.
+
+- A `hello` with `protocol: 1` is answered `error{code: "protocol"}` and the
+  connection is closed.
+- A `hello` whose `features` lack `"turns"` (absent, empty, or listing other
+  features only) is answered `error{code: "protocol"}` and the connection is
+  closed, whatever `engine.max_open_turns` is.
+- A client whose hello reply lacks `"turns"` closes the connection before it
+  sends any other request or reads any event, and reports that the engine is
+  older than the client (`client.ErrEngineLacksTurns`, which wraps
+  `client.ErrEngineOlder`).
 
 ## Participant (`status`)
 
