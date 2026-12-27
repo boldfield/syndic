@@ -306,7 +306,7 @@ func TestReviewerLoopStepSkeletonRefusesReviewersNextRequest(t *testing.T) {
 	h := enginetest.New(t, reviewerToolRoster("3", "0"), map[string][]fake.Step{
 		"author":   {enginetest.Reply(authorText)},
 		"reviewer": {long, approveStep()},
-	}, enginetest.WithContextBound("reviewer", 30000))
+	}, enginetest.WithContextBound("reviewer", 30100))
 	reply, err := h.Engine.Submit(toolReq("s1", "readreview", dir))
 	if err != nil {
 		t.Fatal(err)

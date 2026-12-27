@@ -9,6 +9,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
+	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
 )
@@ -110,6 +111,11 @@ func TestStepLimitedAuthorGetsAllowanceStatement(t *testing.T) {
 		if !limited() {
 			t.Errorf("the author is not recorded as limited by allowance")
 		}
+		if !calls {
+			// Limited by allowance with calls remaining: the limit is not
+			// reached and the allowance is exhausted.
+			wantAllowanceFigure(t, h, reply.TurnID, 1, 10, journal.AuthorToolsLimitNotReached, journal.AuthorToolsAllowanceExhausted)
+		}
 		reqs := requestsOf(h, "author")
 		wantFinalNoTool(t, reqs[1])
 		if last := reqs[1].Messages[len(reqs[1].Messages)-1]; last.Content != authorAllowanceStatment {
@@ -134,6 +140,7 @@ func TestStepCallBoundAndAllowanceBothSpentSendsTheBoundsStatement(t *testing.T)
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	wantAllowanceFigure(t, h, reply.TurnID, 1, 1, journal.AuthorToolsLimitReached, journal.AuthorToolsAllowanceExhausted)
 	reqs := requestsOf(h, "author")
 	wantFinalNoTool(t, reqs[1])
 	if last := reqs[1].Messages[len(reqs[1].Messages)-1]; !strings.Contains(last.Content, "the bound on tool calls has been reached") {

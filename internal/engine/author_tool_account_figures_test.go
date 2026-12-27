@@ -20,7 +20,7 @@ func wantFigures(t *testing.T, h *enginetest.Harness, turn string, round, calls,
 	if !ok {
 		t.Fatalf("no account for round %d", round)
 	}
-	want := journal.AuthorToolFigures{Calls: calls, Bound: bound, Limit: limit}
+	want := journal.AuthorToolFigures{Calls: calls, Bound: bound, Limit: limit, Allowance: journal.AuthorToolsAllowanceNotExhausted}
 	if acct.Figures == nil || *acct.Figures != want {
 		t.Errorf("round %d figures %+v, want %+v", round, acct.Figures, want)
 	}
@@ -105,4 +105,18 @@ func TestAuthorFiguresExcludeIntegratorProposalAndCritiqueCalls(t *testing.T) {
 	turnID := submitDeliberateTools(t, h, workspaceDir(t))
 	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
 	wantFigures(t, h, turnID, 0, 0, 20, journal.AuthorToolsLimitNotReached)
+}
+
+// wantAllowanceFigure checks the call figures and the allowance figure of a
+// completed account (v18 delta, change C6).
+func wantAllowanceFigure(t *testing.T, h *enginetest.Harness, turn string, calls, bound int, limit, allowance string) {
+	t.Helper()
+	acct, ok := accountOf(t, h, turn, 0)
+	if !ok {
+		t.Fatal("no account for round 0")
+	}
+	want := journal.AuthorToolFigures{Calls: calls, Bound: bound, Limit: limit, Allowance: allowance}
+	if acct.Figures == nil || *acct.Figures != want {
+		t.Errorf("figures %+v, want %+v", acct.Figures, want)
+	}
 }

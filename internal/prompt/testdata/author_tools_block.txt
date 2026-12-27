@@ -13,5 +13,6 @@ wiki-1/get pin_mismatch
 write_file no_workspace
 calls 3/8
 limit not-reached
+allowance not-exhausted
 ===== 0123456789abcdef0123456789abcdef END AUTHOR TOOLS =====
 

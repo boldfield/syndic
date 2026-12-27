@@ -649,7 +649,7 @@ func TestStepReviewerLoopRepairAloneFailsWithoutEndingTheTurn(t *testing.T) {
 				}
 			},
 			options: func(int) []enginetest.Option {
-				return []enginetest.Option{enginetest.WithContextBound("reviewer", 30000)}
+				return []enginetest.Option{enginetest.WithContextBound("reviewer", 30100)}
 			},
 		}
 	}

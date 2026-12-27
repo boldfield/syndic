@@ -168,6 +168,8 @@ func TestStepReadOverAllowanceThenRangeFits(t *testing.T) {
 		[2]string{journal.ToolCallError, tools.ErrCodeContextLimit},
 		[2]string{journal.ToolCallExecuted, ""},
 	)
+	// A call answered context_limit does not by itself exhaust the allowance.
+	wantAllowanceFigure(t, h, reply.TurnID, 2, 10, journal.AuthorToolsLimitNotReached, journal.AuthorToolsAllowanceNotExhausted)
 	for i, c := range calls {
 		if c.Result.LimitSource == nil || *c.Result.LimitSource != journal.LimitSourceAllowance {
 			t.Errorf("call %d limit source %v, want allowance", i, c.Result.LimitSource)

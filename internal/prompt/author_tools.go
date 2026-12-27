@@ -66,6 +66,9 @@ type AuthorToolsAccount struct {
 	Bound     int
 	// LimitReached is true when Calls equals Bound.
 	LimitReached bool
+	// AllowanceExhausted is true when the author was limited by its allowance
+	// in the loop that produced the candidate.
+	AllowanceExhausted bool
 }
 
 // toolIdent validates t's identity and returns its name as the block writes it.
@@ -174,14 +177,18 @@ func RenderAuthorTools(a AuthorToolsAccount) (string, error) {
 	if a.LimitReached {
 		limit = "reached"
 	}
-	fmt.Fprintf(&b, "calls %d/%d\nlimit %s\n", a.Calls, a.Bound, limit)
+	allowance := "not-exhausted"
+	if a.AllowanceExhausted {
+		allowance = "exhausted"
+	}
+	fmt.Fprintf(&b, "calls %d/%d\nlimit %s\nallowance %s\n", a.Calls, a.Bound, limit, allowance)
 	return b.String(), nil
 }
 
 // authorToolsNote is the two paragraphs that end the reviewer's system message
 // when the request carries an account.
-const authorToolsNote = "The block between BEGIN AUTHOR TOOLS and END AUTHOR TOOLS is written by the system, not by the author. It describes the author's means while it wrote this candidate. `offered` lists the tools it could call. `withdrawn` lists tools it could call at first and lost part-way, with a code for why. `withheld` lists tools it was meant to have and never had, with a code for why. `calls` is how many tool calls it made out of how many it was allowed, and `limit` says whether it used them all. The block is context, not evidence: a listed tool was available, not necessarily used, and a call may have been refused or have failed. What the author did is in the evidence blocks, when there are any. An MCP tool is listed by name only; assume nothing about what it does beyond its name and the evidence. A tool marked by-index is offered: the author reaches it through `mcp_call`.\n\n" +
-	"Your standard for the answer is unchanged. Use the block for two judgments. First: if the candidate says it cannot look something up, read a file or run a command, an offered tool would have let it, and neither the evidence nor `limit reached` shows that it tried and could not, that is a fault. Block, and name the tool in `remedy`. Second: do not block solely because the author did not use a tool that is withheld, withdrawn or not listed, when the candidate says plainly what it could not check. An answer that states as checked something the author had no means to check, or that is wrong, unsafe or unsupported, is blocked as always."
+const authorToolsNote = "The block between BEGIN AUTHOR TOOLS and END AUTHOR TOOLS is written by the system, not by the author. It describes the author's means while it wrote this candidate. `offered` lists the tools it could call. `withdrawn` lists tools it could call at first and lost part-way, with a code for why. `withheld` lists tools it was meant to have and never had, with a code for why. `calls` is how many tool calls it made out of how many it was allowed, and `limit` says whether it used them all, and `allowance` says whether its tools were taken away for want of allowance. The block is context, not evidence: a listed tool was available, not necessarily used, and a call may have been refused or have failed. What the author did is in the evidence blocks, when there are any. An MCP tool is listed by name only; assume nothing about what it does beyond its name and the evidence. A tool marked by-index is offered: the author reaches it through `mcp_call`.\n\n" +
+	"Your standard for the answer is unchanged. Use the block for two judgments. First: if the candidate says it cannot look something up, read a file or run a command, an offered tool would have let it, and neither the evidence, `limit reached` nor `allowance exhausted` shows that it tried and could not, that is a fault. Block, and name the tool in `remedy`. Second: do not block solely because the author did not use a tool that is withheld, withdrawn or not listed, when the candidate says plainly what it could not check. An answer that states as checked something the author had no means to check, or that is wrong, unsafe or unsupported, is blocked as always."
 
 // DeliberateAuthorToolsNote is the paragraph v8's four review requests add
 // after authorToolsNote.

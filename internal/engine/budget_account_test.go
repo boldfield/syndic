@@ -207,7 +207,7 @@ func TestStandInAccountForNoGrantsIsTheEmptyBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "syndic-author-tools/v1\noffered 0\nwithdrawn 0\nwithheld 0\ncalls 20/20\nlimit not-reached\n"; body != want {
+	if want := "syndic-author-tools/v1\noffered 0\nwithdrawn 0\nwithheld 0\ncalls 20/20\nlimit not-reached\nallowance not-exhausted\n"; body != want {
 		t.Fatalf("body = %q, want %q", body, want)
 	}
 	with, without := accountRequests(t, stand), accountRequests(t, nil)
@@ -314,7 +314,7 @@ func TestStandInAccountIsTheLongestBodyOfEveryPlacement(t *testing.T) {
 		reasoned = append(reasoned, len(g)+1+len(code)+1)
 	}
 	fixed := len("syndic-author-tools/v1\n") + len("offered \nwithdrawn \nwithheld \n") +
-		len(fmt.Sprintf("calls %d/%d\nlimit not-reached\n", bound, bound))
+		len(fmt.Sprintf("calls %d/%d\nlimit not-reached\nallowance not-exhausted\n", bound, bound))
 	longest := 0
 	place := make([]int, len(granted))
 	for {

@@ -39,7 +39,7 @@ func TestAuthorToolAccountLifecycle(t *testing.T) {
 		if err := tx.AddAuthorToolWithdrawal(f.turn, 0, "bash", "containment_unverified"); err == nil {
 			t.Error("withdrawal accepted without an account")
 		}
-		if err := tx.WriteAuthorToolFigures(f.turn, 0, journal.AuthorToolFigures{Calls: 1, Bound: 5, Limit: "not-reached"}); err == nil {
+		if err := tx.WriteAuthorToolFigures(f.turn, 0, journal.AuthorToolFigures{Calls: 1, Bound: 5, Limit: "not-reached", Allowance: "not-exhausted"}); err == nil {
 			t.Error("figures accepted without an account")
 		}
 		in := authorToolsInput(f.turn, 0)
@@ -100,7 +100,7 @@ func TestAuthorToolAccountLifecycle(t *testing.T) {
 		if err := tx.WriteAuthorToolFigures(f.turn, 0, journal.AuthorToolFigures{Calls: 1, Bound: 5, Limit: "sometimes"}); err == nil {
 			t.Error("bad limit accepted")
 		}
-		fig := journal.AuthorToolFigures{Calls: 5, Bound: 5, Limit: journal.AuthorToolsLimitReached}
+		fig := journal.AuthorToolFigures{Calls: 5, Bound: 5, Limit: journal.AuthorToolsLimitReached, Allowance: journal.AuthorToolsAllowanceNotExhausted}
 		if err := tx.WriteAuthorToolFigures(f.turn, 0, fig); err != nil {
 			return err
 		}
@@ -240,6 +240,40 @@ func TestMigration026OldJournalHasNoAccount(t *testing.T) {
 		}
 		if _, ok, err := tx.PrecedingTurnAuthorToolAccount("t2"); err != nil || ok {
 			t.Errorf("old turn's successor has a predecessor account: ok=%v err=%v", ok, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAuthorToolFiguresRejectAnUnknownAllowance(t *testing.T) {
+	t.Parallel()
+	db, cleanup := openTestDB(t)
+	defer cleanup()
+	store := journal.NewStore(db)
+	f := buildToolsTurn(t, store)
+	err := store.Tx(func(tx *journal.Tx) error {
+		if err := tx.WriteAuthorToolAccount(authorToolsInput(f.turn, 0)); err != nil {
+			return err
+		}
+		for _, bad := range []string{"", "sometimes"} {
+			fig := journal.AuthorToolFigures{Calls: 1, Bound: 5, Limit: journal.AuthorToolsLimitNotReached, Allowance: bad}
+			if err := tx.WriteAuthorToolFigures(f.turn, 0, fig); err == nil {
+				t.Errorf("allowance %q accepted", bad)
+			}
+		}
+		fig := journal.AuthorToolFigures{Calls: 1, Bound: 5, Limit: journal.AuthorToolsLimitNotReached, Allowance: journal.AuthorToolsAllowanceExhausted}
+		if err := tx.WriteAuthorToolFigures(f.turn, 0, fig); err != nil {
+			return err
+		}
+		got, _, err := tx.AuthorToolAccount(f.turn, 0)
+		if err != nil {
+			return err
+		}
+		if got.Figures == nil || *got.Figures != fig {
+			t.Errorf("figures %+v, want %+v", got.Figures, fig)
 		}
 		return nil
 	})

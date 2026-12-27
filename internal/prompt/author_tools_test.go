@@ -40,7 +40,8 @@ const fixedAccountBody = "syndic-author-tools/v1\n" +
 	"wiki-1/get pin_mismatch\n" +
 	"write_file no_workspace\n" +
 	"calls 3/8\n" +
-	"limit not-reached\n"
+	"limit not-reached\n" +
+	"allowance not-exhausted\n"
 
 func TestGoldenAuthorToolsBlock(t *testing.T) {
 	body, err := RenderAuthorTools(*fixedAccount())
@@ -63,7 +64,7 @@ func TestRenderAuthorToolsEmptyAndReached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "syndic-author-tools/v1\noffered 0\nwithdrawn 0\nwithheld 0\ncalls 10/10\nlimit reached\n"
+	want := "syndic-author-tools/v1\noffered 0\nwithdrawn 0\nwithheld 0\ncalls 10/10\nlimit reached\nallowance not-exhausted\n"
 	if body != want {
 		t.Errorf("body = %q, want %q", body, want)
 	}
@@ -312,7 +313,7 @@ func TestRenderAuthorToolsByIndexLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "syndic-author-tools/v1\noffered 4\ndocs/alpha by-index\ndocs/search by-index\nread_file\nwiki/get as mcp_2_get\nwithdrawn 0\nwithheld 0\ncalls 1/4\nlimit not-reached\n"
+	want := "syndic-author-tools/v1\noffered 4\ndocs/alpha by-index\ndocs/search by-index\nread_file\nwiki/get as mcp_2_get\nwithdrawn 0\nwithheld 0\ncalls 1/4\nlimit not-reached\nallowance not-exhausted\n"
 	if body != want {
 		t.Errorf("body = %q, want %q", body, want)
 	}
@@ -327,5 +328,25 @@ func TestRenderAuthorToolsByIndexLine(t *testing.T) {
 	}
 	if !strings.Contains(authorToolsNote, "A tool marked by-index is offered: the author reaches it through `mcp_call`.") {
 		t.Error("the instruction lacks the sentence on by-index")
+	}
+}
+
+func TestAuthorToolsAllowanceLine(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		acct AuthorToolsAccount
+		want string
+	}{
+		{"exhausted with calls remaining", AuthorToolsAccount{Calls: 1, Bound: 5, AllowanceExhausted: true}, "calls 1/5\nlimit not-reached\nallowance exhausted\n"},
+		{"call bound and allowance both spent", AuthorToolsAccount{Calls: 5, Bound: 5, LimitReached: true, AllowanceExhausted: true}, "calls 5/5\nlimit reached\nallowance exhausted\n"},
+		{"neither", AuthorToolsAccount{Calls: 2, Bound: 5}, "calls 2/5\nlimit not-reached\nallowance not-exhausted\n"},
+	} {
+		body, err := RenderAuthorTools(c.acct)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if !strings.HasSuffix(body, "\n"+c.want) {
+			t.Errorf("%s: body %q does not end with %q", c.name, body, c.want)
+		}
 	}
 }

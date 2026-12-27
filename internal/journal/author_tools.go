@@ -20,6 +20,12 @@ const (
 	AuthorToolsLimitNotReached = "not-reached"
 )
 
+// The allowance figure of a completed account (v18 delta, change C6).
+const (
+	AuthorToolsAllowanceExhausted    = "exhausted"
+	AuthorToolsAllowanceNotExhausted = "not-exhausted"
+)
+
 // AuthorToolOffered is one offered tool. ProviderName is set for a direct MCP
 // tool; ByIndex marks a tool v13 defers.
 type AuthorToolOffered struct {
@@ -40,6 +46,9 @@ type AuthorToolFigures struct {
 	Calls int
 	Bound int
 	Limit string
+	// Allowance is AuthorToolsAllowanceExhausted or ...NotExhausted; it is
+	// empty on figures written before the figure existed.
+	Allowance string
 }
 
 // AuthorToolAccountInput is what is written at a round's first author request.
@@ -177,6 +186,9 @@ func (tx *Tx) WriteAuthorToolFigures(turnID string, round int, f AuthorToolFigur
 	if f.Limit != AuthorToolsLimitReached && f.Limit != AuthorToolsLimitNotReached {
 		return fmt.Errorf("author tool limit %q is neither reached nor not-reached", f.Limit)
 	}
+	if f.Allowance != AuthorToolsAllowanceExhausted && f.Allowance != AuthorToolsAllowanceNotExhausted {
+		return fmt.Errorf("author tool allowance %q is neither exhausted nor not-exhausted", f.Allowance)
+	}
 	_, ok, err := tx.AuthorToolAccount(turnID, round)
 	if err != nil {
 		return err
@@ -193,9 +205,9 @@ func (tx *Tx) WriteAuthorToolFigures(turnID string, round int, f AuthorToolFigur
 		return fmt.Errorf("author tool figures for turn %q round %d already written", turnID, round)
 	}
 	if _, err := tx.tx.Exec(`
-		INSERT INTO author_tool_figures (turn_id, round, calls, bound, call_limit, recorded_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, turnID, round, f.Calls, f.Bound, f.Limit, nowStamp()); err != nil {
+		INSERT INTO author_tool_figures (turn_id, round, calls, bound, call_limit, allowance, recorded_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, turnID, round, f.Calls, f.Bound, f.Limit, f.Allowance, nowStamp()); err != nil {
 		return fmt.Errorf("insert author tool figures: %w", err)
 	}
 	return nil
@@ -253,11 +265,13 @@ func (tx *Tx) AuthorToolAccount(turnID string, round int) (acct *AuthorToolAccou
 	}
 
 	var f AuthorToolFigures
+	var allowance sql.NullString
 	err = tx.tx.QueryRow(`
-		SELECT calls, bound, call_limit FROM author_tool_figures WHERE turn_id = ? AND round = ?
-	`, turnID, round).Scan(&f.Calls, &f.Bound, &f.Limit)
+		SELECT calls, bound, call_limit, allowance FROM author_tool_figures WHERE turn_id = ? AND round = ?
+	`, turnID, round).Scan(&f.Calls, &f.Bound, &f.Limit, &allowance)
 	switch {
 	case err == nil:
+		f.Allowance = allowance.String
 		a.Figures = &f
 	case !errors.Is(err, sql.ErrNoRows):
 		return nil, false, fmt.Errorf("query author tool figures: %w", err)
