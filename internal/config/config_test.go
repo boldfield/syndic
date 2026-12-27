@@ -3196,3 +3196,36 @@ func TestToolsResultFloorAndReviewerReserve(t *testing.T) {
 		t.Errorf("reserve = %d, want 0", got)
 	}
 }
+
+func TestMaxOpenTurns(t *testing.T) {
+	var e EngineSettings
+	if got := e.EffectiveMaxOpenTurns(); got != 1 {
+		t.Fatalf("default = %d, want 1", got)
+	}
+	three := 3
+	e.MaxOpenTurns = &three
+	if got := e.EffectiveMaxOpenTurns(); got != 3 {
+		t.Fatalf("got %d, want 3", got)
+	}
+}
+
+func TestMaxOpenTurnsValidation(t *testing.T) {
+	zero := 0
+	r := &Roster{Engine: EngineSettings{MaxOpenTurns: &zero}}
+	err := r.Validate()
+	if err == nil || !strings.Contains(err.Error(), "engine.max_open_turns") {
+		t.Fatalf("max_open_turns = 0 not refused by name: %v", err)
+	}
+}
+
+func TestMaxOpenTurnsParse(t *testing.T) {
+	for _, v := range []string{"1.5", `"2"`, "true"} {
+		if _, err := Parse([]byte("[engine]\nmax_open_turns = " + v + "\n")); err == nil {
+			t.Errorf("max_open_turns = %s accepted", v)
+		}
+	}
+	r, err := Parse([]byte("[engine]\nmax_open_turns = 2\n"))
+	if err != nil || r.Engine.EffectiveMaxOpenTurns() != 2 {
+		t.Fatalf("parse 2: %v", err)
+	}
+}

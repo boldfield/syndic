@@ -532,6 +532,7 @@ The daemon reads the roster when it starts. To change it, edit the file and rest
 | `[deadlines]` | `attempt`, the limit on one model call (`"300s"`); `turn`, the limit on a whole turn (`"900s"`); `delivery`, the limit on each final delivery of the outcome to a participant (`"60s"`); `provisional`, see below (`true`). |
 | `[budgets]` | Output token limits per role, such as `author_max_output_tokens` and `reviewer_max_output_tokens`, and `turn_max_estimated_tokens`, the tokens one turn may use (2,000,000). |
 | `[revision]` | `max_rounds`, the revisions allowed per turn (2), and `max_rounds_ceiling`, the most `/rounds` may ask for (5). |
+| `[engine]` | `stop_grace`, how long a stop waits for adapters to cancel (`"5s"`), and `max_open_turns`, the most turns the engine keeps open at once, across all conversations (1); each open turn spends its own budget and shares the pools. |
 | `[retry]` | How often a failed model call is retried, and how long to wait between tries. Settings are listed below. |
 | `[suspend]` | When a participant or endpoint that keeps failing is suspended, and how often a suspended one is checked. Settings are listed below. |
 | `[pools.<name>]` | `concurrency`: how many requests run at once against the participants in the pool (1). |
