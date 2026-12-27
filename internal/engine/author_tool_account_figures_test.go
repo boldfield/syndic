@@ -21,7 +21,11 @@ func wantFigures(t *testing.T, h *enginetest.Harness, turn string, round, calls,
 		t.Fatalf("no account for round %d", round)
 	}
 	want := journal.AuthorToolFigures{Calls: calls, Bound: bound, Limit: limit}
-	if acct.Figures == nil || *acct.Figures != want {
+	if acct.Figures != nil {
+		// The allowance figure is checked by the tests of the allowance.
+		want.Allowance = acct.Figures.Allowance
+	}
+	if acct.Figures == nil || *acct.Figures != want || want.Allowance == "" {
 		t.Errorf("round %d figures %+v, want %+v", round, acct.Figures, want)
 	}
 }

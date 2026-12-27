@@ -130,7 +130,7 @@ func bigAccountRound(t *testing.T, h *enginetest.Harness, turn string) *journal.
 		}); err != nil {
 			return err
 		}
-		if err := tx.WriteAuthorToolFigures(turn, 1, journal.AuthorToolFigures{Calls: 3, Bound: 5, Limit: journal.AuthorToolsLimitNotReached}); err != nil {
+		if err := tx.WriteAuthorToolFigures(turn, 1, journal.AuthorToolFigures{Calls: 3, Bound: 5, Limit: journal.AuthorToolsLimitNotReached, Allowance: journal.AuthorToolsAllowanceNotExhausted}); err != nil {
 			return err
 		}
 		var err error

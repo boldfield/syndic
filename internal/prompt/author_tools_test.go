@@ -40,7 +40,8 @@ const fixedAccountBody = "syndic-author-tools/v1\n" +
 	"wiki-1/get pin_mismatch\n" +
 	"write_file no_workspace\n" +
 	"calls 3/8\n" +
-	"limit not-reached\n"
+	"limit not-reached\n" +
+	"allowance not-exhausted\n"
 
 func TestGoldenAuthorToolsBlock(t *testing.T) {
 	body, err := RenderAuthorTools(*fixedAccount())
@@ -63,7 +64,7 @@ func TestRenderAuthorToolsEmptyAndReached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "syndic-author-tools/v1\noffered 0\nwithdrawn 0\nwithheld 0\ncalls 10/10\nlimit reached\n"
+	want := "syndic-author-tools/v1\noffered 0\nwithdrawn 0\nwithheld 0\ncalls 10/10\nlimit reached\nallowance not-exhausted\n"
 	if body != want {
 		t.Errorf("body = %q, want %q", body, want)
 	}
@@ -312,7 +313,7 @@ func TestRenderAuthorToolsByIndexLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "syndic-author-tools/v1\noffered 4\ndocs/alpha by-index\ndocs/search by-index\nread_file\nwiki/get as mcp_2_get\nwithdrawn 0\nwithheld 0\ncalls 1/4\nlimit not-reached\n"
+	want := "syndic-author-tools/v1\noffered 4\ndocs/alpha by-index\ndocs/search by-index\nread_file\nwiki/get as mcp_2_get\nwithdrawn 0\nwithheld 0\ncalls 1/4\nlimit not-reached\nallowance not-exhausted\n"
 	if body != want {
 		t.Errorf("body = %q, want %q", body, want)
 	}
@@ -327,5 +328,16 @@ func TestRenderAuthorToolsByIndexLine(t *testing.T) {
 	}
 	if !strings.Contains(authorToolsNote, "A tool marked by-index is offered: the author reaches it through `mcp_call`.") {
 		t.Error("the instruction lacks the sentence on by-index")
+	}
+}
+
+func TestRenderAuthorToolsAllowanceExhausted(t *testing.T) {
+	body, err := RenderAuthorTools(AuthorToolsAccount{Calls: 10, Bound: 10, LimitReached: true, AllowanceExhausted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "syndic-author-tools/v1\noffered 0\nwithdrawn 0\nwithheld 0\ncalls 10/10\nlimit reached\nallowance exhausted\n"
+	if body != want {
+		t.Errorf("body = %q, want %q", body, want)
 	}
 }

@@ -39,7 +39,7 @@ func TestAuthorToolAccountLifecycle(t *testing.T) {
 		if err := tx.AddAuthorToolWithdrawal(f.turn, 0, "bash", "containment_unverified"); err == nil {
 			t.Error("withdrawal accepted without an account")
 		}
-		if err := tx.WriteAuthorToolFigures(f.turn, 0, journal.AuthorToolFigures{Calls: 1, Bound: 5, Limit: "not-reached"}); err == nil {
+		if err := tx.WriteAuthorToolFigures(f.turn, 0, journal.AuthorToolFigures{Calls: 1, Bound: 5, Limit: "not-reached", Allowance: journal.AuthorToolsAllowanceNotExhausted}); err == nil {
 			t.Error("figures accepted without an account")
 		}
 		in := authorToolsInput(f.turn, 0)
@@ -97,10 +97,10 @@ func TestAuthorToolAccountLifecycle(t *testing.T) {
 			t.Errorf("offered = %+v", got.Offered)
 		}
 
-		if err := tx.WriteAuthorToolFigures(f.turn, 0, journal.AuthorToolFigures{Calls: 1, Bound: 5, Limit: "sometimes"}); err == nil {
+		if err := tx.WriteAuthorToolFigures(f.turn, 0, journal.AuthorToolFigures{Calls: 1, Bound: 5, Limit: "sometimes", Allowance: journal.AuthorToolsAllowanceNotExhausted}); err == nil {
 			t.Error("bad limit accepted")
 		}
-		fig := journal.AuthorToolFigures{Calls: 5, Bound: 5, Limit: journal.AuthorToolsLimitReached}
+		fig := journal.AuthorToolFigures{Calls: 5, Bound: 5, Limit: journal.AuthorToolsLimitReached, Allowance: journal.AuthorToolsAllowanceExhausted}
 		if err := tx.WriteAuthorToolFigures(f.turn, 0, fig); err != nil {
 			return err
 		}

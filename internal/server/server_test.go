@@ -1883,7 +1883,7 @@ func TestTurnRecordCarriesAuthorTools(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		return tx.WriteAuthorToolFigures(reply.TurnID, 1, journal.AuthorToolFigures{Calls: 5, Bound: 5, Limit: journal.AuthorToolsLimitReached})
+		return tx.WriteAuthorToolFigures(reply.TurnID, 1, journal.AuthorToolFigures{Calls: 5, Bound: 5, Limit: journal.AuthorToolsLimitReached, Allowance: journal.AuthorToolsAllowanceNotExhausted})
 	}); err != nil {
 		t.Fatal(err)
 	}
