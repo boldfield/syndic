@@ -47,7 +47,7 @@ func (e *applyEngine) serve(t *testing.T, conn net.Conn) {
 		var body any = struct{}{}
 		switch f.Type {
 		case wire.RequestHello:
-			body = wire.HelloReply{Protocol: wire.ProtocolVersion, State: "running"}
+			body = wire.HelloReply{Features: []string{wire.FeatureTurns}, Protocol: wire.ProtocolVersion, State: "running"}
 		case wire.RequestApply:
 			var req wire.ApplyRequest
 			_ = json.Unmarshal(f.Body, &req)

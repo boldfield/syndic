@@ -1801,7 +1801,7 @@ func (p *procDaemon) hello() (wire.HelloReply, bool) {
 	defer cancel()
 	c, err := client.Dial(ctx, p.e.paths().Socket, "test", "1.0")
 	if err != nil {
-		return wire.HelloReply{}, false
+		return wire.HelloReply{Features: []string{wire.FeatureTurns}}, false
 	}
 	defer func() { _ = c.Close() }()
 	return c.Hello(), true
@@ -1821,7 +1821,7 @@ func (p *procDaemon) waitHello(ok func(wire.HelloReply) bool) wire.HelloReply {
 		}
 	}
 	p.t.Fatalf("no engine in time: stderr %q", p.errors())
-	return wire.HelloReply{}
+	return wire.HelloReply{Features: []string{wire.FeatureTurns}}
 }
 
 // waitStarted waits for the engine of an ordinary start.

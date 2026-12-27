@@ -14,18 +14,18 @@ func TestClassifyReloadHello(t *testing.T) {
 		hello wire.HelloReply
 		want  ReloadObservation
 	}{
-		{"confirmed", wire.HelloReply{ReloadID: "x", State: "started"}, ReloadConfirmed},
-		{"probing", wire.HelloReply{ReloadID: "x", State: "probing"}, ReloadRestarting},
-		{"other id", wire.HelloReply{ReloadID: "y", State: "started"}, ReloadOtherStart},
-		{"no id", wire.HelloReply{State: "started"}, ReloadOtherStart},
-		{"no id probing", wire.HelloReply{State: "probing"}, ReloadOtherStart},
+		{"confirmed", wire.HelloReply{Features: []string{wire.FeatureTurns}, ReloadID: "x", State: "started"}, ReloadConfirmed},
+		{"probing", wire.HelloReply{Features: []string{wire.FeatureTurns}, ReloadID: "x", State: "probing"}, ReloadRestarting},
+		{"other id", wire.HelloReply{Features: []string{wire.FeatureTurns}, ReloadID: "y", State: "started"}, ReloadOtherStart},
+		{"no id", wire.HelloReply{Features: []string{wire.FeatureTurns}, State: "started"}, ReloadOtherStart},
+		{"no id probing", wire.HelloReply{Features: []string{wire.FeatureTurns}, State: "probing"}, ReloadOtherStart},
 	}
 	for _, tc := range cases {
 		if got := ClassifyReloadHello(tc.hello, "x"); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	if got := ClassifyReloadHello(wire.HelloReply{State: "started"}, ""); got != ReloadOtherStart {
+	if got := ClassifyReloadHello(wire.HelloReply{Features: []string{wire.FeatureTurns}, State: "started"}, ""); got != ReloadOtherStart {
 		t.Errorf("empty reload id: %v", got)
 	}
 }

@@ -282,9 +282,10 @@ func DecodePage(data string) ([]byte, error) {
 // Request/reply body types
 
 type HelloRequest struct {
-	Client        string `json:"client"`
-	ClientVersion string `json:"client_version"`
-	Protocol      int    `json:"protocol"`
+	Client        string   `json:"client"`
+	ClientVersion string   `json:"client_version"`
+	Protocol      int      `json:"protocol"`
+	Features      []string `json:"features"`
 }
 
 type HelloReply struct {
@@ -2092,6 +2093,10 @@ const FeatureCanaryPublic = "canary_public"
 // sent only by an engine that has the whole of section 2 and the member; a
 // client must not send require_tip to an engine without it.
 const FeatureTip = "tip"
+
+// FeatureTurns is the hello feature of several open turns (v17 delta, section
+// 6). Each side sends it in its hello and refuses a peer whose hello lacks it.
+const FeatureTurns = "turns"
 
 // The outcomes of a submission reply (v24 delta, section 2).
 const (

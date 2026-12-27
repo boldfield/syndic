@@ -55,7 +55,7 @@ func scriptedDialer(first *fakeReloadSession, steps ...*wire.HelloReply) reloadD
 
 func acceptedSession(force *bool) *fakeReloadSession {
 	return &fakeReloadSession{
-		hello:    wire.HelloReply{RunID: "old"},
+		hello:    wire.HelloReply{Features: []string{wire.FeatureTurns}, RunID: "old"},
 		accepted: wire.ReloadAcceptedReply{RunID: "old", ReloadID: "rid", RosterFileSHA256: "filehash"},
 		force:    force,
 	}
@@ -78,9 +78,9 @@ func TestReloadConfirmedAtStartedNotWhileProbing(t *testing.T) {
 	var forced bool
 	dial := scriptedDialer(acceptedSession(&forced),
 		nil,
-		&wire.HelloReply{RunID: "old"},
-		&wire.HelloReply{RunID: "new", ReloadID: "rid", State: "probing", RosterHash: "rh", RosterFileSHA256: "filehash"},
-		&wire.HelloReply{RunID: "new", ReloadID: "rid", State: "started", RosterHash: "rh", RosterFileSHA256: "filehash"},
+		&wire.HelloReply{Features: []string{wire.FeatureTurns}, RunID: "old"},
+		&wire.HelloReply{Features: []string{wire.FeatureTurns}, RunID: "new", ReloadID: "rid", State: "probing", RosterHash: "rh", RosterFileSHA256: "filehash"},
+		&wire.HelloReply{Features: []string{wire.FeatureTurns}, RunID: "new", ReloadID: "rid", State: "started", RosterHash: "rh", RosterFileSHA256: "filehash"},
 	)
 	code, out, errb := runReloadForTest(dial, true, time.Minute)
 	if code != 0 {
@@ -101,7 +101,7 @@ func TestReloadConfirmedAtStartedNotWhileProbing(t *testing.T) {
 
 func TestReloadPrintsChangedFileLine(t *testing.T) {
 	dial := scriptedDialer(acceptedSession(nil),
-		&wire.HelloReply{RunID: "new", ReloadID: "rid", State: "started", RosterHash: "rh", RosterFileSHA256: "other"})
+		&wire.HelloReply{Features: []string{wire.FeatureTurns}, RunID: "new", ReloadID: "rid", State: "started", RosterHash: "rh", RosterFileSHA256: "other"})
 	code, out, _ := runReloadForTest(dial, false, time.Minute)
 	if code != 0 || !strings.Contains(out, "roster file changed after the check") {
 		t.Fatalf("exit %d, stdout %q", code, out)
@@ -110,7 +110,7 @@ func TestReloadPrintsChangedFileLine(t *testing.T) {
 
 func TestReloadProbingHeldPastWaitExits3NamingProbing(t *testing.T) {
 	dial := scriptedDialer(acceptedSession(nil),
-		&wire.HelloReply{RunID: "new", ReloadID: "rid", State: "probing"})
+		&wire.HelloReply{Features: []string{wire.FeatureTurns}, RunID: "new", ReloadID: "rid", State: "probing"})
 	code, out, errb := runReloadForTest(dial, false, 3*time.Second)
 	if code != 3 {
 		t.Fatalf("exit %d", code)
@@ -136,7 +136,7 @@ func TestReloadNoEngineAnsweringExits3(t *testing.T) {
 
 func TestReloadAnotherStartIsNotTheReload(t *testing.T) {
 	dial := scriptedDialer(acceptedSession(nil),
-		&wire.HelloReply{RunID: "other", ReloadID: "different", State: "started"})
+		&wire.HelloReply{Features: []string{wire.FeatureTurns}, RunID: "other", ReloadID: "different", State: "started"})
 	code, out, errb := runReloadForTest(dial, false, 2*time.Second)
 	if code != 3 || strings.Contains(out, "reloaded") || !strings.Contains(errb, "another start") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errb)
@@ -184,7 +184,7 @@ func crossingDialer(clock *fakeReloadClock, h wire.HelloReply, crossBy time.Dura
 
 func TestReloadConfirmationAfterTheWaitIsNotAConfirmation(t *testing.T) {
 	clock := &fakeReloadClock{now: time.Unix(1000, 0)}
-	dial := crossingDialer(clock, wire.HelloReply{RunID: "new", ReloadID: "rid", State: "started"}, 2*time.Second)
+	dial := crossingDialer(clock, wire.HelloReply{Features: []string{wire.FeatureTurns}, RunID: "new", ReloadID: "rid", State: "started"}, 2*time.Second)
 	var out, errb bytes.Buffer
 	code := runReload(context.Background(), dial, clock, false, time.Second, &out, &errb)
 	if code != 3 || strings.Contains(out.String(), "reloaded") || !strings.Contains(errb.String(), "restart not confirmed within 1s") {

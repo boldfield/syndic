@@ -236,7 +236,7 @@ func TestV24WithheldRequestsAreUnknownRequests(t *testing.T) {
 	h := newHarness(t)
 	s := serveWith(t, h.Engine, h.Store, h.Hub, func(o *server.Options) { o.WithholdFeatures = v24Features })
 	r := s.raw()
-	r.send("hello", wire.RequestHello, wire.HelloRequest{Client: "test", ClientVersion: "0", Protocol: wire.ProtocolVersion})
+	r.send("hello", wire.RequestHello, wire.HelloRequest{Features: []string{wire.FeatureTurns}, Client: "test", ClientVersion: "0", Protocol: wire.ProtocolVersion})
 	hello := r.read()
 	var hr wire.HelloReply
 	if err := json.Unmarshal(hello.Body, &hr); err != nil {

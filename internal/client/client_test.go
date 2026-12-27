@@ -28,7 +28,7 @@ func TestDialSuccess(t *testing.T) {
 			t.Fatalf("expected hello request")
 		}
 
-		reply, _ := wire.NewReply("", wire.HelloReply{
+		reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 			EngineVersion: "1.0",
 			Protocol:      wire.ProtocolVersion,
 			RunID:         "run-1",
@@ -84,7 +84,7 @@ func TestDialContextCancellation(t *testing.T) {
 	server := startTestServer(t, func(r *wire.Reader, w *wire.Writer) {
 		frame, _ := r.Read()
 		if frame.Type == wire.RequestHello {
-			reply, _ := wire.NewReply("", wire.HelloReply{
+			reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 				EngineVersion: "1.0",
 				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
@@ -137,7 +137,7 @@ func TestConcurrentRequests(t *testing.T) {
 	server := startTestServer(t, func(r *wire.Reader, w *wire.Writer) {
 		frame, _ := r.Read()
 		if frame.Type == wire.RequestHello {
-			reply, _ := wire.NewReply("", wire.HelloReply{
+			reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 				EngineVersion: "1.0",
 				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
@@ -217,7 +217,7 @@ func TestErrorReply(t *testing.T) {
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -282,7 +282,7 @@ func TestContent(t *testing.T) {
 		for {
 			frame, _ := r.Read()
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -355,7 +355,7 @@ func TestContentSHA256Mismatch(t *testing.T) {
 	server := startTestServer(t, func(r *wire.Reader, w *wire.Writer) {
 		frame, _ := r.Read()
 		if frame.Type == wire.RequestHello {
-			reply, _ := wire.NewReply("", wire.HelloReply{
+			reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 				EngineVersion: "1.0",
 				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
@@ -402,7 +402,7 @@ func TestContentShortFinalPage(t *testing.T) {
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -461,7 +461,7 @@ func TestSubscribeAndNextEvent(t *testing.T) {
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -541,7 +541,7 @@ func TestEventBetweenRequestAndReply(t *testing.T) {
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -628,7 +628,7 @@ func TestErrorFrameWithNoID(t *testing.T) {
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -726,7 +726,7 @@ func TestConnectionCloseWithWaitingRequest(t *testing.T) {
 	server := startTestServer(t, func(r *wire.Reader, w *wire.Writer) {
 		frame, _ := r.Read()
 		if frame.Type == wire.RequestHello {
-			reply, _ := wire.NewReply("", wire.HelloReply{
+			reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 				EngineVersion: "1.0",
 				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
@@ -829,7 +829,7 @@ func TestConnectionCloseWithWaitingNextEvent(t *testing.T) {
 func TestDialRejectsNonHelloReply(t *testing.T) {
 	cases := map[string]any{
 		"status reply":   wire.StatusReply{RunID: "not-a-hello"},
-		"wrong protocol": wire.HelloReply{Protocol: 1, RunID: "run-1"},
+		"wrong protocol": wire.HelloReply{Features: []string{wire.FeatureTurns}, Protocol: 1, RunID: "run-1"},
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -862,7 +862,7 @@ func TestContextCancellation(t *testing.T) {
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -910,7 +910,7 @@ func TestAlreadyCancelledContextThenSuccessfulRequest(t *testing.T) {
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -965,7 +965,7 @@ func TestUnknownEventKind(t *testing.T) {
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -1104,7 +1104,7 @@ func helloThen(rest func(frame wire.Frame, w *wire.Writer) bool) func(*wire.Read
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1"})
+				reply, _ := wire.NewReply("", wire.HelloReply{Features: []string{wire.FeatureTurns}, Protocol: wire.ProtocolVersion, RunID: "run-1"})
 				_ = w.Write(reply)
 				continue
 			}

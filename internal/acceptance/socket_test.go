@@ -96,7 +96,7 @@ func (s *suite) rawPeer(t *testing.T, hello bool) *rawPeer {
 	count := &countingReader{r: conn}
 	p := &rawPeer{t: t, conn: conn, reader: wire.NewReader(count), writer: wire.NewWriter(conn), count: count}
 	if hello {
-		p.send("h", wire.RequestHello, wire.HelloRequest{Client: "raw", ClientVersion: "0", Protocol: wire.ProtocolVersion})
+		p.send("h", wire.RequestHello, wire.HelloRequest{Features: []string{wire.FeatureTurns}, Client: "raw", ClientVersion: "0", Protocol: wire.ProtocolVersion})
 		if f := p.read(); f.Type != "reply" || f.ID != "h" {
 			t.Fatalf("hello reply = %+v", f)
 		}
