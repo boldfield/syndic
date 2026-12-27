@@ -139,7 +139,7 @@ func TestRequireTipFaultRawBodiesDuringProbingAreProbing(t *testing.T) {
 				}
 				return l
 			}
-			send("h", wire.RequestHello, fmt.Sprintf(`{"client":"raw","protocol":%d}`, wire.ProtocolVersion))
+			send("h", wire.RequestHello, fmt.Sprintf(`{"client":"raw","protocol":%d,"features":["turns"]}`, wire.ProtocolVersion))
 			for i, m := range members {
 				replies = append(replies, send(fmt.Sprint(i), wire.RequestSubmit, `{"submission_id":"s1","input":"q",`+m+`}`))
 			}

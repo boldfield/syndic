@@ -70,7 +70,7 @@ func (p *procDaemon) rawReload() (wire.Frame, error) {
 		return wire.Frame{}, err
 	}
 	w, r := wire.NewWriter(conn), wire.NewReader(conn)
-	hello, err := wire.NewRequest("h", wire.RequestHello, wire.HelloRequest{Client: "test", ClientVersion: "1", Protocol: wire.ProtocolVersion})
+	hello, err := wire.NewRequest("h", wire.RequestHello, wire.HelloRequest{Client: "test", ClientVersion: "1", Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}})
 	if err != nil {
 		return wire.Frame{}, err
 	}

@@ -271,7 +271,7 @@ func (r *rawConn) readToLagging(each func(wire.Frame)) *wire.Error {
 
 func (r *rawConn) hello() {
 	r.t.Helper()
-	r.send("h", wire.RequestHello, wire.HelloRequest{Client: "raw", Protocol: wire.ProtocolVersion})
+	r.send("h", wire.RequestHello, wire.HelloRequest{Client: "raw", Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}})
 	if f := r.read(); f.Type != "reply" || f.ID != "h" {
 		r.t.Fatalf("hello reply = %+v", f)
 	}
@@ -2012,5 +2012,34 @@ func TestSubmitWithEmptyRetryOfIsMissingInput(t *testing.T) {
 		if f.Type != "error" || json.Unmarshal(f.Body, &e) != nil || e.Code != wire.ErrorCodeBadRequest || e.Detail == nil || *e.Detail != "missing input" {
 			t.Fatalf("%s: reply = %s %s, want bad_request missing input", body, f.Type, f.Body)
 		}
+	}
+}
+
+// TestHandshakeRefusesClientWithoutTurns: a hello that lacks the turns
+// feature is refused protocol, whatever the base version it names (v17 delta,
+// section 6); one that declares it is accepted and the reply declares it too.
+func TestHandshakeRefusesClientWithoutTurns(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+
+	for name, features := range map[string][]string{
+		"absent":     nil,
+		"other only": {wire.FeatureRetry},
+		"empty list": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := s.raw()
+			r.send("1", wire.RequestHello, wire.HelloRequest{Client: "raw", Protocol: wire.ProtocolVersion, Features: features})
+			r.wantError("protocol")
+			r.wantClosed()
+		})
+	}
+
+	r := s.raw()
+	r.send("1", wire.RequestHello, wire.HelloRequest{Client: "raw", Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}})
+	f := r.read()
+	var reply wire.HelloReply
+	if f.Type != "reply" || json.Unmarshal(f.Body, &reply) != nil || !slices.Contains(reply.Features, wire.FeatureTurns) {
+		t.Fatalf("hello reply = %+v", f)
 	}
 }

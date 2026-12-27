@@ -429,7 +429,7 @@ func (e *deliberationEngine) serve(t *testing.T, conn net.Conn) {
 		e.mu.Lock()
 		switch f.Type {
 		case wire.RequestHello:
-			body = wire.HelloReply{Protocol: wire.ProtocolVersion, State: "running"}
+			body = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, State: "running"}
 		case wire.RequestDeliberation:
 			e.calls++
 			body = wire.DeliberationReply{Items: append([]wire.DeliberationItem(nil), e.items...)}

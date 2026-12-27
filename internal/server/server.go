@@ -27,6 +27,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -801,7 +802,7 @@ func (c *connection) handshake() bool {
 		return false
 	}
 	var req wire.HelloRequest
-	if frame.Type != wire.RequestHello || json.Unmarshal(frame.Body, &req) != nil || req.Protocol != wire.ProtocolVersion {
+	if frame.Type != wire.RequestHello || json.Unmarshal(frame.Body, &req) != nil || req.Protocol != wire.ProtocolVersion || !slices.Contains(req.Features, wire.FeatureTurns) {
 		c.finish(frame.ID, wire.Error{Code: wire.ErrorCodeProtocol}, 0, handshakeGrace)
 		return false
 	}
