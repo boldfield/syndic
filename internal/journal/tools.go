@@ -613,7 +613,7 @@ func scanToolCall(sc interface{ Scan(...any) error }) (ToolCall, error) {
 }
 
 func (tx *Tx) queryToolCalls(where string, args ...any) ([]ToolCall, error) {
-	rows, err := tx.tx.Query(toolCallSelect+where+` ORDER BY c.recorded_at, c.call_index, c.id`, args...)
+	rows, err := tx.tx.Query(toolCallSelect+where+` ORDER BY c.rowid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query tool calls: %w", err)
 	}
@@ -1629,7 +1629,7 @@ func (tx *Tx) ExecutedWebCallsOfLine(conversationID string) ([]LineWebCall, erro
 		JOIN tool_content ac ON ac.sha256 = c.args_sha256
 		LEFT JOIN runs r ON r.id = t.run_id
 		WHERE c.name IN ('web_fetch', 'web_search')
-		ORDER BY l.depth DESC, l.turn_rowid ASC, c.recorded_at, c.call_index, c.id
+		ORDER BY l.depth DESC, l.turn_rowid ASC, c.rowid
 	`, conversationID, ToolCallExecuted)
 	if err != nil {
 		return nil, fmt.Errorf("query executed web calls: %w", err)

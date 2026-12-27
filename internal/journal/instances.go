@@ -164,7 +164,7 @@ func (tx *Tx) UnresolvedMCPInstances(server string) ([]MCPInstance, error) {
 		FROM mcp_instances i
 		WHERE (? = '' OR i.server = ?)
 			AND NOT EXISTS (SELECT 1 FROM mcp_instance_ends e WHERE e.instance_id = i.id)
-		ORDER BY i.recorded_at, i.rowid
+		ORDER BY i.rowid
 	`, server, server)
 	if err != nil {
 		return nil, fmt.Errorf("query unresolved mcp instances: %w", err)
@@ -435,7 +435,7 @@ func (tx *Tx) MCPConnections(instanceID string) ([]MCPConnection, error) {
 		SELECT c.id, c.instance_id, COALESCE(c.call_id, ''), c.host, c.port, c.allowed, COALESCE(c.refusal_status, 0), c.recorded_at,
 			x.bytes_up, x.bytes_down, x.recorded_at
 		FROM mcp_connections c LEFT JOIN mcp_connection_closes x ON x.connection_id = c.id
-		WHERE c.instance_id = ? ORDER BY c.recorded_at, c.rowid
+		WHERE c.instance_id = ? ORDER BY c.rowid
 	`, instanceID)
 	if err != nil {
 		return nil, fmt.Errorf("query mcp connections: %w", err)

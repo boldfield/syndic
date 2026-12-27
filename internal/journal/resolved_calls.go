@@ -145,7 +145,7 @@ func (tx *Tx) ResolvedCallsByTurn(turnID, participant string) ([]ResolvedCall, e
 		where += ` AND c.participant = ?`
 		args = append(args, participant)
 	}
-	rows, err := tx.tx.Query(resolvedCallSelect+where+` ORDER BY c.recorded_at, c.call_index, c.id`, args...)
+	rows, err := tx.tx.Query(resolvedCallSelect+where+` ORDER BY c.rowid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query resolved calls: %w", err)
 	}
