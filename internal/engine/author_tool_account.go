@@ -55,22 +55,26 @@ func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn,
 			return fmt.Errorf("granted tool %s is withheld with an empty reason", w.Tool)
 		}
 	}
+	// A request carries the index exactly when it carries the two built-in
+	// tools; an index without them, or them without an index, is a difference.
+	index, carried := carriedMCPIndex(msgs)
+	if carried != carriesMCPIndex(defs) {
+		if carried {
+			return fmt.Errorf("request carries an index and does not advertise %s", tools.NameMCPCall)
+		}
+		return fmt.Errorf("request advertises %s and carries no index", tools.NameMCPCall)
+	}
 	advertised := defs
-	var index []string
 	if t.toolLimited {
 		if advertised, _, err = e.roleToolDefs(t, t.eff.Preset.Tools, t.author, 1, true); err != nil {
 			return err
 		}
+		index = nil
 		if carriesMCPIndex(advertised) {
 			// The index the request would carry with calls remaining.
 			if index, err = e.mcpIndexLines(t, t.eff.Preset.Tools, t.author); err != nil {
 				return err
 			}
-		}
-	} else if carriesMCPIndex(advertised) {
-		var ok bool
-		if index, ok = carriedMCPIndex(msgs); !ok {
-			return fmt.Errorf("request advertises %s and carries no index", tools.NameMCPCall)
 		}
 	}
 	identities, err := e.advertisedIdentities(t, advertised, index)
@@ -100,7 +104,8 @@ func carriedMCPIndex(msgs []transport.Message) ([]string, bool) {
 // advertisedIdentities resolves the definitions of a request, and the lines of
 // the index it carries, to tool identities: a built-in tool by its name, a
 // direct MCP tool to <server>/<tool> through the turn's mapping, a deferred
-// tool by the <server>/<tool> its index line begins with. unstage_effect,
+// tool by the <server>/<tool> its index line begins with. A definition under a
+// deferred tool's provider name is an error. unstage_effect,
 // mcp_describe and mcp_call are engine helpers and are left out.
 func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool, index []string) ([]string, error) {
 	var out []string
@@ -121,6 +126,10 @@ func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool, index 
 		en, ok := e.mcpEntryByName(t, name)
 		if !ok {
 			return nil, fmt.Errorf("request advertises %q, which is no tool of the turn", name)
+		}
+		if en.ByIndex {
+			// A deferred tool is advertised only through the index.
+			return nil, fmt.Errorf("request advertises %s/%s, which the turn offers by index, as %q", en.Server, en.Tool, name)
 		}
 		out = append(out, en.Server+"/"+en.Tool)
 	}

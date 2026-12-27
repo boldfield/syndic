@@ -74,10 +74,14 @@ func TestAuthorToolOffersDeferredToolIsListedByIndex(t *testing.T) {
 	}
 }
 
-// A deferred tool is offered when the author's calls are spent: the account
-// is the one calls remaining would give, and passes the cross-check.
+// A deferred tool is offered when the author's calls are spent: the row the
+// request with no definitions writes is the account calls remaining would
+// give, marks included, and passes the cross-check.
 func TestAuthorToolOffersDeferredToolWhenCallsAreSpent(t *testing.T) {
 	remaining := deferredFixture("mcp:remote", "mcp:local/a").recordedAccount(t)
+	if n := len(remaining.Offered); n != 3 || !remaining.Offered[0].ByIndex || !remaining.Offered[1].ByIndex || remaining.Offered[2].ByIndex {
+		t.Fatalf("the calls-remaining account offers %+v", remaining.Offered)
+	}
 
 	f := deferredFixture("mcp:remote", "mcp:local/a")
 	f.t.toolLimited = true
@@ -91,10 +95,16 @@ func TestAuthorToolOffersDeferredToolWhenCallsAreSpent(t *testing.T) {
 	if len(defs) != 0 {
 		t.Fatalf("the spent request carries %d definitions, want none", len(defs))
 	}
-	if err, written := f.record(t, defs); err != nil || !written {
-		t.Fatalf("err %v, written %v", err, written)
+	f.e.mu.Lock()
+	msgs := f.requestMsgs(t, defs)
+	f.e.mu.Unlock()
+	if _, ok := carriedMCPIndex(msgs); ok {
+		t.Fatal("the spent request carries an index")
 	}
-	spent := f.recordedAccount(t)
+	spent, err := f.recordRow(t, msgs, defs)
+	if err != nil || spent == nil {
+		t.Fatalf("err %v, row %v", err, spent)
+	}
 	if !reflect.DeepEqual(spent.Offered, remaining.Offered) || !reflect.DeepEqual(spent.Withheld, remaining.Withheld) || !reflect.DeepEqual(spent.Withdrawn, remaining.Withdrawn) {
 		t.Errorf("spent account %+v differs from the calls-remaining account %+v", spent, remaining)
 	}
@@ -259,5 +269,48 @@ func TestRecordAuthorAccountRefusesAnIndexThatDiffersFromTheAccount(t *testing.T
 		if err, written := f.recordWith(t, msgs, defs); err == nil || written {
 			t.Errorf("%s: err %v, written %v", name, err, written)
 		}
+	}
+
+	// A deferred tool advertised under its provider name, which the mapping
+	// derives for it, is no direct tool: with it in the index or left out of
+	// it, the request differs from the account.
+	var dName string
+	for _, en := range f.t.authorMapping() {
+		if en.Server == "remote" && en.Tool == "d" {
+			dName = en.Name
+		}
+	}
+	if dName == "" {
+		t.Fatal("the mapping has no entry for remote/d")
+	}
+	withD := append(slices.Clone(defs), transport.Tool{Type: "function", Function: transport.ToolFunction{Name: dName}})
+	for name, msgs := range map[string][]transport.Message{
+		"remote/d left out of the index": withIndex(lines[0]),
+		"remote/d in the index too":      withIndex(lines...),
+	} {
+		if err, written := f.recordWith(t, msgs, withD); err == nil || written {
+			t.Errorf("%s and advertised as %s: err %v, written %v", name, dName, err, written)
+		}
+	}
+
+	// An index carried without the two built-in tools is a difference: one
+	// that names a tool the account does not offer, and one that matches it.
+	var without []transport.Tool
+	for _, d := range defs {
+		if d.Function.Name != tools.NameMCPDescribe && d.Function.Name != tools.NameMCPCall {
+			without = append(without, d)
+		}
+	}
+	direct := newOfferFixture("mcp:local/a")
+	direct.mcpTurn()
+	directDefs := direct.advertisedDefs(t)
+	if err, written := direct.recordWith(t, withIndex("remote/c read: "), directDefs); err == nil || written {
+		t.Errorf("an unexpected index with no built-in tools: err %v, written %v", err, written)
+	}
+	if err, written := direct.recordWith(t, []transport.Message{request}, directDefs); err != nil || !written {
+		t.Fatalf("the same request with no index: err %v, written %v", err, written)
+	}
+	if err, written := f.recordWith(t, withIndex(lines...), without); err == nil || written {
+		t.Errorf("the index with no built-in tools: err %v, written %v", err, written)
 	}
 }

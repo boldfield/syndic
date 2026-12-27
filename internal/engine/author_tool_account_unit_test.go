@@ -94,6 +94,14 @@ func (f *offerFixture) record(t *testing.T, defs []transport.Tool) (err error, w
 // recordWith is record for a request that carries msgs.
 func (f *offerFixture) recordWith(t *testing.T, msgs []transport.Message, defs []transport.Tool) (err error, written bool) {
 	t.Helper()
+	acct, err := f.recordRow(t, msgs, defs)
+	return err, acct != nil
+}
+
+// recordRow is recordWith returning the row for round 0 that the request
+// wrote, nil when it wrote none.
+func (f *offerFixture) recordRow(t *testing.T, msgs []transport.Message, defs []transport.Tool) (acct *journal.AuthorToolAccount, err error) {
+	t.Helper()
 	sf := newStepFixture(t)
 	f.t.id = sf.turn
 	f.e.mu.Lock()
@@ -102,12 +110,15 @@ func (f *offerFixture) recordWith(t *testing.T, msgs []transport.Message, defs [
 		return f.e.recordAuthorAccount(tx, func(string, string, any) error { return nil }, f.t, msgs, defs, accountBuild)
 	})
 	if rerr := sf.store.Tx(func(tx *journal.Tx) error {
-		_, written, _ = tx.AuthorToolAccount(sf.turn, 0)
-		return nil
+		a, ok, err := tx.AuthorToolAccount(sf.turn, 0)
+		if ok {
+			acct = a
+		}
+		return err
 	}); rerr != nil {
 		t.Fatal(rerr)
 	}
-	return err, written
+	return acct, err
 }
 
 // recordedAccount records the account for the fixture's turn and reads round

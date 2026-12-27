@@ -6,8 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/boldfield/syndic/internal/budget"
 	"github.com/boldfield/syndic/internal/engine"
+	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/prompt"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -140,5 +144,85 @@ func TestAuthorToolsWireCarriesByIndex(t *testing.T) {
 	}
 	if o := got["wiki/alpha"]; o.ByIndex || o.ProviderName == "" {
 		t.Errorf("wiki/alpha = %+v", o)
+	}
+}
+
+// mcpDeferredReviewRoster adds, to the index roster, a review preset whose
+// author holds docs/alpha by index and whose reviewer holds no tools, with no
+// context margin, so a reviewer's context bound is its usable limit.
+const mcpDeferredReviewRoster = mcpIndexRoster + "\n[presets.mcpdeferreview]\nmode = \"review\"\nauthor = \"author\"\nrequired_reviewers = [\"reviewer\"]\ntools = [\"mcp:docs/alpha\"]\nmcp_deferred = [\"docs\"]\n\n[budgets]\ncontext_margin = 0.0\n"
+
+// The submit-time projection over a deferred set: the reviewer's request
+// carries the stand-in account, on which docs/alpha, which the preset defers,
+// takes the longest line of its forms: by-index, as a provider name, withdrawn
+// and withheld under the longest code. The reviewer's admission is computed
+// here from the fixture alone; a submission one token below it is refused
+// with budget naming the reviewer and that admission, and nothing is
+// dispatched; at it the submission is admitted. A projection that left the
+// account out of the reviewer's request, or took a shorter form of the
+// deferred tool, would admit the lower bound.
+func TestBudgetProjectionCarriesTheAccountOverADeferredSet(t *testing.T) {
+	const authorOut, reviewerOut, calls = 4096, 2048, 20
+	zeros64, zeros32 := strings.Repeat("0", 64), strings.Repeat("0", 32)
+	candidate := strings.Repeat("x", budget.StandInBytes(authorOut, testBytesPerToken))
+	output := strings.Repeat("x", budget.StandInBytes(reviewerOut, testBytesPerToken))
+	admission := func(account *prompt.AuthorToolsAccount) int {
+		in := prompt.ReviewInput{Request: "question", Candidate: candidate, CandidateHash: zeros64, AttemptID: zeros32, Delimiter: zeros32, Account: account}
+		review, err := prompt.Reviewer(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repair, err := prompt.Repair(in, output, zeros32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return max(budget.RequestAdmissionTokens(review, nil, testTokensPerByte, testOverheads), budget.RequestAdmissionTokens(repair, nil, testTokensPerByte, testOverheads)) + reviewerOut
+	}
+	longest := ""
+	for _, c := range prompt.AccountReasonCodes {
+		if len(c) > len(longest) {
+			longest = c
+		}
+	}
+	alpha := prompt.AccountTool{Server: "docs", Tool: "alpha"}
+	byIndex, direct, reasoned := alpha, alpha, alpha
+	byIndex.ByIndex = true
+	direct.ProviderName = "mcp_0_aaaaa"
+	reasoned.Reason = longest
+	forms := map[string]*prompt.AuthorToolsAccount{
+		"by-index":  {Offered: []prompt.AccountTool{byIndex}, Calls: calls, Bound: calls},
+		"as":        {Offered: []prompt.AccountTool{direct}, Calls: calls, Bound: calls},
+		"withdrawn": {Withdrawn: []prompt.AccountTool{reasoned}, Calls: calls, Bound: calls},
+		"withheld":  {Withheld: []prompt.AccountTool{reasoned}, Calls: calls, Bound: calls},
+	}
+	with := 0
+	for _, a := range forms {
+		with = max(with, admission(a))
+	}
+	if without := admission(nil); without >= admission(forms["by-index"]) || admission(forms["by-index"]) > with {
+		t.Fatalf("admission %d without an account, %d by-index, %d at the longest form", without, admission(forms["by-index"]), with)
+	}
+
+	run := func(bound int) (*enginetest.Harness, error) {
+		c := mcpCallHarness{
+			roster:  mcpDeferredReviewRoster,
+			scripts: map[string][]fake.Step{"author": {enginetest.Reply(authorText)}, "reviewer": {approveStep()}},
+			opts:    []enginetest.Option{enginetest.WithContextBound("reviewer", bound)},
+		}
+		h, _ := c.start(t)
+		_, err := h.Engine.Submit(toolReq("s1", "mcpdeferreview", workspaceDir(t)))
+		return h, err
+	}
+	h, err := run(with - 1)
+	we := wantBudgetError(t, err, "context")
+	if we.Participant == nil || *we.Participant != "reviewer" || we.Limit == nil || *we.Limit != int64(with-1) ||
+		we.Admission == nil || *we.Admission != int64(with) {
+		t.Fatalf("refused one token below the bound as %+v, want admission %d against the limit %d", we, with, with-1)
+	}
+	if n := len(requestsOf(h, "author")) + len(requestsOf(h, "reviewer")); n != 0 {
+		t.Fatalf("%d requests dispatched for a refused submission", n)
+	}
+	if _, err := run(with); err != nil {
+		t.Fatalf("at the bound %d: %v", with, err)
 	}
 }
