@@ -93,6 +93,22 @@ type Revision struct {
 
 type EngineSettings struct {
 	StopGrace *Duration `toml:"stop_grace"`
+	// MaxOpenTurns bounds the open turns the engine admits (v17 delta,
+	// section 2). Nil means the default of 1; it is deliberately not filled
+	// by ApplyDefaults so an absent setting leaves the manifest unchanged.
+	MaxOpenTurns *int `toml:"max_open_turns"`
+}
+
+// DefaultMaxOpenTurns is the value of engine.max_open_turns when absent.
+const DefaultMaxOpenTurns = 1
+
+// EffectiveMaxOpenTurns returns engine.max_open_turns, or the default of 1
+// when the setting is absent.
+func (e EngineSettings) EffectiveMaxOpenTurns() int {
+	if e.MaxOpenTurns == nil {
+		return DefaultMaxOpenTurns
+	}
+	return *e.MaxOpenTurns
 }
 
 // Retry bounds the retries of one transport attempt (v10 delta, sections 2
