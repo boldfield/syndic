@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ func allowanceRoster(roster, maxResult, floor string, maxCalls int) string {
 	roster = strings.Replace(roster, "max_result_bytes = 1000", "max_result_bytes = "+maxResult, 1)
 	roster = strings.Replace(roster, "[tools]\n", "[tools]\nresult_floor_bytes = "+floor+"\n", 1)
 	if maxCalls > 0 {
-		roster = strings.Replace(roster, "[tools]\n", "[tools]\nmax_calls_per_turn = "+string(rune('0'+maxCalls))+"\n", 1)
+		roster = strings.Replace(roster, "[tools]\n", "[tools]\nmax_calls_per_turn = "+strconv.Itoa(maxCalls)+"\n", 1)
 	}
 	return roster
 }
@@ -34,18 +35,18 @@ func allowRefereeReplies(n int) []fake.Step {
 
 func TestMCPCallByIndexSchemaRefusalUnderTheAllowance(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		floor      string
-		bound      int
-		perTurn    int
-		specs      []string // the inner arguments, by call
-		want       []string
-		entered    []bool
-		sent, used int
+		name             string
+		floor            string
+		bound            int
+		perTurn          int
+		specs            []string // the inner arguments, by call
+		want             []string
+		entered          []bool
+		sent, used, role int
 	}{
-		{"above the floor", "512", 0, 0, []string{`{"q":1}`, `{"q":"ok"}`}, []string{"mcp_arguments_invalid", ""}, []bool{true, true}, 1, 1},
-		{"below the floor", "65536", 30000, 0, []string{`{"q":1}`, `{"q":"ok"}`}, []string{tools.ErrCodeContextLimit, tools.ErrCodeContextLimit}, []bool{false, false}, 0, 0},
-		{"call bound spent", "512", 0, 1, []string{`{"q":"ok"}`, `{"q":1}`}, []string{"", "call_limit"}, []bool{true, false}, 1, 1},
+		{"above the floor", "512", 0, 0, []string{`{"q":1}`, `{"q":"ok"}`}, []string{"mcp_arguments_invalid", ""}, []bool{true, true}, 1, 1, 2},
+		{"below the floor", "65536", 30000, 0, []string{`{"q":1}`, `{"q":"ok"}`}, []string{tools.ErrCodeContextLimit, tools.ErrCodeContextLimit}, []bool{false, false}, 0, 0, 0},
+		{"call bound spent", "512", 0, 1, []string{`{"q":"ok"}`, `{"q":1}`}, []string{"", "call_limit"}, []bool{true, false}, 1, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const maxResult = "65536"
@@ -69,8 +70,8 @@ func TestMCPCallByIndexSchemaRefusalUnderTheAllowance(t *testing.T) {
 						t.Errorf("%s: call %d entered %v, want %v", who, i, e, tc.entered[i])
 					}
 				}
-				if r.seam.sent() != tc.sent || r.mcpUsed != tc.used {
-					t.Errorf("%s: sent %d, MCP count %d, want %d and %d", who, r.seam.sent(), r.mcpUsed, tc.sent, tc.used)
+				if r.seam.sent() != tc.sent || r.mcpUsed != tc.used || r.roleUsed != tc.role {
+					t.Errorf("%s: sent %d, MCP count %d, call bound count %d, want %d, %d and %d", who, r.seam.sent(), r.mcpUsed, r.roleUsed, tc.sent, tc.used, tc.role)
 				}
 			}
 		})
@@ -95,8 +96,8 @@ func TestMCPCallByIndexSchemaRefusalLeavesTheMCPBoundAndItIsThenReached(t *testi
 				t.Errorf("%s: call %d not entered", who, i)
 			}
 		}
-		if r.seam.sent() != 1 || r.mcpUsed != 1 {
-			t.Errorf("%s: sent %d, MCP count %d", who, r.seam.sent(), r.mcpUsed)
+		if r.seam.sent() != 1 || r.mcpUsed != 1 || r.roleUsed != 3 {
+			t.Errorf("%s: sent %d, MCP count %d, call bound count %d, want 1, 1 and 3", who, r.seam.sent(), r.mcpUsed, r.roleUsed)
 		}
 	}
 }
