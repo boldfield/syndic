@@ -1242,7 +1242,7 @@ func TestMCPDescribeRepeatedToTheRoleBoundGivesTheToolLimitRequest(t *testing.T)
 	if !ok || acct.Figures == nil {
 		t.Fatalf("no account with figures: %+v", acct)
 	}
-	if want := (journal.AuthorToolFigures{Calls: 2, Bound: 2, Limit: journal.AuthorToolsLimitReached}); *acct.Figures != want {
+	if want := (journal.AuthorToolFigures{Calls: 2, Bound: 2, Limit: journal.AuthorToolsLimitReached, Allowance: journal.AuthorToolsAllowanceNotExhausted}); *acct.Figures != want {
 		t.Fatalf("figures %+v, want %+v: each describe takes one of the role's calls", *acct.Figures, want)
 	}
 	if n := <-used; n != 0 {

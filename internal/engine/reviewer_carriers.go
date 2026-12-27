@@ -105,6 +105,11 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 	next.round = t.accountRound()
 	next.candidateHash = standInHash
 	next.candidate = author.standIn(authorMaxOut)
+	// The review carries the author's account of this loop: its lists are
+	// already journaled, its figures are written when the candidate is frozen.
+	if next.account, err = e.roundAccountPriced(tx, t); err != nil {
+		return nil, err
+	}
 	deliberate := t.mode == config.ModeDeliberate
 	if deliberate {
 		// The integrator's one bound covers the answer and its disposition
@@ -233,4 +238,22 @@ func (e *Engine) speculativeReview(rt *openTurn, id, delimiter string, blocks []
 		return prompt.DeliberateReview(rt.reviewInput(standInToken, delimiter), rt.proposals, rt.critiques, rt.disposition, own, rnd)
 	}
 	return prompt.DeliberateReReview(rt.reviewerRevisionInput(standInToken, delimiter, blocks), rt.proposals, rt.critiques, rt.disposition, own, rnd)
+}
+
+// roundAccountPriced is the account the review of the round the author's loop
+// is producing will carry, for pricing: the lists the journal holds for the
+// round as they are when the allowance is computed, and the figures, which are
+// written when the candidate is frozen, at their longest: the call count at the
+// bound's width, limit not-reached and allowance not-exhausted. A round with no
+// account row has none, as the review itself would.
+func (e *Engine) roundAccountPriced(tx *journal.Tx, t *openTurn) (*prompt.AuthorToolsAccount, error) {
+	acct, ok, err := tx.AuthorToolAccount(t.id, t.accountRound())
+	if err != nil || !ok {
+		return nil, err
+	}
+	out := accountForPrompt(acct)
+	bound := e.maxCallsPerTurn()
+	out.Calls, out.Bound = bound, bound
+	out.LimitReached, out.AllowanceExhausted = false, false
+	return out, nil
 }

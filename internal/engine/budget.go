@@ -1077,7 +1077,8 @@ func (e *Engine) projectDeliberate(eff config.Effective, input string, doc *hist
 // candidate holds (v5 addendum 1, section 6): the author's granted set from
 // the frozen roster and the effective settings, each tool on the longest line
 // it could take, under the header that makes the body longest, with the
-// widest counts and calls figures and limit not-reached. A preset that grants
+// widest counts and calls figures, limit not-reached and allowance
+// not-exhausted, the longer value. A preset that grants
 // the author nothing gives the empty account, which the request carries too.
 func (e *Engine) standInAccount(eff config.Effective) (*prompt.AuthorToolsAccount, error) {
 	granted, err := e.grantedToolsOf(eff.Preset.Tools)

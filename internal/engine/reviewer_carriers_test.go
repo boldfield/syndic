@@ -13,6 +13,7 @@ import (
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/manifest"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
@@ -552,5 +553,149 @@ func TestReserveIsRoundedWithTheRequestAtAFractionalRate(t *testing.T) {
 	}
 	if padded(got + 1) {
 		t.Errorf("request with the result at %d passes", got+1)
+	}
+}
+
+// writeRoundAccount journals the fixture's round-zero account with read_file
+// and bash offered, and returns it as the block renders it with the figures at
+// their longest: the call count at the bound's width, limit not-reached and
+// allowance not-exhausted.
+func (f *reviewerCarrierFixture) writeRoundAccount(t *testing.T) *prompt.AuthorToolsAccount {
+	t.Helper()
+	err := f.store.Tx(func(tx *journal.Tx) error {
+		return tx.WriteAuthorToolAccount(journal.AuthorToolAccountInput{
+			TurnID: f.turn, Round: 0, Participant: "author", Line: journal.AuthorToolsLineNone,
+			Offered: []journal.AuthorToolOffered{{Name: tools.NameReadFile}, {Name: tools.NameBash}},
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := f.e.maxCallsPerTurn()
+	return &prompt.AuthorToolsAccount{
+		Offered: []prompt.AccountTool{{Name: tools.NameReadFile}, {Name: tools.NameBash}},
+		Calls:   bound, Bound: bound,
+	}
+}
+
+// requestContent is every message's content of a request, in order.
+func requestContent(msgs []transport.Message) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		b.WriteString(m.Content)
+	}
+	return b.String()
+}
+
+// The speculative review and its repair carry the round's account as the
+// journal holds it, bash offered and not moved, with the figures at their
+// longest, and not an account the turn holds from an earlier candidate.
+func TestSpeculativeRequestsCarryTheRoundsJournaledAccount(t *testing.T) {
+	f := newReviewerCarrierFixture(t, []string{tools.GroupRead}, 0)
+	f.t.account = &prompt.AuthorToolsAccount{Offered: []prompt.AccountTool{{Name: tools.NameListDir}}, Calls: 1, Bound: 1, LimitReached: true}
+	want, err := prompt.RenderAuthorTools(*f.writeRoundAccount(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(want, "limit not-reached\nallowance not-exhausted\n") || strings.Contains(want, "withdrawn 1") {
+		t.Fatalf("the block rendered from the row is\n%s", want)
+	}
+	for _, name := range []string{carrierReview, carrierReviewRepair} {
+		rc := carrierNamed(t, f.carriers(t), "r1", name)
+		msgs, _, err := rc.render(stepSlots(f.calls, nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := requestContent(msgs)
+		if !strings.Contains(all, " BEGIN AUTHOR TOOLS =====\n"+want) {
+			t.Errorf("%s request lacks the block rendered from the journaled row:\n%s", name, want)
+		}
+		if strings.Count(all, " BEGIN AUTHOR TOOLS =====") != 1 {
+			t.Errorf("%s request carries %d blocks, want one", name, strings.Count(all, " BEGIN AUTHOR TOOLS ====="))
+		}
+	}
+}
+
+// A round with no account row: the speculative requests carry no block, as
+// the review itself would not.
+func TestSpeculativeRequestsWithoutAnAccountRowCarryNoBlock(t *testing.T) {
+	f := newReviewerCarrierFixture(t, []string{tools.GroupRead}, 0)
+	for _, name := range []string{carrierReview, carrierReviewRepair} {
+		msgs, _, err := carrierNamed(t, f.carriers(t), "r1", name).render(stepSlots(f.calls, nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(requestContent(msgs), "AUTHOR TOOLS") {
+			t.Errorf("%s request carries an account the round does not have", name)
+		}
+	}
+}
+
+// With bash offered in the journaled account, the allowance is the largest
+// result for which the reviewer's review and its repair, each built by hand
+// with that account, pass admission, and one byte more fails one of them.
+func TestAllowanceWithTheJournaledAccountMatchesTheRequestsBuiltByHand(t *testing.T) {
+	const reserve = 700
+	f := newReviewerCarrierFixture(t, []string{tools.GroupRead}, reserve)
+	acct := f.writeRoundAccount(t)
+	cs := f.carriers(t)
+	bound := max(need(t, carrierNamed(t, cs, "r1", carrierReview), f.calls), need(t, carrierNamed(t, cs, "r1", carrierReviewRepair), f.calls)) + 5000
+	f.setContextBound("r1", bound)
+	cs = f.carriers(t)
+	got, fits := allowance(cs, f.calls, nil, 0, 1<<30)
+	if !fits || got <= resultReservation || got >= 1<<30 {
+		t.Fatalf("allowance %d, %v", got, fits)
+	}
+	rc := carrierNamed(t, cs, "r1", carrierReview)
+	_, defs, err := rc.render(stepSlots(f.calls, nil), nil)
+	if err != nil || len(defs) == 0 {
+		t.Fatalf("definitions %d, %v", len(defs), err)
+	}
+	var diffs string
+	if err := f.store.Tx(func(tx *journal.Tx) (err error) { diffs, err = stagingDiffs(tx, f.turn); return }); err != nil {
+		t.Fatal(err)
+	}
+	// Each request is built from the turn, the staging, the evidence with the
+	// result at l and the account as the journal holds it.
+	turnAt := func(l int) openTurn {
+		rt := *f.t
+		rt.candidateHash = standInHash
+		rt.candidate = f.authPB.standIn(rcAuthorMaxOut)
+		rt.candidateID = standInHash
+		rt.pkt.diffs = diffs
+		rt.account = acct
+		var b strings.Builder
+		writeEvidenceCall(&b, 1, "read_file", f.calls[0].ID, []byte(`{"path":"a.txt"}`), slotEvidence(reservedOutcome(f.calls[0], l)))
+		rt.pkt.evidence = b.String()
+		return rt
+	}
+	passes := func(msgs []transport.Message, defs []transport.Tool) bool {
+		adm := budget.RequestAdmissionTokensPlusFor(rc.pb.dialect, msgs, defs, reserve, rc.pb.tokensPerByteMax, rc.pb.overheads)
+		return budget.Fits(adm, rc.maxOut, rc.pb.usable())
+	}
+	review := func(l int) bool {
+		rt := turnAt(l)
+		msgs, err := rt.reviewerMessages(standInToken, standInDelimiter(nil, rt.input), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(requestContent(msgs), "offered 2\nbash\nread_file\nwithdrawn 0\n") {
+			t.Fatalf("the review built by hand does not offer bash:\n%s", requestContent(msgs))
+		}
+		return passes(msgs, defs)
+	}
+	repair := func(l int) bool {
+		rt := turnAt(l)
+		msgs, err := rt.repairMessages(standInToken, standInDelimiter(nil, rt.input), nil, rc.pb.standIn(rc.maxOut), standInToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return passes(msgs, nil)
+	}
+	if !review(got) || !repair(got) {
+		t.Errorf("the reviewer's requests with the result at %d do not pass", got)
+	}
+	if review(got+1) && repair(got+1) {
+		t.Errorf("the reviewer's requests with the result at %d both pass", got+1)
 	}
 }

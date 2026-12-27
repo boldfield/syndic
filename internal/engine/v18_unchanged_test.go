@@ -23,10 +23,18 @@ func withMaxResultBytes(roster string, n string) string {
 	return strings.Replace(roster, "[tools]\n", "[tools]\nmax_result_bytes = "+n+"\n", 1)
 }
 
+// accountLines are the account's own differences from the golden file, which
+// was written before the account gained its allowance figure: its line, and
+// the clause of the reviewer's paragraph that names it.
+var (
+	accountAllowanceLine = regexp.MustCompile(`\nallowance (not-)?exhausted\n`)
+	accountClause        = strings.NewReplacer("neither the evidence, `limit reached` nor `allowance exhausted` shows", "neither the evidence nor `limit reached` shows")
+)
+
 var allowanceLineInNote = regexp.MustCompile(`\nallowance: about \d+ bytes of further tool results in total`)
 
 // withoutAllowanceLines is the requests in b, a run of JSON arrays, with the
-// allowance line removed from each: the user message of its own that an author
+// allowance line removed from each, and the account's allowance line and clause: the user message of its own that an author
 // is sent, and the part of a reviewer's attempt-id note.
 func withoutAllowanceLines(t *testing.T, b []byte) [][]map[string]any {
 	t.Helper()
@@ -45,7 +53,9 @@ func withoutAllowanceLines(t *testing.T, b []byte) [][]map[string]any {
 				if msg["Role"] == "user" && strings.HasPrefix(content, "allowance: about ") {
 					continue
 				}
-				msg["Content"] = allowanceLineInNote.ReplaceAllString(content, "")
+				content = allowanceLineInNote.ReplaceAllString(content, "")
+				content = accountAllowanceLine.ReplaceAllString(content, "\n")
+				msg["Content"] = accountClause.Replace(content)
 				kept = append(kept, msg)
 			}
 			r["Messages"] = kept
@@ -57,7 +67,7 @@ func withoutAllowanceLines(t *testing.T, b []byte) [][]map[string]any {
 
 // In a fixture where every call's allowance stays at max_result_bytes, the
 // requests are those of the golden file, which the engine wrote before it
-// priced results, apart from the allowance line: each call is recorded with
+// priced results, apart from the allowance line and the account's allowance line and clause: each call is recorded with
 // the configured limit and no request holds less than that file's.
 func TestRequestsAtTheConfiguredBoundDifferOnlyByTheAllowanceLine(t *testing.T) {
 	dir := workspaceDir(t)

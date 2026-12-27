@@ -227,7 +227,11 @@ func (e *Engine) writeAuthorFigures(tx *journal.Tx, t *openTurn) error {
 	if calls == bound {
 		limit = journal.AuthorToolsLimitReached
 	}
-	return tx.WriteAuthorToolFigures(t.id, round, journal.AuthorToolFigures{Calls: calls, Bound: bound, Limit: limit})
+	allowance := journal.AuthorToolsAllowanceNotExhausted
+	if t.allowanceLimited {
+		allowance = journal.AuthorToolsAllowanceExhausted
+	}
+	return tx.WriteAuthorToolFigures(t.id, round, journal.AuthorToolFigures{Calls: calls, Bound: bound, Limit: limit, Allowance: allowance})
 }
 
 // withdrawFromAccount moves each tool of the round's account that the engine's
@@ -354,12 +358,12 @@ func AuthorToolsWire(tx *journal.Tx, acct *journal.AuthorToolAccount) (*wire.Aut
 // the calls and limit lines.
 func canonicalAccountBytes(acct *journal.AuthorToolAccount) ([]byte, error) {
 	a := accountForPrompt(acct)
-	a.Calls, a.Bound, a.LimitReached = 0, 0, false
+	a.Calls, a.Bound, a.LimitReached, a.AllowanceExhausted = 0, 0, false, false
 	body, err := prompt.RenderAuthorTools(*a)
 	if err != nil {
 		return nil, err
 	}
-	rest := strings.TrimSuffix(body, "calls 0/0\nlimit not-reached\n")
+	rest := strings.TrimSuffix(body, "calls 0/0\nlimit not-reached\nallowance not-exhausted\n")
 	if rest == body {
 		return nil, fmt.Errorf("account body does not end with its figures")
 	}
@@ -507,6 +511,7 @@ func accountForPrompt(acct *journal.AuthorToolAccount) *prompt.AuthorToolsAccoun
 	if f := acct.Figures; f != nil {
 		out.Calls, out.Bound = f.Calls, f.Bound
 		out.LimitReached = f.Limit == journal.AuthorToolsLimitReached
+		out.AllowanceExhausted = f.Allowance == journal.AuthorToolsAllowanceExhausted
 	}
 	return out
 }

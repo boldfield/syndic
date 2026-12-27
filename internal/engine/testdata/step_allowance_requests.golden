@@ -220,7 +220,7 @@
    },
    {
     "Role": "user",
-    "Content": "allowance: about 23552 bytes of further tool results in total",
+    "Content": "allowance: about 21504 bytes of further tool results in total",
     "ToolCalls": null,
     "ToolCallID": ""
    }
@@ -430,7 +430,7 @@
    },
    {
     "Role": "user",
-    "Content": "allowance: about 23552 bytes of further tool results in total",
+    "Content": "allowance: about 21504 bytes of further tool results in total",
     "ToolCalls": null,
     "ToolCallID": ""
    },
@@ -457,7 +457,7 @@
    },
    {
     "Role": "user",
-    "Content": "allowance: about 23552 bytes of further tool results in total",
+    "Content": "allowance: about 21504 bytes of further tool results in total",
     "ToolCalls": null,
     "ToolCallID": ""
    }

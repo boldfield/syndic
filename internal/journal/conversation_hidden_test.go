@@ -357,6 +357,12 @@ func dumpExistingTables(t *testing.T, conn *sql.DB, tables []string) map[string]
 			schema = strings.Replace(schema, " by_index INTEGER NOT NULL DEFAULT 0 CHECK (by_index IN (0, 1)),", "", 1)
 			cols = "turn_id, participant, index_k, provider_name, server, tool, recorded_at"
 		}
+		if name == "author_tool_figures" {
+			// Migration 046 adds allowance to this table in place: the
+			// table is read as it was before, schema text and columns.
+			schema = strings.Replace(schema, ", allowance TEXT CHECK (allowance IS NULL OR allowance IN ('exhausted', 'not-exhausted'))", "", 1)
+			cols = "turn_id, round, calls, bound, call_limit, recorded_at"
+		}
 		rows, err := conn.Query(`SELECT ` + cols + ` FROM "` + name + `" ORDER BY 1, 2`)
 		if err != nil {
 			t.Fatalf("rows of %s: %v", name, err)

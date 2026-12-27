@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"os"
@@ -66,6 +67,13 @@ func TestStepRequestsAreUnchangedWhileTheAllowanceIsTheConfiguredBound(t *testin
 		got = append(got, goldenRequests(t, h, p)...)
 		got = append(got, '\n')
 	}
+	// The file holds the account as it was before it gained its allowance
+	// figure: the account's line and the reviewer paragraph's clause naming
+	// it (v18 delta, change C6) are the differences, and they are named here.
+	// Its allowance lines are the residuals with the round's account in the
+	// reviewer's speculative request, as section 2 has it.
+	got = bytes.ReplaceAll(got, []byte(`\nallowance not-exhausted\n`), []byte(`\n`))
+	got = bytes.ReplaceAll(got, []byte("neither the evidence, `limit reached` nor `allowance exhausted` shows"), []byte("neither the evidence nor `limit reached` shows"))
 	if *updateStepAllowanceGolden {
 		if err := os.WriteFile(stepAllowanceGolden, got, 0o600); err != nil {
 			t.Fatal(err)
