@@ -1129,6 +1129,18 @@ func (e *Engine) standInAccount(eff config.Effective) (*prompt.AuthorToolsAccoun
 		if err != nil {
 			return nil, err
 		}
+		if tool.Server != "" && eff.Preset.MCPDeferredServer(tool.Server) {
+			// A tool of a server the preset defers could be listed `by-index`
+			// in place of its provider name: it takes the longer line.
+			byIndex := prompt.AccountTool{Server: tool.Server, Tool: tool.Tool, ByIndex: true}
+			alt, err := prompt.RenderAuthorTools(prompt.AuthorToolsAccount{Offered: []prompt.AccountTool{byIndex}})
+			if err != nil {
+				return nil, err
+			}
+			if len(alt) > len(on) {
+				tool, on = byIndex, alt
+			}
+		}
 		off, err := prompt.RenderAuthorTools(prompt.AuthorToolsAccount{Withdrawn: []prompt.AccountTool{reasoned}})
 		if err != nil {
 			return nil, err

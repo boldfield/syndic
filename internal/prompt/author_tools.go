@@ -100,8 +100,10 @@ func validReasonCode(r string) bool {
 }
 
 // accountLines renders the lines of one list, in byte order. With offered set a
-// line is the name, and for an MCP tool its provider name; otherwise it ends
-// with the reason.
+// line is the name, and for an MCP tool either "<server>/<tool> as <provider
+// name>" or, for a tool v13 defers, "<server>/<tool> by-index" with no
+// provider name (v5 addendum 1, sections 2 and 3); otherwise it ends with the
+// reason.
 func accountLines(tools []AccountTool, offered bool) ([]string, error) {
 	lines := make([]string, 0, len(tools))
 	for _, t := range tools {
@@ -114,8 +116,8 @@ func accountLines(tools []AccountTool, offered bool) ([]string, error) {
 				return nil, fmt.Errorf("account: offered tool %q has a reason", name)
 			}
 			if t.Server == "" {
-				if t.ProviderName != "" {
-					return nil, fmt.Errorf("account: engine tool %q has a provider name", name)
+				if t.ProviderName != "" || t.ByIndex {
+					return nil, fmt.Errorf("account: engine tool %q has a provider name or a by-index mark", name)
 				}
 				lines = append(lines, name)
 				continue

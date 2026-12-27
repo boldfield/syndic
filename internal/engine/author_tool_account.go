@@ -37,12 +37,12 @@ func (t *openTurn) accountRound() int {
 }
 
 // recordAuthorAccount builds, or for a later request of the round updates, the
-// author's tool account in the transaction of the request carrying defs. The
-// request advertises defs, or would with calls remaining when the author's
-// calls are spent (t.toolLimited). Any difference from the account, or a tool
-// without a reason, is an error that fails the dispatch and writes no row.
-// e.mu is held.
-func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn, defs []transport.Tool, stage accountStage) error {
+// author's tool account in the transaction of the request carrying msgs and
+// defs. The request advertises defs, and the deferred tools of the index msgs
+// carry, or would with calls remaining when the author's calls are spent
+// (t.toolLimited). Any difference from the account, or a tool without a
+// reason, is an error that fails the dispatch and writes no row. e.mu is held.
+func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn, msgs []transport.Message, defs []transport.Tool, stage accountStage) error {
 	offers, err := e.authorToolOffers(t)
 	if err != nil {
 		return err
@@ -55,13 +55,38 @@ func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn,
 			return fmt.Errorf("granted tool %s is withheld with an empty reason", w.Tool)
 		}
 	}
+	// A request carries the index exactly when it carries the two built-in
+	// tools; an index without them, them without an index, or one of them
+	// without the other is a difference. The index is the message the engine
+	// placed: user text that reads as one is the user's.
+	index, carried, err := carriedMCPIndex(msgs, t.authorIndex)
+	if err != nil {
+		return err
+	}
+	describes, calls := advertisesTool(defs, tools.NameMCPDescribe), advertisesTool(defs, tools.NameMCPCall)
+	if describes != calls {
+		return fmt.Errorf("request advertises one of %s and %s without the other", tools.NameMCPDescribe, tools.NameMCPCall)
+	}
+	if carried != calls {
+		if carried {
+			return fmt.Errorf("request carries an index and does not advertise %s", tools.NameMCPCall)
+		}
+		return fmt.Errorf("request advertises %s and carries no index", tools.NameMCPCall)
+	}
 	advertised := defs
 	if t.toolLimited {
 		if advertised, _, err = e.roleToolDefs(t, t.eff.Preset.Tools, t.author, 1, true); err != nil {
 			return err
 		}
+		index = nil
+		if carriesMCPIndex(advertised) {
+			// The index the request would carry with calls remaining.
+			if index, err = e.mcpIndexLines(t, t.eff.Preset.Tools, t.author); err != nil {
+				return err
+			}
+		}
 	}
-	identities, err := e.advertisedIdentities(t, advertised)
+	identities, err := e.advertisedIdentities(t, advertised, index)
 	if err != nil {
 		return err
 	}
@@ -72,11 +97,41 @@ func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn,
 	return e.withdrawFromAccount(tx, emit, t, round, offers, identities)
 }
 
-// advertisedIdentities resolves the definitions of a request to tool
-// identities: a built-in tool by its name, a direct MCP tool to
-// <server>/<tool> through the turn's mapping. unstage_effect is an engine
-// helper and is left out.
-func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]string, error) {
+// carriedMCPIndex returns the lines of the index msgs carry: inserted, the
+// message withMCPIndex placed, which must be the first message after the
+// leading system messages. A request the engine placed no index in carries
+// none, whatever its messages read.
+func carriedMCPIndex(msgs []transport.Message, inserted *transport.Message) ([]string, bool, error) {
+	if inserted == nil {
+		return nil, false, nil
+	}
+	at := 0
+	for at < len(msgs) && msgs[at].Role == "system" {
+		at++
+	}
+	if at >= len(msgs) || msgs[at].Role != inserted.Role || msgs[at].Content != inserted.Content {
+		return nil, false, fmt.Errorf("request does not carry the engine's index where it is placed")
+	}
+	lines, ok := prompt.MCPIndexLines(*inserted)
+	if !ok {
+		return nil, false, fmt.Errorf("the engine's index message holds no index")
+	}
+	return lines, true, nil
+}
+
+// advertisesTool reports whether defs hold a definition named name.
+func advertisesTool(defs []transport.Tool, name string) bool {
+	return slices.ContainsFunc(defs, func(d transport.Tool) bool { return d.Function.Name == name })
+}
+
+// advertisedIdentities resolves the definitions of a request, and the lines of
+// the index it carries, to tool identities: a built-in tool by its name, a
+// direct MCP tool to <server>/<tool> through the turn's mapping, a deferred
+// tool by the <server>/<tool> its index line begins with. A definition under a
+// deferred tool's provider name, and an index line for a tool the turn does
+// not offer by index, are errors. unstage_effect,
+// mcp_describe and mcp_call are engine helpers and are left out.
+func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool, index []string) ([]string, error) {
 	var out []string
 	for _, d := range defs {
 		name := d.Function.Name
@@ -85,7 +140,7 @@ func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]str
 		}
 		if name == tools.NameMCPDescribe || name == tools.NameMCPCall {
 			// The two built-in tools of the index stand for the deferred tools
-			// of the request, which are added below.
+			// of the request, which the index's lines name below.
 			continue
 		}
 		if _, _, ok := tools.Lookup(name); ok {
@@ -96,12 +151,18 @@ func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]str
 		if !ok {
 			return nil, fmt.Errorf("request advertises %q, which is no tool of the turn", name)
 		}
+		if en.ByIndex {
+			// A deferred tool is advertised only through the index.
+			return nil, fmt.Errorf("request advertises %s/%s, which the turn offers by index, as %q", en.Server, en.Tool, name)
+		}
 		out = append(out, en.Server+"/"+en.Tool)
 	}
-	if carriesMCPIndex(defs) {
-		for _, en := range e.mcpDeferredEntries(t, t.eff.Preset.Tools, t.author) {
-			out = append(out, en.Server+"/"+en.Tool)
+	for _, line := range index {
+		id, _, _ := strings.Cut(line, " ")
+		if en, ok := e.mcpEntryOf(t, id); !ok || !en.ByIndex {
+			return nil, fmt.Errorf("the index names %s, which the turn does not offer by index", id)
 		}
+		out = append(out, id)
 	}
 	return out, nil
 }

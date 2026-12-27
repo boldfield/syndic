@@ -41,3 +41,24 @@ func MCPIndex(lines []string, rand io.Reader) (transport.Message, error) {
 	}
 	return transport.Message{}, ErrDelimiterCollision
 }
+
+// MCPIndexLines returns the fenced lines of an index message MCPIndex built,
+// and false for any other message.
+func MCPIndexLines(m transport.Message) ([]string, bool) {
+	if m.Role != "user" {
+		return nil, false
+	}
+	rest, ok := strings.CutPrefix(m.Content, mcpIndexLine+"\n===== ")
+	if !ok {
+		return nil, false
+	}
+	d, rest, ok := strings.Cut(rest, " BEGIN "+MCPIndexLabel+" =====\n")
+	if !ok || strings.Contains(d, "\n") {
+		return nil, false
+	}
+	body, ok := strings.CutSuffix(rest, "\n===== "+d+" END "+MCPIndexLabel+" =====\n")
+	if !ok || body == "" {
+		return nil, false
+	}
+	return strings.Split(body, "\n"), true
+}
