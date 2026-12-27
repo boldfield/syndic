@@ -840,17 +840,26 @@ func TestConnectionCloseWithWaitingNextEvent(t *testing.T) {
 }
 
 func TestDialRejectsNonHelloReply(t *testing.T) {
-	cases := map[string]any{
-		"status reply":   wire.StatusReply{RunID: "not-a-hello"},
-		"wrong protocol": wire.HelloReply{Protocol: 1, RunID: "run-1"},
+	turns := []string{wire.FeatureTurns}
+	cases := map[string]struct {
+		body any
+		// ok: Dial succeeds; lacks: it fails with ErrEngineLacksTurns.
+		ok, lacks bool
+	}{
+		"status reply":          {body: wire.StatusReply{RunID: "not-a-hello"}},
+		"wrong protocol":        {body: wire.HelloReply{Protocol: 1, RunID: "run-1"}},
+		"wrong protocol, turns": {body: wire.HelloReply{Protocol: wire.ProtocolVersion - 1, Features: turns, RunID: "run-1"}},
+		"current, no turns":     {body: wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1"}, lacks: true},
+		"current, other only":   {body: wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureRetry}, RunID: "run-1"}, lacks: true},
+		"current, turns":        {body: wire.HelloReply{Protocol: wire.ProtocolVersion, Features: turns, RunID: "run-1"}, ok: true},
 	}
-	for name, body := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			server := startTestServer(t, func(r *wire.Reader, w *wire.Writer) {
 				if _, err := r.Read(); err != nil {
 					return
 				}
-				reply, _ := wire.NewReply("", body)
+				reply, _ := wire.NewReply("", tc.body)
 				_ = w.Write(reply)
 				_, _ = r.Read()
 			})
@@ -859,9 +868,19 @@ func TestDialRejectsNonHelloReply(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			c, err := Dial(ctx, server.addr, "test-client", "1.0")
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("Dial: %v", err)
+				}
+				_ = c.Close()
+				return
+			}
 			if err == nil {
 				_ = c.Close()
 				t.Fatalf("expected Dial to fail")
+			}
+			if got := errors.Is(err, ErrEngineLacksTurns); got != tc.lacks {
+				t.Fatalf("errors.Is(err, ErrEngineLacksTurns) = %v, want %v (err %v)", got, tc.lacks, err)
 			}
 		})
 	}
