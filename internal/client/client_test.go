@@ -10,7 +10,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +31,7 @@ func TestDialSuccess(t *testing.T) {
 		}
 
 		reply, _ := wire.NewReply("", wire.HelloReply{
+			Features:      []string{wire.FeatureTurns},
 			EngineVersion: "1.0",
 			Protocol:      wire.ProtocolVersion,
 			RunID:         "run-1",
@@ -85,6 +88,7 @@ func TestDialContextCancellation(t *testing.T) {
 		frame, _ := r.Read()
 		if frame.Type == wire.RequestHello {
 			reply, _ := wire.NewReply("", wire.HelloReply{
+				Features:      []string{wire.FeatureTurns},
 				EngineVersion: "1.0",
 				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
@@ -138,6 +142,7 @@ func TestConcurrentRequests(t *testing.T) {
 		frame, _ := r.Read()
 		if frame.Type == wire.RequestHello {
 			reply, _ := wire.NewReply("", wire.HelloReply{
+				Features:      []string{wire.FeatureTurns},
 				EngineVersion: "1.0",
 				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
@@ -218,6 +223,7 @@ func TestErrorReply(t *testing.T) {
 			}
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
+					Features:      []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -283,6 +289,7 @@ func TestContent(t *testing.T) {
 			frame, _ := r.Read()
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
+					Features:      []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -356,6 +363,7 @@ func TestContentSHA256Mismatch(t *testing.T) {
 		frame, _ := r.Read()
 		if frame.Type == wire.RequestHello {
 			reply, _ := wire.NewReply("", wire.HelloReply{
+				Features:      []string{wire.FeatureTurns},
 				EngineVersion: "1.0",
 				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
@@ -403,6 +411,7 @@ func TestContentShortFinalPage(t *testing.T) {
 			}
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
+					Features:      []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -462,6 +471,7 @@ func TestSubscribeAndNextEvent(t *testing.T) {
 			}
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
+					Features:      []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -542,6 +552,7 @@ func TestEventBetweenRequestAndReply(t *testing.T) {
 			}
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
+					Features:      []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -629,6 +640,7 @@ func TestErrorFrameWithNoID(t *testing.T) {
 			}
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
+					Features:      []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -727,6 +739,7 @@ func TestConnectionCloseWithWaitingRequest(t *testing.T) {
 		frame, _ := r.Read()
 		if frame.Type == wire.RequestHello {
 			reply, _ := wire.NewReply("", wire.HelloReply{
+				Features:      []string{wire.FeatureTurns},
 				EngineVersion: "1.0",
 				Protocol:      wire.ProtocolVersion,
 				RunID:         "run-1",
@@ -827,17 +840,26 @@ func TestConnectionCloseWithWaitingNextEvent(t *testing.T) {
 }
 
 func TestDialRejectsNonHelloReply(t *testing.T) {
-	cases := map[string]any{
-		"status reply":   wire.StatusReply{RunID: "not-a-hello"},
-		"wrong protocol": wire.HelloReply{Protocol: 1, RunID: "run-1"},
+	turns := []string{wire.FeatureTurns}
+	cases := map[string]struct {
+		body any
+		// ok: Dial succeeds; lacks: it fails with ErrEngineLacksTurns.
+		ok, lacks bool
+	}{
+		"status reply":          {body: wire.StatusReply{RunID: "not-a-hello"}},
+		"wrong protocol":        {body: wire.HelloReply{Protocol: 1, RunID: "run-1"}},
+		"wrong protocol, turns": {body: wire.HelloReply{Protocol: wire.ProtocolVersion - 1, Features: turns, RunID: "run-1"}},
+		"current, no turns":     {body: wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1"}, lacks: true},
+		"current, other only":   {body: wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureRetry}, RunID: "run-1"}, lacks: true},
+		"current, turns":        {body: wire.HelloReply{Protocol: wire.ProtocolVersion, Features: turns, RunID: "run-1"}, ok: true},
 	}
-	for name, body := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			server := startTestServer(t, func(r *wire.Reader, w *wire.Writer) {
 				if _, err := r.Read(); err != nil {
 					return
 				}
-				reply, _ := wire.NewReply("", body)
+				reply, _ := wire.NewReply("", tc.body)
 				_ = w.Write(reply)
 				_, _ = r.Read()
 			})
@@ -846,9 +868,19 @@ func TestDialRejectsNonHelloReply(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			c, err := Dial(ctx, server.addr, "test-client", "1.0")
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("Dial: %v", err)
+				}
+				_ = c.Close()
+				return
+			}
 			if err == nil {
 				_ = c.Close()
 				t.Fatalf("expected Dial to fail")
+			}
+			if got := errors.Is(err, ErrEngineLacksTurns); got != tc.lacks {
+				t.Fatalf("errors.Is(err, ErrEngineLacksTurns) = %v, want %v (err %v)", got, tc.lacks, err)
 			}
 		})
 	}
@@ -863,6 +895,7 @@ func TestContextCancellation(t *testing.T) {
 			}
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
+					Features:      []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -911,6 +944,7 @@ func TestAlreadyCancelledContextThenSuccessfulRequest(t *testing.T) {
 			}
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
+					Features:      []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -966,6 +1000,7 @@ func TestUnknownEventKind(t *testing.T) {
 			}
 			if frame.Type == wire.RequestHello {
 				reply, _ := wire.NewReply("", wire.HelloReply{
+					Features:      []string{wire.FeatureTurns},
 					EngineVersion: "1.0",
 					Protocol:      wire.ProtocolVersion,
 					RunID:         "run-1",
@@ -1104,7 +1139,7 @@ func helloThen(rest func(frame wire.Frame, w *wire.Writer) bool) func(*wire.Read
 				return
 			}
 			if frame.Type == wire.RequestHello {
-				reply, _ := wire.NewReply("", wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1"})
+				reply, _ := wire.NewReply("", wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-1"})
 				_ = w.Write(reply)
 				continue
 			}
@@ -1294,5 +1329,48 @@ func TestCancelDuringBlockedWrite(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Status did not return after cancel during blocked write")
+	}
+}
+
+// TestDialRefusesEngineWithoutTurns: a reply that lacks the turns feature is
+// refused with an error that says the engine is older; the client sends
+// nothing after its hello and the connection is closed.
+func TestDialRefusesEngineWithoutTurns(t *testing.T) {
+	var sawHello atomic.Bool
+	extra := make(chan wire.Frame, 1)
+	server := startTestServer(t, func(r *wire.Reader, w *wire.Writer) {
+		frame, err := r.Read()
+		if err != nil {
+			return
+		}
+		var req wire.HelloRequest
+		if frame.Type == wire.RequestHello && json.Unmarshal(frame.Body, &req) == nil && slices.Contains(req.Features, wire.FeatureTurns) {
+			sawHello.Store(true)
+		}
+		reply, _ := wire.NewReply("", wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1", Features: []string{wire.FeatureRetry}})
+		_ = w.Write(reply)
+		// The client closes the connection; anything it sent first is seen.
+		if next, err := r.Read(); err == nil {
+			extra <- next
+		}
+		close(extra)
+	})
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, server.addr, "test-client", "1.0")
+	if c != nil {
+		_ = c.Close()
+		t.Fatal("Dial returned a client for an engine without turns")
+	}
+	if !errors.Is(err, ErrEngineLacksTurns) || !errors.Is(err, ErrEngineOlder) {
+		t.Fatalf("err = %v, want ErrEngineLacksTurns", err)
+	}
+	if !sawHello.Load() {
+		t.Fatal("the client's hello did not declare turns")
+	}
+	if f, ok := <-extra; ok {
+		t.Fatalf("client sent %s after the refused hello", f.Type)
 	}
 }

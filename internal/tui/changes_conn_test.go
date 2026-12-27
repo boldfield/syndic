@@ -42,7 +42,7 @@ func (e *evidenceEngine) serve(t *testing.T, conn net.Conn) {
 		var body any = struct{}{}
 		switch f.Type {
 		case wire.RequestHello:
-			body = wire.HelloReply{Protocol: wire.ProtocolVersion, State: "running"}
+			body = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, State: "running"}
 		case wire.RequestEvidence:
 			var req wire.EvidenceRequest
 			if err := json.Unmarshal(f.Body, &req); err != nil {

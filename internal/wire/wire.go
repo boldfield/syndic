@@ -285,6 +285,9 @@ type HelloRequest struct {
 	Client        string `json:"client"`
 	ClientVersion string `json:"client_version"`
 	Protocol      int    `json:"protocol"`
+	// Features names what the client understands beyond the base protocol;
+	// the engine refuses a client without FeatureTurns (v17 delta, section 6).
+	Features []string `json:"features,omitempty"`
 }
 
 type HelloReply struct {
@@ -303,6 +306,11 @@ type HelloReply struct {
 	ReloadID         string `json:"reload_id,omitempty"`
 	RosterFileSHA256 string `json:"roster_file_sha256"`
 }
+
+// FeatureTurns is the hello feature of several open turns, declared in both
+// hello frames (v17 delta, section 6, "The declaration"). Each side refuses the
+// other without it.
+const FeatureTurns = "turns"
 
 // FeatureConversationNames is the hello feature of the conversation_name
 // request and of name on the items of conversations.

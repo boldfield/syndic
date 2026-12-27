@@ -687,12 +687,13 @@ func listBody(cursor string) string {
 	return `{"cursor":` + jsonString(cursor) + `}`
 }
 
-// noFeaturesEngine answers hello as an engine that has no feature to name.
+// noFeaturesEngine answers hello as an engine that has no feature to name
+// but turns, which every engine and client of this build declares.
 type noFeaturesEngine struct{ server.Engine }
 
 func (n noFeaturesEngine) Hello() wire.HelloReply {
 	h := n.Engine.Hello()
-	h.Features = nil
+	h.Features = []string{wire.FeatureTurns}
 	return h
 }
 

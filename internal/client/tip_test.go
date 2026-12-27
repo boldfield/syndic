@@ -26,7 +26,7 @@ func tipEngine(t *testing.T, features []string, reply func(wire.Frame) wire.Fram
 				hello, _ := wire.NewReply("", wire.HelloReply{
 					EngineVersion: "1.0", Protocol: wire.ProtocolVersion, RunID: "run-1",
 					RosterHash: "hash1", ManifestHash: ptrString("hash2"), State: "started",
-					Features: features,
+					Features: append([]string{wire.FeatureTurns}, features...),
 				})
 				_ = w.Write(hello)
 				continue
