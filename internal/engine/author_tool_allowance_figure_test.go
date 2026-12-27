@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -159,14 +160,28 @@ func TestReviewerIsShownBothCallsOfAContextLimitThenARange(t *testing.T) {
 	}
 	reqs := requestsOf(h, "reviewer")
 	evidence := fenced(t, reqs[0].Messages[len(reqs[0].Messages)-1].Content, "AUTHOR EVIDENCE")
-	if n := strings.Count(evidence, "call "); n < 2 {
-		t.Errorf("the evidence holds %d calls, want both:\n%s", n, evidence)
-	}
-	if !strings.Contains(evidence, tools.ErrCodeContextLimit) {
-		t.Errorf("the evidence lacks the context_limit result:\n%s", evidence)
-	}
-	if !strings.Contains(evidence, "executed") && !strings.Contains(evidence, "ok") {
-		t.Errorf("the evidence lacks the range read's result:\n%s", evidence)
+	// Each call's identity, arguments and full recorded result, verbatim.
+	for i, c := range calls {
+		args, err := h.Store.Content(c.ArgsSHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := h.Store.Content(c.Result.ResultSHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result) == 0 {
+			t.Fatalf("call %d has no recorded result body", i+1)
+		}
+		head := fmt.Sprintf("call %d: %s (id %s)\narguments:\n%s\nresult (%s", i+1, c.Name, c.ID, args, c.Result.Status)
+		if c.Result.ErrorCode != "" {
+			head += ", " + c.Result.ErrorCode
+		}
+		// The fenced evidence ends without its final newline.
+		want := strings.TrimRight(head+"):\n"+string(result), "\n")
+		if !strings.Contains(evidence, want) {
+			t.Errorf("the evidence lacks call %d as recorded, want\n%s\nin\n%s", i+1, want, evidence)
+		}
 	}
 	wantAllowanceFigure(t, h, reply.TurnID, journal.AuthorToolsLimitNotReached, journal.AuthorToolsAllowanceNotExhausted)
 }

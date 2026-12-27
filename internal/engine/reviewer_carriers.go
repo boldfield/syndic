@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"github.com/boldfield/syndic/internal/tools"
 	"slices"
 	"strings"
 
@@ -105,9 +106,9 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 	next.round = t.accountRound()
 	next.candidateHash = standInHash
 	next.candidate = author.standIn(authorMaxOut)
-	// The review carries the author's account of this loop, which is
-	// journaled only when the candidate is frozen: price the longest one.
-	if next.account, err = e.standInAccount(t.eff); err != nil {
+	// The review carries the author's account of this loop: its lists are
+	// already journaled, its figures are written when the candidate is frozen.
+	if next.account, err = e.roundAccountPriced(tx, t); err != nil {
 		return nil, err
 	}
 	deliberate := t.mode == config.ModeDeliberate
@@ -238,4 +239,53 @@ func (e *Engine) speculativeReview(rt *openTurn, id, delimiter string, blocks []
 		return prompt.DeliberateReview(rt.reviewInput(standInToken, delimiter), rt.proposals, rt.critiques, rt.disposition, own, rnd)
 	}
 	return prompt.DeliberateReReview(rt.reviewerRevisionInput(standInToken, delimiter, blocks), rt.proposals, rt.critiques, rt.disposition, own, rnd)
+}
+
+// roundAccountPriced is the account the review of the round the author's loop
+// is producing will carry, for pricing: the lists the journal holds for the
+// round, with bash, the one tool that can be withdrawn part-way, taken at its
+// longest if it is still offered, and the figures not yet written at their longest (the
+// widest counts, limit not-reached, allowance not-exhausted). A round with no
+// account row gets the stand-in account of the longest placement.
+func (e *Engine) roundAccountPriced(tx *journal.Tx, t *openTurn) (*prompt.AuthorToolsAccount, error) {
+	acct, ok, err := tx.AuthorToolAccount(t.id, t.accountRound())
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return e.standInAccount(t.eff)
+	}
+	out := accountForPrompt(acct)
+	out.Calls, out.Bound = e.maxCallsPerTurn(), e.maxCallsPerTurn()
+	out.LimitReached, out.AllowanceExhausted = false, false
+	longestCode := ""
+	for _, c := range prompt.AccountReasonCodes {
+		if len(c) > len(longestCode) {
+			longestCode = c
+		}
+	}
+	for i := 0; i < len(out.Offered); {
+		o := out.Offered[i]
+		if o.Name != tools.NameBash {
+			i++
+			continue
+		}
+		moved := *out
+		moved.Offered = append(append([]prompt.AccountTool(nil), out.Offered[:i]...), out.Offered[i+1:]...)
+		moved.Withdrawn = append(append([]prompt.AccountTool(nil), out.Withdrawn...), prompt.AccountTool{Name: o.Name, Reason: longestCode})
+		a, err := prompt.RenderAuthorTools(*out)
+		if err != nil {
+			return nil, err
+		}
+		b, err := prompt.RenderAuthorTools(moved)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) > len(a) {
+			*out = moved
+			continue
+		}
+		i++
+	}
+	return out, nil
 }

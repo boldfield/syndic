@@ -3,6 +3,7 @@ package engine
 import (
 	"crypto/rand"
 	"encoding/json"
+	"github.com/boldfield/syndic/internal/prompt"
 	"math"
 	"path/filepath"
 	"strings"
@@ -576,6 +577,45 @@ func TestSpeculativeRequestsCarryTheStandInAccount(t *testing.T) {
 			if !strings.Contains(all.String(), want) {
 				t.Errorf("%s request lacks %q", name, want)
 			}
+		}
+	}
+}
+
+// With the round's account lists journaled, the speculative review and its
+// repair carry those lists, not the longest placement of the granted set, and
+// the figures not yet written at their longest: the block is the one rendered
+// independently from the journaled row.
+func TestSpeculativeRequestsCarryTheRoundsJournaledLists(t *testing.T) {
+	f := newReviewerCarrierFixture(t, []string{tools.GroupRead}, 0)
+	err := f.store.Tx(func(tx *journal.Tx) error {
+		return tx.WriteAuthorToolAccount(journal.AuthorToolAccountInput{
+			TurnID: f.turn, Round: 0, Participant: "author", Line: journal.AuthorToolsLineNone,
+			Offered: []journal.AuthorToolOffered{{Name: tools.NameReadFile}, {Name: tools.NameListDir}, {Name: tools.NameSearchFiles}},
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := f.e.maxCallsPerTurn()
+	want, err := prompt.RenderAuthorTools(prompt.AuthorToolsAccount{
+		Offered: []prompt.AccountTool{{Name: tools.NameReadFile}, {Name: tools.NameListDir}, {Name: tools.NameSearchFiles}},
+		Calls:   bound, Bound: bound,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{carrierReview, carrierReviewRepair} {
+		rc := carrierNamed(t, f.carriers(t), "r1", name)
+		msgs, _, err := rc.render(stepSlots(f.calls, nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all strings.Builder
+		for _, m := range msgs {
+			all.WriteString(m.Content)
+		}
+		if !strings.Contains(all.String(), want) {
+			t.Errorf("%s request lacks the block rendered from the journaled row:\n%s", name, want)
 		}
 	}
 }
