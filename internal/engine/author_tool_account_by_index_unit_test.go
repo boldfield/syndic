@@ -1,0 +1,204 @@
+package engine
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/prompt"
+	"github.com/boldfield/syndic/internal/tools"
+)
+
+// deferredFixture is a fixture whose preset defers the server remote and
+// grants it and the local server, with the turn's offers built as a listing
+// would build them: remote's tools by index and local's direct.
+func deferredFixture(groups ...string) *offerFixture {
+	f := newOfferFixture(groups...)
+	f.t.eff.Preset.MCPDeferred = []string{"remote"}
+	f.mcpTurn()
+	var list []mcp.Tool
+	deferred := map[mcp.Tool]bool{}
+	for _, r := range mcpGrantsOf(f.e.roster, [][]string{groups}) {
+		tl := mcp.Tool{Server: r.Server, Tool: r.Tool}
+		list = append(list, tl)
+		deferred[tl] = f.t.eff.Preset.MCPDeferredServer(r.Server)
+	}
+	m, err := mcp.BuildMappingDeferred(list, deferred)
+	if err != nil {
+		panic(err)
+	}
+	f.t.mcp.names["author"] = m
+	return f
+}
+
+// A tool v13 defers is offered, listed by-index in place of a provider name,
+// and the three helpers are never listed.
+func TestAuthorToolOffersDeferredToolIsListedByIndex(t *testing.T) {
+	f := deferredFixture("mcp:remote", "mcp:local/a")
+	f.e.mu.Lock()
+	got, err := f.e.authorToolOffers(f.t)
+	f.e.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"remote/c", "remote/d", "local/a"}
+	if !slices.Equal(got.Granted, want) || !slices.Equal(got.Offered, want) || len(got.Withheld) != 0 {
+		t.Fatalf("granted %v, offered %v, withheld %v", got.Granted, got.Offered, got.Withheld)
+	}
+	for _, helper := range []string{tools.NameMCPDescribe, tools.NameMCPCall, tools.NameUnstageEffect} {
+		if slices.Contains(got.Granted, helper) || slices.Contains(got.Offered, helper) {
+			t.Errorf("helper %s is listed", helper)
+		}
+	}
+	acct := f.recordedAccount(t)
+	for _, o := range acct.Offered {
+		deferred := strings.HasPrefix(o.Name, "remote/")
+		if o.ByIndex != deferred || (deferred && o.ProviderName != "") || (!deferred && o.ProviderName == "") {
+			t.Errorf("offered %+v", o)
+		}
+	}
+	body, err := prompt.RenderAuthorTools(*accountForPrompt(acct))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"remote/c by-index\n", "remote/d by-index\n", "local/a as mcp_0_a\n"} {
+		if !strings.Contains(body, line) {
+			t.Errorf("body lacks %q:\n%s", line, body)
+		}
+	}
+	if strings.Contains(body, "mcp_describe") || strings.Contains(body, "mcp_call") {
+		t.Errorf("a helper is in the body:\n%s", body)
+	}
+}
+
+// A deferred tool is offered when the author's calls are spent: the account
+// is the one calls remaining would give, and passes the cross-check.
+func TestAuthorToolOffersDeferredToolWhenCallsAreSpent(t *testing.T) {
+	f := deferredFixture("mcp:remote")
+	f.t.toolLimited = true
+	f.t.toolCallsUsed = 1
+	f.e.mu.Lock()
+	defs, _, err := f.e.roleToolDefs(f.t, f.t.eff.Preset.Tools, "author", 0, true)
+	f.e.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err, written := f.record(t, defs); err != nil || !written {
+		t.Fatalf("err %v, written %v", err, written)
+	}
+}
+
+// A request that carries mcp_describe and mcp_call passes the cross-check with
+// none of the three helpers listed; the deferred tools are taken from the index.
+func TestRecordAuthorAccountTakesDeferredToolsFromTheIndex(t *testing.T) {
+	f := deferredFixture("mcp:remote", "mcp:local/a")
+	defs := f.advertisedDefs(t)
+	names := map[string]bool{}
+	for _, d := range defs {
+		names[d.Function.Name] = true
+	}
+	if !names[tools.NameMCPDescribe] || !names[tools.NameMCPCall] {
+		t.Fatalf("the request does not carry the two built-in tools: %v", names)
+	}
+	if err, written := f.record(t, defs); err != nil || !written {
+		t.Fatalf("err %v, written %v: the helpers must stay out of the comparison", err, written)
+	}
+	acct := f.recordedAccount(t)
+	for _, o := range acct.Offered {
+		if o.Name == tools.NameMCPDescribe || o.Name == tools.NameMCPCall {
+			t.Errorf("helper %s listed", o.Name)
+		}
+	}
+	// With the two tools taken away the index is gone: the deferred tools
+	// are offered and not advertised, which fails the dispatch.
+	var without = defs[:0:0]
+	for _, d := range defs {
+		if d.Function.Name != tools.NameMCPDescribe && d.Function.Name != tools.NameMCPCall {
+			without = append(without, d)
+		}
+	}
+	if err, written := f.record(t, without); err == nil || written {
+		t.Fatalf("err %v, written %v: a request with no index must not pass for a deferred offer", err, written)
+	}
+}
+
+// The canonical bytes behind account_ref hold the by-index line.
+func TestCanonicalAccountBytesHoldTheByIndexLine(t *testing.T) {
+	f := deferredFixture("mcp:remote", "mcp:local/a")
+	acct := f.recordedAccount(t)
+	b, err := canonicalAccountBytes(acct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "remote/c by-index\nremote/d by-index\n") || strings.Contains(string(b), "calls ") {
+		t.Errorf("canonical bytes:\n%s", b)
+	}
+}
+
+// The projection over a deferred set: each tool the preset could defer takes
+// the longer of its by-index and provider-name lines, and a real account of
+// the set, however placed, makes no request longer than the stand-in's bound.
+func TestStandInAccountOverADeferredSet(t *testing.T) {
+	const bound = 100
+	f := accountFixture([]string{"read", "mcp:remote", "mcp:big", "mcp:" + strings.Repeat("s", 32)}, bound)
+	f.t.eff.Preset.MCPDeferred = []string{"remote", "big", strings.Repeat("s", 32)}
+	stand, err := f.e.standInAccount(f.t.eff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standBounds := accountRequests(t, stand)
+	for _, o := range stand.Offered {
+		if o.Server == "" {
+			continue
+		}
+		direct := prompt.AccountTool{Server: o.Server, Tool: o.Tool, ProviderName: o.ProviderName}
+		if direct.ProviderName == "" {
+			direct.ProviderName = "mcp_0_" + strings.Repeat("a", min(40, len(o.Tool)))
+		}
+		a, errA := prompt.RenderAuthorTools(prompt.AuthorToolsAccount{Offered: []prompt.AccountTool{o}})
+		b, errB := prompt.RenderAuthorTools(prompt.AuthorToolsAccount{Offered: []prompt.AccountTool{direct}})
+		if errA != nil || errB != nil {
+			t.Fatal(errA, errB)
+		}
+		if len(a) < len(b) {
+			t.Errorf("%s/%s is on a shorter line than its other form", o.Server, o.Tool)
+		}
+	}
+
+	// Real accounts of the set: each deferred tool offered by-index or under a
+	// code, with a deferred server's tools in each list.
+	f.mcpTurn()
+	f.e.mu.Lock()
+	granted, err := f.e.authorGrantedTools(f.t)
+	f.e.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range prompt.AccountReasonCodes {
+		for place := range 4 {
+			a := &prompt.AuthorToolsAccount{Bound: bound, Calls: bound, LimitReached: true}
+			for i, g := range granted {
+				tool := accountToolOf(g)
+				switch list := (place + i) % 3; {
+				case place == 0 || list == 0:
+					if tool.Server != "" {
+						tool.ByIndex = true
+					}
+					a.Offered = append(a.Offered, tool)
+				case list == 1:
+					tool.Reason = code
+					a.Withdrawn = append(a.Withdrawn, tool)
+				default:
+					tool.Reason = code
+					a.Withheld = append(a.Withheld, tool)
+				}
+			}
+			for kind, size := range accountRequests(t, a) {
+				if size > standBounds[kind] {
+					t.Fatalf("%s: a real account of the deferred set makes it %d bytes, the stand-in's bound is %d", kind, size, standBounds[kind])
+				}
+			}
+		}
+	}
+}

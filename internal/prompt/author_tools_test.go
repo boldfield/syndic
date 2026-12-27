@@ -295,3 +295,37 @@ func TestDeliberateReviewsAddV8Paragraph(t *testing.T) {
 		t.Error("v5 review carries v8's paragraph")
 	}
 }
+
+// A tool v13 defers is listed `by-index`, in byte order with the direct lines,
+// and the instruction says the author reaches it through mcp_call.
+func TestRenderAuthorToolsByIndexLine(t *testing.T) {
+	acct := AuthorToolsAccount{
+		Offered: []AccountTool{
+			{Server: "wiki", Tool: "get", ProviderName: "mcp_2_get"},
+			{Server: "docs", Tool: "search", ByIndex: true},
+			{Name: "read_file"},
+			{Server: "docs", Tool: "alpha", ByIndex: true},
+		},
+		Calls: 1, Bound: 4,
+	}
+	body, err := RenderAuthorTools(acct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "syndic-author-tools/v1\noffered 4\ndocs/alpha by-index\ndocs/search by-index\nread_file\nwiki/get as mcp_2_get\nwithdrawn 0\nwithheld 0\ncalls 1/4\nlimit not-reached\n"
+	if body != want {
+		t.Errorf("body = %q, want %q", body, want)
+	}
+	for _, bad := range []AccountTool{
+		{Server: "docs", Tool: "search", ByIndex: true, ProviderName: "mcp_0_search"},
+		{Name: "read_file", ByIndex: true},
+		{Server: "docs", Tool: "search", ByIndex: true, Reason: "no_pin"},
+	} {
+		if _, err := RenderAuthorTools(AuthorToolsAccount{Offered: []AccountTool{bad}}); err == nil {
+			t.Errorf("%+v was rendered", bad)
+		}
+	}
+	if !strings.Contains(authorToolsNote, "A tool marked by-index is offered: the author reaches it through `mcp_call`.") {
+		t.Error("the instruction lacks the sentence on by-index")
+	}
+}

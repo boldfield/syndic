@@ -2280,3 +2280,22 @@ func TestSubmitRequestDecodeIgnoresRequireTip(t *testing.T) {
 		}
 	}
 }
+
+// by_index is present for a deferred tool of the author_tools event and absent
+// when false (v5 addendum 1, section 4).
+func TestAuthorToolOfferedByIndexIsOmittedWhenFalse(t *testing.T) {
+	direct, err := json.Marshal(AuthorToolOffered{Name: "wiki/get", ProviderName: "mcp_0_get"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(direct), `{"name":"wiki/get","provider_name":"mcp_0_get"}`; got != want {
+		t.Errorf("direct tool = %s, want %s", got, want)
+	}
+	deferred, err := json.Marshal(AuthorToolOffered{Name: "docs/search", ByIndex: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(deferred), `{"name":"docs/search","by_index":true}`; got != want {
+		t.Errorf("deferred tool = %s, want %s", got, want)
+	}
+}

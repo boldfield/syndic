@@ -114,8 +114,8 @@ func accountLines(tools []AccountTool, offered bool) ([]string, error) {
 				return nil, fmt.Errorf("account: offered tool %q has a reason", name)
 			}
 			if t.Server == "" {
-				if t.ProviderName != "" {
-					return nil, fmt.Errorf("account: engine tool %q has a provider name", name)
+				if t.ProviderName != "" || t.ByIndex {
+					return nil, fmt.Errorf("account: engine tool %q has a provider name or a by-index mark", name)
 				}
 				lines = append(lines, name)
 				continue
