@@ -203,17 +203,17 @@ func TestBudgetProjectionCarriesTheAccountOverADeferredSet(t *testing.T) {
 		t.Fatalf("admission %d without an account, %d by-index, %d at the longest form", without, admission(forms["by-index"]), with)
 	}
 
-	run := func(bound int) (*enginetest.Harness, error) {
+	run := func(bound int) (*enginetest.Harness, wire.SubmitReply, error) {
 		c := mcpCallHarness{
 			roster:  mcpDeferredReviewRoster,
 			scripts: map[string][]fake.Step{"author": {enginetest.Reply(authorText)}, "reviewer": {approveStep()}},
 			opts:    []enginetest.Option{enginetest.WithContextBound("reviewer", bound)},
 		}
 		h, _ := c.start(t)
-		_, err := h.Engine.Submit(toolReq("s1", "mcpdeferreview", workspaceDir(t)))
-		return h, err
+		reply, err := h.Engine.Submit(toolReq("s1", "mcpdeferreview", workspaceDir(t)))
+		return h, reply, err
 	}
-	h, err := run(with - 1)
+	h, _, err := run(with - 1)
 	we := wantBudgetError(t, err, "context")
 	if we.Participant == nil || *we.Participant != "reviewer" || we.Limit == nil || *we.Limit != int64(with-1) ||
 		we.Admission == nil || *we.Admission != int64(with) {
@@ -222,7 +222,49 @@ func TestBudgetProjectionCarriesTheAccountOverADeferredSet(t *testing.T) {
 	if n := len(requestsOf(h, "author")) + len(requestsOf(h, "reviewer")); n != 0 {
 		t.Fatalf("%d requests dispatched for a refused submission", n)
 	}
-	if _, err := run(with); err != nil {
+	h, reply, err := run(with)
+	if err != nil {
 		t.Fatalf("at the bound %d: %v", with, err)
+	}
+	// The admitted turn runs to its end, and its reviewer's request carries
+	// the account with docs/alpha by index.
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	reviewer := requestsOf(h, "reviewer")
+	if len(reviewer) == 0 {
+		t.Fatal("no reviewer request at the bound")
+	}
+	if body := wantAccount(t, "reviewer request at the bound", reviewer[0], false); !strings.Contains(body, "docs/alpha by-index\n") {
+		t.Errorf("the reviewer's account does not list docs/alpha by index:\n%s", body)
+	}
+}
+
+// Text a user submits that reads as an index is the user's request, not the
+// engine's index: a solo turn with no tools whose request is a copy of an
+// index message sends it as the request and completes with an account.
+func TestCopiedIndexTextIsTheUsersRequest(t *testing.T) {
+	copied, err := prompt.MCPIndex([]string{"docs/alpha read: searches"}, strings.NewReader(strings.Repeat("a", 64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := prompt.MCPIndexLines(copied); !ok {
+		t.Fatal("the copied text does not read as an index")
+	}
+	c := mcpCallHarness{scripts: map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}}
+	h, _ := c.start(t)
+	preset := "solo"
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: copied.Content, Preset: &preset, Workspace: workspaceDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	reqs := requestsOf(h, "author")
+	if len(reqs) != 1 {
+		t.Fatalf("%d author requests, want 1", len(reqs))
+	}
+	if len(reqs[0].Tools) != 0 || !strings.Contains(messagesText(reqs[0]), copied.Content) {
+		t.Errorf("the request carries %d tools and the copied text %v", len(reqs[0].Tools), strings.Contains(messagesText(reqs[0]), copied.Content))
+	}
+	if _, ok := accountOf(t, h, reply.TurnID, 0); !ok {
+		t.Error("no account for the turn")
 	}
 }

@@ -98,8 +98,8 @@ func TestAuthorToolOffersDeferredToolWhenCallsAreSpent(t *testing.T) {
 	f.e.mu.Lock()
 	msgs := f.requestMsgs(t, defs)
 	f.e.mu.Unlock()
-	if _, ok := carriedMCPIndex(msgs); ok {
-		t.Fatal("the spent request carries an index")
+	if len(msgs) != 1 || f.t.authorIndex != nil {
+		t.Fatalf("the spent request carries an index: %d messages, index %v", len(msgs), f.t.authorIndex)
 	}
 	spent, err := f.recordRow(t, msgs, defs)
 	if err != nil || spent == nil {
@@ -233,10 +233,11 @@ func TestStandInAccountOverADeferredSet(t *testing.T) {
 	}
 }
 
-// The cross-check compares the account with the index the request carries: an
-// index that leaves out a deferred tool the account offers, or names one it
-// does not, or a request that carries the two built-in tools and no index,
-// fails the dispatch and writes no account.
+// The cross-check compares the account with the index the engine placed in
+// the request: an index that leaves out a deferred tool the account offers, or
+// names one it does not or one the turn offers direct, an index not where the
+// engine places it, a request that carries the two built-in tools and no index
+// or one of them without the other, fails the dispatch and writes no account.
 func TestRecordAuthorAccountRefusesAnIndexThatDiffersFromTheAccount(t *testing.T) {
 	f := deferredFixture("mcp:remote", "mcp:local/a")
 	defs := f.advertisedDefs(t)
@@ -250,24 +251,68 @@ func TestRecordAuthorAccountRefusesAnIndexThatDiffersFromTheAccount(t *testing.T
 		t.Fatalf("index lines %q", lines)
 	}
 	request := transport.Message{Role: "user", Content: "the request"}
-	withIndex := func(lines ...string) []transport.Message {
+	indexOf := func(lines ...string) transport.Message {
 		block, err := prompt.MCPIndex(lines, standInReader(standInDelimiter(nil, lines...)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return []transport.Message{block, request}
+		return block
 	}
-	if err, written := f.recordWith(t, withIndex(lines...), defs); err != nil || !written {
+	// placed records block as the index the engine placed, nil for none, and
+	// runs the cross-check for a request carrying msgs and ds.
+	placed := func(fx *offerFixture, block *transport.Message, msgs []transport.Message, ds []transport.Tool) (error, bool) {
+		fx.t.authorIndex = block
+		return fx.recordWith(t, msgs, ds)
+	}
+	full := indexOf(lines...)
+	if err, written := placed(f, &full, []transport.Message{full, request}, defs); err != nil || !written {
 		t.Fatalf("the index the request carries: err %v, written %v", err, written)
 	}
-	for name, msgs := range map[string][]transport.Message{
-		"a deferred tool left out":  withIndex(lines[0]),
-		"a tool the account lacks":  withIndex(append(slices.Clone(lines), "remote/e read: ")...),
-		"no index":                  {request},
-		"the index after a message": {request, withIndex(lines...)[0]},
+	short, extra := indexOf(lines[0]), indexOf(append(slices.Clone(lines), "remote/e read: ")...)
+	direct := indexOf(append(slices.Clone(lines), "local/a read: ")...)
+	for _, tc := range []struct {
+		name  string
+		block *transport.Message
+		msgs  []transport.Message
+	}{
+		{"a deferred tool left out", &short, []transport.Message{short, request}},
+		{"a tool the account lacks", &extra, []transport.Message{extra, request}},
+		{"a direct tool in the index", &direct, []transport.Message{direct, request}},
+		{"no index", nil, []transport.Message{request}},
+		{"the placed index missing", &full, []transport.Message{request}},
+		{"the index after a message", &full, []transport.Message{request, full}},
 	} {
-		if err, written := f.recordWith(t, msgs, defs); err == nil || written {
-			t.Errorf("%s: err %v, written %v", name, err, written)
+		if err, written := placed(f, tc.block, tc.msgs, defs); err == nil || written {
+			t.Errorf("%s: err %v, written %v", tc.name, err, written)
+		}
+	}
+
+	// local/a, whose mapping is direct, taken from the definitions and named
+	// only in the index: the index names a tool the turn does not offer by
+	// index.
+	var noA []transport.Tool
+	for _, d := range defs {
+		if en, ok := f.e.mcpEntryByName(f.t, d.Function.Name); !ok || en.Server != "local" {
+			noA = append(noA, d)
+		}
+	}
+	if len(noA) != len(defs)-1 {
+		t.Fatalf("local/a is not among the definitions %v", defs)
+	}
+	if err, written := placed(f, &direct, []transport.Message{direct, request}, noA); err == nil || written {
+		t.Errorf("local/a only in the index: err %v, written %v", err, written)
+	}
+
+	// One of the two built-in tools without the other.
+	for _, drop := range []string{tools.NameMCPDescribe, tools.NameMCPCall} {
+		var one []transport.Tool
+		for _, d := range defs {
+			if d.Function.Name != drop {
+				one = append(one, d)
+			}
+		}
+		if err, written := placed(f, &full, []transport.Message{full, request}, one); err == nil || written {
+			t.Errorf("the index without %s: err %v, written %v", drop, err, written)
 		}
 	}
 
@@ -284,33 +329,42 @@ func TestRecordAuthorAccountRefusesAnIndexThatDiffersFromTheAccount(t *testing.T
 		t.Fatal("the mapping has no entry for remote/d")
 	}
 	withD := append(slices.Clone(defs), transport.Tool{Type: "function", Function: transport.ToolFunction{Name: dName}})
-	for name, msgs := range map[string][]transport.Message{
-		"remote/d left out of the index": withIndex(lines[0]),
-		"remote/d in the index too":      withIndex(lines...),
+	for name, block := range map[string]*transport.Message{
+		"remote/d left out of the index": &short,
+		"remote/d in the index too":      &full,
 	} {
-		if err, written := f.recordWith(t, msgs, withD); err == nil || written {
+		if err, written := placed(f, block, []transport.Message{*block, request}, withD); err == nil || written {
 			t.Errorf("%s and advertised as %s: err %v, written %v", name, dName, err, written)
 		}
 	}
 
-	// An index carried without the two built-in tools is a difference: one
-	// that names a tool the account does not offer, and one that matches it.
+	// An index the engine placed without the two built-in tools is a
+	// difference: one that names a tool the account does not offer, and one
+	// that matches it.
 	var without []transport.Tool
 	for _, d := range defs {
 		if d.Function.Name != tools.NameMCPDescribe && d.Function.Name != tools.NameMCPCall {
 			without = append(without, d)
 		}
 	}
-	direct := newOfferFixture("mcp:local/a")
-	direct.mcpTurn()
-	directDefs := direct.advertisedDefs(t)
-	if err, written := direct.recordWith(t, withIndex("remote/c read: "), directDefs); err == nil || written {
+	directOnly := newOfferFixture("mcp:local/a")
+	directOnly.mcpTurn()
+	directDefs := directOnly.advertisedDefs(t)
+	unexpected := indexOf("remote/c read: ")
+	if err, written := placed(directOnly, &unexpected, []transport.Message{unexpected, request}, directDefs); err == nil || written {
 		t.Errorf("an unexpected index with no built-in tools: err %v, written %v", err, written)
 	}
-	if err, written := direct.recordWith(t, []transport.Message{request}, directDefs); err != nil || !written {
+	if err, written := placed(directOnly, nil, []transport.Message{request}, directDefs); err != nil || !written {
 		t.Fatalf("the same request with no index: err %v, written %v", err, written)
 	}
-	if err, written := f.recordWith(t, withIndex(lines...), without); err == nil || written {
+	if err, written := placed(f, &full, []transport.Message{full, request}, without); err == nil || written {
 		t.Errorf("the index with no built-in tools: err %v, written %v", err, written)
+	}
+
+	// Text that reads as an index and that the engine did not place is the
+	// user's: the request carries no index, and with no built-in tools the
+	// account is written.
+	if err, written := placed(directOnly, nil, []transport.Message{indexOf("remote/c read: "), request}, directDefs); err != nil || !written {
+		t.Errorf("index text the engine did not place: err %v, written %v", err, written)
 	}
 }

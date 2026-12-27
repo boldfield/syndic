@@ -5,6 +5,7 @@ import (
 
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/mcp"
+	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport"
 )
@@ -62,10 +63,12 @@ func TestCheckPartitionAndAdvertised(t *testing.T) {
 }
 
 // requestMsgs are the messages of a request that carries defs: the index, when
-// defs carry it, as dispatch places it, with a stand-in delimiter. e.mu is held.
+// defs carry it, as dispatch places it, with a stand-in delimiter, and kept as
+// the turn's authorIndex. e.mu is held.
 func (f *offerFixture) requestMsgs(t *testing.T, defs []transport.Tool) []transport.Message {
 	t.Helper()
 	msgs := []transport.Message{{Role: "user", Content: "the request"}}
+	f.t.authorIndex = nil
 	if !carriesMCPIndex(defs) {
 		return msgs
 	}
@@ -73,11 +76,12 @@ func (f *offerFixture) requestMsgs(t *testing.T, defs []transport.Tool) []transp
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgs, err = insertIndexFrom(lines, standInReader(standInDelimiter(nil, lines...)), msgs)
+	block, err := prompt.MCPIndex(lines, standInReader(standInDelimiter(nil, lines...)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return msgs
+	f.t.authorIndex = &block
+	return insertMCPIndex(msgs, block)
 }
 
 // record runs recordAuthorAccount for the fixture's turn in a transaction of

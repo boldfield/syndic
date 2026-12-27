@@ -126,11 +126,14 @@ func carriesMCPIndex(defs []transport.Tool) bool {
 // content: after any leading system messages. prior, when set, is the request
 // msgs continues; its index, if it carried one, is replaced, so the lines are
 // the same and the delimiter is this request's. A request whose defs do not
-// carry the index carries none. set names the tool set groups grants. e.mu is
-// held.
+// carry the index carries none. set names the tool set groups grants; under
+// the author's set the message placed is kept as t.authorIndex. e.mu is held.
 func (e *Engine) withMCPIndex(t *openTurn, set string, groups []string, caller string, prior *transport.CompleteRequest, msgs []transport.Message, defs []transport.Tool) ([]transport.Message, error) {
 	if prior != nil {
 		msgs = dropMCPIndex(msgs, prior.Tools)
+	}
+	if set == mcpSetTools {
+		t.authorIndex = nil
 	}
 	if !carriesMCPIndex(defs) {
 		return msgs, nil
@@ -139,7 +142,14 @@ func (e *Engine) withMCPIndex(t *openTurn, set string, groups []string, caller s
 	if err != nil {
 		return nil, err
 	}
-	return insertIndexFrom(lines, e.rand, msgs)
+	block, err := prompt.MCPIndex(lines, e.rand)
+	if err != nil {
+		return nil, err
+	}
+	if set == mcpSetTools {
+		t.authorIndex = &block
+	}
+	return insertMCPIndex(msgs, block), nil
 }
 
 // speculativeMCPIndex is withMCPIndex for a request the engine renders only to

@@ -152,6 +152,10 @@ type openTurn struct {
 	// allowanceLimited is set once the author of the current loop was limited
 	// because its allowance ran out, whichever statement it was then sent.
 	allowanceLimited bool
+	// authorIndex is the index message withMCPIndex placed in the author's
+	// latest request, nil when it placed none. The cross-check reads the
+	// index from it, never from text that only looks like one.
+	authorIndex *transport.Message
 	// screener applies the pre-send checks to the turn's web queries; its
 	// canary corpus holds every file-derived byte sequence the turn has
 	// carried to the model, seeded from the history at submit and fed by
