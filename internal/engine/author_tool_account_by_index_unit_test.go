@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -75,7 +76,9 @@ func TestAuthorToolOffersDeferredToolIsListedByIndex(t *testing.T) {
 // A deferred tool is offered when the author's calls are spent: the account
 // is the one calls remaining would give, and passes the cross-check.
 func TestAuthorToolOffersDeferredToolWhenCallsAreSpent(t *testing.T) {
-	f := deferredFixture("mcp:remote")
+	remaining := deferredFixture("mcp:remote", "mcp:local/a").recordedAccount(t)
+
+	f := deferredFixture("mcp:remote", "mcp:local/a")
 	f.t.toolLimited = true
 	f.t.toolCallsUsed = 1
 	f.e.mu.Lock()
@@ -84,8 +87,24 @@ func TestAuthorToolOffersDeferredToolWhenCallsAreSpent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(defs) != 0 {
+		t.Fatalf("the spent request carries %d definitions, want none", len(defs))
+	}
 	if err, written := f.record(t, defs); err != nil || !written {
 		t.Fatalf("err %v, written %v", err, written)
+	}
+	spent := f.recordedAccount(t)
+	if !reflect.DeepEqual(spent.Offered, remaining.Offered) || !reflect.DeepEqual(spent.Withheld, remaining.Withheld) || !reflect.DeepEqual(spent.Withdrawn, remaining.Withdrawn) {
+		t.Errorf("spent account %+v differs from the calls-remaining account %+v", spent, remaining)
+	}
+	marked := 0
+	for _, o := range spent.Offered {
+		if o.ByIndex {
+			marked++
+		}
+	}
+	if marked != 2 {
+		t.Errorf("%d by-index marks on the spent account, want 2: %+v", marked, spent.Offered)
 	}
 }
 

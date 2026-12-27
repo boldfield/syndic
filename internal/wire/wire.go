@@ -833,7 +833,10 @@ type ApplyReply struct {
 // account is carried by AccountRef and not inline.
 const AuthorToolsInlineMax = 16 << 10
 
-// AuthorToolOffered is one tool of an account's offered list.
+// AuthorToolOffered is one tool of an account's offered list. A direct MCP
+// tool carries ProviderName, the name its request definition and its evidence
+// use. A tool v13 defers is offered by index: ByIndex is true and ProviderName
+// is absent, for the tool has no provider name (v5 addendum 1, section 4).
 type AuthorToolOffered struct {
 	Name         string `json:"name"`
 	ProviderName string `json:"provider_name,omitempty"`

@@ -74,6 +74,16 @@ func TestReviewerAccountMixedDirectAndByIndexCalls(t *testing.T) {
 	if len(evs) == 0 {
 		t.Fatal("no author_tools event")
 	}
+	var inEvent []string
+	for _, o := range evs[0].Offered {
+		if o.ByIndex {
+			inEvent = append(inEvent, o.Name)
+		}
+	}
+	slices.Sort(inEvent)
+	if want := []string{"docs/alpha", "docs/fanout"}; !slices.Equal(inEvent, want) {
+		t.Errorf("by-index tools of the event %v, want %v", inEvent, want)
+	}
 	for _, o := range evs[0].Offered {
 		want := strings.HasPrefix(o.Name, "docs/")
 		if o.ByIndex != want || (o.ByIndex && o.ProviderName != "") || (!o.ByIndex && o.ProviderName == "") {
@@ -123,8 +133,10 @@ func TestAuthorToolsWireCarriesByIndex(t *testing.T) {
 	for _, o := range body.Offered {
 		got[o.Name] = o
 	}
-	if o := got["docs/alpha"]; !o.ByIndex || o.ProviderName != "" {
-		t.Errorf("docs/alpha = %+v", o)
+	for _, name := range []string{"docs/alpha", "docs/fanout"} {
+		if o, ok := got[name]; !ok || !o.ByIndex || o.ProviderName != "" {
+			t.Errorf("%s = %+v, present %v", name, o, ok)
+		}
 	}
 	if o := got["wiki/alpha"]; o.ByIndex || o.ProviderName == "" {
 		t.Errorf("wiki/alpha = %+v", o)
