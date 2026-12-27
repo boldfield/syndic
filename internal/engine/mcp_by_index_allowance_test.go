@@ -126,3 +126,31 @@ func TestMCPCallByIndexEnvelopeErrorIsDecidedInTheSkeleton(t *testing.T) {
 		t.Errorf("sent %d, MCP count %d", r.seam.sent(), r.mcpUsed)
 	}
 }
+
+// The skeleton prices an mcp_call whose envelope is invalid at its own capped
+// answer, not at a reservation. The bound leaves room for a valid call ahead of
+// a bad envelope, but not ahead of a second valid call, which is priced at its
+// reservation of 256 bytes: so the valid call is entered and sent in the one
+// case and refused for want of room in the other.
+func TestMCPCallByIndexEnvelopeErrorIsPricedInTheSkeletonNotReserved(t *testing.T) {
+	const bound = 11400
+	run := func(referee int, specs ...string) innerRun {
+		c := mcpCallHarness{
+			roster:  allowanceRoster(mcpIndexRoster, "65536", "512", 0),
+			referee: allowRefereeReplies(referee),
+			opts:    []enginetest.Option{enginetest.WithContextBound("author", bound)},
+		}
+		return runInnerCallsWith(t, c, "mcpsolo", specs...)
+	}
+	bad := run(1, byIndexSpec(`{"q":"ok"}`), `mcp_call|{"server":"docs"}`)
+	wantCodes(t, bad.calls, "", tools.ErrCodeBadArguments)
+	if e := bad.calls[0].Result.Entered; e == nil || !*e || bad.seam.sent() != 1 {
+		t.Errorf("valid call ahead of a bad envelope: entered %v, sent %d, want entered and 1", e, bad.seam.sent())
+	}
+	// The control: the same bound with a second valid call in place of the bad envelope.
+	control := run(0, byIndexSpec(`{"q":"ok"}`), byIndexSpec(`{"q":"ok"}`))
+	wantCodes(t, control.calls, tools.ErrCodeContextLimit, tools.ErrCodeContextLimit)
+	if control.seam.sent() != 0 {
+		t.Errorf("control: sent %d, want 0", control.seam.sent())
+	}
+}
