@@ -9,6 +9,7 @@ import (
 	"github.com/boldfield/syndic/internal/mcp"
 	"github.com/boldfield/syndic/internal/prompt"
 	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport"
 )
 
 // deferredFixture is a fixture whose preset defers the server remote and
@@ -218,6 +219,45 @@ func TestStandInAccountOverADeferredSet(t *testing.T) {
 					t.Fatalf("%s: a real account of the deferred set makes it %d bytes, the stand-in's bound is %d", kind, size, standBounds[kind])
 				}
 			}
+		}
+	}
+}
+
+// The cross-check compares the account with the index the request carries: an
+// index that leaves out a deferred tool the account offers, or names one it
+// does not, or a request that carries the two built-in tools and no index,
+// fails the dispatch and writes no account.
+func TestRecordAuthorAccountRefusesAnIndexThatDiffersFromTheAccount(t *testing.T) {
+	f := deferredFixture("mcp:remote", "mcp:local/a")
+	defs := f.advertisedDefs(t)
+	f.e.mu.Lock()
+	lines, err := f.e.mcpIndexLines(f.t, f.t.eff.Preset.Tools, f.t.author)
+	f.e.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "remote/c ") || !strings.HasPrefix(lines[1], "remote/d ") {
+		t.Fatalf("index lines %q", lines)
+	}
+	request := transport.Message{Role: "user", Content: "the request"}
+	withIndex := func(lines ...string) []transport.Message {
+		block, err := prompt.MCPIndex(lines, standInReader(standInDelimiter(nil, lines...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []transport.Message{block, request}
+	}
+	if err, written := f.recordWith(t, withIndex(lines...), defs); err != nil || !written {
+		t.Fatalf("the index the request carries: err %v, written %v", err, written)
+	}
+	for name, msgs := range map[string][]transport.Message{
+		"a deferred tool left out":  withIndex(lines[0]),
+		"a tool the account lacks":  withIndex(append(slices.Clone(lines), "remote/e read: ")...),
+		"no index":                  {request},
+		"the index after a message": {request, withIndex(lines...)[0]},
+	} {
+		if err, written := f.recordWith(t, msgs, defs); err == nil || written {
+			t.Errorf("%s: err %v, written %v", name, err, written)
 		}
 	}
 }

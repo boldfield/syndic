@@ -61,17 +61,45 @@ func TestCheckPartitionAndAdvertised(t *testing.T) {
 	}
 }
 
+// requestMsgs are the messages of a request that carries defs: the index, when
+// defs carry it, as dispatch places it, with a stand-in delimiter. e.mu is held.
+func (f *offerFixture) requestMsgs(t *testing.T, defs []transport.Tool) []transport.Message {
+	t.Helper()
+	msgs := []transport.Message{{Role: "user", Content: "the request"}}
+	if !carriesMCPIndex(defs) {
+		return msgs
+	}
+	lines, err := f.e.mcpIndexLines(f.t, f.t.eff.Preset.Tools, f.t.author)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err = insertIndexFrom(lines, standInReader(standInDelimiter(nil, lines...)), msgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msgs
+}
+
 // record runs recordAuthorAccount for the fixture's turn in a transaction of
 // the step fixture's journal, with defs as the request's definitions, and
 // reports the error and whether a row for round 0 exists afterwards.
 func (f *offerFixture) record(t *testing.T, defs []transport.Tool) (err error, written bool) {
+	t.Helper()
+	f.e.mu.Lock()
+	msgs := f.requestMsgs(t, defs)
+	f.e.mu.Unlock()
+	return f.recordWith(t, msgs, defs)
+}
+
+// recordWith is record for a request that carries msgs.
+func (f *offerFixture) recordWith(t *testing.T, msgs []transport.Message, defs []transport.Tool) (err error, written bool) {
 	t.Helper()
 	sf := newStepFixture(t)
 	f.t.id = sf.turn
 	f.e.mu.Lock()
 	defer f.e.mu.Unlock()
 	err = sf.store.Tx(func(tx *journal.Tx) error {
-		return f.e.recordAuthorAccount(tx, func(string, string, any) error { return nil }, f.t, defs, accountBuild)
+		return f.e.recordAuthorAccount(tx, func(string, string, any) error { return nil }, f.t, msgs, defs, accountBuild)
 	})
 	if rerr := sf.store.Tx(func(tx *journal.Tx) error {
 		_, written, _ = tx.AuthorToolAccount(sf.turn, 0)
@@ -96,7 +124,7 @@ func (f *offerFixture) recordedAccount(t *testing.T) *journal.AuthorToolAccount 
 		if err != nil {
 			return err
 		}
-		if err := f.e.recordAuthorAccount(tx, func(string, string, any) error { return nil }, f.t, defs, accountBuild); err != nil {
+		if err := f.e.recordAuthorAccount(tx, func(string, string, any) error { return nil }, f.t, f.requestMsgs(t, defs), defs, accountBuild); err != nil {
 			return err
 		}
 		acct, _, err = tx.AuthorToolAccount(sf.turn, 0)

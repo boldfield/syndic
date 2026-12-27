@@ -37,12 +37,12 @@ func (t *openTurn) accountRound() int {
 }
 
 // recordAuthorAccount builds, or for a later request of the round updates, the
-// author's tool account in the transaction of the request carrying defs. The
-// request advertises defs, or would with calls remaining when the author's
-// calls are spent (t.toolLimited). Any difference from the account, or a tool
-// without a reason, is an error that fails the dispatch and writes no row.
-// e.mu is held.
-func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn, defs []transport.Tool, stage accountStage) error {
+// author's tool account in the transaction of the request carrying msgs and
+// defs. The request advertises defs, and the deferred tools of the index msgs
+// carry, or would with calls remaining when the author's calls are spent
+// (t.toolLimited). Any difference from the account, or a tool without a
+// reason, is an error that fails the dispatch and writes no row. e.mu is held.
+func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn, msgs []transport.Message, defs []transport.Tool, stage accountStage) error {
 	offers, err := e.authorToolOffers(t)
 	if err != nil {
 		return err
@@ -56,12 +56,24 @@ func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn,
 		}
 	}
 	advertised := defs
+	var index []string
 	if t.toolLimited {
 		if advertised, _, err = e.roleToolDefs(t, t.eff.Preset.Tools, t.author, 1, true); err != nil {
 			return err
 		}
+		if carriesMCPIndex(advertised) {
+			// The index the request would carry with calls remaining.
+			if index, err = e.mcpIndexLines(t, t.eff.Preset.Tools, t.author); err != nil {
+				return err
+			}
+		}
+	} else if carriesMCPIndex(advertised) {
+		var ok bool
+		if index, ok = carriedMCPIndex(msgs); !ok {
+			return fmt.Errorf("request advertises %s and carries no index", tools.NameMCPCall)
+		}
 	}
-	identities, err := e.advertisedIdentities(t, advertised)
+	identities, err := e.advertisedIdentities(t, advertised, index)
 	if err != nil {
 		return err
 	}
@@ -72,11 +84,25 @@ func (e *Engine) recordAuthorAccount(tx *journal.Tx, emit hub.Emit, t *openTurn,
 	return e.withdrawFromAccount(tx, emit, t, round, offers, identities)
 }
 
-// advertisedIdentities resolves the definitions of a request to tool
-// identities: a built-in tool by its name, a direct MCP tool to
-// <server>/<tool> through the turn's mapping. unstage_effect is an engine
-// helper and is left out.
-func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]string, error) {
+// carriedMCPIndex returns the lines of the index msgs carry: the first message
+// after the leading system messages, where withMCPIndex places it.
+func carriedMCPIndex(msgs []transport.Message) ([]string, bool) {
+	at := 0
+	for at < len(msgs) && msgs[at].Role == "system" {
+		at++
+	}
+	if at >= len(msgs) {
+		return nil, false
+	}
+	return prompt.MCPIndexLines(msgs[at])
+}
+
+// advertisedIdentities resolves the definitions of a request, and the lines of
+// the index it carries, to tool identities: a built-in tool by its name, a
+// direct MCP tool to <server>/<tool> through the turn's mapping, a deferred
+// tool by the <server>/<tool> its index line begins with. unstage_effect,
+// mcp_describe and mcp_call are engine helpers and are left out.
+func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool, index []string) ([]string, error) {
 	var out []string
 	for _, d := range defs {
 		name := d.Function.Name
@@ -85,7 +111,7 @@ func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]str
 		}
 		if name == tools.NameMCPDescribe || name == tools.NameMCPCall {
 			// The two built-in tools of the index stand for the deferred tools
-			// of the request, which are added below.
+			// of the request, which the index's lines name below.
 			continue
 		}
 		if _, _, ok := tools.Lookup(name); ok {
@@ -98,10 +124,9 @@ func (e *Engine) advertisedIdentities(t *openTurn, defs []transport.Tool) ([]str
 		}
 		out = append(out, en.Server+"/"+en.Tool)
 	}
-	if carriesMCPIndex(defs) {
-		for _, en := range e.mcpDeferredEntries(t, t.eff.Preset.Tools, t.author) {
-			out = append(out, en.Server+"/"+en.Tool)
-		}
+	for _, line := range index {
+		id, _, _ := strings.Cut(line, " ")
+		out = append(out, id)
 	}
 	return out, nil
 }

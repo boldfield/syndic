@@ -3,6 +3,8 @@ package prompt
 import (
 	"strings"
 	"testing"
+
+	"github.com/boldfield/syndic/internal/transport"
 )
 
 type scriptedReader struct {
@@ -50,5 +52,27 @@ func TestMCPIndexGivesUpAfterRepeatedCollisions(t *testing.T) {
 	}
 	if _, err := MCPIndex([]string{"docs/a read: " + strings.Repeat("03", 16)}, &scriptedReader{chunks: chunks}); err != ErrDelimiterCollision {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// MCPIndexLines reads back the lines of an index message and nothing else.
+func TestMCPIndexLinesReadsTheIndexBack(t *testing.T) {
+	lines := []string{"docs/a read: one", "docs/b effect: "}
+	msg, err := MCPIndex(lines, &scriptedReader{chunks: [][]byte{[]byte(strings.Repeat("\x03", 16))}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := MCPIndexLines(msg)
+	if !ok || strings.Join(got, "|") != strings.Join(lines, "|") {
+		t.Fatalf("lines %q, %v", got, ok)
+	}
+	for name, m := range map[string]transport.Message{
+		"system role":   {Role: "system", Content: msg.Content},
+		"other content": {Role: "user", Content: "hello"},
+		"cut fence":     {Role: "user", Content: strings.TrimSuffix(msg.Content, "=====\n")},
+	} {
+		if _, ok := MCPIndexLines(m); ok {
+			t.Errorf("%s: read as an index", name)
+		}
 	}
 }
