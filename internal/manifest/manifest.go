@@ -958,6 +958,9 @@ func rosterToMap(roster *config.Roster) (map[string]interface{}, error) {
 	if roster.Engine.StopGrace != nil {
 		engine["stop_grace"] = roster.Engine.StopGrace.String()
 	}
+	if roster.Engine.MaxOpenTurns != nil {
+		engine["max_open_turns"] = *roster.Engine.MaxOpenTurns
+	}
 	roMap["engine"] = engine
 
 	retry := make(map[string]interface{})

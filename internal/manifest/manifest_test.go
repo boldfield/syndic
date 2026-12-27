@@ -2102,3 +2102,37 @@ func TestBuild_RefereeEarlierInputsMaxBytes(t *testing.T) {
 		t.Error("a roster with no referee records earlier_inputs_max_bytes")
 	}
 }
+
+func TestBuild_MaxOpenTurnsInManifest(t *testing.T) {
+	build := func(n *int) string {
+		db, cleanup := openTestDB(t)
+		defer cleanup()
+		store := journal.NewStore(db)
+		roster := &config.Roster{
+			Participants:  []config.Participant{{ID: "p1", Endpoint: "ep1", Model: "m1"}},
+			Endpoints:     []config.EndpointProfile{{Name: "ep1", BaseURL: "http://test"}},
+			DefaultPreset: "default",
+			Presets:       map[string]config.Preset{"default": {Mode: "solo", Author: "p1"}},
+			Pools:         map[string]config.Pool{},
+			Engine:        config.EngineSettings{MaxOpenTurns: n},
+		}
+		createTestProbeRun(t, store, "ep1", "m1", 0)
+		built, err := Build(Input{
+			Store: store, Roster: roster, RosterPath: "/r.toml", RosterFile: []byte("c"),
+			EngineVersion: "1.0", StartedAt: time.Unix(0, 0),
+			AdapterVersion: func(p config.Participant) string { return "1.0" },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(built.JSON)
+	}
+	two := 2
+	absent, set := build(nil), build(&two)
+	if strings.Contains(absent, "max_open_turns") {
+		t.Fatal("absent setting appears in manifest")
+	}
+	if !strings.Contains(set, `"max_open_turns":2`) {
+		t.Fatalf("set value missing from manifest: %s", set)
+	}
+}

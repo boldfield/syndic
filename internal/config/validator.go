@@ -633,6 +633,9 @@ func (r *Roster) Validate() error {
 	if r.Engine.StopGrace != nil && r.Engine.StopGrace.Duration <= 0 {
 		errs = append(errs, fmt.Errorf("engine.stop_grace must be positive"))
 	}
+	if r.Engine.MaxOpenTurns != nil && *r.Engine.MaxOpenTurns < 1 {
+		errs = append(errs, fmt.Errorf("engine.max_open_turns must be at least 1"))
+	}
 	errs = append(errs, r.validateRetrySuspend()...)
 	errs = append(errs, r.validateScopes()...)
 
