@@ -43,17 +43,9 @@ func TestStepReviewerActualRequestRefusedAtDispatchWithTheAuthorsBoundCandidate(
 	}
 	// The speculative request holds the round's account as well, so at the
 	// least bound the projection passes the reads may have no allowance: the
-	// bound is the least at which the calls run.
+	// bound is the least at which both reads run.
 	ran := func(r stepRun) bool {
-		if r.row == nil {
-			return false
-		}
-		for _, c := range r.calls(t) {
-			if c.Status != journal.ToolCallExecuted {
-				return false
-			}
-		}
-		return true
+		return r.row != nil && bothReadsRan(r.calls(t))
 	}
 	bound := firstBound(t, 6000, 40000, func(b int) bool { return ran(f.run(t, b)) })
 	r := f.run(t, bound)
@@ -64,15 +56,33 @@ func TestStepReviewerActualRequestRefusedAtDispatchWithTheAuthorsBoundCandidate(
 		t.Fatalf("turn ended %q %q, want incomplete budget:context:reviewer", r.row.TerminalState, r.row.TerminalReason)
 	}
 	// The speculative request stands in for the candidate at the author's
-	// bound and so fits at the bound the projection passes; the calls run.
-	for _, c := range r.calls(t) {
-		if c.Status != journal.ToolCallExecuted {
-			t.Errorf("call %s: status %q, want executed", c.Name, c.Status)
-		}
+	// bound and admitted both reads' results; the calls run.
+	calls := r.calls(t)
+	wantCalls(t, calls,
+		[2]string{journal.ToolCallExecuted, ""},
+		[2]string{journal.ToolCallExecuted, ""},
+	)
+	if !bothReadsRan(calls) {
+		t.Errorf("calls %+v, want c1 and c2 executed", calls)
 	}
 	if n := len(requestsOf(r.h, "reviewer")); n != 0 {
 		t.Errorf("the reviewer was sent %d requests, want none: its request was refused at dispatch", n)
 	}
+}
+
+// bothReadsRan reports whether calls are the author's two reads, c1 and c2,
+// both executed.
+func bothReadsRan(calls []journal.ToolCall) bool {
+	if len(calls) != 2 {
+		return false
+	}
+	for i, id := range []string{"c1", "c2"} {
+		c := calls[i]
+		if c.ProviderCallID != id || c.Name != tools.NameReadFile || c.Status != journal.ToolCallExecuted {
+			return false
+		}
+	}
+	return true
 }
 
 // A step of write_file then read_file whose skeleton fits, where the write

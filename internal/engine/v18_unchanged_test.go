@@ -25,7 +25,9 @@ func withMaxResultBytes(roster string, n string) string {
 
 // accountLines are the account's own differences from the golden file, which
 // was written before the account gained its allowance figure: its line, and
-// the clause of the reviewer's paragraph that names it.
+// the clause of the reviewer's paragraph that names it. Section 9 of the v18
+// delta lists only the line among the differences; whether the clause is one
+// is open (OQ-27 in docs/design/open-questions.md).
 var (
 	accountAllowanceLine = regexp.MustCompile(`\nallowance (not-)?exhausted\n`)
 	accountClause        = strings.NewReplacer("neither the evidence, `limit reached` nor `allowance exhausted` shows", "neither the evidence nor `limit reached` shows")
