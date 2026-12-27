@@ -41,7 +41,21 @@ func TestStepReviewerActualRequestRefusedAtDispatchWithTheAuthorsBoundCandidate(
 			return []enginetest.Option{enginetest.WithContextBound("reviewer", bound)}
 		},
 	}
-	bound := firstBound(t, 6000, 40000, func(b int) bool { return f.run(t, b).row != nil })
+	// The speculative request holds the stand-in account too, so at the least
+	// bound the projection passes the reads have no allowance: the bound is the
+	// least at which the calls run.
+	ran := func(r stepRun) bool {
+		if r.row == nil {
+			return false
+		}
+		for _, c := range r.calls(t) {
+			if c.Status != journal.ToolCallExecuted {
+				return false
+			}
+		}
+		return true
+	}
+	bound := firstBound(t, 6000, 40000, func(b int) bool { return ran(f.run(t, b)) })
 	r := f.run(t, bound)
 	if r.row == nil {
 		t.Fatal("the submission was refused at the least bound that passes the projection")

@@ -235,6 +235,9 @@ func TestReviewerAllowanceIsSetByTheSmallerReviewer(t *testing.T) {
 			t.Fatal(err)
 		}
 		rt.pkt.diffs = diffs
+		if rt.account, err = f.e.standInAccount(f.t.eff); err != nil {
+			t.Fatal(err)
+		}
 		var b strings.Builder
 		writeEvidenceCall(&b, 1, "read_file", f.calls[0].ID, []byte(`{"path":"a.txt"}`), slotEvidence(reservedOutcome(f.calls[0], l)))
 		rt.pkt.evidence = b.String()
@@ -552,5 +555,27 @@ func TestReserveIsRoundedWithTheRequestAtAFractionalRate(t *testing.T) {
 	}
 	if padded(got + 1) {
 		t.Errorf("request with the result at %d passes", got+1)
+	}
+}
+
+// The speculative review and its repair carry the account the candidate will
+// have, at its longest: the block with the longer allowance value.
+func TestSpeculativeRequestsCarryTheStandInAccount(t *testing.T) {
+	f := newReviewerCarrierFixture(t, []string{tools.GroupRead}, 0)
+	for _, name := range []string{carrierReview, carrierReviewRepair} {
+		rc := carrierNamed(t, f.carriers(t), "r1", name)
+		msgs, _, err := rc.render(stepSlots(f.calls, nil), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all strings.Builder
+		for _, m := range msgs {
+			all.WriteString(m.Content)
+		}
+		for _, want := range []string{" BEGIN AUTHOR TOOLS =====", "limit not-reached\nallowance not-exhausted\n"} {
+			if !strings.Contains(all.String(), want) {
+				t.Errorf("%s request lacks %q", name, want)
+			}
+		}
 	}
 }

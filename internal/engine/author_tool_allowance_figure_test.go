@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/boldfield/syndic/internal/engine"
@@ -76,11 +77,96 @@ func TestAccountContextLimitAloneIsNotExhausted(t *testing.T) {
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 	calls := toolCalls(t, h, reply.TurnID)
-	if len(calls) != 2 || calls[0].Result == nil || calls[0].Result.ErrorCode != tools.ErrCodeContextLimit {
+	if len(calls) != 2 || calls[0].Result == nil || calls[0].Result.ErrorCode != tools.ErrCodeContextLimit ||
+		calls[1].Status != journal.ToolCallExecuted {
 		t.Fatalf("calls %+v, want a context_limit then a read", calls)
 	}
 	if reqs := requestsOf(h, "author"); len(reqs[len(reqs)-1].Tools) == 0 {
 		t.Fatal("the last request offers no tools")
+	}
+	wantAllowanceFigure(t, h, reply.TurnID, journal.AuthorToolsLimitNotReached, journal.AuthorToolsAllowanceNotExhausted)
+}
+
+// reviewerBlockBody is the body of the one AUTHOR TOOLS block in the
+// reviewer's first request.
+func reviewerBlockBody(t *testing.T, h *enginetest.Harness) string {
+	t.Helper()
+	reqs := requestsOf(h, "reviewer")
+	if len(reqs) == 0 {
+		t.Fatal("the reviewer was sent no request")
+	}
+	bodies, opens := accountBodies(reqs[0])
+	if len(bodies) != 1 || opens != 1 {
+		t.Fatalf("%d blocks and %d openings in the reviewer's request, want one of each", len(bodies), opens)
+	}
+	return bodies[0]
+}
+
+// A reviewed turn whose author was limited by allowance with calls remaining:
+// the reviewer's block says limit not-reached and allowance exhausted, and the
+// loop had no context_limit call.
+func TestReviewerIsShownAllowanceExhaustedWithCallsRemaining(t *testing.T) {
+	h := enginetest.New(t, toolRoster("10")+"result_floor_bytes = 65536\n", map[string][]fake.Step{
+		"author": {
+			toolStepWith(readCall("c1")),
+			enginetest.Reply(authorText),
+		},
+		"reviewer": {approveStep()},
+	}, enginetest.WithContextBound("author", 83984))
+	reply, err := h.Engine.Submit(toolReq("s1", "readreview", workspaceDir(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	for _, c := range toolCalls(t, h, reply.TurnID) {
+		if c.Result != nil && c.Result.ErrorCode == tools.ErrCodeContextLimit {
+			t.Fatalf("call %+v is a context_limit, want none", c)
+		}
+	}
+	wantFinalNoTool(t, requestsOf(h, "author")[1])
+	body := reviewerBlockBody(t, h)
+	if !strings.Contains(body, "limit not-reached\nallowance exhausted\n") {
+		t.Errorf("the reviewer's block is\n%s\nwant limit not-reached and allowance exhausted", body)
+	}
+	wantAllowanceFigure(t, h, reply.TurnID, journal.AuthorToolsLimitNotReached, journal.AuthorToolsAllowanceExhausted)
+}
+
+// An oversized read answered context_limit, then read by a range that fits,
+// the author answering with tools still offered: the reviewer is shown both
+// calls and both results, and allowance not-exhausted.
+func TestReviewerIsShownBothCallsOfAContextLimitThenARange(t *testing.T) {
+	h := enginetest.New(t, toolRoster("10")+"result_floor_bytes = 512\n", map[string][]fake.Step{
+		"author": {
+			toolStepWith(call("c1", tools.NameReadFile, `{"path":"big.txt"}`)),
+			toolStepWith(readRange("c2", 2000)),
+			enginetest.Reply(authorText),
+		},
+		"reviewer": {approveStep()},
+	}, enginetest.WithContextBound("author", 30000))
+	reply, err := h.Engine.Submit(toolReq("s1", "readreview", bigWorkspace(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+	calls := toolCalls(t, h, reply.TurnID)
+	if len(calls) != 2 || calls[0].Result == nil || calls[0].Result.ErrorCode != tools.ErrCodeContextLimit ||
+		calls[1].Result == nil || calls[1].Status != journal.ToolCallExecuted {
+		t.Fatalf("calls %+v, want a context_limit then an executed range read", calls)
+	}
+	body := reviewerBlockBody(t, h)
+	if !strings.Contains(body, "limit not-reached\nallowance not-exhausted\n") {
+		t.Errorf("the reviewer's block is\n%s\nwant allowance not-exhausted", body)
+	}
+	reqs := requestsOf(h, "reviewer")
+	evidence := fenced(t, reqs[0].Messages[len(reqs[0].Messages)-1].Content, "AUTHOR EVIDENCE")
+	if n := strings.Count(evidence, "call "); n < 2 {
+		t.Errorf("the evidence holds %d calls, want both:\n%s", n, evidence)
+	}
+	if !strings.Contains(evidence, tools.ErrCodeContextLimit) {
+		t.Errorf("the evidence lacks the context_limit result:\n%s", evidence)
+	}
+	if !strings.Contains(evidence, "executed") && !strings.Contains(evidence, "ok") {
+		t.Errorf("the evidence lacks the range read's result:\n%s", evidence)
 	}
 	wantAllowanceFigure(t, h, reply.TurnID, journal.AuthorToolsLimitNotReached, journal.AuthorToolsAllowanceNotExhausted)
 }

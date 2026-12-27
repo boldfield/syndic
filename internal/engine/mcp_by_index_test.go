@@ -1029,7 +1029,7 @@ func TestMCPDescribeIsNotBoundedByTheReviewerCarriers(t *testing.T) {
 			},
 			"reviewer": {approveStep()},
 		},
-		options: []enginetest.Option{enginetest.WithContextBound("reviewer", 102000)},
+		options: []enginetest.Option{enginetest.WithContextBound("reviewer", 103000)},
 	}
 	h, _ := c.start(t)
 	turn := submitIndexed(t, h, "mcpreview")

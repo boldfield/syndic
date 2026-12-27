@@ -105,6 +105,11 @@ func (e *Engine) reviewerStepCarriers(tx *journal.Tx, t *openTurn, author partBu
 	next.round = t.accountRound()
 	next.candidateHash = standInHash
 	next.candidate = author.standIn(authorMaxOut)
+	// The review carries the author's account of this loop, which is
+	// journaled only when the candidate is frozen: price the longest one.
+	if next.account, err = e.standInAccount(t.eff); err != nil {
+		return nil, err
+	}
 	deliberate := t.mode == config.ModeDeliberate
 	if deliberate {
 		// The integrator's one bound covers the answer and its disposition
