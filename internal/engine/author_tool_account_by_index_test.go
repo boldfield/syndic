@@ -16,6 +16,8 @@ import (
 
 var directLineInBlock = regexp.MustCompile(`(?m)^([a-z0-9_-]+/[A-Za-z0-9_.-]+) as (mcp_[0-9]+_\S+)$`)
 
+var evidenceCallHeader = regexp.MustCompile(`(?m)^call [0-9]+: (\S+) \(id `)
+
 // A turn that mixes direct and by-index MCP calls: the block lists each direct
 // tool as its provider name, the name on its evidence, and each deferred tool
 // `by-index`; no helper is listed; the event, the stored account and the
@@ -44,6 +46,16 @@ func TestReviewerAccountMixedDirectAndByIndexCalls(t *testing.T) {
 	if len(direct) != 1 || direct[0][1] != "wiki/alpha" {
 		t.Fatalf("direct lines %v, want only wiki/alpha:\n%s", direct, body)
 	}
+	// The name the block gives wiki/alpha is the name on the call header of
+	// the evidence in the same request.
+	evidence := fenced(t, messagesText(reviewer[0]), "AUTHOR EVIDENCE")
+	var headers []string
+	for _, m := range evidenceCallHeader.FindAllStringSubmatch(evidence, -1) {
+		headers = append(headers, m[1])
+	}
+	if !slices.Contains(headers, direct[0][2]) {
+		t.Errorf("the block names wiki/alpha %q, the evidence's call headers are %v", direct[0][2], headers)
+	}
 	calls, err := r.h.Store.ToolCallsByTurn(r.turn, "author")
 	if err != nil {
 		t.Fatal(err)
@@ -51,9 +63,6 @@ func TestReviewerAccountMixedDirectAndByIndexCalls(t *testing.T) {
 	var names []string
 	for _, c := range calls {
 		names = append(names, c.Name)
-	}
-	if !slices.Contains(names, direct[0][2]) {
-		t.Errorf("the block names wiki/alpha %q, the evidence's calls are %v", direct[0][2], names)
 	}
 	if !slices.Contains(names, "mcp_call") {
 		t.Errorf("the turn made no by-index call: %v", names)
