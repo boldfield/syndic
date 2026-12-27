@@ -374,7 +374,7 @@ func (tx *Tx) GetMCPCall(callID string) (MCPCall, error) { return tx.getMCPCall(
 
 // MCPCallsByTurn returns a turn's MCP calls in the order they were journaled.
 func (tx *Tx) MCPCallsByTurn(turnID string) ([]MCPCall, error) {
-	rows, err := tx.tx.Query(mcpCallSelect+` WHERE c.turn_id = ? ORDER BY c.recorded_at, c.rowid`, turnID)
+	rows, err := tx.tx.Query(mcpCallSelect+` WHERE c.turn_id = ? ORDER BY c.rowid`, turnID)
 	if err != nil {
 		return nil, fmt.Errorf("query mcp calls: %w", err)
 	}

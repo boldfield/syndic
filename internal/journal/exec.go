@@ -564,7 +564,7 @@ const execCallSelect = `
 `
 
 func (tx *Tx) queryExecCalls(where string, args ...any) ([]ExecCall, error) {
-	rows, err := tx.tx.Query(execCallSelect+where+` ORDER BY e.recorded_at, e.tool_call_id`, args...)
+	rows, err := tx.tx.Query(execCallSelect+where+` ORDER BY e.rowid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query exec calls: %w", err)
 	}
@@ -657,7 +657,7 @@ func (s *Store) ExecCallsByTurn(turnID string) (calls []ExecCall, err error) {
 func (tx *Tx) ExecOutcomes(toolCallID string) ([]ExecOutcome, error) {
 	rows, err := tx.tx.Query(`
 		SELECT id, tool_call_id, kind, cause, recorded_at FROM exec_outcomes
-		WHERE tool_call_id = ? ORDER BY recorded_at, rowid
+		WHERE tool_call_id = ? ORDER BY rowid
 	`, toolCallID)
 	if err != nil {
 		return nil, fmt.Errorf("query exec outcomes: %w", err)
@@ -687,7 +687,7 @@ const refereeDecisionSelect = `
 `
 
 func (tx *Tx) queryRefereeDecisions(where string, args ...any) ([]RefereeDecision, error) {
-	rows, err := tx.tx.Query(refereeDecisionSelect+where+` ORDER BY d.recorded_at, d.rowid`, args...)
+	rows, err := tx.tx.Query(refereeDecisionSelect+where+` ORDER BY d.rowid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query referee decisions: %w", err)
 	}
@@ -797,7 +797,7 @@ const execConnectionSelect = `
 `
 
 func (tx *Tx) queryExecConnections(where string, args ...any) ([]ExecConnection, error) {
-	rows, err := tx.tx.Query(execConnectionSelect+where+` ORDER BY x.recorded_at, x.rowid`, args...)
+	rows, err := tx.tx.Query(execConnectionSelect+where+` ORDER BY x.rowid`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query exec connections: %w", err)
 	}
