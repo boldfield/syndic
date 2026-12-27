@@ -59,6 +59,15 @@ func TestSummaryLineFeedControlAndCut(t *testing.T) {
 	if got, _ := Summary(defWith(t, exact+"x"), nil); got != exact || len(got) != 160 {
 		t.Fatalf("exact cut: %d", len(got))
 	}
+	// Exactly 160 bytes is not more than 160: the description is whole. One
+	// byte more is cut to 160.
+	whole := strings.Repeat("a", 160)
+	if got, err := Summary(defWith(t, whole), nil); err != nil || got != whole {
+		t.Fatalf("160 bytes: %q (%d) %v", got, len(got), err)
+	}
+	if got, _ := Summary(defWith(t, whole+"b"), nil); got != whole {
+		t.Fatalf("161 bytes: len %d", len(got))
+	}
 }
 
 func TestSummaryScrubBeforeCut(t *testing.T) {
@@ -73,8 +82,11 @@ func TestSummaryScrubBeforeCut(t *testing.T) {
 	if strings.Contains(got, "SECRET") || strings.Contains(got, "0123") {
 		t.Fatalf("part of the value survives: %q", got)
 	}
-	if !strings.HasPrefix(got, strings.Repeat("a", 150)+transport.ScrubMarker[:1]) || len(got) > 160 {
-		t.Fatalf("got %q", got)
+	// Scrubbed before the cut: the marker takes the value's place and is
+	// itself cut at the 160th byte, so the summary is the 150 bytes before
+	// the value and the marker's first ten.
+	if want := strings.Repeat("a", 150) + transport.ScrubMarker[:10]; got != want || len(got) != 160 {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 	// A value split by a line feed is still scrubbed whole.
 	l.Add("AAAA\nBBBB")

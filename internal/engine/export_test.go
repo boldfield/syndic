@@ -564,3 +564,51 @@ func PacketEvidenceForTest(store *journal.Store, turnID, author string) (string,
 // IsDescribeResultForTest says whether a call's outcome is an mcp_describe's
 // result, which no participant but the caller is sent.
 var IsDescribeResultForTest = isDescribeResult
+
+// MCPCallsUsed is the count of MCP calls charged to participant in the open
+// turn, as mcp.max_calls is checked against it, or -1 when no turn is open.
+func (e *Engine) MCPCallsUsed(participant string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.open == nil {
+		return -1
+	}
+	return e.open.mcpCalls[participant]
+}
+
+// ReviewerCallsUsed is the count of tool calls charged to participant id in
+// the reviewer's scope of the open turn, as tools.max_reviewer_calls is
+// checked against it: the current round of review, or the current proposal or
+// critique phase of a deliberate turn. It is -1 when no turn is open.
+func (e *Engine) ReviewerCallsUsed(id string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.open == nil {
+		return -1
+	}
+	return e.open.reviewerCalls[id]
+}
+
+// AuthorCallsUsed is the count of tool calls charged to the author of the open
+// turn, as tools.max_calls_per_turn is checked against it, or -1 when no turn
+// is open.
+func (e *Engine) AuthorCallsUsed() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.open == nil {
+		return -1
+	}
+	return e.open.toolCallsUsed
+}
+
+// ProjectedIndex is the index message and the built-in definitions the
+// submit-time projection counts for the author's set of the named preset,
+// built from the pin file as a submit reads it: a line for every pinned tool
+// the roster grants the set, before the turn's listing exists.
+func (e *Engine) ProjectedIndex(preset string) (*transport.Message, []transport.Tool, error) {
+	eff, err := e.roster.Resolve(preset, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return e.mcpProjectionIndex(eff.Preset, eff.Preset.Tools, e.testPins())
+}

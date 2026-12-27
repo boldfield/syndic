@@ -111,6 +111,15 @@ func TestToolDefinitionBound(t *testing.T) {
 		wantErr(t, boundRoster(1, []string{"mcp:docs/post"}, nil), "2 tool definitions")
 		wantErr(t, boundRoster(2, []string{"mcp:docs/post"}, nil), "")
 	})
+	t.Run("unstage_effect for an author whose only effect tool is deferred", func(t *testing.T) {
+		// The effect tool is offered by index: the two built-in tools and
+		// unstage_effect, which the deferred effect still calls for.
+		wantErr(t, boundRoster(2, []string{"mcp:docs/post"}, nil, "docs"), "3 tool definitions")
+		wantErr(t, boundRoster(3, []string{"mcp:docs/post"}, nil, "docs"), "")
+		// A deferred read tool alone calls for no unstage_effect.
+		wantErr(t, boundRoster(2, []string{"mcp:docs/search"}, nil, "docs"), "")
+		wantErr(t, boundRoster(1, []string{"mcp:docs/search"}, nil, "docs"), "2 tool definitions")
+	})
 	t.Run("a tool granted twice counts once", func(t *testing.T) {
 		wantErr(t, boundRoster(1, []string{"mcp:net/get", "mcp:net", "mcp:net/get"}, nil), "")
 	})

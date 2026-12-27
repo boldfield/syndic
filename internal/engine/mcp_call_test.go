@@ -142,9 +142,12 @@ type mcpCallHarness struct {
 	referee []fake.Step
 	// noPreflight leaves Preflight nil, as the daemon does.
 	noPreflight bool
-	scrub       *mcp.ScrubList
-	revision    string
-	opts        []enginetest.Option
+	// preflight, when set, decides each preflight after it is counted; an
+	// error it returns refuses the call.
+	preflight func(ctx context.Context, req engine.MCPCallRequest) error
+	scrub     *mcp.ScrubList
+	revision  string
+	opts      []enginetest.Option
 	// endTurn is MCPOptions.EndTurn.
 	endTurn func(turnID string)
 	// marks journals marks before the engine starts, as an earlier run left them.
@@ -156,11 +159,21 @@ type mcpCallHarness struct {
 	open func(ctx context.Context, req engine.MCPCallRequest) (engine.MCPServing, error)
 	// pin names the servers whose tools are pinned; nil pins docs.
 	pin []string
+	// alpha, when set, is the raw tool object docs/alpha is listed and
+	// pinned as; empty is mcpToolJSON("alpha", "searches").
+	alpha string
 	// prev, when set, is crashed and the engine started on its journal, as
 	// a restart after it.
 	prev *enginetest.Harness
 	// listed, when set, adjusts each listing the seam returns.
 	listed func(engine.MCPListed) engine.MCPListed
+	// noTransport leaves MCPOptions.Call nil: no transport reaches any
+	// server, as the engine's own check has it.
+	noTransport bool
+	// unprobedReferee seeds no probe record for the endpoint's referee model,
+	// so that the endpoint has no usable referee and no referee decides a
+	// call; the author's own capability is still seeded.
+	unprobedReferee bool
 	// listErr, when set, runs before each listing of the named server; an
 	// error it returns fails the listing.
 	listErr func(ctx context.Context, server string) error
@@ -192,6 +205,9 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 		c.revision = client2026
 	}
 	alpha := mcpToolJSON("alpha", "searches")
+	if c.alpha != "" {
+		alpha = c.alpha
+	}
 	seam := &mcpSeam{}
 	list := func(ctx context.Context, s string, cfg config.MCPServer, o mcp.ListOptions, state string) (engine.MCPListed, error) {
 		if c.listErr != nil {
@@ -233,26 +249,35 @@ func (c mcpCallHarness) start(t *testing.T) (*enginetest.Harness, *mcpSeam) {
 			}
 			return list(ctx, req.Server, req.Config, req.Options, req.SandboxState)
 		},
-		Call: func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
-			seam.record(req)
-			return c.reply(ctx, req)
-		},
 		Scrub:    c.scrub,
 		EndTurn:  c.endTurn,
 		StateKey: c.stateKey,
 		Open:     c.open,
 	}
+	if !c.noTransport {
+		opts.Call = func(ctx context.Context, req engine.MCPCallRequest) mcp.CallReply {
+			seam.record(req)
+			return c.reply(ctx, req)
+		}
+	}
 	if !c.noPreflight {
-		opts.Preflight = func(context.Context, engine.MCPCallRequest) error {
+		opts.Preflight = func(ctx context.Context, req engine.MCPCallRequest) error {
 			seam.mu.Lock()
 			seam.preflight++
 			seam.mu.Unlock()
+			if c.preflight != nil {
+				return c.preflight(ctx, req)
+			}
 			return nil
 		}
 	}
 	// An instance an earlier run left is found by the backend, which here
 	// finds nothing of it, unless a test supplies its own.
-	hopts := append(refereeOpts(), enginetest.WithToolCalls("reviewer", transport.TriYes),
+	ropts := refereeOpts()
+	if c.unprobedReferee {
+		ropts = []enginetest.Option{enginetest.WithToolCalls("author", transport.TriYes)}
+	}
+	hopts := append(ropts, enginetest.WithToolCalls("reviewer", transport.TriYes),
 		enginetest.WithExec(engine.ExecOptions{Backend: sandbox.NewFake(allCaps)}),
 		enginetest.WithMCP(opts), enginetest.NoStart())
 	hopts = append(hopts, c.options...)
@@ -570,11 +595,12 @@ func TestMCPCallRefereeSeesEarlierDeniedCall(t *testing.T) {
 // authorizes nothing: the call is not sent.
 func TestMCPCallLateRefereeAllowSendsNothing(t *testing.T) {
 	var h *enginetest.Harness
-	var turn string
 	var once sync.Once
-	late := enginetest.ReplyFunc(func(transport.CompleteRequest) string {
+	// The referee's request may be answered before Submit returns to the
+	// test, so the turn cancelled is the request's own, not one stored after.
+	late := enginetest.ReplyFunc(func(req transport.CompleteRequest) string {
 		once.Do(func() {
-			if err := h.Engine.Cancel(turn); err != nil {
+			if err := h.Engine.Cancel(req.Envelope.TurnID); err != nil {
 				t.Errorf("cancel: %v", err)
 			}
 		})
@@ -589,7 +615,7 @@ func TestMCPCallLateRefereeAllowSendsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn = reply.TurnID
+	turn := reply.TurnID
 	wantEnd(t, h, turn, engine.StateCancelled, "cancelled")
 	waitFor(t, "the late decision", func() bool { return len(refereeEvents(t, h)) == 1 })
 	if evs := refereeEvents(t, h); evs[0]["verdict"] != "deny" || evs[0]["cause"] != "late" {

@@ -185,3 +185,52 @@ func TestParticipantsTabShowsTheMergedReplyPerPreset(t *testing.T) {
 		t.Errorf("a preset shows another preset's servers:\n%s", got)
 	}
 }
+
+// A call by index is paired with its own call event, not with another MCP
+// event of the same attempt and server: with a direct call of docs/beta made
+// before the call of docs/alpha by index, a direct call of docs/alpha after
+// it and a second call of docs/alpha by index last, the transcript marks each
+// call by index and its own event, and shows the direct calls as they were.
+func TestTranscriptPairsACallByIndexWithItsOwnEvent(t *testing.T) {
+	asciiProfile(t)
+	a := toolApp(t, "reviewing")
+	f := func(seq int64, kind string, body any) wire.Frame { return chatFrame(t, seq, kind, body) }
+	direct := `{"q":"d"}`
+	frames := []wire.Frame{
+		f(20, wire.EventKindToolCallAccepted, map[string]any{"call_id": "c0", "attempt_id": "att-author", "participant": "auth", "name": "mcp_1_beta", "class": "none", "args_sha256": sum(direct)}),
+		f(21, wire.EventKindMCPCall, map[string]any{"call_id": "m0", "attempt_id": "att-author", "participant": "auth", "server": "docs", "tool": "beta", "args_sha256": sum(direct), "referee_decision": "allow"}),
+		f(22, wire.EventKindMCPResult, map[string]any{"call_id": "m0", "byte_len": 5}),
+		f(23, wire.EventKindToolResult, map[string]any{"result_id": "r0", "call_id": "c0", "status": "executed", "journal_seq": 3}),
+	}
+	frames = append(frames, byIndexFrames(t)...)
+	frames = append(frames,
+		f(40, wire.EventKindToolCallAccepted, map[string]any{"call_id": "c4", "attempt_id": "att-author", "participant": "auth", "name": "mcp_0_alpha", "class": "none", "args_sha256": sum(direct)}),
+		f(41, wire.EventKindMCPCall, map[string]any{"call_id": "m4", "attempt_id": "att-author", "participant": "auth", "server": "docs", "tool": "alpha", "args_sha256": sum(direct), "referee_decision": "allow"}),
+		f(42, wire.EventKindMCPResult, map[string]any{"call_id": "m4", "byte_len": 5}),
+		f(43, wire.EventKindToolResult, map[string]any{"result_id": "r4", "call_id": "c4", "status": "executed", "journal_seq": 8}),
+		f(44, wire.EventKindToolCallAccepted, map[string]any{"call_id": "c5", "attempt_id": "att-author", "participant": "auth", "name": "mcp_call", "class": "none", "args_sha256": sum(byIndexArgs)}),
+		f(45, wire.EventKindToolCallResolved, map[string]any{"call_id": "c5", "server": "docs", "tool": "alpha", "by_index": true}),
+		f(46, wire.EventKindMCPCall, map[string]any{"call_id": "m5", "attempt_id": "att-author", "participant": "auth", "server": "docs", "tool": "alpha", "args_sha256": sum(byIndexEventArg), "referee_decision": "deny"}),
+		f(47, wire.EventKindToolResult, map[string]any{"result_id": "r5", "call_id": "c5", "status": "error", "journal_seq": 9, "error_code": "mcp_referee_denied"}),
+	)
+	feed(a, frames...)
+	loadByIndexContent(a)
+	a.Update(contentMsg{ref: wire.ContentRef(sum(direct)), data: direct})
+	got := byIndexTranscript(a)
+	want := strings.Join([]string{
+		"  author mcp_1_beta executed",
+		"  author docs.beta ok · referee: allow",
+		"  author docs/alpha by index executed",
+		"  author describe docs/alpha executed",
+		"  " + strings.ReplaceAll(describeResult, "\x1b", `\x1b`),
+		"  author mcp_call error mcp_not_offered",
+		"  author docs/alpha by index ok · referee: allow",
+		"  author mcp_0_alpha executed",
+		"  author docs.alpha ok · referee: allow",
+		"  author docs/alpha by index error mcp_referee_denied",
+		"  author docs/alpha by index running · referee: deny",
+	}, "\n")
+	if got != want {
+		t.Errorf("transcript:\n%s\nwant:\n%s", got, want)
+	}
+}
