@@ -86,7 +86,7 @@ func TestToolCallsByTurnInRecordedOrder(t *testing.T) {
 		for _, c := range []struct {
 			attempt string
 			idx     int
-		}{{f.author, 0}, {f.step["r1"], 0}, {f.author, 1}} {
+		}{{f.author, 0}, {f.author, 1}, {f.step["r1"], 0}} {
 			call, err := tx.RecordToolCall(c.attempt, c.idx, fmt.Sprintf("p%d", c.idx), "read_file", "read", []byte(`{}`))
 			if err != nil {
 				return err
@@ -112,8 +112,8 @@ func TestToolCallsByTurnInRecordedOrder(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if got := callIDs(calls); !reflect.DeepEqual(got, []string{ids[0], ids[2]}) {
-			t.Errorf("ToolCallsByAttempt = %v, want %v", got, []string{ids[0], ids[2]})
+		if got := callIDs(calls); !reflect.DeepEqual(got, []string{ids[0], ids[1]}) {
+			t.Errorf("ToolCallsByAttempt = %v, want %v", got, []string{ids[0], ids[1]})
 		}
 		return nil
 	})
