@@ -61,6 +61,8 @@ type CompleteCall struct {
 // Adapter is a scripted fake adapter for testing.
 type Adapter struct {
 	script               []Step
+	turnScripts          map[string][]Step
+	turnKey              func(transport.CompleteRequest) (string, bool)
 	defaultIdentity      transport.ModelIdentity
 	defaultReportedModel string
 	capability           transport.CapabilityRecord
@@ -76,6 +78,7 @@ type Adapter struct {
 	checkCalls     int
 	calls          []CompleteCall
 	current        int
+	turnCurrent    map[string]*int
 	cancels        []string
 	hangingAttempt map[string]context.CancelFunc
 	cancelBlocked  chan struct{} // closed to let blocking cancels proceed
@@ -91,8 +94,18 @@ func New(script []Step, opts Options) *Adapter {
 		opts.DefaultReportedModel = "unknown"
 	}
 
+	turnKey := opts.TurnKey
+	if turnKey == nil {
+		turnKey = func(req transport.CompleteRequest) (string, bool) {
+			return req.Envelope.TurnID, req.Envelope.TurnID != ""
+		}
+	}
+
 	return &Adapter{
 		script:               script,
+		turnScripts:          opts.TurnScripts,
+		turnKey:              turnKey,
+		turnCurrent:          make(map[string]*int),
 		defaultIdentity:      opts.DefaultIdentity,
 		defaultReportedModel: opts.DefaultReportedModel,
 		capability:           opts.Capability,
@@ -125,6 +138,15 @@ type Options struct {
 	// entry, and the last entry answers every call past the end. With none,
 	// every check is a 200 that is usable but not listed.
 	ModelsChecks []ModelsCheckStep
+	// TurnScripts scripts Complete by turn: a request whose turn key names an
+	// entry takes that entry's next step, whatever requests of other turns
+	// came between, and answers script_exhausted once the entry is used up.
+	// Every other request takes the next step of the sequential script.
+	TurnScripts map[string][]Step
+	// TurnKey gives the key of the turn a request belongs to, and false when
+	// it belongs to none. Nil keys a request by its envelope's turn id; a
+	// request with no turn id then belongs to none.
+	TurnKey func(transport.CompleteRequest) (string, bool)
 }
 
 // ModelsCheckStep scripts one CheckModels call. When Result.Status is set and
@@ -219,8 +241,26 @@ func (a *Adapter) Probe(ctx context.Context, endpoint, model string, opts transp
 	return rec, nil
 }
 
-// Complete consumes one step from the script and returns the result.
+// turnScript returns the key of the turn script that answers req, and false
+// when the sequential script answers it.
+func (a *Adapter) turnScript(req transport.CompleteRequest) (string, bool) {
+	if len(a.turnScripts) == 0 {
+		return "", false
+	}
+	key, ok := a.turnKey(req)
+	if !ok {
+		return "", false
+	}
+	_, ok = a.turnScripts[key]
+	return key, ok
+}
+
+// Complete consumes one step from the request's turn script, or from the
+// sequential script when it has none, and returns the result.
 func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (res transport.CompleteResult, err error) {
+	// The key is found before locking: a TurnKey may read a journal.
+	key, keyed := a.turnScript(req)
+
 	a.mu.Lock()
 
 	// Record the call with a deep copy of the entire request including messages.
@@ -229,8 +269,17 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 		Request: req,
 	})
 
+	// The cursor advanced is the one of the script the step is read from.
+	script, cursor := a.script, &a.current
+	if keyed {
+		if a.turnCurrent[key] == nil {
+			a.turnCurrent[key] = new(int)
+		}
+		script, cursor = a.turnScripts[key], a.turnCurrent[key]
+	}
+
 	// Check if script is exhausted.
-	if a.current >= len(a.script) {
+	if *cursor >= len(script) {
 		a.mu.Unlock()
 		return transport.CompleteResult{
 			Envelope:        req.Envelope,
@@ -245,8 +294,8 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 		}, nil
 	}
 
-	step := a.script[a.current]
-	a.current++
+	step := script[*cursor]
+	*cursor++
 	defer func() {
 		res.FailureClass = derive(step.HTTPStatus, step.FailureClass, res.TransportStatus, err)
 		res.ServerWait, res.NoRetry = step.ServerWait, step.NoRetry
