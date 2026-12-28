@@ -2068,3 +2068,47 @@ func TestHandshakeRefusesClientWithoutTurns(t *testing.T) {
 		})
 	}
 }
+
+func TestEventFrameCarriesTheRowsTurn(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+
+	reply, err := c.Submit(ctx, soloReq("turn-id-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, h, reply.TurnID)
+	if err := h.Store.AppendEvent("probe_completed", json.RawMessage(`{"endpoint":"local"}`)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.Store.EventsSince(0, 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Subscribe(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	withTurn, without := 0, 0
+	for _, row := range rows {
+		ev, err := c.NextEvent(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Seq != row.Seq || ev.TurnID != row.TurnID {
+			t.Fatalf("seq %d: frame turn_id %q, row turn %q", row.Seq, ev.TurnID, row.TurnID)
+		}
+		if ev.Legacy {
+			t.Fatalf("seq %d: legacy set", ev.Seq)
+		}
+		if row.TurnID == "" {
+			without++
+		} else {
+			withTurn++
+		}
+	}
+	if withTurn == 0 || without == 0 {
+		t.Fatalf("want rows with and without a turn, got %d and %d", withTurn, without)
+	}
+}

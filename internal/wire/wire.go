@@ -44,13 +44,19 @@ type GroupMember struct {
 }
 
 type Frame struct {
-	V    int             `json:"v"`
-	ID   string          `json:"id,omitempty"`
-	Type string          `json:"type"`
-	Seq  int64           `json:"seq,omitempty"`
-	Kind string          `json:"kind,omitempty"`
-	At   string          `json:"at,omitempty"`
-	Body json.RawMessage `json:"body,omitempty"`
+	V    int    `json:"v"`
+	ID   string `json:"id,omitempty"`
+	Type string `json:"type"`
+	Seq  int64  `json:"seq,omitempty"`
+	Kind string `json:"kind,omitempty"`
+	At   string `json:"at,omitempty"`
+	// TurnID is the turn an event frame belongs to; omitted when the row has
+	// none.
+	TurnID string `json:"turn_id,omitempty"`
+	// Legacy marks an event from before turns were attributed; omitted when
+	// false.
+	Legacy bool            `json:"legacy,omitempty"`
+	Body   json.RawMessage `json:"body,omitempty"`
 }
 
 type Writer struct {

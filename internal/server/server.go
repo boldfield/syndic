@@ -458,7 +458,9 @@ func (c *connection) enqueueEvent(sub *hub.Subscription, ev journal.Event) bool 
 	if c.sub != sub || c.final != nil || c.shut {
 		return false
 	}
-	c.queue = append(c.queue, outFrame{frame: wire.NewEvent(ev.Seq, ev.Kind, ev.At, ev.Data), sub: sub})
+	frame := wire.NewEvent(ev.Seq, ev.Kind, ev.At, ev.Data)
+	frame.TurnID = ev.TurnID
+	c.queue = append(c.queue, outFrame{frame: frame, sub: sub})
 	c.events++
 	c.queuedSeq = ev.Seq
 	c.signal()
