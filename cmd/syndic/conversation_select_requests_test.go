@@ -20,7 +20,7 @@ type noFeaturesEngine struct{ server.Engine }
 
 func (n noFeaturesEngine) Hello() wire.HelloReply {
 	h := n.Engine.Hello()
-	h.Features = nil
+	h.Features = []string{wire.FeatureTurns}
 	return h
 }
 

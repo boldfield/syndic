@@ -16,6 +16,12 @@ import (
 // Nothing is sent; the error also holds ErrNeverSent.
 var ErrEngineOlder = errors.New("client: the engine is older than this client")
 
+// ErrEngineLacksTurns is the error of a Dial whose hello reply lacks the turns
+// feature (v17 delta, section 6): the engine is older than the client. The
+// connection is closed before any other request is sent or event read. It is
+// ErrEngineOlder.
+var ErrEngineLacksTurns = fmt.Errorf("%w: its hello does not declare %s", ErrEngineOlder, wire.FeatureTurns)
+
 type engineOlderError struct{ feature string }
 
 func (e *engineOlderError) Error() string {

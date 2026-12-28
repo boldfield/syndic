@@ -45,7 +45,7 @@ func newReloadEngine(t *testing.T) *reloadEngine {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	e := &reloadEngine{t: t, socket: filepath.Join(dir, "s")}
-	e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1", State: "started"}
+	e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-1", State: "started"}
 	e.status = wire.StatusReply{DefaultPreset: "review", Revision: wire.Revision{Default: 2, Ceiling: 5}}
 	e.accepted = wire.ReloadAcceptedReply{RunID: "run-1", ReloadID: "r1", RosterFileSHA256: "abc"}
 	e.listen()
@@ -624,7 +624,7 @@ func TestReloadAcceptedStripStates(t *testing.T) {
 
 	// The new image answers probing with the reload's id.
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "probing"}
 		e.status.RosterFileChanged = false
 	})
 	chains := r.app.probeSeq
@@ -689,7 +689,7 @@ func TestReloadSecondTUIOnTheStoppingEvent(t *testing.T) {
 
 	// The new engine comes up started, the file matching the new manifest.
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "started"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "started"}
 	})
 	r.connect()
 	r.wantNoEngineBanner()
@@ -708,7 +708,7 @@ func TestRosterChangedBannerAfterReconnect(t *testing.T) {
 	r.connect()
 	r.stopping(101, "run-1", "r1")
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "started"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "started"}
 		e.status.RosterFileChanged = true
 	})
 	r.connect()
@@ -738,7 +738,7 @@ func TestReloadProbingThenGoneReachesNotConfirmed(t *testing.T) {
 	r.connect()
 	r.stopping(101, "run-1", "r1")
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "probing"}
 	})
 	r.connect()
 	r.wantBanner("engine: reloading (probing)")
@@ -761,7 +761,7 @@ func TestReloadHelloCountsWhenStatusFails(t *testing.T) {
 			r.connect()
 			r.stopping(101, "run-1", "r1")
 			r.eng.set(func(e *reloadEngine) {
-				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: state}
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: state}
 				e.statusErr = &wire.Error{Code: wire.ErrorCodeInternal}
 			})
 			seq := r.app.reloadSeq
@@ -824,7 +824,7 @@ func TestReloadLateAcceptedAfterAConfirmingHello(t *testing.T) {
 				r.lose()
 			}
 			r.eng.set(func(e *reloadEngine) {
-				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "started"}
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "started"}
 			})
 			r.connect()
 			r.wantNoEngineBanner()
@@ -875,7 +875,7 @@ func TestReloadAnotherStartEndsTheObservation(t *testing.T) {
 	r.lose()
 	// A start by hand after the reload's start failed.
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "started"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-3", State: "started"}
 	})
 	r.connect()
 	r.wantNoEngineBanner()
@@ -942,7 +942,7 @@ func TestReloadHelloIsSeenWhileStatusAndSubscribeAreInFlight(t *testing.T) {
 			r.wantBanner("engine: reloading")
 			seq := r.app.reloadSeq
 			r.eng.set(func(e *reloadEngine) {
-				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: state}
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: state}
 			})
 			// The dial answered hello; status and subscribe are not yet sent.
 			next := r.dial()
@@ -983,7 +983,7 @@ func TestReloadConnectionDroppedAfterHelloIsALoss(t *testing.T) {
 	r.connect()
 	r.stopping(101, "run-1", "r1")
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "probing"}
 		e.closeAfterHello = true
 	})
 	seq := r.app.reloadSeq
@@ -1008,7 +1008,7 @@ func TestReloadResumeWhileStatusIsInFlightIsALoss(t *testing.T) {
 	r.connect()
 	r.stopping(101, "run-1", "r1")
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "probing"}
 	})
 	next := r.dial()
 	r.wantBanner("engine: reloading (probing)")
@@ -1041,7 +1041,7 @@ func TestReloadLateAcceptedAfterAProbingHello(t *testing.T) {
 			r.lose()
 			r.wantBanner("engine: reconnecting")
 			r.eng.set(func(e *reloadEngine) {
-				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "probing"}
 				if how == "hello alone" {
 					e.statusErr = &wire.Error{Code: wire.ErrorCodeInternal}
 				}
@@ -1083,7 +1083,7 @@ func TestReloadProbeHandledAfterTheConnectionWasLost(t *testing.T) {
 			r.connect()
 			r.stopping(101, "run-1", "r1")
 			r.eng.set(func(e *reloadEngine) {
-				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "probing"}
+				e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "probing"}
 			})
 			r.connect()
 			r.wantBanner("engine: reloading (probing)")
@@ -1182,7 +1182,7 @@ func TestReloadStaleHelloOfAnotherRunDoesNotEndANewerObservation(t *testing.T) {
 	// reloads in turn.
 	r.stopping(101, "run-1", "r1")
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-2", ReloadID: "r1", State: "started"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-2", ReloadID: "r1", State: "started"}
 	})
 	r.connect()
 	r.wantNoEngineBanner()
@@ -1210,7 +1210,7 @@ func TestReloadAnotherStartProbingThenStartedEndsTheObservation(t *testing.T) {
 	r.stopping(101, "run-1", "r1")
 	// The reload's start failed; a start by hand is probing, with no id.
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "probing"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-3", State: "probing"}
 	})
 	chains := r.app.probeSeq
 	r.connect()
@@ -1351,7 +1351,7 @@ func TestReloadLateAcceptedOfAFailedReloadDoesNotReplaceANewerObservation(t *tes
 	r.wantBanner("engine: reloading")
 	// r1's start failed; a start by hand ends its observation.
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "started"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-3", State: "started"}
 	})
 	r.connect()
 	r.wantNoEngineBanner()
@@ -1365,7 +1365,7 @@ func TestReloadLateAcceptedOfAFailedReloadDoesNotReplaceANewerObservation(t *tes
 		t.Fatalf("reload %+v after a late reply of an earlier reload", r.app.state.Reload)
 	}
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-4", ReloadID: "r2", State: "probing"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-4", ReloadID: "r2", State: "probing"}
 	})
 	r.connect()
 	r.wantBanner("engine: reloading (probing)")
@@ -1381,7 +1381,7 @@ func TestReloadLateAcceptedOfAnEndedObservationReopensNothing(t *testing.T) {
 	reply := cmd()
 	r.stopping(101, "run-1", "r1")
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "started"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-3", State: "started"}
 	})
 	r.connect()
 	r.wantNoEngineBanner()
@@ -1407,7 +1407,7 @@ func TestReloadLateAcceptedAfterAMissedStoppingDoesNotReplaceANewerObservation(t
 	// a start by hand follows.
 	r.lose()
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-3", State: "started"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-3", State: "started"}
 	})
 	r.connect()
 	r.wantNoEngineBanner()
@@ -1421,7 +1421,7 @@ func TestReloadLateAcceptedAfterAMissedStoppingDoesNotReplaceANewerObservation(t
 		t.Fatalf("reload %+v after a late reply of a reload never observed", r.app.state.Reload)
 	}
 	r.eng.set(func(e *reloadEngine) {
-		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-4", ReloadID: "r2", State: "probing"}
+		e.hello = wire.HelloReply{Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}, RunID: "run-4", ReloadID: "r2", State: "probing"}
 	})
 	r.connect()
 	r.wantBanner("engine: reloading (probing)")

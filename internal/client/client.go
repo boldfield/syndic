@@ -80,6 +80,7 @@ func Dial(ctx context.Context, socketPath, clientName, clientVersion string) (*C
 		Client:        clientName,
 		ClientVersion: clientVersion,
 		Protocol:      wire.ProtocolVersion,
+		Features:      []string{wire.FeatureTurns},
 	})
 	if err != nil {
 		_ = conn.Close()
@@ -143,6 +144,11 @@ func Dial(ctx context.Context, socketPath, clientName, clientVersion string) (*C
 	if c.hello.Protocol != wire.ProtocolVersion {
 		_ = conn.Close()
 		return nil, fmt.Errorf("hello: unexpected reply (protocol %d, want %d)", c.hello.Protocol, wire.ProtocolVersion)
+	}
+
+	if !slices.Contains(c.hello.Features, wire.FeatureTurns) {
+		_ = conn.Close()
+		return nil, ErrEngineLacksTurns
 	}
 
 	go c.readLoop()

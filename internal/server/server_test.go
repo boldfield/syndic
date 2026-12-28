@@ -271,7 +271,7 @@ func (r *rawConn) readToLagging(each func(wire.Frame)) *wire.Error {
 
 func (r *rawConn) hello() {
 	r.t.Helper()
-	r.send("h", wire.RequestHello, wire.HelloRequest{Client: "raw", Protocol: wire.ProtocolVersion})
+	r.send("h", wire.RequestHello, wire.HelloRequest{Client: "raw", Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}})
 	if f := r.read(); f.Type != "reply" || f.ID != "h" {
 		r.t.Fatalf("hello reply = %+v", f)
 	}
@@ -2012,5 +2012,59 @@ func TestSubmitWithEmptyRetryOfIsMissingInput(t *testing.T) {
 		if f.Type != "error" || json.Unmarshal(f.Body, &e) != nil || e.Code != wire.ErrorCodeBadRequest || e.Detail == nil || *e.Detail != "missing input" {
 			t.Fatalf("%s: reply = %s %s, want bad_request missing input", body, f.Type, f.Body)
 		}
+	}
+}
+
+// TestHandshakeRefusesClientWithoutTurns: a hello that lacks the turns
+// feature is refused protocol, whatever the engine's max_open_turns is (v17
+// delta, section 6); one that declares it is accepted and the reply declares
+// it too. The pair (base version, feature list) decides: only the current
+// version with turns is accepted.
+func TestHandshakeRefusesClientWithoutTurns(t *testing.T) {
+	scripts := map[string][]fake.Step{
+		"author":   {enginetest.Reply(authorText)},
+		"reviewer": {approve()},
+	}
+	for limit, extra := range map[string]string{
+		"absent": "",
+		"one":    "\n[engine]\nmax_open_turns = 1\n",
+		"three":  "\n[engine]\nmax_open_turns = 3\n",
+	} {
+		t.Run("limit "+limit, func(t *testing.T) {
+			h := enginetest.New(t, enginetest.RosterTOML+extra, scripts)
+			s := serve(t, h.Engine, h.Store, h.Hub)
+			cur, old := wire.ProtocolVersion, wire.ProtocolVersion-1
+			for _, tc := range []struct {
+				name     string
+				protocol int
+				features string
+				accepted bool
+			}{
+				{"current absent", cur, ``, false},
+				{"current other only", cur, `"features":["retry"],`, false},
+				{"current empty list", cur, `"features":[],`, false},
+				{"current turns", cur, `"features":["turns"],`, true},
+				{"old absent", old, ``, false},
+				{"old turns", old, `"features":["turns"],`, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					r := s.raw()
+					line := fmt.Sprintf(`{"v":%d,"id":"1","type":"hello","body":{"client":"raw",%s"protocol":%d}}`+"\n", cur, tc.features, tc.protocol)
+					if _, err := r.c.Write([]byte(line)); err != nil {
+						t.Fatal(err)
+					}
+					if !tc.accepted {
+						r.wantError("protocol")
+						r.wantClosed()
+						return
+					}
+					f := r.read()
+					var reply wire.HelloReply
+					if f.Type != "reply" || json.Unmarshal(f.Body, &reply) != nil || !slices.Contains(reply.Features, wire.FeatureTurns) {
+						t.Fatalf("hello reply = %+v", f)
+					}
+				})
+			}
+		})
 	}
 }

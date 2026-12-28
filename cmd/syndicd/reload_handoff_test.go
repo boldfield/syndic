@@ -398,7 +398,7 @@ func TestReloadCompletesWhenTheRequestingClientDisconnects(t *testing.T) {
 		t.Fatal(err)
 	}
 	w, r := wire.NewWriter(conn), wire.NewReader(conn)
-	hello, _ := wire.NewRequest("h", wire.RequestHello, wire.HelloRequest{Client: "test", ClientVersion: "1", Protocol: wire.ProtocolVersion})
+	hello, _ := wire.NewRequest("h", wire.RequestHello, wire.HelloRequest{Client: "test", ClientVersion: "1", Protocol: wire.ProtocolVersion, Features: []string{wire.FeatureTurns}})
 	req, _ := wire.NewRequest("rl", wire.RequestReload, wire.ReloadRequest{})
 	if err := w.Write(hello); err != nil {
 		t.Fatal(err)

@@ -143,7 +143,7 @@ func (e *sandboxEngine) serve(c net.Conn) {
 		var body any
 		switch f.Type {
 		case wire.RequestHello:
-			body = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1", Features: *e.features.Load()}
+			body = wire.HelloReply{Protocol: wire.ProtocolVersion, RunID: "run-1", Features: append([]string{wire.FeatureTurns}, *e.features.Load()...)}
 		case wire.RequestStatus:
 			body = wire.StatusReply{}
 			if p := e.status.Load(); p != nil {
