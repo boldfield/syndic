@@ -26,6 +26,29 @@ func wantAllowanceFigure(t *testing.T, h *enginetest.Harness, turn, limit, allow
 	return acct
 }
 
+// wantOneSuccessfulRead checks that the turn's loop made exactly one call, a
+// read of a.txt that executed with no error and whose recorded result holds
+// the file: the loop stopped right after a successful result.
+func wantOneSuccessfulRead(t *testing.T, h *enginetest.Harness, turn string) {
+	t.Helper()
+	calls := toolCalls(t, h, turn)
+	if len(calls) != 1 {
+		t.Fatalf("calls %+v, want exactly one", calls)
+	}
+	c := calls[0]
+	if c.Name != tools.NameReadFile || c.Status != journal.ToolCallExecuted || c.Result == nil ||
+		c.Result.Status != journal.ToolCallExecuted || c.Result.ErrorCode != "" {
+		t.Fatalf("call %+v result %+v, want a read executed with no error", c, c.Result)
+	}
+	result, err := h.Store.Content(c.Result.ResultSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(result), "hello from a") {
+		t.Fatalf("the read's result is %q, want the file's contents", result)
+	}
+}
+
 // An author limited by allowance with calls remaining, whose loop stopped right
 // after a successful result: allowance exhausted, limit not-reached, and the
 // lists are those of a round with definitions sent.
@@ -39,6 +62,7 @@ func TestAccountAllowanceExhaustedWithCallsRemaining(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
+	wantOneSuccessfulRead(t, h, reply.TurnID)
 	wantFinalNoTool(t, requestsOf(h, "author")[1])
 	acct := wantAllowanceFigure(t, h, reply.TurnID, journal.AuthorToolsLimitNotReached, journal.AuthorToolsAllowanceExhausted)
 	found := false
@@ -105,7 +129,7 @@ func reviewerBlockBody(t *testing.T, h *enginetest.Harness) string {
 
 // A reviewed turn whose author was limited by allowance with calls remaining:
 // the reviewer's block says limit not-reached and allowance exhausted, and the
-// loop had no context_limit call.
+// loop stopped right after its one successful read, with no context_limit call.
 func TestReviewerIsShownAllowanceExhaustedWithCallsRemaining(t *testing.T) {
 	h := enginetest.New(t, toolRoster("10")+"result_floor_bytes = 65536\n", map[string][]fake.Step{
 		"author": {
@@ -119,11 +143,8 @@ func TestReviewerIsShownAllowanceExhaustedWithCallsRemaining(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
-	for _, c := range toolCalls(t, h, reply.TurnID) {
-		if c.Result != nil && c.Result.ErrorCode == tools.ErrCodeContextLimit {
-			t.Fatalf("call %+v is a context_limit, want none", c)
-		}
-	}
+	// One call, executed with no error, so no context_limit call.
+	wantOneSuccessfulRead(t, h, reply.TurnID)
 	wantFinalNoTool(t, requestsOf(h, "author")[1])
 	body := reviewerBlockBody(t, h)
 	if !strings.Contains(body, "limit not-reached\nallowance exhausted\n") {
