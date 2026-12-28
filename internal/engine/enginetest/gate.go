@@ -11,13 +11,15 @@ import (
 )
 
 // gatedAdapter wraps a fake adapter so a test can hold its next Complete
-// call until released.
+// call, or the next one of a named turn, until released.
 type gatedAdapter struct {
 	inner *fake.Adapter
 	dead  *atomic.Bool // set by Harness.Crash
+	names *turnNames
 
-	mu   sync.Mutex
-	gate chan struct{}
+	mu        sync.Mutex
+	gate      chan struct{}
+	turnGates map[string]chan struct{} // by turn name
 }
 
 func (a *gatedAdapter) hold() (release func()) {
@@ -25,6 +27,21 @@ func (a *gatedAdapter) hold() (release func()) {
 	defer a.mu.Unlock()
 	gate := make(chan struct{})
 	a.gate = gate
+	return closer(gate)
+}
+
+func (a *gatedAdapter) holdTurn(name string) (release func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	gate := make(chan struct{})
+	if a.turnGates == nil {
+		a.turnGates = map[string]chan struct{}{}
+	}
+	a.turnGates[name] = gate
+	return closer(gate)
+}
+
+func closer(gate chan struct{}) func() {
 	var once sync.Once
 	return func() { once.Do(func() { close(gate) }) }
 }
@@ -35,15 +52,39 @@ func (a *gatedAdapter) pending() bool {
 	return a.gate != nil
 }
 
+func (a *gatedAdapter) turnPending(name string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.turnGates[name] != nil
+}
+
+// take removes and returns the gate the request is held at: its turn's, when
+// one is pending, and otherwise the participant's.
+func (a *gatedAdapter) take(req transport.CompleteRequest) chan struct{} {
+	a.mu.Lock()
+	waiting := len(a.turnGates) > 0
+	a.mu.Unlock()
+	name, named := "", false
+	if waiting {
+		name, named = a.names.key(req)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if gate := a.turnGates[name]; named && gate != nil {
+		delete(a.turnGates, name)
+		return gate
+	}
+	gate := a.gate
+	a.gate = nil
+	return gate
+}
+
 func (a *gatedAdapter) Probe(ctx context.Context, endpoint, model string, opts transport.ProbeOptions) (transport.CapabilityRecord, error) {
 	return a.inner.Probe(ctx, endpoint, model, opts)
 }
 
 func (a *gatedAdapter) Complete(ctx context.Context, req transport.CompleteRequest) (transport.CompleteResult, error) {
-	a.mu.Lock()
-	gate := a.gate
-	a.gate = nil
-	a.mu.Unlock()
+	gate := a.take(req)
 	if a.dead.Load() {
 		return a.inert(ctx)
 	}

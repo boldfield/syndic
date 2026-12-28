@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -144,6 +145,7 @@ type options struct {
 	mcp                               engine.MCPOptions
 	prev                              *Harness
 	modelsChecks                      []fake.ModelsCheckStep
+	turnScripts                       map[string]map[string][]fake.Step
 	failLoadHolds, failRecoverApplies func() error
 	adapters                          func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)
 }
@@ -250,6 +252,25 @@ func WithModelsChecks(steps ...fake.ModelsCheckStep) Option {
 	return func(o *options) { o.modelsChecks = steps }
 }
 
+// WithTurnScript scripts the participant's requests in the turn named name:
+// the turn whose submitted input carries name. Each takes the next of steps,
+// whatever requests of other turns come between, and the participant's
+// script passed to New answers only its requests outside a named turn. A test
+// that opens two turns at once names each and scripts each separately. Names
+// are matched as substrings of the input, so no name may contain another
+// ("mark-A" and "mark-AB" would both name the second turn, which fails it).
+func WithTurnScript(participantID, name string, steps ...fake.Step) Option {
+	return func(o *options) {
+		if o.turnScripts == nil {
+			o.turnScripts = map[string]map[string][]fake.Step{}
+		}
+		if o.turnScripts[participantID] == nil {
+			o.turnScripts[participantID] = map[string][]fake.Step{}
+		}
+		o.turnScripts[participantID][name] = append(o.turnScripts[participantID][name], steps...)
+	}
+}
+
 // WithSearchProvider injects a web_search provider, as the daemon would
 // through Options.SearchProviders.
 func WithSearchProvider(p tools.SearchProvider) Option {
@@ -331,6 +352,7 @@ type Harness struct {
 	Adapters map[string]*fake.Adapter
 
 	gated map[string]*gatedAdapter
+	names *turnNames
 	dead  atomic.Bool
 
 	mu     sync.Mutex
@@ -489,12 +511,18 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 		RosterPath: rosterPath,
 		Adapters:   map[string]*fake.Adapter{},
 		gated:      map[string]*gatedAdapter{},
+		names:      newTurnNames(t, store),
 		done:       make(chan struct{}),
 	}
+	for _, byName := range o.turnScripts {
+		for name := range byName {
+			hn.names.add(name)
+		}
+	}
 	for _, p := range roster.Participants {
-		fa := fake.New(scripts[p.ID], fake.Options{DefaultReportedModel: DefaultReportedModel, CancelUnconfirmed: o.unconfirmed, BlockingCancel: o.blockingCancel, ModelsChecks: o.modelsChecks})
+		fa := fake.New(scripts[p.ID], fake.Options{DefaultReportedModel: DefaultReportedModel, CancelUnconfirmed: o.unconfirmed, BlockingCancel: o.blockingCancel, ModelsChecks: o.modelsChecks, TurnScripts: o.turnScripts[p.ID], TurnKey: hn.names.key})
 		hn.Adapters[p.ID] = fa
-		hn.gated[p.ID] = &gatedAdapter{inner: fa, dead: &hn.dead}
+		hn.gated[p.ID] = &gatedAdapter{inner: fa, dead: &hn.dead, names: hn.names}
 	}
 
 	eng, err := engine.New(engine.Options{
@@ -696,6 +724,62 @@ func (h *Harness) Events() []Event {
 	return append([]Event(nil), h.events...)
 }
 
+// EventsOfTurn returns the events of the turn committed so far, decoded, in
+// journal order: those the journal records under its id.
+func (h *Harness) EventsOfTurn(turnID string) []Event {
+	h.T.Helper()
+	return eventsOfTurn(h.Events(), turnID)
+}
+
+func eventsOfTurn(events []Event, turnID string) []Event {
+	var out []Event
+	for _, ev := range events {
+		if ev.TurnID == turnID {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// TurnID returns the id of the turn named name: the one turn whose submitted
+// input carries it. It waits for the turn to be created, and fails the test
+// if none is, or if more than one turn carries the name. A turn is found by
+// the first event the journal records under its id, which commits with the
+// turn: turn_submitted, or the turn_state of a turn that opens selecting.
+func (h *Harness) TurnID(name string) string {
+	h.T.Helper()
+	deadline := time.Now().Add(WaitTimeout)
+	for {
+		var ids []string
+		seen := map[string]bool{}
+		for _, ev := range h.Events() {
+			if ev.TurnID == "" || seen[ev.TurnID] {
+				continue
+			}
+			seen[ev.TurnID] = true
+			if in, ok := h.names.input(ev.TurnID); ok && strings.Contains(in, name) {
+				ids = append(ids, ev.TurnID)
+			}
+		}
+		switch {
+		case len(ids) == 1:
+			return ids[0]
+		case len(ids) > 1:
+			h.T.Fatalf("turns %v all carry the name %q", ids, name)
+		case time.Now().After(deadline):
+			h.T.Fatalf("no turn carrying the name %q was submitted", name)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// WaitNamedTurnState blocks until the turn named name has a turn_state event
+// with the state, and fails the test if none arrives.
+func (h *Harness) WaitNamedTurnState(name, state string) {
+	h.T.Helper()
+	h.WaitTurnState(h.TurnID(name), state)
+}
+
 // TurnStates returns the turn_state states seen so far for the turn.
 func (h *Harness) TurnStates(turnID string) []string {
 	var states []string
@@ -745,6 +829,33 @@ func (h *Harness) HoldPending(participantID string) bool {
 		h.T.Fatalf("no adapter for participant %q", participantID)
 	}
 	return g.pending()
+}
+
+// HoldTurn makes the participant's next Complete call in the turn named name
+// (the turn whose submitted input carries it) block until the returned
+// function is called. It holds no request of another turn, and a request it
+// holds is not held by Hold as well: Hold's gate waits for the next request
+// that no pending turn hold takes. Call it before submitting the turn, so the
+// gate is in place before the engine sends the turn's first request.
+func (h *Harness) HoldTurn(participantID, name string) (release func()) {
+	g, ok := h.gated[participantID]
+	if !ok {
+		h.T.Fatalf("no adapter for participant %q", participantID)
+	}
+	h.names.add(name)
+	release = g.holdTurn(name)
+	h.T.Cleanup(release)
+	return release
+}
+
+// HoldTurnPending reports whether the gate the participant's last HoldTurn
+// for the name installed is still waiting for a request of that turn.
+func (h *Harness) HoldTurnPending(participantID, name string) bool {
+	g, ok := h.gated[participantID]
+	if !ok {
+		h.T.Fatalf("no adapter for participant %q", participantID)
+	}
+	return g.turnPending(name)
 }
 
 // ReleaseBlockingCancel releases blocking Cancel calls on all adapters.
