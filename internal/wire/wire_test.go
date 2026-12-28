@@ -2299,19 +2299,3 @@ func TestAuthorToolOfferedByIndexIsOmittedWhenFalse(t *testing.T) {
 		t.Errorf("deferred tool = %s, want %s", got, want)
 	}
 }
-
-func TestEventFrameTurnIDAndLegacyOmittedWhenZero(t *testing.T) {
-	f := NewEvent(1, EventKindEngineStarted, time.Now(), json.RawMessage(`{}`))
-	raw, err := json.Marshal(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "turn_id") || strings.Contains(string(raw), "legacy") {
-		t.Fatalf("zero members present: %s", raw)
-	}
-	f.TurnID, f.Legacy = "t1", true
-	raw, _ = json.Marshal(f)
-	if !strings.Contains(string(raw), `"turn_id":"t1"`) || !strings.Contains(string(raw), `"legacy":true`) {
-		t.Fatalf("members missing: %s", raw)
-	}
-}

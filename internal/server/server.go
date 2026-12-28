@@ -458,29 +458,11 @@ func (c *connection) enqueueEvent(sub *hub.Subscription, ev journal.Event) bool 
 	if c.sub != sub || c.final != nil || c.shut {
 		return false
 	}
-	frame := wire.NewEvent(ev.Seq, ev.Kind, ev.At, ev.Data)
-	frame.TurnID = ev.TurnID
-	if frame.TurnID != "" && !eventFrameFits(frame) {
-		// OQ-28: a row that fit the frame limit before turn_id must still be
-		// delivered; the writer would drop it whole.
-		frame.TurnID = ""
-	}
-	c.queue = append(c.queue, outFrame{frame: frame, sub: sub})
+	c.queue = append(c.queue, outFrame{frame: wire.NewEvent(ev.Seq, ev.Kind, ev.At, ev.Data), sub: sub})
 	c.events++
 	c.queuedSeq = ev.Seq
 	c.signal()
 	return true
-}
-
-// eventFrameFits reports whether f encodes within the frame limit. Only a
-// body near the limit is encoded to find out.
-func eventFrameFits(f wire.Frame) bool {
-	if len(f.Body) < wire.MaxFrameBytes/2 {
-		return true
-	}
-	f.V = wire.ProtocolVersion
-	data, err := json.Marshal(f)
-	return err == nil && len(data)+1 <= wire.MaxFrameBytes
 }
 
 // lagging ends the connection with the lagging notice if sub is current.
