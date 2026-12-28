@@ -2131,3 +2131,81 @@ func TestEventFrameKeepsDeliverableRowNearTheFrameLimit(t *testing.T) {
 		t.Fatal("frame with turn_id should not fit")
 	}
 }
+
+func TestEventAtTheFrameLimitIsDeliveredLiveAndReplayed(t *testing.T) {
+	h := newHarness(t)
+	s := serve(t, h.Engine, h.Store, h.Hub)
+	c := s.dial()
+	ctx := ctxT(t)
+
+	// Measure the turn_submitted frame, with turn_id, for a short id.
+	probe, err := c.Submit(ctx, soloReq(strings.Repeat("p", 10)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, h, probe.TurnID)
+	rows, err := h.Store.EventsSince(0, 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := -1
+	for _, row := range rows {
+		if row.Kind == "turn_submitted" && row.TurnID != "" {
+			f := wire.NewEvent(row.Seq, row.Kind, row.At, row.Data)
+			f.TurnID = row.TurnID
+			f.V = wire.ProtocolVersion
+			data, err := json.Marshal(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size = len(data) + 1
+			break
+		}
+	}
+	if size < 0 {
+		t.Fatal("no turn_submitted row")
+	}
+	// One byte over the limit with turn_id, within it without.
+	idLen := 10 + wire.MaxFrameBytes + 1 - size
+
+	live := s.dial()
+	hi := rows[len(rows)-1].Seq
+	if _, err := live.Subscribe(ctx, hi); err != nil {
+		t.Fatal(err)
+	}
+	long, err := c.Submit(ctx, soloReq(strings.Repeat("a", idLen)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, h, long.TurnID)
+
+	check := func(name string, cl *client.Client) {
+		t.Helper()
+		for {
+			ev, err := cl.NextEvent(ctx)
+			if err != nil {
+				t.Fatalf("%s: turn_submitted not delivered: %v", name, err)
+			}
+			if ev.Kind != "turn_submitted" || !strings.Contains(string(ev.Body), `"`+strings.Repeat("a", idLen)+`"`) {
+				continue
+			}
+			var body struct {
+				TurnID string `json:"turn_id"`
+			}
+			if json.Unmarshal(ev.Body, &body) != nil || body.TurnID != long.TurnID {
+				t.Fatalf("%s: body turn_id %q, want %q", name, body.TurnID, long.TurnID)
+			}
+			// OQ-27: the frame cannot hold the body and the member.
+			if ev.TurnID != "" {
+				t.Fatalf("%s: turn_id %q present past the frame limit", name, ev.TurnID)
+			}
+			return
+		}
+	}
+	check("live", live)
+	replay := s.dial()
+	if _, err := replay.Subscribe(ctx, hi); err != nil {
+		t.Fatal(err)
+	}
+	check("replay", replay)
+}
