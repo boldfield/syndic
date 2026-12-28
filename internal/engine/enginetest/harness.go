@@ -256,7 +256,9 @@ func WithModelsChecks(steps ...fake.ModelsCheckStep) Option {
 // the turn whose submitted input carries name. Each takes the next of steps,
 // whatever requests of other turns come between, and the participant's
 // script passed to New answers only its requests outside a named turn. A test
-// that opens two turns at once names each and scripts each separately.
+// that opens two turns at once names each and scripts each separately. Names
+// are matched as substrings of the input, so no name may contain another
+// ("mark-A" and "mark-AB" would both name the second turn, which fails it).
 func WithTurnScript(participantID, name string, steps ...fake.Step) Option {
 	return func(o *options) {
 		if o.turnScripts == nil {
@@ -740,17 +742,21 @@ func eventsOfTurn(events []Event, turnID string) []Event {
 }
 
 // TurnID returns the id of the turn named name: the one turn whose submitted
-// input carries it. It waits for the turn to be submitted, and fails the test
-// if none is, or if more than one turn carries the name.
+// input carries it. It waits for the turn to be created, and fails the test
+// if none is, or if more than one turn carries the name. A turn is found by
+// the first event the journal records under its id, which commits with the
+// turn: turn_submitted, or the turn_state of a turn that opens selecting.
 func (h *Harness) TurnID(name string) string {
 	h.T.Helper()
 	deadline := time.Now().Add(WaitTimeout)
 	for {
 		var ids []string
+		seen := map[string]bool{}
 		for _, ev := range h.Events() {
-			if ev.Kind != wire.EventKindTurnSubmitted {
+			if ev.TurnID == "" || seen[ev.TurnID] {
 				continue
 			}
+			seen[ev.TurnID] = true
 			if in, ok := h.names.input(ev.TurnID); ok && strings.Contains(in, name) {
 				ids = append(ids, ev.TurnID)
 			}

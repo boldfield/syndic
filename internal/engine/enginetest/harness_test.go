@@ -349,12 +349,14 @@ func TestEventsOfTurnKeepsTheTurnsEventsInOrder(t *testing.T) {
 		}
 	}
 
+	// The engine may still be committing a turn's delivery outcomes, so the
+	// turn's events are compared with a snapshot taken after them: they are
+	// its first events there, in the same order.
 	h, a, b := twoNamedTurns(t)
-	all := h.Events()
 	for _, turn := range []string{a, b} {
 		got := h.EventsOfTurn(turn)
 		var want []Event
-		for _, ev := range all {
+		for _, ev := range h.Events() {
 			if ev.TurnID == turn {
 				want = append(want, ev)
 			}
@@ -362,8 +364,8 @@ func TestEventsOfTurnKeepsTheTurnsEventsInOrder(t *testing.T) {
 		if len(got) == 0 || got[0].Kind != wire.EventKindTurnSubmitted {
 			t.Fatalf("events of %s do not begin with its submission: %v", turn, got)
 		}
-		if len(got) != len(want) {
-			t.Fatalf("events of %s: %d, want %d", turn, len(got), len(want))
+		if len(got) > len(want) {
+			t.Fatalf("events of %s: %d, more than the %d of a later snapshot", turn, len(got), len(want))
 		}
 		for i := range got {
 			if got[i].Seq != want[i].Seq || got[i].TurnID != turn {
@@ -371,4 +373,38 @@ func TestEventsOfTurnKeepsTheTurnsEventsInOrder(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A turn held in selecting is named before it has a turn_submitted event: by
+// the turn_state that commits with it.
+func TestNamedTurnIsFoundWhileSelecting(t *testing.T) {
+	roster := RosterTOML + `
+[selector]
+model = "llama3"
+endpoint = "local"
+candidates = ["solo", "review"]
+fallback = "review"
+`
+	// The selector shares the author's adapter, the first on its endpoint, so
+	// the author's hold holds the selector's request.
+	h := New(t, roster, map[string][]fake.Step{
+		"author": {Reply(`{"preset":"solo","reason":"short"}`), Reply("S1")},
+	})
+	release := h.Hold("author")
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "sel", Input: "question mark-select", Select: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the selector's request is held", func() bool { return !h.HoldPending("author") })
+	h.WaitNamedTurnState("mark-select", wire.StateSelecting)
+	if got := h.TurnID("mark-select"); got != reply.TurnID {
+		t.Fatalf("turn named mark-select = %s, want %s", got, reply.TurnID)
+	}
+	for _, ev := range h.EventsOfTurn(reply.TurnID) {
+		if ev.Kind == wire.EventKindTurnSubmitted {
+			t.Fatalf("the held turn has left selecting: %v", ev)
+		}
+	}
+	release()
+	h.WaitTurnState(reply.TurnID, engine.StateSoloComplete)
 }
