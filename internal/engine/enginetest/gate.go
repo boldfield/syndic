@@ -62,9 +62,10 @@ func (a *gatedAdapter) Probe(ctx context.Context, endpoint, model string, opts t
 func (a *gatedAdapter) Complete(ctx context.Context, req transport.CompleteRequest) (transport.CompleteResult, error) {
 	a.mu.Lock()
 	// A gate set for the request's turn takes it before the participant's.
-	gate := a.turnGates[req.Envelope.TurnID]
-	if gate != nil {
-		delete(a.turnGates, req.Envelope.TurnID)
+	var gate chan struct{}
+	if key, ok := fake.MatchKey(req, a.turnGates); ok {
+		gate = a.turnGates[key]
+		delete(a.turnGates, key)
 	} else {
 		gate = a.gate
 		a.gate = nil

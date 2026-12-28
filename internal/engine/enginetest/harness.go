@@ -253,8 +253,10 @@ func WithModelsChecks(steps ...fake.ModelsCheckStep) Option {
 
 // WithTurnScript scripts the requests of one turn of one participant apart
 // from its sequential script: the steps go to that turn's requests whatever
-// the order of calls between turns.
-func WithTurnScript(participantID, turnID string, steps ...fake.Step) Option {
+// the order of calls between turns. The key is a marker the test puts in the
+// submit's input (known before the submit, so the script is in place for the
+// turn's first request), or a turn ID.
+func WithTurnScript(participantID, turnKey string, steps ...fake.Step) Option {
 	return func(o *options) {
 		if o.turnScripts == nil {
 			o.turnScripts = map[string]map[string][]fake.Step{}
@@ -262,7 +264,7 @@ func WithTurnScript(participantID, turnID string, steps ...fake.Step) Option {
 		if o.turnScripts[participantID] == nil {
 			o.turnScripts[participantID] = map[string][]fake.Step{}
 		}
-		o.turnScripts[participantID][turnID] = steps
+		o.turnScripts[participantID][turnKey] = steps
 	}
 }
 
@@ -752,26 +754,28 @@ func (h *Harness) Hold(participantID string) (release func()) {
 }
 
 // HoldTurn makes the participant's next Complete call for the turn block until
+// (the turn is named by its marker, as in WithTurnScript; install the hold
+// before the submit so the turn's first request cannot slip past it)
 // the returned function is called; the participant's other calls, and other
 // turns' calls, go on. A turn's gate is taken before the participant's own.
-func (h *Harness) HoldTurn(participantID, turnID string) (release func()) {
+func (h *Harness) HoldTurn(participantID, turnKey string) (release func()) {
 	g, ok := h.gated[participantID]
 	if !ok {
 		h.T.Fatalf("no adapter for participant %q", participantID)
 	}
-	release = g.holdTurn(turnID)
+	release = g.holdTurn(turnKey)
 	h.T.Cleanup(release)
 	return release
 }
 
 // HoldTurnPending reports whether the gate HoldTurn installed for the turn is
 // still waiting for a Complete call to take it.
-func (h *Harness) HoldTurnPending(participantID, turnID string) bool {
+func (h *Harness) HoldTurnPending(participantID, turnKey string) bool {
 	g, ok := h.gated[participantID]
 	if !ok {
 		h.T.Fatalf("no adapter for participant %q", participantID)
 	}
-	return g.pendingTurn(turnID)
+	return g.pendingTurn(turnKey)
 }
 
 // EventsOfTurn returns the events of one turn, in journal order.

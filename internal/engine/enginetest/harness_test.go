@@ -2,13 +2,16 @@ package enginetest
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/journal"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/transport/fake"
+	"github.com/boldfield/syndic/internal/wire"
 )
 
 // TestOpenJournalSyncIsOptIn checks that OpenJournal keeps the per-commit
@@ -43,70 +46,108 @@ func TestOpenJournalSyncIsOptIn(t *testing.T) {
 	}
 }
 
-func reply(text string) fake.Step { return fake.Step{Kind: fake.StepKindReply, Text: text} }
-
-func completeFor(g *gatedAdapter, turnID string) (string, error) {
-	res, err := g.Complete(context.Background(), transport.CompleteRequest{
-		Envelope: transport.AttemptEnvelope{Participant: "author", TurnID: turnID},
-	})
+// completeFor sends one request to the gated adapter, as the engine would:
+// the key is the turn ID, or a marker in a message.
+func completeFor(g *gatedAdapter, turnID, marker string) (string, error) {
+	req := transport.CompleteRequest{Envelope: transport.AttemptEnvelope{Participant: "author", TurnID: turnID}}
+	if marker != "" {
+		req.Messages = []transport.Message{{Role: "user", Content: "question " + marker}}
+	}
+	res, err := g.Complete(context.Background(), req)
 	return res.Text, err
 }
 
+// answer runs one request in its own goroutine and returns the channel its
+// text arrives on.
+func answer(g *gatedAdapter, marker string) <-chan string {
+	ch := make(chan string, 1)
+	go func() {
+		text, _ := completeFor(g, "", marker)
+		ch <- text
+	}()
+	return ch
+}
+
+func wantText(t *testing.T, ch <-chan string, want string) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		if got != want {
+			t.Fatalf("answer = %q, want %q", got, want)
+		}
+	case <-time.After(WaitTimeout):
+		t.Fatalf("no answer; want %q", want)
+	}
+}
+
+func wantHeld(t *testing.T, ch <-chan string) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		t.Fatalf("held request answered before release: %q", got)
+	default:
+	}
+}
+
+func waitTaken(t *testing.T, h *Harness, participant, key string) {
+	t.Helper()
+	deadline := time.Now().Add(WaitTimeout)
+	for h.HoldTurnPending(participant, key) {
+		if time.Now().After(deadline) {
+			t.Fatalf("gate %q never taken", key)
+		}
+		runtime.Gosched()
+	}
+}
+
 // TestTurnScriptsAnswerEachTurnWhateverTheInterleaving drives the gated
-// adapter with two turns' requests in both orders; each turn's requests take
-// that turn's own steps.
+// adapter with two turns' requests in both orders, with a gate on each; each
+// turn's requests take that turn's own steps and only that turn's gate.
 func TestTurnScriptsAnswerEachTurnWhateverTheInterleaving(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		heldFirst string // the turn whose first request is held
+		name         string
+		first, other string // the turn released first, and the other
 	}{
-		{"A held, B first", "turnA"},
-		{"B held, A first", "turnB"},
+		{"A released first", "mark-A", "mark-B"},
+		{"B released first", "mark-B", "mark-A"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := New(t, RosterTOML, nil,
-				WithTurnScript("author", "turnA", reply("A1"), reply("A2")),
-				WithTurnScript("author", "turnB", reply("B1"), reply("B2")),
+				WithTurnScript("author", "mark-A", Reply("A1"), Reply("A2")),
+				WithTurnScript("author", "mark-B", Reply("B1"), Reply("B2")),
 			)
 			g := h.gated["author"]
-			other := "turnB"
-			if tc.heldFirst == "turnB" {
-				other = "turnA"
-			}
-			prefix := func(turn string) string { return turn[len(turn)-1:] }
+			relA := h.HoldTurn("author", "mark-A")
+			relB := h.HoldTurn("author", "mark-B")
+			rel := map[string]func(){"mark-A": relA, "mark-B": relB}
+			prefix := func(m string) string { return m[len(m)-1:] }
 
-			release := h.HoldTurn("author", tc.heldFirst)
-			heldDone := make(chan string, 1)
-			go func() {
-				text, _ := completeFor(g, tc.heldFirst)
-				heldDone <- text
-			}()
-			// Wait until the held call has taken its gate.
-			for h.HoldTurnPending("author", tc.heldFirst) {
-				runtime.Gosched()
+			// A request of neither turn goes through while both gates wait.
+			if got, err := completeFor(g, "", "unrelated"); err != nil || got != "" {
+				t.Fatalf("unrelated request got %q, %v", got, err)
 			}
+			if !h.HoldTurnPending("author", "mark-A") || !h.HoldTurnPending("author", "mark-B") {
+				t.Fatal("an unrelated request took a turn's gate")
+			}
+			firstCh, otherCh := answer(g, tc.first), answer(g, tc.other)
+			waitTaken(t, h, "author", tc.first)
+			waitTaken(t, h, "author", tc.other)
+			wantHeld(t, firstCh)
+			wantHeld(t, otherCh)
 
-			// The other turn's requests are not held by the first's gate.
-			for _, want := range []string{prefix(other) + "1", prefix(other) + "2"} {
-				got, err := completeFor(g, other)
-				if err != nil || got != want {
-					t.Fatalf("turn %s got %q, %v; want %q", other, got, err, want)
+			// Releasing one turn leaves the other held.
+			rel[tc.first]()
+			wantText(t, firstCh, prefix(tc.first)+"1")
+			wantHeld(t, otherCh)
+			rel[tc.other]()
+			wantText(t, otherCh, prefix(tc.other)+"1")
+
+			for _, m := range []string{tc.other, tc.first} {
+				if got, err := completeFor(g, "", m); err != nil || got != prefix(m)+"2" {
+					t.Fatalf("turn %s second request got %q, %v", m, got, err)
 				}
 			}
-			select {
-			case text := <-heldDone:
-				t.Fatalf("held request answered before release: %q", text)
-			default:
-			}
-			release()
-			if got, want := <-heldDone, prefix(tc.heldFirst)+"1"; got != want {
-				t.Fatalf("held turn first request got %q, want %q", got, want)
-			}
-			got, _ := completeFor(g, tc.heldFirst)
-			if want := prefix(tc.heldFirst) + "2"; got != want {
-				t.Fatalf("held turn second request got %q, want %q", got, want)
-			}
-			if got, _ := completeFor(g, tc.heldFirst); got != "" {
+			if got, _ := completeFor(g, "", tc.first); got != "" {
 				t.Fatalf("exhausted turn script answered %q", got)
 			}
 		})
@@ -114,26 +155,84 @@ func TestTurnScriptsAnswerEachTurnWhateverTheInterleaving(t *testing.T) {
 }
 
 // TestTurnScriptLeavesSequentialScriptAlone checks a request of a turn with
-// no script of its own still takes the participant's sequential script.
+// no script of its own still takes the participant's sequential script, and
+// that an empty turn ID matches no turn script.
 func TestTurnScriptLeavesSequentialScriptAlone(t *testing.T) {
-	h := New(t, RosterTOML, map[string][]fake.Step{"author": {reply("S1"), reply("S2")}},
-		WithTurnScript("author", "turnA", reply("A1")))
+	h := New(t, RosterTOML, map[string][]fake.Step{"author": {Reply("S1"), Reply("S2")}},
+		WithTurnScript("author", "turnA", Reply("A1"), Reply("A2")),
+		WithTurnScript("author", "", Reply("E1")))
 	g := h.gated["author"]
-	for _, c := range []struct{ turn, want string }{{"other", "S1"}, {"turnA", "A1"}, {"", "S2"}} {
-		if got, _ := completeFor(g, c.turn); got != c.want {
+	for _, c := range []struct{ turn, want string }{{"other", "S1"}, {"turnA", "A1"}, {"", "S2"}, {"turnA", "A2"}} {
+		if got, _ := completeFor(g, c.turn, ""); got != c.want {
 			t.Fatalf("turn %q got %q, want %q", c.turn, got, c.want)
 		}
 	}
 }
 
+// TestSubmittedTurnTakesItsMarkerScriptAndGate runs a real turn through the
+// engine: the script and the gate are keyed by a marker in the submit's input,
+// known before the submit, so the first request takes both.
+func TestSubmittedTurnTakesItsMarkerScriptAndGate(t *testing.T) {
+	h := New(t, RosterTOML, nil, WithTurnScript("author", "mark-solo", Reply("scripted")))
+	release := h.HoldTurn("author", "mark-solo")
+	preset := "solo"
+	r, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "question mark-solo", Preset: &preset})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTaken(t, h, "author", "mark-solo")
+	for _, s := range h.TurnStates(r.TurnID) {
+		if s == "solo_complete" {
+			t.Fatal("turn finished while its request was held")
+		}
+	}
+	release()
+	h.WaitTurnState(r.TurnID, "solo_complete")
+	texts, err := h.Store.AttemptTexts(r.TurnID)
+	if err != nil || len(texts) != 1 {
+		t.Fatalf("attempt texts = %v, %v", texts, err)
+	}
+	for _, text := range texts {
+		if text != "scripted" {
+			t.Fatalf("attempt text = %q, want the marker script's step", text)
+		}
+	}
+}
+
+// TestEventsOfTurnFiltersByTurn runs two real turns one after the other and
+// checks each turn's events come back whole, in journal order, apart from the
+// other's.
 func TestEventsOfTurnFiltersByTurn(t *testing.T) {
-	h := New(t, RosterTOML, nil)
+	h := New(t, RosterTOML, map[string][]fake.Step{"author": {Reply("one"), Reply("two")}})
+	preset := "solo"
+	var ids [2]string
+	for i := range ids {
+		r, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: fmt.Sprintf("s%d", i), Input: "question", Preset: &preset})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = r.TurnID
+		h.WaitTurnState(r.TurnID, "solo_complete")
+	}
+	all := h.Events()
+	for _, id := range ids {
+		var want []int64
+		for _, ev := range all {
+			if ev.TurnID == id {
+				want = append(want, ev.Seq)
+			}
+		}
+		got := h.EventsOfTurn(id)
+		if len(want) == 0 || len(got) != len(want) {
+			t.Fatalf("turn %s: %d events, want %d", id, len(got), len(want))
+		}
+		for i, ev := range got {
+			if ev.TurnID != id || ev.Seq != want[i] || (i > 0 && ev.Seq <= got[i-1].Seq) {
+				t.Fatalf("turn %s event %d = seq %d turn %s; want seq %d", id, i, ev.Seq, ev.TurnID, want[i])
+			}
+		}
+	}
 	if got := h.EventsOfTurn("no-such-turn"); len(got) != 0 {
 		t.Fatalf("events of an unknown turn = %v", got)
-	}
-	for _, ev := range h.EventsOfTurn("") {
-		if ev.TurnID != "" {
-			t.Fatalf("event %d has turn %q", ev.Seq, ev.TurnID)
-		}
 	}
 }

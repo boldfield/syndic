@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -115,8 +117,9 @@ func New(script []Step, opts Options) *Adapter {
 // Options holds configuration for the fake adapter.
 type Options struct {
 	// TurnScripts scripts the requests of a turn apart from the sequential
-	// script: a request whose envelope names a turn with an entry here takes
-	// the next step of that entry, whatever the order of calls between turns.
+	// script. A key is a turn ID or a marker the test put in the submit's
+	// input (see MatchKey): a request it matches takes the next step of that
+	// entry, whatever the order of calls between turns.
 	// A turn with no entry takes the sequential script. An entry that runs
 	// out answers script_exhausted, as the sequential script does.
 	TurnScripts          map[string][]Step
@@ -241,9 +244,10 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 
 	// A turn with its own script takes its steps from it; every other
 	// request takes the sequential script.
-	script, cursor, turnKey := a.script, a.current, ""
-	if ts, ok := a.turnScripts[req.Envelope.TurnID]; ok {
-		script, cursor, turnKey = ts, a.turnCurrent[req.Envelope.TurnID], req.Envelope.TurnID
+	script, cursor := a.script, a.current
+	turnKey, keyed := MatchKey(req, a.turnScripts)
+	if keyed {
+		script, cursor = a.turnScripts[turnKey], a.turnCurrent[turnKey]
 	}
 
 	// Check if script is exhausted.
@@ -263,7 +267,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 	}
 
 	step := script[cursor]
-	if turnKey != "" {
+	if keyed {
 		a.turnCurrent[turnKey]++
 	} else {
 		a.current++
@@ -678,4 +682,33 @@ func (a *Adapter) CancelCalls() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]string(nil), a.cancels...)
+}
+
+// MatchKey returns the key of keys that a request belongs to: a key equal to
+// the request's turn ID, or else the first key, in sorted order, that appears
+// in a message of the request. A marker a test puts in a submit's input is
+// known before the submit, so a script or gate keyed by it is in place before
+// the turn's first request. An empty key matches nothing.
+func MatchKey[V any](req transport.CompleteRequest, keys map[string]V) (string, bool) {
+	if len(keys) == 0 {
+		return "", false
+	}
+	if _, ok := keys[req.Envelope.TurnID]; ok && req.Envelope.TurnID != "" {
+		return req.Envelope.TurnID, true
+	}
+	sorted := make([]string, 0, len(keys))
+	for k := range keys {
+		if k != "" {
+			sorted = append(sorted, k)
+		}
+	}
+	sort.Strings(sorted)
+	for _, k := range sorted {
+		for _, m := range req.Messages {
+			if strings.Contains(m.Content, k) {
+				return k, true
+			}
+		}
+	}
+	return "", false
 }
