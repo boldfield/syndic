@@ -20,6 +20,7 @@ type gatedAdapter struct {
 	gate chan struct{}
 	// turnGates holds the next Complete call of a turn, apart from gate.
 	turnGates map[string]chan struct{}
+	binder    fake.TurnBinder
 }
 
 func (a *gatedAdapter) hold() (release func()) {
@@ -63,7 +64,7 @@ func (a *gatedAdapter) Complete(ctx context.Context, req transport.CompleteReque
 	a.mu.Lock()
 	// A gate set for the request's turn takes it before the participant's.
 	var gate chan struct{}
-	if key, ok := fake.MatchKey(req, a.turnGates); ok {
+	if key, ok := fake.MatchKey(&a.binder, req, a.turnGates); ok {
 		gate = a.turnGates[key]
 		delete(a.turnGates, key)
 	} else {

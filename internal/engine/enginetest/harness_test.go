@@ -236,3 +236,49 @@ func TestEventsOfTurnFiltersByTurn(t *testing.T) {
 		t.Fatalf("events of an unknown turn = %v", got)
 	}
 }
+
+// TestLaterTurnIgnoresEarlierMarkerInHistory runs two turns of one
+// conversation: the second's request carries the first's marker in its history
+// and still takes its own script.
+func TestLaterTurnIgnoresEarlierMarkerInHistory(t *testing.T) {
+	h := New(t, RosterTOML, nil,
+		WithTurnScript("author", "mark-A", Reply("a1"), Reply("a2")),
+		WithTurnScript("author", "mark-B", Reply("b1")))
+	preset := "solo"
+	var texts [2]string
+	for i, in := range []string{"question mark-A", "question mark-B"} {
+		r, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: fmt.Sprintf("h%d", i), Input: in, Preset: &preset})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.WaitTurnState(r.TurnID, "solo_complete")
+		got, err := h.Store.AttemptTexts(r.TurnID)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("attempt texts = %v, %v", got, err)
+		}
+		for _, text := range got {
+			texts[i] = text
+		}
+	}
+	if texts != [2]string{"a1", "b1"} {
+		t.Fatalf("texts = %v, want [a1 b1]", texts)
+	}
+}
+
+// TestTurnKeepsItsKeyWhenALaterRequestOmitsTheMarker sends a turn's second
+// request without the marker: the turn's ID binds it to the same script.
+func TestTurnKeepsItsKeyWhenALaterRequestOmitsTheMarker(t *testing.T) {
+	a := fake.New(nil, fake.Options{TurnScripts: map[string][]fake.Step{"mark-A": {Reply("one"), Reply("two")}}})
+	mk := func(content string) transport.CompleteRequest {
+		return transport.CompleteRequest{
+			Envelope: transport.AttemptEnvelope{TurnID: "t1"},
+			Messages: []transport.Message{{Role: "user", Content: content}},
+		}
+	}
+	for _, c := range []struct{ in, want string }{{"go mark-A", "one"}, {"deliver", "two"}} {
+		res, err := a.Complete(context.Background(), mk(c.in))
+		if err != nil || res.Text != c.want {
+			t.Fatalf("Complete(%q) = %q, %v; want %q", c.in, res.Text, err, c.want)
+		}
+	}
+}

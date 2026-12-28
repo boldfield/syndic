@@ -79,6 +79,7 @@ type Adapter struct {
 	checkCalls     int
 	calls          []CompleteCall
 	current        int
+	binder         TurnBinder
 	turnCurrent    map[string]int
 	cancels        []string
 	hangingAttempt map[string]context.CancelFunc
@@ -245,7 +246,7 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 	// A turn with its own script takes its steps from it; every other
 	// request takes the sequential script.
 	script, cursor := a.script, a.current
-	turnKey, keyed := MatchKey(req, a.turnScripts)
+	turnKey, keyed := MatchKey(&a.binder, req, a.turnScripts)
 	if keyed {
 		script, cursor = a.turnScripts[turnKey], a.turnCurrent[turnKey]
 	}
@@ -684,17 +685,30 @@ func (a *Adapter) CancelCalls() []string {
 	return append([]string(nil), a.cancels...)
 }
 
-// MatchKey returns the key of keys that a request belongs to: a key equal to
-// the request's turn ID, or else the first key, in sorted order, that appears
-// in a message of the request. A marker a test puts in a submit's input is
-// known before the submit, so a script or gate keyed by it is in place before
-// the turn's first request. An empty key matches nothing.
-func MatchKey[V any](req transport.CompleteRequest, keys map[string]V) (string, bool) {
+// TurnBinder remembers which key each turn matched, so a turn keeps its
+// script and gate for every later request, whether or not the request carries
+// the marker. The zero value is ready; the caller serialises use.
+type TurnBinder struct {
+	bound map[string]string
+}
+
+// MatchKey returns the key of keys that a request belongs to. A key equal to
+// the request's turn ID wins. A turn already bound keeps its key. Otherwise
+// the key is the first, in sorted order, found in the latest message that
+// holds any key (the current submit's input, not the history before it), and
+// the turn is bound to it. A marker a test puts in a submit's input is known
+// before the submit, so a script or gate keyed by it is in place before the
+// turn's first request. An empty key matches nothing.
+func MatchKey[V any](b *TurnBinder, req transport.CompleteRequest, keys map[string]V) (string, bool) {
 	if len(keys) == 0 {
 		return "", false
 	}
-	if _, ok := keys[req.Envelope.TurnID]; ok && req.Envelope.TurnID != "" {
-		return req.Envelope.TurnID, true
+	turn := req.Envelope.TurnID
+	if _, ok := keys[turn]; ok && turn != "" {
+		return turn, true
+	}
+	if k, ok := b.bound[turn]; ok && turn != "" {
+		return k, true
 	}
 	sorted := make([]string, 0, len(keys))
 	for k := range keys {
@@ -703,9 +717,15 @@ func MatchKey[V any](req transport.CompleteRequest, keys map[string]V) (string, 
 		}
 	}
 	sort.Strings(sorted)
-	for _, k := range sorted {
-		for _, m := range req.Messages {
-			if strings.Contains(m.Content, k) {
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		for _, k := range sorted {
+			if strings.Contains(req.Messages[i].Content, k) {
+				if turn != "" {
+					if b.bound == nil {
+						b.bound = map[string]string{}
+					}
+					b.bound[turn] = k
+				}
 				return k, true
 			}
 		}
