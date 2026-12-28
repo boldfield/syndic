@@ -204,6 +204,60 @@ func TestNamedTurnsTakeTheirOwnScriptsAndHoldsThroughTheEngine(t *testing.T) {
 	}
 }
 
+// A retry turn's submit supplies no input; the journal stores its source's.
+// A retry of a named turn is unnamed: it takes neither the source's next steps
+// nor the source's hold, but the sequential script and the participant's hold.
+func TestRetryOfANamedTurnTakesNeitherItsScriptNorItsHold(t *testing.T) {
+	block := ReplyFunc(func(req transport.CompleteRequest) string {
+		return fake.VerdictBlock(req.Envelope.CandidateHash, req.Envelope.AttemptID, "b1", "high", "evidence", "remedy", "reason")
+	})
+	// The round limit is zero, so the reviewer's block ends the source
+	// incomplete with a candidate, which a retry may name.
+	h := New(t, RosterTOML, map[string][]fake.Step{
+		"author":   {Reply("S1"), Reply("ack")},
+		"reviewer": {approve(), Reply("ack")},
+	},
+		WithTurnScript("author", "mark-A", Reply("A1"), Reply("ack"), Reply("A2"), Reply("ack")),
+		WithTurnScript("reviewer", "mark-A", block, Reply("ack")),
+	)
+	a := submit(t, h, "a", "question mark-A", nil)
+	h.WaitTurnState(a.TurnID, engine.StateIncomplete)
+	waitDelivered(t, h, a.TurnID)
+
+	// Both holds are armed before the retry is submitted.
+	h.HoldTurn("author", "mark-A")
+	releaseR := h.Hold("author")
+	r, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "r", RetryOf: a.TurnID})
+	if err != nil {
+		t.Fatalf("retry submit: %v", err)
+	}
+	if r.TurnID == a.TurnID {
+		t.Fatal("the retry has its source's turn id")
+	}
+	if row, err := h.Store.GetTurn(r.TurnID); err != nil || row.Input == nil || !strings.Contains(*row.Input, "mark-A") {
+		t.Fatalf("the retry's stored input does not carry its source's name (err %v)", err)
+	}
+	waitUntil(t, "the retry takes the participant's hold", func() bool { return !h.HoldPending("author") })
+	releaseR()
+	h.WaitTurnState(r.TurnID, engine.StateApproved)
+	waitDelivered(t, h, r.TurnID)
+
+	if !h.HoldTurnPending("author", "mark-A") {
+		t.Fatal("the retry took its source's hold")
+	}
+	if id := h.TurnID("mark-A"); id != a.TurnID {
+		t.Fatalf("TurnID(mark-A) = %s, want the source %s", id, a.TurnID)
+	}
+	for _, c := range []struct {
+		turn string
+		want string
+	}{{a.TurnID, "A1"}, {r.TurnID, "S1"}} {
+		if got := candidates(h, c.turn); len(got) != 1 || got[0] != c.want {
+			t.Fatalf("turn %s answers %v, want [%s]", c.turn, got, c.want)
+		}
+	}
+}
+
 // twoNamedTurns runs a turn named mark-A, then one named mark-B in the same
 // conversation, each answered and delivered to by its own scripts' first
 // steps, and returns the harness with the turns' ids.

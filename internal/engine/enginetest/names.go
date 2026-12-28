@@ -15,8 +15,11 @@ import (
 // from the journal by the request's turn id, so every request of the turn has
 // the same name, whatever its messages hold: a later request that omits the
 // input, and a later turn whose history quotes it, are named by their own
-// turn's input. A test chooses the name before it submits, so a script or hold
-// for a turn is in place before the engine can send the turn's first request.
+// turn's input. A retry turn's submit supplies no input (the engine refuses
+// one), and the input the journal stores for it is its source's, so a retry
+// turn has no name. A test chooses the name before it submits, so a script or
+// hold for a turn is in place before the engine can send the turn's first
+// request.
 type turnNames struct {
 	t     *testing.T
 	store *journal.Store
@@ -39,8 +42,9 @@ func (n *turnNames) add(name string) {
 	n.names[name] = true
 }
 
-// input returns the stored input of the turn, and false when the journal has
-// no input for it.
+// input returns the input the turn's own submit supplied, as the journal
+// stores it, and false when the journal has none. A retry turn's stored input
+// is its source's, so its own is empty.
 func (n *turnNames) input(turnID string) (string, bool) {
 	n.mu.Lock()
 	in, ok := n.inputs[turnID]
@@ -52,10 +56,14 @@ func (n *turnNames) input(turnID string) (string, bool) {
 	if err != nil || row.Input == nil {
 		return "", false
 	}
+	in = *row.Input
+	if row.RetryOf != "" {
+		in = ""
+	}
 	n.mu.Lock()
-	n.inputs[turnID] = *row.Input
+	n.inputs[turnID] = in
 	n.mu.Unlock()
-	return *row.Input, true
+	return in, true
 }
 
 // of returns the name of the turn, and false when it has none. A turn whose
