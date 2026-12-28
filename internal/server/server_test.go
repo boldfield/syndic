@@ -2112,3 +2112,22 @@ func TestEventFrameCarriesTheRowsTurn(t *testing.T) {
 		t.Fatalf("want rows with and without a turn, got %d and %d", withTurn, without)
 	}
 }
+
+func TestEventFrameKeepsDeliverableRowNearTheFrameLimit(t *testing.T) {
+	// Pad a body so the frame fits the limit without turn_id and not with it.
+	f := wire.NewEvent(15, "turn_submitted", time.Unix(0, 0).UTC(), json.RawMessage(`{"x":""}`))
+	f.V = wire.ProtocolVersion
+	base, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := wire.MaxFrameBytes - (len(base) + 1)
+	f.Body = json.RawMessage(`{"x":"` + strings.Repeat("a", pad) + `"}`)
+	if !server.EventFrameFits(f) {
+		t.Fatal("frame without turn_id should fit exactly")
+	}
+	f.TurnID = "01TURN"
+	if server.EventFrameFits(f) {
+		t.Fatal("frame with turn_id should not fit")
+	}
+}
