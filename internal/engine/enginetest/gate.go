@@ -18,6 +18,8 @@ type gatedAdapter struct {
 
 	mu   sync.Mutex
 	gate chan struct{}
+	// turnGates holds the next Complete call of a turn, apart from gate.
+	turnGates map[string]chan struct{}
 }
 
 func (a *gatedAdapter) hold() (release func()) {
@@ -27,6 +29,24 @@ func (a *gatedAdapter) hold() (release func()) {
 	a.gate = gate
 	var once sync.Once
 	return func() { once.Do(func() { close(gate) }) }
+}
+
+func (a *gatedAdapter) holdTurn(turnID string) (release func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.turnGates == nil {
+		a.turnGates = map[string]chan struct{}{}
+	}
+	gate := make(chan struct{})
+	a.turnGates[turnID] = gate
+	var once sync.Once
+	return func() { once.Do(func() { close(gate) }) }
+}
+
+func (a *gatedAdapter) pendingTurn(turnID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.turnGates[turnID] != nil
 }
 
 func (a *gatedAdapter) pending() bool {
@@ -41,8 +61,14 @@ func (a *gatedAdapter) Probe(ctx context.Context, endpoint, model string, opts t
 
 func (a *gatedAdapter) Complete(ctx context.Context, req transport.CompleteRequest) (transport.CompleteResult, error) {
 	a.mu.Lock()
-	gate := a.gate
-	a.gate = nil
+	// A gate set for the request's turn takes it before the participant's.
+	gate := a.turnGates[req.Envelope.TurnID]
+	if gate != nil {
+		delete(a.turnGates, req.Envelope.TurnID)
+	} else {
+		gate = a.gate
+		a.gate = nil
+	}
 	a.mu.Unlock()
 	if a.dead.Load() {
 		return a.inert(ctx)

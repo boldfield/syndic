@@ -61,6 +61,7 @@ type CompleteCall struct {
 // Adapter is a scripted fake adapter for testing.
 type Adapter struct {
 	script               []Step
+	turnScripts          map[string][]Step
 	defaultIdentity      transport.ModelIdentity
 	defaultReportedModel string
 	capability           transport.CapabilityRecord
@@ -76,6 +77,7 @@ type Adapter struct {
 	checkCalls     int
 	calls          []CompleteCall
 	current        int
+	turnCurrent    map[string]int
 	cancels        []string
 	hangingAttempt map[string]context.CancelFunc
 	cancelBlocked  chan struct{} // closed to let blocking cancels proceed
@@ -93,6 +95,8 @@ func New(script []Step, opts Options) *Adapter {
 
 	return &Adapter{
 		script:               script,
+		turnScripts:          opts.TurnScripts,
+		turnCurrent:          make(map[string]int),
 		defaultIdentity:      opts.DefaultIdentity,
 		defaultReportedModel: opts.DefaultReportedModel,
 		capability:           opts.Capability,
@@ -110,6 +114,12 @@ func New(script []Step, opts Options) *Adapter {
 
 // Options holds configuration for the fake adapter.
 type Options struct {
+	// TurnScripts scripts the requests of a turn apart from the sequential
+	// script: a request whose envelope names a turn with an entry here takes
+	// the next step of that entry, whatever the order of calls between turns.
+	// A turn with no entry takes the sequential script. An entry that runs
+	// out answers script_exhausted, as the sequential script does.
+	TurnScripts          map[string][]Step
 	DefaultIdentity      transport.ModelIdentity
 	DefaultReportedModel string
 	Capability           transport.CapabilityRecord
@@ -229,8 +239,15 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 		Request: req,
 	})
 
+	// A turn with its own script takes its steps from it; every other
+	// request takes the sequential script.
+	script, cursor, turnKey := a.script, a.current, ""
+	if ts, ok := a.turnScripts[req.Envelope.TurnID]; ok {
+		script, cursor, turnKey = ts, a.turnCurrent[req.Envelope.TurnID], req.Envelope.TurnID
+	}
+
 	// Check if script is exhausted.
-	if a.current >= len(a.script) {
+	if cursor >= len(script) {
 		a.mu.Unlock()
 		return transport.CompleteResult{
 			Envelope:        req.Envelope,
@@ -245,8 +262,12 @@ func (a *Adapter) Complete(ctx context.Context, req transport.CompleteRequest) (
 		}, nil
 	}
 
-	step := a.script[a.current]
-	a.current++
+	step := script[cursor]
+	if turnKey != "" {
+		a.turnCurrent[turnKey]++
+	} else {
+		a.current++
+	}
 	defer func() {
 		res.FailureClass = derive(step.HTTPStatus, step.FailureClass, res.TransportStatus, err)
 		res.ServerWait, res.NoRetry = step.ServerWait, step.NoRetry

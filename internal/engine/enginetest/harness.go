@@ -144,6 +144,7 @@ type options struct {
 	mcp                               engine.MCPOptions
 	prev                              *Harness
 	modelsChecks                      []fake.ModelsCheckStep
+	turnScripts                       map[string]map[string][]fake.Step
 	failLoadHolds, failRecoverApplies func() error
 	adapters                          func(p config.Participant, ep config.EndpointProfile) (transport.Adapter, string, error)
 }
@@ -248,6 +249,21 @@ func WithBeforeApply(f func(turnID string)) Option {
 // participant's fake adapter.
 func WithModelsChecks(steps ...fake.ModelsCheckStep) Option {
 	return func(o *options) { o.modelsChecks = steps }
+}
+
+// WithTurnScript scripts the requests of one turn of one participant apart
+// from its sequential script: the steps go to that turn's requests whatever
+// the order of calls between turns.
+func WithTurnScript(participantID, turnID string, steps ...fake.Step) Option {
+	return func(o *options) {
+		if o.turnScripts == nil {
+			o.turnScripts = map[string]map[string][]fake.Step{}
+		}
+		if o.turnScripts[participantID] == nil {
+			o.turnScripts[participantID] = map[string][]fake.Step{}
+		}
+		o.turnScripts[participantID][turnID] = steps
+	}
 }
 
 // WithSearchProvider injects a web_search provider, as the daemon would
@@ -492,7 +508,7 @@ func New(t *testing.T, rosterTOML string, scripts map[string][]fake.Step, opts .
 		done:       make(chan struct{}),
 	}
 	for _, p := range roster.Participants {
-		fa := fake.New(scripts[p.ID], fake.Options{DefaultReportedModel: DefaultReportedModel, CancelUnconfirmed: o.unconfirmed, BlockingCancel: o.blockingCancel, ModelsChecks: o.modelsChecks})
+		fa := fake.New(scripts[p.ID], fake.Options{DefaultReportedModel: DefaultReportedModel, CancelUnconfirmed: o.unconfirmed, BlockingCancel: o.blockingCancel, ModelsChecks: o.modelsChecks, TurnScripts: o.turnScripts[p.ID]})
 		hn.Adapters[p.ID] = fa
 		hn.gated[p.ID] = &gatedAdapter{inner: fa, dead: &hn.dead}
 	}
@@ -733,6 +749,41 @@ func (h *Harness) Hold(participantID string) (release func()) {
 	release = g.hold()
 	h.T.Cleanup(release)
 	return release
+}
+
+// HoldTurn makes the participant's next Complete call for the turn block until
+// the returned function is called; the participant's other calls, and other
+// turns' calls, go on. A turn's gate is taken before the participant's own.
+func (h *Harness) HoldTurn(participantID, turnID string) (release func()) {
+	g, ok := h.gated[participantID]
+	if !ok {
+		h.T.Fatalf("no adapter for participant %q", participantID)
+	}
+	release = g.holdTurn(turnID)
+	h.T.Cleanup(release)
+	return release
+}
+
+// HoldTurnPending reports whether the gate HoldTurn installed for the turn is
+// still waiting for a Complete call to take it.
+func (h *Harness) HoldTurnPending(participantID, turnID string) bool {
+	g, ok := h.gated[participantID]
+	if !ok {
+		h.T.Fatalf("no adapter for participant %q", participantID)
+	}
+	return g.pendingTurn(turnID)
+}
+
+// EventsOfTurn returns the events of one turn, in journal order.
+func (h *Harness) EventsOfTurn(turnID string) []Event {
+	h.T.Helper()
+	var out []Event
+	for _, ev := range h.Events() {
+		if ev.TurnID == turnID {
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
 // HoldPending reports whether the gate the participant's last Hold installed
