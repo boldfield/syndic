@@ -184,7 +184,7 @@ func (e *Engine) dispatchCommandReferee(c commandCall) (refereeOutcome, error) {
 	}
 	for {
 		e.mu.Lock()
-		if e.open != t || e.turnExpired(t) {
+		if !e.isOpen(t) || e.turnExpired(t) {
 			e.mu.Unlock()
 			return refereeOutcome{}, errToolAbandoned
 		}

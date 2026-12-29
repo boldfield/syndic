@@ -375,7 +375,7 @@ const refereeUnavailableReason = "referee_unavailable"
 // and on return.
 func (e *Engine) gateReferee(t *openTurn, ref manifest.Referee, key string) (*refereeOutcome, error) {
 	for {
-		if e.open != t || e.turnExpired(t) {
+		if !e.isOpen(t) || e.turnExpired(t) {
 			return nil, errToolAbandoned
 		}
 		var suspended, cooling bool

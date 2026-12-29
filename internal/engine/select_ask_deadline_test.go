@@ -460,3 +460,27 @@ func TestSelectorIsReservedOnceForWhatItsRequestMeasures(t *testing.T) {
 		t.Fatalf("record after selection = %+v, want %+v plus %d once", got, without, reserved)
 	}
 }
+
+// The selector's deadline acts on its own turn while that turn is in the
+// registry, whichever turn e.open names: with another turn entered after it,
+// the fallback is still chosen at the deadline.
+func TestSelectorDeadlineActsOnItsTurnWithAnotherOpen(t *testing.T) {
+	scripts := withSelectorSteps(reviewScripts(approveStep()), selectorAnswer("solo", "late but valid"))
+	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.CancelUnconfirmed())
+	release := h.Hold("author")
+	reply, err := h.Engine.Submit(selectReq("s1", "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	closeOther := h.Engine.OpenOtherTurn("other")
+
+	h.Clock.Advance(9 * time.Second)
+	waitFor(t, "the fallback", func() bool { return hasSelection(t, h, reply.TurnID) })
+	if sel := selectionOf(t, h, reply.TurnID); sel.Preset != "review" || sel.By != "fallback" || sel.Cause != "deadline" {
+		t.Fatalf("selection = %+v", sel)
+	}
+	closeOther()
+	release()
+	wantEnd(t, h, reply.TurnID, engine.StateApproved, "all_approved")
+}

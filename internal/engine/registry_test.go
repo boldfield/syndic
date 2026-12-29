@@ -62,3 +62,20 @@ func TestCallbacksActOnlyOnTheirTurn(t *testing.T) {
 		t.Fatalf("b open %v, e.open %v", e.isOpen(b), e.open)
 	}
 }
+
+// Closing a turn clears the slot it leaves in the registry's backing array,
+// so an ended turn is not kept alive while the engine is idle.
+func TestRegistryCloseReleasesTheTurn(t *testing.T) {
+	e := &Engine{}
+	a, b := &openTurn{id: "a"}, &openTurn{id: "b"}
+	e.openLocked(a)
+	e.openLocked(b)
+	backing := e.turns[:cap(e.turns)]
+	e.closeLocked(a)
+	e.closeLocked(b)
+	for i, o := range backing {
+		if o != nil {
+			t.Fatalf("backing array slot %d still holds %q", i, o.id)
+		}
+	}
+}

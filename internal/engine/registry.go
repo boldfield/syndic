@@ -1,5 +1,7 @@
 package engine
 
+import "slices"
+
 // openTurns is the registry of open turns (v17 delta, section 1): every turn
 // that is not yet terminal, in submission order. A turn enters it where e.open
 // is set and leaves it where e.open is cleared, so while the engine admits one
@@ -14,14 +16,15 @@ func (e *Engine) openLocked(t *openTurn) {
 }
 
 // closeLocked records that t is no longer open: it leaves the registry, and
-// e.open is cleared when it is t. e.mu is held.
+// e.open is cleared when it is t. The vacated slot is cleared so the backing
+// array does not keep the ended turn alive. e.mu is held.
 func (e *Engine) closeLocked(t *openTurn) {
 	if e.open == t {
 		e.open = nil
 	}
 	for i, o := range e.turns {
 		if o == t {
-			e.turns = append(e.turns[:i], e.turns[i+1:]...)
+			e.turns = slices.Delete(e.turns, i, i+1)
 			return
 		}
 	}

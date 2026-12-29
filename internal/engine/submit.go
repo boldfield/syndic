@@ -680,7 +680,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	}
 	e.openLocked(t)
 	e.armTurn(t)
-	if e.open == t {
+	if e.isOpen(t) {
 		go e.runTurn(t)
 	}
 

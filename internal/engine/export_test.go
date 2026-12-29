@@ -626,3 +626,18 @@ func (e *Engine) OpenRegistry() (ids []string, open string) {
 	}
 	return ids, open
 }
+
+// OpenOtherTurn enters a bare turn with the given id into the registry of open
+// turns, where it becomes e.open, as a second open turn would. The returned
+// func takes it out again.
+func (e *Engine) OpenOtherTurn(id string) (closeTurn func()) {
+	o := &openTurn{id: id}
+	e.mu.Lock()
+	e.openLocked(o)
+	e.mu.Unlock()
+	return func() {
+		e.mu.Lock()
+		e.closeLocked(o)
+		e.mu.Unlock()
+	}
+}

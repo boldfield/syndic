@@ -79,7 +79,7 @@ func (e *Engine) askSelector(t *openTurn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	sel := t.selecting
-	if e.open != t || sel == nil {
+	if !e.isOpen(t) || sel == nil {
 		return
 	}
 	// The deadline is measured from the turn's creation, queue time included.
@@ -97,7 +97,7 @@ func (e *Engine) onSelectorDeadline(t *openTurn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	sel := t.selecting
-	if e.open != t || sel == nil {
+	if !e.isOpen(t) || sel == nil {
 		return
 	}
 	sel.stopDeadline = nil
@@ -118,7 +118,7 @@ func (e *Engine) selectorDeadlineLocked(t *openTurn) {
 // goroutine. It runs with e.mu held and the pool slot taken.
 func (e *Engine) startSelector(t *openTurn) {
 	label := e.selectorLabel()
-	if e.open != t || t.selecting == nil {
+	if !e.isOpen(t) || t.selecting == nil {
 		e.releaseLocked(label)
 		return
 	}
@@ -353,7 +353,7 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 	// The deadline is judged where the result is accepted, not only by its
 	// timer: a result that arrives once the deadline has passed is late
 	// however its timer is scheduled, and is quarantined below.
-	if sel := t.selecting; sel != nil && e.open == t && !e.clock.Now().Before(sel.deadline) {
+	if sel := t.selecting; sel != nil && e.isOpen(t) && !e.clock.Now().Before(sel.deadline) {
 		if sel.stopDeadline != nil {
 			sel.stopDeadline()
 			sel.stopDeadline = nil
@@ -461,7 +461,7 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 		e.releaseLocked(label)
 	default:
 		e.releaseLocked(label)
-		if e.open == t {
+		if e.isOpen(t) {
 			e.finishLocked(t, StateIncomplete, reasonSubmitCheck+"internal")
 		}
 	}
@@ -475,7 +475,7 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 // terminal transition commits first decides. e.mu is held.
 func (e *Engine) chooseFallbackLocked(t *openTurn, cause string) {
 	sel := t.selecting
-	if sel == nil || e.open != t {
+	if sel == nil || !e.isOpen(t) {
 		return
 	}
 	label := sel.label
