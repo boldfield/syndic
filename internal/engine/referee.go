@@ -277,8 +277,8 @@ func (e *Engine) dispatchReferee(c refereeCall) (refereeOutcome, error) {
 // runs.
 func (e *Engine) dispatchRefereeWith(c refereeCall, prompt func(*openTurn) ([]transport.Message, error), record func(*journal.Tx, hub.Emit, string, refereeCall, refereeOutcome) error) (refereeOutcome, error) {
 	e.mu.Lock()
-	t := e.open
-	if t == nil || t.id != c.turnID || e.turnExpired(t) {
+	t := e.openByID(c.turnID)
+	if t == nil || e.turnExpired(t) {
 		e.mu.Unlock()
 		return refereeOutcome{}, errToolAbandoned
 	}
@@ -375,7 +375,7 @@ const refereeUnavailableReason = "referee_unavailable"
 // and on return.
 func (e *Engine) gateReferee(t *openTurn, ref manifest.Referee, key string) (*refereeOutcome, error) {
 	for {
-		if e.open != t || e.turnExpired(t) {
+		if !e.isOpen(t) || e.turnExpired(t) {
 			return nil, errToolAbandoned
 		}
 		var suspended, cooling bool

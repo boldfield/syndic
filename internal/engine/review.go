@@ -340,7 +340,7 @@ func (e *Engine) runReviewers(t *openTurn) {
 		return
 	}
 	for _, id := range t.required {
-		if e.open != t {
+		if !e.isOpen(t) {
 			return
 		}
 		if _, out := t.excused[id]; out {
@@ -401,7 +401,7 @@ func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.releaseLocked(d.participant)
-	if repair == nil || e.open != t {
+	if repair == nil || !e.isOpen(t) {
 		return
 	}
 	err := e.schedule(t, d.participant, func() { e.startRepair(t, d, *repair) })
@@ -660,7 +660,7 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	id := d.participant
-	if e.open != t {
+	if !e.isOpen(t) {
 		e.releaseLocked(id)
 		return
 	}

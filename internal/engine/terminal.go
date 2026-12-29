@@ -303,8 +303,8 @@ func (e *Engine) commitTerminal(t *openTurn, term *terminal) {
 			e.armHold(h)
 		}
 	}
-	if e.open == t {
-		e.open = nil
+	if e.isOpen(t) {
+		e.closeLocked(t)
 		if e.allowanceHook != nil {
 			e.allowanceHook(t.allowanceLimited)
 		}

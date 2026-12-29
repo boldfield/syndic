@@ -312,7 +312,7 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 			if row, err := e.store.GetTurn(t.id); err != nil || row.TerminalState == "" {
 				return nil, nil, errStopTerminal
 			}
-			e.open = nil
+			e.closeLocked(t)
 			e.turnEnded(t)
 			t = nil
 		}

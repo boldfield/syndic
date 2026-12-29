@@ -612,3 +612,17 @@ func (e *Engine) ProjectedIndex(preset string) (*transport.Message, []transport.
 	}
 	return e.mcpProjectionIndex(eff.Preset, eff.Preset.Tools, e.testPins())
 }
+
+// OpenRegistry returns the ids of the turns in the registry of open turns, in
+// submission order, and the id of e.open, empty when it is nil.
+func (e *Engine) OpenRegistry() (ids []string, open string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, t := range e.turns {
+		ids = append(ids, t.id)
+	}
+	if e.open != nil {
+		open = e.open.id
+	}
+	return ids, open
+}

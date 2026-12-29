@@ -120,8 +120,8 @@ func recordCommandDecision(tx *journal.Tx, c commandCall, out refereeOutcome, re
 // other error leaves no decision and the command must not run.
 func (e *Engine) dispatchCommandReferee(c commandCall) (refereeOutcome, error) {
 	e.mu.Lock()
-	t := e.open
-	if t == nil || t.id != c.turnID || e.turnExpired(t) {
+	t := e.openByID(c.turnID)
+	if t == nil || e.turnExpired(t) {
 		e.mu.Unlock()
 		return refereeOutcome{}, errToolAbandoned
 	}
@@ -184,7 +184,7 @@ func (e *Engine) dispatchCommandReferee(c commandCall) (refereeOutcome, error) {
 	}
 	for {
 		e.mu.Lock()
-		if e.open != t || e.turnExpired(t) {
+		if !e.isOpen(t) || e.turnExpired(t) {
 			e.mu.Unlock()
 			return refereeOutcome{}, errToolAbandoned
 		}

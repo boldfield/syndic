@@ -850,7 +850,7 @@ func (e *Engine) flushSuspended() {
 	if e.roster == nil {
 		return
 	}
-	if t := e.open; t != nil {
+	for _, t := range e.turns {
 		ids := make([]string, 0, len(t.waking))
 		for id := range t.waking {
 			ids = append(ids, id)
@@ -883,7 +883,7 @@ func (e *Engine) flushSuspended() {
 		var stopped []*queuedDispatch
 		kept := p.queue[:0:0]
 		for _, q := range p.queue {
-			if e.open == q.t && !q.t.delivering && e.scopeSuspended(q.participant) {
+			if e.isOpen(q.t) && !q.t.delivering && e.scopeSuspended(q.participant) {
 				stopped = append(stopped, q)
 				continue
 			}
