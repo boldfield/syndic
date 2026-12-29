@@ -339,7 +339,8 @@ type Engine struct {
 	runFirstSeq       int64
 	startedAt         time.Time
 	open              *openTurn
-	applying          string // the turn whose change set an apply is writing, or empty
+	turns             openTurns // the registry of open turns; e.open is its only entry or nil
+	applying          string    // the turn whose change set an apply is writing, or empty
 	running           map[string]bool
 	inflight          map[string]int // dispatches holding a pool slot, per participant
 	queued            map[string]bool

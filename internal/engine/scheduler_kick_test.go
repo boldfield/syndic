@@ -22,7 +22,7 @@ func TestKickReturnsWhenAnExpiredTurnCannotBeEnded(t *testing.T) {
 		closed:   true, // the journal transaction refuses
 	}
 	tr := &openTurn{turnDeadline: time.Now().Add(-time.Hour)}
-	e.open = tr
+	e.openLocked(tr)
 	p := e.poolState(e.poolOf("author"))
 	p.queue = append(p.queue, &queuedDispatch{t: tr, participant: "author", start: func() {}})
 	done := make(chan struct{})

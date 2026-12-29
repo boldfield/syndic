@@ -678,7 +678,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 		sandboxState:     sandboxState,
 		optOutNotApplied: optOutNotApplied,
 	}
-	e.open = t
+	e.openLocked(t)
 	e.armTurn(t)
 	if e.open == t {
 		go e.runTurn(t)

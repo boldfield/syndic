@@ -594,7 +594,7 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 		sel.label = manifest.SelectorLabel(cfg.Endpoint, cfg.Model)
 		sel.deadline = sel.created.Add(min(cfg.Timeout, fallbackEff.Deadlines.Turn.Duration))
 	}
-	e.open = t
+	e.openLocked(t)
 	e.armTurn(t)
 	reply := wire.SubmitReply{TurnID: turnID, State: wire.StateSelecting, ConversationID: convID, ContextHash: contextHash}
 	reply.Sandbox, reply.OptOutNotApplied = sandboxReplyMembers(sandboxState, optOutNotApplied)
