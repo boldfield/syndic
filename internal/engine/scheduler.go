@@ -39,6 +39,12 @@ type queuedDispatch struct {
 	retry bool
 }
 
+// isOpen reports whether t is a turn that is open now: the question every
+// scheduling site asks of the turn it is working on. e.mu is held.
+func (e *Engine) isOpen(t *openTurn) bool {
+	return t != nil && e.open == t
+}
+
 // poolOf returns the pool a participant dispatches through.
 func (e *Engine) poolOf(participant string) string {
 	return poolName(e.participantConfig(participant))
@@ -59,7 +65,7 @@ func (e *Engine) poolState(name string) *pool {
 func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	// A delivering turn has ended and its deadline with it; only its
 	// deliveries run.
-	if !t.delivering && (e.open != t || e.turnExpired(t)) {
+	if !t.delivering && (!e.isOpen(t) || e.turnExpired(t)) {
 		return nil
 	}
 	name := e.poolOf(participant)
@@ -218,18 +224,9 @@ func (e *Engine) kick(name string) {
 		idx := -1
 		for i := 0; i < len(p.queue) && idx < 0; i++ {
 			q := p.queue[i]
-			// A turn whose deadline has passed ends here; dropping its
-			// queue takes q out and reports it idle.
-			if e.open == q.t && e.turnExpired(q.t) && e.open != q.t {
-				idx = -2
-				break
-			}
-			if e.open != q.t && !q.t.delivering || q.retry || q.t.delivering || !e.sendBlocked(q.participant) {
+			if !e.isOpen(q.t) && !q.t.delivering || q.retry || q.t.delivering || !e.sendBlocked(q.participant) {
 				idx = i
 			}
-		}
-		if idx == -2 {
-			continue
 		}
 		if idx < 0 {
 			break
@@ -237,7 +234,7 @@ func (e *Engine) kick(name string) {
 		head := p.queue[idx]
 		p.queue = append(p.queue[:idx], p.queue[idx+1:]...)
 		delete(e.queued, head.participant)
-		if e.open != head.t && !head.t.delivering {
+		if !e.isOpen(head.t) && !head.t.delivering {
 			if head.dropped != nil {
 				head.dropped()
 			}
@@ -355,7 +352,7 @@ func (e *Engine) turnEnded(t *openTurn) {
 func (e *Engine) onTurnDeadline(t *openTurn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.open != t {
+	if !e.isOpen(t) {
 		return
 	}
 	e.finishLocked(t, StateIncomplete, reasonDeadlineTurn)
@@ -364,7 +361,7 @@ func (e *Engine) onTurnDeadline(t *openTurn) {
 func (e *Engine) onAttemptDeadline(t *openTurn, attemptID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.open != t {
+	if !e.isOpen(t) {
 		return
 	}
 	if _, pending := t.pending[attemptID]; !pending {
@@ -394,7 +391,7 @@ func attemptDeadlineReason(t *openTurn, attemptID string) string {
 func (e *Engine) onTick(t *openTurn) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.open != t {
+	if !e.isOpen(t) {
 		return
 	}
 	now := e.clock.Now()
