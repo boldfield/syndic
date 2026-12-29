@@ -40,7 +40,9 @@ type queuedDispatch struct {
 }
 
 // isOpen reports whether t is a turn that is open now: the question every
-// scheduling site asks of the turn it is working on. e.mu is held.
+// scheduling site asks of the turn it is working on. The engine has no
+// open-turn registry yet (OQ-30), so membership is the single open pointer;
+// the registry replaces this body when it exists. e.mu is held.
 func (e *Engine) isOpen(t *openTurn) bool {
 	return t != nil && e.open == t
 }
