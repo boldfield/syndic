@@ -626,3 +626,13 @@ func (e *Engine) OpenRegistry() (ids []string, open string) {
 	}
 	return ids, open
 }
+
+// ForgetOpenPointer clears e.open while the registry of open turns keeps
+// every turn in it, so a test can check that a path asks the registry about
+// its own turn and not the pointer. It stands in for a second admitted turn
+// having become e.open, which admission does not yet allow.
+func (e *Engine) ForgetOpenPointer() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.open = nil
+}
