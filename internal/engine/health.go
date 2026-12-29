@@ -883,7 +883,7 @@ func (e *Engine) flushSuspended() {
 		var stopped []*queuedDispatch
 		kept := p.queue[:0:0]
 		for _, q := range p.queue {
-			if e.open == q.t && !q.t.delivering && e.scopeSuspended(q.participant) {
+			if e.isOpen(q.t) && !q.t.delivering && e.scopeSuspended(q.participant) {
 				stopped = append(stopped, q)
 				continue
 			}

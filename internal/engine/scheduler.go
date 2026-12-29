@@ -224,9 +224,20 @@ func (e *Engine) kick(name string) {
 		idx := -1
 		for i := 0; i < len(p.queue) && idx < 0; i++ {
 			q := p.queue[i]
+			// A turn whose deadline has passed ends here: turnExpired
+			// commits the turn's end, so the second membership test is
+			// false only then. Dropping its queue takes q out and reports
+			// it idle.
+			if e.isOpen(q.t) && e.turnExpired(q.t) && !e.isOpen(q.t) {
+				idx = -2
+				break
+			}
 			if !e.isOpen(q.t) && !q.t.delivering || q.retry || q.t.delivering || !e.sendBlocked(q.participant) {
 				idx = i
 			}
+		}
+		if idx == -2 {
+			continue
 		}
 		if idx < 0 {
 			break

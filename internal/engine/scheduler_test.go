@@ -245,6 +245,28 @@ func TestTurnDeadlineCountsQueueTime(t *testing.T) {
 	}
 }
 
+// A queued dispatch is not started once its turn's deadline has passed, even
+// when the deadline timer has not yet run: the pool's wake-up ends the turn.
+func TestQueuedDispatchNotStartedPastTurnDeadline(t *testing.T) {
+	t.Cleanup(engine.DisableDelivery())
+	h := enginetest.New(t, schedRoster("100s", "100s", []reviewer{{"r1", "p"}, {"r2", "p"}}, nil, ""), approvers("r1", "r2"))
+	release := h.Hold("r1")
+	turnID := submitReview(t, h, "s1")
+	waitCount(t, h, wire.EventKindAttemptBegun, 2)
+	waitParticipantState(t, h, "r2", engine.ParticipantQueued)
+
+	h.Clock.Jump(101 * time.Second)
+	release()
+	wantEnd(t, h, turnID, engine.StateIncomplete, "deadline:turn")
+	waitParticipantState(t, h, "r2", engine.ParticipantIdle)
+	if n := len(attemptsOf(h, turnID, "r2")); n != 0 {
+		t.Fatalf("queued reviewer has %d attempts past the deadline", n)
+	}
+	if n := len(h.Adapters["r2"].Calls()); n != 0 {
+		t.Fatalf("queued reviewer was called %d times", n)
+	}
+}
+
 func TestAttemptDeadlineOnHang(t *testing.T) {
 	t.Cleanup(engine.DisableDelivery())
 	scripts := map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}
