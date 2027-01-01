@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
@@ -23,13 +24,13 @@ import (
 // first.
 
 // twoTurnRoster is reviewRoster for author and r1 with the engine admitting
-// two open turns, the author's pool wide enough for both turns' requests and
-// an earlier turn's delivery at once, and the reviewers' pool of the given
-// width.
+// two open turns, stop_grace set to stopGrace, the author's pool wide enough
+// for both turns' requests and an earlier turn's delivery at once, and the
+// reviewers' pool of the given width.
 func twoTurnRoster(reviewerSlots string) string {
 	toml := reviewRoster("author", "r1")
 	toml = strings.Replace(toml, "[pools.reviewers]\nconcurrency = 10\n", "[pools.reviewers]\nconcurrency = "+reviewerSlots+"\n", 1)
-	return toml + "\n[pools.default]\nconcurrency = 10\n\n[engine]\nmax_open_turns = 2\n"
+	return toml + "\n[pools.default]\nconcurrency = 10\n\n[engine]\nmax_open_turns = 2\nstop_grace = \"" + stopGrace.String() + "\"\n"
 }
 
 // twoTurnScripts answers the author of the turns named mark-A and mark-B and
@@ -502,4 +503,73 @@ func countParticipantState(h *enginetest.Harness, participant, state string) int
 		}
 	}
 	return n
+}
+
+// Each turn's cancellations are launched on their own: with both turns'
+// reviews in flight at r1, whose Cancel never returns, B's review is asked
+// to cancel while A's Cancel still blocks, and the one grace period bounds
+// them all. Both turns ended before engine_stopping, and both holds stay
+// unreleased once the grace period has run out.
+func TestStopAsksEveryTurnToCancelWhileOneCancelBlocks(t *testing.T) {
+	t.Run("stop", func(t *testing.T) {
+		stopWithABlockedCancel(t, func(h *enginetest.Harness) (running, returned func()) {
+			done := stopAsync(h, context.Background())
+			return func() { wantStopStillRunning(t, done) }, func() {
+				if err := wantStopReturns(t, done); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	})
+	t.Run("forced reload", func(t *testing.T) {
+		stopWithABlockedCancel(t, func(h *enginetest.Harness) (running, returned func()) {
+			if _, err := h.Engine.Reload(context.Background(), true); err != nil {
+				t.Fatal(err)
+			}
+			return func() { wantNotStopped(t, h) }, func() { wantStopped(t, h) }
+		})
+	})
+}
+
+// stopWithABlockedCancel opens mark-A and mark-B with their reviews held in
+// flight at r1, whose Cancel blocks, and begins the stop. running asserts
+// the stop has not finished; returned waits for it to.
+func stopWithABlockedCancel(t *testing.T, begin func(h *enginetest.Harness) (running, returned func())) {
+	t.Cleanup(engine.DisableDelivery())
+	t.Cleanup(engine.AdmitRosterTurns())
+	opts := append(twoTurnScripts(), enginetest.BlockingCancel())
+	h := enginetest.New(t, twoTurnRoster("10"), nil, opts...)
+	t.Cleanup(h.ReleaseBlockingCancel)
+	checkOK(t, h)
+	a, b, reviewA, reviewB := twoHeldTurns(t, h)
+
+	running, returned := begin(h)
+	select {
+	case <-h.Engine.Stopping():
+	case <-time.After(10 * time.Second):
+		t.Fatal("Stopping() never closed")
+	}
+	// A's Cancel blocks and never returns; B's must be asked for all the
+	// same, before the grace period ends.
+	waitFor(t, "both reviews' Cancel calls", func() bool {
+		calls := h.Adapters["r1"].CancelCalls()
+		return slices.Contains(calls, reviewA) && slices.Contains(calls, reviewB)
+	})
+	running()
+
+	h.Clock.Advance(stopGrace)
+	returned()
+	wantStopEnd(t, h, a, "engine_stop")
+	wantStopEnd(t, h, b, "engine_stop")
+	if got := terminalOrder(h, engine.StateIncomplete); !reflect.DeepEqual(got, []string{a, b}) {
+		t.Fatalf("turns ended in order %v, want [%s %s]", got, a, b)
+	}
+	for _, id := range []string{reviewA, reviewB} {
+		if hold, found := getHold(t, h, id); !found || hold.ReleasedAt != nil {
+			t.Fatalf("hold for %s = %+v, found %v; want unreleased after the grace period", id, hold, found)
+		}
+	}
+	if ids := h.Engine.OpenRegistry(); len(ids) != 0 {
+		t.Fatalf("registry after the stop = %v, want it empty", ids)
+	}
 }

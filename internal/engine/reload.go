@@ -152,7 +152,7 @@ func (e *Engine) decideReload(ctx context.Context, check *reloadCheck, force boo
 	// deliveries in flight is the first durable act of the stop, and the
 	// state changes with it: if it does not commit, nothing has changed and
 	// the state stays running.
-	term, deliveries, err := e.stopTerminals()
+	turns, deliveries, err := e.stopTerminals()
 	if err != nil {
 		return wire.ReloadAcceptedReply{}, fmt.Errorf("engine: reload: %w", err)
 	}
@@ -161,7 +161,7 @@ func (e *Engine) decideReload(ctx context.Context, check *reloadCheck, force boo
 	e.reloadExe = out.Identity.Path
 	r := e.newStopRunLocked()
 	reply := wire.ReloadAcceptedReply{RunID: e.runID, ReloadID: reloadID, RosterFileSHA256: out.Hash}
-	phase, err := e.announceStopLocked(term, deliveries)
+	phase, err := e.announceStopLocked(turns, deliveries)
 
 	// The rest of the stop, as a stop signal's, runs to its end on its own
 	// once the lock is released: the reply does not gate it and the client's
