@@ -299,11 +299,22 @@ func (e *Engine) closeJournal() {
 // ended and no delivery has been stopped, and a retry starts from the same
 // place. It returns the turns' terminal and the deliveries' holds, whose
 // adapter cancellations the caller starts. e.mu is held.
+//
+// A turn the journal already has ended, as when a later engine recovered it,
+// leaves the registry when the Tx fails and the rest are ended again without
+// it. Its cleanup, which can free a trial and so move a pool, waits until
+// nothing a stopped turn or delivery queued is left to start.
 func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 	var deliveries *terminal
 	pre := func(tx *journal.Tx, emit hub.Emit) error {
 		deliveries = &terminal{}
 		return e.stopDeliveriesIn(tx, emit, deliveries)
+	}
+	var stale []*openTurn
+	endStale := func() {
+		for _, t := range stale {
+			e.turnEnded(t)
+		}
 	}
 	turns := slices.Clone(e.turns)
 	var terms []*terminal
@@ -331,10 +342,8 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 		if err == nil {
 			break
 		}
-		// Not committed: a turn the journal already has ended, as when a
-		// later engine recovered it, leaves the registry, and the rest are
-		// ended again without it. Unless there is such a turn, Stop has not
-		// ended any.
+		// Not committed. Unless the journal already has a turn ended, Stop
+		// has not ended any.
 		var live []*openTurn
 		for _, t := range turns {
 			if row, err := e.store.GetTurn(t.id); err != nil || row.TerminalState == "" {
@@ -342,23 +351,29 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 				continue
 			}
 			e.closeLocked(t)
-			e.turnEnded(t)
+			stale = append(stale, t)
 		}
 		if len(live) == len(turns) {
+			endStale()
 			return nil, nil, errStopTerminal
 		}
 		turns = live
 	}
 	if len(turns) == 0 {
 		if err := e.tx(pre); err != nil {
+			endStale()
 			return nil, nil, errStopTerminal
 		}
 	}
-	// Nothing a stopped turn queued starts: every turn's queue is dropped
-	// before the first leaves the registry, whose cleanup can move a pool.
+	// Nothing a stopped turn or delivery queued starts: every queue the Tx
+	// reported is dropped before any turn's cleanup, which can move a pool.
 	for _, t := range turns {
 		e.dropQueued(t)
 	}
+	for _, t := range e.deliveries {
+		e.dropQueued(t)
+	}
+	endStale()
 	all := &terminal{}
 	for i, t := range turns {
 		e.commitTerminal(t, terms[i])
@@ -370,7 +385,6 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 		for id := range t.pending {
 			e.attemptDone(t, id)
 		}
-		e.dropQueued(t)
 	}
 	return all, deliveries, nil
 }

@@ -611,3 +611,110 @@ func TestStopWhoseDeliveryStopFailsReportsIt(t *testing.T) {
 		t.Fatal("no hold for the cancelled delivery")
 	}
 }
+
+// A Stop or forced reload that finds a turn the journal already has ended,
+// as a later engine would have recovered it, starts nothing the turns it
+// still ends had queued: the recovered turn's cleanup, which frees the trial
+// it held, runs only once the other turn's queued review is dropped. Turn A's
+// review holds the trial of r1's row and turn B's review queues behind it;
+// B's terminal write fails once, so the first stop ends nothing, and A is
+// then recorded ended and its trial owner cleared before the retry.
+func TestStopAfterARecoveredTurnStartsNoQueuedReview(t *testing.T) {
+	stops := map[string]func(h *enginetest.Harness) error{
+		"stop": func(h *enginetest.Harness) error { return h.Engine.Stop(context.Background()) },
+		"forced reload": func(h *enginetest.Harness) error {
+			_, err := h.Engine.Reload(context.Background(), true)
+			return err
+		},
+	}
+	for name, stop := range stops {
+		t.Run(name, func(t *testing.T) { stopAfterARecoveredTurn(t, stop) })
+	}
+}
+
+func stopAfterARecoveredTurn(t *testing.T, stop func(h *enginetest.Harness) error) {
+	t.Cleanup(engine.DisableDelivery())
+	t.Cleanup(engine.AdmitRosterTurns())
+	roster := reviewRoster("author", "r1") + "\n[engine]\nmax_open_turns = 2\n"
+	h := enginetest.New(t, roster, nil,
+		enginetest.WithTurnScript("author", "mark-A", enginetest.Reply(authorText)),
+		enginetest.WithTurnScript("author", "mark-B", enginetest.Reply(authorText)),
+		enginetest.WithTurnScript("r1", "mark-A", approveStep()),
+		enginetest.WithTurnScript("r1", "mark-B", approveStep()),
+	)
+	var launches atomic.Int32
+	h.Engine.SetBeforeStartHook(func(participant string) {
+		if participant == "r1" {
+			launches.Add(1)
+		}
+	})
+	var failB atomic.Bool
+	var turnB atomic.Value
+	h.Engine.SetBeforeTerminalEmit(func(_ *journal.Tx, turnID, _ string) error {
+		if b, _ := turnB.Load().(string); turnID == b && failB.CompareAndSwap(true, false) {
+			return errors.New("injected terminal failure")
+		}
+		return nil
+	})
+	checkOK(t, h)
+	setTrial(t, h, "local", "llama3", "", 0)
+	h.HoldTurn("r1", "mark-A")
+
+	a, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "a", Input: "question mark-A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "A's review to own the trial", func() bool {
+		ids := attemptsOf(h, a.TurnID, "r1")
+		return len(ids) == 1 && healthRow(t, h, "local", "llama3").TrialOwner == ids[0]
+	})
+	queuedBefore := countParticipantState(h, "r1", engine.ParticipantQueued)
+	b, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "b", Input: "question mark-B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turnB.Store(b.TurnID)
+	waitFor(t, "B's review to queue behind the trial", func() bool {
+		return countParticipantState(h, "r1", engine.ParticipantQueued) > queuedBefore
+	})
+	if n := launches.Load(); n != 1 {
+		t.Fatalf("r1 launches = %d before the stop, want A's alone", n)
+	}
+
+	failB.Store(true)
+	if err := stop(h); !errors.Is(err, engine.ErrStopTerminal) {
+		t.Fatalf("first stop = %v, want the terminal failure", err)
+	}
+	err = h.Store.Tx(func(tx *journal.Tx) error {
+		if err := tx.SetTurnTerminal(a.TurnID, engine.StateIncomplete); err != nil {
+			return err
+		}
+		return tx.SetHealthTrialOwner("local", "llama3", "")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := stop(h); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if n := launches.Load(); n != 1 {
+		t.Fatalf("r1 launches = %d after the stop: B's queued review started", n)
+	}
+	if ids := attemptsOf(h, b.TurnID, "r1"); len(ids) != 0 {
+		t.Fatalf("B's review attempts %v, want none", ids)
+	}
+	wantStopEnd(t, h, b.TurnID, "engine_stop")
+}
+
+// countParticipantState counts the participant_state events that put the
+// participant in the state.
+func countParticipantState(h *enginetest.Harness, participant, state string) int {
+	n := 0
+	for _, ev := range h.Events() {
+		if p, ok := ev.Payload.(*wire.EvParticipantState); ok && p.Participant == participant && p.State == state {
+			n++
+		}
+	}
+	return n
+}

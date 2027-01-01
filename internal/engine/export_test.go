@@ -71,6 +71,15 @@ func DisableDelivery() (restore func()) {
 	return func() { deliveryOff = old }
 }
 
+// AdmitRosterTurns makes Submit admit as many open turns as the roster's
+// engine.max_open_turns allows. It returns a function that restores the
+// admission of one turn.
+func AdmitRosterTurns() (restore func()) {
+	old := admitRoster
+	admitRoster = true
+	return func() { admitRoster = old }
+}
+
 // EnableDelivery makes engines built afterwards send terminal deliveries. It
 // returns a function that restores the previous setting.
 func EnableDelivery() (restore func()) {

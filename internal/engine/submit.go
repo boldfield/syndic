@@ -181,6 +181,20 @@ type openTurn struct {
 	deliveryState        string
 }
 
+// admitRoster is set by tests only: it lets Submit admit as many open turns
+// as the roster's engine.max_open_turns allows, so a test can hold two turns
+// open before CT-16 makes that the admission rule.
+var admitRoster bool
+
+// admitLimit is the number of open turns Submit admits: one, or the roster's
+// engine.max_open_turns under admitRoster. e.mu is held.
+func (e *Engine) admitLimit() int {
+	if admitRoster && e.roster != nil {
+		return e.roster.Engine.EffectiveMaxOpenTurns()
+	}
+	return 1
+}
+
 // submissionHash is the SHA-256 over the canonical JSON of the request
 // members that define a submission, as sent. The struct's field order is the
 // sorted key order.
@@ -359,7 +373,7 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	if e.applying != "" {
 		return wire.SubmitReply{}, busyRefusal(busyApply, e.applying)
 	}
-	if len(e.turns) > 0 {
+	if len(e.turns) >= e.admitLimit() {
 		return wire.SubmitReply{}, busyRefusal(busyTurn, e.turns[0].id)
 	}
 

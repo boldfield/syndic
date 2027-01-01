@@ -1337,11 +1337,13 @@ func TestReloadForceEndsADeliveryAfterARecipientWasNotSent(t *testing.T) {
 	wantStoppingCarries(t, h, reloadID)
 }
 
-// failHoldWhen makes a transaction that opens a capacity hold fail while on
-// is set, by giving its capacity event a payload that cannot be marshalled.
+// failHoldWhen makes the next transaction that opens a capacity hold once on
+// is set fail, by giving its capacity event a payload that cannot be
+// marshalled. The fault is spent by that one transaction, so a silent retry
+// of it would commit.
 func failHoldWhen(h *enginetest.Harness, on *atomic.Bool) {
 	h.Engine.SetPayloadHook(func(kind string, payload any) any {
-		if p, ok := payload.(wire.EvCapacity); ok && on.Load() && p.State == "uncertain" {
+		if p, ok := payload.(wire.EvCapacity); ok && p.State == "uncertain" && on.CompareAndSwap(true, false) {
 			return unmarshalable{C: make(chan int)}
 		}
 		return payload
