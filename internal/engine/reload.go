@@ -134,10 +134,10 @@ func (e *Engine) decideReload(ctx context.Context, check *reloadCheck, force boo
 	case e.applying != "":
 		// Whatever force is: a reload never interrupts an apply.
 		return wire.ReloadAcceptedReply{}, busyRefusal(busyApply, e.applying)
-	case !force && e.open != nil:
+	case !force && len(e.turns) > 0:
 		// Any non-terminal state, selecting and waiting between retries
-		// included: an open turn is e.open until its terminal commits.
-		return wire.ReloadAcceptedReply{}, busyRefusal(busyTurn, e.open.id)
+		// included: a turn is in the registry until its terminal commits.
+		return wire.ReloadAcceptedReply{}, busyRefusal(busyTurn, e.turns[0].id)
 	case !force && len(e.deliveries) > 0:
 		// Ending a delivery would record a capacity hold for a request the
 		// operator did not ask to end.
@@ -148,7 +148,7 @@ func (e *Engine) decideReload(ctx context.Context, check *reloadCheck, force boo
 		return wire.ReloadAcceptedReply{}, err
 	}
 
-	// The commit. The terminal transaction that ends the open turn and the
+	// The commit. The terminal transaction that ends the open turns and the
 	// deliveries in flight is the first durable act of the stop, and the
 	// state changes with it: if it does not commit, nothing has changed and
 	// the state stays running.

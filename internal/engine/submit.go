@@ -171,7 +171,8 @@ type openTurn struct {
 	reviewerCalls map[string]int
 
 	// delivering is set once the turn has ended and its terminal deliveries
-	// are handed to the scheduler. They run after e.open has moved on.
+	// are handed to the scheduler. They run after the turn has left the
+	// registry.
 	// schedulingDeliveries is set while deliverTerminal hands them over, one
 	// recipient after another: a delivery that ends on the spot during that
 	// loop must not unregister the turn while later recipients are still to
@@ -179,6 +180,20 @@ type openTurn struct {
 	delivering           bool
 	schedulingDeliveries bool
 	deliveryState        string
+}
+
+// admitRoster is set by tests only: it lets Submit admit as many open turns
+// as the roster's engine.max_open_turns allows, so a test can hold two turns
+// open before CT-16 makes that the admission rule.
+var admitRoster bool
+
+// admitLimit is the number of open turns Submit admits: one, or the roster's
+// engine.max_open_turns under admitRoster. e.mu is held.
+func (e *Engine) admitLimit() int {
+	if admitRoster && e.roster != nil {
+		return e.roster.Engine.EffectiveMaxOpenTurns()
+	}
+	return 1
 }
 
 // submissionHash is the SHA-256 over the canonical JSON of the request
@@ -359,8 +374,8 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	if e.applying != "" {
 		return wire.SubmitReply{}, busyRefusal(busyApply, e.applying)
 	}
-	if e.open != nil {
-		return wire.SubmitReply{}, busyRefusal(busyTurn, e.open.id)
+	if len(e.turns) >= e.admitLimit() {
+		return wire.SubmitReply{}, busyRefusal(busyTurn, e.turns[0].id)
 	}
 
 	if len(e.orphanedHolds) > 0 {

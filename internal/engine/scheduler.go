@@ -210,8 +210,13 @@ func (e *Engine) releaseLocked(participant string) {
 
 // kick starts the first queued dispatch that may be sent while slots remain.
 // A dispatch whose scope is cooling is passed over, so a cooling member never
-// blocks another of its pool. e.mu is held.
+// blocks another of its pool. While kicks are held (kicksHeld) it starts
+// nothing; the holder kicks every pool when it releases them and the engine
+// keeps running. e.mu is held.
 func (e *Engine) kick(name string) {
+	if e.kicksHeld {
+		return
+	}
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
 	for e.occupied(name) < concurrency {
@@ -251,6 +256,18 @@ func (e *Engine) kick(name string) {
 		e.launch(p, head.participant, head.start)
 	}
 	e.armWake(name, p)
+}
+
+// kickPools kicks every pool, in name order. e.mu is held.
+func (e *Engine) kickPools() {
+	names := make([]string, 0, len(e.pools))
+	for name := range e.pools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		e.kick(name)
+	}
 }
 
 // dropQueued removes the turn's queued dispatches. They never start; the

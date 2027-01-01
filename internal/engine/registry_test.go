@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// The registry holds the turns that are open in submission order, and e.open
-// is its only entry or nil while the engine admits one turn.
+// The registry holds the turns that are open in submission order: a turn
+// enters it when it opens and leaves it when it closes.
 func TestRegistryFollowsOpen(t *testing.T) {
 	e := &Engine{}
 	a := &openTurn{id: "a"}
@@ -14,18 +14,17 @@ func TestRegistryFollowsOpen(t *testing.T) {
 		t.Fatal("open before it entered the registry")
 	}
 	e.openLocked(a)
-	if !e.isOpen(a) || e.open != a || len(e.turns) != 1 {
-		t.Fatalf("after open: isOpen %v, open %v, %d entries", e.isOpen(a), e.open, len(e.turns))
+	if !e.isOpen(a) || len(e.turns) != 1 {
+		t.Fatalf("after open: isOpen %v, %d entries", e.isOpen(a), len(e.turns))
 	}
 	e.closeLocked(a)
-	if e.isOpen(a) || e.open != nil || len(e.turns) != 0 {
-		t.Fatalf("after close: isOpen %v, open %v, %d entries", e.isOpen(a), e.open, len(e.turns))
+	if e.isOpen(a) || len(e.turns) != 0 {
+		t.Fatalf("after close: isOpen %v, %d entries", e.isOpen(a), len(e.turns))
 	}
 }
 
-// isOpen asks whether its own turn is in the registry, not whether it is
-// e.open: a turn the registry holds is open whatever e.open names, and
-// closing one turn leaves the other open.
+// isOpen looks up its own turn in the registry: with two turns open both
+// are open, and closing one leaves the other open.
 func TestIsOpenAsksForItsOwnTurn(t *testing.T) {
 	e := &Engine{}
 	a, b := &openTurn{id: "a"}, &openTurn{id: "b"}
@@ -35,8 +34,8 @@ func TestIsOpenAsksForItsOwnTurn(t *testing.T) {
 		t.Fatalf("isOpen(a) %v, isOpen(b) %v, want both", e.isOpen(a), e.isOpen(b))
 	}
 	e.closeLocked(a)
-	if e.isOpen(a) || !e.isOpen(b) || e.open != b {
-		t.Fatalf("after closing a: isOpen(a) %v, isOpen(b) %v, open %v", e.isOpen(a), e.isOpen(b), e.open)
+	if e.isOpen(a) || !e.isOpen(b) {
+		t.Fatalf("after closing a: isOpen(a) %v, isOpen(b) %v", e.isOpen(a), e.isOpen(b))
 	}
 	if len(e.turns) != 1 || e.turns[0] != b {
 		t.Fatalf("registry = %v, want [b]", e.turns)
@@ -69,8 +68,8 @@ func TestCallbacksActOnlyOnTheirTurn(t *testing.T) {
 	if a.selecting.stopDeadline == nil || !armed {
 		t.Fatal("the selector deadline of a turn that is not open was handled")
 	}
-	if !e.isOpen(b) || e.open != b {
-		t.Fatalf("b open %v, e.open %v", e.isOpen(b), e.open)
+	if !e.isOpen(b) {
+		t.Fatal("b is no longer open")
 	}
 }
 
@@ -110,5 +109,27 @@ func TestRegistryCloseReleasesTheTurn(t *testing.T) {
 		if o != nil {
 			t.Fatalf("backing array slot %d still holds %q", i, o.id)
 		}
+	}
+}
+
+// onlyOpen is the registry's only turn, and nothing when the registry is
+// empty or holds more than one turn.
+func TestOnlyOpenNamesTheOnlyTurn(t *testing.T) {
+	e := &Engine{}
+	if got := e.onlyOpen(); got != nil {
+		t.Fatalf("onlyOpen of an empty registry = %v, want nil", got)
+	}
+	a, b := &openTurn{id: "a"}, &openTurn{id: "b"}
+	e.openLocked(a)
+	if got := e.onlyOpen(); got != a {
+		t.Fatalf("onlyOpen with a open = %v, want a", got)
+	}
+	e.openLocked(b)
+	if got := e.onlyOpen(); got != nil {
+		t.Fatalf("onlyOpen with two open = %v, want nil", got)
+	}
+	e.closeLocked(a)
+	if got := e.onlyOpen(); got != b {
+		t.Fatalf("onlyOpen after closing a = %v, want b", got)
 	}
 }

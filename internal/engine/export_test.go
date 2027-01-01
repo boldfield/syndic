@@ -71,6 +71,16 @@ func DisableDelivery() (restore func()) {
 	return func() { deliveryOff = old }
 }
 
+// AdmitRosterTurns makes Submit admit as many open turns as the roster's
+// engine.max_open_turns allows, so a test can hold two turns open before
+// CT-16 makes that the admission rule. It returns a function that restores
+// the admission of one turn.
+func AdmitRosterTurns() (restore func()) {
+	old := admitRoster
+	admitRoster = true
+	return func() { admitRoster = old }
+}
+
 // EnableDelivery makes engines built afterwards send terminal deliveries. It
 // returns a function that restores the previous setting.
 func EnableDelivery() (restore func()) {
@@ -111,7 +121,7 @@ func SetAuthorChangeLines(f func(transport.CompleteResult) []string) (restore fu
 // returns the request's estimate and the turn's charge after it.
 func (e *Engine) ReserveOpen(id string, msgs []transport.Message, defs []transport.Tool, maxOut int) (est, charged int, err error) {
 	e.mu.Lock()
-	t := e.open
+	t := e.onlyOpen()
 	e.mu.Unlock()
 	if t == nil {
 		return 0, 0, errors.New("no open turn")
@@ -185,7 +195,7 @@ func (e *Engine) DispatchCommandReferee(turnID, caller, callID, command string) 
 // calls that the deterministic checks refuse, which need none.
 func (e *Engine) RunBashAs(turnID, caller, callID, cmd string) (code string, err error) {
 	e.mu.Lock()
-	t := e.open
+	t := e.onlyOpen()
 	e.mu.Unlock()
 	if t == nil || t.id != turnID {
 		return "", errors.New("turn not open")
@@ -410,10 +420,11 @@ func (e *Engine) OpenRetryContext() (answer, note string, ok bool) {
 // OpenRetryContextHeld is OpenRetryContext for a hook that runs with the
 // engine's lock held.
 func (e *Engine) OpenRetryContextHeld() (answer, note string, ok bool) {
-	if e.open == nil || e.open.retryContext == nil {
+	t := e.onlyOpen()
+	if t == nil || t.retryContext == nil {
 		return "", "", false
 	}
-	return e.open.retryContext.Answer, e.open.retryContext.Note, true
+	return t.retryContext.Answer, t.retryContext.Note, true
 }
 
 // ProjectBudgetRetry is ProjectBudget for a retry turn whose context is the
@@ -570,10 +581,11 @@ var IsDescribeResultForTest = isDescribeResult
 func (e *Engine) MCPCallsUsed(participant string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.open == nil {
+	t := e.onlyOpen()
+	if t == nil {
 		return -1
 	}
-	return e.open.mcpCalls[participant]
+	return t.mcpCalls[participant]
 }
 
 // ReviewerCallsUsed is the count of tool calls charged to participant id in
@@ -583,10 +595,11 @@ func (e *Engine) MCPCallsUsed(participant string) int {
 func (e *Engine) ReviewerCallsUsed(id string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.open == nil {
+	t := e.onlyOpen()
+	if t == nil {
 		return -1
 	}
-	return e.open.reviewerCalls[id]
+	return t.reviewerCalls[id]
 }
 
 // AuthorCallsUsed is the count of tool calls charged to the author of the open
@@ -595,10 +608,11 @@ func (e *Engine) ReviewerCallsUsed(id string) int {
 func (e *Engine) AuthorCallsUsed() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.open == nil {
+	t := e.onlyOpen()
+	if t == nil {
 		return -1
 	}
-	return e.open.toolCallsUsed
+	return t.toolCallsUsed
 }
 
 // ProjectedIndex is the index message and the built-in definitions the
@@ -614,25 +628,12 @@ func (e *Engine) ProjectedIndex(preset string) (*transport.Message, []transport.
 }
 
 // OpenRegistry returns the ids of the turns in the registry of open turns, in
-// submission order, and the id of e.open, empty when it is nil.
-func (e *Engine) OpenRegistry() (ids []string, open string) {
+// submission order.
+func (e *Engine) OpenRegistry() (ids []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, t := range e.turns {
 		ids = append(ids, t.id)
 	}
-	if e.open != nil {
-		open = e.open.id
-	}
-	return ids, open
-}
-
-// ForgetOpenPointer clears e.open while the registry of open turns keeps
-// every turn in it, so a test can check that a path asks the registry about
-// its own turn and not the pointer. It stands in for a second admitted turn
-// having become e.open, which admission does not yet allow.
-func (e *Engine) ForgetOpenPointer() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.open = nil
+	return ids
 }
