@@ -104,13 +104,13 @@ func (e *Engine) ConversationSandbox(req ConversationSandboxChange) (wire.Conver
 		if optOut && !ex.ConversationOptOut {
 			return refusal(wire.ErrorCodeSandboxOptOutNotPermitted)
 		}
-		if e.open != nil {
-			row, err := tx.GetTurn(e.open.id)
+		for _, o := range e.turns {
+			row, err := tx.GetTurn(o.id)
 			if err != nil {
 				return err
 			}
 			if row.ConversationID == req.ID {
-				return busyRefusal(busyTurn, e.open.id)
+				return busyRefusal(busyTurn, o.id)
 			}
 		}
 		change, err := tx.ChangeConversationSandbox(req.ID, optOut)

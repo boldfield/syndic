@@ -269,21 +269,21 @@ func TestQueuedDispatchNotStartedPastTurnDeadline(t *testing.T) {
 	}
 }
 
-// A turn is in the registry of open turns, as e.open's only entry, while it
-// runs, and leaves it, with e.open cleared, when its terminal commits.
+// A turn is in the registry of open turns while it
+// runs, and leaves it when its terminal commits.
 func TestOpenTurnRegistryFollowsTheTurn(t *testing.T) {
 	t.Cleanup(engine.DisableDelivery())
 	h := enginetest.New(t, schedRoster("300s", "900s", []reviewer{{"r1", "p"}}, nil, ""), approvers("r1"))
 	release := h.Hold("r1")
 	turnID := submitReview(t, h, "s1")
 	waitCount(t, h, wire.EventKindAttemptBegun, 2)
-	if ids, open := h.Engine.OpenRegistry(); len(ids) != 1 || ids[0] != turnID || open != turnID {
-		t.Fatalf("while open: registry %v, e.open %q, want [%s] and %s", ids, open, turnID, turnID)
+	if ids := h.Engine.OpenRegistry(); len(ids) != 1 || ids[0] != turnID {
+		t.Fatalf("while open: registry %v, want [%s]", ids, turnID)
 	}
 	release()
 	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
-	if ids, open := h.Engine.OpenRegistry(); len(ids) != 0 || open != "" {
-		t.Fatalf("after the end: registry %v, e.open %q, want both empty", ids, open)
+	if ids := h.Engine.OpenRegistry(); len(ids) != 0 {
+		t.Fatalf("after the end: registry %v, want empty", ids)
 	}
 }
 

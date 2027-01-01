@@ -136,8 +136,8 @@ func (e *Engine) Status() (wire.StatusReply, error) {
 	}
 	reply.Revision.Default, reply.Revision.Ceiling = revisionLimits(eff)
 
-	if e.open != nil {
-		reply.TurnsOpen = append(reply.TurnsOpen, e.open.id)
+	for _, t := range e.turns {
+		reply.TurnsOpen = append(reply.TurnsOpen, t.id)
 	}
 	return reply, nil
 }
@@ -434,7 +434,7 @@ func (e *Engine) execStatus() *wire.ExecStatus {
 		// The same checks as the offer decision: the run's reason is already in
 		// OffReason, so only a participant's own reason is listed here.
 		if off == "" {
-			if r := e.execOffReason(e.open, id); r != "" {
+			if r := e.execOffReason(e.onlyOpen(), id); r != "" {
 				if st.Unoffered == nil {
 					st.Unoffered = map[string]string{}
 				}
@@ -481,10 +481,7 @@ func (e *Engine) unsandboxedTurns() ([]wire.UnsandboxedTurn, bool) {
 
 // openTurns is the turns open now. e.mu is held.
 func (e *Engine) openTurns() []*openTurn {
-	if e.open == nil {
-		return nil
-	}
-	return []*openTurn{e.open}
+	return slices.Clone(e.turns)
 }
 
 // deliberateStatus describes each deliberate preset for the participants
@@ -524,8 +521,8 @@ func (e *Engine) deliberateStatus() ([]wire.DeliberatePreset, error) {
 		for _, id := range order {
 			dp.Parts = append(dp.Parts, wire.DeliberatePart{Participant: id, Parts: parts[id]})
 		}
-		if e.open != nil && e.open.eff.PresetName == name {
-			row, err := e.store.GetTurn(e.open.id)
+		if open := e.onlyOpen(); open != nil && open.eff.PresetName == name {
+			row, err := e.store.GetTurn(open.id)
 			if err != nil {
 				return nil, err
 			}

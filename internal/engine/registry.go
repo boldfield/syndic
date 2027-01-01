@@ -3,25 +3,19 @@ package engine
 import "slices"
 
 // openTurns is the registry of open turns (v17 delta, section 1): every turn
-// that is not yet terminal, in submission order. A turn enters it where e.open
-// is set and leaves it where e.open is cleared, so while the engine admits one
-// turn e.open is its only entry or the registry is empty. Owned by Engine.mu.
+// that is not yet terminal, in submission order. A turn enters it where it
+// is admitted and leaves it where its terminal commits. Owned by Engine.mu.
 type openTurns []*openTurn
 
-// openLocked records t as open: it enters the registry and becomes e.open.
-// e.mu is held.
+// openLocked records t as open: it enters the registry. e.mu is held.
 func (e *Engine) openLocked(t *openTurn) {
-	e.open = t
 	e.turns = append(e.turns, t)
 }
 
-// closeLocked records that t is no longer open: it leaves the registry, and
-// e.open is cleared when it is t. The vacated slot is cleared so the backing
-// array does not keep the ended turn alive. e.mu is held.
+// closeLocked records that t is no longer open: it leaves the registry. The
+// vacated slot is cleared so the backing array does not keep the ended turn
+// alive. e.mu is held.
 func (e *Engine) closeLocked(t *openTurn) {
-	if e.open == t {
-		e.open = nil
-	}
 	for i, o := range e.turns {
 		if o == t {
 			e.turns = slices.Delete(e.turns, i, i+1)
@@ -53,4 +47,13 @@ func (e *Engine) openByID(id string) *openTurn {
 		}
 	}
 	return nil
+}
+
+// onlyOpen is the registry's only turn, or nil when it is empty. It is for
+// facts of one turn while the engine admits one turn at a time. e.mu is held.
+func (e *Engine) onlyOpen() *openTurn {
+	if len(e.turns) == 0 {
+		return nil
+	}
+	return e.turns[0]
 }

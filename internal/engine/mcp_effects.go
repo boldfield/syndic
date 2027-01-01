@@ -237,7 +237,7 @@ func (e *Engine) storeEffectSetIn(tx *journal.Tx, t *openTurn, state string) err
 	switch state {
 	case StateApproved, StateOverridden:
 	case StateIncomplete:
-		// An override acts on a turn that has already left e.open, taking the
+		// An override acts on a turn that has already left the registry, taking the
 		// staged effects and the canary set with it, so an incomplete turn
 		// with a candidate stores its set now, as it would be after override.
 		turn, err := tx.GetTurn(t.id)

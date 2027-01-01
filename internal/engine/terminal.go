@@ -659,7 +659,7 @@ func (e *Engine) Cancel(turnID string) error {
 	case turn.TerminalState == StateCancelled:
 		e.mu.Unlock()
 		return nil
-	case turn.TerminalState != "" || e.open == nil || e.open.id != turnID:
+	case turn.TerminalState != "" || e.openByID(turnID) == nil:
 		e.mu.Unlock()
 		closed := refusal(wire.ErrorCodeNotOpen)
 		closed.TurnID = strPtr(turnID)
@@ -669,7 +669,7 @@ func (e *Engine) Cancel(turnID string) error {
 		return closed
 	}
 	var failure error
-	term := e.endLocked(e.open, StateCancelled, reasonCancelled, nil)
+	term := e.endLocked(e.openByID(turnID), StateCancelled, reasonCancelled, nil)
 	if term == nil {
 		failure = errors.New("engine: cancel: terminal transaction failed")
 	}

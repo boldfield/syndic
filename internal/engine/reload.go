@@ -134,10 +134,10 @@ func (e *Engine) decideReload(ctx context.Context, check *reloadCheck, force boo
 	case e.applying != "":
 		// Whatever force is: a reload never interrupts an apply.
 		return wire.ReloadAcceptedReply{}, busyRefusal(busyApply, e.applying)
-	case !force && e.open != nil:
+	case !force && len(e.turns) > 0:
 		// Any non-terminal state, selecting and waiting between retries
-		// included: an open turn is e.open until its terminal commits.
-		return wire.ReloadAcceptedReply{}, busyRefusal(busyTurn, e.open.id)
+		// included: an open turn is in the registry until its terminal commits.
+		return wire.ReloadAcceptedReply{}, busyRefusal(busyTurn, e.turns[0].id)
 	case !force && len(e.deliveries) > 0:
 		// Ending a delivery would record a capacity hold for a request the
 		// operator did not ask to end.

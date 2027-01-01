@@ -359,8 +359,8 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	if e.applying != "" {
 		return wire.SubmitReply{}, busyRefusal(busyApply, e.applying)
 	}
-	if e.open != nil {
-		return wire.SubmitReply{}, busyRefusal(busyTurn, e.open.id)
+	if len(e.turns) > 0 {
+		return wire.SubmitReply{}, busyRefusal(busyTurn, e.turns[0].id)
 	}
 
 	if len(e.orphanedHolds) > 0 {

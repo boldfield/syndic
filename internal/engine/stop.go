@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
@@ -292,9 +293,9 @@ func (e *Engine) closeJournal() {
 	e.gate.Unlock()
 }
 
-// stopTerminals ends the open turn with engine_stop and requests
+// stopTerminals ends every open turn, in submission order, with engine_stop and requests
 // cancellation of the in-flight deliveries of earlier turns, dropping the
-// queued ones, in one Tx. It returns the open turn's terminal and the
+// queued ones, in one Tx. It returns the turns' terminal and the
 // deliveries' holds, whose adapter cancellations the caller starts. e.mu is
 // held.
 func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
@@ -303,10 +304,15 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 		deliveries = &terminal{}
 		return e.stopDeliveriesIn(tx, emit, deliveries)
 	}
-	var term *terminal
-	t := e.open
-	if t != nil {
-		if term = e.endLocked(t, StateIncomplete, reasonEngineStop, pre); term == nil {
+	term := &terminal{}
+	preDone := false
+	for _, t := range slices.Clone(e.turns) {
+		var p func(*journal.Tx, hub.Emit) error
+		if !preDone {
+			p = pre
+		}
+		end := e.endLocked(t, StateIncomplete, reasonEngineStop, p)
+		if end == nil {
 			// Not committed: unless the journal already has the turn ended,
 			// as when a later engine recovered it, Stop has not ended it.
 			if row, err := e.store.GetTurn(t.id); err != nil || row.TerminalState == "" {
@@ -314,10 +320,14 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 			}
 			e.closeLocked(t)
 			e.turnEnded(t)
-			t = nil
+			continue
 		}
+		if p != nil {
+			preDone = true
+		}
+		term.holds = append(term.holds, end.holds...)
 	}
-	if t == nil {
+	if !preDone {
 		if err := e.tx(pre); err != nil {
 			return nil, nil, errStopTerminal
 		}

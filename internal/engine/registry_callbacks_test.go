@@ -11,12 +11,10 @@ import (
 )
 
 // The callbacks armed for a turn act on that turn because the registry holds
-// it, not because e.open names it. Each test below runs a real turn with the
-// fake adapter, takes e.open away while the turn stays in the registry, and
-// fires the armed callback through the fake clock. A callback that asked
-// e.open would do nothing and the test would fail.
+// it. Each test below runs a real turn with the fake adapter and fires the
+// armed callback through the fake clock.
 
-// The turn deadline ends a registered turn that e.open does not name.
+// The turn deadline ends a registered turn from the registry.
 func TestTurnDeadlineEndsTheRegisteredTurn(t *testing.T) {
 	t.Cleanup(engine.DisableDelivery())
 	h := enginetest.New(t, schedRoster("100s", "100s", []reviewer{{"r1", "p"}}, nil, ""), approvers("r1"))
@@ -24,19 +22,18 @@ func TestTurnDeadlineEndsTheRegisteredTurn(t *testing.T) {
 	turnID := submitReview(t, h, "s1")
 	waitCount(t, h, wire.EventKindAttemptBegun, 2)
 
-	h.Engine.ForgetOpenPointer()
-	if ids, open := h.Engine.OpenRegistry(); len(ids) != 1 || ids[0] != turnID || open != "" {
-		t.Fatalf("registry %v, e.open %q, want [%s] and none", ids, open, turnID)
+	if ids := h.Engine.OpenRegistry(); len(ids) != 1 || ids[0] != turnID {
+		t.Fatalf("registry %v, want [%s]", ids, turnID)
 	}
 	h.Clock.Advance(101 * time.Second)
 	wantEnd(t, h, turnID, engine.StateIncomplete, "deadline:turn")
-	if ids, open := h.Engine.OpenRegistry(); len(ids) != 0 || open != "" {
-		t.Fatalf("after the end: registry %v, e.open %q, want both empty", ids, open)
+	if ids := h.Engine.OpenRegistry(); len(ids) != 0 {
+		t.Fatalf("after the end: registry %v, want empty", ids)
 	}
 	release()
 }
 
-// The attempt deadline ends a registered turn that e.open does not name.
+// The attempt deadline ends a registered turn from the registry.
 func TestAttemptDeadlineEndsTheRegisteredTurn(t *testing.T) {
 	t.Cleanup(engine.DisableDelivery())
 	scripts := map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}
@@ -49,13 +46,12 @@ func TestAttemptDeadlineEndsTheRegisteredTurn(t *testing.T) {
 	waitCount(t, h, wire.EventKindAttemptBegun, 1)
 	attemptID := attemptsOf(h, reply.TurnID, "author")[0]
 
-	h.Engine.ForgetOpenPointer()
 	h.Clock.Advance(61 * time.Second)
 	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "deadline:attempt:"+attemptID)
 	release()
 }
 
-// The tick reports the remaining time of a registered turn that e.open does
+// The tick reports the remaining time of a registered turn that registry does
 // not name, and arms the next report.
 func TestTickReportsTheRegisteredTurn(t *testing.T) {
 	t.Cleanup(engine.DisableDelivery())
@@ -68,7 +64,6 @@ func TestTickReportsTheRegisteredTurn(t *testing.T) {
 	}
 	waitCount(t, h, wire.EventKindAttemptBegun, 1)
 
-	h.Engine.ForgetOpenPointer()
 	before := countEvents(h, wire.EventKindDeadline)
 	h.Clock.Advance(time.Second)
 	first := countEvents(h, wire.EventKindDeadline)
@@ -87,7 +82,7 @@ func TestTickReportsTheRegisteredTurn(t *testing.T) {
 }
 
 // The selector's deadline chooses the fallback for a registered turn that
-// e.open does not name.
+// the registry does not hold.
 func TestSelectorDeadlineChoosesTheFallbackForTheRegisteredTurn(t *testing.T) {
 	scripts := withSelectorSteps(reviewScripts(approveStep()), selectorAnswer("solo", "late but valid"))
 	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.CancelUnconfirmed())
@@ -98,7 +93,6 @@ func TestSelectorDeadlineChoosesTheFallbackForTheRegisteredTurn(t *testing.T) {
 	}
 	waitCount(t, h, wire.EventKindAttemptBegun, 1)
 
-	h.Engine.ForgetOpenPointer()
 	h.Clock.Advance(9 * time.Second)
 	waitFor(t, "the fallback", func() bool { return hasSelection(t, h, reply.TurnID) })
 	sel := selectionOf(t, h, reply.TurnID)
