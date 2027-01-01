@@ -178,11 +178,11 @@ func approvingRoundExcusals(xs []journal.Excusal, ids []string) []prompt.Excused
 func (e *Engine) startDelivery(t *openTurn, id string, msgs []transport.Message) {
 	d, sent, err := e.beginDelivery(t, id, msgs)
 	if err != nil || !sent {
-		e.releaseLocked(t, id)
+		e.releaseLocked(t, id, "")
 		e.pruneDelivery(t)
 		return
 	}
-	e.markRunning(t, id, d.attemptID)
+	e.markRunning(t, id, d.attemptID, phaseDelivery)
 	e.armAttemptWith(t, d.attemptID, d.req.Deadline, func() { e.onDeliveryDeadline(t, d) })
 	go e.runDelivery(t, d)
 }
@@ -325,7 +325,7 @@ func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, id st
 	}); err != nil {
 		return err
 	}
-	if !e.lastInflight(t, id) {
+	if !e.lastInflight(id) {
 		return nil
 	}
 	state := e.specialState(id)
@@ -341,7 +341,7 @@ func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, id st
 func (e *Engine) runDelivery(t *openTurn, d reviewerDispatch) {
 	res, fail := e.complete(t, d.participant, d.req)
 	e.completeDelivery(t, d, res, fail)
-	e.release(t, d.participant)
+	e.release(t, d.participant, d.attemptID)
 }
 
 // completeDelivery stores a delivery's result with its status and usage. The
@@ -391,7 +391,7 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 		}
 		held, err = e.failedIn(tx, emit, d.participant, d.attemptID, res, fail)
 		if err == nil {
-			err = e.announceRest(tx, emit, d.participant, fail, e.lastInflight(t, d.participant))
+			err = e.announceRest(tx, emit, d.participant, fail, e.lastInflight(d.participant))
 		}
 		return err
 	})
@@ -409,7 +409,7 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 		return
 	}
 	e.failedCommitted(t, d.participant, fail, held)
-	e.endRunning(t, d.participant)
+	e.endRunning(d.attemptID)
 }
 
 // onDeliveryDeadline ends a delivery that is still pending at its deadline:

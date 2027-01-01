@@ -19,8 +19,8 @@ type dispatch struct {
 }
 
 // addDispatch adds a record to the table. e.mu is held.
-func (e *Engine) addDispatch(t *openTurn, participant string, queued bool) *dispatch {
-	d := &dispatch{t: t, participant: participant, queued: queued}
+func (e *Engine) addDispatch(t *openTurn, participant string, queued bool, attemptID, phase string) *dispatch {
+	d := &dispatch{t: t, participant: participant, queued: queued, attemptID: attemptID, phase: phase}
 	e.dispatches = append(e.dispatches, d)
 	return d
 }
@@ -45,16 +45,17 @@ func (e *Engine) findDispatch(match func(*dispatch) bool) *dispatch {
 	return nil
 }
 
-// dropSlot removes one slot-holding dispatch of turn t to the participant and
-// returns it, nil when it has none. A dispatch whose result was handled is
-// taken before one still running, so the release of a completed dispatch never
-// ends another's. e.mu is held.
-func (e *Engine) dropSlot(t *openTurn, participant string) *dispatch {
-	d := e.findDispatch(func(d *dispatch) bool {
-		return d.t == t && d.participant == participant && !d.queued && !d.running
-	})
-	if d == nil {
-		d = e.findDispatch(func(d *dispatch) bool { return d.t == t && d.participant == participant && !d.queued })
+// dropSlot removes the slot-holding dispatch of the attempt and returns it,
+// nil when there is none. An empty attemptID names a dispatch of turn t to the
+// participant that has not begun an attempt. e.mu is held.
+func (e *Engine) dropSlot(t *openTurn, participant, attemptID string) *dispatch {
+	var d *dispatch
+	if attemptID != "" {
+		d = e.findDispatch(func(d *dispatch) bool { return d.attemptID == attemptID && !d.queued })
+	} else {
+		d = e.findDispatch(func(d *dispatch) bool {
+			return d.t == t && d.participant == participant && !d.queued && d.attemptID == ""
+		})
 	}
 	if d != nil {
 		e.removeDispatch(d)
@@ -62,12 +63,29 @@ func (e *Engine) dropSlot(t *openTurn, participant string) *dispatch {
 	return d
 }
 
-// endRunning marks that the result of turn t's running dispatch to the
-// participant has been handled; it keeps its slot until released. e.mu is held.
-func (e *Engine) endRunning(t *openTurn, participant string) {
-	if d := e.findDispatch(func(d *dispatch) bool { return d.t == t && d.participant == participant && d.running }); d != nil {
+// endRunning marks that the result of the attempt's dispatch has been
+// handled; it keeps its slot until released. e.mu is held.
+func (e *Engine) endRunning(attemptID string) {
+	if d := e.findDispatch(func(d *dispatch) bool { return d.attemptID == attemptID && d.running }); d != nil {
 		d.running = false
 	}
+}
+
+// phaseOf is the phase of the attempt's dispatch, empty when it has none.
+// e.mu is held.
+func (e *Engine) phaseOf(attemptID string) string {
+	if d := e.findDispatch(func(d *dispatch) bool { return d.attemptID == attemptID }); d != nil {
+		return d.phase
+	}
+	return ""
+}
+
+// otherDispatch reports whether the participant has a dispatch outside turn t
+// that is queued (or, with running, running). e.mu is held.
+func (e *Engine) otherDispatch(t *openTurn, participant string, running bool) bool {
+	return e.findDispatch(func(d *dispatch) bool {
+		return d.t != t && d.participant == participant && (d.running && running || d.queued && !running)
+	}) != nil
 }
 
 // inflight is the number of dispatches of the participant holding a slot, in
@@ -92,21 +110,4 @@ func (e *Engine) runningAny(participant string) bool {
 // turn. e.mu is held.
 func (e *Engine) queuedAny(participant string) bool {
 	return e.findDispatch(func(d *dispatch) bool { return d.participant == participant && d.queued }) != nil
-}
-
-// dispatchPhase names the attempt's role in its turn.
-func (e *Engine) dispatchPhase(t *openTurn, attemptID string) string {
-	switch {
-	case t == nil:
-		return ""
-	case t.delivering:
-		return "delivery"
-	case t.proposalAttempts[attemptID] != "":
-		return "proposal"
-	case t.critiqueAttempts[attemptID] != "":
-		return "critique"
-	case attemptID != "" && attemptID == t.integrationAttempt:
-		return "integration"
-	}
-	return "attempt"
 }

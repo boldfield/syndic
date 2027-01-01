@@ -193,6 +193,7 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRequest, usage *transport.Usage, f *failure, retries, afterFault int) bool {
 	id := req.Envelope.AttemptID
 	e.mu.Lock()
+	phase := e.phaseOf(id)
 	p, ok := e.planRetry(t, req, f, retries, afterFault)
 	var wake chan struct{}
 	var done <-chan struct{}
@@ -228,10 +229,10 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 		// the send do, without queueing for a slot first.
 		suspended := open && e.scopeSuspended(participant)
 		if !open || suspended {
-			e.takeSlot(t, participant)
+			e.takeSlot(t, participant, id, phase)
 		}
 		e.mu.Unlock()
-		if !open || (!suspended && !e.waitForSlot(t, participant)) {
+		if !open || (!suspended && !e.waitForSlot(t, participant, id, phase)) {
 			f.early = true
 			return false
 		}
@@ -239,14 +240,14 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			hook(id)
 		}
 		e.mu.Lock()
-		outcome, until := e.sendRetry(t, participant, req, f, p.n)
+		outcome, until := e.sendRetry(t, participant, req, f, p.n, phase)
 		switch outcome {
 		case sendDone:
 			e.mu.Unlock()
 			return true
 		case sendQueued:
 			// Only an attempt that is sent holds a slot.
-			e.releaseLocked(t, participant)
+			e.releaseLocked(t, participant, id)
 			e.mu.Unlock()
 			// It queues again for a slot at once.
 			wake, done, stop = nil, closedChan, func() bool { return false }
@@ -254,12 +255,12 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			// Behind a trial it holds no slot; a change of trials, or the
 			// turn's end, wakes it to run its checks again from the top.
 			wake, done, stop = e.armTrialWait(t, id)
-			e.releaseLocked(t, participant)
+			e.releaseLocked(t, participant, id)
 			e.mu.Unlock()
 		case sendWaiting:
 			// A cooldown holds it until it ends; the slot is given up.
 			wake, done, stop = e.armWait(t, id, until.Sub(e.clock.Now()))
-			e.releaseLocked(t, participant)
+			e.releaseLocked(t, participant, id)
 			e.mu.Unlock()
 		default:
 			// sendFinal and sendEnded: the failure stands; after sendEnded
@@ -358,7 +359,7 @@ func (e *Engine) failedCommitted(t *openTurn, participant string, f *failure, h 
 		h.calling = e.calling[h.attemptID]
 		e.holds[h.attemptID] = h
 		e.armHold(h)
-		if e.lastInflight(t, participant) {
+		if e.lastInflight(participant) {
 			// Already announced by the completion Tx; syncParticipant must not repeat it.
 			e.pstate[participant] = ParticipantUnknown
 		}
@@ -366,14 +367,21 @@ func (e *Engine) failedCommitted(t *openTurn, participant string, f *failure, h 
 }
 
 // markRunning records that turn t's dispatch to the participant has begun its
-// attempt. A failure state is no longer ended here: it is the state of the
-// participant's health rows. e.mu is held.
-func (e *Engine) markRunning(t *openTurn, participant, attemptID string) {
-	d := e.findDispatch(func(d *dispatch) bool { return d.t == t && d.participant == participant && !d.queued && !d.running })
+// attempt, whose phase is given. A retried attempt finds the record it kept;
+// any other takes one of the turn's that has not begun an attempt. A failure
+// state is no longer ended here: it is the state of the participant's health
+// rows. e.mu is held.
+func (e *Engine) markRunning(t *openTurn, participant, attemptID, phase string) {
+	d := e.findDispatch(func(d *dispatch) bool { return d.attemptID == attemptID && !d.queued })
 	if d == nil {
-		d = e.addDispatch(t, participant, false)
+		d = e.findDispatch(func(d *dispatch) bool {
+			return d.t == t && d.participant == participant && !d.queued && d.attemptID == ""
+		})
+	}
+	if d == nil {
+		d = e.addDispatch(t, participant, false, attemptID, phase)
 	}
 	d.running = true
 	d.attemptID = attemptID
-	d.phase = e.dispatchPhase(t, attemptID)
+	d.phase = phase
 }

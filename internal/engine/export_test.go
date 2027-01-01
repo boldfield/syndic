@@ -329,14 +329,14 @@ func (e *Engine) MarkCancelled(attemptID string) {
 func (e *Engine) TakeSlot(participant string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.takeSlot(nil, participant)
+	e.takeSlot(nil, participant, "", "")
 }
 
 // ReleaseSlot gives back a slot taken by TakeSlot.
 func (e *Engine) ReleaseSlot(participant string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.releaseLocked(nil, participant)
+	e.releaseLocked(nil, participant, "")
 }
 
 // Inflight is the number of slots the participant holds.
@@ -636,4 +636,18 @@ func (e *Engine) OpenRegistry() (ids []string) {
 		ids = append(ids, t.id)
 	}
 	return ids
+}
+
+// QueuedDispatches is the number of dispatches of the participant queued for
+// a slot, in any turn.
+func (e *Engine) QueuedDispatches(participant string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, d := range e.dispatches {
+		if d.participant == participant && d.queued {
+			n++
+		}
+	}
+	return n
 }

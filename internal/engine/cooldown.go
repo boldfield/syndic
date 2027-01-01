@@ -291,11 +291,11 @@ func (e *Engine) requeueCooling(t *openTurn, participant string, err error, star
 	if p.running > 0 {
 		p.running--
 	}
-	e.dropSlot(t, participant)
+	e.dropSlot(t, participant, "")
 	_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: ParticipantQueued})
 	})
-	p.queue = append([]*queuedDispatch{{t: t, participant: participant, start: start, rec: e.addDispatch(t, participant, true)}}, p.queue...)
+	p.queue = append([]*queuedDispatch{{t: t, participant: participant, start: start, rec: e.addDispatch(t, participant, true, "", "")}}, p.queue...)
 	e.armWake(name, p)
 	return true
 }

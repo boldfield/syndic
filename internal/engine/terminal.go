@@ -180,6 +180,16 @@ func (e *Engine) endStagedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, 
 			if next, err = e.restState(tx, id, nil); err != nil {
 				return nil, err
 			}
+			// Another turn's dispatch of the participant outlives this
+			// turn's, so it is not idle.
+			if next == ParticipantIdle {
+				switch {
+				case e.otherDispatch(t, id, true):
+					next = ParticipantRunning
+				case e.otherDispatch(t, id, false):
+					next = ParticipantQueued
+				}
+			}
 		}
 		if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: id, State: next}); err != nil {
 			return nil, err

@@ -51,7 +51,7 @@ func (e *Engine) startIntegrator(t *openTurn) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
 		}
-		e.releaseLocked(t, t.author)
+		e.releaseLocked(t, t.author, "")
 		return
 	}
 	go e.runAuthor(t, req, attemptID)
@@ -134,12 +134,12 @@ type integrationRepair struct {
 // is an attempt that records the one it repairs, and a malformed result of
 // such an attempt ends the turn, so a revision's integration, a new attempt,
 // has its own.
-func (e *Engine) repairIntegration(t *openTurn) {
+func (e *Engine) repairIntegration(t *openTurn, attemptID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r := t.integrationRepair
 	t.integrationRepair = nil
-	e.releaseLocked(t, t.author)
+	e.releaseLocked(t, t.author, attemptID)
 	if r == nil || !e.isOpen(t) {
 		return
 	}
@@ -161,7 +161,7 @@ func (e *Engine) startIntegrationRepair(t *openTurn, r integrationRepair) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
 		}
-		e.releaseLocked(t, t.author)
+		e.releaseLocked(t, t.author, "")
 		return
 	}
 	go e.runAuthor(t, req, attemptID)
@@ -255,7 +255,7 @@ func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (tr
 		return transport.CompleteRequest{}, "", err
 	}
 	t.integrationAttempt = req.Envelope.AttemptID
-	e.markRunning(t, t.author, req.Envelope.AttemptID)
+	e.markRunning(t, t.author, req.Envelope.AttemptID, phaseIntegration)
 	e.armAttempt(t, req.Envelope.AttemptID, deadline)
 	return req, req.Envelope.AttemptID, nil
 }

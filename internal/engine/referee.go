@@ -628,7 +628,7 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 		if held, err = e.failedIn(tx, emit, caller, attemptID, res, uncertain); err != nil {
 			return err
 		}
-		if held != nil && e.lastInflight(t, caller) {
+		if held != nil && e.lastInflight(caller) {
 			if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: caller, State: ParticipantUnknown}); err != nil {
 				return err
 			}

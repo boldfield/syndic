@@ -77,7 +77,7 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	if err != nil {
 		return err
 	}
-	p.queue = append(p.queue, &queuedDispatch{t: t, participant: participant, start: start, rec: e.addDispatch(t, participant, true)})
+	p.queue = append(p.queue, &queuedDispatch{t: t, participant: participant, start: start, rec: e.addDispatch(t, participant, true, "", "")})
 	e.armWake(name, p)
 	return nil
 }
@@ -86,7 +86,7 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 // start. e.mu is held.
 func (e *Engine) launch(p *pool, t *openTurn, participant string, start func()) {
 	p.running++
-	e.addDispatch(t, participant, false)
+	e.addDispatch(t, participant, false, "", "")
 	if hook := e.beforeStartHook; hook != nil {
 		hook(participant)
 	}
@@ -161,21 +161,21 @@ func (e *Engine) armWake(name string, p *pool) {
 	})
 }
 
-// lastInflight reports whether the dispatch of turn t completing now is the
+// lastInflight reports whether the dispatch completing now is the
 // participant's only one holding a slot, in any turn, so its completion takes
 // the participant to idle. A participant's state is one value (v17 section 3),
 // so another turn's request still in flight keeps it running. Dispatches
 // abandoned at a deadline hold their slot until Complete returns.
-func (e *Engine) lastInflight(t *openTurn, participant string) bool {
+func (e *Engine) lastInflight(participant string) bool {
 	return e.inflight(participant) <= 1
 }
 
 // release gives back the pool slot of turn t's attempt whose Complete call has
-// returned.
-func (e *Engine) release(t *openTurn, participant string) {
+// returned. An empty attemptID names a dispatch that has begun no attempt.
+func (e *Engine) release(t *openTurn, participant, attemptID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.releaseLocked(t, participant)
+	e.releaseLocked(t, participant, attemptID)
 }
 
 // releaseLocked frees the slot of one dispatch of turn t to the participant
@@ -184,13 +184,13 @@ func (e *Engine) release(t *openTurn, participant string) {
 // belongs to. A dispatch still marked running here ended without reporting
 // idle (its result was never accepted), so the participant does now, unless
 // another dispatch of it is still running.
-func (e *Engine) releaseLocked(t *openTurn, participant string) {
+func (e *Engine) releaseLocked(t *openTurn, participant, attemptID string) {
 	name := e.poolOf(participant)
 	p := e.poolState(name)
 	if p.running > 0 {
 		p.running--
 	}
-	d := e.dropSlot(t, participant)
+	d := e.dropSlot(t, participant, attemptID)
 	if d != nil && d.running && !e.runningAny(participant) {
 		// A cancelling or unknown participant is reported by syncParticipant.
 		if e.specialState(participant) == "" {
