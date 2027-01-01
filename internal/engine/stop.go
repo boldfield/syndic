@@ -321,15 +321,31 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 		return nil
 	})
 	term := &terminal{}
+	// Nothing queued behind the stopped turns or deliveries may start once
+	// the first terminal commits in memory and frees capacity: drop it all
+	// before any turn leaves the registry.
+	dropAll := func() {
+		for _, t := range turns {
+			e.dropQueued(t)
+		}
+		for _, t := range e.deliveries {
+			e.dropQueued(t)
+		}
+	}
 	if err != nil {
 		// Nothing committed: unless the journal already has every turn
 		// ended, as when a later engine recovered them, Stop has not ended
-		// them.
+		// them. With no turn open there is nothing stale: the failure is the
+		// deliveries' stop's, and is returned.
+		if len(turns) == 0 {
+			return nil, nil, errStopTerminal
+		}
 		for _, t := range turns {
 			if row, err := e.store.GetTurn(t.id); err != nil || row.TerminalState == "" {
 				return nil, nil, errStopTerminal
 			}
 		}
+		dropAll()
 		for _, t := range turns {
 			e.closeLocked(t)
 			e.turnEnded(t)
@@ -338,6 +354,7 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 			return nil, nil, errStopTerminal
 		}
 	} else {
+		dropAll()
 		for i, t := range turns {
 			e.commitTerminal(t, terms[i])
 			e.deliverTerminal(t, StateIncomplete, reasonEngineStop)
