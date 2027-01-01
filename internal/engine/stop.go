@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
@@ -292,35 +293,77 @@ func (e *Engine) closeJournal() {
 	e.gate.Unlock()
 }
 
-// stopTerminals ends the open turn with engine_stop and requests
-// cancellation of the in-flight deliveries of earlier turns, dropping the
-// queued ones, in one Tx. It returns the open turn's terminal and the
-// deliveries' holds, whose adapter cancellations the caller starts. e.mu is
-// held.
+// stopTerminals ends every open turn with engine_stop, in submission order,
+// and requests cancellation of the in-flight deliveries of earlier turns,
+// dropping the queued ones, all in one Tx: if it does not commit, no turn has
+// ended and no delivery has been stopped, and a retry starts from the same
+// place. It returns the turns' terminal and the deliveries' holds, whose
+// adapter cancellations the caller starts. e.mu is held.
 func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 	var deliveries *terminal
 	pre := func(tx *journal.Tx, emit hub.Emit) error {
 		deliveries = &terminal{}
 		return e.stopDeliveriesIn(tx, emit, deliveries)
 	}
-	var term *terminal
-	t := e.open
-	if t != nil {
-		if term = e.endLocked(t, StateIncomplete, reasonEngineStop, pre); term == nil {
-			// Not committed: unless the journal already has the turn ended,
-			// as when a later engine recovered it, Stop has not ended it.
+	turns := slices.Clone(e.turns)
+	var terms []*terminal
+	for len(turns) > 0 {
+		err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+			terms = nil
+			if err := pre(tx, emit); err != nil {
+				return err
+			}
+			// A participant whose cancellation an earlier part of this Tx
+			// requested is cancelling when a later turn's queue is dropped.
+			staged := map[string]bool{}
+			for _, h := range deliveries.holds {
+				staged[h.participant] = true
+			}
+			for _, t := range turns {
+				term, err := e.endStagedIn(tx, emit, t, StateIncomplete, reasonEngineStop, staged)
+				if err != nil {
+					return err
+				}
+				terms = append(terms, term)
+			}
+			return nil
+		})
+		if err == nil {
+			break
+		}
+		// Not committed: a turn the journal already has ended, as when a
+		// later engine recovered it, leaves the registry, and the rest are
+		// ended again without it. Unless there is such a turn, Stop has not
+		// ended any.
+		var live []*openTurn
+		for _, t := range turns {
 			if row, err := e.store.GetTurn(t.id); err != nil || row.TerminalState == "" {
-				return nil, nil, errStopTerminal
+				live = append(live, t)
+				continue
 			}
 			e.closeLocked(t)
 			e.turnEnded(t)
-			t = nil
 		}
+		if len(live) == len(turns) {
+			return nil, nil, errStopTerminal
+		}
+		turns = live
 	}
-	if t == nil {
+	if len(turns) == 0 {
 		if err := e.tx(pre); err != nil {
 			return nil, nil, errStopTerminal
 		}
+	}
+	// Nothing a stopped turn queued starts: every turn's queue is dropped
+	// before the first leaves the registry, whose cleanup can move a pool.
+	for _, t := range turns {
+		e.dropQueued(t)
+	}
+	all := &terminal{}
+	for i, t := range turns {
+		e.commitTerminal(t, terms[i])
+		e.deliverTerminal(t, StateIncomplete, reasonEngineStop)
+		all.holds = append(all.holds, terms[i].holds...)
 	}
 	e.applyHolds(deliveries)
 	for _, t := range e.deliveries {
@@ -329,7 +372,7 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 		}
 		e.dropQueued(t)
 	}
-	return term, deliveries, nil
+	return all, deliveries, nil
 }
 
 // stopDeliveriesIn requests cancellation of and holds capacity for the

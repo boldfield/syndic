@@ -338,8 +338,7 @@ type Engine struct {
 	manifestHash      string
 	runFirstSeq       int64
 	startedAt         time.Time
-	open              *openTurn
-	turns             openTurns // the registry of open turns; e.open is its only entry or nil
+	turns             openTurns // the registry of open turns
 	applying          string    // the turn whose change set an apply is writing, or empty
 	running           map[string]bool
 	inflight          map[string]int // dispatches holding a pool slot, per participant
@@ -998,7 +997,7 @@ func (e *Engine) Override(turnID, reason string) error {
 }
 
 // deliveryTurn rebuilds, from the journal, the turn state terminal delivery
-// reads for a turn that already left e.open. It returns nil when the turn
+// reads for a turn that already left the registry. It returns nil when the turn
 // cannot be rebuilt, in which case nothing is sent. e.mu is held.
 func (e *Engine) deliveryTurn(row *journal.TurnRow) *openTurn {
 	// The turn's preset is resolved against its own run's manifest, which is

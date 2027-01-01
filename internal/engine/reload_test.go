@@ -1336,3 +1336,48 @@ func TestReloadForceEndsADeliveryAfterARecipientWasNotSent(t *testing.T) {
 	}
 	wantStoppingCarries(t, h, reloadID)
 }
+
+// failHoldWhen makes a transaction that opens a capacity hold fail while on
+// is set, by giving its capacity event a payload that cannot be marshalled.
+func failHoldWhen(h *enginetest.Harness, on *atomic.Bool) {
+	h.Engine.SetPayloadHook(func(kind string, payload any) any {
+		if p, ok := payload.(wire.EvCapacity); ok && on.Load() && p.State == "uncertain" {
+			return unmarshalable{C: make(chan int)}
+		}
+		return payload
+	})
+}
+
+// A forced reload with no turn open and a delivery in flight, whose
+// transaction stopping the delivery does not commit, fails and changes
+// nothing: the delivery is neither held nor cancelled, and the state stays
+// running.
+func TestReloadWhoseDeliveryStopFailsChangesNothing(t *testing.T) {
+	t.Cleanup(engine.EnableDelivery())
+	var fail atomic.Bool
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), {Kind: fake.StepKindHang}},
+		"r1":     {approveStep(), ack()},
+	}
+	h := enginetest.New(t, reviewRoster("author", "r1"), scripts, enginetest.ClockStart(farFuture))
+	failHoldWhen(h, &fail)
+	checkOK(t, h)
+	turn1 := submitReview(t, h, "s1")
+	wantEnd(t, h, turn1, engine.StateApproved, "all_approved")
+	waitFor(t, "author delivery in flight", func() bool { return len(deliveryCalls(h, "author")) == 1 })
+	deliveryID := deliveryCalls(h, "author")[0].Envelope.AttemptID
+
+	fail.Store(true)
+	_, err := h.Engine.Reload(context.Background(), true)
+	if !errors.Is(err, engine.ErrStopTerminal) {
+		t.Fatalf("Reload = %v, want the terminal transaction's failure", err)
+	}
+	wantNotStopped(t, h)
+	if _, found := getHold(t, h, deliveryID); found {
+		t.Fatal("the delivery is held though its transaction failed")
+	}
+	if calls := h.Adapters["author"].CancelCalls(); len(calls) != 0 {
+		t.Fatalf("Cancel called: %v", calls)
+	}
+	fail.Store(false)
+}

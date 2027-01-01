@@ -171,7 +171,7 @@ type openTurn struct {
 	reviewerCalls map[string]int
 
 	// delivering is set once the turn has ended and its terminal deliveries
-	// are handed to the scheduler. They run after e.open has moved on.
+	// are handed to the scheduler. They run after the turn has left the registry.
 	// schedulingDeliveries is set while deliverTerminal hands them over, one
 	// recipient after another: a delivery that ends on the spot during that
 	// loop must not unregister the turn while later recipients are still to
@@ -359,8 +359,8 @@ func (e *Engine) Submit(req wire.SubmitRequest) (wire.SubmitReply, error) {
 	if e.applying != "" {
 		return wire.SubmitReply{}, busyRefusal(busyApply, e.applying)
 	}
-	if e.open != nil {
-		return wire.SubmitReply{}, busyRefusal(busyTurn, e.open.id)
+	if len(e.turns) > 0 {
+		return wire.SubmitReply{}, busyRefusal(busyTurn, e.turns[0].id)
 	}
 
 	if len(e.orphanedHolds) > 0 {

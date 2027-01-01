@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -567,5 +568,46 @@ func TestRefuseIfStoppingFollowsLifecycleState(t *testing.T) {
 	var we *wire.Error
 	if err := h.Engine.RefuseIfStopping(); !errors.As(err, &we) || we.Code != wire.ErrorCodeStopping {
 		t.Fatalf("after Stop: %v, want stopping", err)
+	}
+}
+
+// A Stop with no turn open and a delivery in flight, whose transaction
+// stopping the delivery does not commit, reports the failure; a retry stops
+// the delivery.
+func TestStopWhoseDeliveryStopFailsReportsIt(t *testing.T) {
+	t.Cleanup(engine.EnableDelivery())
+	var fail atomic.Bool
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), {Kind: fake.StepKindHang}},
+		"r1":     {approveStep(), ack()},
+	}
+	h := enginetest.New(t, reviewRoster("author", "r1"), scripts, enginetest.ClockStart(farFuture))
+	failHoldWhen(h, &fail)
+	turn1 := submitReview(t, h, "s1")
+	wantEnd(t, h, turn1, engine.StateApproved, "all_approved")
+	waitFor(t, "author delivery in flight", func() bool { return len(deliveryCalls(h, "author")) == 1 })
+	deliveryID := deliveryCalls(h, "author")[0].Envelope.AttemptID
+
+	fail.Store(true)
+	if err := h.Engine.Stop(context.Background()); !errors.Is(err, engine.ErrStopTerminal) {
+		t.Fatalf("Stop = %v, want the terminal failure", err)
+	}
+	if _, found := getHold(t, h, deliveryID); found {
+		t.Fatal("the delivery is held though its transaction failed")
+	}
+
+	fail.Store(false)
+	if err := h.Engine.Stop(context.Background()); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	cancelled := false
+	for _, id := range h.Adapters["author"].CancelCalls() {
+		cancelled = cancelled || id == deliveryID
+	}
+	if !cancelled {
+		t.Fatalf("delivery %s got no Cancel: %v", deliveryID, h.Adapters["author"].CancelCalls())
+	}
+	if _, found := getHold(t, h, deliveryID); !found {
+		t.Fatal("no hold for the cancelled delivery")
 	}
 }
