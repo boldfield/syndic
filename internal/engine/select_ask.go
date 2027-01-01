@@ -119,7 +119,7 @@ func (e *Engine) selectorDeadlineLocked(t *openTurn) {
 func (e *Engine) startSelector(t *openTurn) {
 	label := e.selectorLabel()
 	if !e.isOpen(t) || t.selecting == nil {
-		e.releaseLocked(label)
+		e.releaseLocked(t, label)
 		return
 	}
 	req, attemptID, cause, err := e.beginSelector(t)
@@ -128,7 +128,7 @@ func (e *Engine) startSelector(t *openTurn) {
 		return
 	}
 	// Nothing was sent.
-	e.releaseLocked(label)
+	e.releaseLocked(t, label)
 	switch r, refused := asRefusal(err); {
 	case cause != "":
 		e.chooseFallbackLocked(t, cause)
@@ -300,7 +300,7 @@ func (e *Engine) beginSelector(t *openTurn) (req transport.CompleteRequest, atte
 		}
 		return transport.CompleteRequest{}, "", "", err
 	}
-	e.markRunning(label)
+	e.markRunning(t, label, attemptID)
 	t.pending[attemptID] = deadline
 	e.calling[attemptID] = true
 	sel.attemptID = attemptID
@@ -364,7 +364,7 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 		// The attempt ended while waiting; the failure that began the wait was
 		// settled already and nothing is outstanding: it is not handled again.
 		e.attemptDone(t, attemptID)
-		e.releaseLocked(label)
+		e.releaseLocked(t, label)
 		return
 	}
 	sel := t.selecting
@@ -422,7 +422,7 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 		if held, err = e.failedIn(tx, emit, label, attemptID, res, fail); err != nil {
 			return err
 		}
-		if held != nil && e.lastInflight(label) {
+		if held != nil && e.lastInflight(t, label) {
 			if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: label, State: ParticipantUnknown}); err != nil {
 				return err
 			}
@@ -449,18 +449,18 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 		e.lateCommitted(attemptID, res)
 	}
 	if err == nil && !quarantined {
-		e.failedCommitted(label, fail, held)
+		e.failedCommitted(t, label, fail, held)
 	}
 	switch {
 	case err == nil && !quarantined:
-		e.releaseLocked(label)
+		e.releaseLocked(t, label)
 		e.enterChosen(t, chosen, exhausted)
 	case errors.Is(err, journal.ErrNotSelecting) || quarantined && err == nil:
 		// The turn ended or chose while the result was out: nothing is left
 		// to choose.
-		e.releaseLocked(label)
+		e.releaseLocked(t, label)
 	default:
-		e.releaseLocked(label)
+		e.releaseLocked(t, label)
 		if e.isOpen(t) {
 			e.finishLocked(t, StateIncomplete, reasonSubmitCheck+"internal")
 		}

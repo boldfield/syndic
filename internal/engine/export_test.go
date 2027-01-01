@@ -329,21 +329,21 @@ func (e *Engine) MarkCancelled(attemptID string) {
 func (e *Engine) TakeSlot(participant string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.takeSlot(participant)
+	e.takeSlot(nil, participant)
 }
 
 // ReleaseSlot gives back a slot taken by TakeSlot.
 func (e *Engine) ReleaseSlot(participant string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.releaseLocked(participant)
+	e.releaseLocked(nil, participant)
 }
 
 // Inflight is the number of slots the participant holds.
 func (e *Engine) Inflight(participant string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.inflight[participant]
+	return e.inflight(participant)
 }
 
 // SettleLateForTest settles a late result carrying usage for an attempt's

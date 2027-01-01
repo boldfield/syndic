@@ -616,9 +616,9 @@ func (e *Engine) syncParticipant(id string) {
 	if want == "" {
 		delete(e.pstate, id)
 		switch {
-		case e.running[id]:
+		case e.runningAny(id):
 			state = ParticipantRunning
-		case e.queued[id]:
+		case e.queuedAny(id):
 			state = ParticipantQueued
 		default:
 			state = ParticipantIdle

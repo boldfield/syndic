@@ -51,7 +51,7 @@ func (e *Engine) startIntegrator(t *openTurn) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
 		}
-		e.releaseLocked(t.author)
+		e.releaseLocked(t, t.author)
 		return
 	}
 	go e.runAuthor(t, req, attemptID)
@@ -139,7 +139,7 @@ func (e *Engine) repairIntegration(t *openTurn) {
 	defer e.mu.Unlock()
 	r := t.integrationRepair
 	t.integrationRepair = nil
-	e.releaseLocked(t.author)
+	e.releaseLocked(t, t.author)
 	if r == nil || !e.isOpen(t) {
 		return
 	}
@@ -161,7 +161,7 @@ func (e *Engine) startIntegrationRepair(t *openTurn, r integrationRepair) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
 		}
-		e.releaseLocked(t.author)
+		e.releaseLocked(t, t.author)
 		return
 	}
 	go e.runAuthor(t, req, attemptID)
@@ -255,7 +255,7 @@ func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (tr
 		return transport.CompleteRequest{}, "", err
 	}
 	t.integrationAttempt = req.Envelope.AttemptID
-	e.markRunning(t.author)
+	e.markRunning(t, t.author, req.Envelope.AttemptID)
 	e.armAttempt(t, req.Envelope.AttemptID, deadline)
 	return req, req.Envelope.AttemptID, nil
 }

@@ -338,11 +338,9 @@ type Engine struct {
 	manifestHash      string
 	runFirstSeq       int64
 	startedAt         time.Time
-	turns             openTurns // the registry of open turns, in submission order
-	applying          string    // the turn whose change set an apply is writing, or empty
-	running           map[string]bool
-	inflight          map[string]int // dispatches holding a pool slot, per participant
-	queued            map[string]bool
+	turns             openTurns   // the registry of open turns, in submission order
+	applying          string      // the turn whose change set an apply is writing, or empty
+	dispatches        []*dispatch // every queued and every running request, in arrival order
 	pools             map[string]*pool
 	exceeded          map[string]bool   // participants whose estimate was exceeded this run
 	holds             map[string]*hold  // unreleased capacity holds, by attempt id
@@ -447,9 +445,6 @@ func New(o Options) (*Engine, error) {
 		secrets:            o.Secrets,
 		exec:               o.Exec,
 		mcp:                o.MCP,
-		running:            make(map[string]bool),
-		inflight:           make(map[string]int),
-		queued:             make(map[string]bool),
 		pools:              make(map[string]*pool),
 		holds:              make(map[string]*hold),
 		refereeAdapters:    make(map[string]transport.Adapter),

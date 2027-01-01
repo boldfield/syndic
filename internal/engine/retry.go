@@ -170,7 +170,7 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 	if exceeded {
 		e.markExceeded(participant)
 	}
-	e.releaseLocked(participant)
+	e.releaseLocked(t, participant)
 	return true
 }
 
@@ -196,7 +196,7 @@ func (e *Engine) waitForSlot(t *openTurn, participant string) bool {
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
 	if e.occupied(name) < concurrency && !e.sendableQueued(p) {
-		e.takeSlot(participant)
+		e.takeSlot(t, participant)
 		e.mu.Unlock()
 		return true
 	}
@@ -204,14 +204,14 @@ func (e *Engine) waitForSlot(t *openTurn, participant string) bool {
 		return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: ParticipantQueued})
 	})
 	if err != nil {
-		e.takeSlot(participant)
+		e.takeSlot(t, participant)
 		e.mu.Unlock()
 		return false
 	}
-	e.queued[participant] = true
 	p.queue = append(p.queue, &queuedDispatch{
 		t:           t,
 		participant: participant,
+		rec:         e.addDispatch(t, participant, true),
 		start:       func() { granted <- true },
 		dropped:     func() { granted <- false },
 		retry:       true,
@@ -221,16 +221,16 @@ func (e *Engine) waitForSlot(t *openTurn, participant string) bool {
 		return true
 	}
 	e.mu.Lock()
-	e.takeSlot(participant)
+	e.takeSlot(t, participant)
 	e.mu.Unlock()
 	return false
 }
 
 // takeSlot takes a pool slot for the participant without queueing. e.mu is
 // held.
-func (e *Engine) takeSlot(participant string) {
+func (e *Engine) takeSlot(t *openTurn, participant string) {
 	e.poolState(e.poolOf(participant)).running++
-	e.inflight[participant]++
+	e.addDispatch(t, participant, false)
 }
 
 // sendOutcome is what the checks before a retry decided.
@@ -505,7 +505,7 @@ func (e *Engine) sendRetry(t *openTurn, participant string, req transport.Comple
 		return c.outcome, c.until
 	}
 	e.calling[id] = true
-	e.markRunning(participant)
+	e.markRunning(t, participant, id)
 	return sendDone, time.Time{}
 }
 

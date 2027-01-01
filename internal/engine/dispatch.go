@@ -228,7 +228,7 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 		// the send do, without queueing for a slot first.
 		suspended := open && e.scopeSuspended(participant)
 		if !open || suspended {
-			e.takeSlot(participant)
+			e.takeSlot(t, participant)
 		}
 		e.mu.Unlock()
 		if !open || (!suspended && !e.waitForSlot(t, participant)) {
@@ -246,7 +246,7 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			return true
 		case sendQueued:
 			// Only an attempt that is sent holds a slot.
-			e.releaseLocked(participant)
+			e.releaseLocked(t, participant)
 			e.mu.Unlock()
 			// It queues again for a slot at once.
 			wake, done, stop = nil, closedChan, func() bool { return false }
@@ -254,12 +254,12 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			// Behind a trial it holds no slot; a change of trials, or the
 			// turn's end, wakes it to run its checks again from the top.
 			wake, done, stop = e.armTrialWait(t, id)
-			e.releaseLocked(participant)
+			e.releaseLocked(t, participant)
 			e.mu.Unlock()
 		case sendWaiting:
 			// A cooldown holds it until it ends; the slot is given up.
 			wake, done, stop = e.armWait(t, id, until.Sub(e.clock.Now()))
-			e.releaseLocked(participant)
+			e.releaseLocked(t, participant)
 			e.mu.Unlock()
 		default:
 			// sendFinal and sendEnded: the failure stands; after sendEnded
@@ -353,20 +353,27 @@ func recordSendResult(tx *journal.Tx, attemptID string, f *failure) error {
 
 // failedCommitted applies a committed failure to memory: the hold counts
 // against its pool. e.mu is held.
-func (e *Engine) failedCommitted(participant string, f *failure, h *hold) {
+func (e *Engine) failedCommitted(t *openTurn, participant string, f *failure, h *hold) {
 	if h != nil {
 		h.calling = e.calling[h.attemptID]
 		e.holds[h.attemptID] = h
 		e.armHold(h)
-		if e.lastInflight(participant) {
+		if e.lastInflight(t, participant) {
 			// Already announced by the completion Tx; syncParticipant must not repeat it.
 			e.pstate[participant] = ParticipantUnknown
 		}
 	}
 }
 
-// markRunning records a begun dispatch. A failure state is no longer ended
-// here: it is the state of the participant's health rows. e.mu is held.
-func (e *Engine) markRunning(participant string) {
-	e.running[participant] = true
+// markRunning records that turn t's dispatch to the participant has begun its
+// attempt. A failure state is no longer ended here: it is the state of the
+// participant's health rows. e.mu is held.
+func (e *Engine) markRunning(t *openTurn, participant, attemptID string) {
+	d := e.findDispatch(func(d *dispatch) bool { return d.t == t && d.participant == participant && !d.queued && !d.running })
+	if d == nil {
+		d = e.addDispatch(t, participant, false)
+	}
+	d.running = true
+	d.attemptID = attemptID
+	d.phase = e.dispatchPhase(t, attemptID)
 }
