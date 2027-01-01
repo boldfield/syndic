@@ -210,8 +210,12 @@ func (e *Engine) releaseLocked(participant string) {
 
 // kick starts the first queued dispatch that may be sent while slots remain.
 // A dispatch whose scope is cooling is passed over, so a cooling member never
-// blocks another of its pool. e.mu is held.
+// blocks another of its pool. While kicks are held it starts nothing. e.mu
+// is held.
 func (e *Engine) kick(name string) {
+	if e.kicksHeld {
+		return
+	}
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
 	for e.occupied(name) < concurrency {

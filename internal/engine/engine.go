@@ -355,6 +355,7 @@ type Engine struct {
 	trialPending      bool              // a row left or entered trial; the queues and waiting retries run their checks again
 	trialSig          chan struct{}     // closed when trialPending is settled; woken retries wait on it
 	throttlePending   bool              // a row was suspended as throttled; its move to trial has yet to be timed
+	kicksHeld         bool              // set while a failed stop cleans up the turns it found ended: kick starts nothing
 	healthWake        chan struct{}     // wakes the health-check loop to look at the rows again
 	stopThrottle      func() bool       // stops the timer of the next throttled row's move to trial
 	deliveries        map[string]*openTurn

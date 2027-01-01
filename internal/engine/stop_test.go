@@ -617,8 +617,9 @@ func TestStopWhoseDeliveryStopFailsReportsIt(t *testing.T) {
 // still ends had queued: the recovered turn's cleanup, which frees the trial
 // it held, runs only once the other turn's queued review is dropped. Turn A's
 // review holds the trial of r1's row and turn B's review queues behind it;
-// B's terminal write fails once, so the first stop ends nothing, and A is
-// then recorded ended and its trial owner cleared before the retry.
+// B's terminal write fails, so the first stop ends nothing, and A is then
+// recorded ended and its trial owner cleared. The next stop cleans A up and
+// fails B's write again, and the one after it ends B.
 func TestStopAfterARecoveredTurnStartsNoQueuedReview(t *testing.T) {
 	stops := map[string]func(h *enginetest.Harness) error{
 		"stop": func(h *enginetest.Harness) error { return h.Engine.Stop(context.Background()) },
@@ -693,6 +694,16 @@ func stopAfterARecoveredTurn(t *testing.T, stop func(h *enginetest.Harness) erro
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// The retry takes A out of the registry and fails B's terminal write
+	// again: A's cleanup still starts nothing B queued.
+	failB.Store(true)
+	if err := stop(h); !errors.Is(err, engine.ErrStopTerminal) {
+		t.Fatalf("failed retry = %v, want the terminal failure", err)
+	}
+	if n := launches.Load(); n != 1 {
+		t.Fatalf("r1 launches = %d after the failed retry: B's queued review started", n)
 	}
 
 	if err := stop(h); err != nil {

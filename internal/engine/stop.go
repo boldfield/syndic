@@ -303,7 +303,8 @@ func (e *Engine) closeJournal() {
 // A turn the journal already has ended, as when a later engine recovered it,
 // leaves the registry when the Tx fails and the rest are ended again without
 // it. Its cleanup, which can free a trial and so move a pool, waits until
-// nothing a stopped turn or delivery queued is left to start.
+// nothing a stopped turn or delivery queued is left to start; when the stop
+// fails, it runs with kicks held, so it starts nothing either.
 func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 	var deliveries *terminal
 	pre := func(tx *journal.Tx, emit hub.Emit) error {
@@ -315,6 +316,13 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 		for _, t := range stale {
 			e.turnEnded(t)
 		}
+	}
+	// On a failed stop the turns it found ended are cleaned up with kicks
+	// held: what the turns still open queued is not started by their cleanup.
+	endStaleHeld := func() {
+		e.kicksHeld = true
+		endStale()
+		e.kicksHeld = false
 	}
 	turns := slices.Clone(e.turns)
 	var terms []*terminal
@@ -354,14 +362,14 @@ func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 			stale = append(stale, t)
 		}
 		if len(live) == len(turns) {
-			endStale()
+			endStaleHeld()
 			return nil, nil, errStopTerminal
 		}
 		turns = live
 	}
 	if len(turns) == 0 {
 		if err := e.tx(pre); err != nil {
-			endStale()
+			endStaleHeld()
 			return nil, nil, errStopTerminal
 		}
 	}
