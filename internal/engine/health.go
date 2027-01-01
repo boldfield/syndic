@@ -198,14 +198,7 @@ func (e *Engine) settleTrials() {
 	if e.roster == nil {
 		return
 	}
-	names := make([]string, 0, len(e.pools))
-	for name := range e.pools {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		e.kick(name)
-	}
+	e.kickPools()
 }
 
 // startHealthRows clears every trial owner and returns the rows that are not

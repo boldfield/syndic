@@ -145,6 +145,17 @@ func (e *Engine) holdIn(tx *journal.Tx, emit hub.Emit, attemptID, participant st
 // and hold capacity for every in-flight attempt, record the phase for a
 // cancel, end the turn and emit turn_state. e.mu is held.
 func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason string) (*terminal, error) {
+	return e.endStagedIn(tx, emit, t, state, reason, nil)
+}
+
+// endStagedIn is endIn for a Tx that ends more than one turn. staged names
+// the participants whose cancellation the Tx has already requested and not
+// yet applied to memory: a queued dispatch of t whose participant is among
+// them is reported cancelling, as it will be once the Tx commits, where
+// memory alone would report its rest state. The participants t's in-flight
+// attempts hold are added to it for the turns ended after t. A nil staged
+// ends t alone. e.mu is held.
+func (e *Engine) endStagedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason string, staged map[string]bool) (*terminal, error) {
 	if _, err := tx.BumpEpoch(t.id); err != nil {
 		return nil, err
 	}
@@ -161,6 +172,9 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 	sort.Strings(queued)
 	for _, id := range queued {
 		next := e.specialState(id)
+		if staged[id] {
+			next = ParticipantCancelling
+		}
 		if next == "" {
 			var err error
 			if next, err = e.restState(tx, id, nil); err != nil {
@@ -214,6 +228,9 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 			}
 		}
 		term.holds = append(term.holds, h)
+		if staged != nil {
+			staged[a.Participant] = true
+		}
 	}
 
 	if state == StateCancelled {
@@ -659,7 +676,7 @@ func (e *Engine) Cancel(turnID string) error {
 	case turn.TerminalState == StateCancelled:
 		e.mu.Unlock()
 		return nil
-	case turn.TerminalState != "" || e.open == nil || e.open.id != turnID:
+	case turn.TerminalState != "" || e.openByID(turnID) == nil:
 		e.mu.Unlock()
 		closed := refusal(wire.ErrorCodeNotOpen)
 		closed.TurnID = strPtr(turnID)
@@ -669,7 +686,7 @@ func (e *Engine) Cancel(turnID string) error {
 		return closed
 	}
 	var failure error
-	term := e.endLocked(e.open, StateCancelled, reasonCancelled, nil)
+	term := e.endLocked(e.openByID(turnID), StateCancelled, reasonCancelled, nil)
 	if term == nil {
 		failure = errors.New("engine: cancel: terminal transaction failed")
 	}

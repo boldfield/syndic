@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
@@ -29,7 +30,7 @@ type stopPhase struct {
 // StopReport is what the engine tells its owner once a stop has finished
 // (v12 delta, section 4, step 1). It is read after Stopped() is closed.
 type StopReport struct {
-	// Err is nil when the graceful stop completed in full: the open turn
+	// Err is nil when the graceful stop completed in full: every open turn
 	// ended, engine_stopping is in the journal, the cancellations had their
 	// grace period, every running command's outcome is journaled, and a
 	// check child of a reload has been reaped. A Stop whose context ended
@@ -49,23 +50,23 @@ type StopReport struct {
 }
 
 // errStopTerminal is returned by Stop when the transaction that ends the open
-// turn did not commit. The engine keeps refusing work and Stop may be called
+// turns did not commit. The engine keeps refusing work and Stop may be called
 // again.
 var errStopTerminal = errors.New("engine: stop: terminal transaction failed")
 
 // Stop stops the engine in an orderly way: Submit, Cancel, Override and
-// Release refuse from now on, the open turn ends as incomplete with reason
-// engine_stop, deliveries of earlier turns are dropped or cancelled, and the
-// adapter cancellations get stop_grace, measured with the engine's Clock, to
-// return. A running command is terminated by the turn's end, and Stop waits
-// for its termination sequence, which is bounded, and for its outcome to be
-// journaled. engine_stopping is emitted, and Stopping() closed, before the
+// Release refuse from now on, every open turn ends as incomplete with reason
+// engine_stop, in submission order, deliveries of earlier turns are dropped
+// or cancelled, and the adapter cancellations get stop_grace, measured with
+// the engine's Clock, to return. A running command is terminated by its
+// turn's end, and Stop waits for its termination sequence, which is bounded,
+// and for its outcome to be journaled. engine_stopping is emitted, and Stopping() closed, before the
 // cancellations start; what they confirm within the grace period is recorded
 // after it, and after Stop returns nothing more is written to the journal.
 //
-// The lifecycle state moves to stopping and the open turn's terminal outcome
-// is committed under one hold of the lifecycle lock, so no ordinary terminal
-// path can end the turn for another reason once the state has changed. A
+// The lifecycle state moves to stopping and the open turns' terminal outcomes
+// are committed under one hold of the lifecycle lock, so no ordinary terminal
+// path can end a turn for another reason once the state has changed. A
 // stop signal is a Stop call: it cancels the reload whose check is running,
 // whose request is then answered stopping, and clears a reload that was
 // admitted, so that no replacement follows (v12 delta, section 3, "Stop
@@ -153,7 +154,7 @@ func (e *Engine) clearReloadLocked() {
 }
 
 // beginStopLocked is the first half of a stop, with the lifecycle state
-// already stopping: it ends the open turn and the deliveries in flight in
+// already stopping: it ends every open turn and the deliveries in flight in
 // the terminal transaction, announces engine_stopping and starts the adapter
 // cancellations. It returns errStopTerminal when the terminal transaction did
 // not commit, in which case nothing was written. e.mu is held.
@@ -163,17 +164,21 @@ func (e *Engine) beginStopLocked() (*stopPhase, error) {
 		close(e.stoppingCh)
 		return nil, nil
 	}
-	term, deliveries, err := e.stopTerminals()
+	turns, deliveries, err := e.stopTerminals()
 	if err != nil {
 		return nil, err
 	}
-	return e.announceStopLocked(term, deliveries)
+	return e.announceStopLocked(turns, deliveries)
 }
 
 // announceStopLocked is the part of a stop that follows a committed terminal
 // transaction: the grace period starts, engine_stopping goes out, Stopping()
-// closes and the adapter cancellations are launched. e.mu is held.
-func (e *Engine) announceStopLocked(term, deliveries *terminal) (*stopPhase, error) {
+// closes and the adapter cancellations are launched. turns holds one
+// terminal per ended turn and deliveries the earlier turns' deliveries; each
+// is cancelled on a goroutine of its own, so one adapter's Cancel that does
+// not return within the grace period keeps no other turn's cancellation
+// from being asked for. e.mu is held.
+func (e *Engine) announceStopLocked(turns []*terminal, deliveries *terminal) (*stopPhase, error) {
 	// The grace period starts here, before any cancellation can be asked
 	// for, so a test that advances the clock once a Cancel has begun is
 	// sure to find the timer. Close a channel on expiry to signal the main
@@ -198,7 +203,9 @@ func (e *Engine) announceStopLocked(term, deliveries *terminal) (*stopPhase, err
 		return nil, err
 	}
 	close(e.stoppingCh)
-	e.launchCancels(term)
+	for _, term := range turns {
+		e.launchCancels(term)
+	}
 	e.launchCancels(deliveries)
 	return &stopPhase{graceDone: graceDone, stopGrace: stopGrace}, nil
 }
@@ -292,44 +299,113 @@ func (e *Engine) closeJournal() {
 	e.gate.Unlock()
 }
 
-// stopTerminals ends the open turn with engine_stop and requests
-// cancellation of the in-flight deliveries of earlier turns, dropping the
-// queued ones, in one Tx. It returns the open turn's terminal and the
-// deliveries' holds, whose adapter cancellations the caller starts. e.mu is
+// stopTerminals ends every open turn with engine_stop, in submission order,
+// and requests cancellation of the in-flight deliveries of earlier turns,
+// dropping the queued ones, all in one Tx: if it does not commit, no turn has
+// ended, no delivery has been stopped and no turn has left the registry, so
+// a retry starts from the same place. It returns one terminal per turn, in
+// submission order, each with that turn's holds, and the deliveries' holds,
+// whose adapter cancellations the caller starts, one launch each. e.mu is
 // held.
-func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
+//
+// A turn the journal already has ended, as when a later engine recovered it,
+// fails the Tx. Such a stale turn leaves the registry and the rest are ended
+// again without it. Its cleanup, which can free a trial and so move a pool,
+// runs once every queue the committed Tx reported is dropped, so nothing a
+// stopped turn or delivery queued starts. When no Tx commits, the cleanup
+// runs with kicks held: on a Stop the engine is stopping and a retry ends the
+// rest, so nothing starts; on a forced reload the engine keeps running, so
+// the pools are kicked once the stale turns are gone.
+func (e *Engine) stopTerminals() ([]*terminal, *terminal, error) {
+	turns := slices.Clone(e.turns)
+	var stale []*openTurn
 	var deliveries *terminal
-	pre := func(tx *journal.Tx, emit hub.Emit) error {
-		deliveries = &terminal{}
-		return e.stopDeliveriesIn(tx, emit, deliveries)
-	}
-	var term *terminal
-	t := e.open
-	if t != nil {
-		if term = e.endLocked(t, StateIncomplete, reasonEngineStop, pre); term == nil {
-			// Not committed: unless the journal already has the turn ended,
-			// as when a later engine recovered it, Stop has not ended it.
-			if row, err := e.store.GetTurn(t.id); err != nil || row.TerminalState == "" {
-				return nil, nil, errStopTerminal
+	var terms []*terminal
+	for {
+		err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+			deliveries = &terminal{}
+			terms = terms[:0]
+			if err := e.stopDeliveriesIn(tx, emit, deliveries); err != nil {
+				return err
 			}
-			e.closeLocked(t)
-			e.turnEnded(t)
-			t = nil
+			// A participant whose cancellation an earlier part of this Tx
+			// requested is cancelling when a later turn's queue is dropped.
+			staged := map[string]bool{}
+			for _, h := range deliveries.holds {
+				staged[h.participant] = true
+			}
+			for _, t := range turns {
+				term, err := e.endStagedIn(tx, emit, t, StateIncomplete, reasonEngineStop, staged)
+				if err != nil {
+					return err
+				}
+				terms = append(terms, term)
+			}
+			return nil
+		})
+		if err == nil {
+			break
 		}
-	}
-	if t == nil {
-		if err := e.tx(pre); err != nil {
+		// Not committed. Unless the journal already has one of the turns
+		// ended, the stop has ended nothing and changes nothing.
+		var live []*openTurn
+		for _, t := range turns {
+			if row, err := e.store.GetTurn(t.id); err == nil && row.TerminalState != "" {
+				e.closeLocked(t)
+				stale = append(stale, t)
+				continue
+			}
+			live = append(live, t)
+		}
+		if len(live) == len(turns) {
+			e.cleanUpStaleHeld(stale)
 			return nil, nil, errStopTerminal
 		}
+		turns = live
+	}
+
+	// Nothing a stopped turn or delivery queued starts: every queue the Tx
+	// reported is dropped before any turn's cleanup, which can move a pool.
+	for _, t := range turns {
+		e.dropQueued(t)
+	}
+	for _, t := range e.deliveries {
+		e.dropQueued(t)
+	}
+	for _, t := range stale {
+		e.turnEnded(t)
+	}
+	for i, t := range turns {
+		e.commitTerminal(t, terms[i])
+		e.deliverTerminal(t, StateIncomplete, reasonEngineStop)
 	}
 	e.applyHolds(deliveries)
 	for _, t := range e.deliveries {
 		for id := range t.pending {
 			e.attemptDone(t, id)
 		}
-		e.dropQueued(t)
 	}
-	return term, deliveries, nil
+	return terms, deliveries, nil
+}
+
+// cleanUpStaleHeld runs the cleanup of turns a failed stop found already
+// ended in the journal, which have left the registry, with kicks held: the
+// turns still open keep what they queued, and none of it starts by this. On
+// a forced reload the engine keeps running, so every pool is kicked once the
+// hold is released; on a Stop the engine is stopping, and a retry ends the
+// turns still open. e.mu is held.
+func (e *Engine) cleanUpStaleHeld(stale []*openTurn) {
+	if len(stale) == 0 {
+		return
+	}
+	e.kicksHeld = true
+	for _, t := range stale {
+		e.turnEnded(t)
+	}
+	e.kicksHeld = false
+	if !e.stopping {
+		e.kickPools()
+	}
 }
 
 // stopDeliveriesIn requests cancellation of and holds capacity for the

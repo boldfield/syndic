@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1335,4 +1336,68 @@ func TestReloadForceEndsADeliveryAfterARecipientWasNotSent(t *testing.T) {
 		t.Fatalf("earlier turn changed to %q %q", after.TerminalState, after.TerminalReason)
 	}
 	wantStoppingCarries(t, h, reloadID)
+}
+
+// A forced reload with no turn open and a delivery in flight, whose
+// transaction stopping the delivery does not commit, fails and changes
+// nothing: the delivery is neither held nor cancelled, and the state stays
+// running.
+func TestReloadWhoseDeliveryStopFailsChangesNothing(t *testing.T) {
+	t.Cleanup(engine.EnableDelivery())
+	var fail atomic.Bool
+	scripts := map[string][]fake.Step{
+		"author": {enginetest.Reply(authorText), {Kind: fake.StepKindHang}},
+		"r1":     {approveStep(), ack()},
+	}
+	h := enginetest.New(t, reviewRoster("author", "r1"), scripts, enginetest.ClockStart(farFuture))
+	failHoldWhen(h, &fail)
+	checkOK(t, h)
+	turn1 := submitReview(t, h, "s1")
+	wantEnd(t, h, turn1, engine.StateApproved, "all_approved")
+	waitFor(t, "author delivery in flight", func() bool { return len(deliveryCalls(h, "author")) == 1 })
+	deliveryID := deliveryCalls(h, "author")[0].Envelope.AttemptID
+
+	fail.Store(true)
+	_, err := h.Engine.Reload(context.Background(), true)
+	if !errors.Is(err, engine.ErrStopTerminal) {
+		t.Fatalf("Reload = %v, want the terminal transaction's failure", err)
+	}
+	wantNotStopped(t, h)
+	if _, found := getHold(t, h, deliveryID); found {
+		t.Fatal("the delivery is held though its transaction failed")
+	}
+	if calls := h.Adapters["author"].CancelCalls(); len(calls) != 0 {
+		t.Fatalf("Cancel called: %v", calls)
+	}
+}
+
+// An unforced reload with two turns open is refused busy and names the
+// first; a forced one ends both, in submission order, with engine_stop.
+func TestReloadWithTwoOpenTurnsRefusesUnforcedAndForcedEndsBoth(t *testing.T) {
+	t.Cleanup(engine.DisableDelivery())
+	t.Cleanup(engine.AdmitRosterTurns())
+	h := enginetest.New(t, twoTurnRoster("10"), nil, twoTurnScripts()...)
+	checkOK(t, h)
+	a, b, reviewA, reviewB := twoHeldTurns(t, h)
+
+	_, err := h.Engine.Reload(context.Background(), false)
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrorCodeBusy || we.TurnID == nil || *we.TurnID != a {
+		t.Fatalf("unforced Reload = %v, want busy naming %s", err, a)
+	}
+	wantNotStopped(t, h)
+
+	reply, err := h.Engine.Reload(context.Background(), true)
+	reloadID := wantAccepted(t, h, reply, err, checkHash)
+	wantStopped(t, h)
+	wantReport(t, h, engine.StopReport{Reload: true, ReloadID: reloadID})
+	wantStopEnd(t, h, a, "engine_stop")
+	wantStopEnd(t, h, b, "engine_stop")
+	if got := terminalOrder(h, engine.StateIncomplete); !reflect.DeepEqual(got, []string{a, b}) {
+		t.Fatalf("turns ended in order %v, want [%s %s]", got, a, b)
+	}
+	cancels := h.Adapters["r1"].CancelCalls()
+	if !slices.Contains(cancels, reviewA) || !slices.Contains(cancels, reviewB) {
+		t.Fatalf("Cancel calls %v, want both %s and %s", cancels, reviewA, reviewB)
+	}
 }

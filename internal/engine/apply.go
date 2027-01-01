@@ -217,8 +217,8 @@ func (e *Engine) Discard(turnID string) (wire.DiscardReply, error) {
 	if err := e.exclusiveCheck(); err != nil {
 		return wire.DiscardReply{}, err
 	}
-	if e.open != nil && e.open.id == turnID {
-		return wire.DiscardReply{}, busyRefusal(busyTurn, e.open.id)
+	if t := e.openByID(turnID); t != nil {
+		return wire.DiscardReply{}, busyRefusal(busyTurn, t.id)
 	}
 	a, err := e.appliableOf(turnID)
 	if err != nil {
@@ -303,8 +303,8 @@ func (e *Engine) exclusiveCheck() error {
 		return refusal(wire.ErrorCodeStopping)
 	case e.applying != "":
 		return busyRefusal(busyApply, e.applying)
-	case e.open != nil:
-		return busyRefusal(busyTurn, e.open.id)
+	case len(e.turns) > 0:
+		return busyRefusal(busyTurn, e.turns[0].id)
 	}
 	return nil
 }
