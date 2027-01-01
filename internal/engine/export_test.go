@@ -410,10 +410,11 @@ func (e *Engine) OpenRetryContext() (answer, note string, ok bool) {
 // OpenRetryContextHeld is OpenRetryContext for a hook that runs with the
 // engine's lock held.
 func (e *Engine) OpenRetryContextHeld() (answer, note string, ok bool) {
-	if e.onlyOpen() == nil || e.onlyOpen().retryContext == nil {
+	t := e.onlyOpen()
+	if t == nil || t.retryContext == nil {
 		return "", "", false
 	}
-	return e.onlyOpen().retryContext.Answer, e.onlyOpen().retryContext.Note, true
+	return t.retryContext.Answer, t.retryContext.Note, true
 }
 
 // ProjectBudgetRetry is ProjectBudget for a retry turn whose context is the

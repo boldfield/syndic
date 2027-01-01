@@ -22,8 +22,8 @@ func TestRegistryFollowsOpen(t *testing.T) {
 	}
 }
 
-// isOpen asks whether its own turn is in the registry, not whether it is
-// another turn: closing one turn leaves the other open.
+// isOpen looks up its own turn in the registry: closing one turn leaves the
+// other open.
 func TestIsOpenAsksForItsOwnTurn(t *testing.T) {
 	e := &Engine{}
 	a, b := &openTurn{id: "a"}, &openTurn{id: "b"}

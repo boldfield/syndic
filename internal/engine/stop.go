@@ -295,41 +295,53 @@ func (e *Engine) closeJournal() {
 
 // stopTerminals ends every open turn, in submission order, with engine_stop and requests
 // cancellation of the in-flight deliveries of earlier turns, dropping the
-// queued ones, in one Tx. It returns the turns' terminal and the
-// deliveries' holds, whose adapter cancellations the caller starts. e.mu is
-// held.
+// queued ones. The turns' terminals and the deliveries' stop are one Tx, so
+// a failure leaves the journal as it was and every turn open. It returns the
+// turns' terminal and the deliveries' holds, whose adapter cancellations the
+// caller starts. e.mu is held.
 func (e *Engine) stopTerminals() (*terminal, *terminal, error) {
 	var deliveries *terminal
 	pre := func(tx *journal.Tx, emit hub.Emit) error {
 		deliveries = &terminal{}
 		return e.stopDeliveriesIn(tx, emit, deliveries)
 	}
-	term := &terminal{}
-	preDone := false
-	for _, t := range slices.Clone(e.turns) {
-		var p func(*journal.Tx, hub.Emit) error
-		if !preDone {
-			p = pre
+	turns := slices.Clone(e.turns)
+	terms := make([]*terminal, len(turns))
+	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		if err := pre(tx, emit); err != nil {
+			return err
 		}
-		end := e.endLocked(t, StateIncomplete, reasonEngineStop, p)
-		if end == nil {
-			// Not committed: unless the journal already has the turn ended,
-			// as when a later engine recovered it, Stop has not ended it.
+		for i, t := range turns {
+			term, err := e.endIn(tx, emit, t, StateIncomplete, reasonEngineStop)
+			if err != nil {
+				return err
+			}
+			terms[i] = term
+		}
+		return nil
+	})
+	term := &terminal{}
+	if err != nil {
+		// Nothing committed: unless the journal already has every turn
+		// ended, as when a later engine recovered them, Stop has not ended
+		// them.
+		for _, t := range turns {
 			if row, err := e.store.GetTurn(t.id); err != nil || row.TerminalState == "" {
 				return nil, nil, errStopTerminal
 			}
+		}
+		for _, t := range turns {
 			e.closeLocked(t)
 			e.turnEnded(t)
-			continue
 		}
-		if p != nil {
-			preDone = true
-		}
-		term.holds = append(term.holds, end.holds...)
-	}
-	if !preDone {
 		if err := e.tx(pre); err != nil {
 			return nil, nil, errStopTerminal
+		}
+	} else {
+		for i, t := range turns {
+			e.commitTerminal(t, terms[i])
+			e.deliverTerminal(t, StateIncomplete, reasonEngineStop)
+			term.holds = append(term.holds, terms[i].holds...)
 		}
 	}
 	e.applyHolds(deliveries)

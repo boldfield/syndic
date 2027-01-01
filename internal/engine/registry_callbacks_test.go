@@ -51,8 +51,8 @@ func TestAttemptDeadlineEndsTheRegisteredTurn(t *testing.T) {
 	release()
 }
 
-// The tick reports the remaining time of a registered turn that registry does
-// not name, and arms the next report.
+// The tick reports the remaining time of the turn the registry holds, and
+// arms the next report.
 func TestTickReportsTheRegisteredTurn(t *testing.T) {
 	t.Cleanup(engine.DisableDelivery())
 	scripts := map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}
@@ -81,8 +81,8 @@ func TestTickReportsTheRegisteredTurn(t *testing.T) {
 	wantEnd(t, h, reply.TurnID, engine.StateSoloComplete, "solo_ok")
 }
 
-// The selector's deadline chooses the fallback for a registered turn that
-// the registry does not hold.
+// The selector's deadline chooses the fallback for the turn the registry
+// holds.
 func TestSelectorDeadlineChoosesTheFallbackForTheRegisteredTurn(t *testing.T) {
 	scripts := withSelectorSteps(reviewScripts(approveStep()), selectorAnswer("solo", "late but valid"))
 	h := enginetest.New(t, selectorRoster("", ""), scripts, enginetest.CancelUnconfirmed())

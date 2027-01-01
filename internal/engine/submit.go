@@ -171,7 +171,7 @@ type openTurn struct {
 	reviewerCalls map[string]int
 
 	// delivering is set once the turn has ended and its terminal deliveries
-	// are handed to the scheduler. They run after e.open has moved on.
+	// are handed to the scheduler. They run after the turn has left the registry.
 	// schedulingDeliveries is set while deliverTerminal hands them over, one
 	// recipient after another: a delivery that ends on the spot during that
 	// loop must not unregister the turn while later recipients are still to
