@@ -245,6 +245,48 @@ func TestTurnDeadlineCountsQueueTime(t *testing.T) {
 	}
 }
 
+// A queued dispatch is not started when a slot frees after its turn's
+// deadline has passed but before the turn's timer has fired: kick ends the
+// turn first, and the dispatch is dropped.
+func TestQueuedDispatchNotStartedPastTurnDeadline(t *testing.T) {
+	t.Cleanup(engine.DisableDelivery())
+	h := enginetest.New(t, schedRoster("100s", "100s", []reviewer{{"r1", "p"}, {"r2", "p"}}, nil, ""), approvers("r1", "r2"))
+	release := h.Hold("r1")
+	turnID := submitReview(t, h, "s1")
+	waitCount(t, h, wire.EventKindAttemptBegun, 2)
+	waitParticipantState(t, h, "r2", engine.ParticipantQueued)
+
+	h.Clock.Jump(101 * time.Second)
+	release()
+	wantEnd(t, h, turnID, engine.StateIncomplete, "deadline:turn")
+	waitParticipantState(t, h, "r1", engine.ParticipantIdle)
+	waitParticipantState(t, h, "r2", engine.ParticipantIdle)
+	if n := len(h.Adapters["r2"].Calls()); n != 0 {
+		t.Fatalf("dropped reviewer was called %d times", n)
+	}
+	if n := len(attemptsOf(h, turnID, "r2")); n != 0 {
+		t.Fatalf("dropped reviewer has %d attempts", n)
+	}
+}
+
+// A turn is in the registry of open turns, as e.open's only entry, while it
+// runs, and leaves it, with e.open cleared, when its terminal commits.
+func TestOpenTurnRegistryFollowsTheTurn(t *testing.T) {
+	t.Cleanup(engine.DisableDelivery())
+	h := enginetest.New(t, schedRoster("300s", "900s", []reviewer{{"r1", "p"}}, nil, ""), approvers("r1"))
+	release := h.Hold("r1")
+	turnID := submitReview(t, h, "s1")
+	waitCount(t, h, wire.EventKindAttemptBegun, 2)
+	if ids, open := h.Engine.OpenRegistry(); len(ids) != 1 || ids[0] != turnID || open != turnID {
+		t.Fatalf("while open: registry %v, e.open %q, want [%s] and %s", ids, open, turnID, turnID)
+	}
+	release()
+	wantEnd(t, h, turnID, engine.StateApproved, "all_approved")
+	if ids, open := h.Engine.OpenRegistry(); len(ids) != 0 || open != "" {
+		t.Fatalf("after the end: registry %v, e.open %q, want both empty", ids, open)
+	}
+}
+
 func TestAttemptDeadlineOnHang(t *testing.T) {
 	t.Cleanup(engine.DisableDelivery())
 	scripts := map[string][]fake.Step{"author": {enginetest.Reply(authorText)}}

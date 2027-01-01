@@ -87,7 +87,7 @@ func jitterFrac(r io.Reader) float64 {
 // counts, a server wait that is too long or unbounded, or a send that would
 // not happen before both deadlines. e.mu is held.
 func (e *Engine) planRetry(t *openTurn, req transport.CompleteRequest, f *failure, retries, retriesAfterFault int) (retryPlan, bool) {
-	if !f.retry || f.noRetry || e.open != t {
+	if !f.retry || f.noRetry || !e.isOpen(t) {
 		return retryPlan{}, false
 	}
 	if _, pending := t.pending[req.Envelope.AttemptID]; !pending {
@@ -177,7 +177,7 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 // retryOpen reports whether the attempt's turn is still open with the attempt
 // pending, which is all that is worth queueing for a slot. e.mu is held.
 func (e *Engine) retryOpen(t *openTurn, req transport.CompleteRequest) bool {
-	if e.open != t {
+	if !e.isOpen(t) {
 		return false
 	}
 	_, pending := t.pending[req.Envelope.AttemptID]

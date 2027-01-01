@@ -45,7 +45,7 @@ func (e *Engine) startProposals(t *openTurn) {
 		return
 	}
 	for i, id := range t.proposers {
-		if e.open != t {
+		if !e.isOpen(t) {
 			return
 		}
 		if err := e.schedule(t, id, func() { e.startProposer(t, i) }); err != nil {
@@ -132,7 +132,7 @@ func (e *Engine) executePhaseStep(t *openTurn, role carrierRole, id, reason stri
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.open != t {
+	if !e.isOpen(t) {
 		e.releaseLocked(id)
 		return
 	}
@@ -473,7 +473,7 @@ func (e *Engine) startCritiques(t *openTurn) {
 		return
 	}
 	for i, id := range t.proposers {
-		if e.open != t {
+		if !e.isOpen(t) {
 			return
 		}
 		if err := e.schedule(t, id, func() { e.startCritic(t, i) }); err != nil {

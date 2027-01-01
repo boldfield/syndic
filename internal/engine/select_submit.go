@@ -594,11 +594,11 @@ func (e *Engine) submitSelected(req wire.SubmitRequest, hash string) (wire.Submi
 		sel.label = manifest.SelectorLabel(cfg.Endpoint, cfg.Model)
 		sel.deadline = sel.created.Add(min(cfg.Timeout, fallbackEff.Deadlines.Turn.Duration))
 	}
-	e.open = t
+	e.openLocked(t)
 	e.armTurn(t)
 	reply := wire.SubmitReply{TurnID: turnID, State: wire.StateSelecting, ConversationID: convID, ContextHash: contextHash}
 	reply.Sandbox, reply.OptOutNotApplied = sandboxReplyMembers(sandboxState, optOutNotApplied)
-	if e.open != t {
+	if !e.isOpen(t) {
 		return reply, nil
 	}
 	if sel.ask {
@@ -638,7 +638,7 @@ func (e *Engine) enterChosen(t *openTurn, ev candidateEval, exhausted bool) {
 	}
 	// A deadline already past ends the turn here, with nothing dispatched.
 	e.armTurn(t)
-	if e.open != t {
+	if !e.isOpen(t) {
 		return
 	}
 	// Availability may have changed since the evaluation: the checks are made

@@ -26,7 +26,7 @@ func (e *Engine) runTurn(t *openTurn) {
 	e.prepareMCPTurn(t)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.open != t {
+	if !e.isOpen(t) {
 		return
 	}
 	if t.mode == config.ModeDeliberate {
@@ -110,7 +110,7 @@ func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, att
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.open != t {
+	if !e.isOpen(t) {
 		e.releaseLocked(t.author)
 		return
 	}

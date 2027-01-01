@@ -344,8 +344,8 @@ func (e *Engine) execRunOffFor(t *openTurn) string {
 func (e *Engine) ExecOffered(turnID, caller string) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	t := e.open
-	if t == nil || t.id != turnID {
+	t := e.openByID(turnID)
+	if t == nil {
 		return "turn_not_open"
 	}
 	return e.execOffReason(t, caller)
@@ -385,8 +385,8 @@ func (e *Engine) execOffReason(t *openTurn, caller string) string {
 // the process starts.
 func (e *Engine) ExecBeforeCommand(ctx context.Context, turnID string) string {
 	e.mu.Lock()
-	t := e.open
-	if t == nil || t.id != turnID {
+	t := e.openByID(turnID)
+	if t == nil {
 		e.mu.Unlock()
 		return "turn_not_open"
 	}

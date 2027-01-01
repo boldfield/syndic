@@ -140,7 +140,7 @@ func (e *Engine) repairIntegration(t *openTurn) {
 	r := t.integrationRepair
 	t.integrationRepair = nil
 	e.releaseLocked(t.author)
-	if r == nil || e.open != t {
+	if r == nil || !e.isOpen(t) {
 		return
 	}
 	if err := e.schedule(t, t.author, func() { e.startIntegrationRepair(t, *r) }); err != nil {
