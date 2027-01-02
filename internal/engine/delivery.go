@@ -408,7 +408,7 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 		e.lateCommitted(d.attemptID, res)
 		return
 	}
-	e.failedCommitted(t, d.participant, fail, held)
+	e.failedCommitted(d.participant, fail, held)
 	e.endRunning(d.attemptID)
 }
 

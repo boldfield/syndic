@@ -9,6 +9,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/tools"
+	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
 
@@ -170,5 +171,41 @@ func TestStopDroppingQueuedDispatchesOfTwoTurnsReportsRest(t *testing.T) {
 	wantStopEnd(t, h, b, "engine_stop")
 	if got := lastParticipantStateBefore(h, "r2", wire.EventKindEngineStopping); got != engine.ParticipantIdle {
 		t.Fatalf("r2's last state before engine_stopping = %q, want idle", got)
+	}
+}
+
+// A selector request dropped at its deadline, while another turn's request to
+// the same selector is still queued, leaves the selector queued: the other
+// turn's dispatch outlives the drop. A cancelled turn's unconfirmed hold
+// keeps the pool full, so both turns' selector requests queue.
+func TestSelectorFallbackLeavesTheOtherTurnsQueuedRequest(t *testing.T) {
+	t.Cleanup(engine.AdmitRosterTurns())
+	scripts := map[string][]fake.Step{"author": {{Kind: fake.StepKindHang}}, "reviewer": {approveStep()}}
+	h := enginetest.New(t, selectorRoster("", "\n[engine]\nmax_open_turns = 2\n"), scripts, enginetest.CancelUnconfirmed(), enginetest.ClockStart(farFuture))
+	first, err := h.Engine.Submit(soloReq("held"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCount(t, h, wire.EventKindAttemptBegun, 1)
+	if err := h.Engine.Cancel(first.TurnID); err != nil {
+		t.Fatal(err)
+	}
+	a, err := h.Engine.Submit(selectReq("a", "question A"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "A's selector request queued", func() bool { return h.Engine.QueuedDispatches(selectorLabel) == 1 })
+	h.Clock.Advance(4 * time.Second)
+	if _, err := h.Engine.Submit(selectReq("b", "question B")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "B's selector request queued", func() bool { return h.Engine.QueuedDispatches(selectorLabel) == 2 })
+	h.Clock.Advance(4 * time.Second)
+	waitFor(t, "A's fallback", func() bool { return hasSelection(t, h, a.TurnID) })
+	if n := h.Engine.QueuedDispatches(selectorLabel); n != 1 {
+		t.Fatalf("%d selector requests queued, want B's", n)
+	}
+	if states := stateEvents(h, selectorLabel); len(states) == 0 || states[len(states)-1] != engine.ParticipantQueued {
+		t.Fatalf("selector state events %v, want the last queued", states)
 	}
 }

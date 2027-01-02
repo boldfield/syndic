@@ -338,9 +338,12 @@ type Engine struct {
 	manifestHash      string
 	runFirstSeq       int64
 	startedAt         time.Time
-	turns             openTurns   // the registry of open turns, in submission order
-	applying          string      // the turn whose change set an apply is writing, or empty
-	dispatches        []*dispatch // every queued and every running request, in arrival order
+	turns             openTurns            // the registry of open turns, in submission order
+	applying          string               // the turn whose change set an apply is writing, or empty
+	dispatches        []*dispatch          // every queued and every running request, in arrival order
+	byAttempt         map[string]*dispatch // the dispatches that have begun an attempt, by its id
+	launching         *dispatch            // the dispatch whose start is running, or nil
+	dispatchSeq       uint64               // the arrival number of the last dispatch added
 	pools             map[string]*pool
 	exceeded          map[string]bool   // participants whose estimate was exceeded this run
 	holds             map[string]*hold  // unreleased capacity holds, by attempt id

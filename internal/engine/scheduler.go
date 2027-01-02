@@ -85,12 +85,16 @@ func (e *Engine) schedule(t *openTurn, participant, phase string, start func()) 
 // launch takes a slot of the pool for the dispatch d and runs start. A
 // dispatch that queued keeps its record, with the attempt id and phase it had
 // while it queued: a retry's attempt already exists. e.mu is held.
+// While start runs, d is the dispatch launched names.
 func (e *Engine) launch(p *pool, d *dispatch, start func()) {
 	p.running++
 	d.queued = false
 	if hook := e.beforeStartHook; hook != nil {
 		hook(d.participant)
 	}
+	prev := e.launching
+	e.launching = d
+	defer func() { e.launching = prev }()
 	start()
 }
 
@@ -265,6 +269,9 @@ func (e *Engine) kick(name string) {
 			}
 			continue
 		}
+		// The participant was reported queued for it: until its attempt
+		// begins, its release owes the rest state.
+		head.rec.unrested = true
 		e.launch(p, head.rec, head.start)
 	}
 	e.armWake(name, p)

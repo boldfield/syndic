@@ -431,7 +431,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 		e.lateCommitted(attemptID, res)
 		return
 	}
-	e.failedCommitted(t, id, fail, held)
+	e.failedCommitted(id, fail, held)
 	e.endRunning(attemptID)
 	if step {
 		return true
@@ -748,7 +748,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		e.lateCommitted(attemptID, res)
 		return
 	}
-	e.failedCommitted(t, id, fail, held)
+	e.failedCommitted(id, fail, held)
 	e.endRunning(attemptID)
 	if step {
 		return true

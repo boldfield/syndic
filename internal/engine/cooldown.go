@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/boldfield/syndic/internal/config"
@@ -278,7 +279,7 @@ func (e *Engine) refuseCooling(tx *journal.Tx, participant string) error {
 
 // requeueCooling puts a dispatch whose begin Tx refused it for a cooldown or
 // for a trial another attempt owns
-// back at the head of its pool's queue, with start to run it again, and gives
+// back in its pool's queue, in its place in arrival order, with start to run it again, and gives
 // back the slot it took without journaling anything for it. The queue passes
 // it over until the cooldown ends and its timer wakes the queue. It reports
 // false, doing nothing, for any other error. e.mu is held.
@@ -291,14 +292,21 @@ func (e *Engine) requeueCooling(t *openTurn, participant string, err error, star
 	if p.running > 0 {
 		p.running--
 	}
-	phase := ""
-	if d := e.dropSlot(t, participant, ""); d != nil {
-		phase = d.phase
+	// The dispatch queues again with its own record, in its place in arrival
+	// order.
+	d := e.launched(t, participant)
+	if d == nil {
+		d = e.addDispatch(t, participant, true, "", "")
 	}
+	d.queued = true
 	_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: ParticipantQueued})
 	})
-	p.queue = append([]*queuedDispatch{{t: t, participant: participant, start: start, rec: e.addDispatch(t, participant, true, "", phase)}}, p.queue...)
+	i := 0
+	for i < len(p.queue) && p.queue[i].rec.seq < d.seq {
+		i++
+	}
+	p.queue = slices.Insert(p.queue, i, &queuedDispatch{t: t, participant: participant, start: start, rec: d})
 	e.armWake(name, p)
 	return true
 }

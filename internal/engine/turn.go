@@ -538,7 +538,7 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
 		return false
 	}
-	e.failedCommitted(t, t.author, fail, held)
+	e.failedCommitted(t.author, fail, held)
 	e.endRunning(attemptID)
 	if step {
 		return true

@@ -332,10 +332,14 @@ func (e *Engine) TakeSlot(participant string) {
 	e.takeSlot(nil, participant, "", "")
 }
 
-// ReleaseSlot gives back a slot taken by TakeSlot.
+// ReleaseSlot gives back a slot taken by TakeSlot: its record, of no turn,
+// is released as the dispatch whose start runs.
 func (e *Engine) ReleaseSlot(participant string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	prev := e.launching
+	e.launching = e.findDispatch(func(d *dispatch) bool { return d.t == nil && d.participant == participant && !d.queued })
+	defer func() { e.launching = prev }()
 	e.releaseLocked(nil, participant, "")
 }
 

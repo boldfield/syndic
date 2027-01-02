@@ -678,7 +678,7 @@ func (e *Engine) completeRefereeWith(t *openTurn, caller string, ref manifest.Re
 		return out, nil
 	}
 	if held != nil {
-		e.failedCommitted(t, caller, &failure{hold: true}, held)
+		e.failedCommitted(caller, &failure{hold: true}, held)
 	}
 	return out, nil
 }

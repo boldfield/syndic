@@ -325,15 +325,6 @@ func (e *Engine) stopTerminals() ([]*terminal, *terminal, error) {
 		err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 			deliveries = &terminal{}
 			terms = terms[:0]
-			if err := e.stopDeliveriesIn(tx, emit, deliveries); err != nil {
-				return err
-			}
-			// A participant whose cancellation an earlier part of this Tx
-			// requested is cancelling when a later turn's queue is dropped.
-			staged := map[string]bool{}
-			for _, h := range deliveries.holds {
-				staged[h.participant] = true
-			}
 			// Every queue of these turns and deliveries is dropped once the
 			// Tx commits, so none of their dispatches outlives it.
 			ending := map[*openTurn]bool{}
@@ -342,6 +333,15 @@ func (e *Engine) stopTerminals() ([]*terminal, *terminal, error) {
 			}
 			for _, t := range e.deliveries {
 				ending[t] = true
+			}
+			if err := e.stopDeliveriesIn(tx, emit, deliveries, ending); err != nil {
+				return err
+			}
+			// A participant whose cancellation an earlier part of this Tx
+			// requested is cancelling when a later turn's queue is dropped.
+			staged := map[string]bool{}
+			for _, h := range deliveries.holds {
+				staged[h.participant] = true
 			}
 			for _, t := range turns {
 				term, err := e.endStagedIn(tx, emit, t, StateIncomplete, reasonEngineStop, staged, ending)
@@ -420,10 +420,11 @@ func (e *Engine) cleanUpStaleHeld(stale []*openTurn) {
 // stopDeliveriesIn requests cancellation of and holds capacity for the
 // deliveries in flight, and reports the participants of the queued ones as
 // no longer queued, inside the caller's Tx. The turns they belong to are not
-// touched. e.mu is held.
-func (e *Engine) stopDeliveriesIn(tx *journal.Tx, emit hub.Emit, term *terminal) error {
+// touched. ending names the turns and deliveries whose dispatches the Tx ends.
+// e.mu is held.
+func (e *Engine) stopDeliveriesIn(tx *journal.Tx, emit hub.Emit, term *terminal, ending map[*openTurn]bool) error {
 	for _, t := range e.deliveries {
-		if err := e.reportDroppedIn(tx, emit, t); err != nil {
+		if err := e.reportDroppedIn(tx, emit, t, ending); err != nil {
 			return err
 		}
 		attempts, err := tx.ListAttempts(t.id)

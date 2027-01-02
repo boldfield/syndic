@@ -283,7 +283,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		e.lateCommitted(attemptID, res)
 		return false, false
 	}
-	e.failedCommitted(t, t.author, fail, held)
+	e.failedCommitted(t.author, fail, held)
 	e.endRunning(attemptID)
 	if ended {
 		e.commitTerminal(t, term)
@@ -1141,7 +1141,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		e.lateCommitted(d.attemptID, res)
 		return nil, false
 	}
-	e.failedCommitted(t, d.participant, fail, held)
+	e.failedCommitted(d.participant, fail, held)
 	e.endRunning(d.attemptID)
 	if step {
 		// Only a verdict's text is delivered at the terminal; a lookup

@@ -449,7 +449,7 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 		e.lateCommitted(attemptID, res)
 	}
 	if err == nil && !quarantined {
-		e.failedCommitted(t, label, fail, held)
+		e.failedCommitted(label, fail, held)
 	}
 	switch {
 	case err == nil && !quarantined:
@@ -490,7 +490,7 @@ func (e *Engine) chooseFallbackLocked(t *openTurn, cause string) {
 		sel.by, sel.cause, sel.reason, sel.chosen = journal.SelectedByFallback, cause, "", sel.fallback.name
 		if sel.attemptID == "" {
 			// Nothing was sent: a queued request is dropped and its pool told.
-			if err := e.reportDroppedIn(tx, emit, t); err != nil {
+			if err := e.reportDroppedIn(tx, emit, t, nil); err != nil {
 				return err
 			}
 		} else if row, err := tx.GetAttempt(sel.attemptID); err != nil {

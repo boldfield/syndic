@@ -1,6 +1,10 @@
 package engine
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/boldfield/syndic/internal/config"
+)
 
 // One participant has two slot-holding dispatches in a turn: a cancelled
 // review not yet returned and the turn's terminal delivery. Ending one
@@ -50,5 +54,61 @@ func TestLastInflightCountsQueuedDispatches(t *testing.T) {
 	e.removeDispatch(q)
 	if !e.lastInflight("r1") {
 		t.Fatal("last again once the queued dispatch is gone")
+	}
+}
+
+// A start that launches another dispatch to the same participant of the same
+// turn, as a review continuation that ends the turn launches its terminal
+// delivery, leaves each its own record: the delivery's attempt begins on the
+// delivery's record, and the continuation's release takes the
+// continuation's.
+func TestNestedLaunchKeepsEachDispatchsRecord(t *testing.T) {
+	e := &Engine{}
+	turn := &openTurn{}
+	p := &pool{}
+	cont := e.addDispatch(turn, "r1", false, "", phaseReview)
+	var delivery *dispatch
+	e.launch(p, cont, func() {
+		delivery = e.addDispatch(turn, "r1", false, "", phaseDelivery)
+		e.launch(p, delivery, func() { e.markRunning(turn, "r1", "att-delivery", phaseDelivery) })
+		if got := e.dropSlot(turn, "r1", ""); got != cont {
+			t.Errorf("the continuation's release took %+v, want its own record", got)
+		}
+	})
+	if got := e.attemptDispatch("att-delivery"); got != delivery || !delivery.running || delivery.phase != phaseDelivery {
+		t.Fatalf("the delivery's attempt is on %+v, want the delivery's record", got)
+	}
+	if e.inflight("r1") != 1 || cont.attemptID != "" {
+		t.Fatalf("inflight %d, continuation attempt %q", e.inflight("r1"), cont.attemptID)
+	}
+}
+
+// A dispatch given back to its pool's queue at its begin, for a cooldown,
+// keeps its record and takes its place in arrival order, behind a dispatch
+// that queued before it.
+func TestRequeuedDispatchKeepsItsArrivalPlace(t *testing.T) {
+	e := &Engine{
+		roster: &config.Roster{Participants: []config.Participant{{ID: "r1", Endpoint: "ep"}, {ID: "r2", Endpoint: "ep"}}},
+		clock:  realClock{},
+		pools:  map[string]*pool{},
+		closed: true, // the journal transaction refuses; the events are not under test
+	}
+	tr := &openTurn{}
+	e.openLocked(tr)
+	name := e.poolOf("r1")
+	p := e.poolState(name)
+	first := e.addDispatch(tr, "r1", true, "", phaseReview)
+	p.queue = append(p.queue, &queuedDispatch{t: tr, participant: "r1", start: func() {}, rec: first})
+	later := e.addDispatch(tr, "r2", false, "", phaseReview)
+	e.launch(p, later, func() {
+		if !e.requeueCooling(tr, "r2", errScopeCooling, func() {}) {
+			t.Error("not requeued")
+		}
+	})
+	if len(p.queue) != 2 || p.queue[0].rec != first || p.queue[1].rec != later {
+		t.Fatalf("queue = %v, %v; want r1 then r2", p.queue[0].participant, p.queue[len(p.queue)-1].participant)
+	}
+	if !later.queued || p.running != 0 || len(e.dispatches) != 2 {
+		t.Fatalf("requeued record queued %v, pool running %d, records %d", later.queued, p.running, len(e.dispatches))
 	}
 }

@@ -182,16 +182,7 @@ func (e *Engine) endStagedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, 
 			if next, err = e.restState(tx, id, nil); err != nil {
 				return nil, err
 			}
-			// Another turn's dispatch of the participant outlives this
-			// turn's, so it is not idle.
-			if next == ParticipantIdle {
-				switch {
-				case e.otherDispatch(t, id, true, ending):
-					next = ParticipantRunning
-				case e.otherDispatch(t, id, false, ending):
-					next = ParticipantQueued
-				}
-			}
+			next = e.survivingState(t, id, next, ending)
 		}
 		if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: id, State: next}); err != nil {
 			return nil, err
@@ -378,8 +369,10 @@ func (e *Engine) applyHolds(term *terminal) {
 }
 
 // reportDroppedIn reports that queued participants of turn t are no longer
-// queued, inside the caller's Tx. e.mu is held.
-func (e *Engine) reportDroppedIn(tx *journal.Tx, emit hub.Emit, t *openTurn) error {
+// queued, inside the caller's Tx. A participant with a dispatch of another
+// turn, not among those of ending, that outlives them is reported by that
+// dispatch's state. e.mu is held.
+func (e *Engine) reportDroppedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, ending map[*openTurn]bool) error {
 	var queued []string
 	for _, p := range e.pools {
 		for _, q := range p.queue {
@@ -396,6 +389,7 @@ func (e *Engine) reportDroppedIn(tx *journal.Tx, emit hub.Emit, t *openTurn) err
 			if next, err = e.restState(tx, id, nil); err != nil {
 				return err
 			}
+			next = e.survivingState(t, id, next, ending)
 		}
 		if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: id, State: next}); err != nil {
 			return err

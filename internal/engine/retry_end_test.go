@@ -403,4 +403,12 @@ func TestRetryGrantedThenEndedLeavesNoDispatch(t *testing.T) {
 	release()
 	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "budget:turn")
 	waitFor(t, "slots given back", func() bool { return h.Engine.Inflight("r1") == 0 && h.Engine.Inflight("r2") == 0 })
+	// The retry left its slot without a send: r1, reported queued for it,
+	// is reported at rest.
+	if states := stateEvents(h, "r1"); len(states) == 0 || states[len(states)-1] != engine.ParticipantIdle {
+		t.Fatalf("r1 state events %v, want the last idle", states)
+	}
+	if st := participantState(t, h, "r1"); st != engine.ParticipantIdle {
+		t.Fatalf("r1 is %s, want idle", st)
+	}
 }
