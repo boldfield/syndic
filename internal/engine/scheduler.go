@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -13,30 +14,16 @@ import (
 const tickInterval = time.Second
 
 // pool is one resource pool: how many requests are in flight and who waits.
+// The queue is in arrival order (dispatch.seq), whatever turns its dispatches
+// belong to.
 type pool struct {
 	running int
-	queue   []*queuedDispatch
+	queue   []*dispatch
 	// wakeAt and stopWake are the timer that wakes the queue when the
 	// cooldown that passed a queued dispatch over ends; stopWake is nil
 	// when none is armed.
 	wakeAt   time.Time
 	stopWake func() bool
-}
-
-// queuedDispatch is a dispatch waiting for a slot. start runs with Engine.mu
-// held once the slot is taken, and must hand the slot back through
-// releaseLocked if it fails to begin the attempt.
-type queuedDispatch struct {
-	t           *openTurn
-	participant string
-	start       func()
-	// dropped, when set, runs instead of start if the turn ended while the
-	// dispatch queued, with Engine.mu held.
-	dropped func()
-	// retry marks the dispatch of a waiting attempt's retry. The queue does
-	// not pass it over for a cooldown: the check before the send decides
-	// whether it waits again or cannot fit (v10 section 2).
-	retry bool
 }
 
 // poolOf returns the pool a participant dispatches through.
@@ -53,10 +40,11 @@ func (e *Engine) poolState(name string) *pool {
 	return p
 }
 
-// schedule admits a dispatch to its pool. With a free slot and nothing ahead
-// of it, start runs at once; otherwise the dispatch queues, first in first
-// out, and the participant is queued. e.mu is held.
-func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
+// schedule admits a dispatch of the turn's request to the participant, in
+// phase, to its pool. With a free slot and nothing ahead of it, start runs
+// at once with the dispatch's record; otherwise the dispatch queues, in
+// arrival order, and is reported queued. e.mu is held.
+func (e *Engine) schedule(t *openTurn, participant, phase string, start func(*dispatch)) error {
 	// A delivering turn has ended and its deadline with it; only its
 	// deliveries run.
 	if !t.delivering && (!e.isOpen(t) || e.turnExpired(t)) {
@@ -65,31 +53,49 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	name := e.poolOf(participant)
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
+	d := &dispatch{t: t, participant: participant, phase: phase, start: start, seq: e.nextDispatchSeq()}
 	if e.occupied(name) < concurrency && !e.sendableQueued(p) && (t.delivering || !e.sendBlocked(participant)) {
-		e.launch(p, participant, start)
+		e.launch(p, d)
 		return nil
 	}
-	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: ParticipantQueued})
-	})
-	if err != nil {
+	if err := e.emitQueued(participant); err != nil {
 		return err
 	}
-	e.queued[participant] = true
-	p.queue = append(p.queue, &queuedDispatch{t: t, participant: participant, start: start})
+	e.enqueue(p, d)
 	e.armWake(name, p)
 	return nil
 }
 
-// launch takes a slot of the pool for the participant's dispatch and runs
-// start. e.mu is held.
-func (e *Engine) launch(p *pool, participant string, start func()) {
+// emitQueued reports the participant queued, in a Tx of its own. e.mu is
+// held.
+func (e *Engine) emitQueued(participant string) error {
+	return e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+		return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: ParticipantQueued})
+	})
+}
+
+// enqueue puts d, reported queued, into the pool's queue at its place in
+// arrival order and records it. e.mu is held.
+func (e *Engine) enqueue(p *pool, d *dispatch) {
+	d.queued = true
+	d.announced = true
+	d.running = false
+	d.rested = false
+	e.addDispatch(d)
+	i := sort.Search(len(p.queue), func(i int) bool { return p.queue[i].seq > d.seq })
+	p.queue = slices.Insert(p.queue, i, d)
+}
+
+// launch takes a slot of the pool for the dispatch and runs its start with
+// its record. e.mu is held.
+func (e *Engine) launch(p *pool, d *dispatch) {
 	p.running++
-	e.inflight[participant]++
+	d.queued = false
+	e.addDispatch(d)
 	if hook := e.beforeStartHook; hook != nil {
-		hook(participant)
+		hook(d.participant)
 	}
-	start()
+	d.start(d)
 }
 
 // scopeCooling is the cooldown in force for a send to the participant's
@@ -160,52 +166,46 @@ func (e *Engine) armWake(name string, p *pool) {
 	})
 }
 
-// lastInflight reports whether the dispatch completing now is the participant's
-// only one holding a slot, so its completion takes the participant to idle.
-// Dispatches abandoned at a deadline hold their slot until Complete returns.
-func (e *Engine) lastInflight(participant string) bool {
-	return e.inflight[participant] <= 1
-}
-
-// release gives back the pool slot of an attempt whose Complete call has
+// release gives back the pool slot of a dispatch whose Complete call has
 // returned.
-func (e *Engine) release(participant string) {
+func (e *Engine) release(d *dispatch) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.releaseLocked(participant)
+	e.releaseLocked(d)
 }
 
-// releaseLocked frees the participant's slot and starts the head of the
-// queue while slots remain. A participant still marked running here ended
-// without reporting idle (its result was never accepted), so it does now.
-func (e *Engine) releaseLocked(participant string) {
-	name := e.poolOf(participant)
+// releaseLocked frees the slot d holds, forgets its record and starts the
+// head of the queue while slots remain. It changes d's record and its pool
+// and no other dispatch's. A dispatch that was reported queued or running
+// and whose end no Tx announced (its result was never accepted, or it was
+// begun for nothing) is announced now, unless another dispatch of the
+// participant is active (otherActive) and reports it when its own request
+// ends: queued when another of its dispatches waits, else its rest. A holder
+// that has already rested holds nothing back, so the last slot given back
+// never leaves the stream at running. A cancelling or unknown participant is
+// reported by syncParticipant instead. e.mu is held.
+func (e *Engine) releaseLocked(d *dispatch) {
+	name := e.poolOf(d.participant)
 	p := e.poolState(name)
-	if p.running > 0 {
+	if e.removeDispatch(d) && !d.queued && p.running > 0 {
 		p.running--
 	}
-	if e.inflight[participant] > 0 {
-		e.inflight[participant]--
-	}
-	// A newer dispatch of the same participant may still be running.
-	if e.inflight[participant] == 0 && e.running[participant] {
-		delete(e.running, participant)
-		// A cancelling or unknown participant is reported by syncParticipant.
-		if e.specialState(participant) == "" {
-			_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-				// The rest state is what the health rows show, idle when
-				// they show nothing.
-				state, err := e.restState(tx, participant, nil)
-				if err != nil {
-					return err
-				}
-				return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: state})
-			})
-		}
+	d.queued = false
+	if !e.otherActive(d) && d.announced && !d.rested && e.specialState(d.participant) == "" {
+		_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
+			// The rest state is what the health rows show, idle when
+			// they show nothing, unless another dispatch still waits.
+			state, err := e.restStateAfter(tx, d, nil)
+			if err != nil {
+				return err
+			}
+			return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: d.participant, State: state})
+		})
+		d.rested = true
 	}
 	e.settleHealth()
 	e.kick(name)
-	e.syncParticipant(participant)
+	e.syncParticipant(d.participant)
 }
 
 // kick starts the first queued dispatch that may be sent while slots remain.
@@ -245,17 +245,25 @@ func (e *Engine) kick(name string) {
 			break
 		}
 		head := p.queue[idx]
-		p.queue = append(p.queue[:idx], p.queue[idx+1:]...)
-		delete(e.queued, head.participant)
+		p.queue = slices.Delete(p.queue, idx, idx+1)
 		if !e.isOpen(head.t) && !head.t.delivering {
-			if head.dropped != nil {
-				head.dropped()
-			}
+			e.dropDispatch(head)
 			continue
 		}
-		e.launch(p, head.participant, head.start)
+		e.launch(p, head)
 	}
 	e.armWake(name, p)
+}
+
+// dropDispatch forgets a queued dispatch whose turn ended, already taken out
+// of its queue, and runs its dropped hook. The terminal Tx reported its
+// participant, so nothing of it is announced again. e.mu is held.
+func (e *Engine) dropDispatch(d *dispatch) {
+	e.removeDispatch(d)
+	d.rested = true
+	if d.dropped != nil {
+		d.dropped()
+	}
 }
 
 // kickPools kicks every pool, in name order. e.mu is held.
@@ -270,22 +278,25 @@ func (e *Engine) kickPools() {
 	}
 }
 
-// dropQueued removes the turn's queued dispatches. They never start; the
-// terminal Tx already reported their participants. e.mu is held.
+// dropQueued removes the turn's queued dispatches, and those of no other
+// turn. They never start; the terminal Tx already reported their
+// participants. e.mu is held.
 func (e *Engine) dropQueued(t *openTurn) {
 	for _, p := range e.pools {
+		var dropped []*dispatch
 		kept := p.queue[:0]
 		for _, q := range p.queue {
 			if q.t == t {
-				delete(e.queued, q.participant)
-				if q.dropped != nil {
-					q.dropped()
-				}
+				dropped = append(dropped, q)
 				continue
 			}
 			kept = append(kept, q)
 		}
+		clear(p.queue[len(kept):])
 		p.queue = kept
+		for _, q := range dropped {
+			e.dropDispatch(q)
+		}
 	}
 }
 

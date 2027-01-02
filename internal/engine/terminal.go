@@ -148,42 +148,36 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 	return e.endStagedIn(tx, emit, t, state, reason, nil)
 }
 
-// endStagedIn is endIn for a Tx that ends more than one turn. staged names
-// the participants whose cancellation the Tx has already requested and not
-// yet applied to memory: a queued dispatch of t whose participant is among
-// them is reported cancelling, as it will be once the Tx commits, where
-// memory alone would report its rest state. The participants t's in-flight
-// attempts hold are added to it for the turns ended after t. A nil staged
-// ends t alone. e.mu is held.
-func (e *Engine) endStagedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason string, staged map[string]bool) (*terminal, error) {
+// stagedEnd is what a Tx that ends several turns at once has decided so far,
+// for the participant states it reports: the participants whose cancellation
+// it has requested and not yet applied to memory, which are cancelling once
+// it commits, and the turns it ends or whose queues it drops, none of whose
+// dispatches survives it.
+type stagedEnd struct {
+	cancelling map[string]bool
+	ending     []*openTurn
+}
+
+// ends reports whether the Tx ends t or drops its queue. A nil stagedEnd
+// ends one turn, which its caller names.
+func (s *stagedEnd) ends(t *openTurn) bool {
+	return s != nil && slices.Contains(s.ending, t)
+}
+
+// endStagedIn is endIn for a Tx that ends more than one turn. A queued
+// dispatch of t whose participant staged names as cancelling is reported
+// cancelling, as it will be once the Tx commits, where memory alone would
+// report its rest state; the dispatches of the turns staged ends survive
+// nothing of it. The participants t's in-flight attempts hold are added to
+// it for the turns ended after t. A nil staged ends t alone. e.mu is held.
+func (e *Engine) endStagedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason string, staged *stagedEnd) (*terminal, error) {
 	if _, err := tx.BumpEpoch(t.id); err != nil {
 		return nil, err
 	}
 
 	// Queued dispatches have no rows, so only their participants change.
-	var queued []string
-	for _, p := range e.pools {
-		for _, q := range p.queue {
-			if q.t == t {
-				queued = append(queued, q.participant)
-			}
-		}
-	}
-	sort.Strings(queued)
-	for _, id := range queued {
-		next := e.specialState(id)
-		if staged[id] {
-			next = ParticipantCancelling
-		}
-		if next == "" {
-			var err error
-			if next, err = e.restState(tx, id, nil); err != nil {
-				return nil, err
-			}
-		}
-		if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: id, State: next}); err != nil {
-			return nil, err
-		}
+	if err := e.reportDroppedIn(tx, emit, t, staged); err != nil {
+		return nil, err
 	}
 
 	attempts, err := tx.ListAttempts(t.id)
@@ -229,7 +223,7 @@ func (e *Engine) endStagedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, 
 		}
 		term.holds = append(term.holds, h)
 		if staged != nil {
-			staged[a.Participant] = true
+			staged.cancelling[a.Participant] = true
 		}
 	}
 
@@ -365,13 +359,17 @@ func (e *Engine) applyHolds(term *terminal) {
 	}
 }
 
-// reportDroppedIn reports that queued participants of turn t are no longer
-// queued, inside the caller's Tx. e.mu is held.
-func (e *Engine) reportDroppedIn(tx *journal.Tx, emit hub.Emit, t *openTurn) error {
+// reportDroppedIn reports, inside the caller's Tx, each participant with a
+// dispatch queued for turn t, which the Tx drops, at the state the drop
+// leaves it in: cancelling when the Tx requested a cancellation of its
+// (staged) or memory shows one; unknown when it holds capacity; else what
+// its dispatches that survive the Tx give it, those of t and of every turn
+// staged ends left out, queued before running; else its rest. e.mu is held.
+func (e *Engine) reportDroppedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, staged *stagedEnd) error {
 	var queued []string
 	for _, p := range e.pools {
 		for _, q := range p.queue {
-			if q.t == t {
+			if q.t == t && !slices.Contains(queued, q.participant) {
 				queued = append(queued, q.participant)
 			}
 		}
@@ -379,6 +377,12 @@ func (e *Engine) reportDroppedIn(tx *journal.Tx, emit hub.Emit, t *openTurn) err
 	sort.Strings(queued)
 	for _, id := range queued {
 		next := e.specialState(id)
+		if staged != nil && staged.cancelling[id] {
+			next = ParticipantCancelling
+		}
+		if next == "" {
+			next = e.activityState(id, func(d *dispatch) bool { return d.t == t || staged.ends(d.t) })
+		}
 		if next == "" {
 			var err error
 			if next, err = e.restState(tx, id, nil); err != nil {
@@ -615,12 +619,9 @@ func (e *Engine) syncParticipant(id string) {
 	state := want
 	if want == "" {
 		delete(e.pstate, id)
-		switch {
-		case e.running[id]:
-			state = ParticipantRunning
-		case e.queued[id]:
-			state = ParticipantQueued
-		default:
+		// Its dispatches give its state, queued before running as the
+		// status report has it, and idle with none.
+		if state = e.activityState(id, nil); state == "" {
 			state = ParticipantIdle
 		}
 	} else {

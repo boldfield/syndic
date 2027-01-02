@@ -325,14 +325,19 @@ func (e *Engine) stopTerminals() ([]*terminal, *terminal, error) {
 		err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 			deliveries = &terminal{}
 			terms = terms[:0]
-			if err := e.stopDeliveriesIn(tx, emit, deliveries); err != nil {
+			// A participant whose cancellation an earlier part of this Tx
+			// requested is cancelling when a later turn's queue is dropped,
+			// and no dispatch of a turn the Tx ends, or of a delivering
+			// turn whose queue it drops, survives it.
+			staged := &stagedEnd{cancelling: map[string]bool{}, ending: slices.Clone(turns)}
+			for _, t := range e.deliveries {
+				staged.ending = append(staged.ending, t)
+			}
+			if err := e.stopDeliveriesIn(tx, emit, deliveries, staged); err != nil {
 				return err
 			}
-			// A participant whose cancellation an earlier part of this Tx
-			// requested is cancelling when a later turn's queue is dropped.
-			staged := map[string]bool{}
 			for _, h := range deliveries.holds {
-				staged[h.participant] = true
+				staged.cancelling[h.participant] = true
 			}
 			for _, t := range turns {
 				term, err := e.endStagedIn(tx, emit, t, StateIncomplete, reasonEngineStop, staged)
@@ -412,9 +417,9 @@ func (e *Engine) cleanUpStaleHeld(stale []*openTurn) {
 // deliveries in flight, and reports the participants of the queued ones as
 // no longer queued, inside the caller's Tx. The turns they belong to are not
 // touched. e.mu is held.
-func (e *Engine) stopDeliveriesIn(tx *journal.Tx, emit hub.Emit, term *terminal) error {
+func (e *Engine) stopDeliveriesIn(tx *journal.Tx, emit hub.Emit, term *terminal, staged *stagedEnd) error {
 	for _, t := range e.deliveries {
-		if err := e.reportDroppedIn(tx, emit, t); err != nil {
+		if err := e.reportDroppedIn(tx, emit, t, staged); err != nil {
 			return err
 		}
 		attempts, err := tx.ListAttempts(t.id)

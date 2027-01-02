@@ -786,7 +786,7 @@ func (e *Engine) announceHealth(tx *journal.Tx, emit hub.Emit, endpoint, model s
 		if p.Endpoint != endpoint || (model != "" && p.Model != model) {
 			continue
 		}
-		if !e.built.Participants[p.ID].Usable || e.running[p.ID] || e.queued[p.ID] || e.specialState(p.ID) != "" {
+		if !e.built.Participants[p.ID].Usable || e.activityState(p.ID, nil) != "" || e.specialState(p.ID) != "" {
 			continue
 		}
 		state, err := e.restState(tx, p.ID, nil)
@@ -873,7 +873,7 @@ func (e *Engine) flushSuspended() {
 	sort.Strings(names)
 	for _, name := range names {
 		p := e.pools[name]
-		var stopped []*queuedDispatch
+		var stopped []*dispatch
 		kept := p.queue[:0:0]
 		for _, q := range p.queue {
 			if e.isOpen(q.t) && !q.t.delivering && e.scopeSuspended(q.participant) {
@@ -884,11 +884,14 @@ func (e *Engine) flushSuspended() {
 		}
 		p.queue = kept
 		for _, q := range stopped {
-			delete(e.queued, q.participant)
 			// The refused begin never runs the participant, so no release
-			// announces it: it rests here at what its rows now show.
+			// announces it: it rests here at what its other dispatches and
+			// its rows now show.
 			_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 				state := e.specialState(q.participant)
+				if state == "" {
+					state = e.activityState(q.participant, func(d *dispatch) bool { return d == q })
+				}
 				if state == "" {
 					var err error
 					if state, err = e.restState(tx, q.participant, nil); err != nil {
@@ -897,7 +900,8 @@ func (e *Engine) flushSuspended() {
 				}
 				return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: q.participant, State: state})
 			})
-			e.launch(p, q.participant, q.start)
+			q.rested = true
+			e.launch(p, q)
 		}
 	}
 }

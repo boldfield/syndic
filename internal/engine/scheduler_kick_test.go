@@ -13,18 +13,16 @@ import (
 func TestKickReturnsWhenAnExpiredTurnCannotBeEnded(t *testing.T) {
 
 	e := &Engine{
-		roster:   &config.Roster{Participants: []config.Participant{{ID: "author", Endpoint: "ep"}}},
-		clock:    realClock{},
-		pools:    map[string]*pool{},
-		queued:   map[string]bool{},
-		inflight: map[string]int{},
-		running:  map[string]bool{},
-		closed:   true, // the journal transaction refuses
+		roster:          &config.Roster{Participants: []config.Participant{{ID: "author", Endpoint: "ep"}}},
+		clock:           realClock{},
+		pools:           map[string]*pool{},
+		attemptDispatch: map[string]*dispatch{},
+		closed:          true, // the journal transaction refuses
 	}
 	tr := &openTurn{turnDeadline: time.Now().Add(-time.Hour)}
 	e.openLocked(tr)
 	p := e.poolState(e.poolOf("author"))
-	p.queue = append(p.queue, &queuedDispatch{t: tr, participant: "author", start: func() {}})
+	e.enqueue(p, &dispatch{t: tr, participant: "author", start: func(*dispatch) {}})
 	done := make(chan struct{})
 	go func() {
 		e.mu.Lock()

@@ -83,7 +83,7 @@ func (e *Engine) deliverTerminal(t *openTurn, state, reason string) {
 	t.schedulingDeliveries = true
 	for _, id := range recipients {
 		// A scheduling failure drops that one delivery and no other.
-		if err := e.schedule(t, id, func() { e.startDelivery(t, id, msgs) }); err != nil {
+		if err := e.schedule(t, id, phaseDelivery, func(rec *dispatch) { e.startDelivery(t, rec, id, msgs) }); err != nil {
 			log.Printf("engine: turn %s: delivery to %s not scheduled: %v", t.id, id, err)
 		}
 	}
@@ -171,26 +171,31 @@ func approvingRoundExcusals(xs []journal.Excusal, ids []string) []prompt.Excused
 	return out
 }
 
-// startDelivery begins the recipient's delivery attempt and calls the adapter
-// on its own goroutine. It runs with e.mu held and the pool slot taken. A
-// delivery refused by the budget, or one that cannot be begun, ends here and
-// hands the slot back.
-func (e *Engine) startDelivery(t *openTurn, id string, msgs []transport.Message) {
-	d, sent, err := e.beginDelivery(t, id, msgs)
+// startDelivery begins the recipient's delivery attempt, dispatch rec, and
+// calls the adapter on its own goroutine. It runs with e.mu held and the pool
+// slot taken. A delivery refused by the budget, or one that cannot be begun,
+// ends here and hands the slot back.
+func (e *Engine) startDelivery(t *openTurn, rec *dispatch, id string, msgs []transport.Message) {
+	d, sent, err := e.beginDelivery(t, rec, id, msgs)
 	if err != nil || !sent {
-		e.releaseLocked(id)
+		if err == nil {
+			// recordNotSent announced the rest the release would.
+			e.settleRest(rec)
+		}
+		e.releaseLocked(rec)
 		e.pruneDelivery(t)
 		return
 	}
-	e.markRunning(id)
+	d.rec = rec
+	e.markRunning(rec, d.attemptID, phaseDelivery)
 	e.armAttemptWith(t, d.attemptID, d.req.Deadline, func() { e.onDeliveryDeadline(t, d) })
 	go e.runDelivery(t, d)
 }
 
-// beginDelivery records the attempt in one Tx. When the budget refuses it the
-// attempt is begun and completed in that same Tx as not_sent:budget and sent
-// is false. e.mu is held.
-func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message) (d reviewerDispatch, sent bool, err error) {
+// beginDelivery records the attempt of dispatch rec in one Tx. When the
+// budget refuses it the attempt is begun and completed in that same Tx as
+// not_sent:budget and sent is false. e.mu is held.
+func (e *Engine) beginDelivery(t *openTurn, rec *dispatch, id string, msgs []transport.Message) (d reviewerDispatch, sent bool, err error) {
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.DeliveryMaxTokens, e.built.Participants[id].OutputBound)
 	// The turn's deadline has passed; the delivery has one of its own.
@@ -225,14 +230,14 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 		}
 		switch gate := e.refuseSend(tx, id); {
 		case errors.Is(gate, errMemberSuspended):
-			return e.recordNotSent(tx, emit, t, id, notSent, statusNotSentSuspended)
+			return e.recordNotSent(tx, emit, t, rec, notSent, statusNotSentSuspended)
 		case errors.Is(gate, errScopeCooling):
-			return e.recordNotSent(tx, emit, t, id, notSent, statusNotSentRateLimited)
+			return e.recordNotSent(tx, emit, t, rec, notSent, statusNotSentRateLimited)
 		case gate != nil:
 			return gate
 		}
 		if err := e.takeTrials(tx, attemptID, false); errors.Is(err, errTrialBusy) {
-			return e.recordNotSent(tx, emit, t, id, notSent, statusNotSentTrial)
+			return e.recordNotSent(tx, emit, t, rec, notSent, statusNotSentTrial)
 		} else if err != nil {
 			return err
 		}
@@ -248,7 +253,7 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 			EstimatedPromptTokens: int64(estimated),
 		}
 		if _, refused := asRefusal(err); refused {
-			return e.recordNotSent(tx, emit, t, id, begun, statusNotSentBudget)
+			return e.recordNotSent(tx, emit, t, rec, begun, statusNotSentBudget)
 		}
 		if err != nil {
 			return err
@@ -309,9 +314,12 @@ func (e *Engine) beginDelivery(t *openTurn, id string, msgs []transport.Message)
 	return d, sent, nil
 }
 
-// recordNotSent completes the attempt just begun in tx as an error the
-// adapter never saw, and reports the participant free again. e.mu is held.
-func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, id string, begun wire.EvAttemptBegun, status string) error {
+// recordNotSent completes the attempt of dispatch rec, just begun in tx, as
+// an error the adapter never saw, and reports the participant's state when
+// no other dispatch of its is active (otherActive): what its other dispatches
+// give it, else idle. e.mu is held.
+func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, rec *dispatch, begun wire.EvAttemptBegun, status string) error {
+	id := rec.participant
 	if err := tx.CompleteAttempt(begun.AttemptID, "", 0, "", string(transport.StatusError), "", status); err != nil {
 		return err
 	}
@@ -325,10 +333,13 @@ func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, id st
 	}); err != nil {
 		return err
 	}
-	if !e.lastInflight(id) {
+	if e.otherActive(rec) {
 		return nil
 	}
 	state := e.specialState(id)
+	if state == "" {
+		state = e.activityState(id, func(o *dispatch) bool { return o == rec })
+	}
 	if state == "" {
 		state = ParticipantIdle
 	}
@@ -339,9 +350,9 @@ func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, id st
 // given back when Complete has returned and its result is stored. complete
 // retries only for a turn that is still open, so a delivery never is.
 func (e *Engine) runDelivery(t *openTurn, d reviewerDispatch) {
-	res, fail := e.complete(t, d.participant, d.req)
+	res, fail := e.complete(t, d.rec, d.req)
 	e.completeDelivery(t, d, res, fail)
-	e.release(d.participant)
+	e.release(d.rec)
 }
 
 // completeDelivery stores a delivery's result with its status and usage. The
@@ -391,7 +402,7 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 		}
 		held, err = e.failedIn(tx, emit, d.participant, d.attemptID, res, fail)
 		if err == nil {
-			err = e.announceRest(tx, emit, d.participant, fail, e.lastInflight(d.participant))
+			err = e.announceRest(tx, emit, d.rec, fail)
 		}
 		return err
 	})
@@ -409,9 +420,7 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 		return
 	}
 	e.failedCommitted(d.participant, fail, held)
-	if e.lastInflight(d.participant) {
-		delete(e.running, d.participant)
-	}
+	e.settleRest(d.rec)
 }
 
 // onDeliveryDeadline ends a delivery that is still pending at its deadline:

@@ -326,23 +326,27 @@ type Engine struct {
 	// execRunning counts bash calls journaling and running their command, so
 	// that Stop waits for a running command's termination and its outcome to
 	// be journaled; cancelersOut is signalled when it drops to zero.
-	execRunning       int
-	rosterAbs         string
-	journalPath       string
-	secretsDir        string
-	roster            *config.Roster
-	adapters          map[string]transport.Adapter
-	built             manifest.Built
-	runID             string
-	runState          string // "probing" or "started"
-	manifestHash      string
-	runFirstSeq       int64
-	startedAt         time.Time
-	turns             openTurns // the registry of open turns, in submission order
-	applying          string    // the turn whose change set an apply is writing, or empty
-	running           map[string]bool
-	inflight          map[string]int // dispatches holding a pool slot, per participant
-	queued            map[string]bool
+	execRunning  int
+	rosterAbs    string
+	journalPath  string
+	secretsDir   string
+	roster       *config.Roster
+	adapters     map[string]transport.Adapter
+	built        manifest.Built
+	runID        string
+	runState     string // "probing" or "started"
+	manifestHash string
+	runFirstSeq  int64
+	startedAt    time.Time
+	turns        openTurns // the registry of open turns, in submission order
+	applying     string    // the turn whose change set an apply is writing, or empty
+	// dispatches is the table of every request that is queued for a pool
+	// slot or holds one, in arrival order (v17 delta, section 3); one record
+	// per dispatch, of whatever turn. attemptDispatch indexes it by attempt
+	// id once the attempt exists, and dispatchSeq numbers arrivals.
+	dispatches        []*dispatch
+	attemptDispatch   map[string]*dispatch
+	dispatchSeq       int
 	pools             map[string]*pool
 	exceeded          map[string]bool   // participants whose estimate was exceeded this run
 	holds             map[string]*hold  // unreleased capacity holds, by attempt id
@@ -447,9 +451,7 @@ func New(o Options) (*Engine, error) {
 		secrets:            o.Secrets,
 		exec:               o.Exec,
 		mcp:                o.MCP,
-		running:            make(map[string]bool),
-		inflight:           make(map[string]int),
-		queued:             make(map[string]bool),
+		attemptDispatch:    make(map[string]*dispatch),
 		pools:              make(map[string]*pool),
 		holds:              make(map[string]*hold),
 		refereeAdapters:    make(map[string]transport.Adapter),

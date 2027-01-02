@@ -158,12 +158,14 @@ func callOnce(a transport.Adapter, req transport.CompleteRequest, ours func() bo
 	return res, f
 }
 
-// complete calls the participant's adapter and classifies the outcome. A
-// failure of a retried class waits without a pool slot and is sent again,
-// within the counts and delays of the retry policy. The failure is nil for a
-// transport-ok result. It returns with the pool slot held, as it was called.
-func (e *Engine) complete(t *openTurn, participant string, req transport.CompleteRequest) (transport.CompleteResult, *failure) {
-	a := e.adapterFor(participant)
+// complete calls the adapter of dispatch d's participant and classifies the
+// outcome. A failure of a retried class waits without a pool slot and is sent
+// again, within the counts and delays of the retry policy; the retry keeps
+// d's record, queued for a slot and then holding one. The failure is nil for
+// a transport-ok result. It returns with d holding its pool slot, as it was
+// called.
+func (e *Engine) complete(t *openTurn, d *dispatch, req transport.CompleteRequest) (transport.CompleteResult, *failure) {
+	a := e.adapterFor(d.participant)
 	ours := func() bool {
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -173,7 +175,7 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 	var retries, afterFault int
 	for f != nil {
 		e.returned(req.Envelope.AttemptID)
-		if !e.retry(t, participant, req, res.Usage, f, retries, afterFault) {
+		if !e.retry(t, d, req, res.Usage, f, retries, afterFault) {
 			return res, f
 		}
 		retries++
@@ -188,10 +190,11 @@ func (e *Engine) complete(t *openTurn, participant string, req transport.Complet
 
 // retry waits out the delay of the failed send and sends again, when the
 // failure is retried and a retry is allowed. It reports whether the attempt
-// was sent again; the caller's slot is held on return either way, and on false the
+// was sent again; d holds its slot on return either way, and on false the
 // failure stands.
-func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRequest, usage *transport.Usage, f *failure, retries, afterFault int) bool {
+func (e *Engine) retry(t *openTurn, d *dispatch, req transport.CompleteRequest, usage *transport.Usage, f *failure, retries, afterFault int) bool {
 	id := req.Envelope.AttemptID
+	participant := d.participant
 	e.mu.Lock()
 	p, ok := e.planRetry(t, req, f, retries, afterFault)
 	var wake chan struct{}
@@ -201,7 +204,7 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 		// The timer exists before attempt_wait is observable, so a clock
 		// advanced on seeing the event cannot pass it.
 		wake, done, stop = e.armWait(t, id, p.delay)
-		if ok = e.enterWait(t, participant, req, usage, f, p); !ok {
+		if ok = e.enterWait(t, d, req, usage, f, p); !ok {
 			stop()
 			delete(t.waking, id)
 		}
@@ -228,10 +231,10 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 		// the send do, without queueing for a slot first.
 		suspended := open && e.scopeSuspended(participant)
 		if !open || suspended {
-			e.takeSlot(participant)
+			e.takeSlot(d)
 		}
 		e.mu.Unlock()
-		if !open || (!suspended && !e.waitForSlot(t, participant)) {
+		if !open || (!suspended && !e.waitForSlot(t, d)) {
 			f.early = true
 			return false
 		}
@@ -239,14 +242,14 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			hook(id)
 		}
 		e.mu.Lock()
-		outcome, until := e.sendRetry(t, participant, req, f, p.n)
+		outcome, until := e.sendRetry(t, d, req, f, p.n)
 		switch outcome {
 		case sendDone:
 			e.mu.Unlock()
 			return true
 		case sendQueued:
 			// Only an attempt that is sent holds a slot.
-			e.releaseLocked(participant)
+			e.releaseLocked(d)
 			e.mu.Unlock()
 			// It queues again for a slot at once.
 			wake, done, stop = nil, closedChan, func() bool { return false }
@@ -254,12 +257,12 @@ func (e *Engine) retry(t *openTurn, participant string, req transport.CompleteRe
 			// Behind a trial it holds no slot; a change of trials, or the
 			// turn's end, wakes it to run its checks again from the top.
 			wake, done, stop = e.armTrialWait(t, id)
-			e.releaseLocked(participant)
+			e.releaseLocked(d)
 			e.mu.Unlock()
 		case sendWaiting:
 			// A cooldown holds it until it ends; the slot is given up.
 			wake, done, stop = e.armWait(t, id, until.Sub(e.clock.Now()))
-			e.releaseLocked(participant)
+			e.releaseLocked(d)
 			e.mu.Unlock()
 		default:
 			// sendFinal and sendEnded: the failure stands; after sendEnded
@@ -363,10 +366,4 @@ func (e *Engine) failedCommitted(participant string, f *failure, h *hold) {
 			e.pstate[participant] = ParticipantUnknown
 		}
 	}
-}
-
-// markRunning records a begun dispatch. A failure state is no longer ended
-// here: it is the state of the participant's health rows. e.mu is held.
-func (e *Engine) markRunning(participant string) {
-	e.running[participant] = true
 }

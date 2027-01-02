@@ -7,7 +7,6 @@ import (
 	"github.com/boldfield/syndic/internal/config"
 	"github.com/boldfield/syndic/internal/hub"
 	"github.com/boldfield/syndic/internal/journal"
-	"github.com/boldfield/syndic/internal/manifest"
 	"github.com/boldfield/syndic/internal/selector"
 	"github.com/boldfield/syndic/internal/transport"
 	"github.com/boldfield/syndic/internal/wire"
@@ -43,13 +42,6 @@ const phaseSelecting = "selecting"
 // chosen with the cause the caller keeps.
 var errNoSelectorSend = errors.New("engine: the selector's request is not sent")
 
-// selectorLabel is the label the selector is scheduled, held and recorded
-// under. e.mu is held.
-func (e *Engine) selectorLabel() string {
-	cfg, _ := e.roster.SelectorConfig()
-	return manifest.SelectorLabel(cfg.Endpoint, cfg.Model)
-}
-
 // isSelectorSend reports whether participant is the label of the selecting
 // turn's selector. e.mu is held.
 func (e *Engine) isSelectorSend(t *openTurn, participant string) bool {
@@ -84,7 +76,7 @@ func (e *Engine) askSelector(t *openTurn) {
 	}
 	// The deadline is measured from the turn's creation, queue time included.
 	sel.stopDeadline = e.clock.AfterFunc(max(sel.deadline.Sub(e.clock.Now()), 0), func() { e.onSelectorDeadline(t) })
-	if err := e.schedule(t, sel.label, func() { e.startSelector(t) }); err != nil {
+	if err := e.schedule(t, sel.label, phaseSelector, func(d *dispatch) { e.startSelector(t, d) }); err != nil {
 		e.finishLocked(t, StateIncomplete, reasonSubmitCheck+"internal")
 	}
 }
@@ -114,21 +106,21 @@ func (e *Engine) selectorDeadlineLocked(t *openTurn) {
 	e.chooseFallbackLocked(t, causeDeadline)
 }
 
-// startSelector begins the selector's attempt and calls the adapter on its own
-// goroutine. It runs with e.mu held and the pool slot taken.
-func (e *Engine) startSelector(t *openTurn) {
-	label := e.selectorLabel()
+// startSelector begins the selector's attempt, dispatch d, and calls the
+// adapter on its own goroutine. It runs with e.mu held and the pool slot
+// taken.
+func (e *Engine) startSelector(t *openTurn, d *dispatch) {
 	if !e.isOpen(t) || t.selecting == nil {
-		e.releaseLocked(label)
+		e.releaseLocked(d)
 		return
 	}
-	req, attemptID, cause, err := e.beginSelector(t)
+	req, attemptID, cause, err := e.beginSelector(t, d)
 	if err == nil {
-		go e.runSelector(t, req, attemptID)
+		go e.runSelector(t, d, req, attemptID)
 		return
 	}
 	// Nothing was sent.
-	e.releaseLocked(label)
+	e.releaseLocked(d)
 	switch r, refused := asRefusal(err); {
 	case cause != "":
 		e.chooseFallbackLocked(t, cause)
@@ -157,9 +149,9 @@ func selectorPrevious(tx *journal.Tx, conversationID string) (selector.Previous,
 // beginSelector records the selector's attempt with its request and reserves
 // it, in one transaction. The request lists the admissible candidates only,
 // is measured again and reserved for what it measures. When the request is not
-// to be sent the cause of the fallback is returned with errNoSelectorSend. e.mu
-// is held.
-func (e *Engine) beginSelector(t *openTurn) (req transport.CompleteRequest, attemptID, cause string, err error) {
+// to be sent the cause of the fallback is returned with errNoSelectorSend. d
+// is the attempt's dispatch. e.mu is held.
+func (e *Engine) beginSelector(t *openTurn, d *dispatch) (req transport.CompleteRequest, attemptID, cause string, err error) {
 	sel := t.selecting
 	cfg := sel.cfg
 	label := sel.label
@@ -300,7 +292,7 @@ func (e *Engine) beginSelector(t *openTurn) (req transport.CompleteRequest, atte
 		}
 		return transport.CompleteRequest{}, "", "", err
 	}
-	e.markRunning(label)
+	e.markRunning(d, attemptID, phaseSelector)
 	t.pending[attemptID] = deadline
 	e.calling[attemptID] = true
 	sel.attemptID = attemptID
@@ -312,9 +304,9 @@ func (e *Engine) beginSelector(t *openTurn) (req transport.CompleteRequest, atte
 // the pool slot. A failure of a retried class is sent again within the
 // attempt's deadline (v10 section 2), each send with its own reservation and
 // settlement.
-func (e *Engine) runSelector(t *openTurn, req transport.CompleteRequest, attemptID string) {
-	res, fail := e.complete(t, req.Envelope.Participant, req)
-	e.completeSelector(t, req, attemptID, res, fail)
+func (e *Engine) runSelector(t *openTurn, d *dispatch, req transport.CompleteRequest, attemptID string) {
+	res, fail := e.complete(t, d, req)
+	e.completeSelector(t, d, req, attemptID, res, fail)
 }
 
 // selectorAnswer judges a result that was accepted: the preset it names and
@@ -345,8 +337,9 @@ func (e *Engine) selectorAnswer(res transport.CompleteResult, fail *failure, gat
 
 // completeSelector accepts the selector's result, charges it and either leaves
 // selecting with the preset it names or chooses the fallback with the cause,
-// in one transaction. A late result is quarantined and changes nothing.
-func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, attemptID string, res transport.CompleteResult, fail *failure) {
+// in one transaction. A late result is quarantined and changes nothing. d is
+// the attempt's dispatch, whose slot is given back here.
+func (e *Engine) completeSelector(t *openTurn, d *dispatch, req transport.CompleteRequest, attemptID string, res transport.CompleteResult, fail *failure) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	label := req.Envelope.Participant
@@ -364,7 +357,7 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 		// The attempt ended while waiting; the failure that began the wait was
 		// settled already and nothing is outstanding: it is not handled again.
 		e.attemptDone(t, attemptID)
-		e.releaseLocked(label)
+		e.releaseLocked(d)
 		return
 	}
 	sel := t.selecting
@@ -453,14 +446,14 @@ func (e *Engine) completeSelector(t *openTurn, req transport.CompleteRequest, at
 	}
 	switch {
 	case err == nil && !quarantined:
-		e.releaseLocked(label)
+		e.releaseLocked(d)
 		e.enterChosen(t, chosen, exhausted)
 	case errors.Is(err, journal.ErrNotSelecting) || quarantined && err == nil:
 		// The turn ended or chose while the result was out: nothing is left
 		// to choose.
-		e.releaseLocked(label)
+		e.releaseLocked(d)
 	default:
-		e.releaseLocked(label)
+		e.releaseLocked(d)
 		if e.isOpen(t) {
 			e.finishLocked(t, StateIncomplete, reasonSubmitCheck+"internal")
 		}
@@ -490,14 +483,18 @@ func (e *Engine) chooseFallbackLocked(t *openTurn, cause string) {
 		sel.by, sel.cause, sel.reason, sel.chosen = journal.SelectedByFallback, cause, "", sel.fallback.name
 		if sel.attemptID == "" {
 			// Nothing was sent: a queued request is dropped and its pool told.
-			if err := e.reportDroppedIn(tx, emit, t); err != nil {
+			if err := e.reportDroppedIn(tx, emit, t, nil); err != nil {
 				return err
 			}
 		} else if row, err := tx.GetAttempt(sel.attemptID); err != nil {
 			return err
 		} else if row != nil && row.State == journal.AttemptWaiting {
 			// Nothing is at the server: the attempt ends with its last
-			// transport status, holds nothing and is not cancelled.
+			// transport status, holds nothing and is not cancelled. Its
+			// retry, when queued for a slot, is dropped and its pool told.
+			if err := e.reportDroppedIn(tx, emit, t, nil); err != nil {
+				return err
+			}
 			if _, err := tx.BumpEpoch(t.id); err != nil {
 				return err
 			}
