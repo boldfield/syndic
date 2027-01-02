@@ -33,3 +33,22 @@ func TestDispatchEndsTouchOnlyTheirOwnRecord(t *testing.T) {
 		t.Fatal("a record remains")
 	}
 }
+
+// A dispatch completing is not the participant's last while another turn's
+// request to it is queued: the participant does not go idle.
+func TestLastInflightCountsQueuedDispatches(t *testing.T) {
+	e := &Engine{}
+	a, b := &openTurn{}, &openTurn{}
+	e.addDispatch(a, "r1", false, "att-a", phaseReview).running = true
+	if !e.lastInflight("r1") {
+		t.Fatal("a lone running dispatch is the last")
+	}
+	q := e.addDispatch(b, "r1", true, "", phaseReview)
+	if e.lastInflight("r1") {
+		t.Fatal("a queued dispatch in another turn must keep the participant from idle")
+	}
+	e.removeDispatch(q)
+	if !e.lastInflight("r1") {
+		t.Fatal("last again once the queued dispatch is gone")
+	}
+}

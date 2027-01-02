@@ -651,3 +651,10 @@ func (e *Engine) QueuedDispatches(participant string) int {
 	}
 	return n
 }
+
+// QueuedAny reports whether the participant has a dispatch queued.
+func (e *Engine) QueuedAny(participant string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.queuedAny(participant)
+}

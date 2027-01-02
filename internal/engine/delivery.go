@@ -83,7 +83,7 @@ func (e *Engine) deliverTerminal(t *openTurn, state, reason string) {
 	t.schedulingDeliveries = true
 	for _, id := range recipients {
 		// A scheduling failure drops that one delivery and no other.
-		if err := e.schedule(t, id, func() { e.startDelivery(t, id, msgs) }); err != nil {
+		if err := e.schedule(t, id, phaseDelivery, func() { e.startDelivery(t, id, msgs) }); err != nil {
 			log.Printf("engine: turn %s: delivery to %s not scheduled: %v", t.id, id, err)
 		}
 	}

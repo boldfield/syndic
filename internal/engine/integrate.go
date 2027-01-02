@@ -32,7 +32,7 @@ func (e *Engine) startIntegration(t *openTurn) {
 		e.finishLocked(t, StateIncomplete, fail)
 		return
 	}
-	if err := e.schedule(t, t.author, func() { e.startIntegrator(t) }); err != nil {
+	if err := e.schedule(t, t.author, phaseAuthor, func() { e.startIntegrator(t) }); err != nil {
 		e.finishLocked(t, StateIncomplete, fail)
 	}
 }
@@ -143,7 +143,7 @@ func (e *Engine) repairIntegration(t *openTurn, attemptID string) {
 	if r == nil || !e.isOpen(t) {
 		return
 	}
-	if err := e.schedule(t, t.author, func() { e.startIntegrationRepair(t, *r) }); err != nil {
+	if err := e.schedule(t, t.author, phaseAuthor, func() { e.startIntegrationRepair(t, *r) }); err != nil {
 		e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
 	}
 }
@@ -255,7 +255,7 @@ func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (tr
 		return transport.CompleteRequest{}, "", err
 	}
 	t.integrationAttempt = req.Envelope.AttemptID
-	e.markRunning(t, t.author, req.Envelope.AttemptID, phaseIntegration)
+	e.markRunning(t, t.author, req.Envelope.AttemptID, phaseAuthor)
 	e.armAttempt(t, req.Envelope.AttemptID, deadline)
 	return req, req.Envelope.AttemptID, nil
 }

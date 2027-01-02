@@ -58,7 +58,7 @@ func (e *Engine) poolState(name string) *pool {
 // schedule admits a dispatch to its pool. With a free slot and nothing ahead
 // of it, start runs at once; otherwise the dispatch queues, first in first
 // out, and the participant is queued. e.mu is held.
-func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
+func (e *Engine) schedule(t *openTurn, participant, phase string, start func()) error {
 	// A delivering turn has ended and its deadline with it; only its
 	// deliveries run.
 	if !t.delivering && (!e.isOpen(t) || e.turnExpired(t)) {
@@ -68,7 +68,7 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
 	if e.occupied(name) < concurrency && !e.sendableQueued(p) && (t.delivering || !e.sendBlocked(participant)) {
-		e.launch(p, t, participant, start)
+		e.launch(p, t, participant, "", phase, start)
 		return nil
 	}
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
@@ -77,16 +77,17 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	if err != nil {
 		return err
 	}
-	p.queue = append(p.queue, &queuedDispatch{t: t, participant: participant, start: start, rec: e.addDispatch(t, participant, true, "", "")})
+	p.queue = append(p.queue, &queuedDispatch{t: t, participant: participant, start: start, rec: e.addDispatch(t, participant, true, "", phase)})
 	e.armWake(name, p)
 	return nil
 }
 
 // launch takes a slot of the pool for the participant's dispatch and runs
-// start. e.mu is held.
-func (e *Engine) launch(p *pool, t *openTurn, participant string, start func()) {
+// start. The slot's record keeps the attempt id and phase the dispatch had
+// while it queued: a retry's attempt already exists. e.mu is held.
+func (e *Engine) launch(p *pool, t *openTurn, participant, attemptID, phase string, start func()) {
 	p.running++
-	e.addDispatch(t, participant, false, "", "")
+	e.addDispatch(t, participant, false, attemptID, phase)
 	if hook := e.beforeStartHook; hook != nil {
 		hook(participant)
 	}
@@ -167,7 +168,7 @@ func (e *Engine) armWake(name string, p *pool) {
 // so another turn's request still in flight keeps it running. Dispatches
 // abandoned at a deadline hold their slot until Complete returns.
 func (e *Engine) lastInflight(participant string) bool {
-	return e.inflight(participant) <= 1
+	return e.inflight(participant) <= 1 && !e.queuedAny(participant)
 }
 
 // release gives back the pool slot of turn t's attempt whose Complete call has
@@ -191,7 +192,7 @@ func (e *Engine) releaseLocked(t *openTurn, participant, attemptID string) {
 		p.running--
 	}
 	d := e.dropSlot(t, participant, attemptID)
-	if d != nil && d.running && !e.runningAny(participant) {
+	if d != nil && d.running && !e.runningAny(participant) && !e.queuedAny(participant) {
 		// A cancelling or unknown participant is reported by syncParticipant.
 		if e.specialState(participant) == "" {
 			_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
@@ -255,7 +256,7 @@ func (e *Engine) kick(name string) {
 			}
 			continue
 		}
-		e.launch(p, head.t, head.participant, head.start)
+		e.launch(p, head.t, head.participant, head.rec.attemptID, head.rec.phase, head.start)
 	}
 	e.armWake(name, p)
 }

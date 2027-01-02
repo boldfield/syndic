@@ -48,7 +48,7 @@ func (e *Engine) startProposals(t *openTurn) {
 		if !e.isOpen(t) {
 			return
 		}
-		if err := e.schedule(t, id, func() { e.startProposer(t, i) }); err != nil {
+		if err := e.schedule(t, id, phaseProposal, func() { e.startProposer(t, i) }); err != nil {
 			e.finishLocked(t, StateIncomplete, reasonProposalFailed+id)
 			return
 		}
@@ -154,7 +154,7 @@ func (e *Engine) executePhaseStep(t *openTurn, role carrierRole, id, reason stri
 		t.reviewerCalls[id] += out.used
 		e.releaseLocked(t, id, req.Envelope.AttemptID)
 		step := &reviewerStep{prior: req, res: res, out: out}
-		if err := e.schedule(t, id, func() { next(step) }); err != nil {
+		if err := e.schedule(t, id, req.Envelope.Phase, func() { next(step) }); err != nil {
 			failureReason := reason + id + ":error"
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
@@ -474,7 +474,7 @@ func (e *Engine) startCritiques(t *openTurn) {
 		if !e.isOpen(t) {
 			return
 		}
-		if err := e.schedule(t, id, func() { e.startCritic(t, i) }); err != nil {
+		if err := e.schedule(t, id, phaseCritique, func() { e.startCritic(t, i) }); err != nil {
 			e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+id)
 			return
 		}

@@ -344,7 +344,7 @@ func (e *Engine) runReviewers(t *openTurn) {
 		if _, out := t.excused[id]; out {
 			continue
 		}
-		if err := e.schedule(t, id, func() { e.startReviewer(t, id) }); err != nil {
+		if err := e.schedule(t, id, phaseReview, func() { e.startReviewer(t, id) }); err != nil {
 			failureReason := reasonReviewerFailed + id + ":error"
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
@@ -402,7 +402,7 @@ func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
 	if repair == nil || !e.isOpen(t) {
 		return
 	}
-	err := e.schedule(t, d.participant, func() { e.startRepair(t, d, *repair) })
+	err := e.schedule(t, d.participant, phaseReview, func() { e.startRepair(t, d, *repair) })
 	if err != nil {
 		failureReason := fmt.Sprintf("%s%s:error", reasonReviewerFailed, d.participant)
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
@@ -690,7 +690,7 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 		}
 		e.releaseLocked(t, id, d.attemptID)
 		step := &reviewerStep{prior: d.req, res: res, out: out, delimiter: d.delimiter}
-		if err := e.schedule(t, id, func() { e.startReviewerStep(t, id, step) }); err != nil {
+		if err := e.schedule(t, id, phaseReview, func() { e.startReviewerStep(t, id, step) }); err != nil {
 			failureReason := reasonReviewerFailed + id + ":error"
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)

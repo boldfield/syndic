@@ -376,3 +376,31 @@ func TestPresendEpochSuperseded(t *testing.T) {
 	})
 	wantEndedTurnOpen(t, h, turnID, a)
 }
+
+// A retry queued behind a held slot keeps its dispatch record when the queue
+// grants it, so a pre-send check that ends it gives the slot back and leaves
+// no record of it in the table.
+func TestRetryGrantedThenEndedLeavesNoDispatch(t *testing.T) {
+	roster := twoScopeReviewers()
+	scripts := approvers("r1", "r2")
+	scripts["r1"] = []fake.Step{throttledAfter(5000), approveStep()}
+	h := enginetest.New(t, roster, scripts, enginetest.WithRand(constReader(0)))
+	release := h.Hold("r2")
+	reply, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "s1", Input: "what is the answer?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWaits(t, h, 1)
+	awaitEvents(t, h, wire.EventKindAttemptBegun, 3) // the author, r1 and r2
+	h.Clock.Advance(5 * time.Second)                 // the retry queues behind r2
+	waitFor(t, "retry queued", func() bool { return h.Engine.QueuedAny("r1") })
+	err = h.Store.Tx(func(tx *journal.Tx) error {
+		return tx.SetTurnBudget(reply.TurnID, []byte(`{"limit":100,"charged":200,"exhausted":true}`))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	wantEnd(t, h, reply.TurnID, engine.StateIncomplete, "budget:turn")
+	waitFor(t, "slots given back", func() bool { return h.Engine.Inflight("r1") == 0 && h.Engine.Inflight("r2") == 0 })
+}

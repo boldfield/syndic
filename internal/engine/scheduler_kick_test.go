@@ -21,7 +21,7 @@ func TestKickReturnsWhenAnExpiredTurnCannotBeEnded(t *testing.T) {
 	tr := &openTurn{turnDeadline: time.Now().Add(-time.Hour)}
 	e.openLocked(tr)
 	p := e.poolState(e.poolOf("author"))
-	p.queue = append(p.queue, &queuedDispatch{t: tr, participant: "author", start: func() {}})
+	p.queue = append(p.queue, &queuedDispatch{t: tr, participant: "author", start: func() {}, rec: e.addDispatch(tr, "author", true, "", phaseAuthor)})
 	done := make(chan struct{})
 	go func() {
 		e.mu.Lock()

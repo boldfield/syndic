@@ -33,7 +33,7 @@ func (e *Engine) runTurn(t *openTurn) {
 		e.startProposals(t)
 		return
 	}
-	if err := e.schedule(t, t.author, func() { e.startAuthor(t) }); err != nil {
+	if err := e.schedule(t, t.author, phaseAuthor, func() { e.startAuthor(t) }); err != nil {
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
 	}
 }
@@ -129,7 +129,7 @@ func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, att
 	default:
 		t.toolCallsUsed += out.used
 		e.releaseLocked(t, t.author, attemptID)
-		if err := e.schedule(t, t.author, func() { e.startAuthorStep(t, req, res, out) }); err != nil {
+		if err := e.schedule(t, t.author, phaseAuthor, func() { e.startAuthorStep(t, req, res, out) }); err != nil {
 			e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
 		}
 		return

@@ -897,7 +897,7 @@ func (e *Engine) flushSuspended() {
 				}
 				return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: q.participant, State: state})
 			})
-			e.launch(p, q.t, q.participant, q.start)
+			e.launch(p, q.t, q.participant, q.rec.attemptID, q.rec.phase, q.start)
 		}
 	}
 }

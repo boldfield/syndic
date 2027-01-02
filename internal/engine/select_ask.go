@@ -84,7 +84,7 @@ func (e *Engine) askSelector(t *openTurn) {
 	}
 	// The deadline is measured from the turn's creation, queue time included.
 	sel.stopDeadline = e.clock.AfterFunc(max(sel.deadline.Sub(e.clock.Now()), 0), func() { e.onSelectorDeadline(t) })
-	if err := e.schedule(t, sel.label, func() { e.startSelector(t) }); err != nil {
+	if err := e.schedule(t, sel.label, phaseSelector, func() { e.startSelector(t) }); err != nil {
 		e.finishLocked(t, StateIncomplete, reasonSubmitCheck+"internal")
 	}
 }
