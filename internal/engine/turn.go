@@ -33,66 +33,67 @@ func (e *Engine) runTurn(t *openTurn) {
 		e.startProposals(t)
 		return
 	}
-	if err := e.schedule(t, t.author, func() { e.startAuthor(t) }); err != nil {
+	if err := e.schedule(t, t.author, phaseAuthor, func(d *dispatch) { e.startAuthor(t, d) }); err != nil {
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
 	}
 }
 
-// startAuthor begins the author's attempt and calls the adapter on its own
-// goroutine. It runs with e.mu held and the pool slot taken.
-func (e *Engine) startAuthor(t *openTurn) {
-	req, attemptID, err := e.dispatchAuthor(t)
+// startAuthor begins the author's attempt, dispatch d, and calls the adapter
+// on its own goroutine. It runs with e.mu held and the pool slot taken.
+func (e *Engine) startAuthor(t *openTurn, d *dispatch) {
+	req, attemptID, err := e.dispatchAuthor(t, d)
 	if err != nil {
-		if e.requeueCooling(t, t.author, err, func() { e.startAuthor(t) }) {
+		if e.requeueCooling(d, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
-			e.releaseLocked(t.author)
+			e.releaseLocked(d)
 			return
 		}
 		// Nothing was written for the dispatch; end the turn so the engine
 		// does not stay busy.
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+failStatus(err))
-		e.releaseLocked(t.author)
+		e.releaseLocked(d)
 		return
 	}
-	go e.runAuthor(t, req, attemptID)
+	go e.runAuthor(t, d, req, attemptID)
 }
 
 // runAuthor calls the author, handles its result and gives back the pool slot
-// before anything else is dispatched. An accepted tool step keeps the slot
-// while its calls run and the next author attempt is dispatched.
-func (e *Engine) runAuthor(t *openTurn, req transport.CompleteRequest, attemptID string) {
-	res, fail := e.complete(t, t.author, req)
+// of dispatch d before anything else is dispatched. An accepted tool step
+// keeps the slot while its calls run and the next author attempt is
+// dispatched.
+func (e *Engine) runAuthor(t *openTurn, d *dispatch, req transport.CompleteRequest, attemptID string) {
+	res, fail := e.complete(t, d, req)
 	var proceed, step bool
 	if t.mode != modeSolo {
-		proceed, step = e.completeAuthorReview(t, attemptID, req, res, fail)
+		proceed, step = e.completeAuthorReview(t, d, attemptID, req, res, fail)
 	} else {
-		step = e.completeAuthor(t, attemptID, req, res, fail)
+		step = e.completeAuthor(t, d, attemptID, req, res, fail)
 	}
 	if step {
-		e.executeToolStep(t, req, attemptID, res)
+		e.executeToolStep(t, d, req, attemptID, res)
 		return
 	}
 	if t.integrationRepair != nil {
-		e.repairIntegration(t)
+		e.repairIntegration(t, d)
 		return
 	}
-	e.release(t.author)
+	e.release(d)
 	if proceed {
 		e.runReviewers(t)
 	}
 }
 
-// executeToolStep runs the author's accepted tool step with the author's pool
-// slot still taken and e.mu not held: every call's intent is journaled, then
+// executeToolStep runs the author's accepted tool step with the pool slot of
+// its dispatch d still taken and e.mu not held: every call's intent is journaled, then
 // each is checked and its effect run in order, re-checking the turn before
 // each effect. It then hands the next author attempt, carrying the results,
 // to the scheduler, or ends the turn when the step could not run. A turn that
 // ended while the step ran (a cancel, the turn deadline) has had the rest of
 // the step abandoned by its re-checks, and nothing more is dispatched.
-func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, attemptID string, res transport.CompleteResult) {
+func (e *Engine) executeToolStep(t *openTurn, d *dispatch, req transport.CompleteRequest, attemptID string, res transport.CompleteResult) {
 	e.mu.Lock()
 	remaining := e.authorCallsRemaining(t)
 	hook := e.beforeEffect
@@ -111,7 +112,7 @@ func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, att
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.isOpen(t) {
-		e.releaseLocked(t.author)
+		e.releaseLocked(d)
 		return
 	}
 	switch {
@@ -128,13 +129,13 @@ func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, att
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"tool_step:"+out.ended)
 	default:
 		t.toolCallsUsed += out.used
-		e.releaseLocked(t.author)
-		if err := e.schedule(t, t.author, func() { e.startAuthorStep(t, req, res, out) }); err != nil {
+		e.releaseLocked(d)
+		if err := e.schedule(t, t.author, phaseAuthor, func(next *dispatch) { e.startAuthorStep(t, next, req, res, out) }); err != nil {
 			e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
 		}
 		return
 	}
-	e.releaseLocked(t.author)
+	e.releaseLocked(d)
 }
 
 // performToolStep executes the step of caller, the author or a required
@@ -186,9 +187,9 @@ func (e *Engine) performToolStep(t *openTurn, role carrierRole, caller string, r
 }
 
 // startAuthorStep begins the author attempt that follows an executed tool
-// step, carrying the step and its results, and calls the adapter on its own
-// goroutine. It runs with e.mu held and the pool slot taken.
-func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, res transport.CompleteResult, out toolStepOutcome) {
+// step, dispatch d carrying the step and its results, and calls the adapter
+// on its own goroutine. It runs with e.mu held and the pool slot taken.
+func (e *Engine) startAuthorStep(t *openTurn, d *dispatch, prior transport.CompleteRequest, res transport.CompleteResult, out toolStepOutcome) {
 	var (
 		req       transport.CompleteRequest
 		attemptID string
@@ -222,13 +223,13 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		t.toolLimited = limited
 		// A continuation is a later dispatch of a round already started: it
 		// is checked by reservation alone, never by the round's projection.
-		req, attemptID, err = e.dispatchAuthorWith(t, msgs, defs, request, state, senderEngine, false, accountContinue, nil)
+		req, attemptID, err = e.dispatchAuthorWith(t, d, msgs, defs, request, state, senderEngine, false, accountContinue, nil)
 		if err == nil && t.mode == config.ModeDeliberate && !t.revising {
 			t.integrationAttempt = attemptID
 		}
 	}
 	if err != nil {
-		if e.requeueCooling(t, t.author, err, func() { e.startAuthorStep(t, prior, res, out) }) {
+		if e.requeueCooling(d, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok {
@@ -236,10 +237,10 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonAuthorFailed+failStatus(err))
 		}
-		e.releaseLocked(t.author)
+		e.releaseLocked(d)
 		return
 	}
-	go e.runAuthor(t, req, attemptID)
+	go e.runAuthor(t, d, req, attemptID)
 }
 
 // returned records that the attempt's Complete call has returned. A hold on
@@ -271,8 +272,9 @@ func (e *Engine) adapterForAttempt(h *hold) transport.Adapter {
 
 // dispatchAuthor records the request message and the first author attempt
 // of the round, and moves the turn to author_dispatched or
-// revision_dispatched, all in one transaction. e.mu is held.
-func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string, error) {
+// revision_dispatched, all in one transaction. d is the attempt's dispatch.
+// e.mu is held.
+func (e *Engine) dispatchAuthor(t *openTurn, d *dispatch) (transport.CompleteRequest, string, error) {
 	var msgs []transport.Message
 	var retry *retryTurnContext
 	state, request := StateAuthorDispatched, t.input
@@ -311,15 +313,16 @@ func (e *Engine) dispatchAuthor(t *openTurn) (transport.CompleteRequest, string,
 	}
 	t.toolLimited = limited
 	t.allowanceLimited = false
-	return e.dispatchAuthorWith(t, msgs, defs, request, state, senderUser, t.revising, accountBuild, retry)
+	return e.dispatchAuthorWith(t, d, msgs, defs, request, state, senderUser, t.revising, accountBuild, retry)
 }
 
 // dispatchAuthorWith records the request message, from sender to the author,
 // and the attempt carrying msgs and the tool definitions defs, reserves its
 // budget and emits the turn state, all in one transaction. roundStart marks
 // the first author attempt of a revision round, which also requires the
-// round's projection to fit what is left of the turn budget. e.mu is held.
-func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs []transport.Tool, request, state, sender string, roundStart bool, stage accountStage, retry *retryTurnContext) (transport.CompleteRequest, string, error) {
+// round's projection to fit what is left of the turn budget. d, the attempt's
+// dispatch, records the attempt once the Tx committed. e.mu is held.
+func (e *Engine) dispatchAuthorWith(t *openTurn, d *dispatch, msgs []transport.Message, defs []transport.Tool, request, state, sender string, roundStart bool, stage accountStage, retry *retryTurnContext) (transport.CompleteRequest, string, error) {
 	var p config.Participant
 	for _, candidate := range e.roster.Participants {
 		if candidate.ID == t.author {
@@ -424,15 +427,16 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 	if err != nil {
 		return transport.CompleteRequest{}, "", err
 	}
-	e.markRunning(t.author)
+	e.markRunning(d, attemptID, phaseAuthor)
 	e.armAttempt(t, attemptID, deadline)
 	return req, attemptID, nil
 }
 
 // completeAuthor runs accept, gate and the terminal path for the author's
-// result in one transaction. It reports whether the result is an accepted
-// tool step whose calls the caller now executes; the turn then stays open.
-func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (step bool) {
+// result, of dispatch d, in one transaction. It reports whether the result
+// is an accepted tool step whose calls the caller now executes; the turn then
+// stays open.
+func (e *Engine) completeAuthor(t *openTurn, d *dispatch, attemptID string, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (step bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -492,7 +496,7 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 		if held, err = e.failedIn(tx, emit, t.author, attemptID, res, fail); err != nil {
 			return err
 		}
-		if err := e.announceRest(tx, emit, t.author, fail, e.lastInflight(t.author)); err != nil {
+		if err := e.announceRest(tx, emit, d, fail); err != nil {
 			return err
 		}
 		if isToolStep {
@@ -539,9 +543,7 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 		return false
 	}
 	e.failedCommitted(t.author, fail, held)
-	if e.lastInflight(t.author) {
-		delete(e.running, t.author)
-	}
+	e.settleRest(d)
 	if step {
 		return true
 	}

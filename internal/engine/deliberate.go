@@ -48,20 +48,21 @@ func (e *Engine) startProposals(t *openTurn) {
 		if !e.isOpen(t) {
 			return
 		}
-		if err := e.schedule(t, id, func() { e.startProposer(t, i) }); err != nil {
+		if err := e.schedule(t, id, phaseProposal, func(d *dispatch) { e.startProposer(t, d, i) }); err != nil {
 			e.finishLocked(t, StateIncomplete, reasonProposalFailed+id)
 			return
 		}
 	}
 }
 
-// startProposer begins the proposer's attempt and calls the adapter on its
-// own goroutine. It runs with e.mu held and the pool slot taken.
-func (e *Engine) startProposer(t *openTurn, i int) {
+// startProposer begins the proposer's attempt, dispatch d, and calls the
+// adapter on its own goroutine. It runs with e.mu held and the pool slot
+// taken.
+func (e *Engine) startProposer(t *openTurn, d *dispatch, i int) {
 	id := t.proposers[i]
-	req, err := e.dispatchProposer(t, id, nil)
+	req, err := e.dispatchProposer(t, d, id, nil)
 	if err != nil {
-		if e.requeueCooling(t, id, err, func() { e.startProposer(t, i) }) {
+		if e.requeueCooling(d, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok {
@@ -69,20 +70,20 @@ func (e *Engine) startProposer(t *openTurn, i int) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonProposalFailed+id)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(d)
 		return
 	}
-	go e.runProposer(t, i, req)
+	go e.runProposer(t, d, i, req)
 }
 
 // startProposerStep begins the proposer's attempt that follows an executed
-// lookup step and calls the adapter on its own goroutine. It runs with e.mu
-// held and the pool slot taken.
-func (e *Engine) startProposerStep(t *openTurn, i int, step *reviewerStep) {
+// lookup step, dispatch d, and calls the adapter on its own goroutine. It
+// runs with e.mu held and the pool slot taken.
+func (e *Engine) startProposerStep(t *openTurn, d *dispatch, i int, step *reviewerStep) {
 	id := t.proposers[i]
-	req, err := e.dispatchProposer(t, id, step)
+	req, err := e.dispatchProposer(t, d, id, step)
 	if err != nil {
-		if e.requeueCooling(t, id, err, func() { e.startProposerStep(t, i, step) }) {
+		if e.requeueCooling(d, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok {
@@ -92,33 +93,35 @@ func (e *Engine) startProposerStep(t *openTurn, i int, step *reviewerStep) {
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(d)
 		return
 	}
-	go e.runProposer(t, i, req)
+	go e.runProposer(t, d, i, req)
 }
 
 // runProposer calls the proposer, handles its result and gives back the pool
-// slot. An accepted lookup step keeps the slot while its calls run.
-func (e *Engine) runProposer(t *openTurn, i int, req transport.CompleteRequest) {
-	id := t.proposers[i]
-	res, fail := e.complete(t, id, req)
-	if e.completeProposal(t, i, req, res, fail) {
-		e.executePhaseStep(t, roleProposer, id, reasonProposalFailed, req, res, func(step *reviewerStep) {
-			e.startProposerStep(t, i, step)
+// slot of dispatch d. An accepted lookup step keeps the slot while its calls
+// run.
+func (e *Engine) runProposer(t *openTurn, d *dispatch, i int, req transport.CompleteRequest) {
+	res, fail := e.complete(t, d, req)
+	if e.completeProposal(t, d, i, req, res, fail) {
+		e.executePhaseStep(t, d, roleProposer, reasonProposalFailed, phaseProposal, req, res, func(next *dispatch, step *reviewerStep) {
+			e.startProposerStep(t, next, i, step)
 		})
 		return
 	}
-	e.release(id)
+	e.release(d)
 }
 
-// executePhaseStep runs the accepted lookup step of a proposer or a critic
-// with its pool slot still taken and e.mu not held, as executeReviewerStep
-// does for a reviewer, and hands its next attempt, carrying the results, to
-// the scheduler through next. The calls count against the participant's bound
-// for the phase, and no other participant sees them. A step that cannot run
-// ends the turn with reason, the phase's failure reason, and the participant.
-func (e *Engine) executePhaseStep(t *openTurn, role carrierRole, id, reason string, req transport.CompleteRequest, res transport.CompleteResult, next func(*reviewerStep)) {
+// executePhaseStep runs the accepted lookup step of a proposer or a critic,
+// dispatch d, with its pool slot still taken and e.mu not held, as
+// executeReviewerStep does for a reviewer, and hands its next attempt,
+// carrying the results, to the scheduler in phase through next. The calls
+// count against the participant's bound for the phase, and no other
+// participant sees them. A step that cannot run ends the turn with reason,
+// the phase's failure reason, and the participant.
+func (e *Engine) executePhaseStep(t *openTurn, d *dispatch, role carrierRole, reason, phase string, req transport.CompleteRequest, res transport.CompleteResult, next func(*dispatch, *reviewerStep)) {
+	id := d.participant
 	e.mu.Lock()
 	remaining := e.reviewerCallsRemaining(t, id)
 	hook := e.beforeEffect
@@ -133,7 +136,7 @@ func (e *Engine) executePhaseStep(t *openTurn, role carrierRole, id, reason stri
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.isOpen(t) {
-		e.releaseLocked(id)
+		e.releaseLocked(d)
 		return
 	}
 	switch {
@@ -152,16 +155,16 @@ func (e *Engine) executePhaseStep(t *openTurn, role carrierRole, id, reason stri
 			t.reviewerCalls = map[string]int{}
 		}
 		t.reviewerCalls[id] += out.used
-		e.releaseLocked(id)
+		e.releaseLocked(d)
 		step := &reviewerStep{prior: req, res: res, out: out}
-		if err := e.schedule(t, id, func() { next(step) }); err != nil {
+		if err := e.schedule(t, id, phase, func(nd *dispatch) { next(nd, step) }); err != nil {
 			failureReason := reason + id + ":error"
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		return
 	}
-	e.releaseLocked(id)
+	e.releaseLocked(d)
 }
 
 // phaseRequest returns the messages of a proposer's or critic's attempt and
@@ -210,12 +213,12 @@ func (t *openTurn) resetReviewerCounts() {
 }
 
 // dispatchProposer records the request message and the proposer's attempt,
-// reserves its budget and emits its state, in one transaction. The request is
+// dispatch d, reserves its budget and emits its state, in one transaction. The request is
 // the proposal prompt, or with step the earlier messages and the results of
 // the proposer's own executed lookups, and offers the definitions of the
 // preset's reviewer_tools until the proposer's bound for the phase is
 // reached. e.mu is held.
-func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (transport.CompleteRequest, error) {
+func (e *Engine) dispatchProposer(t *openTurn, d *dispatch, id string, step *reviewerStep) (transport.CompleteRequest, error) {
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.ProposerMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
@@ -334,7 +337,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 		return transport.CompleteRequest{}, err
 	}
 	t.proposalAttempts[attemptID] = id
-	e.markRunning(id)
+	e.markRunning(d, attemptID, phaseProposal)
 	e.armAttempt(t, attemptID, deadline)
 	return req, nil
 }
@@ -347,7 +350,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 // execute. A result that fails acceptance or the gate, does not complete or
 // carries a call to a request that offered none ends the turn proposal_failed.
 // When every proposal is recorded, proposals_complete is journaled.
-func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (step bool) {
+func (e *Engine) completeProposal(t *openTurn, d *dispatch, i int, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (step bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -385,7 +388,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 		if held, err = e.failedIn(tx, emit, id, attemptID, res, fail); err != nil {
 			return err
 		}
-		if err := e.announceRest(tx, emit, id, fail, e.lastInflight(id)); err != nil {
+		if err := e.announceRest(tx, emit, d, fail); err != nil {
 			return err
 		}
 		if isStep {
@@ -432,9 +435,7 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 		return
 	}
 	e.failedCommitted(id, fail, held)
-	if e.lastInflight(id) {
-		delete(e.running, id)
-	}
+	e.settleRest(d)
 	if step {
 		return true
 	}
@@ -476,20 +477,20 @@ func (e *Engine) startCritiques(t *openTurn) {
 		if !e.isOpen(t) {
 			return
 		}
-		if err := e.schedule(t, id, func() { e.startCritic(t, i) }); err != nil {
+		if err := e.schedule(t, id, phaseCritique, func(d *dispatch) { e.startCritic(t, d, i) }); err != nil {
 			e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+id)
 			return
 		}
 	}
 }
 
-// startCritic begins the critic's attempt and calls the adapter on its own
-// goroutine. It runs with e.mu held and the pool slot taken.
-func (e *Engine) startCritic(t *openTurn, i int) {
+// startCritic begins the critic's attempt, dispatch d, and calls the adapter
+// on its own goroutine. It runs with e.mu held and the pool slot taken.
+func (e *Engine) startCritic(t *openTurn, d *dispatch, i int) {
 	id := t.proposers[i]
-	req, err := e.dispatchCritic(t, i, nil)
+	req, err := e.dispatchCritic(t, d, i, nil)
 	if err != nil {
-		if e.requeueCooling(t, id, err, func() { e.startCritic(t, i) }) {
+		if e.requeueCooling(d, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok {
@@ -497,20 +498,20 @@ func (e *Engine) startCritic(t *openTurn, i int) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+id)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(d)
 		return
 	}
-	go e.runCritic(t, i, req)
+	go e.runCritic(t, d, i, req)
 }
 
 // startCriticStep begins the critic's attempt that follows an executed lookup
-// step and calls the adapter on its own goroutine. It runs with e.mu held and
-// the pool slot taken.
-func (e *Engine) startCriticStep(t *openTurn, i int, step *reviewerStep) {
+// step, dispatch d, and calls the adapter on its own goroutine. It runs with
+// e.mu held and the pool slot taken.
+func (e *Engine) startCriticStep(t *openTurn, d *dispatch, i int, step *reviewerStep) {
 	id := t.proposers[i]
-	req, err := e.dispatchCritic(t, i, step)
+	req, err := e.dispatchCritic(t, d, i, step)
 	if err != nil {
-		if e.requeueCooling(t, id, err, func() { e.startCriticStep(t, i, step) }) {
+		if e.requeueCooling(d, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok {
@@ -520,33 +521,32 @@ func (e *Engine) startCriticStep(t *openTurn, i int, step *reviewerStep) {
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(d)
 		return
 	}
-	go e.runCritic(t, i, req)
+	go e.runCritic(t, d, i, req)
 }
 
-// runCritic calls the critic, handles its result and gives back the pool slot.
-// An accepted lookup step keeps the slot while its calls run.
-func (e *Engine) runCritic(t *openTurn, i int, req transport.CompleteRequest) {
-	id := t.proposers[i]
-	res, fail := e.complete(t, id, req)
-	if e.completeCritique(t, i, req, res, fail) {
-		e.executePhaseStep(t, roleCritic, id, reasonCritiqueFailed, req, res, func(step *reviewerStep) {
-			e.startCriticStep(t, i, step)
+// runCritic calls the critic, handles its result and gives back the pool slot
+// of dispatch d. An accepted lookup step keeps the slot while its calls run.
+func (e *Engine) runCritic(t *openTurn, d *dispatch, i int, req transport.CompleteRequest) {
+	res, fail := e.complete(t, d, req)
+	if e.completeCritique(t, d, i, req, res, fail) {
+		e.executePhaseStep(t, d, roleCritic, reasonCritiqueFailed, phaseCritique, req, res, func(next *dispatch, step *reviewerStep) {
+			e.startCriticStep(t, next, i, step)
 		})
 		return
 	}
-	e.release(id)
+	e.release(d)
 }
 
 // dispatchCritic records the request message and the critic's attempt,
-// reserves its budget and emits its state, in one transaction. The request
+// dispatch d, reserves its budget and emits its state, in one transaction. The request
 // carries every proposal, complete, or with step the earlier messages and the
 // results of the critic's own executed lookups, and offers the definitions of
 // the preset's reviewer_tools until the critic's bound for the phase is
 // reached. e.mu is held.
-func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transport.CompleteRequest, error) {
+func (e *Engine) dispatchCritic(t *openTurn, d *dispatch, i int, step *reviewerStep) (transport.CompleteRequest, error) {
 	id := t.proposers[i]
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.CritiqueMaxOutputTokens, e.built.Participants[id].OutputBound)
@@ -658,7 +658,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 		return transport.CompleteRequest{}, err
 	}
 	t.critiqueAttempts[attemptID] = id
-	e.markRunning(id)
+	e.markRunning(d, attemptID, phaseCritique)
 	e.armAttempt(t, attemptID, deadline)
 	return req, nil
 }
@@ -670,7 +670,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 // call to a request that offered none ends the turn critique_failed. When
 // every critique is recorded, critiques_complete is journaled and integration
 // begins.
-func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (step bool) {
+func (e *Engine) completeCritique(t *openTurn, d *dispatch, i int, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (step bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -705,7 +705,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		if held, err = e.failedIn(tx, emit, id, attemptID, res, fail); err != nil {
 			return err
 		}
-		if err := e.announceRest(tx, emit, id, fail, e.lastInflight(id)); err != nil {
+		if err := e.announceRest(tx, emit, d, fail); err != nil {
 			return err
 		}
 		if isStep {
@@ -751,9 +751,7 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		return
 	}
 	e.failedCommitted(id, fail, held)
-	if e.lastInflight(id) {
-		delete(e.running, id)
-	}
+	e.settleRest(d)
 	if step {
 		return true
 	}

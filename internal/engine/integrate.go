@@ -32,18 +32,18 @@ func (e *Engine) startIntegration(t *openTurn) {
 		e.finishLocked(t, StateIncomplete, fail)
 		return
 	}
-	if err := e.schedule(t, t.author, func() { e.startIntegrator(t) }); err != nil {
+	if err := e.schedule(t, t.author, phaseAuthor, func(d *dispatch) { e.startIntegrator(t, d) }); err != nil {
 		e.finishLocked(t, StateIncomplete, fail)
 	}
 }
 
-// startIntegrator begins the integrator's attempt and calls the adapter on its
-// own goroutine. Its result is handled as an author's in a review-mode turn.
-// It runs with e.mu held and the pool slot taken.
-func (e *Engine) startIntegrator(t *openTurn) {
-	req, attemptID, err := e.dispatchIntegrator(t)
+// startIntegrator begins the integrator's attempt, dispatch d, and calls the
+// adapter on its own goroutine. Its result is handled as an author's in a
+// review-mode turn. It runs with e.mu held and the pool slot taken.
+func (e *Engine) startIntegrator(t *openTurn, d *dispatch) {
+	req, attemptID, err := e.dispatchIntegrator(t, d)
 	if err != nil {
-		if e.requeueCooling(t, t.author, err, func() { e.startIntegrator(t) }) {
+		if e.requeueCooling(d, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok {
@@ -51,16 +51,16 @@ func (e *Engine) startIntegrator(t *openTurn) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
 		}
-		e.releaseLocked(t.author)
+		e.releaseLocked(d)
 		return
 	}
-	go e.runAuthor(t, req, attemptID)
+	go e.runAuthor(t, d, req, attemptID)
 }
 
 // dispatchIntegrator builds the integration prompt, which carries every
-// proposal and every critique complete, and dispatches it with the preset's
-// tool definitions. e.mu is held.
-func (e *Engine) dispatchIntegrator(t *openTurn) (transport.CompleteRequest, string, error) {
+// proposal and every critique complete, and dispatches it, as dispatch d,
+// with the preset's tool definitions. e.mu is held.
+func (e *Engine) dispatchIntegrator(t *openTurn, d *dispatch) (transport.CompleteRequest, string, error) {
 	own := slices.Index(t.proposers, t.author)
 	if own < 0 {
 		return transport.CompleteRequest{}, "", fmt.Errorf("integrator %q is not a proposer", t.author)
@@ -85,7 +85,7 @@ func (e *Engine) dispatchIntegrator(t *openTurn) (transport.CompleteRequest, str
 	}
 	t.toolLimited = limited
 	t.allowanceLimited = false
-	req, attemptID, err := e.dispatchAuthorWith(t, msgs, defs, request, StateAuthorDispatched, senderUser, false, accountBuild, nil)
+	req, attemptID, err := e.dispatchAuthorWith(t, d, msgs, defs, request, StateAuthorDispatched, senderUser, false, accountBuild, nil)
 	if err == nil {
 		t.integrationAttempt = attemptID
 	}
@@ -129,31 +129,32 @@ type integrationRepair struct {
 	malformed string
 }
 
-// repairIntegration gives the integrator's pool slot back and hands its repair
-// to the scheduler. The allowance is one per integration attempt: the repair
-// is an attempt that records the one it repairs, and a malformed result of
-// such an attempt ends the turn, so a revision's integration, a new attempt,
-// has its own.
-func (e *Engine) repairIntegration(t *openTurn) {
+// repairIntegration gives back the pool slot of the integrator's dispatch d
+// and hands its repair to the scheduler. The allowance is one per
+// integration attempt: the repair is an attempt that records the one it
+// repairs, and a malformed result of such an attempt ends the turn, so a
+// revision's integration, a new attempt, has its own.
+func (e *Engine) repairIntegration(t *openTurn, d *dispatch) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r := t.integrationRepair
 	t.integrationRepair = nil
-	e.releaseLocked(t.author)
+	e.releaseLocked(d)
 	if r == nil || !e.isOpen(t) {
 		return
 	}
-	if err := e.schedule(t, t.author, func() { e.startIntegrationRepair(t, *r) }); err != nil {
+	if err := e.schedule(t, t.author, phaseAuthor, func(next *dispatch) { e.startIntegrationRepair(t, next, *r) }); err != nil {
 		e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
 	}
 }
 
-// startIntegrationRepair begins the repair attempt and calls the adapter on its
-// own goroutine. It runs with e.mu held and the pool slot taken.
-func (e *Engine) startIntegrationRepair(t *openTurn, r integrationRepair) {
-	req, attemptID, err := e.dispatchIntegrationRepair(t, r)
+// startIntegrationRepair begins the repair attempt, dispatch d, and calls the
+// adapter on its own goroutine. It runs with e.mu held and the pool slot
+// taken.
+func (e *Engine) startIntegrationRepair(t *openTurn, d *dispatch, r integrationRepair) {
+	req, attemptID, err := e.dispatchIntegrationRepair(t, d, r)
 	if err != nil {
-		if e.requeueCooling(t, t.author, err, func() { e.startIntegrationRepair(t, r) }) {
+		if e.requeueCooling(d, err) {
 			return
 		}
 		if ref, ok := asRefusal(err); ok {
@@ -161,17 +162,17 @@ func (e *Engine) startIntegrationRepair(t *openTurn, r integrationRepair) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonIntegrationFailed+t.author)
 		}
-		e.releaseLocked(t.author)
+		e.releaseLocked(d)
 		return
 	}
-	go e.runAuthor(t, req, attemptID)
+	go e.runAuthor(t, d, req, attemptID)
 }
 
-// dispatchIntegrationRepair records the repair attempt, which carries the
-// original request's messages, the malformed result and the repair
-// instruction, offers no tool definitions and has the integration bound. It
-// records the attempt it repairs. e.mu is held.
-func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (transport.CompleteRequest, string, error) {
+// dispatchIntegrationRepair records the repair attempt, dispatch d, which
+// carries the original request's messages, the malformed result and the
+// repair instruction, offers no tool definitions and has the integration
+// bound. It records the attempt it repairs. e.mu is held.
+func (e *Engine) dispatchIntegrationRepair(t *openTurn, d *dispatch, r integrationRepair) (transport.CompleteRequest, string, error) {
 	p := e.participantConfig(t.author)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.IntegratorMaxOutputTokens, e.built.Participants[t.author].OutputBound)
 	deadline := e.attemptDeadline(t)
@@ -255,7 +256,7 @@ func (e *Engine) dispatchIntegrationRepair(t *openTurn, r integrationRepair) (tr
 		return transport.CompleteRequest{}, "", err
 	}
 	t.integrationAttempt = req.Envelope.AttemptID
-	e.markRunning(t.author)
+	e.markRunning(d, req.Envelope.AttemptID, phaseAuthor)
 	e.armAttempt(t, req.Envelope.AttemptID, deadline)
 	return req, req.Envelope.AttemptID, nil
 }

@@ -325,25 +325,80 @@ func (e *Engine) MarkCancelled(attemptID string) {
 	e.cancelled[attemptID] = true
 }
 
-// TakeSlot takes a slot in the participant's pool, as a send does.
+// testSlots is the dispatch record of each slot TakeSlot took, per
+// participant, for ReleaseSlot to give back.
+var testSlots = map[string][]*dispatch{}
+
+// TakeSlot takes a slot in the participant's pool, as a send does, for a
+// dispatch of no turn.
 func (e *Engine) TakeSlot(participant string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.takeSlot(participant)
+	d := &dispatch{participant: participant, seq: e.nextDispatchSeq()}
+	e.takeSlot(d)
+	testSlots[participant] = append(testSlots[participant], d)
 }
 
 // ReleaseSlot gives back a slot taken by TakeSlot.
 func (e *Engine) ReleaseSlot(participant string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.releaseLocked(participant)
+	ds := testSlots[participant]
+	if len(ds) == 0 {
+		return
+	}
+	d := ds[len(ds)-1]
+	testSlots[participant] = ds[:len(ds)-1]
+	e.releaseLocked(d)
 }
 
-// Inflight is the number of slots the participant holds.
+// Inflight is the number of slots the participant holds, across every turn.
 func (e *Engine) Inflight(participant string) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.inflight[participant]
+	return e.holders(participant)
+}
+
+// DispatchRecord is a dispatch of the engine's table as a test reads it.
+type DispatchRecord struct {
+	TurnID      string
+	Participant string
+	AttemptID   string
+	Phase       string
+	Queued      bool
+	Running     bool
+}
+
+// Dispatches is the engine's table of queued and slot-holding dispatches, in
+// arrival order.
+func (e *Engine) Dispatches() []DispatchRecord {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]DispatchRecord, 0, len(e.dispatches))
+	for _, d := range e.dispatches {
+		r := DispatchRecord{Participant: d.participant, AttemptID: d.attemptID, Phase: d.phase, Queued: d.queued, Running: d.running && !d.rested}
+		if d.t != nil {
+			r.TurnID = d.t.id
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// DispatchOf is the recorded dispatch of the attempt, found by its id, and
+// whether there is one.
+func (e *Engine) DispatchOf(attemptID string) (DispatchRecord, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	d := e.dispatchOf(attemptID)
+	if d == nil {
+		return DispatchRecord{}, false
+	}
+	r := DispatchRecord{Participant: d.participant, AttemptID: d.attemptID, Phase: d.phase, Queued: d.queued, Running: d.running && !d.rested}
+	if d.t != nil {
+		r.TurnID = d.t.id
+	}
+	return r, true
 }
 
 // SettleLateForTest settles a late result carrying usage for an attempt's

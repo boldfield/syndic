@@ -35,6 +35,9 @@ type reviewerDispatch struct {
 	participant string
 	attemptID   string
 	req         transport.CompleteRequest
+	// rec is the dispatch's record in the engine's table: the one that
+	// holds its pool slot, begun and released as itself.
+	rec *dispatch
 	// limited marks a reviewer attempt sent without definitions because the
 	// reviewer reached its bound; toolsInPlay marks any attempt of a review
 	// the preset gives lookups, whatever that attempt itself carries.
@@ -73,7 +76,7 @@ func (e *Engine) participantConfig(id string) config.Participant {
 // whether reviewers should be dispatched (proceed) or whether the result is
 // an accepted tool step whose calls the caller now executes (step). A turn it
 // does not carry on either way is either ended here or already terminal.
-func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (proceed, step bool) {
+func (e *Engine) completeAuthorReview(t *openTurn, d *dispatch, attemptID string, req transport.CompleteRequest, res transport.CompleteResult, fail *failure) (proceed, step bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -118,7 +121,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		if held, err = e.failedIn(tx, emit, t.author, attemptID, res, fail); err != nil {
 			return err
 		}
-		if err := e.announceRest(tx, emit, t.author, fail, e.lastInflight(t.author)); err != nil {
+		if err := e.announceRest(tx, emit, d, fail); err != nil {
 			return err
 		}
 		if isToolStep {
@@ -284,9 +287,7 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		return false, false
 	}
 	e.failedCommitted(t.author, fail, held)
-	if e.lastInflight(t.author) {
-		delete(e.running, t.author)
-	}
+	e.settleRest(d)
 	if ended {
 		e.commitTerminal(t, term)
 		e.launchCancels(term)
@@ -346,7 +347,7 @@ func (e *Engine) runReviewers(t *openTurn) {
 		if _, out := t.excused[id]; out {
 			continue
 		}
-		if err := e.schedule(t, id, func() { e.startReviewer(t, id) }); err != nil {
+		if err := e.schedule(t, id, phaseReview, func(d *dispatch) { e.startReviewer(t, d, id) }); err != nil {
 			failureReason := reasonReviewerFailed + id + ":error"
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
@@ -355,17 +356,18 @@ func (e *Engine) runReviewers(t *openTurn) {
 	}
 }
 
-// startReviewer begins the reviewer's attempt and calls the adapter on its
-// own goroutine. It runs with e.mu held and the pool slot taken.
-func (e *Engine) startReviewer(t *openTurn, id string) {
-	d, err := e.beginReviewer(t, id, t.reviewersBegun+1 == t.reviewing())
+// startReviewer begins the reviewer's attempt, dispatch rec, and calls the
+// adapter on its own goroutine. It runs with e.mu held and the pool slot
+// taken.
+func (e *Engine) startReviewer(t *openTurn, rec *dispatch, id string) {
+	d, err := e.beginReviewer(t, rec, id, t.reviewersBegun+1 == t.reviewing())
 	if err != nil {
-		if e.requeueCooling(t, id, err, func() { e.startReviewer(t, id) }) {
+		if e.requeueCooling(rec, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
-			e.releaseLocked(id)
+			e.releaseLocked(rec)
 			return
 		}
 		// A dispatch removed from the queue because the reviewer became
@@ -373,14 +375,14 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 		if errors.Is(err, errMemberSuspended) && t.excusalAllowed() {
 			if cause, ok := e.suspendedCause(id); ok {
 				e.excuseReviewer(t, id, "suspended:"+cause, nil, true)
-				e.releaseLocked(id)
+				e.releaseLocked(rec)
 				return
 			}
 		}
 		failureReason := reasonReviewerFailed + id + ":" + failStatus(err)
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 		e.finishLocked(t, StateIncomplete, failureReason)
-		e.releaseLocked(id)
+		e.releaseLocked(rec)
 		return
 	}
 	t.reviewersBegun++
@@ -391,7 +393,7 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 // back when Complete has returned and its result handled. A repair goes back
 // through the scheduler, so it queues behind work already waiting in its pool.
 func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
-	res, fail := e.complete(t, d.participant, d.req)
+	res, fail := e.complete(t, d.rec, d.req)
 	repair, step := e.completeReviewer(t, d, res, fail)
 	if step {
 		e.executeReviewerStep(t, d, res)
@@ -400,11 +402,11 @@ func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.releaseLocked(d.participant)
+	e.releaseLocked(d.rec)
 	if repair == nil || !e.isOpen(t) {
 		return
 	}
-	err := e.schedule(t, d.participant, func() { e.startRepair(t, d, *repair) })
+	err := e.schedule(t, d.participant, phaseReview, func(rec *dispatch) { e.startRepair(t, rec, d, *repair) })
 	if err != nil {
 		failureReason := fmt.Sprintf("%s%s:error", reasonReviewerFailed, d.participant)
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
@@ -412,10 +414,10 @@ func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
 	}
 }
 
-// startRepair begins the repair attempt for a malformed verdict and calls the
-// adapter on its own goroutine. It runs with e.mu held and the pool slot
-// taken.
-func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string) {
+// startRepair begins the repair attempt for a malformed verdict, dispatch
+// rec, and calls the adapter on its own goroutine. It runs with e.mu held
+// and the pool slot taken.
+func (e *Engine) startRepair(t *openTurn, rec *dispatch, orig reviewerDispatch, original string) {
 	var rd *reviewerDispatch
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		if err := e.refuseSend(tx, orig.participant); err != nil {
@@ -431,7 +433,7 @@ func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string
 		if errors.Is(err, errScopeCooling) && e.coolingPastDeadline(t, orig.participant) {
 			err = errRateLimited
 		}
-		if e.requeueCooling(t, orig.participant, err, func() { e.startRepair(t, orig, original) }) {
+		if e.requeueCooling(rec, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok {
@@ -441,18 +443,19 @@ func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
-		e.releaseLocked(orig.participant)
+		e.releaseLocked(rec)
 		return
 	}
-	e.markRunning(orig.participant)
+	rd.rec = rec
+	e.markRunning(rec, rd.attemptID, rd.req.Envelope.Phase)
 	e.armAttempt(t, rd.attemptID, rd.req.Deadline)
 	go e.runReviewer(t, *rd)
 }
 
 // beginReviewer records the request message and the attempt for one
-// reviewer in one transaction. e.mu is held.
-func (e *Engine) beginReviewer(t *openTurn, id string, last bool) (reviewerDispatch, error) {
-	return e.dispatchReviewer(t, id, nil, last)
+// reviewer, dispatch rec, in one transaction. e.mu is held.
+func (e *Engine) beginReviewer(t *openTurn, rec *dispatch, id string, last bool) (reviewerDispatch, error) {
+	return e.dispatchReviewer(t, rec, id, nil, last)
 }
 
 // dispatchReviewer records one reviewer attempt in one transaction: the first
@@ -461,7 +464,7 @@ func (e *Engine) beginReviewer(t *openTurn, id string, last bool) (reviewerDispa
 // definitions the preset gives reviewers, or none and the statement that no
 // further lookups are available once the reviewer's bound is reached. A
 // continuation is checked by reservation alone. e.mu is held.
-func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, last bool) (reviewerDispatch, error) {
+func (e *Engine) dispatchReviewer(t *openTurn, rec *dispatch, id string, step *reviewerStep, last bool) (reviewerDispatch, error) {
 	p := e.participantConfig(id)
 	maxOut := budget.ClampOutput(*t.eff.Budgets.ReviewerMaxOutputTokens, e.built.Participants[id].OutputBound)
 	deadline := e.attemptDeadline(t)
@@ -635,7 +638,8 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 	if err != nil {
 		return reviewerDispatch{}, err
 	}
-	e.markRunning(id)
+	d.rec = rec
+	e.markRunning(rec, d.attemptID, d.req.Envelope.Phase)
 	e.armAttempt(t, d.attemptID, d.req.Deadline)
 	return d, nil
 }
@@ -661,7 +665,7 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 	defer e.mu.Unlock()
 	id := d.participant
 	if !e.isOpen(t) {
-		e.releaseLocked(id)
+		e.releaseLocked(d.rec)
 		return
 	}
 	switch {
@@ -686,39 +690,39 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 			// created.
 			if cause, ok := e.continuationBlock(t, id); ok {
 				e.excuseReviewer(t, id, cause, &d.attemptID, false)
-				e.releaseLocked(id)
+				e.releaseLocked(d.rec)
 				return
 			}
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(d.rec)
 		step := &reviewerStep{prior: d.req, res: res, out: out, delimiter: d.delimiter}
-		if err := e.schedule(t, id, func() { e.startReviewerStep(t, id, step) }); err != nil {
+		if err := e.schedule(t, id, phaseReview, func(rec *dispatch) { e.startReviewerStep(t, rec, id, step) }); err != nil {
 			failureReason := reasonReviewerFailed + id + ":error"
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		return
 	}
-	e.releaseLocked(id)
+	e.releaseLocked(d.rec)
 }
 
 // startReviewerStep begins the reviewer attempt that follows an executed
-// lookup step and calls the adapter on its own goroutine. It runs with e.mu
-// held and the pool slot taken. A continuation the context admission
-// refuses fails that reviewer: its lookups cannot be answered, and the turn
-// does not go on without it.
-func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
-	d, err := e.dispatchReviewer(t, id, step, false)
+// lookup step, dispatch rec, and calls the adapter on its own goroutine. It
+// runs with e.mu held and the pool slot taken. A continuation the context
+// admission refuses fails that reviewer: its lookups cannot be answered, and
+// the turn does not go on without it.
+func (e *Engine) startReviewerStep(t *openTurn, rec *dispatch, id string, step *reviewerStep) {
+	d, err := e.dispatchReviewer(t, rec, id, step, false)
 	if err != nil {
 		if (errors.Is(err, errMemberSuspended) || errors.Is(err, errScopeCooling)) && t.excusalAllowed() {
 			if cause, ok := e.continuationBlock(t, id); ok {
 				prior := step.prior.Envelope.AttemptID
 				e.excuseReviewer(t, id, cause, &prior, false)
-				e.releaseLocked(id)
+				e.releaseLocked(rec)
 				return
 			}
 		}
-		if e.requeueCooling(t, id, err, func() { e.startReviewerStep(t, id, step) }) {
+		if e.requeueCooling(rec, err) {
 			return
 		}
 		if r, ok := asRefusal(err); ok && r.kind == budgetContext {
@@ -732,7 +736,7 @@ func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(rec)
 		return
 	}
 	go e.runReviewer(t, d)
@@ -949,7 +953,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		if held, err = e.failedIn(tx, emit, d.participant, d.attemptID, res, fail); err != nil {
 			return err
 		}
-		if err := e.announceRest(tx, emit, d.participant, fail, e.lastInflight(d.participant)); err != nil {
+		if err := e.announceRest(tx, emit, d.rec, fail); err != nil {
 			return err
 		}
 		if isToolStep {
@@ -1144,9 +1148,7 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		return nil, false
 	}
 	e.failedCommitted(d.participant, fail, held)
-	if e.lastInflight(d.participant) {
-		delete(e.running, d.participant)
-	}
+	e.settleRest(d.rec)
 	if step {
 		// Only a verdict's text is delivered at the terminal; a lookup
 		// step's text stays in the journal.
@@ -1295,20 +1297,6 @@ func (e *Engine) recordCompletion(tx *journal.Tx, emit hub.Emit, turnID, partici
 		return err
 	}
 	return nil
-}
-
-// announceRest emits the state a participant rests in once its last attempt
-// has ended. It follows the recording of the attempt's health, which the state
-// reads. e.mu is held.
-func (e *Engine) announceRest(tx *journal.Tx, emit hub.Emit, participant string, fail *failure, idle bool) error {
-	if !idle {
-		return nil
-	}
-	state, err := e.restState(tx, participant, fail)
-	if err != nil {
-		return err
-	}
-	return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: state})
 }
 
 func emitCompleted(emit hub.Emit, turnID, attemptID string, res transport.CompleteResult, usage *wire.ReportedUsage) error {

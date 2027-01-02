@@ -124,10 +124,11 @@ func (e *Engine) planRetry(t *openTurn, req transport.CompleteRequest, f *failur
 }
 
 // enterWait records the retried result and moves the attempt to waiting in
-// one Tx, then gives back the pool slot. It reports false, with nothing
+// one Tx, then gives back d's pool slot. It reports false, with nothing
 // changed, when the Tx failed. e.mu is held.
-func (e *Engine) enterWait(t *openTurn, participant string, req transport.CompleteRequest, usage *transport.Usage, f *failure, p retryPlan) bool {
+func (e *Engine) enterWait(t *openTurn, d *dispatch, req transport.CompleteRequest, usage *transport.Usage, f *failure, p retryPlan) bool {
 	id := req.Envelope.AttemptID
+	participant := d.participant
 	orig := f
 	if f.class == transport.FailureClassNone {
 		// A classless unreachable result is retried as the unreachable class.
@@ -170,7 +171,7 @@ func (e *Engine) enterWait(t *openTurn, participant string, req transport.Comple
 	if exceeded {
 		e.markExceeded(participant)
 	}
-	e.releaseLocked(participant)
+	e.releaseLocked(d)
 	return true
 }
 
@@ -184,53 +185,49 @@ func (e *Engine) retryOpen(t *openTurn, req transport.CompleteRequest) bool {
 	return pending
 }
 
-// waitForSlot queues the waiting attempt for a pool slot like a new dispatch
-// and blocks until it holds one. A queued dispatch holds no slot. The slot is
-// always held on return, even when the attempt's turn ended while it queued,
-// so the caller's release stays balanced; a turn that ended while queued
-// reports false. e.mu is not held.
-func (e *Engine) waitForSlot(t *openTurn, participant string) bool {
+// waitForSlot queues the waiting attempt's dispatch d for a pool slot like a
+// new dispatch, at the tail of its pool's queue, and blocks until it holds
+// one. The record is the attempt's own, kept from its first send. A queued
+// dispatch holds no slot. The slot is always held on return, even when the
+// attempt's turn ended while it queued, so the caller's release stays
+// balanced; a turn that ended while queued reports false. e.mu is not held.
+func (e *Engine) waitForSlot(t *openTurn, d *dispatch) bool {
 	granted := make(chan bool, 1)
 	e.mu.Lock()
-	name := e.poolOf(participant)
+	name := e.poolOf(d.participant)
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
 	if e.occupied(name) < concurrency && !e.sendableQueued(p) {
-		e.takeSlot(participant)
+		e.takeSlot(d)
 		e.mu.Unlock()
 		return true
 	}
-	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
-		return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: participant, State: ParticipantQueued})
-	})
-	if err != nil {
-		e.takeSlot(participant)
+	if err := e.emitQueued(d.participant); err != nil {
+		e.takeSlot(d)
 		e.mu.Unlock()
 		return false
 	}
-	e.queued[participant] = true
-	p.queue = append(p.queue, &queuedDispatch{
-		t:           t,
-		participant: participant,
-		start:       func() { granted <- true },
-		dropped:     func() { granted <- false },
-		retry:       true,
-	})
+	d.start = func(*dispatch) { granted <- true }
+	d.dropped = func() { granted <- false }
+	d.retry = true
+	d.seq = e.nextDispatchSeq()
+	e.enqueue(p, d)
 	e.mu.Unlock()
 	if <-granted {
 		return true
 	}
 	e.mu.Lock()
-	e.takeSlot(participant)
+	e.takeSlot(d)
 	e.mu.Unlock()
 	return false
 }
 
-// takeSlot takes a pool slot for the participant without queueing. e.mu is
-// held.
-func (e *Engine) takeSlot(participant string) {
-	e.poolState(e.poolOf(participant)).running++
-	e.inflight[participant]++
+// takeSlot takes a pool slot for the dispatch without queueing, recording it
+// as the slot's holder. e.mu is held.
+func (e *Engine) takeSlot(d *dispatch) {
+	e.poolState(e.poolOf(d.participant)).running++
+	d.queued = false
+	e.addDispatch(d)
 }
 
 // sendOutcome is what the checks before a retry decided.
@@ -459,8 +456,9 @@ func (e *Engine) endCheck(c *presend, tx *journal.Tx, emit hub.Emit, reason stri
 // Tx. A check that fails decides and nothing is written for the send: a
 // journaled retry is a dispatched one. It reports sendEnded too when the Tx
 // failed. e.mu is held.
-func (e *Engine) sendRetry(t *openTurn, participant string, req transport.CompleteRequest, f *failure, n int) (sendOutcome, time.Time) {
+func (e *Engine) sendRetry(t *openTurn, d *dispatch, req transport.CompleteRequest, f *failure, n int) (sendOutcome, time.Time) {
 	id := req.Envelope.AttemptID
+	participant := d.participant
 	c := &presend{t: t, participant: participant, req: req, f: f, n: n}
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 		*c = presend{t: t, participant: participant, req: req, f: f, n: n}
@@ -505,7 +503,7 @@ func (e *Engine) sendRetry(t *openTurn, participant string, req transport.Comple
 		return c.outcome, c.until
 	}
 	e.calling[id] = true
-	e.markRunning(participant)
+	e.markRunning(d, id, req.Envelope.Phase)
 	return sendDone, time.Time{}
 }
 
