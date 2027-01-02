@@ -1,5 +1,7 @@
 package engine
 
+import "slices"
+
 // dispatch is the engine's record of one request to one participant for one
 // turn: queued for a pool slot, or holding one. The table of them replaces the
 // maps keyed by participant, which are sound only while a participant works in
@@ -20,7 +22,8 @@ type dispatch struct {
 	// dispatch and not yet at rest: its result was handled while another
 	// dispatch of the participant held a slot or queued, or it was granted a
 	// slot from the queue and has not begun an attempt. Its release reports
-	// the rest state unless another dispatch is left to.
+	// the rest state unless a remaining dispatch of the participant owes it
+	// too (releaseLocked).
 	unrested bool
 	// seq is the dispatch's place in arrival order. A dispatch given back to
 	// its pool's queue keeps it.
@@ -59,7 +62,9 @@ func (e *Engine) removeDispatch(d *dispatch) {
 	}
 	for i, x := range e.dispatches {
 		if x == d {
-			e.dispatches = append(e.dispatches[:i], e.dispatches[i+1:]...)
+			// slices.Delete clears the vacated element, so the table does
+			// not keep a removed record, or its turn, reachable.
+			e.dispatches = slices.Delete(e.dispatches, i, i+1)
 			return
 		}
 	}

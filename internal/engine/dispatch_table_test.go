@@ -209,3 +209,36 @@ func TestSelectorFallbackLeavesTheOtherTurnsQueuedRequest(t *testing.T) {
 		t.Fatalf("selector state events %v, want the last queued", states)
 	}
 }
+
+// A selector whose retry is queued for a slot, when its deadline chooses the
+// fallback, is reported at rest: the retry is dropped with the turn's queue
+// and the selector has no dispatch left. The pool has one slot. A's selector
+// request fails with a retryable status and gives its slot back; B's author
+// takes it and is held, so A's retry queues behind it.
+func TestSelectorFallbackDroppingAQueuedRetryReportsTheRest(t *testing.T) {
+	t.Cleanup(engine.AdmitRosterTurns())
+	toml := selectorRoster("timeout = \"60s\"\n", "\n[pools.default]\nconcurrency = 1\n\n[engine]\nmax_open_turns = 2\n")
+	h := enginetest.New(t, toml, nil,
+		enginetest.WithTurnScript("author", "mark-A", httpStep(500)),
+		enginetest.WithTurnScript("author", "mark-B", enginetest.Reply(authorText)),
+		enginetest.WithRand(constReader(0)),
+	)
+	h.HoldTurn("author", "mark-B")
+	a, err := h.Engine.Submit(selectReq("a", "question mark-A"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := awaitWaits(t, h, 1)
+	b := submitNamed(t, h, "b", "mark-B")
+	waitFor(t, "B's author in flight", func() bool { return len(attemptsOf(h, b, "author")) == 1 })
+	h.Clock.Advance(time.Duration(waits[0].DelayMs) * time.Millisecond)
+	waitFor(t, "A's selector retry queued", func() bool { return h.Engine.QueuedDispatches(selectorLabel) == 1 })
+	h.Clock.Advance(time.Minute)
+	waitFor(t, "A's fallback", func() bool { return hasSelection(t, h, a.TurnID) })
+	waitFor(t, "the retry's slot given back", func() bool {
+		return h.Engine.QueuedDispatches(selectorLabel) == 0 && h.Engine.Inflight(selectorLabel) == 0
+	})
+	if states := stateEvents(h, selectorLabel); len(states) == 0 || states[len(states)-1] != engine.ParticipantIdle {
+		t.Fatalf("selector state events %v, want the last idle", states)
+	}
+}

@@ -187,10 +187,11 @@ func (e *Engine) release(t *openTurn, participant, attemptID string) {
 // and starts the head of the queue while slots remain. It changes that
 // dispatch's record and the pool, and no other dispatch's, whatever turn it
 // belongs to. A dispatch still marked running here ended without reporting
-// idle (its result was never accepted), and one marked unrested left its rest
-// to another dispatch of the participant, so the participant is reported at
-// rest now, when none of its dispatches holds a slot or queues. Otherwise one
-// that holds a slot owes the rest in its place.
+// idle (its result was never accepted), and one marked unrested has its rest
+// still owed. Its rest is reported now unless a dispatch of the participant
+// that remains reports it: one queued, or one holding a slot that is itself
+// running or unrested. The state is worked out from the dispatches that
+// remain, so a slot holder whose result was handled counts as at rest.
 func (e *Engine) releaseLocked(t *openTurn, participant, attemptID string) {
 	name := e.poolOf(participant)
 	p := e.poolState(name)
@@ -199,11 +200,10 @@ func (e *Engine) releaseLocked(t *openTurn, participant, attemptID string) {
 	}
 	d := e.dropSlot(t, participant, attemptID)
 	owed := d != nil && (d.running || d.unrested)
-	if owed {
-		if o := e.findDispatch(func(o *dispatch) bool { return o.participant == participant && !o.queued }); o != nil {
-			o.unrested = true
-			owed = false
-		}
+	if owed && e.findDispatch(func(o *dispatch) bool {
+		return o.participant == participant && !o.queued && (o.running || o.unrested)
+	}) != nil {
+		owed = false
 	}
 	if owed && !e.queuedAny(participant) {
 		// A cancelling or unknown participant is reported by syncParticipant.

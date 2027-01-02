@@ -112,3 +112,38 @@ func TestRequeuedDispatchKeepsItsArrivalPlace(t *testing.T) {
 		t.Fatalf("requeued record queued %v, pool running %d, records %d", later.queued, p.running, len(e.dispatches))
 	}
 }
+
+// Releasing one turn's dispatch changes its record and the pool, and no
+// other: the same participant's running dispatch in another turn keeps its
+// record as it was, and the table keeps nothing of the released one.
+func TestReleaseLeavesAnotherTurnsRecordAsItWas(t *testing.T) {
+	e := &Engine{
+		roster: &config.Roster{Participants: []config.Participant{{ID: "author", Endpoint: "ep"}}},
+		clock:  realClock{},
+		pools:  map[string]*pool{},
+		closed: true, // the journal transaction refuses; the events are not under test
+	}
+	a, b := &openTurn{}, &openTurn{}
+	e.openLocked(a)
+	e.openLocked(b)
+	p := e.poolState(e.poolOf("author"))
+	p.running = 2
+	e.addDispatch(a, "author", false, "att-a", phaseAuthor).running = true
+	other := e.addDispatch(b, "author", false, "att-b", phaseAuthor)
+	other.running = true
+	// A's result is handled while B's dispatch holds a slot: A's rest is owed.
+	e.endRunning("att-a")
+	before := *other
+	e.releaseLocked(a, "author", "att-a")
+	if *other != before {
+		t.Fatalf("B's record changed: %+v, was %+v", *other, before)
+	}
+	if p.running != 1 || len(e.dispatches) != 1 || e.dispatches[0] != other {
+		t.Fatalf("pool running %d, records %v; want B's alone", p.running, e.dispatches)
+	}
+	for _, d := range e.dispatches[len(e.dispatches):cap(e.dispatches)] {
+		if d != nil {
+			t.Fatalf("the table's backing array keeps a removed record: %+v", d)
+		}
+	}
+}

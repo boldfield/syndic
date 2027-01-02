@@ -507,6 +507,11 @@ func (e *Engine) chooseFallbackLocked(t *openTurn, cause string) {
 			if err := tx.EndWaitingAttempt(sel.attemptID); err != nil {
 				return err
 			}
+			// A retry queued for a slot is dropped with the turn's queue and
+			// its pool told, by the dispatches that survive the drop.
+			if err := e.reportDroppedIn(tx, emit, t, nil); err != nil {
+				return err
+			}
 			waiting = true
 		} else {
 			if _, err := tx.BumpEpoch(t.id); err != nil {
