@@ -145,7 +145,7 @@ func (e *Engine) holdIn(tx *journal.Tx, emit hub.Emit, attemptID, participant st
 // and hold capacity for every in-flight attempt, record the phase for a
 // cancel, end the turn and emit turn_state. e.mu is held.
 func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason string) (*terminal, error) {
-	return e.endStagedIn(tx, emit, t, state, reason, nil)
+	return e.endStagedIn(tx, emit, t, state, reason, nil, nil)
 }
 
 // endStagedIn is endIn for a Tx that ends more than one turn. staged names
@@ -153,9 +153,11 @@ func (e *Engine) endIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason
 // yet applied to memory: a queued dispatch of t whose participant is among
 // them is reported cancelling, as it will be once the Tx commits, where
 // memory alone would report its rest state. The participants t's in-flight
-// attempts hold are added to it for the turns ended after t. A nil staged
-// ends t alone. e.mu is held.
-func (e *Engine) endStagedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason string, staged map[string]bool) (*terminal, error) {
+// attempts hold are added to it for the turns ended after t. ending names
+// every turn, delivering ones included, that the Tx ends or stops: their
+// dispatches do not outlive it, so they do not keep a participant of t's
+// queue from its rest state. Nil staged and ending end t alone. e.mu is held.
+func (e *Engine) endStagedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, reason string, staged map[string]bool, ending map[*openTurn]bool) (*terminal, error) {
 	if _, err := tx.BumpEpoch(t.id); err != nil {
 		return nil, err
 	}
@@ -179,6 +181,16 @@ func (e *Engine) endStagedIn(tx *journal.Tx, emit hub.Emit, t *openTurn, state, 
 			var err error
 			if next, err = e.restState(tx, id, nil); err != nil {
 				return nil, err
+			}
+			// Another turn's dispatch of the participant outlives this
+			// turn's, so it is not idle.
+			if next == ParticipantIdle {
+				switch {
+				case e.otherDispatch(t, id, true, ending):
+					next = ParticipantRunning
+				case e.otherDispatch(t, id, false, ending):
+					next = ParticipantQueued
+				}
 			}
 		}
 		if err := emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: id, State: next}); err != nil {
@@ -616,9 +628,9 @@ func (e *Engine) syncParticipant(id string) {
 	if want == "" {
 		delete(e.pstate, id)
 		switch {
-		case e.running[id]:
+		case e.runningAny(id):
 			state = ParticipantRunning
-		case e.queued[id]:
+		case e.queuedAny(id):
 			state = ParticipantQueued
 		default:
 			state = ParticipantIdle

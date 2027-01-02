@@ -30,6 +30,8 @@ type queuedDispatch struct {
 	t           *openTurn
 	participant string
 	start       func()
+	// rec is the dispatch's record in the table while it queues.
+	rec *dispatch
 	// dropped, when set, runs instead of start if the turn ended while the
 	// dispatch queued, with Engine.mu held.
 	dropped func()
@@ -56,7 +58,7 @@ func (e *Engine) poolState(name string) *pool {
 // schedule admits a dispatch to its pool. With a free slot and nothing ahead
 // of it, start runs at once; otherwise the dispatch queues, first in first
 // out, and the participant is queued. e.mu is held.
-func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
+func (e *Engine) schedule(t *openTurn, participant, phase string, start func()) error {
 	// A delivering turn has ended and its deadline with it; only its
 	// deliveries run.
 	if !t.delivering && (!e.isOpen(t) || e.turnExpired(t)) {
@@ -66,7 +68,7 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	p := e.poolState(name)
 	concurrency, _ := e.roster.PoolFor(name)
 	if e.occupied(name) < concurrency && !e.sendableQueued(p) && (t.delivering || !e.sendBlocked(participant)) {
-		e.launch(p, participant, start)
+		e.launch(p, e.addDispatch(t, participant, false, "", phase), start)
 		return nil
 	}
 	err := e.tx(func(tx *journal.Tx, emit hub.Emit) error {
@@ -75,19 +77,19 @@ func (e *Engine) schedule(t *openTurn, participant string, start func()) error {
 	if err != nil {
 		return err
 	}
-	e.queued[participant] = true
-	p.queue = append(p.queue, &queuedDispatch{t: t, participant: participant, start: start})
+	p.queue = append(p.queue, &queuedDispatch{t: t, participant: participant, start: start, rec: e.addDispatch(t, participant, true, "", phase)})
 	e.armWake(name, p)
 	return nil
 }
 
-// launch takes a slot of the pool for the participant's dispatch and runs
-// start. e.mu is held.
-func (e *Engine) launch(p *pool, participant string, start func()) {
+// launch takes a slot of the pool for the dispatch d and runs start. A
+// dispatch that queued keeps its record, with the attempt id and phase it had
+// while it queued: a retry's attempt already exists. e.mu is held.
+func (e *Engine) launch(p *pool, d *dispatch, start func()) {
 	p.running++
-	e.inflight[participant]++
+	d.queued = false
 	if hook := e.beforeStartHook; hook != nil {
-		hook(participant)
+		hook(d.participant)
 	}
 	start()
 }
@@ -160,36 +162,46 @@ func (e *Engine) armWake(name string, p *pool) {
 	})
 }
 
-// lastInflight reports whether the dispatch completing now is the participant's
-// only one holding a slot, so its completion takes the participant to idle.
-// Dispatches abandoned at a deadline hold their slot until Complete returns.
+// lastInflight reports whether the dispatch completing now is the
+// participant's only one holding a slot, in any turn, so its completion takes
+// the participant to idle. A participant's state is one value (v17 section 3),
+// so another turn's request still in flight keeps it running. Dispatches
+// abandoned at a deadline hold their slot until Complete returns.
 func (e *Engine) lastInflight(participant string) bool {
-	return e.inflight[participant] <= 1
+	return e.inflight(participant) <= 1 && !e.queuedAny(participant)
 }
 
-// release gives back the pool slot of an attempt whose Complete call has
-// returned.
-func (e *Engine) release(participant string) {
+// release gives back the pool slot of turn t's attempt whose Complete call has
+// returned. An empty attemptID names a dispatch that has begun no attempt.
+func (e *Engine) release(t *openTurn, participant, attemptID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.releaseLocked(participant)
+	e.releaseLocked(t, participant, attemptID)
 }
 
-// releaseLocked frees the participant's slot and starts the head of the
-// queue while slots remain. A participant still marked running here ended
-// without reporting idle (its result was never accepted), so it does now.
-func (e *Engine) releaseLocked(participant string) {
+// releaseLocked frees the slot of one dispatch of turn t to the participant
+// and starts the head of the queue while slots remain. It changes that
+// dispatch's record and the pool, and no other dispatch's, whatever turn it
+// belongs to. A dispatch still marked running here ended without reporting
+// idle (its result was never accepted), and one marked unrested left its rest
+// to another dispatch of the participant, so the participant is reported at
+// rest now, when none of its dispatches holds a slot or queues. Otherwise one
+// that holds a slot owes the rest in its place.
+func (e *Engine) releaseLocked(t *openTurn, participant, attemptID string) {
 	name := e.poolOf(participant)
 	p := e.poolState(name)
 	if p.running > 0 {
 		p.running--
 	}
-	if e.inflight[participant] > 0 {
-		e.inflight[participant]--
+	d := e.dropSlot(t, participant, attemptID)
+	owed := d != nil && (d.running || d.unrested)
+	if owed {
+		if o := e.findDispatch(func(o *dispatch) bool { return o.participant == participant && !o.queued }); o != nil {
+			o.unrested = true
+			owed = false
+		}
 	}
-	// A newer dispatch of the same participant may still be running.
-	if e.inflight[participant] == 0 && e.running[participant] {
-		delete(e.running, participant)
+	if owed && !e.queuedAny(participant) {
 		// A cancelling or unknown participant is reported by syncParticipant.
 		if e.specialState(participant) == "" {
 			_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
@@ -246,14 +258,14 @@ func (e *Engine) kick(name string) {
 		}
 		head := p.queue[idx]
 		p.queue = append(p.queue[:idx], p.queue[idx+1:]...)
-		delete(e.queued, head.participant)
 		if !e.isOpen(head.t) && !head.t.delivering {
+			e.removeDispatch(head.rec)
 			if head.dropped != nil {
 				head.dropped()
 			}
 			continue
 		}
-		e.launch(p, head.participant, head.start)
+		e.launch(p, head.rec, head.start)
 	}
 	e.armWake(name, p)
 }
@@ -277,7 +289,7 @@ func (e *Engine) dropQueued(t *openTurn) {
 		kept := p.queue[:0]
 		for _, q := range p.queue {
 			if q.t == t {
-				delete(e.queued, q.participant)
+				e.removeDispatch(q.rec)
 				if q.dropped != nil {
 					q.dropped()
 				}

@@ -786,7 +786,7 @@ func (e *Engine) announceHealth(tx *journal.Tx, emit hub.Emit, endpoint, model s
 		if p.Endpoint != endpoint || (model != "" && p.Model != model) {
 			continue
 		}
-		if !e.built.Participants[p.ID].Usable || e.running[p.ID] || e.queued[p.ID] || e.specialState(p.ID) != "" {
+		if !e.built.Participants[p.ID].Usable || e.runningAny(p.ID) || e.queuedAny(p.ID) || e.specialState(p.ID) != "" {
 			continue
 		}
 		state, err := e.restState(tx, p.ID, nil)
@@ -884,7 +884,6 @@ func (e *Engine) flushSuspended() {
 		}
 		p.queue = kept
 		for _, q := range stopped {
-			delete(e.queued, q.participant)
 			// The refused begin never runs the participant, so no release
 			// announces it: it rests here at what its rows now show.
 			_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
@@ -897,7 +896,7 @@ func (e *Engine) flushSuspended() {
 				}
 				return emit("", wire.EventKindParticipantState, wire.EvParticipantState{Participant: q.participant, State: state})
 			})
-			e.launch(p, q.participant, q.start)
+			e.launch(p, q.rec, q.start)
 		}
 	}
 }

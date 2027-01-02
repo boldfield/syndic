@@ -334,8 +334,17 @@ func (e *Engine) stopTerminals() ([]*terminal, *terminal, error) {
 			for _, h := range deliveries.holds {
 				staged[h.participant] = true
 			}
+			// Every queue of these turns and deliveries is dropped once the
+			// Tx commits, so none of their dispatches outlives it.
+			ending := map[*openTurn]bool{}
 			for _, t := range turns {
-				term, err := e.endStagedIn(tx, emit, t, StateIncomplete, reasonEngineStop, staged)
+				ending[t] = true
+			}
+			for _, t := range e.deliveries {
+				ending[t] = true
+			}
+			for _, t := range turns {
+				term, err := e.endStagedIn(tx, emit, t, StateIncomplete, reasonEngineStop, staged, ending)
 				if err != nil {
 					return err
 				}

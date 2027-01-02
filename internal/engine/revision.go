@@ -92,7 +92,7 @@ func historyOf(t *openTurn) *history.Document {
 // with e.mu held after the last required reviewer's accepted result.
 func (e *Engine) startRevision(t *openTurn) {
 	t.revising = true
-	if err := e.schedule(t, t.author, func() { e.startAuthor(t) }); err != nil {
+	if err := e.schedule(t, t.author, phaseAuthor, func() { e.startAuthor(t) }); err != nil {
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
 	}
 }

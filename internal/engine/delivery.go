@@ -83,7 +83,7 @@ func (e *Engine) deliverTerminal(t *openTurn, state, reason string) {
 	t.schedulingDeliveries = true
 	for _, id := range recipients {
 		// A scheduling failure drops that one delivery and no other.
-		if err := e.schedule(t, id, func() { e.startDelivery(t, id, msgs) }); err != nil {
+		if err := e.schedule(t, id, phaseDelivery, func() { e.startDelivery(t, id, msgs) }); err != nil {
 			log.Printf("engine: turn %s: delivery to %s not scheduled: %v", t.id, id, err)
 		}
 	}
@@ -178,11 +178,11 @@ func approvingRoundExcusals(xs []journal.Excusal, ids []string) []prompt.Excused
 func (e *Engine) startDelivery(t *openTurn, id string, msgs []transport.Message) {
 	d, sent, err := e.beginDelivery(t, id, msgs)
 	if err != nil || !sent {
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, "")
 		e.pruneDelivery(t)
 		return
 	}
-	e.markRunning(id)
+	e.markRunning(t, id, d.attemptID, phaseDelivery)
 	e.armAttemptWith(t, d.attemptID, d.req.Deadline, func() { e.onDeliveryDeadline(t, d) })
 	go e.runDelivery(t, d)
 }
@@ -341,7 +341,7 @@ func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, id st
 func (e *Engine) runDelivery(t *openTurn, d reviewerDispatch) {
 	res, fail := e.complete(t, d.participant, d.req)
 	e.completeDelivery(t, d, res, fail)
-	e.release(d.participant)
+	e.release(t, d.participant, d.attemptID)
 }
 
 // completeDelivery stores a delivery's result with its status and usage. The
@@ -408,10 +408,8 @@ func (e *Engine) completeDelivery(t *openTurn, d reviewerDispatch, res transport
 		e.lateCommitted(d.attemptID, res)
 		return
 	}
-	e.failedCommitted(d.participant, fail, held)
-	if e.lastInflight(d.participant) {
-		delete(e.running, d.participant)
-	}
+	e.failedCommitted(t, d.participant, fail, held)
+	e.endRunning(d.attemptID)
 }
 
 // onDeliveryDeadline ends a delivery that is still pending at its deadline:

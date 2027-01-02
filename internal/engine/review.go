@@ -283,10 +283,8 @@ func (e *Engine) completeAuthorReview(t *openTurn, attemptID string, req transpo
 		e.lateCommitted(attemptID, res)
 		return false, false
 	}
-	e.failedCommitted(t.author, fail, held)
-	if e.lastInflight(t.author) {
-		delete(e.running, t.author)
-	}
+	e.failedCommitted(t, t.author, fail, held)
+	e.endRunning(attemptID)
 	if ended {
 		e.commitTerminal(t, term)
 		e.launchCancels(term)
@@ -346,7 +344,7 @@ func (e *Engine) runReviewers(t *openTurn) {
 		if _, out := t.excused[id]; out {
 			continue
 		}
-		if err := e.schedule(t, id, func() { e.startReviewer(t, id) }); err != nil {
+		if err := e.schedule(t, id, phaseReview, func() { e.startReviewer(t, id) }); err != nil {
 			failureReason := reasonReviewerFailed + id + ":error"
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
@@ -365,7 +363,7 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
-			e.releaseLocked(id)
+			e.releaseLocked(t, id, "")
 			return
 		}
 		// A dispatch removed from the queue because the reviewer became
@@ -373,14 +371,14 @@ func (e *Engine) startReviewer(t *openTurn, id string) {
 		if errors.Is(err, errMemberSuspended) && t.excusalAllowed() {
 			if cause, ok := e.suspendedCause(id); ok {
 				e.excuseReviewer(t, id, "suspended:"+cause, nil, true)
-				e.releaseLocked(id)
+				e.releaseLocked(t, id, "")
 				return
 			}
 		}
 		failureReason := reasonReviewerFailed + id + ":" + failStatus(err)
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 		e.finishLocked(t, StateIncomplete, failureReason)
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, "")
 		return
 	}
 	t.reviewersBegun++
@@ -400,11 +398,11 @@ func (e *Engine) runReviewer(t *openTurn, d reviewerDispatch) {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.releaseLocked(d.participant)
+	e.releaseLocked(t, d.participant, d.attemptID)
 	if repair == nil || !e.isOpen(t) {
 		return
 	}
-	err := e.schedule(t, d.participant, func() { e.startRepair(t, d, *repair) })
+	err := e.schedule(t, d.participant, phaseReview, func() { e.startRepair(t, d, *repair) })
 	if err != nil {
 		failureReason := fmt.Sprintf("%s%s:error", reasonReviewerFailed, d.participant)
 		log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
@@ -441,10 +439,10 @@ func (e *Engine) startRepair(t *openTurn, orig reviewerDispatch, original string
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
-		e.releaseLocked(orig.participant)
+		e.releaseLocked(t, orig.participant, "")
 		return
 	}
-	e.markRunning(orig.participant)
+	e.markRunning(t, orig.participant, rd.attemptID, phaseReview)
 	e.armAttempt(t, rd.attemptID, rd.req.Deadline)
 	go e.runReviewer(t, *rd)
 }
@@ -635,7 +633,7 @@ func (e *Engine) dispatchReviewer(t *openTurn, id string, step *reviewerStep, la
 	if err != nil {
 		return reviewerDispatch{}, err
 	}
-	e.markRunning(id)
+	e.markRunning(t, id, d.attemptID, phaseReview)
 	e.armAttempt(t, d.attemptID, d.req.Deadline)
 	return d, nil
 }
@@ -661,7 +659,7 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 	defer e.mu.Unlock()
 	id := d.participant
 	if !e.isOpen(t) {
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, d.attemptID)
 		return
 	}
 	switch {
@@ -686,20 +684,20 @@ func (e *Engine) executeReviewerStep(t *openTurn, d reviewerDispatch, res transp
 			// created.
 			if cause, ok := e.continuationBlock(t, id); ok {
 				e.excuseReviewer(t, id, cause, &d.attemptID, false)
-				e.releaseLocked(id)
+				e.releaseLocked(t, id, d.attemptID)
 				return
 			}
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, d.attemptID)
 		step := &reviewerStep{prior: d.req, res: res, out: out, delimiter: d.delimiter}
-		if err := e.schedule(t, id, func() { e.startReviewerStep(t, id, step) }); err != nil {
+		if err := e.schedule(t, id, phaseReview, func() { e.startReviewerStep(t, id, step) }); err != nil {
 			failureReason := reasonReviewerFailed + id + ":error"
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		return
 	}
-	e.releaseLocked(id)
+	e.releaseLocked(t, id, d.attemptID)
 }
 
 // startReviewerStep begins the reviewer attempt that follows an executed
@@ -714,7 +712,7 @@ func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 			if cause, ok := e.continuationBlock(t, id); ok {
 				prior := step.prior.Envelope.AttemptID
 				e.excuseReviewer(t, id, cause, &prior, false)
-				e.releaseLocked(id)
+				e.releaseLocked(t, id, d.attemptID)
 				return
 			}
 		}
@@ -732,7 +730,7 @@ func (e *Engine) startReviewerStep(t *openTurn, id string, step *reviewerStep) {
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, d.attemptID)
 		return
 	}
 	go e.runReviewer(t, d)
@@ -1143,10 +1141,8 @@ func (e *Engine) completeReviewer(t *openTurn, d reviewerDispatch, res transport
 		e.lateCommitted(d.attemptID, res)
 		return nil, false
 	}
-	e.failedCommitted(d.participant, fail, held)
-	if e.lastInflight(d.participant) {
-		delete(e.running, d.participant)
-	}
+	e.failedCommitted(t, d.participant, fail, held)
+	e.endRunning(d.attemptID)
 	if step {
 		// Only a verdict's text is delivered at the terminal; a lookup
 		// step's text stays in the journal.

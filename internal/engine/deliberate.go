@@ -48,7 +48,7 @@ func (e *Engine) startProposals(t *openTurn) {
 		if !e.isOpen(t) {
 			return
 		}
-		if err := e.schedule(t, id, func() { e.startProposer(t, i) }); err != nil {
+		if err := e.schedule(t, id, phaseProposal, func() { e.startProposer(t, i) }); err != nil {
 			e.finishLocked(t, StateIncomplete, reasonProposalFailed+id)
 			return
 		}
@@ -69,7 +69,7 @@ func (e *Engine) startProposer(t *openTurn, i int) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonProposalFailed+id)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, "")
 		return
 	}
 	go e.runProposer(t, i, req)
@@ -92,7 +92,7 @@ func (e *Engine) startProposerStep(t *openTurn, i int, step *reviewerStep) {
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, "")
 		return
 	}
 	go e.runProposer(t, i, req)
@@ -109,7 +109,7 @@ func (e *Engine) runProposer(t *openTurn, i int, req transport.CompleteRequest) 
 		})
 		return
 	}
-	e.release(id)
+	e.release(t, id, req.Envelope.AttemptID)
 }
 
 // executePhaseStep runs the accepted lookup step of a proposer or a critic
@@ -133,7 +133,7 @@ func (e *Engine) executePhaseStep(t *openTurn, role carrierRole, id, reason stri
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.isOpen(t) {
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, req.Envelope.AttemptID)
 		return
 	}
 	switch {
@@ -152,16 +152,16 @@ func (e *Engine) executePhaseStep(t *openTurn, role carrierRole, id, reason stri
 			t.reviewerCalls = map[string]int{}
 		}
 		t.reviewerCalls[id] += out.used
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, req.Envelope.AttemptID)
 		step := &reviewerStep{prior: req, res: res, out: out}
-		if err := e.schedule(t, id, func() { next(step) }); err != nil {
+		if err := e.schedule(t, id, req.Envelope.Phase, func() { next(step) }); err != nil {
 			failureReason := reason + id + ":error"
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
 		return
 	}
-	e.releaseLocked(id)
+	e.releaseLocked(t, id, req.Envelope.AttemptID)
 }
 
 // phaseRequest returns the messages of a proposer's or critic's attempt and
@@ -334,7 +334,7 @@ func (e *Engine) dispatchProposer(t *openTurn, id string, step *reviewerStep) (t
 		return transport.CompleteRequest{}, err
 	}
 	t.proposalAttempts[attemptID] = id
-	e.markRunning(id)
+	e.markRunning(t, id, attemptID, phaseProposal)
 	e.armAttempt(t, attemptID, deadline)
 	return req, nil
 }
@@ -431,10 +431,8 @@ func (e *Engine) completeProposal(t *openTurn, i int, req transport.CompleteRequ
 		e.lateCommitted(attemptID, res)
 		return
 	}
-	e.failedCommitted(id, fail, held)
-	if e.lastInflight(id) {
-		delete(e.running, id)
-	}
+	e.failedCommitted(t, id, fail, held)
+	e.endRunning(attemptID)
 	if step {
 		return true
 	}
@@ -476,7 +474,7 @@ func (e *Engine) startCritiques(t *openTurn) {
 		if !e.isOpen(t) {
 			return
 		}
-		if err := e.schedule(t, id, func() { e.startCritic(t, i) }); err != nil {
+		if err := e.schedule(t, id, phaseCritique, func() { e.startCritic(t, i) }); err != nil {
 			e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+id)
 			return
 		}
@@ -497,7 +495,7 @@ func (e *Engine) startCritic(t *openTurn, i int) {
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonCritiqueFailed+id)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, "")
 		return
 	}
 	go e.runCritic(t, i, req)
@@ -520,7 +518,7 @@ func (e *Engine) startCriticStep(t *openTurn, i int, step *reviewerStep) {
 			log.Printf("engine: turn %s: ended %s: %v", t.id, failureReason, err)
 			e.finishLocked(t, StateIncomplete, failureReason)
 		}
-		e.releaseLocked(id)
+		e.releaseLocked(t, id, "")
 		return
 	}
 	go e.runCritic(t, i, req)
@@ -537,7 +535,7 @@ func (e *Engine) runCritic(t *openTurn, i int, req transport.CompleteRequest) {
 		})
 		return
 	}
-	e.release(id)
+	e.release(t, id, req.Envelope.AttemptID)
 }
 
 // dispatchCritic records the request message and the critic's attempt,
@@ -658,7 +656,7 @@ func (e *Engine) dispatchCritic(t *openTurn, i int, step *reviewerStep) (transpo
 		return transport.CompleteRequest{}, err
 	}
 	t.critiqueAttempts[attemptID] = id
-	e.markRunning(id)
+	e.markRunning(t, id, attemptID, phaseCritique)
 	e.armAttempt(t, attemptID, deadline)
 	return req, nil
 }
@@ -750,10 +748,8 @@ func (e *Engine) completeCritique(t *openTurn, i int, req transport.CompleteRequ
 		e.lateCommitted(attemptID, res)
 		return
 	}
-	e.failedCommitted(id, fail, held)
-	if e.lastInflight(id) {
-		delete(e.running, id)
-	}
+	e.failedCommitted(t, id, fail, held)
+	e.endRunning(attemptID)
 	if step {
 		return true
 	}

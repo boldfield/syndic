@@ -33,7 +33,7 @@ func (e *Engine) runTurn(t *openTurn) {
 		e.startProposals(t)
 		return
 	}
-	if err := e.schedule(t, t.author, func() { e.startAuthor(t) }); err != nil {
+	if err := e.schedule(t, t.author, phaseAuthor, func() { e.startAuthor(t) }); err != nil {
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
 	}
 }
@@ -48,13 +48,13 @@ func (e *Engine) startAuthor(t *openTurn) {
 		}
 		if r, ok := asRefusal(err); ok {
 			e.finishBudget(t, r)
-			e.releaseLocked(t.author)
+			e.releaseLocked(t, t.author, "")
 			return
 		}
 		// Nothing was written for the dispatch; end the turn so the engine
 		// does not stay busy.
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+failStatus(err))
-		e.releaseLocked(t.author)
+		e.releaseLocked(t, t.author, "")
 		return
 	}
 	go e.runAuthor(t, req, attemptID)
@@ -76,10 +76,10 @@ func (e *Engine) runAuthor(t *openTurn, req transport.CompleteRequest, attemptID
 		return
 	}
 	if t.integrationRepair != nil {
-		e.repairIntegration(t)
+		e.repairIntegration(t, attemptID)
 		return
 	}
-	e.release(t.author)
+	e.release(t, t.author, attemptID)
 	if proceed {
 		e.runReviewers(t)
 	}
@@ -111,7 +111,7 @@ func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, att
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.isOpen(t) {
-		e.releaseLocked(t.author)
+		e.releaseLocked(t, t.author, attemptID)
 		return
 	}
 	switch {
@@ -128,13 +128,13 @@ func (e *Engine) executeToolStep(t *openTurn, req transport.CompleteRequest, att
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"tool_step:"+out.ended)
 	default:
 		t.toolCallsUsed += out.used
-		e.releaseLocked(t.author)
-		if err := e.schedule(t, t.author, func() { e.startAuthorStep(t, req, res, out) }); err != nil {
+		e.releaseLocked(t, t.author, attemptID)
+		if err := e.schedule(t, t.author, phaseAuthor, func() { e.startAuthorStep(t, req, res, out) }); err != nil {
 			e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
 		}
 		return
 	}
-	e.releaseLocked(t.author)
+	e.releaseLocked(t, t.author, attemptID)
 }
 
 // performToolStep executes the step of caller, the author or a required
@@ -236,7 +236,7 @@ func (e *Engine) startAuthorStep(t *openTurn, prior transport.CompleteRequest, r
 		} else {
 			e.finishLocked(t, StateIncomplete, reasonAuthorFailed+failStatus(err))
 		}
-		e.releaseLocked(t.author)
+		e.releaseLocked(t, t.author, "")
 		return
 	}
 	go e.runAuthor(t, req, attemptID)
@@ -424,7 +424,7 @@ func (e *Engine) dispatchAuthorWith(t *openTurn, msgs []transport.Message, defs 
 	if err != nil {
 		return transport.CompleteRequest{}, "", err
 	}
-	e.markRunning(t.author)
+	e.markRunning(t, t.author, attemptID, phaseAuthor)
 	e.armAttempt(t, attemptID, deadline)
 	return req, attemptID, nil
 }
@@ -538,10 +538,8 @@ func (e *Engine) completeAuthor(t *openTurn, attemptID string, req transport.Com
 		e.finishLocked(t, StateIncomplete, reasonAuthorFailed+"error")
 		return false
 	}
-	e.failedCommitted(t.author, fail, held)
-	if e.lastInflight(t.author) {
-		delete(e.running, t.author)
-	}
+	e.failedCommitted(t, t.author, fail, held)
+	e.endRunning(attemptID)
 	if step {
 		return true
 	}

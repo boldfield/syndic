@@ -216,12 +216,12 @@ func (e *Engine) participantStatus(p config.Participant) wire.Participant {
 		}
 	case e.cancelling[p.ID] > 0:
 		ws.State = ParticipantCancelling
-	case e.queued[p.ID]:
+	case e.queuedAny(p.ID):
 		// Waiting for a slot is more current than an earlier hold.
 		ws.State = ParticipantQueued
 	case e.specialState(p.ID) != "":
 		ws.State = ParticipantUnknown
-	case e.running[p.ID]:
+	case e.runningAny(p.ID):
 		ws.State = ParticipantRunning
 	default:
 		ws.State = ParticipantIdle
