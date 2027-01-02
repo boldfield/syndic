@@ -178,10 +178,12 @@ func (e *Engine) release(d *dispatch) {
 // head of the queue while slots remain. It changes d's record and its pool
 // and no other dispatch's. A dispatch that was reported queued or running
 // and whose end no Tx announced (its result was never accepted, or it was
-// begun for nothing) is announced now, when the participant has no other
-// slot-holding dispatch to report: queued when another of its dispatches
-// waits, else its rest. A cancelling or unknown participant is reported by
-// syncParticipant instead. e.mu is held.
+// begun for nothing) is announced now, unless another dispatch of the
+// participant is active (otherActive) and reports it when its own request
+// ends: queued when another of its dispatches waits, else its rest. A holder
+// that has already rested holds nothing back, so the last slot given back
+// never leaves the stream at running. A cancelling or unknown participant is
+// reported by syncParticipant instead. e.mu is held.
 func (e *Engine) releaseLocked(d *dispatch) {
 	name := e.poolOf(d.participant)
 	p := e.poolState(name)
@@ -189,7 +191,7 @@ func (e *Engine) releaseLocked(d *dispatch) {
 		p.running--
 	}
 	d.queued = false
-	if e.holders(d.participant) == 0 && d.announced && !d.rested && e.specialState(d.participant) == "" {
+	if !e.otherActive(d) && d.announced && !d.rested && e.specialState(d.participant) == "" {
 		_ = e.tx(func(tx *journal.Tx, emit hub.Emit) error {
 			// The rest state is what the health rows show, idle when
 			// they show nothing, unless another dispatch still waits.

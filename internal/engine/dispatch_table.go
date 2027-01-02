@@ -102,16 +102,20 @@ func (e *Engine) holders(participant string) int {
 	return n
 }
 
-// otherHolders is the number of the participant's slot-holding dispatches
-// other than d. e.mu is held.
-func (e *Engine) otherHolders(d *dispatch) int {
-	n := 0
+// otherActive reports whether a dispatch of the participant other than d
+// holds a slot with its request begun and its rest not yet announced: the
+// participant was last reported running on its account, and that dispatch
+// reports the participant when its own request ends. A holder whose rest was
+// announced (an author inside an accepted tool step) is not active: the
+// participant is already at rest on its account, and d's end, not that
+// holder's, must report what is left. e.mu is held.
+func (e *Engine) otherActive(d *dispatch) bool {
 	for _, o := range e.dispatches {
-		if o != d && o.participant == d.participant && !o.queued {
-			n++
+		if o != d && o.participant == d.participant && !o.queued && o.running && !o.rested {
+			return true
 		}
 	}
-	return n
+	return false
 }
 
 // lastInflight reports whether the dispatch completing now is the
@@ -176,11 +180,14 @@ func (e *Engine) restStateAfter(tx *journal.Tx, d *dispatch, f *failure) (string
 
 // announceRest emits the state the participant rests in once d's request has
 // ended, in the Tx that handled its result. It emits nothing while another
-// of the participant's dispatches holds a slot: that one reports when it
-// ends. It follows the recording of the attempt's health, which the state
-// reads; settleRest marks the record once the Tx committed. e.mu is held.
+// of the participant's dispatches is active (otherActive): the participant
+// stays running on that one's account, and it reports when its request ends.
+// A holder that has already rested does not hold the announcement back: the
+// stream would otherwise stay at running after every slot was given back.
+// It follows the recording of the attempt's health, which the state reads;
+// settleRest marks the record once the Tx committed. e.mu is held.
 func (e *Engine) announceRest(tx *journal.Tx, emit hub.Emit, d *dispatch, fail *failure) error {
-	if e.otherHolders(d) > 0 {
+	if e.otherActive(d) {
 		return nil
 	}
 	state, err := e.restStateAfter(tx, d, fail)
@@ -191,11 +198,11 @@ func (e *Engine) announceRest(tx *journal.Tx, emit hub.Emit, d *dispatch, fail *
 }
 
 // settleRest records, once the Tx that handled d's result committed, whether
-// it announced the participant's rest (announceRest did when d was the only
-// slot holder), so that d's release does not announce it again. e.mu is
-// held.
+// it announced the participant's rest (announceRest did when no other
+// dispatch of the participant was active), so that d's release does not
+// announce it again. e.mu is held.
 func (e *Engine) settleRest(d *dispatch) {
-	if e.otherHolders(d) == 0 {
+	if !e.otherActive(d) {
 		d.rested = true
 	}
 }

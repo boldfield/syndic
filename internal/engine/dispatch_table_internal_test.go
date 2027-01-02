@@ -170,3 +170,47 @@ func TestMarkRunningIndexesTheAttempt(t *testing.T) {
 		t.Fatalf("after a second attempt: %+v, index %v", *d, e.attemptDispatch)
 	}
 }
+
+// A completion announces the participant's rest unless another dispatch of
+// the participant is active: begun and not yet rested. A holder that already
+// rested (an author inside an accepted tool step) does not hold it back, so
+// settleRest marks the completing record rested; an active holder does, and
+// the record stays unrested for its release to report.
+func TestRestIsSettledPastARestedHolder(t *testing.T) {
+	e := tableEngine()
+	tr := &openTurn{id: "t1", turnDeadline: time.Now().Add(time.Hour)}
+	other := &openTurn{id: "t2", turnDeadline: time.Now().Add(time.Hour)}
+	p := e.poolState(e.poolOf("author"))
+	step := &dispatch{t: tr, participant: "author", phase: phaseAuthor, seq: e.nextDispatchSeq(), start: func(*dispatch) {}}
+	done := &dispatch{t: other, participant: "author", phase: phaseAuthor, seq: e.nextDispatchSeq(), start: func(*dispatch) {}}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.launch(p, step)
+	e.markRunning(step, "a-step", phaseAuthor)
+	e.launch(p, done)
+	e.markRunning(done, "a-done", phaseAuthor)
+	if !e.otherActive(done) || !e.otherActive(step) {
+		t.Fatal("two begun dispatches are not active to each other")
+	}
+	// The step's result was handled while done was active: its rest is not
+	// announced and it stays unrested.
+	e.settleRest(step)
+	if step.rested {
+		t.Fatal("the step rested while another dispatch of the author was active")
+	}
+	// Once done is at rest, the step's rest is announced on its account.
+	done.rested = true
+	if e.otherActive(step) {
+		t.Fatal("a rested holder counts as active")
+	}
+	e.settleRest(step)
+	if !step.rested {
+		t.Fatal("the step did not rest past a rested holder")
+	}
+	if e.participantRunning("author") {
+		t.Fatal("the author is running with every dispatch rested")
+	}
+	if e.holders("author") != 2 {
+		t.Fatalf("holders = %d, want 2: rest gives back no slot", e.holders("author"))
+	}
+}

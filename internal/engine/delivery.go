@@ -315,8 +315,9 @@ func (e *Engine) beginDelivery(t *openTurn, rec *dispatch, id string, msgs []tra
 }
 
 // recordNotSent completes the attempt of dispatch rec, just begun in tx, as
-// an error the adapter never saw, and reports the participant free again
-// when no other dispatch of its holds a slot. e.mu is held.
+// an error the adapter never saw, and reports the participant's state when
+// no other dispatch of its is active (otherActive): what its other dispatches
+// give it, else idle. e.mu is held.
 func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, rec *dispatch, begun wire.EvAttemptBegun, status string) error {
 	id := rec.participant
 	if err := tx.CompleteAttempt(begun.AttemptID, "", 0, "", string(transport.StatusError), "", status); err != nil {
@@ -332,7 +333,7 @@ func (e *Engine) recordNotSent(tx *journal.Tx, emit hub.Emit, t *openTurn, rec *
 	}); err != nil {
 		return err
 	}
-	if e.otherHolders(rec) > 0 {
+	if e.otherActive(rec) {
 		return nil
 	}
 	state := e.specialState(id)

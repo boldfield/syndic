@@ -3,6 +3,7 @@ package engine_test
 import (
 	"encoding/json"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/boldfield/syndic/internal/engine"
 	"github.com/boldfield/syndic/internal/engine/enginetest"
 	"github.com/boldfield/syndic/internal/journal"
+	"github.com/boldfield/syndic/internal/tools"
 	"github.com/boldfield/syndic/internal/transport/fake"
 	"github.com/boldfield/syndic/internal/wire"
 )
@@ -270,5 +272,106 @@ func TestRetryGrantedThenEndedLeavesNoDispatch(t *testing.T) {
 	waitFor(t, "every dispatch released", func() bool { return len(h.Engine.Dispatches()) == 0 })
 	if got := participantState(t, h, "r1"); got != engine.ParticipantIdle {
 		t.Fatalf("r1 = %q, want idle", got)
+	}
+}
+
+// The author's last slot is given back after an accepted tool step already
+// announced its rest: the event stream ends at idle, as Status reports. With
+// two author slots, A's author returns a tool step, which reports the author
+// idle and keeps its slot while the step's calls run; the step is paused
+// inside its first effect. B's author then runs and finishes while A still
+// holds its slot. A's record is at rest, so B's completion announces the
+// author's rest instead of leaving it to A, whose own end has nothing left
+// to announce. A is cancelled and its step returns: the author holds no slot
+// and has no record, and its last event is idle, not B's running.
+func TestLastReleaseAfterRestedToolStepLeavesIdle(t *testing.T) {
+	t.Cleanup(engine.AdmitRosterTurns())
+	roster := toolRoster("3") + "\n[pools.default]\nconcurrency = 2\n\n[engine]\nmax_open_turns = 2\n"
+	entered, hold := make(chan struct{}), make(chan struct{})
+	var enteredOnce, holdOnce sync.Once
+	release := func() { holdOnce.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	h := enginetest.New(t, roster, nil,
+		enginetest.WithTurnScript("author", "mark-A", toolStepWith(call("c1", tools.NameReadFile, `{"path":"a.txt"}`)), enginetest.Reply("never sent")),
+		enginetest.WithTurnScript("author", "mark-B", enginetest.Reply(authorText)),
+		enginetest.WithBeforeToolEffect(func(string, string, string) {
+			enteredOnce.Do(func() { close(entered) })
+			<-hold
+		}))
+	readsolo, solo := "readsolo", "solo"
+	replyA, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "a", Input: "question mark-A", Preset: &readsolo, Workspace: workspaceDir(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := replyA.TurnID
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("A's tool step never reached its effect")
+	}
+	waitFor(t, "the author reported idle for A's tool step", func() bool { return lastParticipantState(h, "author") == engine.ParticipantIdle })
+	if n := h.Engine.Inflight("author"); n != 1 {
+		t.Fatalf("the author holds %d slots during A's step, want 1", n)
+	}
+
+	replyB, err := h.Engine.Submit(wire.SubmitRequest{SubmissionID: "b", Input: "question mark-B", Preset: &solo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := replyB.TurnID
+	wantEnd(t, h, b, engine.StateSoloComplete, "solo_ok")
+	waitFor(t, "B's slot given back", func() bool { return h.Engine.Inflight("author") == 1 })
+	// B's completion reported the author's rest past A's rested record.
+	waitFor(t, "the author reported idle after B", func() bool { return lastParticipantState(h, "author") == engine.ParticipantIdle })
+	if got := participantState(t, h, "author"); got != engine.ParticipantIdle {
+		t.Fatalf("author after B = %q, want idle", got)
+	}
+
+	if err := h.Engine.Cancel(a); err != nil {
+		t.Fatal(err)
+	}
+	wantEnd(t, h, a, engine.StateCancelled, "cancelled")
+	release()
+	waitFor(t, "A's slot given back", func() bool { return h.Engine.Inflight("author") == 0 })
+	waitFor(t, "no author dispatch left", func() bool { return len(dispatchesOf(h, "author")) == 0 })
+	if got := participantState(t, h, "author"); got != engine.ParticipantIdle {
+		t.Fatalf("author after both turns = %q, want idle", got)
+	}
+	waitFor(t, "the author's last event is idle", func() bool { return lastParticipantState(h, "author") == engine.ParticipantIdle })
+	states := participantStatesAfter(h, "author", wire.EventKindTurnState, turnStateEvent(b, engine.StateSoloComplete))
+	if slices.Contains(states, engine.ParticipantRunning) {
+		t.Fatalf("author states after B's end = %v, want no running: nothing of the author ran after B", states)
+	}
+	if n := len(attemptsOf(h, a, "author")); n != 1 {
+		t.Fatalf("A's author attempts = %d, want 1: the results of a cancelled step were dispatched", n)
+	}
+}
+
+// TakeSlot and ReleaseSlot, the test seam for a slot held by no turn, keep
+// their records in the engine that took them: releasing one engine's slot
+// never gives back another's, whichever is released first.
+func TestTakeSlotIsScopedToItsEngine(t *testing.T) {
+	first := enginetest.New(t, enginetest.RosterTOML, nil)
+	second := enginetest.New(t, enginetest.RosterTOML, nil)
+	first.Engine.TakeSlot("author")
+	second.Engine.TakeSlot("author")
+	if a, b := first.Engine.Inflight("author"), second.Engine.Inflight("author"); a != 1 || b != 1 {
+		t.Fatalf("slots held = %d and %d after one take each, want 1 and 1", a, b)
+	}
+	first.Engine.ReleaseSlot("author")
+	if a, b := first.Engine.Inflight("author"), second.Engine.Inflight("author"); a != 0 || b != 1 {
+		t.Fatalf("slots held = %d and %d after the first engine's release, want 0 and 1", a, b)
+	}
+	if got := first.Engine.Dispatches(); len(got) != 0 {
+		t.Fatalf("the first engine still records %+v", got)
+	}
+	second.Engine.ReleaseSlot("author")
+	if a, b := first.Engine.Inflight("author"), second.Engine.Inflight("author"); a != 0 || b != 0 {
+		t.Fatalf("slots held = %d and %d after both releases, want 0 and 0", a, b)
+	}
+	// A release with nothing held changes nothing.
+	second.Engine.ReleaseSlot("author")
+	if got := second.Engine.Dispatches(); len(got) != 0 {
+		t.Fatalf("the second engine still records %+v", got)
 	}
 }

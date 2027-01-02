@@ -325,31 +325,28 @@ func (e *Engine) MarkCancelled(attemptID string) {
 	e.cancelled[attemptID] = true
 }
 
-// testSlots is the dispatch record of each slot TakeSlot took, per
-// participant, for ReleaseSlot to give back.
-var testSlots = map[string][]*dispatch{}
-
 // TakeSlot takes a slot in the participant's pool, as a send does, for a
-// dispatch of no turn.
+// dispatch of no turn. The record is this engine's, in its own table: no
+// dispatch the engine makes for itself is without a turn, so ReleaseSlot
+// finds it there by that, and never a record of another engine's.
 func (e *Engine) TakeSlot(participant string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	d := &dispatch{participant: participant, seq: e.nextDispatchSeq()}
 	e.takeSlot(d)
-	testSlots[participant] = append(testSlots[participant], d)
 }
 
-// ReleaseSlot gives back a slot taken by TakeSlot.
+// ReleaseSlot gives back the slot this engine's TakeSlot took last for the
+// participant, and nothing when none is held.
 func (e *Engine) ReleaseSlot(participant string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	ds := testSlots[participant]
-	if len(ds) == 0 {
-		return
+	for i := len(e.dispatches) - 1; i >= 0; i-- {
+		if d := e.dispatches[i]; d.t == nil && d.participant == participant {
+			e.releaseLocked(d)
+			return
+		}
 	}
-	d := ds[len(ds)-1]
-	testSlots[participant] = ds[:len(ds)-1]
-	e.releaseLocked(d)
 }
 
 // Inflight is the number of slots the participant holds, across every turn.
